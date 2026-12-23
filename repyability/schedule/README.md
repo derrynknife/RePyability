@@ -142,6 +142,9 @@ another site's calendar with other plans.
 | UC-95 | Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss? | **Built**: `Strategy.alignment` |
 | UC-124 | What present value will the line's costs stay under in 95 years of 100, quarter by quarter and over the year? | **Built**: `events_by_period(cost=True, discount=)`'s `npv_low`, `npv_high` and `present` |
 | UC-120 | We grease every 6 weeks at most, check the belt every 2 months at most and change the oil every quarter at most, and each visit costs a call-out: which should we do together, and how often? | **Built**: `best_packages(tasks, packages, start, end)`, a `TaskChoice` for each task; `PackageTask(downtime=)` |
+| UC-190 | The first overhaul at 5,000 hours, then every 1,000, four in all; a first visit on an agreed date, then the first Monday of each month | **Built**: `Task(first_due=)` and `Package(first_due=)`, `count=` on a rule, `until=` on `Usage` |
+| UC-191 | 500 hours or 6 months, whichever comes last | **Built**: `which="last"` |
+| UC-192 | The 15th, or the nearest working day | **Built**: `Recurrence(moved="nearest")` |
 
 ## Use cases
 
@@ -3700,6 +3703,84 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   nearest miss above; nesting; UC-91's near miss of 18 days; a pair
   with no dates; on random rules, the offsets against a search of every
   date.
+
+### UC-190: "The engine's first overhaul is at 5,000 hours, then one every 1,000, four in all. The new crane is inspected on 10 March, then on the first Monday of each month. When is each due?"
+
+- **Status:** built: `first_due=` on `Task` and `Package` (a date, or a
+  meter reading), `count=` on `Recurrence` and `Usage`, and `until=` on
+  `Usage` (a `Recurrence` had it, UC-108).
+- **Who asks:** a planner setting up work whose first time does not follow
+  from its rule: a maker's schedule that starts late, a commissioning visit on
+  a date already agreed, a campaign of so many visits.
+- **What they know:** the date or the reading of the first one, the rule after
+  it, and how it ends. `Usage(1000, first=5000)` (UC-103) says the first case
+  for one limit alone; it says nothing of a first *date* on a limit by use, of
+  a first reading on a calendar's rule, or of a second limit that must wait
+  for the first visit too.
+- **The answer, by hand:**
+  - *The engine* runs 20 h a day, spread evenly, and reads 4,010 h as 2027
+    starts. 5,000 h is 990 h on, 49.5 days: **19 February**, at noon. Then
+    1,000 h is 50 days: **10 April, 30 May** and **19 July**, and no more, as
+    that is four.
+  - *The crane*: **10 March**, then the pattern's own dates after it: **5
+    April, 3 May, 7 June**.
+  - *A first date, then hours:* the engine's oil, first on 1 February (4,010 +
+    31 × 20 = 4,630 h at the start of the day), then every 500 h: 25 days on
+    each, **1 February, 26 February, 23 March**.
+  - *A period that starts after the first visit:* every 4 weeks, the first on
+    15 December 2026, asked from 1 January 2027: 12 January (visit 2), 9
+    February (visit 3). What was due before the period is taken as done when
+    it fell due, as a rule's own dates are (`last_done=` says otherwise).
+- **How it is solved:** the clock's first due point is the one given, whatever
+  its limits say, and an interval counts from it; a pattern goes on with its
+  own dates after it.
+- **Decisions:**
+  - It is for work not done yet: once `last_done=` or a `last_done_reading=`
+    above 0 is given, the rule counts from that (as `Usage(first=)`).
+  - A first *date* before the period follows the calendar's convention (the
+    dates before the period are taken as done, and a package's visits are
+    numbered from the first); a first *reading* passed by the period's start
+    follows the meter's (never done, so overdue), as `Usage(first=)` does.
+  - `count=` counts the dates the rule gives, from its anchor: one out of
+    season or excluded is none. On an interval, the first visit is the first
+    of them, and one that counts again from when the work is done counts the
+    times it has fallen due. A pattern counts its own dates alone.
+  - A rule ends one way: `until=` or `count=`.
+- **Checks:** `test_schedule_first_and_last.py`: the dates above; random rules
+  with a first date, a count and an end, walked a day at a time.
+
+### UC-191: "The filter is changed at 500 hours or 6 months, whichever comes last."
+
+- **Status:** built: `which="last"` on `Task` and `Package` (`"first"`, the
+  default, is what `also=` always was).
+- **Who asks:** a planner whose maker says both must have passed: a part that
+  is worn neither by a month's standing nor by a week's hard running.
+- **What they know:** both limits, and when it was last done.
+- **The answer, by hand:** last changed on 1 January 2027 at 0 h. At 2 h a day
+  500 h is 250 days: 8 September, after the 6 months (1 July): due **8
+  September 2027**. At 5 h a day 500 h is 100 days, 11 April: due **1 July**,
+  at 905 h; then, 1,405 h (9 October) coming before 1 January, **1 January
+  2028**.
+- **How it is solved:** the task falls due at the latest of its limits' due
+  points, and not at all while one of them has none (one that has ended, or
+  one the forecast does not reach). Once it is done, each counts on as it does
+  under `"first"`.
+- **Checks:** `test_schedule_first_and_last.py`, and the walked tasks of
+  `test_schedule_walked.py`, which take either.
+
+### UC-192: "The meters are read on the 15th. If that is a weekend or a holiday, on the nearest working day."
+
+- **Status:** built: `moved="nearest"` on a `Recurrence`.
+- **Who asks:** UC-99's planner, whose work may go either way.
+- **The answer, by hand:** in 2027, 15 May is a Saturday: **Friday 14 May**. 15
+  August is a Sunday: **Monday 16 August**. With Friday 14 May a holiday,
+  Saturday 15 May is two days from Thursday 13 and two from Monday 17: the
+  tie goes to the day before, **Thursday 13 May**.
+- **How it is solved:** the nearest day not excluded on each side, and the
+  nearer of the two. The dates never go backwards: of two dates in one run of
+  excluded days, the earlier is no further from the run's start.
+- **Checks:** `test_schedule_recurrence.py`'s random rules against a search
+  of every day, and the dates above.
 
 ## Candidates
 

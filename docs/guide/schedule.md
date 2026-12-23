@@ -83,7 +83,8 @@ Every rule takes the same options:
   (`"Sat-Sun"`), that don't count: holidays, a shut, weekends.
   RePyability ships no holiday calendar; you pass the dates.
 - `moved=`: what an excluded date does: `"skip"` (the default),
-  `"before"` (the nearest day before that is not excluded) or `"after"`.
+  `"before"` (the nearest day before that is not excluded), `"after"`, or
+  `"nearest"` of the two (the day before, where they are as near).
 
 ```python
 month_end = Recurrence.monthly(
@@ -127,6 +128,15 @@ oil = Task(
 )
 [str(d) for d in oil.due("2027-03-01", "2027-12-31").dates]
 # ['2027-03-01', '2027-03-15', '2027-03-29', '2027-06-29', '2027-09-29', '2027-12-29']
+```
+
+`count=` ends a rule after so many of its dates instead, counted from its
+anchor:
+
+```python
+visits = Recurrence.every(2, "weeks", "2027-01-04", count=4)
+[str(d) for d in visits.dates("2027-01-01", "2027-12-31")]
+# ['2027-01-04', '2027-01-18', '2027-02-01', '2027-02-15']
 ```
 
 ### Working days
@@ -275,7 +285,8 @@ due.limits  # ('also', 'also', 'every', 'also')
 ```
 
 Give `also=` a list for three limits or more; `limits` calls the further
-ones `"also 2"`, `"also 3"` and so on.
+ones `"also 2"`, `"also 3"` and so on. `which="last"` makes the task due by
+whichever comes **last**: 500 hours and 6 months, once both are past.
 
 Limits by use (every so many operating hours, `Usage`) take the same
 `every=` and `also=`, with a duty plan's forecast: see
@@ -754,6 +765,39 @@ over: the next is due at 302 hours. A first date by the calendar is the one
 its rule starts from: first at 3,000 hours or on 1 March, then every 500
 hours or 6 months, is `every=Usage(500, "hours", first=3_000)` with
 `also=Recurrence.every(6, "months", "2027-03-01")`.
+
+### First due on a date, or at a reading, of its own
+
+`first=` belongs to one limit. `first_due=` belongs to the task (or the
+package): nothing falls due before it, whatever its limits say. It is a date
+or a meter reading, and then the rule goes on: an interval counts from it, and
+a pattern keeps its own dates. An engine that reads 4,010 hours and runs 20 a
+day is overhauled at 5,000 hours, then every 1,000, four times in all; a crane
+is first inspected on 10 March, then on the first Monday of each month:
+
+```python
+engine = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2028-01-01", readings={"hours": 4_010}
+)
+overhaul = Task(
+    "Overhaul", every=Usage(1_000, "hours", count=4), first_due=5_000
+)
+[str(d) for d in overhaul.due("2027-01-01", "2027-12-31", usage=engine).dates]
+# ['2027-02-19', '2027-04-10', '2027-05-30', '2027-07-19']
+crane = Task(
+    "Inspect the crane",
+    every=Recurrence.monthly(weekday="Monday", nth=1),
+    first_due="2027-03-10",
+)
+[str(d) for d in crane.due("2027-01-01", "2027-06-30").dates]
+# ['2027-03-10', '2027-04-05', '2027-05-03', '2027-06-07']
+```
+
+It is for work not done yet: once you give `last_done=` (or a
+`last_done_reading=` above 0), the rule counts from that. A first date before
+the period you ask for is taken as done when it was due, and so is what fell
+due from it to the period's start, and a package's visits are numbered from
+it; a first reading the meter has already passed is overdue.
 
 ### Jobs done once, at given readings
 

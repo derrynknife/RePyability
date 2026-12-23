@@ -26,9 +26,12 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
+import numpy as np
+
 from repyability.schedule import _discount
 from repyability.schedule._meters import (
     period_start,
+    positive,
     step_period,
     year_start_month,
 )
@@ -40,12 +43,19 @@ from repyability.schedule._recurrence import (
     _day_text,
     _is_number,
     _is_whole,
+    _one_of,
     _period,
+    _plain,
     _ScheduleResult,
 )
 
 #: The periods ``work_by_period`` sums over.
 PERIODS = ("day", "week", "month", "quarter", "year")
+
+#: Which of a task's limits it falls due by.
+WHICH = ("first", "last")
+
+_NUMBERS = (int, float, np.number)
 
 #: The most due dates one call works out, a guard against a rule that
 #: never advances.
@@ -92,10 +102,15 @@ class _Due:
     limit: str
     reading: Optional[float] = None
     stop_after: Optional[datetime] = None
+    meter: Optional[str] = None
 
 
 class _BoundLimit(Protocol):
     """A limit bound to one ``Task.due`` call."""
+
+    def begin(self, due: _Due) -> None:
+        """The task is first due at ``due``, a point of its own
+        (``first_due=``): an interval counts from it."""
 
     def first(self, last_done: Optional[datetime]) -> Optional[_Due]:
         """The first due point once the task was last done at
@@ -189,14 +204,30 @@ class _Running:
     def __init__(self, limit: _CalendarLimit, start: date, name: str) -> None:
         self.limit, self.start, self.rule = limit, start, limit.rule
         self.name = name
+        self.day: Optional[date] = None  # its next date
 
     def _due(self, day: Optional[date]) -> Optional[_Due]:
+        self.day = day
         return None if day is None else _Due(_midnight(day), self.limit.key)
 
-    def _restart(self, day: date) -> None:
+    def begin(self, due: _Due) -> None:
+        self.day = due.moment.date()
+        if self.rule.rule == "every":
+            try:
+                self.rule = self.rule._again_from(self.day, 1)
+            except ValueError as error:
+                raise ValueError(
+                    f"Task {self.name!r} is first due on "
+                    f"{_day_text(self.day)} (first_due=), and "
+                    f"{self.limit.key}= counts from then. {error}"
+                ) from None
+
+    def _restart(self, day: date, over: date) -> None:
+        """Count the rule again from ``day``, its dates to ``over`` past."""
         if self.limit.resets and self.rule.rule != "on":
             try:
-                self.rule = self.rule.reanchored(day)
+                past = self.rule.number(over) if self.rule.count else 0
+                self.rule = self.rule._again_from(day, past)
             except ValueError as error:
                 raise ValueError(
                     f"Task {self.name!r} is done on {_day_text(day)}, and "
@@ -208,13 +239,18 @@ class _Running:
     def first(self, last_done: Optional[datetime]) -> Optional[_Due]:
         if last_done is None:
             return self._due(self.rule.on_or_after(self.start))
-        self._restart(last_done.date())
+        self._restart(last_done.date(), last_done.date())
         return self._due(self.rule.after(last_done.date()))
 
     def after(self, done: datetime, due: _Due) -> Optional[_Due]:
         mine = due.limit == self.limit.key
         if not (mine and due.moment == done):
-            self._restart(done.date())
+            # (Its own next date is past too, if it is here.)
+            over = done.date()
+            if self.day is not None:
+                pending = self.day > over
+                over = self.day - timedelta(days=int(pending))
+            self._restart(done.date(), over)
         day = done.date()
         if mine and self.rule.rule != "every":
             # (A pattern's date done early is done: the next is after it.)
@@ -294,6 +330,34 @@ def _last_reading(value, limits: Sequence[Any], name: str) -> Any:
     return value
 
 
+def _first_due(value, limits: Sequence[Any], name: str) -> Any:
+    """``first_due=`` checked: a date, a reading of the one meter the limits
+    go by, or ``{meter: reading}``."""
+    if value is None:
+        return None
+    if isinstance(value, (Mapping, *_NUMBERS)):
+        reading = value
+        if isinstance(value, Mapping):
+            if len(value) != 1:
+                raise ValueError(
+                    "first_due takes one meter and its reading, such as "
+                    f"{{'hours': 5000}}; got {value!r}."
+                )
+            ((meter, reading),) = value.items()
+        else:
+            meters = {k.meter for k in limits if k.meter is not None}
+            if len(meters) != 1:
+                raise ValueError(
+                    f"first_due={value!r} is a meter reading, and {name!r} "
+                    f"goes by {'more than one' if meters else 'no'} meter: "
+                    f"say whose, first_due={{'hours': {value!r}}}, or give a "
+                    "date."
+                )
+            (meter,) = meters
+        return {meter: positive(reading, "first_due (a meter reading)")}
+    return _date(value, "first_due")
+
+
 def _when_last_done(task) -> str:
     """When a task was last done, for the note that it is overdue."""
     if task.last_done is not None:
@@ -351,12 +415,131 @@ def _visits_end(visits: Optional[Recurrence], due: Optional[date]):
     ]
 
 
-def _describe_limits(limits: Sequence[Any]) -> str:
-    """A task's limits in words, whichever comes first."""
-    *first, last = [limit.describe() for limit in limits]
-    if not first:
-        return last
-    return f"{', '.join(first)}, or {last}, whichever comes first"
+def _describe_limits(task: "Task") -> str:
+    """A task's limits in words, whichever comes first (or last), and when it
+    is first due."""
+    *others, text = [limit.describe() for limit in task._limits()]
+    if others:
+        text = (
+            f"{', '.join(others)}, {'and' if task.which == 'last' else 'or'} "
+            f"{text}, whichever comes {task.which}"
+        )
+    first = task.first_due
+    if isinstance(first, Mapping):
+        ((meter, reading),) = first.items()
+        text += f"; first due at {reading:,.6g} {meter}"
+    elif first is not None:
+        text += f"; first due on {_day_text(first)}"
+    return text
+
+
+# ------------------------------------------------------------ the clock
+
+
+class _Clock:
+    """A task's (or a package's) due points in one call, told when each was
+    done. ``who`` is what an error calls it."""
+
+    def __init__(
+        self,
+        task: "Task",
+        start: date,
+        end: date,
+        context: Dict[str, Any],
+        who: str = "",
+    ) -> None:
+        self.task, self.start = task, start
+        self.kinds = task._limits()
+        self.limits = [k.bind(task, start, end, context) for k in self.kinds]
+        if task.last_done is not None and task.last_done > end:
+            raise ValueError(
+                f"last_done{who} ({task.last_done}) is after the period ends "
+                f"({end})."
+            )
+        #: When it was last done (None: not known).
+        self.last: Optional[datetime] = (
+            None if task.last_done is None else _midnight(task.last_done)
+        )
+        #: The number of the pending due point, from 1.
+        self.number = 1
+        self.previous: Optional[Tuple[Any, ...]] = None
+        #: The first due point, where it is one of the task's own, till done.
+        self.own: Optional[_Due] = None
+        self.nexts: List[Optional[_Due]]
+        if not task._starts():
+            self.nexts = [limit.first(self.last) for limit in self.limits]
+            return
+        self.nexts = [None] * len(self.limits)
+        self._begin(task.first_due, start, end, context)
+
+    def _begin(self, first, start: date, end: date, context) -> None:
+        """Start at the task's own first due point. The dates from a first
+        date before the period are taken as done when due, as those of a rule
+        are."""
+        if isinstance(first, Mapping):
+            from repyability.schedule._usage import Usage
+
+            ((meter, reading),) = first.items()
+            at: Any = Usage.at(reading, meter)._task_limit("every", None)
+            self.own = at.bind(self.task, start, end, context).first(None)
+        else:
+            self.own = _Due(_midnight(first), "every")
+        if self.own is None:
+            return
+        for limit in self.limits:
+            limit.begin(self.own)
+        if isinstance(first, Mapping):
+            return
+        due = self.pending()
+        while due is not None and due.moment.date() < start:
+            self.done(due, due.moment, due.moment)
+            due = self.pending()
+
+    def pending(self) -> Optional[_Due]:
+        """The next due point; None when the clock gives no more."""
+        if self.own is not None:
+            return self.own
+        found = [n for n in self.nexts if n is not None]
+        if not found or (self.task.which == "last" and None in self.nexts):
+            return None
+        if self.task.which == "last":
+            return max(found, key=lambda n: (n.moment, n.limit == "every"))
+        return min(found, key=lambda n: (n.moment, n.limit != "every"))
+
+    def done(self, due: _Due, done: datetime, kept: datetime) -> None:
+        """What fell due at ``due`` was done at ``done``: each limit counts
+        on, one that counts again from when the task was last done (``done``,
+        or the time before where that was later), one that keeps its own
+        points from ``kept``."""
+        this = (due.limit, due.moment, due.reading, done)
+        if this == self.previous:
+            # A limit that gives the same due again would give it for ever:
+            # an error in RePyability, not in the task.
+            raise RuntimeError(
+                f"{self.task.name!r} fell due on {due.moment} ({due.limit}, "
+                f"{due.reading!r}) and was done at {done} twice: please "
+                "report it, with the task and the forecast."
+            )
+        self.previous, self.own = this, None
+        self.number += 1
+        self.last = done if self.last is None else max(self.last, done)
+        self.nexts = [
+            limit.after(self.last if kind.resets else kept, due)
+            for kind, limit in zip(self.kinds, self.limits)
+        ]
+
+    def notes(self) -> List[str]:
+        """What was taken of a first date before the period."""
+        first = self.task.first_due
+        if not self.task._starts() or isinstance(first, Mapping):
+            return []
+        if first >= self.start:
+            return []
+        return [
+            f"First due on {first}, before the period: what fell due from "
+            f"then to {self.start} is taken as done when it was due (give "
+            "last_done= where it was not)."
+        ]
 
 
 # ------------------------------------------------------------ results
@@ -614,8 +797,18 @@ class Task:
         given readings of it, each once (``Usage.at([500, 2000])``).
     also : Recurrence or Usage, or a list of them, optional
         A second limit, or more: the task falls due by whichever comes
-        first; once it is done, a resetting limit counts again from then
-        (see ``resets``).
+        first (see ``which``); once it is done, a resetting limit counts
+        again from then (see ``resets``).
+    which : {"first", "last"}, optional
+        With more than one limit, whether it falls due by whichever comes
+        first (the default) or whichever comes last: 500 hours and 6 months,
+        both past.
+    first_due : datetime.date, str, float or dict, optional
+        When a task not yet done is first due, whatever its limits say: a
+        date, or a meter reading (``5000``; ``{"hours": 5000}`` where they go
+        by no meter or by several). Then the rule: an interval counts from
+        it, and a pattern keeps its own dates. Once ``last_done=`` (or a
+        ``last_done_reading=`` above 0) is given, the rule alone counts.
     last_done : datetime.date or str, optional
         When it was last done. Without it, the first due date is the
         rule's first on or after the period's start. With it, a due date
@@ -681,6 +874,8 @@ class Task:
     name: str
     every: Any
     also: Any
+    which: str
+    first_due: Any = field(hash=False)
     last_done: Optional[date]
     tolerance: int
     visits: Optional[Recurrence]
@@ -695,6 +890,8 @@ class Task:
         *,
         every,
         also=None,
+        which="first",
+        first_due=None,
         last_done=None,
         tolerance=0,
         visits=None,
@@ -719,11 +916,25 @@ class Task:
                 "visits must be a Recurrence (when the work is done, such "
                 f"as Recurrence.weekly('Tue')); got {visits!r}."
             )
+        _one_of("which", which, WHICH)
         limits = _as_limits(every, also, resets)  # checks them
+        if which == "last" and len(limits) == 1:
+            raise ValueError(
+                "which='last' is for a task with two limits or more: give "
+                "also=, or leave which out."
+            )
+        first_due = _first_due(first_due, limits, name)
+        if first_due is not None and getattr(every, "first", None):
+            raise ValueError(
+                "first_due= and the first= of every= both say when the task "
+                "is first due: give one of them."
+            )
         values = dict(
             name=name,
             every=every,
             also=_also(also),
+            which=which,
+            first_due=first_due,
             last_done=(
                 None if last_done is None else _date(last_done, "last_done")
             ),
@@ -740,6 +951,17 @@ class Task:
     def _limits(self) -> List[Any]:
         return _as_limits(self.every, self.also, self.resets)
 
+    def _starts(self) -> bool:
+        """Whether its next due point is its ``first_due``: it has one, and
+        was never done."""
+        given = self.last_done_reading
+        read = given.values() if isinstance(given, Mapping) else [given]
+        return (
+            self.first_due is not None
+            and self.last_done is None
+            and not any(read)
+        )
+
     def describe(self) -> str:
         """The task's schedule in plain words.
 
@@ -747,7 +969,7 @@ class Task:
         -------
         str
         """
-        text = f"{self.name}: {_describe_limits(self._limits())}"
+        text = f"{self.name}: {_describe_limits(self)}"
         if self.visits is not None:
             text += f"; done at the visits ({self.visits.describe()})"
         return text
@@ -814,20 +1036,9 @@ class Task:
         start, end = _period(start, end)
         discount = _discount.yearly(discount)
         given, discount = discount, _discount.net(discount, escalation)
-        kinds = self._limits()
+        clock = _Clock(self, start, end, context)
+        kinds = clock.kinds
         keys = [kind.key for kind in kinds]
-        limits = [limit.bind(self, start, end, context) for limit in kinds]
-        last = None if self.last_done is None else _midnight(self.last_done)
-        if (
-            last is not None
-            and self.last_done is not None
-            and self.last_done > end
-        ):
-            raise ValueError(
-                f"last_done ({self.last_done}) is after the period ends "
-                f"({end})."
-            )
-        nexts = [limit.first(last) for limit in limits]
         dates, which, done_on, late, on_time = [], [], [], [], []
         moments, readings, stops = [], [], []
         overdue, unvisited = False, None
@@ -835,34 +1046,17 @@ class Task:
         # pending: (the date set, its own due point, or None past the
         # forecast), for the note on a limit that sets none.
         beaten: Dict[str, Tuple[_Due, Optional[_Due]]] = {}
-        previous = None
         for _ in range(_MAX_DUES):
-            pending = [n for n in nexts if n is not None]
-            if not pending:
+            due = clock.pending()
+            if due is None:
                 break
-            due = min(pending, key=lambda n: (n.moment, n.limit != "every"))
-            if len(kinds) > 1 and due.moment.date() <= end:
-                for key, n in zip(keys, nexts):
+            if clock.own is None and due.moment.date() <= end:
+                for key, n in zip(keys, clock.nexts):
                     if key != due.limit and key not in beaten:
                         beaten[key] = (due, n)
             day = due.moment.date()
             if day > end:
                 break
-            if (due.limit, due.moment, due.reading) == previous:
-                # A limit that gives the same due again would give it for
-                # ever: an error in RePyability, not in the task.
-                raise RuntimeError(
-                    f"Task {self.name!r} fell due on {due.moment} "
-                    f"({due.limit}"
-                    + (
-                        ""
-                        if due.reading is None
-                        else f", {float(due.reading)!r}"
-                    )
-                    + ") twice: please report it, with the task and the "
-                    "forecast."
-                )
-            previous = (due.limit, due.moment, due.reading)
             if day < start:
                 overdue, on = True, start
             elif self.visits is not None:
@@ -886,7 +1080,7 @@ class Task:
             done_on.append(done.date())
             late.append(days_late)
             on_time.append(days_late <= self.tolerance)
-            nexts = [limit.after(done, due) for limit in limits]
+            clock.done(due, done, done)
         else:
             raise RuntimeError(
                 f"Task {self.name!r} falls due more than {_MAX_DUES} times "
@@ -895,10 +1089,18 @@ class Task:
         count = len(dates)
         notes = _forecast_covers(kinds, start, end, context.get("usage"))
         notes += _visits_end(self.visits, unvisited)
+        notes += clock.notes()
         notes += self._notes(start, end)
         other = "the other limit" if len(kinds) < 3 else "another limit"
         for key, kind in zip(keys, kinds):
-            if key in beaten and key not in which:
+            if key not in beaten or key in which:
+                continue
+            if self.which == "last":
+                notes.append(
+                    f'The limit "{kind.describe()}" set none of the dates: '
+                    f"it was always reached before {other}."
+                )
+            else:
                 notes.append(_unused_limit(kind, *beaten[key], other))
         if overdue:
             notes.insert(
@@ -1122,6 +1324,7 @@ class Task:
         if (
             self.also is not None
             or self.visits is not None
+            or self.first_due is not None
             or not isinstance(rule, Recurrence)
             or rule.rule != "every"
             or rule.unit not in ("days", "weeks")
@@ -1191,7 +1394,7 @@ class Task:
         dict
         """
         out: Dict[str, Any] = {"kind": "task", "name": self.name}
-        out.update(_limits_to_dict(self._limits()))
+        out.update(_limits_to_dict(self))
         if self.last_done is not None:
             out["last_done"] = self.last_done.isoformat()
         if self.tolerance:
@@ -1230,6 +1433,8 @@ class Task:
             data["name"],
             every=_limit_from_dict(data["every"]),
             also=_also_from_dict(data.get("also")),
+            which=data.get("which", "first"),
+            first_due=data.get("first_due"),
             last_done=data.get("last_done"),
             tolerance=data.get("tolerance", 0),
             visits=(
@@ -1244,14 +1449,21 @@ class Task:
         )
 
 
-def _limits_to_dict(limits: Sequence[Any]) -> Dict[str, Any]:
+def _limits_to_dict(task: Task) -> Dict[str, Any]:
     """A task's limits as saved: the ``"version"`` they need, ``"every"``,
-    and ``"also"``, one limit or a list of them."""
-    every, *more = saved = [limit.to_dict() for limit in limits]
-    later = any("first" in x or "readings" in x for x in saved)
-    out = {"version": LATEST if later else VERSION, "every": every}
+    and ``"also"``, one limit or a list of them; and which of them it goes by
+    and when it is first due, where they are given."""
+    every, *more = saved = [limit.to_dict() for limit in task._limits()]
+    out: Dict[str, Any] = {"version": VERSION, "every": every}
     if more:
         out["also"] = more if len(more) > 1 else more[0]
+    if task.which != "first":
+        out["which"] = task.which
+    if task.first_due is not None:
+        out["first_due"] = _plain(task.first_due)
+    later = {"first", "readings", "until", "count"}
+    if {"which", "first_due"} & set(out) or any(later & set(x) for x in saved):
+        out["version"] = LATEST
     return out
 
 
