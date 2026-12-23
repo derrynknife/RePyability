@@ -515,7 +515,7 @@ def test_refusals():
         failures_by_period(Services(), YEAR, task=SERVICE)
     with pytest.raises(ValueError, match="no planned replacements"):
         forecast(gearbox(), effect, every=500.0, resets=True)
-    with pytest.raises(NotImplementedError, match="a serviced unit's value"):
+    with pytest.raises(NotImplementedError, match=r"\(task, Services"):
         forecast(gearbox(), effect, discount=0.07, for_ever=True)
     refused(UnitPlan(LIFE, "instant"), effect, "price of one", ValueError)
     refused(

@@ -15,7 +15,6 @@ from repyability import NonRepairable
 from repyability.schedule import (
     Continuous,
     DutyPlan,
-    Finds,
     Recurrence,
     Replaces,
     Shifts,
@@ -75,6 +74,11 @@ def test_uc88_the_six_monthly_ring(ring):
     assert total["with_task_for_ever"] == pytest.approx(21_693.30, abs=0.05)
     assert total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
     assert total["npv_precision_for_ever"] < 12.0
+    # The steady amounts a year, without end, worth them.
+    for side in ("with_task", "without_task", "value"):
+        assert value.eac_for_ever[side] == pytest.approx(
+            total[f"{side}_for_ever"] * math.log(1.07)
+        )
 
 
 def test_uc88_against_a_simulation_on_the_shifts(ring):
@@ -131,23 +135,7 @@ def test_uc88_against_a_simulation_on_the_shifts(ring):
     )
 
 
-def test_refusals(ring):
-    with pytest.raises(ValueError, match="discount"):
-        task_value(SERVICE, Replaces(ring), _pump(), age=AGE, for_ever=True)
-    device = NonRepairable(surv.Exponential.from_params([1e-4]))
-    test = Task(
-        "test", every=Recurrence.every(6, "months", "2027-01-01"), cost=400.0
-    )
-    with pytest.raises(NotImplementedError, match="Replaces"):
-        task_value(
-            test,
-            Finds(
-                device, demand_rate=1e-4, consequence_cost=1e5, repair_cost=3e3
-            ),
-            _pump(),
-            discount=0.07,
-            for_ever=True,
-        )
+def test_dates_that_end_are_refused(ring):
     once = Task("once", every=Recurrence.on(["2027-01-04"]), cost=PRICE)
     with pytest.raises(ValueError, match="given dates"):
         task_value(

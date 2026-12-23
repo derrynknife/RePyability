@@ -93,7 +93,10 @@ another site's calendar with other plans.
 | UC-84 | The 5th and 95th percentiles of the wear ring's costs as present values | **Built**: `failures_by_period(discount=)`'s `npv_low` and `npv_high` (simulated runs, weighted by the exact chances of each number of failures; any policy) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-87 | What is the wear ring worth for ever? | **Built**: `failures_by_period(discount=, for_ever=True)`: the dated window, then the discounted long run where the duty keeps a steady pace |
-| UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace |
+| UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace; with no discount, a year's cost in the long run (`eac_for_ever`) |
+| UC-121 | And the half-yearly trip test, for ever, and a year? | **Built**: `task_value(Finds(...), for_ever=True)`: the forecast taken further until its dates repeat |
+| UC-122 | And the round that looks for a warning? | **Built**: `task_value(Inspects(...), for_ever=True)` |
+| UC-123 | And an overhaul that takes back half the pump's age? | **Built**: `task_value(Services(...), for_ever=True)`, where the failures are worked out |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
 | UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
@@ -1692,12 +1695,20 @@ in `test_schedule_forecast.py`.
   diagram), within `failures`' own error. Without the task it is UC-87's
   long run.
 - **Decisions (defaults):**
-  - **Replaces only, of a part replaced in no time** (as UC-87): a
-    test's (`Finds`) or a service's (`Services`)
-    value for ever is refused, saying to value the window.
+  - **A part replaced in no time** (as UC-87). A test's, an
+    inspection's or a service's value for ever is UC-121's to UC-123's.
+  - **With no discount the costs for ever add up without end, so what is
+    given is a year's cost in the long run** (`eac_for_ever`, added with
+    UC-121; with a discount it is the steady amount a year worth the
+    present value). Each stretch starts with a new part, so its cost is
+    that of its length alone, and a year's the mean over as many dates as
+    repeat (found as UC-121's are). Run to
+    failure, it is `run_to_failure`'s cost rate at the duty's pace. The
+    ring: $1,446.03 a year replaced every 6 months, $1,263.24 every 12,
+    $2,509.16 run to failure.
   - The task must go on for ever: a task on given dates that end, or by
     use, is refused before any work, as `Task.long_run_value` refuses
-    it; a discount above 0 is needed, and the duty must keep a steady
+    it; and the duty must keep a steady
     pace, as UC-87. A task with no cost takes the part's
     `planned_cost`, as over the window (`Task.long_run_value`, which
     has no part, still asks for the task's `cost=`).
@@ -1721,6 +1732,129 @@ in `test_schedule_forecast.py`.
   `planned_cost` (the totals of one at `cost=` that price, to the bit;
   refused where neither is given); the refusals (a daily task at 1%, at
   once, starting in the forecast or after it).
+
+### UC-121: "And is the half-yearly trip test worth it, for ever? What does it cost a year?"
+
+- **Status:** built: `task_value(task, Finds(...), usage, discount=,
+  for_ever=True)` adds what UC-88 adds for a replacement, and `eac_for_ever`,
+  the steady amounts a year; with no discount, `eac_for_ever` is what each
+  side costs a year in the long run.
+- **Who asks:** UC-54's engineer, who tests the trip for as long as the plant
+  runs, not for the forecast's three years, and who sets the interval by what
+  it costs a year.
+- **What they know:** UC-54's trip (fails hidden at 0.1 a year; the event it
+  protects against comes at 0.5 a year, $250,000 when the trip is failed; a
+  repair $3,000, a test $400, every 1 January and 1 July); 7% a year.
+- **The answer, by hand:** just after a test the trip works, whatever went
+  before, so each stretch is worked out alone. A time `s` after a test it is
+  failed with chance `U(s) = λ/(λ+d) (1 - e^(-(λ+d) s))` (a demand shows the
+  failure, repaired then), so a stretch of `T` costs, discounted to its start
+  at `ρ = ln 1.07`, `d (C + r) ∫ e^(-ρs) U(s) ds`, and at its end the test and
+  `r U(T)`. Summed over the half years from 16 November 2026 (181 and 184
+  days; the first 46): **$57,603.28**. Never tested, `d (C + r) λ / (ρ (ρ + λ
+  + d))` = **$280,035.27**. The test is worth **$222,431.99** for ever. A
+  year: over the four years that repeat, `d (C + r) λ/(λ+d) [T - (1 -
+  e^(-(λ+d) T))/(λ+d)] + 400 + r U(T)` a stretch, **$3,927.93**, against
+  `d (C + r) λ/(λ+d)` = **$21,083.33**; every quarter **$3,383.74**.
+- **How it is solved:** the state does not start afresh at a date in general
+  (the device ages; a test misses failures), so no stretch stands alone. But
+  the dates repeat, and a device forgets its start: in the end the same
+  number of dates in a row costs the same a year, wherever they are taken.
+  `_beyond.repeated` takes the forecast further, the duty plan and the task
+  going on as they are (by the dates `Task.due` gives them), and works out
+  each side as the window is (`_finding_window._tested`): no second pricing.
+  What the last dates cost a year is then paid for ever: with a discount
+  their present value over the discounted years they take, times those left.
+- **How many dates, and how far is far enough,** are shown, not assumed. Every
+  number of dates in a row is tried, to a quarter of those there are, and set
+  against the same number started at each date before (the later half of
+  them); the one that differs least is taken. That finds the cycle, whatever
+  the rule (a week, 210 days for one every 30 days on weekday shifts, 4 years,
+  28 years for a first Monday), and says how far from settled the cost is. So
+  does a device that started at another age (that half of those of `age`
+  reach), and one never tested, whose long run is known: what a failure costs
+  over the time from new to found. Where these are all within 1e-4 of what a
+  side costs in all, that is the answer, and they are in its precision.
+  Otherwise twice as far. First tried: eight times what half the units live,
+  or where the discount leaves 1e-5. At most 2,000 dates are followed (what
+  the models of dates take): settled to 0.1% by then, or refused.
+- **Decisions (defaults):**
+  - **No discount gives a year's cost**, and no `*_for_ever` present values.
+  - What UC-88 refuses is refused: dates that end, a limit by use, a duty with
+    no steady pace.
+- **Checks** (`test_schedule_dates_that_repeat.py`): the trip above; a test
+  that sees 8 failures in 10, whose unseen ones wait for a demand, and one that
+  takes the device off line, each by closed forms between the dates; a device
+  that wears out against a forecast at 60% a year so long that nothing is left
+  past it, from two ends of the forecast, and its year against a late year of a
+  long forecast, from two ages.
+- **Learned:** with coverage 1 and an exponential life one stretch is all, so
+  a check on the trip alone would have shown nothing. A wearing device's first
+  years are far from its long run (a new one costs nothing), and the interval
+  that costs least a year is not the one a three-year window favours. The
+  stretch was first a whole number of years, set against one before it: a
+  monthly round on weekday shifts then looked settled 6e-4 out, both
+  stretches being a week shorter than most. Set against every stretch, it
+  does not.
+
+### UC-122: "And the round that looks for a warning, for ever?"
+
+- **Status:** built: `task_value(task, Inspects(...), usage, for_ever=True)`,
+  with a discount or without.
+- **Who asks:** UC-90's planner, once the round is part of the site's year.
+- **What they know:** a bearing that fails at random once in 3 years, $12,000;
+  its vibration rises 61 days before; a round every 30 days ($150) finds any
+  rise that is there, and a planned change costs $2,000; it runs round the
+  clock; 7% a year.
+- **The answer, by hand:** the interval `T` (30 days) is within the P-F
+  interval `X` (61), so a round never leaves a bearing that fails before the
+  next: at a round a bearing is **new** (changed then), or **clear** (it will
+  not fail for `X`). From new it fails at `λ` until the next round, which finds
+  a warning with chance `p = 1 - e^(-λX)` = 0.05415; from clear it cannot fail,
+  and the next round finds one with chance `q = 1 - e^(-λT)` = 0.02701. With
+  `v = 1.07^(-T)`: `N = cu λ (1 - v)/ρ + v [150 + p (2,000 + N) + (1 - p) K]`
+  and `K = v [150 + q (2,000 + N) + (1 - q) K]`, so for ever from new
+  **$38,902.86**, against `cu λ/ρ` = **$59,120.31**: worth **$20,217.44**. A
+  year: the share of rounds that leave a new bearing is `q / (q + 1 - p)` =
+  0.0278, so **$2,613.26** against **$4,000.00**. The first year alone is worth
+  $997.32.
+- **How it is solved:** as UC-121, each longer forecast by UC-90's model
+  (`_inspection_window._inspected`).
+- **Checks:** the round above with the P-F interval longer than the rounds'
+  and shorter (then a clear bearing can fail before the next); a bearing that
+  wears out and a round that can miss, as UC-121's device.
+
+### UC-123: "And an overhaul that takes back half the pump's age, for ever?"
+
+- **Status:** built: `task_value(task, Services(plan, effect), usage,
+  for_ever=True)` for a `Restoration` or a `HazardRatio` whose failures are
+  worked out, and for a service with no effect (its cost for ever).
+- **Who asks:** the planner of a pump repaired in place, whose first year says
+  the overhaul loses money.
+- **What they know:** the pump fails as a Weibull of shape 2 and scale 4
+  years, and a repair ($5,000) leaves it as old as it was; an overhaul every 91
+  days ($300) leaves it half its age; 7% a year; it is new.
+- **The answer, by hand:** just after the overhauls the pump is 45.5, 68.2,
+  79.6, 85.3 ... days old, which settles at 91. From an age `w` its hazard is
+  `2 (w + s)/16` a year, so a stretch costs `5,000/8 [w (1-v)/ρ + ((1-v)/ρ -
+  T v)/ρ]`. The ages less 91 days halve each time, so the sum is two geometric
+  ones: repairs $3,373.32 and overhauls $17,647.42, **$21,020.74** for ever.
+  Never overhauled its hazard rises for ever: `5,000/8 / ρ²` =
+  **$136,531.66**. The overhaul is worth **$115,510.93**, though in the first
+  year alone it loses $1,006.34. A year with no discount: the overhauled pump
+  settles, the other fails more and more often and has no cost a year in the
+  long run, so it is refused, saying so.
+- **How it is solved:** as UC-121, by UC-112's model
+  (`_serviced_counts.expected_serviced`). A unit repaired in place is a sum
+  with no grid, so with a discount up to 20,000 of its dates are followed.
+- **Decisions (defaults):**
+  - A service whose failures are simulated (a `Condition`, a restoration of a
+    unit whose repairs take time or restore it partly, a plan with a salvage,
+    or runs asked for) is refused for ever, before any run.
+- **Checks:** the pump above from an age, summed service by service; a constant
+  hazard that is higher while the service is overdue, by hand, for ever and a
+  year; a service with no effect against its geometric sum; a unit its failures
+  renew, as UC-121's device.
 
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 
@@ -3010,12 +3144,8 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
 - ~~An on-condition inspection on dates~~: built (UC-90,
   `task_value` with `Inspects(part, pf_interval=,
   detection_probability=)`).
-- **A test's, an inspection's or a service's value for ever.**
-  `task_value(for_ever=True)` values a replacement for ever (UC-88); a
-  test (`Finds`), an inspection (`Inspects`) or a service (`Services`)
-  is valued over the forecast's window only, and refused for ever,
-  saying so. Built only if a use case asks: a test's long run
-  on one even interval is `failure_finding`'s.
+- ~~A test's, an inspection's or a service's value for ever~~: built
+  (UC-121 to UC-123).
 - ~~Discounted ranges of a system~~: built (UC-124).
 - ~~`failure_finding_window` with a test's coverage and duration~~:
   built (UC-125 of the maintenance README, and UC-126 for the long run).

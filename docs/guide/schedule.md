@@ -1110,10 +1110,8 @@ the part's `planned_cost`. If both are given and differ, the call is
 refused, naming the two numbers. A task by use (`every=Usage(2000,
 "hours")`) is done when the meter reaches its reading.
 
-`for_ever=True` (with a discount) adds the replacement's value for ever:
-the window, then the task going on by its dates where the duty keeps a
-steady pace, in `total["value_for_ever"]` with its
-`"npv_precision_for_ever"`.
+`for_ever=True` adds the replacement's value for ever, and what it costs a
+year in the long run: see [below](#a-task-for-ever-and-its-cost-a-year).
 
 ### What still fails between the services, by month
 
@@ -1413,6 +1411,69 @@ which takes the same `Services`.
 - A unit put in new comes serviced. A repair in place is no service, and
   leaves the unit as overdue as it was.
 - One task's effect is worked out at a time.
+
+### A task for ever, and its cost a year
+
+A window can end at a bad moment for a task: just after a new part went in,
+or before an ageing one starts to fail. `for_ever=True` takes the task on
+past the forecast, by its own dates and on the same duty. The trip test, at
+7% a year:
+
+```python
+finds = Finds(trip, demand_rate=0.5, consequence_cost=250_000.0,
+              repair_cost=3_000.0)
+ever = task_value(trip_test, finds, years, unit="years", discount=0.07,
+                  for_ever=True)
+round(ever.total["with_task_for_ever"])  # -> 57603
+round(ever.total["without_task_for_ever"])  # -> 280035
+round(ever.eac_for_ever["with_task"])  # -> 3897
+round(ever.eac_for_ever["without_task"])  # -> 18947
+```
+
+Tested, the trip costs $57,603 for ever in today's money, and never tested
+$280,035. `eac_for_ever` has the steady amounts a year worth the two. Leave
+the discount out, and it is what each costs a year in the long run, which
+settles how often to do the task:
+
+```python
+def a_year(months):
+    test = Task("trip test", cost=400.0,
+                every=Recurrence.every(months, "months", "2027-01-01"))
+    value = task_value(test, finds, years, unit="years", for_ever=True)
+    return round(value.eac_for_ever["with_task"], -1)
+
+
+[a_year(months) for months in (3, 6, 12)]  # [3380.0, 3930.0, 5850.0]
+```
+
+A test every quarter costs less than one every half year. For the pump's
+ring it is the other way: every 6 months pays, and every 12 pays more.
+
+```python
+def ring_a_year(months):
+    fit = Task("new wear ring", cost=600.0,
+               every=Recurrence.every(months, "months", "2026-12-01"))
+    value = task_value(fit, Replaces(ring), usage, age=5200.0, for_ever=True)
+    return round(value.eac_for_ever["with_task"])
+
+
+[ring_a_year(months) for months in (6, 12, 18)]  # [1446, 1263, 1506]
+```
+
+A replacement leaves a new part, so its value is a sum over its dates. After
+a test, an inspection or a service, what a date costs depends on the ones
+before it: the forecast is taken further, with the duty and the task going
+on, until the dates cost the same a year wherever they are taken, and they
+then go on without end. The last date reached is in the notes, and how
+far the value can be out in `"npv_precision_for_ever"` (or
+`eac_for_ever["precision"]`). Nothing is simulated, so a service whose
+failures have to be is refused.
+
+The duty must keep a steady pace past the forecast (no season, no part of the
+plan that ends), and the task must go on: one on dates that end, or by use,
+is refused. A unit repaired in place that wears out fails more and more often
+if it is never serviced, so it has no cost a year in the long run; at a
+discount, its costs for ever still come to a sum.
 
 ### What a service does not prevent, by month
 

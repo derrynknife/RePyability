@@ -1227,12 +1227,13 @@ def _for_ever_checked(for_ever, discount, every, calendar, part, does) -> bool:
     if not for_ever:
         return False
     if isinstance(does, (Inspects, Serviced)):
-        whose = "an inspected part's"
-        if isinstance(does, Serviced):
-            whose = "a serviced unit's"
+        what = (
+            "Inspects(...)" if isinstance(does, Inspects) else "Services(...)"
+        )
         raise NotImplementedError(
-            f"for_ever=True values a part run to failure: {whose} value for "
-            "ever is not worked out. Value its window."
+            "for_ever=True values the part run to failure here; "
+            f"task_value(task, {what}, usage, for_ever=True) values it with "
+            "the task on its dates, and without it."
         )
     if does is not None:
         raise ValueError(
