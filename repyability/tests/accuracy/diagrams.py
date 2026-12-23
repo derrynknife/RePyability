@@ -1568,16 +1568,12 @@ def whose_uncertainty(rng):
     known, spreads = {}, {}
     for part, life in lives.items():
         for name in life.names[:2]:
-            if name in ("lfp_p", "f0"):
-                continue
             value = life.number(name)
             by = float(rng.uniform(0.001, 0.05)) * abs(value)
             spreads[part, name] = by
             known.setdefault(part, {})[name] = surv.Normal.from_params(
                 [value, by]
             )
-    if not known:
-        return
     t = times_for(rng, system, 4)
     critical = system.counted.birnbaum(*system.at(t))
     parts = {
@@ -1589,7 +1585,9 @@ def whose_uncertainty(rng):
         for part in known
     }
     whole = sum(parts.values())
-    some = np.sqrt(whole) > 1e-9
+    # Not of next to nothing beside the chance itself.
+    chance = np.minimum(*system.counted.chances(*system.at(t)))
+    some = np.sqrt(whole) > 1e-9 * chance
     if some.any():
         found = functools.cache(
             lambda: rbd.uncertainty_importance(t[some], known)
@@ -1599,10 +1597,15 @@ def whose_uncertainty(rng):
             lambda: np.sqrt(found().variance),
             np.sqrt(whole[some]),
         )
+        shares = np.array(
+            [part[some] / whole[some] for part in parts.values()]
+        )
         yield Answer(
             SAID + "uncertainty_importance first_order",
             rows(parts, lambda: found().first_order),
-            [part[some] / whole[some] for part in parts.values()],
+            shares,
+            # One of less than a millionth, as a millionth.
+            size=np.maximum(shares, 1e-6),
         )
 
 

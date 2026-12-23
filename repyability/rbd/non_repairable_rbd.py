@@ -2396,7 +2396,7 @@ class NonRepairableRBD(RBD):
         n_draws: int = 1000,
         seed=None,
         sampling: str = "random",
-        rel_step: float = 1e-4,
+        rel_step: Optional[float] = None,
         upper_bound: Optional[float] = None,
     ) -> UncertaintyImportance:
         """Which input's parameter uncertainty makes a system quantity
@@ -2414,9 +2414,9 @@ class NonRepairableRBD(RBD):
 
         ``method="delta"`` (the default) linearises the quantity in the
         inputs' parameters: ``Var(Q) ~ sum_k g_k^T Sigma_k g_k``, ``g_k``
-        its gradient in input ``k``'s parameters (central differences of
-        the exact quantity, with the parameters moved by ``rel_step`` of
-        themselves) and ``Sigma_k`` their covariance: a fit's (surpyval's
+        its slopes in input ``k``'s parameters (those that differences of
+        the exact quantity settle on, as ``parameter_sensitivity`` takes
+        them) and ``Sigma_k`` their covariance: a fit's (surpyval's
         ``covariance()``) for ``"fit"``, or the variances of the distributions
         given. The inputs are independent, so each one's part is its own
         term and the shares add up to 1. A list of models has no
@@ -2459,8 +2459,10 @@ class NonRepairableRBD(RBD):
             Sobol sequence, each from dimensions of its own, which shrinks
             the indices' sampling error for the same number of draws.
         rel_step : float, optional
-            With ``method="delta"``, the parameters' step, as a fraction of
-            each (one-sided at a bound of its range), by default ``1e-4``.
+            With ``method="delta"``, the first and largest change of each
+            parameter, as a share of its size (its value, or its standard
+            deviation where that is more), by default 0.01. The shares do
+            not turn on it.
         upper_bound : float, optional
             For ``"bx_life"`` and ``"time_to_reliability"``, as for
             ``time_to_reliability``.
@@ -2512,57 +2514,9 @@ class NonRepairableRBD(RBD):
             ccf_specs[i][0] for i in sorted(ccf_specs)
         ]
         if method == "delta":
-            parts = []
-            configurations: List[Tuple[int, Any]] = [(-1, None)]
-            varied = []
-
-            def vary():
-                for key, members, spec in sources:
-                    label = input_label("node", members)
-                    model = self.reliabilities[members[0]]
-                    varied.append(varied_parameters(model, spec, label))
-
-            gathered(vary)
-            for i in sorted(ccf_specs):
-                varied.append(
-                    varied_ccf_parameters(self.ccf_groups[i], ccf_specs[i][1])
-                )
-            # Each input's parameters, each moved up and down (or one way
-            # at a bound): one configuration of the models for each.
-            steps = []
-            for k, (positions, values, _, bounds) in enumerate(varied):
-                for j, (centre, (lower, upper)) in enumerate(
-                    zip(values, bounds)
-                ):
-                    h = rel_step * max(abs(float(centre)), 1e-8)
-                    up, down = centre + h, centre - h
-                    if upper is not None and up >= upper:
-                        up = centre
-                    if lower is not None and down <= lower:
-                        down = centre
-                    steps.append((k, j, up, down))
-                    configurations += [(k, (j, up)), (k, (j, down))]
-            drawn, drawn_groups = self._configured_models(
-                sources, ccf_specs, varied, configurations
+            parts = self._delta_parts(
+                of, value, sources, ccf_specs, rel_step, upper_bound
             )
-            samples = self._quantity_samples(
-                of,
-                value,
-                drawn,
-                drawn_groups,
-                len(configurations),
-                upper_bound,
-            )
-            samples = samples.reshape(len(configurations), -1)
-            gradients = [
-                np.zeros((len(values), samples.shape[1]))
-                for _, values, _, _ in varied
-            ]
-            for s, (k, j, up, down) in enumerate(steps):
-                rise = samples[1 + 2 * s] - samples[2 + 2 * s]
-                gradients[k][j] = rise / (up - down)
-            for (_, _, covariance, _), g in zip(varied, gradients):
-                parts.append(np.einsum("it,ij,jt->t", g, covariance, g))
             variance = np.sum(parts, axis=0)
             with np.errstate(divide="ignore", invalid="ignore"):
                 shares = [
@@ -2631,6 +2585,82 @@ class NonRepairableRBD(RBD):
             raise ValueError("target reliability must be in (0, 1).")
         return float(x)
 
+    def _delta_parts(
+        self, of, value, sources, ccf_specs, rel_step, upper_bound
+    ) -> List[np.ndarray]:
+        """Each input's part of the variance of ``uncertainty_importance``'s
+        quantity by the delta method: ``g^T Sigma g``, ``g`` the quantity's
+        slopes in the input's parameters (``_slopes.settled_slope``) and
+        ``Sigma`` their covariance."""
+        first = _slopes.first_step(rel_step)
+        # Each input's key, its parameters' names, and what varies of them.
+        inputs = []
+
+        def vary():
+            for key, members, spec in sources:
+                label = input_label("node", members)
+                model = self.reliabilities[members[0]]
+                varied = varied_parameters(model, spec, label)
+                names = model_values(model)[0]
+                inputs.append((key, [names[p] for p in varied[0]], varied))
+
+        gathered(vary)
+        for i in sorted(ccf_specs):
+            key, spec = ccf_specs[i]
+            varied = varied_ccf_parameters(self.ccf_groups[i], spec)
+            inputs.append((key, [f"ccf_{name}" for name in varied[0]], varied))
+
+        def quantity(move, rare) -> np.ndarray:
+            """The quantity with one parameter moved (see
+            ``_configured_models``): a reliability as what it is short of 1
+            at the times it is ``rare``, whose slopes keep their digits (and
+            differ in their sign alone)."""
+            drawn, drawn_groups = self._configured_models(
+                sources, ccf_specs, [varied for *_, varied in inputs], [move]
+            )
+            if of != "sf":
+                return self._quantity_samples(
+                    of, value, drawn, drawn_groups, 1, upper_bound
+                ).ravel()
+            out = np.empty(len(value))
+            for side, those in ("ff", rare), ("sf", ~rare):
+                if those.any():
+                    out[those] = self._quantity_samples(
+                        side, value[those], drawn, drawn_groups, 1
+                    )[0]
+            return out
+
+        rare = np.zeros(np.size(value), dtype=bool)
+        base = quantity((-1, None), rare)
+        if of == "sf":
+            rare = base > 0.5
+            base = quantity((-1, None), rare)
+
+        def slope(k: int, j: int) -> np.ndarray:
+            """The quantity's in parameter ``j`` of input ``k``."""
+            _, values, covariance, bounds = inputs[k][-1]
+            ((low, high),) = _sensitivity._model_bounds([bounds[j]])
+
+            def at(v):
+                if not low < v < high:
+                    return None
+                try:
+                    return quantity((k, (j, v)), rare)
+                except ValueError:
+                    return None
+
+            centre = float(values[j])
+            size = max(abs(centre), math.sqrt(covariance[j, j])) or 1.0
+            return _slopes.settled_slope(at, centre, size, base, first)
+
+        report, parts = {}, []
+        for k, (key, names, (_, _, covariance, _)) in enumerate(inputs):
+            g = np.array([slope(k, j) for j in range(len(names))])
+            report[key] = dict(zip(names, g))
+            parts.append(np.einsum("it,ij,jt->t", g, covariance, g))
+        _slopes.warn_undefined(report, value if of == "sf" else None)
+        return parts
+
     def _configured_models(self, sources, ccf_specs, varied, configurations):
         """The models of each configuration of the delta method: all
         nominal (``(-1, None)``), or input ``k``'s parameter ``j`` moved to
@@ -2642,7 +2672,7 @@ class NonRepairableRBD(RBD):
         for k, (_, members, _) in enumerate(sources):
             model = self.reliabilities[members[0]]
             positions = varied[k][0]
-            values = model_values(model)
+            values = model_values(model)[1]
             label = input_label("node", members)
             models = []
             for which, move in configurations:
@@ -5333,8 +5363,9 @@ class NonRepairableRBD(RBD):
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times each parameter's "
-            "derivative, by differences (composite nodes are left out)."
+            "The exact Birnbaum importance times the slope of the node's own "
+            "probability in each parameter, by differences (composite nodes "
+            "are left out)."
             + (
                 " A common-cause group's parameters, and its model's, by "
                 "differences of the exact system reliability."
@@ -5479,10 +5510,9 @@ class NonRepairableRBD(RBD):
         )
         out["uncertainty_importance"] = built(
             r.NUMERICAL,
-            "The delta method: the exact quantity's derivative in each "
-            "uncertain parameter, by central differences, with their "
-            "covariance (method='sobol' estimates Sobol indices from draws "
-            "instead)."
+            "The delta method: the exact quantity's slope in each uncertain "
+            "parameter, by differences, with their covariance "
+            "(method='sobol' estimates Sobol indices from draws instead)."
             + groups_drawn
             + (
                 " The delta method refuses a Bayesian block, which has a "
@@ -8431,8 +8461,9 @@ class NonRepairableRBD(RBD):
             Nodes to treat as failed (reliability 0), by default none.
         rel_step : float, optional
             The first and largest change of each parameter, as a share of
-            its size (its value; 1 for the log of a time, or for one at
-            0), by default 0.01. The slopes do not turn on it.
+            its size (its value; 1 for the log of a time; for one at 0 the
+            end of its range, or 1), by default 0.01. The slopes do not
+            turn on it.
 
         Returns
         -------
@@ -8729,7 +8760,7 @@ class NonRepairableRBD(RBD):
         kind: str = "failure",
         improving: bool = False,
         groups: Optional[Mapping[Hashable, Collection[Hashable]]] = None,
-        rel_step: float = 1e-5,
+        rel_step: Optional[float] = None,
     ) -> Dict[Any, Union[float, np.ndarray]]:
         """Each node's (or parameter's) share of the change in the system
         reliability when they all change together: the differential
@@ -8795,8 +8826,7 @@ class NonRepairableRBD(RBD):
             ``{name: keys}``: each group's share, the sum of its keys'
             (nodes, or ``(node, parameter)`` pairs), instead of each key's.
         rel_step : float, optional
-            The parameters' finite-difference step, as for
-            ``parameter_sensitivity``.
+            The parameters' first step, as for ``parameter_sensitivity``.
 
         Returns
         -------

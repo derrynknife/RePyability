@@ -1485,15 +1485,17 @@ def rebuilt_by_surpyval(model) -> bool:
     return True
 
 
-def model_values(model) -> np.ndarray:
-    """A parametric node model's parameters, in the order
-    ``varied_parameters`` gives their positions and ``moved_model``
-    takes them."""
-    if rebuilt_by_surpyval(model):
-        return np.asarray(_redrawable(model, "").params, dtype=float)
-    spec = parametric_spec(model) or markov_spec(model)
+def model_values(model) -> Tuple[List[str], np.ndarray]:
+    """The names and the values of a parametric node model's parameters, in
+    the order ``varied_parameters`` gives their positions and
+    ``moved_model`` takes them."""
+    spec = (
+        _redrawable(model, "")
+        if rebuilt_by_surpyval(model)
+        else parametric_spec(model) or markov_spec(model)
+    )
     assert spec is not None  # a varied model is parametric
-    return np.asarray(spec.params, dtype=float)
+    return list(spec.names), np.asarray(spec.params, dtype=float)
 
 
 def moved_model(model, values, label: str):
