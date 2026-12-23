@@ -1,6 +1,6 @@
 """Components at one of several levels, which wear before they fail: what a
-fault tree's level gates ask of them. Every state is counted, a component at
-each of its levels in turn."""
+fault tree's level gates ask of them, and what a network of them carries.
+Every state is counted, a component at each of its levels in turn."""
 
 import functools
 import itertools
@@ -10,8 +10,13 @@ from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 
-from repyability import DegradingNode, FaultTree, MarkovComponent
-from repyability.tests.accuracy import fault_trees, repairable, shared
+from repyability import DegradingNode, FaultTree, MarkovComponent, Network
+from repyability.tests.accuracy import (
+    fault_trees,
+    networks,
+    repairable,
+    shared,
+)
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.diagrams import ended, rows
 from repyability.tests.accuracy.standard import Answer, drawn, problem
@@ -441,30 +446,43 @@ class OverTime:
         """Every component's state, and how often the top begins and how
         long it lasts."""
 
-        def moves(state):
-            for i, (name, part) in enumerate(self.parts.items()):
-                for rate, new, after in part.moves(state[i]):
-                    then = (*state[:i], after, *state[i + 1 :])
-                    # One repaired is at its best, if only for an instant.
-                    best = {name: part.levels[0]} if new else {}
-                    begins = self.on(then) and not self.on(state, **best)
-                    yield rate, then, {"failures": float(begins)}
+        def begins(state, then, name, new):
+            # One repaired is at its best, if only for an instant.
+            best = {name: self.parts[name].levels[0]} if new else {}
+            return {
+                "failures": float(self.on(then) and not self.on(state, **best))
+            }
 
-        start, begun = {}, 0.0
-        for each in itertools.product(
-            *(p.begins() for p in self.parts.values())
-        ):
-            chance, state = math.prod(c for c, _ in each), tuple(
-                s for _, s in each
-            )
-            start[state] = start.get(state, 0.0) + chance
-            begun += chance * self.on(state)
+        start = together(self.parts)
         return Chain(
             start,
-            moves,
+            moved(self.parts, begins),
             lambda state: {"downtime": float(self.on(state))},
-            begun={"failures": begun},
+            begun={"failures": sum(p for s, p in start.items() if self.on(s))},
         )
+
+
+def together(parts) -> Dict[tuple, float]:
+    """The chance of each state of all the ``parts`` at the start."""
+    start: Dict[tuple, float] = {}
+    for each in itertools.product(*(p.begins() for p in parts.values())):
+        state = tuple(s for _, s in each)
+        chance = math.prod(c for c, _ in each)
+        start[state] = start.get(state, 0.0) + chance
+    return start
+
+
+def moved(parts, counts=lambda *change: {}):
+    """How the ``parts`` change by themselves, for a ``Chain``: each change
+    is one part's, and counts ``counts(state, then, name, new)``."""
+
+    def moves(state):
+        for i, (name, part) in enumerate(parts.items()):
+            for rate, new, after in part.moves(state[i]):
+                then = (*state[:i], after, *state[i + 1 :])
+                yield rate, then, counts(state, then, name, new)
+
+    return moves
 
 
 def some_stages(rng, mean, repaired=True) -> Worn:
@@ -561,3 +579,224 @@ def levels_until_the_top(rng):
         SAID + "sf", lambda: asked.sf(t), at.probability(system.working)
     )
     yield Answer(SAID + "mean", asked.mean, ended(chain, system.working))
+
+
+SAYS = "Network."
+
+
+@problem(
+    "published: the bridge of S. Zhang, Y. Huang, G. Bai and J. Tao, 'A New "
+    "Method for Reliability Evaluation of Two-Terminal Multistate Networks "
+    "in Terms of d-minimal cuts', Proceedings of the 33rd European Safety "
+    "and Reliability Conference, 2023, Figure 1 and Table 1; what it "
+    "carries from H. George-Williams, E. Patelli and M. Lee, 'Reliability & "
+    "Performance Analysis of Multi-State Systems Based on Analytical Load "
+    "Flow Considerations', ESREL 2016, section 5.1.2"
+)
+def a_bridge_of_levels():
+    """Six pipes between four nodes, each at up to four levels: how likely
+    each amount is to get through (the least likely is printed to three
+    figures, and is left out), three of them or more, and the mean."""
+    pipes = {
+        "e1": ("s", 1, {0: 0.05, 1: 0.10, 2: 0.25, 3: 0.60}),
+        "e2": (1, "t", {0: 0.10, 1: 0.30, 2: 0.60}),
+        "e3": (2, 1, {0: 0.10, 1: 0.90}),
+        "e4": (1, 2, {0: 0.10, 1: 0.90}),
+        "e5": ("s", 2, {0: 0.10, 1: 0.90}),
+        "e6": (2, "t", {0: 0.05, 1: 0.25, 2: 0.70}),
+    }
+    flow = Network(pipes, "s", "t", directed=True).capacity_distribution()
+    printed = {1.0: 0.1058, 2.0: 0.2717, 3.0: 0.4073, 4.0: 0.2041}
+    said = SAYS + "capacity_distribution "
+    yield Answer(
+        said + "probabilities",
+        lambda: [flow.probabilities[flow.levels == x].sum() for x in printed],
+        [*printed.values()],
+    )
+    yield Answer(said + "meets", lambda: flow.meets(3), 0.6114)
+    yield Answer(said + "mean", lambda: flow.mean, 2.6875)
+
+
+@dataclass
+class Carrying:
+    """What a network carries between its terminals, its parts each at one
+    of their ``levels``."""
+
+    joined: networks.Joined
+    levels: Dict[str, Tuple[float, ...]]
+
+    @functools.cached_property
+    def states(self):
+        """Every state, ``(each part's level, what it carries)``."""
+        return [
+            (at, self.carries(at))
+            for at in itertools.product(*self.levels.values())
+        ]
+
+    @functools.cached_property
+    def carries(self):
+        """What the parts carry at the levels given."""
+
+        def most(levels):
+            at = {x: level for x, level in zip(self.levels, levels) if level}
+            return self.joined.carries(at, at)
+
+        return functools.cache(most)
+
+    def chances(self, each):
+        """The chance of each amount, each part at each of its levels with
+        the chances ``each`` gives it."""
+        found: dict = {}
+        for at, amount in self.states:
+            chance = math.prod(each[x][v] for x, v in zip(self.levels, at))
+            found[amount] = found.get(amount, 0.0) + chance
+        return found
+
+    def importance(self, each, demand):
+        """By part and level, the chance that the others leave it to the
+        part: the ``demand`` met with it a level better, and not with it
+        there."""
+        found = {}
+        for i, (name, levels) in enumerate(self.levels.items()):
+            for better, level in zip(levels, levels[1:]):
+                found[name, level] = 0.0 + sum(
+                    math.prod(
+                        each[x][v]
+                        for x, v in zip(self.levels, at)
+                        if x != name
+                    )
+                    for at, amount in self.states
+                    if at[i] == level
+                    and amount < demand
+                    and self.carries((*at[:i], better, *at[i + 1 :])) >= demand
+                )
+        return found
+
+    def a_demand(self, rng) -> float:
+        """One that the network can meet."""
+        return float(rng.uniform(1, max(x for _, x in self.states)))
+
+    def answers(self, network, demand, each, *x):
+        """What each level does to a ``demand``, at ``x``."""
+        right = self.importance(each, demand)
+        yield Answer(
+            SAYS + "capacity_importance",
+            rows(right, network.capacity_importance, demand, *x),
+            [value + 0 * np.asarray(*x or [0.0]) for value in right.values()],
+        )
+
+
+@drawn(HOW)
+def what_a_network_carries(rng):
+    """Links and nodes at up to four levels, given by the chance of each, or
+    by the chance of having failed and what they carry while they work: how
+    much gets through, and what each level does to a demand."""
+    joined = networks.a_network(rng, most=5, two=True)
+    system = Carrying(
+        joined, {part: some_levels(rng) for part in joined.parts}
+    )
+    each, given, carries = {}, {}, {}
+    for part, levels in system.levels.items():
+        worse = 10 ** rng.uniform(-6, -0.5, len(levels) - 1) / len(levels)
+        each[part] = dict(zip(levels, (1 - worse.sum(), *worse)))
+        given[part] = each[part]
+        if rng.random() < 0.5:
+            given[part] = failed = float(worse[-1])
+            carries[part] = {
+                level: chance / (1 - failed)
+                for level, chance in each[part].items()
+                if level
+            }
+    network = joined.given(given, capacity=carries)
+    demand = system.a_demand(rng)
+    yield from networks.flows(
+        SAYS + "capacity_distribution",
+        network.capacity_distribution,
+        system.chances(each),
+        demand,
+    )
+    yield from system.answers(network, demand, each)
+
+
+@drawn(CHAIN)
+def a_network_over_time(rng):
+    """Links and nodes that wear through stages, or move from state to
+    state, beside some that only work or have failed, all repaired or none:
+    how much gets through over time, over a window and in the long run, and
+    what each level does to a demand by then."""
+    joined = networks.a_network(rng, most=4, two=True)
+    mean, step = shared.a_mean(rng), 1 / 16
+    repaired, parts = bool(rng.random() < 0.7), {}
+    for i, name in enumerate(rng.permutation(joined.parts)):
+        kind = some_stages if i == 0 and rng.random() < 0.6 else some_moves
+        parts[str(name)] = kind(rng, mean, repaired=repaired)
+        if i > 1:
+            life = repairable.a_time(rng, mean, 2)
+            mend = repairable.a_time(rng, mean * 10 ** rng.uniform(-4, -1), 1)
+            level = some_levels(rng)[0]
+            parts[str(name)] = Worn(
+                ((level, life),), mend if repaired else None
+            )
+    network = joined.given(
+        {name: part.given() for name, part in parts.items()},
+        capacity={
+            name: part.levels[0]
+            for name, part in parts.items()
+            if isinstance(part, Worn) and len(part.stages) == 1
+        },
+    )
+    system = Carrying(joined, {n: part.levels for n, part in parts.items()})
+
+    def amount(state):
+        at = zip(parts.values(), state)
+        return system.carries(tuple(part.at(now) for part, now in at))
+
+    chain = Chain(
+        together(parts), moved(parts), lambda state: {amount(state): 1.0}
+    )
+    amounts = sorted({amount(state) for state in chain.states})
+    steps, demand = drawn_times(rng, mean, step), system.a_demand(rng)
+    at, t = chain.follow(steps, step), steps * step
+
+    def each(share):
+        """The chance of each level of each part, ``share(holds)`` that of
+        the states that ``holds`` is true of."""
+        return {
+            name: {
+                level: share(lambda s: part.at(s[i]) == level)
+                for level in part.levels
+            }
+            for i, (name, part) in enumerate(parts.items())
+        }
+
+    yield from networks.flows(
+        SAYS + ("point_capacity" if repaired else "capacity_distribution"),
+        lambda: (
+            network.point_capacity(t)
+            if repaired
+            else network.capacity_distribution(t)
+        ),
+        {x: at.probability(lambda s: amount(s) == x) for x in amounts},
+        demand,
+    )
+    yield from system.answers(network, demand, each(at.probability), t)
+    if not repaired:
+        return
+    yield from networks.flows(
+        SAYS + "mission_capacity",
+        lambda: network.mission_capacity(t),
+        {x: at.count(x) / t for x in amounts},
+        demand,
+    )
+    ever = chain.long_run()
+    yield from networks.flows(
+        SAYS + "capacity_distribution",
+        network.capacity_distribution,
+        {x: ever[x] for x in amounts},
+        demand,
+    )
+    yield from system.answers(
+        network,
+        demand,
+        each(lambda holds: sum(ever[s] for s in chain.states if holds(s))),
+    )
