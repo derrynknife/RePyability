@@ -638,6 +638,25 @@ def _planned_before(edge: float, first: float, T: float) -> int:
     return max(int(math.ceil((edge - first) / T - _ROUND)), 0)
 
 
+def past_due(plan: _Plan, times, stood) -> np.ndarray:
+    """The ends to give windows that end at ``times`` on the part's clock,
+    those it has ``stood`` at since before the window's end just past a
+    planned replacement due there: it was done as the clock stopped, in the
+    window, where one due as a window ends is in the next."""
+    if plan.policy == CALENDAR:
+        from repyability.maintenance._window_calendar import grid_step
+
+        return np.where(
+            stood, times + _ROUND * grid_step(plan.calendar), times
+        )
+    if math.isinf(plan.every):
+        return times
+    since = plan.age if plan.since is None else plan.since
+    intervals = (times + since) / plan.every
+    due = np.abs(intervals - np.rint(intervals)) <= _ROUND
+    return np.where(stood & due, times + 2.0 * _ROUND * plan.every, times)
+
+
 # -- run to failure and age replacement ---------------------------------------
 
 

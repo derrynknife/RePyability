@@ -5915,7 +5915,8 @@ class CrewStates(_ResultMapping):
     With fewer repair crews than jobs, a failed component may wait for a
     crew, so the components no longer fail and recover independently. The
     long-run values then come from a Markov chain whose states say which
-    components are up and which jobs are waiting. In each state each
+    components are up and which jobs are waiting (and, where the crews
+    have a delay before they start, how far each has come). In each state each
     component the crews serve is either up (1) or down (0). A long-run
     value is the average of its value in each state, weighed by the
     states' ``probabilities``: a node's long-run availability is
@@ -7119,9 +7120,11 @@ class ProgrammeSpares(_ResultMapping):
 
     Attributes
     ----------
-    starts, ends : numpy.ndarray
-        The periods: each from its start up to its end. A mission's parts
-        count in the period it is due in.
+    starts : numpy.ndarray
+        When each period starts.
+    ends : numpy.ndarray
+        When each ends. A mission's parts count in the period it is due in,
+        and one due at a period's end is in the next.
     used : dict
         The expected number of units used, over the fleet.
     failures : dict
@@ -7186,8 +7189,10 @@ class ProgrammeResult(_ResultMapping):
 
     Attributes
     ----------
-    starts, ends : numpy.ndarray
-        The periods: each from its start up to its end.
+    starts : numpy.ndarray
+        When each period starts.
+    ends : numpy.ndarray
+        When each ends.
     demanded : int or numpy.ndarray
         The missions that fall due.
     flown : float or numpy.ndarray

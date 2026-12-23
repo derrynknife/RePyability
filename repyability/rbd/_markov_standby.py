@@ -227,26 +227,28 @@ class MarkovStandbySurvival:
             bit += 1
         return out
 
-    def _both(self, x) -> Tuple[np.ndarray, np.ndarray]:
-        """The survival and failure probabilities at ``x``."""
+    def states(self, x) -> np.ndarray:
+        """The probability of each state (the failed one last) at ``x``,
+        along a last axis."""
         t = np.asarray(x, dtype=float)
         flat = t.ravel()
-        sf = np.ones(flat.shape)
-        ff = np.zeros(flat.shape)
-        sf[np.isnan(flat)] = ff[np.isnan(flat)] = np.nan
-        sf[flat == np.inf], ff[flat == np.inf] = 0.0, 1.0
+        p = np.zeros((flat.size, self._states + 1))
+        p[flat <= 0.0, 0] = p[flat == np.inf, -1] = 1.0
+        p[np.isnan(flat)] = np.nan
         inside = np.isfinite(flat) & (flat > 0.0)
         if inside.any():
-            p = self._distribution(flat[inside])
-            sf[inside] = np.clip(p[:, :-1].sum(axis=1), 0.0, 1.0)
-            ff[inside] = np.clip(p[:, -1], 0.0, 1.0)
-        return sf.reshape(t.shape), ff.reshape(t.shape)
+            p[inside] = self._distribution(flat[inside])
+        return p.reshape(*t.shape, self._states + 1)
 
     def sf(self, x, *args, **kwargs):
-        return self._both(x)[0]
+        return np.clip(self.states(x)[..., :-1].sum(axis=-1), 0.0, 1.0)
 
     def ff(self, x, *args, **kwargs):
-        return self._both(x)[1]
+        return np.clip(self.states(x)[..., -1], 0.0, 1.0)
+
+    def df(self, x):
+        """How fast the chain moves to the failed state."""
+        return self.states(x)[..., :-1] @ self._Q[:-1, -1]
 
     def mean(self, *args, **kwargs) -> float:
         """The expected time to absorption from the start."""

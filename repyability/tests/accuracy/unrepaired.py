@@ -413,6 +413,13 @@ def drawn_times(rng, longest, count=6, first=1e-4, last=100.0) -> np.ndarray:
     return longest * np.sort(np.exp(few))
 
 
+def slopes_beside(slopes, value, share=1e-9) -> np.ndarray:
+    """What ``slopes`` are measured by: each by itself, or by a ``share`` of
+    the ``value`` it is a slope of where that is more, as it comes of the
+    difference of two such values."""
+    return np.maximum(np.abs(slopes), share * np.abs(value))
+
+
 @dataclass
 class Diagram:
     """A diagram from ``"s"`` to ``"t"``: its ``edges``, its ``votes``
@@ -681,6 +688,19 @@ def by_shared_cause(members, shares, p, q, how) -> Dict[frozenset, Any]:
     return found
 
 
+def shares(each: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Points of ``(0, 1)`` and what each stands for (rows, one for each of
+    their cells): Gauss and Legendre's in cells ``each`` long in the
+    logarithm, and longer far below 1."""
+    below = [*np.arange(0.0, 32.0, each)]
+    while below[-1] < 280.0:
+        below.append(below[-1] * (1 + each / 4))
+    edges = -np.array(below[::-1])
+    half = np.diff(edges) / 2
+    points = np.exp((edges[:-1] + half)[:, None] + half[:, None] * NODES)
+    return points, half[:, None] * HEIGHTS * points
+
+
 def area(f, marks, ends=False, tolerance=1e-9):
     """The integral of ``f`` (of an array of times, its values a row for
     each) from the first of ``marks`` to the last, which start its pieces.
@@ -698,14 +718,7 @@ def area(f, marks, ends=False, tolerance=1e-9):
         ]
 
     def total(each: float):
-        below = [*np.arange(0.0, 32.0, each)]
-        while below[-1] < 280.0:
-            below.append(below[-1] * (1 + each / 4))
-        edges = -np.array(below[::-1])
-        half = np.diff(edges) / 2
-        u = (edges[:-1] + half)[:, None] + half[:, None] * NODES
-        since = np.exp(u).ravel()
-        weight = (half[:, None] * HEIGHTS).ravel() * since
+        since, weight = (x.ravel() for x in shares(each))
         found = 0.0
         for x, width in pieces:
             values = np.asarray(f(x + width * since))

@@ -273,11 +273,11 @@ def once_an_instant(times: np.ndarray, window: float):
     return np.unique(np.minimum(times, window), return_index=True)
 
 
-def on_the_clock(usage, unit: str, done_s: np.ndarray) -> np.ndarray:
+def on_the_clock(usage, unit: str, at_s: np.ndarray) -> np.ndarray:
     """The part's clock (what its meter has run since the forecast's start,
-    in ``unit``) at each time a task is done, ``done_s`` seconds from the
-    forecast's start."""
+    in ``unit``) as each time a task is done, or a period ends, comes,
+    ``at_s`` seconds from the forecast's start: a run that starts just then
+    starts on the part put in, or in the next period."""
     meter, scale = usage.reading(unit)
-    base = usage._at_s(meter, usage._start_s)
-    times = (usage._at_s(meter, usage._start_s + done_s) - base) / scale
-    return np.maximum(np.asarray(times, float).reshape(done_s.shape), 0.0)
+    ran = usage._since_start(meter, usage._start_s + at_s)
+    return np.maximum(np.reshape(ran / scale, at_s.shape), 0.0)
