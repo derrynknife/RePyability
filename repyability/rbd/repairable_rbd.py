@@ -4188,7 +4188,7 @@ class RepairableRBD(RBD):
           grid of ages, which converges to the time itself as the grid is
           refined. It is made finer, and the values extrapolated, until
           they agree to ``rtol``; an Erlang time (a gamma of whole shape)
-          has phases of its own and is exact. Times within a factor of 8
+          has phases of its own and is exact. Times within a factor of 2
           of each other share their chains. Each series factor of the
           structure is chained alone, so what limits it is the largest
           redundant part: two units that are not exponential, as a rule
