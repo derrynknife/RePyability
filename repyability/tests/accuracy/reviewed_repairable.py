@@ -42,7 +42,7 @@ from repyability.tests.accuracy.system_results import (
     followed,
     long_run,
 )
-from repyability.tests.accuracy.systems import Stages, Unit
+from repyability.tests.accuracy.systems import Stages, System, Unit
 
 HOW = repairable.HOW
 SAID = "RepairableRBD."
@@ -820,6 +820,19 @@ def a_switch_that_may_fail_and_two_crews():
     )
     diagram = Diagram([pair], ONE)
     yield from long_run(diagram.rbd(), diagram, {})
+
+
+@problem(HOW)
+def replacements_that_take_most_of_the_interval():
+    """A unit inspected every 400 hours and replaced, in just 300 hours, if
+    it is then more than 450 old: a new one is 100 old at the next."""
+    unit = Unit(
+        Stages(((1.0, 3, 3 / 900),)),
+        steady(1 / 50),
+        on_condition=(400, 450, 300),
+    )
+    system = System({"a": unit}, ONE)
+    yield from repairable.compared(system, [0, 500, 1250, 1500, 9000])
 
 
 # The ends of the range.
