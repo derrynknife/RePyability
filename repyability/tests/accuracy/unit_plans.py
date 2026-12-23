@@ -9,17 +9,18 @@ each unit put in (``tended``) or by its renewals (``lives``).
 
 import copy
 import functools
+import json
 import math
 import signal
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Dict
 
 import numpy as np
 import surpyval as surv
 from scipy import special, stats
 
-from repyability import NodeState, Timeline, ValueSchedule
+from repyability import NodeState, Timeline, ValueSchedule, value_plan
 from repyability.maintenance import (
     BlockPolicy,
     Inspection,
@@ -518,9 +519,9 @@ class Owned:
 
 def measured(right: np.ndarray) -> np.ndarray:
     """What the amounts of the periods are measured by: themselves, but one
-    with nothing in it, where the package takes two sums from each other, by
-    the last digits of them all."""
-    return np.maximum(np.abs(right), 1e-12 * np.abs(right).sum())
+    with next to nothing in it by the last digits of them all, which is as
+    well as the states followed here, or a sum less another, know it."""
+    return np.maximum(np.abs(right), 1e-9 * np.abs(right).sum())
 
 
 def lasting(life: Stages, age) -> np.ndarray:
@@ -750,154 +751,6 @@ def how_far_a_unit_s_worth_may_go(rng):
         lambda: ask().std,
         spread,
         standard_error=math.sqrt((fourth - spread**4) / runs) / (2 * spread),
-    )
-
-
-class AllDown:
-    """How long ``copies`` of a unit are all down at once, in a time
-    ``until``: each fails and is mended at constant rates, and all are up at
-    0. The chain of how many are down is followed at the pace of its fastest
-    state, whose changes come at random: of ``n`` of them, ``k`` of the
-    ``n + 1`` stretches between which are spent all down, those last a share
-    of the time that is a beta variable's (de Souza e Silva and Gail 1986)."""
-
-    def __init__(self, copies: int, fails: float, mends: float, until: float):
-        down = np.arange(copies + 1)
-        out, back = (copies - down) * fails, down * mends
-        pace = float((out + back).max())
-        steps = np.diag(1 - (out + back) / pace)
-        steps += np.diag(out[:-1] / pace, 1) + np.diag(back[1:] / pace, -1)
-        often = pace * until
-        most = int(often + 12 * math.sqrt(often) + 40)
-        # By how many stretches all down, and how many are down now.
-        now = np.zeros((most + 2, copies + 1))
-        now[0, 0] = 1.0
-        found = []
-        for n in range(most + 1):
-            weight = stats.poisson.pmf(n, often)
-            chance = now[: n + 2].sum(axis=1) * weight
-            k = np.flatnonzero(chance > 1e-15)
-            found.append((np.full(k.size, n), k, chance[k]))
-            now = now @ steps
-            now[1:, -1] = now[:-1, -1].copy()
-            now[0, -1] = 0.0
-        self.until = until
-        self.n, self.k, self.chance = map(np.concatenate, zip(*found))
-        share = self.k / (self.n + 1)
-        self.mean = until * float(self.chance @ share)
-        square = share * (self.k + 1) / (self.n + 2)
-        square = until**2 * float(self.chance @ square)
-        self.spread = math.sqrt(max(square - self.mean**2, 0.0))
-
-    def within(self, time: float) -> float:
-        """The chance that it is at most ``time`` in all."""
-        if time < 0 or time >= self.until:
-            return float(time >= self.until)
-        some, share = self.k > 0, time / self.until
-        k, n = self.k[some], self.n[some]
-        less = special.betainc(k, np.maximum(n + 1 - k, 1e-300), share)
-        return float(self.chance[~some].sum() + self.chance[some] @ less)
-
-    def bad(self, level: float) -> float:
-        """The time that it is within with the chance ``level``."""
-        low, high = 0.0, self.until
-        if self.within(0.0) >= level:
-            return 0.0
-        for _ in range(60):
-            middle = (low + high) / 2
-            low, high = (
-                (low, middle)
-                if self.within(middle) >= level
-                else (middle, high)
-            )
-        return high
-
-
-@drawn("closed form: how long a Markov chain is in one of its states")
-def what_to_spend_to_be_sure(rng):
-    """The copies of a unit to buy to be sure enough that a bad run is down
-    for no longer than a limit, and how bad it is with each."""
-    mean = float(1000 * 10 ** rng.uniform(-1, 2))
-    until = mean * float(10 ** rng.uniform(-0.3, 1))
-    fails, mends = 1 / mean, 1 / (mean * float(10 ** rng.uniform(-2.3, -0.3)))
-    level, runs = float(rng.choice([0.8, 0.9, 0.95])), 1000
-    noise = math.sqrt(level * (1 - level) / runs)
-    price, most = an_amount(rng), 3
-    each = [AllDown(c + 1, fails, mends, until) for c in range(most + 1)]
-    limit = each[int(rng.integers(most))].bad(level) or until / 1000
-    limit *= float(rng.uniform(0.3, 1.5))
-    plan = UnitPlan(
-        surv.Exponential.from_params([fails]),
-        surv.Exponential.from_params([mends]),
-    )
-    ask = functools.cache(
-        lambda: plan.least_spend_for_downtime(
-            until,
-            limit,
-            level=level,
-            redundancy={"unit": price},
-            max_units={"unit": most},
-            mc_samples=runs,
-            seed=1,
-        )
-    )
-    said = "UnitPlan.least_spend_for_downtime "
-
-    def by_design(measure):
-        """``measure`` of each design on the way, by its copies."""
-        found = [measure(d, each[d.copies["unit"]]) for d in ask().frontier]
-        return np.array(found)
-
-    def reached(design, truth):
-        near = 1e-9 * until
-        low, high = design.estimate - near, design.estimate + near
-        return np.clip(level, truth.within(low), truth.within(high))
-
-    yield Answer(
-        said + "estimate",
-        lambda: by_design(reached),
-        level,
-        standard_error=noise,
-    )
-
-    def surely(design, truth):
-        # (The bound is above the bad run by some 1.64 times the noise.)
-        return min(truth.within(design.bound + 1e-9 * until), level + noise)
-
-    yield Answer(
-        said + "bound",
-        lambda: by_design(surely),
-        level + noise,
-        standard_error=noise,
-    )
-    yield Answer(
-        said + "mean",
-        lambda: by_design(
-            lambda d, truth: (d.unplanned["mean_hours"] - truth.mean)
-            / (truth.spread + truth.mean + 1e-9 * until)
-        ),
-        0.0,
-        standard_error=1 / math.sqrt(runs),
-    )
-    met = [truth.within(limit) for truth in each]
-    clear = [c for c, chance in enumerate(met) if chance > level + 7 * noise]
-    if clear:
-        yield Answer(said + "met", lambda: ask().met, 1.0)
-
-        def spent():
-            """What its choice costs, if no less than the least."""
-            return price * max(ask().design.copies["unit"], clear[0])
-
-        yield Answer(said + "spend", spent, price * clear[0])
-    yield Answer(
-        said + "design",
-        lambda: (
-            min(met[ask().design.copies["unit"]], level)
-            if ask().met
-            else level
-        ),
-        level,
-        standard_error=noise,
     )
 
 
@@ -1144,3 +997,130 @@ def spread(kept: Kept, ends, count: str) -> np.ndarray:
     varies = kept.squares(ends, count) - kept.by_period(ends)[count] ** 2
     least = 1 / RUNS if "downtime" not in count else 0.0
     return np.sqrt(np.maximum(varies, 0.0) / RUNS + least**2)
+
+
+def as_data(options: dict) -> dict:
+    """A plan's options as a JSON document has them."""
+    found = {name: value for name, value in options.items() if value}
+    if "state" in found:
+        found["state"] = {
+            node: {
+                field.name: getattr(state, field.name)
+                for field in fields(state)
+                if getattr(state, field.name) != field.default
+            }
+            for node, state in found["state"].items()
+        }
+    earns = found.get("value_rate")
+    if isinstance(earns, ValueSchedule):
+        found["value_rate"] = {
+            "times": list(map(float, earns.times)),
+            "rates": list(map(float, earns.rates)),
+        }
+    return found
+
+
+@drawn("its states followed a step at a time (kept.Kept)")
+def a_plan_asked_for_in_writing(rng):
+    """What a plan is worth, how far that may go, how it has gone and how it
+    compares with another, asked for and answered as a JSON document."""
+    asked = str(
+        rng.choice(
+            [
+                "expected_npv",
+                "npv_distribution",
+                "plan_vs_actual",
+                "compare_npv",
+            ]
+        )
+    )
+    now, runs = 0, 300
+    if asked == "plan_vs_actual":
+        it = Logged(rng)
+        unit, now = it.unit, it.now
+    else:
+        unit = Owned(rng, recorded=asked != "expected_npv", logged=True)
+    inputs = {"horizon": unit.horizon, **as_data(unit.options())}
+    request = {"schema": 1, "analysis": asked, "inputs": inputs}
+    if asked == "plan_vs_actual":
+        inputs["timelines"] = {"unit": it.log.to_dict()}
+        inputs["now"] = now * unit.step
+        if "state" in inputs:
+            inputs["start_state"] = inputs.pop("state")
+    elif asked != "expected_npv":
+        inputs |= {"mc_samples": runs, "seed": 1}
+    request["diagram"] = unit.plan.to_dict()
+    dearer = float(rng.uniform(1.1, 3))
+    if asked == "compare_npv":
+        # The same plan, each repair of it dearer.
+        prices = replace(
+            unit.plan.prices, repair=dearer * unit.prices["repair"]
+        )
+        request["other"] = replace(unit.plan, prices=prices).to_dict()
+
+    def sent(request) -> dict:
+        """The answer to it, both as they are written and read."""
+        said = value_plan(json.loads(json.dumps(request)))
+        return json.loads(json.dumps(said))
+
+    ask = functools.cache(lambda: sent(request))
+
+    def told(*names):
+        found = ask()
+        if "refused" in found:
+            raise NotImplementedError(found["refused"]["reason"])
+        found = found["result"]
+        for name in names:
+            found = found[name]
+        return found
+
+    plan = unit.flows([unit.steps])
+
+    def net(flows) -> tuple:
+        """What they come to in all, and by the size of its parts."""
+        signs = {"value": 1, "salvage": 1}
+        each = [
+            signs.get(name, -1) * float(np.sum(amounts))
+            for name, amounts in flows.items()
+        ]
+        return math.fsum(each), math.fsum(map(abs, each))
+
+    worth, size = net(plan)
+    said, run = f"value_plan {asked}, ", None
+    dearest = max(unit.prices["repair"] + unit.prices["replace"], unit.price)
+    if asked == "expected_npv":
+        right = {"npv": worth}
+    elif asked == "npv_distribution":
+        right, run = {"mean": worth}, "samples"
+    elif asked == "plan_vs_actual":
+        before = unit.flows([now, unit.end])
+        gone = {name: before[name][0] for name in COMPARED}
+        rest = net({name: amounts[1:] for name, amounts in before.items()})
+        spent, left = net(it.spent([now])), net(it.to_come([unit.end]))
+        size += spent[1] + left[1]
+        right = {
+            "plan_npv": worth,
+            "change": spent[0] - net(gone)[0] + left[0] - rest[0],
+        }
+    else:
+        right, run = {"mean": plan["repair"][0] * (dearer - 1)}, "differences"
+        dearest = unit.prices["repair"] * (dearer - 1)
+
+    def of_runs(_) -> float:
+        """The standard error of their mean (one more of the dearest thing
+        in them all counted in)."""
+        return math.hypot(np.std(told(run)) / math.sqrt(runs), dearest / runs)
+
+    for field, value in right.items():
+        yield Answer(
+            said + field,
+            functools.partial(told, field),
+            value,
+            size=None if run else size,
+            standard_error=of_runs if run else None,
+        )
+    yield Answer(
+        said + "asked again",
+        lambda: float(bool(told()) and sent(ask()["request"]) == ask()),
+        1.0,
+    )
