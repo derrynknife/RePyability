@@ -3090,6 +3090,18 @@ class NonRepairableRBD(RBD):
 
         return sf, models
 
+    def _with_lives(self, lives: Mapping[Hashable, Any]) -> "NonRepairableRBD":
+        """This diagram built again with ``lives`` in place of the models
+        of the nodes they name, leaving out those it does not have; itself
+        where it has none of them."""
+        given = self._init_args
+        own = {n: m for n, m in lives.items() if n in given["reliabilities"]}
+        if not own:
+            return self
+        return type(self)(
+            **{**given, "reliabilities": {**given["reliabilities"], **own}}
+        )
+
     @staticmethod
     def _same_model(a, b) -> bool:
         """Whether two node models are the same: one object, the same

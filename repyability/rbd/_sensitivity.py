@@ -602,36 +602,12 @@ def _mission_levers(mission) -> List[_Lever]:
     from .ccf import parameter_bounds as ccf_parameter_bounds
     from .ccf import parameters as ccf_parameters
     from .ccf import with_parameters as with_ccf_parameters
-    from .non_repairable_rbd import NonRepairableRBD
 
     args = mission._init_args
-    drawn = "rbd" in args
-
-    def with_model(rbd, node, model):
-        given = rbd._init_args
-        if node not in given["reliabilities"]:
-            return rbd
-        return NonRepairableRBD(
-            **{
-                **given,
-                "reliabilities": {**given["reliabilities"], node: model},
-            }
-        )
-
-    def build_model(model, node, args) -> dict:
-        if drawn:
-            return {**args, "rbd": with_model(args["rbd"], node, model)}
-        made: Dict[int, Any] = {}
-        phases = []
-        for name, duration, rbd in args["phases"]:
-            if id(rbd) not in made:
-                made[id(rbd)] = with_model(rbd, node, model)
-            phases.append((name, duration, made[id(rbd)]))
-        return {**args, "phases": phases}
 
     def build_duration(value, j) -> dict:
         phases = list(args["phases"])
-        if drawn:
+        if "rbd" in args:
             phases[j] = dataclasses.replace(phases[j], duration=value)
         else:
             name, _, rbd = phases[j]
@@ -658,10 +634,10 @@ def _mission_levers(mission) -> List[_Lever]:
             ):
 
                 def build(v, moved=moved, member=member) -> dict:
-                    made = args
-                    for one in names if shared else (member,):
-                        made = build_model(moved(v), one, made)
-                    return made
+                    life = {"reliability": moved(v)}
+                    return mission._args_with(
+                        dict.fromkeys(names if shared else [member], life)
+                    )
 
                 key = names if shared else member
                 out.append(
@@ -673,7 +649,7 @@ def _mission_levers(mission) -> List[_Lever]:
                 model = with_ccf_parameters(group.model, {letter: v})
                 changed = list(groups)
                 changed[g] = CCFGroup(group.members, model)
-                return {**args, "ccf_groups": changed}
+                return mission._args_with({}, changed)
 
             out.append(
                 _Lever(
@@ -699,7 +675,7 @@ def _mission_levers(mission) -> List[_Lever]:
         ):
 
             def build(v, moved=moved, node=node) -> dict:
-                return build_model(moved(v), node, args)
+                return mission._args_with({node: {"reliability": moved(v)}})
 
             out.append(
                 _Lever(node, name, value, False, build, node, bounds, scale)
@@ -710,8 +686,9 @@ def _mission_levers(mission) -> List[_Lever]:
             ):
 
                 def build_repair(v, moved=moved, node=node) -> dict:
-                    repairs = {**args["repairability"], node: moved(v)}
-                    return {**args, "repairability": repairs}
+                    return mission._args_with(
+                        {node: {"repairability": moved(v)}}
+                    )
 
                 out.append(
                     _Lever(

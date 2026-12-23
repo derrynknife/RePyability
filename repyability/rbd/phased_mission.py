@@ -3611,6 +3611,56 @@ class PhasedMission:
             )
         return cls(args["phases"], groups, repairs)
 
+    def _args_with(
+        self,
+        specs: Mapping[Hashable, Mapping[str, Any]],
+        ccf_groups: Optional[list] = None,
+    ) -> Dict[str, Any]:
+        """This mission's arguments (see ``_init_args``) with some of its
+        models replaced. ``specs`` holds, by block, its new life
+        (``"reliability"``), for every phase's diagram that uses it (or
+        the one diagram of a mission drawn so), its new repair
+        (``"repairability"``), or both; and by ``(block, phase)``, the new
+        model the phase gives the block (``"reliability"``).
+        ``ccf_groups``: the common-cause groups, where they change."""
+        args = dict(self._init_args)
+        if ccf_groups is not None:
+            args["ccf_groups"] = ccf_groups
+        lives: Dict[Hashable, Any] = {}
+        repairs: Dict[Hashable, Any] = {}
+        in_phase: Dict[Hashable, Any] = {}
+        for name, spec in specs.items():
+            if "repairability" in spec:
+                repairs[name] = spec["repairability"]
+            if "reliability" in spec:
+                kept = lives if name in self._given else in_phase
+                kept[name] = spec["reliability"]
+        if repairs:
+            args["repairability"] = {**args["repairability"], **repairs}
+        if "rbd" not in args:
+            made = {id(r): r._with_lives(lives) for *_, r in args["phases"]}
+            args["phases"] = [
+                (name, duration, made[id(rbd)])
+                for name, duration, rbd in args["phases"]
+            ]
+            return args
+
+        def seen(phase: MissionPhase) -> MissionPhase:
+            own = {
+                node: dataclasses.replace(
+                    setting, model=in_phase[node, phase.name]
+                )
+                for node, setting in phase.blocks.items()
+                if (node, phase.name) in in_phase
+            }
+            if not own:
+                return phase
+            return dataclasses.replace(phase, blocks={**phase.blocks, **own})
+
+        args["rbd"] = args["rbd"]._with_lives(lives)
+        args["phases"] = [seen(phase) for phase in args["phases"]]
+        return args
+
     def _rebuilt(self, args: Dict[str, Any]) -> "PhasedMission":
         """This mission built again from ``args``, its arguments with some
         of the lives, repairs, groups' models or durations changed, for an
