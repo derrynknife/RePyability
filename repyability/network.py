@@ -217,6 +217,7 @@ _REPAIRED_OWN = frozenset(
         "failure_frequency",
         "expected_failures",
         "system_failure_frequency",
+        "vesely_rate",
     }
 )
 #: The analyses of a network of repaired elements that simulate it, or
@@ -1109,11 +1110,18 @@ class Network:
         if not self.is_repairable:
             if name not in _REPAIRED_OWN:
                 return
+            instead = (
+                "hf gives the rate at which they part at x if they are "
+                "still joined"
+                if name == "vesely_rate"
+                else "sf gives the probability that they are still joined "
+                "at x"
+            )
             raise Refused(
                 f"{name}() works on repaired elements, and this network "
                 "has none: once its terminals are parted they stay parted "
-                "(sf gives the probability that they are still joined at "
-                "x). Give the links, and the nodes that can fail, component "
+                f"({instead}). Give the links, and the nodes that can fail, "
+                "component "
                 "specs ('reliability' and 'repairability') to have them "
                 "repaired."
             )
@@ -1134,7 +1142,8 @@ class Network:
             "yet. Its values over time and in the long run are "
             "(point_availability, mission_availability, mean_availability, "
             "failure_frequency, expected_failures, "
-            "system_failure_frequency), and the importance measures at "
+            "system_failure_frequency, vesely_rate), and the importance "
+            "measures at "
             "its elements' availabilities at a time (importances)."
         )
 
@@ -3895,6 +3904,62 @@ class Network:
         self._refuse_repaired("system_failure_frequency")
         return float(self._repaired.system_failure_frequency())
 
+    def vesely_rate(self, t: Optional[ArrayLike] = None):
+        """How often the connection is lost per unit of time at ``t``, given
+        that the terminals are joined then (the Vesely rate, or conditional
+        failure intensity); with ``t`` left out, in the long run.
+
+        It is the failure frequency over the availability, ``lambda_V(t) =
+        w(t) / A(t)`` (see
+        [`failure_frequency`][repyability.Network.failure_frequency] and
+        [`point_availability`][repyability.Network.point_availability]), as
+        [`vesely_rate`][repyability.RepairableRBD.vesely_rate] gives a
+        diagram's, which says how it differs from a hazard rate.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, 0 or more: a number or an array. By default None: the
+            long-run rate.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Expected losses of the connection per unit of the time it
+            holds: a float for a number ``t`` (or none), an array for an
+            array.
+
+        Raises
+        ------
+        ValueError
+            If the network's elements are not repaired (a ``Refused``; its
+            hazard rate is ``hf``), or a time is negative.
+        NotImplementedError
+            If the network is too large to work out exactly; or in the long
+            run, if an element's life is not repaired.
+
+        Examples
+        --------
+        Two lines side by side, each failing at rate 0.1 and repaired at
+        rate 1: in the long run ``2 * 0.1**2 / (1 + 2 * 0.1)``.
+
+        >>> import surpyval as surv
+        >>> from repyability import Network
+        >>> E = surv.Exponential.from_params
+        >>> line = {"reliability": E([0.1]), "repairability": E([1.0])}
+        >>> net = Network(
+        ...     {"a": ("s", "t", line), "b": ("s", "t", line)}, "s", "t"
+        ... )
+        >>> round(net.vesely_rate(), 5), round(net.vesely_rate(1.0), 5)
+        (0.01667, 0.01144)
+        """
+        if t is None:
+            self._refuse_repaired("vesely_rate")
+            self._refuse_unrepaired("system_failure_frequency")
+            return self._repaired.vesely_rate()
+        times, shape = self._repaired_times(t, "vesely_rate")
+        return self._shaped(self._repaired.vesely_rate(x=times), shape)
+
     # ------------------------------------------------------------------
     # Simulation, and the first loss
     # ------------------------------------------------------------------
@@ -5227,6 +5292,12 @@ class Network:
                     "failure intensities",
                 )
             )
+        out["vesely_rate"] = dataclasses.replace(
+            out["failure_frequency"],
+            reason="The failure frequency over the availability; with t "
+            "left out, the long run, from system_failure_frequency. "
+            + out["failure_frequency"].reason,
+        )
 
     def _simulated_routes(self, out: dict) -> None:
         """The routes of a repaired network's simulation and first loss,

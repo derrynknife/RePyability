@@ -257,6 +257,7 @@ REPAIRABLE_CALLS = {
             "mean_unavailability",
             "node_availability",
             "system_failure_frequency",
+            "vesely_rate",
             "mean_time_between_failures",
             "mean_up_time",
             "mean_down_time",
@@ -556,6 +557,7 @@ NETWORK_CALLS = {
             "mission_unavailability",
             "failure_frequency",
             "expected_failures",
+            "vesely_rate",
         )
     },
     "mean_availability": lambda net: net.mean_availability(),
@@ -1785,6 +1787,7 @@ FAULT_TREE_CALLS = {
             "mean_unavailability",
             "failure_frequency",
             "expected_failures",
+            "vesely_rate",
         )
     },
     "system_failure_frequency": lambda tree: tree.system_failure_frequency(),

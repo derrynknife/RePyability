@@ -207,6 +207,7 @@ Which analyses each model type has (the method; — where it has none):
 | Unavailability (precise when small) | — | `mean_unavailability` | `mean_unavailability` | `mean_unavailability` | — | — |
 | Failure frequency, MTBF | — | `system_failure_frequency` | `system_failure_frequency` | `system_failure_frequency` | — | — |
 | Failure frequency at a time | — | `failure_frequency` | `failure_frequency` | `failure_frequency` | — | — |
+| Vesely rate (conditional failure intensity) | — | `vesely_rate` | `vesely_rate` | `vesely_rate` | — | — |
 | Mean up and down times | — | `mean_up_time` | — | — | — | — |
 | Expected failures and events in a window | — | `expected_events` | `expected_failures` | `expected_failures` | — | — |
 | Simulated availability (distribution) | — | `availability` | — | `availability` | — | — |

@@ -337,6 +337,7 @@ _REPAIRABLE_GIVES = frozenset(
         "failure_frequency",
         "expected_failures",
         "system_failure_frequency",
+        "vesely_rate",
         "to_repairable_rbd",
         "birnbaum_importance",
         "improvement_potential",
@@ -366,6 +367,7 @@ _REPAIRED_OWN = frozenset(
         "failure_frequency",
         "expected_failures",
         "system_failure_frequency",
+        "vesely_rate",
         "to_repairable_rbd",
     }
 )
@@ -382,6 +384,7 @@ _GROUPS_FOLLOWED = frozenset(
         "failure_frequency",
         "expected_failures",
         "system_failure_frequency",
+        "vesely_rate",
         "birnbaum_importance",
         "improvement_potential",
         "risk_achievement_worth",
@@ -397,7 +400,12 @@ _GROUPS_FOLLOWED = frozenset(
 #: The analyses of a tree of repaired events that need its events'
 #: failure intensities, and so a coherent tree (see ``failure_frequency``).
 _NEEDS_FREQUENCIES = frozenset(
-    {"failure_frequency", "expected_failures", "system_failure_frequency"}
+    {
+        "failure_frequency",
+        "expected_failures",
+        "system_failure_frequency",
+        "vesely_rate",
+    }
 )
 
 
@@ -1028,11 +1036,17 @@ class FaultTree:
         if not self.is_repairable:
             if name not in _REPAIRED_OWN:
                 return
+            instead = (
+                "hf gives its hazard rate, the rate at which it occurs at t "
+                "if it has not"
+                if name == "vesely_rate"
+                else "top_event_probability gives the probability that it "
+                "has occurred by t"
+            )
             raise Refused(
                 f"{name}() works on repaired or tested events, and this "
                 "tree has none: its top event, once it has occurred, stays "
-                "(top_event_probability gives the probability that it has "
-                "occurred by t). Give the events component specs "
+                f"({instead}). Give the events component specs "
                 "('reliability' and 'repairability') to have them repaired."
             )
         if name in _NEEDS_FREQUENCIES and not self.is_coherent:
@@ -2799,6 +2813,61 @@ class FaultTree:
         """
         self._refuse("system_failure_frequency")
         return float(self._repaired.system_failure_frequency())
+
+    def vesely_rate(self, t: Optional[ArrayLike] = None):
+        """How often the top event occurs per unit of time at ``t``, given
+        that it is not in effect then (the Vesely rate, or conditional
+        failure intensity); with ``t`` left out, in the long run.
+
+        It is the failure frequency over the probability that the top event
+        is not in effect, ``lambda_V(t) = w(t) / (1 - Q(t))`` (see
+        ``failure_frequency`` and ``point_unavailability``), as
+        [`vesely_rate`][repyability.RepairableRBD.vesely_rate] gives a
+        diagram's, which says how it differs from a hazard rate.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, 0 or more: a number or an array. By default None: the
+            long-run rate.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Expected occurrences per unit of the time the top event is not
+            in effect: a float for a number ``t`` (or none), an array for an
+            array.
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``; its
+            hazard rate is ``hf``), or a time is negative.
+        NotImplementedError
+            As for ``failure_frequency``; in the long run, as for
+            ``system_failure_frequency``.
+
+        Examples
+        --------
+        Two pumps that fail at rate 0.1 and are repaired at rate 1, the top
+        event both down: in the long run ``2 * 0.1**2 / (1 + 2 * 0.1)``.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> E = surv.Exponential.from_params
+        >>> pump = {"reliability": E([0.1]), "repairability": E([1.0])}
+        >>> tree = FaultTree(
+        ...     {"no flow": ("and", ["a", "b"])}, {"a": pump, "b": pump}
+        ... )
+        >>> round(tree.vesely_rate(), 5), round(tree.vesely_rate(1.0), 5)
+        (0.01667, 0.01144)
+        """
+        if t is None:
+            self._refuse("vesely_rate")
+            self._refuse_unrepaired("long run")
+            return self._repaired.vesely_rate()
+        times, shape = self._repaired_times(t, "vesely_rate")
+        return self._out(self._repaired.vesely_rate(x=times), shape)
 
     def occurs(self, events: Collection[Hashable]) -> bool:
         """Whether the top event occurs when exactly ``events`` have.
@@ -5072,6 +5141,14 @@ class FaultTree:
                 "failure intensities",
             )
             out[name] = route
+        if "vesely_rate" not in out:
+            out["vesely_rate"] = dataclasses.replace(
+                out["failure_frequency"],
+                reason="The failure frequency over the probability that the "
+                "top event is not in effect; with t left out, the long run, "
+                "from system_failure_frequency. "
+                + out["failure_frequency"].reason,
+            )
 
     def _grouped_routes(self, out: dict) -> None:
         """The routes of a tree of repaired events with common-cause

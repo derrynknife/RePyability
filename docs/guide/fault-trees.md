@@ -454,7 +454,10 @@ ISO/TR 12489, each event new at 0:
 - `failure_frequency(t)`, the top event's expected occurrences per unit
   time at `t`, `w(t) = Σ I_B^i(t) w_i(t)`, each event's failure intensity
   where it is critical; `expected_failures(t)`, its integral; and
-  `system_failure_frequency()`, its long-run value.
+  `system_failure_frequency()`, its long-run value;
+- `vesely_rate(t)`, the same given that the top event is not in effect at
+  `t`, `w(t) / (1 - Q(t))` (the conditional failure intensity), and with
+  `t` left out its long-run value.
 
 Here the pumps fail once in 1000 h and take 10 h to repair, and the
 valve's failures are hidden until its monthly test:
@@ -479,6 +482,8 @@ plant.mean_unavailability()         # -> 0.007263  in the long run
 plant.failure_frequency(700.0)      # -> 3.905e-05 occurrences per hour then
 plant.expected_failures(8760.0)     # -> 0.3443    in the first year
 plant.system_failure_frequency()    # -> 3.932e-05 in the long run
+plant.vesely_rate(700.0)            # -> 3.961e-05 of the plants with cooling at 700 h
+plant.vesely_rate()                 # -> 3.961e-05 in the long run
 ```
 
 Each event's probability of being down at `t` is worked out as a
@@ -491,6 +496,32 @@ digits. The importance measures at `t` read the same probabilities:
 ```python
 plant.birnbaum_importance(700.0)    # {'pump 1': 0.0098, 'pump 2': 0.0098, 'valve': 0.9999}
 ```
+
+These are the three numbers that Vesely and Narum's code KITT printed for a
+tree of repaired events (*PREP and KITT: Computer Codes for the Automatic
+Evaluation of a Fault Tree*, IN-1349, 1970). In its sample problem two sets of
+three parts fail and are repaired in exactly 100 hours, and the top event is
+two of either set down. At 100 hours page F26 gives 3.6739041e-5,
+7.3265025e-7 and 7.3267716e-7:
+
+```python
+def part(rate):
+    return {"reliability": E([rate]), "repairability": surv.ExactEventTime.from_params(100.0)}
+
+kitt = FaultTree(
+    {"top": ("or", ["first", "second"]),
+     "first": ("vote", 2, ["a", "b", "c"]),
+     "second": ("vote", 2, ["d", "e", "f"])},
+    {**dict.fromkeys("abc", part(3.5e-5)), **dict.fromkeys("def", part(2.6e-6))},
+)
+kitt.point_unavailability(100.0)    # -> 3.6739e-05
+kitt.failure_frequency(100.0)       # -> 7.3265e-07
+kitt.vesely_rate(100.0)             # -> 7.3268e-07
+```
+
+For how the Vesely rate differs from a hazard rate, and the names IEC 61703
+gives these, see [Repairable
+systems](repairable.md#how-often-it-fails-at-a-time-and-while-it-is-up-exact).
 
 The time to the top event (`sf`, `mean`, `bx_life`, ...) refuses such a
 tree: the top event does not stay. A tree with NOT gates gives `Q(t)` and

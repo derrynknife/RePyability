@@ -29,6 +29,7 @@ import numpy as np
 from repyability.rbd import (
     _ccf_groups,
     _curves,
+    _measures,
     _quadrature,
     _rates,
     _requirements,
@@ -68,6 +69,12 @@ from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
     pass
+
+
+#: How much further than the last time asked for the curves of a rate are
+#: followed, as a share of it: a few of their steps (each a 1024th of it at
+#: most), from which the rate just after a replacement at that time is read.
+_AHEAD = 2.0**-8
 
 
 class _Jumps(NamedTuple):
@@ -120,20 +127,59 @@ def failure_frequency(
     state,
 ):
     """See ``RepairableRBD.failure_frequency``."""
-    return _point(rbd, x, working_nodes, broken_nodes, "p", state, "intensity")
+    return _point(
+        rbd, x, working_nodes, broken_nodes, "p", state, "intensity", _AHEAD
+    )
+
+
+def vesely_rate(
+    rbd,
+    working_nodes: Optional[Collection[Hashable]],
+    broken_nodes: Optional[Collection[Hashable]],
+    *,
+    x,
+    state,
+):
+    """See ``RepairableRBD.vesely_rate``."""
+    held = (working_nodes, broken_nodes)
+    if x is None:
+        if state is not None:
+            raise ValueError(
+                "state is where the components start from, for the rate at "
+                "times: give them (x). The long-run rate does not depend on "
+                "it."
+            )
+        return float(
+            _measures.vesely_rate(
+                rbd.system_failure_frequency(*held),
+                rbd.mean_availability(*held),
+            )
+        )
+    with rbd._sharing_curves():
+        frequency, up = (
+            _point(rbd, x, *held, "p", state, value, _AHEAD)
+            for value in ("intensity", "at")
+        )
+    rate = _measures.vesely_rate(frequency, up)
+    return float(rate) if np.ndim(x) == 0 else rate
 
 
 def _point(
-    rbd, x, working_nodes, broken_nodes, method, state, value: str = "at"
+    rbd,
+    x,
+    working_nodes,
+    broken_nodes,
+    method,
+    state,
+    value: str = "at",
+    ahead: float = 0.0,
 ):
-    """The system's ``value`` at each time ``x`` (see ``_system_at``)."""
+    """The system's ``value`` at each time ``x`` (see ``_system_at``), its
+    curves followed past the last of them by ``ahead`` of it."""
     times = nonnegative_times(x)
     working_nodes, broken_nodes = rbd._held_nodes(working_nodes, broken_nodes)
     horizon = float(times.max()) if times.size else 0.0
-    if value == "intensity":
-        # A few of the curves' steps more (each a 1024th of it at most): the
-        # rate just after a replacement at the last time is read from them.
-        horizon *= 1.0 + 2.0**-8
+    horizon *= 1.0 + ahead
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, _, _ = _system_at(
         rbd, horizon, working_nodes, broken_nodes, method, states, value

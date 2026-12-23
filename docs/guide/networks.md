@@ -229,6 +229,7 @@ supply.mean_unavailability()         # -> 2.0289e-06   in the long run: 1.07 min
 supply.failure_frequency(1.0)        # -> 0.00035790   losses of the connection per year, then
 supply.expected_failures(10.0)       # -> 0.0035740    in the first ten years
 supply.system_failure_frequency()    # -> 0.00035790   in the long run: one every 2,794 years
+supply.vesely_rate(1.0)              # -> 0.00035790   the same of the time it is connected
 ```
 
 - **How.** Each element's probability of being down at a time is a
@@ -241,7 +242,10 @@ supply.system_failure_frequency()    # -> 0.00035790   in the long run: one ever
 - **How often.** A link's failure cuts the load off when the link is
   critical then, so the frequency is each link's failure intensity times
   its Birnbaum importance, summed; `expected_failures(t)` is its integral
-  and `system_failure_frequency()` its long-run value.
+  and `system_failure_frequency()` its long-run value. `vesely_rate(t)` is
+  the frequency over the availability, the rate of losses given that the
+  load is connected at `t` (with `t` left out, in the long run), which here
+  is all but always.
 - **Any connection.** Several terminals, all of them and directed links
   work the same way.
 - **Importance.** The measures made of the elements' probabilities

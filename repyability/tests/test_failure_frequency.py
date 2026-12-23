@@ -13,6 +13,7 @@ from repyability import (
     FaultTree,
     Network,
     NodeState,
+    NonRepairableRBD,
     RepairableRBD,
 )
 from repyability.tests.accuracy.chain import Chain
@@ -67,11 +68,12 @@ def test_a_part_that_wears_against_its_stages(stages, repair):
         np.testing.assert_allclose(given, w, rtol=2e-6, atol=1e-16)
 
 
-@pytest.mark.parametrize("shape", [0.7, 1.5, 3.0])
-def test_it_starts_at_the_first_units_density(shape):
+@pytest.mark.parametrize(
+    "life", [W([1.0, 0.7]), E([1.0]), W([1.0, 1.5]), W([1.0, 3.0])]
+)
+def test_it_starts_at_the_first_units_density(life):
     # Until a repair can have ended, a part's failures are those of the
     # unit it started with: its life's density, however early.
-    life = W([1.0, shape])
     x = np.array([1e-9, 1e-6, 1e-4, 1e-2, 0.5, 0.99])
     for system in each_class(life, surv.ExactEventTime.from_params(1.0)):
         given = system.failure_frequency(x)
@@ -114,6 +116,24 @@ def test_from_a_state():
     # It is back 30 h on, new.
     right = [0.0, 0.0, life.df(1.0), life.df(30.0)]
     np.testing.assert_allclose(back, right, rtol=1e-9, atol=1e-18)
+
+
+def test_called_on_at_0_it_may_not_start():
+    # One in ten does not start, and is repaired in 50 h exactly: the rest
+    # fail at the life's density, and a new unit is in from then on, for
+    # each that did not start or has failed since.
+    life, repair = W([1000.0, 3.0]), surv.ExactEventTime.from_params(50.0)
+    called = {"a": NodeState(start_probability=0.9)}
+    part = one(life, repair)
+    given = part.failure_frequency([1.0, 49.0, 60.0], state=called)
+    points, weights = np.polynomial.legendre.leggauss(8)
+    failed_at = 5.0 * (points + 1.0)
+    twice = 5.0 * np.sum(
+        weights * life.df(failed_at) * life.df(10 - failed_at)
+    )
+    third = 0.9 * (life.df(60.0) + twice) + 0.1 * life.df(10.0)
+    right = [0.9 * life.df(1.0), 0.9 * life.df(49.0), third]
+    np.testing.assert_allclose(given, right, rtol=1e-6)
 
 
 def test_units_put_in_at_exact_times():
@@ -195,6 +215,50 @@ def test_dead_on_arrival_after_a_repair_of_a_fixed_time(dead):
     np.testing.assert_allclose(part.failure_frequency(x), right, rtol=1e-6)
 
 
+def test_dead_on_arrival_after_a_repair_of_any_length():
+    # A constant rate while up, and at each repair's end a unit dead with
+    # its chance: λ A + μ d D, D = 1 - A, with A' = μ (1 - d) D - λ A.
+    lam, mu, dead = 0.01, 0.5, 0.3
+    settles = lam + mu * (1 - dead)
+    up = mu * (1 - dead) / settles
+    x = np.array([0.0, 1e-6, 1e-3, 1.0, 5.0, 400.0])
+    a = up + (1 - dead - up) * np.exp(-settles * x)
+    right = lam * a + mu * dead * (1 - a)
+    for system in each_class(E([lam], f0=dead), E([mu])):
+        np.testing.assert_allclose(
+            system.failure_frequency(x), right, rtol=1e-6
+        )
+
+
+def test_dead_on_arrival_and_replaced_at_once():
+    # Units are put in until one works, d / (1 - d) dead ones on average:
+    # after each failure of one that works, w of them per unit of time, and
+    # after each replacement at 100 h of one put in after a failure. (One
+    # never failed is replaced at an exact time, which is no rate.)
+    life, dead = W([300.0, 3.0]), 0.2
+    kept = {"preventive": {"interval": 100.0}}
+    given = one(W([300.0, 3.0], f0=dead), "instant", **kept)
+    alive = one(life, "instant", **kept)
+    x = np.array([1.0, 60.0, 99.0, 101.0, 350.0, 2005.0])
+    replaced = np.zeros(len(x))
+    for k in range(1, 21):
+        since = x - 100.0 * k
+        w = alive.failure_frequency(np.maximum(since, 0.0))
+        replaced += life.sf(100.0) ** k * np.where(since > 0.0, w, 0.0)
+    right = (alive.failure_frequency(x) + dead * replaced) / (1 - dead)
+    np.testing.assert_allclose(given.failure_frequency(x), right, rtol=2e-5)
+
+
+def test_a_life_that_starts_after_a_while():
+    # None can fail in the first 50 h; from then, the first unit's density.
+    life = W([1000.0, 1.5], gamma=50.0)
+    x = np.array([10.0, 50.0, 50.0 + 1e-6, 50.5, 90.0, 400.0])
+    right = np.append([0.0, 0.0], life.df(x[2:]))
+    for system in each_class(life, surv.ExactEventTime.from_params(500.0)):
+        given = system.failure_frequency(x)
+        np.testing.assert_allclose(given, right, rtol=1e-9)
+
+
 def test_failures_at_exact_times_have_no_rate():
     # A fifth of the units are dead on arrival: the first fails at 0 with
     # that chance, which is no rate, and what is left of it at its density
@@ -214,6 +278,17 @@ def test_failures_at_exact_times_have_no_rate():
     ends = one(surv.ExactEventTime.from_params(100.0), hour)
     np.testing.assert_array_equal(ends.failure_frequency([50.0, 99.0]), 0.0)
     assert ends.expected_failures(100.5) == pytest.approx(1.0)
+    # One that is over by 100 h, or before at another part's density.
+    wear = W([200.0, 2.0])
+    ends = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": wear, "b": surv.ExactEventTime.from_params(100.0)},
+    )
+    part = one(ends, surv.ExactEventTime.from_params(1000.0))
+    x = np.array([50.0, 100.0 - 1e-6, 100.0, 100.0 + 1e-6, 150.0])
+    right = np.append(wear.df(x[:2]), [0.0, 0.0, 0.0])
+    given = part.failure_frequency(x)
+    np.testing.assert_allclose(given, right, rtol=1e-5, atol=1e-12)
 
 
 def test_with_one_repair_crew():
@@ -332,6 +407,50 @@ def test_a_hidden_failure():
     )
 
 
+def test_tests_that_find_some_failures():
+    # A failure is found by the next test, each 100 h, with a chance of 0.6,
+    # and else by the next full one, each 500 h: up just after a test are
+    # those up just before it and 0.6 of those that failed since the last.
+    rate = 1e-3
+    tests = {"interval": 100.0, "coverage": 0.6, "full_test": 500.0}
+    part = one(E([rate]), "instant", inspection=tests)
+    x = np.array([0.0, 60.0, 130.0, 480.0, 510.0, 5490.0])
+    lasts = np.exp(-rate * 100.0)
+    since_full = x % 500.0 // 100.0
+    up = (lasts + 0.6 * (1.0 - lasts)) ** since_full
+    up = up * np.exp(-rate * (x % 100.0))
+    np.testing.assert_allclose(
+        part.failure_frequency(x), rate * up, rtol=1e-12
+    )
+
+
+def test_a_tested_unit_upgraded():
+    # Tested each 100 h, and from 250 h on units of another rate are put in:
+    # at once, or once a test finds the one in service failed. Each unit in
+    # fails at its own rate until it does.
+    old, new, tests = 1e-3, 4e-4, {"interval": 100.0}
+
+    def rate(kept, x):
+        upgrade = {"at": 250.0, "reliability": E([new])}
+        if kept:
+            upgrade["replace_in_service"] = False
+        part = one(E([old]), "instant", inspection=tests, upgrade=upgrade)
+        return part.failure_frequency(x)
+
+    x = np.array([30.0, 240.0, 270.0, 330.0, 480.0, 1250.0])
+    since = np.where(x < 250.0, x % 100.0, np.minimum(x % 100.0, x - 250.0))
+    of = np.where(x < 250.0, old, new)
+    np.testing.assert_allclose(
+        rate(False, x), of * np.exp(-of * since), rtol=1e-9
+    )
+    # Kept, it is found failed at the tests from 300 h on.
+    since = x % 100.0
+    still = np.exp(-old * 100.0 * np.maximum(x // 100.0 - 2.0, 0.0))
+    right = still * old * np.exp(-old * since)
+    right += (1.0 - still) * new * np.exp(-new * since)
+    np.testing.assert_allclose(rate(True, x), right, rtol=1e-6)
+
+
 def test_from_a_state_down():
     # Down at 0, in a repair of no fixed length: no unit is put in at an
     # exact time, and the rate is that of what expected_failures counts.
@@ -362,6 +481,9 @@ KINDS = [
     "tested, taking time",
     "tested, missing",
     "operated part of the time, tested by running hours",
+    "on a duty plan that changes, renewed in no time",
+    "nonrepairable_objects",
+    "upgraded at a time, tested, the unit in service kept",
     "degrading capacity",
     "Markov component beside one repair crew",
     "standby group",

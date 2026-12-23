@@ -170,6 +170,16 @@ def density(model, x: np.ndarray) -> np.ndarray:
     return np.clip(change.reshape(x.shape) / (hi - lo), 0.0, None)
 
 
+def vesely_rate(frequency, availability) -> np.ndarray:
+    """The Vesely rate, or conditional failure intensity: how often a system
+    fails per unit of the time it is up, its failure frequency over its
+    availability (``nan`` where it is never up)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.asarray(frequency, dtype=float) / np.asarray(
+            availability, dtype=float
+        )
+
+
 def filled_edges(knots: np.ndarray, start: float, end: float) -> np.ndarray:
     """The pieces of an integral from ``start`` to ``end``: at the
     ``knots`` within, and at least eight to a decade from the first."""

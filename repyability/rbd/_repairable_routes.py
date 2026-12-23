@@ -92,6 +92,18 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         ),
         r.refused(frequencies) if frequencies else long_run,
     )
+    frequency = out["system_failure_frequency"]
+    out["vesely_rate"] = (
+        frequency
+        if frequency.route == r.REFUSED
+        else dataclasses.replace(
+            frequency,
+            reason="The system's long-run failure frequency over its "
+            "availability (at times, x, failure_frequency over "
+            "point_availability, worked out or refused as they are). "
+            + frequency.reason,
+        )
+    )
     give(
         ("barlow_proschan_importance",),
         (

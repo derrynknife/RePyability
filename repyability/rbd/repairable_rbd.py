@@ -8851,6 +8851,107 @@ class RepairableRBD(RBD):
             self, working_nodes=working_nodes, broken_nodes=broken_nodes
         )
 
+    @_times_first()
+    @_long_run.follows_upgrades
+    def vesely_rate(
+        self,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+        *,
+        x=None,
+        state=None,
+    ):
+        """How often the system fails while it is up (the Vesely rate, or
+        conditional failure intensity): its expected failures per unit of
+        time at each time ``x``, given that it is up then; with no ``x``, in
+        the long run. With no simulation.
+
+        It is the failure frequency over the availability,
+
+        ```text
+        lambda_V(x) = w(x) / A(x)
+        ```
+
+        ``failure_frequency`` over ``point_availability``, and in the long
+        run ``system_failure_frequency`` over ``mean_availability``: the
+        failures per unit of the time spent up, ``1 / mean_up_time()``
+        where no outage is planned.
+
+        It is not the hazard rate, which is given that the system has not
+        failed at all since 0: this asks only that it is up at ``x``,
+        whatever has failed and been repaired before. They are one for a
+        system that is not repaired (``NonRepairableRBD.hf``), and a single
+        component of constant failure rate has that rate at every time by
+        either. (In IEC 61703 this is the conditional failure intensity, or
+        Vesely failure rate, ``failure_frequency`` the instantaneous failure
+        intensity and the hazard rate the instantaneous failure rate.)
+
+        Parameters
+        ----------
+        working_nodes : Collection[Hashable], optional
+            Nodes that always work, and never fail, by default None.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that are always failed, by default None.
+        x : float or array-like, optional
+            Times, from 0 (every component new, or in its ``state``), which
+            may be given first. By default None: the long-run rate.
+        state : dict or str, optional
+            Start from the components' current states rather than new, as
+            for ``point_availability``: ``{node: NodeState}`` or
+            ``"stationary"``. By default None: every component new at 0.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The rate, per unit of the time the system is up: a float for a
+            number ``x`` (or none), an array for an array; ``nan`` where it
+            is never up.
+
+        Raises
+        ------
+        ValueError
+            As for ``failure_frequency``; or if ``state`` is given with no
+            ``x``.
+        NotImplementedError
+            As for ``failure_frequency`` at times, and as for
+            ``system_failure_frequency`` in the long run.
+
+        Examples
+        --------
+        Two pumps in parallel, each failing at rate 0.1 and repaired at rate
+        1. In the long run each is down 1/11 of the time, and of the time
+        the pair is up it fails ``2 * 0.1**2 / (1 + 2 * 0.1)`` times an
+        hour:
+
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> pump = {
+        ...     "reliability": surv.Exponential.from_params([0.1]),
+        ...     "repairability": surv.Exponential.from_params([1.0]),
+        ... }
+        >>> pair = RepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        ...     {"a": pump, "b": pump},
+        ... )
+        >>> round(pair.vesely_rate(), 5)
+        0.01667
+        >>> pair.vesely_rate(x=[0.0, 1.0, 100.0]).round(5).tolist()
+        [0.0, 0.01144, 0.01667]
+
+        With one pump out for good, the other fails at 0.1 an hour whenever
+        it is up:
+
+        >>> round(pair.vesely_rate(x=1.0, broken_nodes=["b"]), 5)
+        0.1
+        """
+        return _windows.vesely_rate(
+            self,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
+            x=x,
+            state=state,
+        )
+
     def importances(
         self,
         working_nodes: Optional[Collection[Hashable]] = None,

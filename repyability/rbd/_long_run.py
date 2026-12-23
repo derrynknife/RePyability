@@ -1762,6 +1762,7 @@ AFTER_UPGRADES = (
     "risk_reduction_worth",
     "system_failure_frequency",
     "uncertainty_importance",
+    "vesely_rate",
 )
 
 #: The methods whose routes are those of the diagram after the upgrades.

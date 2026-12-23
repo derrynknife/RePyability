@@ -565,7 +565,15 @@ def _spread_density(
     if pdf is not None and not jumps:
         return pdf
     spread = _without(cdf, jumps)
-    return lambda x: _density(lambda s: 1.0 - spread(s), x, splits)
+
+    def density(x):
+        for at, _ in jumps:
+            # At an exact end, just after it, however either is rounded.
+            near = np.abs(x - at) <= 1e-12 * at
+            x = np.where(near, at * (1.0 + 1e-12), x)
+        return _density(lambda s: 1.0 - spread(s), x, splits)
+
+    return density
 
 
 def _lattice(atom: float, mass: np.ndarray, position: np.ndarray):
