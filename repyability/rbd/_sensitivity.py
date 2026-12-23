@@ -883,6 +883,22 @@ def _network_levers(net) -> List[_Lever]:
     return out
 
 
+def _markov_levers(model) -> List[_Lever]:
+    """A Markov model's (``MarkovModel``): each transition's rate, by its
+    ``(from, to)``."""
+    args = model._init_args
+
+    def moved(move):
+        return lambda rate: {**args, "rates": {**model.rates, move: rate}}
+
+    return [
+        _Lever(
+            move, "rate", rate, False, moved(move), None, (0.0, math.inf), rate
+        )
+        for move, rate in model.rates.items()
+    ]
+
+
 def _event_tree_levers(tree) -> List[_Lever]:
     """Every lever of an event ``tree``, as its ``parameter_sensitivity``
     reports them: the initiating event's frequency, under ``None``, where
@@ -1047,9 +1063,10 @@ def _shutdown_levers(args: dict) -> List[_Lever]:
 
 def _levers_of(rbd) -> List[_Lever]:
     """``rbd``'s levers, repairable or not, or a fault tree's, an event
-    tree's, a network's or a phased mission's."""
+    tree's, a network's, a phased mission's or a Markov model's."""
     from repyability.event_tree import EventTree
     from repyability.fault_tree import FaultTree
+    from repyability.markov_model import MarkovModel
     from repyability.network import Network
 
     from .non_repairable_rbd import NonRepairableRBD
@@ -1063,6 +1080,8 @@ def _levers_of(rbd) -> List[_Lever]:
         return _mission_levers(rbd)
     if isinstance(rbd, Network):
         return _network_levers(rbd)
+    if isinstance(rbd, MarkovModel):
+        return _markov_levers(rbd)
     if isinstance(rbd, NonRepairableRBD):
         return _nonrepairable_levers(rbd)
     return _levers(rbd)
@@ -1563,6 +1582,7 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
     which are named by the kind of diagram."""
     from repyability.event_tree import EventTree
     from repyability.fault_tree import FaultTree
+    from repyability.markov_model import MarkovModel
     from repyability.network import Network
 
     from .rbd import _close_name
@@ -1592,6 +1612,8 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
         holders = "component with a model, or the phases' durations (None)"
     elif isinstance(rbd, Network):
         holders = "link or node with a model"
+    elif isinstance(rbd, MarkovModel):
+        holders = "transition (from, to) with a rate"
     elif isinstance(rbd, RepairableRBD):
         holders = (
             "node with a model, common-cause group or the repair crews (None)"

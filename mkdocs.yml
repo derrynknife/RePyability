@@ -109,6 +109,7 @@ nav:
       - Common-cause failures: guide/common-cause.md
       - Common causes with wear-out lives and ages: guide/common-cause-ages.md
       - Repairable systems: guide/repairable.md
+      - "Markov models: a system given by its states": guide/markov-models.md
       - System capacity: guide/capacity.md
       - Costs: guide/costs.md
       - Maintaining a system: guide/system-maintenance.md

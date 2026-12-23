@@ -36,41 +36,93 @@ def names(states) -> str:
 # -- the arithmetic ----------------------------------------------------------
 
 
+class Endless(NotImplementedError):
+    """A mean time too long for a number: of a chain that leaves some
+    states at a rate below the smallest one."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This Markov chain takes a mean time past 1e308, the largest "
+            "number, to go from some of its states to others, so its long "
+            "run cannot be worked out. Ask for its values over time, or "
+            "leave out the states it all but never reaches."
+        )
+
+
+def _eliminated(rates: np.ndarray, leaving: np.ndarray):
+    """The states of a chain taken away one at a time, each time the one it
+    leaves fastest: what enters it goes on, at once, to where it would have
+    gone. ``rates`` are those between the states (the diagonal is not read)
+    and ``leaving`` the rate, from each, out of them all.
+
+    Each step adds and multiplies numbers that are not negative (Grassmann,
+    Taksar and Heyman, Operations Research 33(5), 1985), and the fastest
+    taken first leaves no small rate to divide by until all are.
+
+    Returns the states in the order ``kept`` (the last the first taken), the
+    rates ``between`` them in that order, each state's row and column as
+    they were when it was taken, and the whole rate ``out`` of each then."""
+    between = np.array(rates, dtype=float)
+    leaving = np.array(leaving, dtype=float)
+    size = len(between)
+    kept, out = np.arange(size), np.empty(size)
+    for k in range(size - 1, -1, -1):
+        left = between[: k + 1, : k + 1]
+        np.fill_diagonal(left, 0.0)
+        whole = left.sum(axis=1) + leaving[: k + 1]
+        fastest = int(np.argmax(whole))
+        here, there = [k, fastest], [fastest, k]
+        between[here] = between[there]
+        between[:, here] = between[:, there]
+        leaving[here], kept[here] = leaving[there], kept[there]
+        out[k] = whole[fastest]
+        if k and not out[k] > 0.0:
+            raise Endless
+        share = between[:k, k] / out[k]
+        between[:k, :k] += np.outer(share, between[k, :k])
+        leaving[:k] += share * leaving[k]
+    return kept, between, out
+
+
 def stays(rates: np.ndarray, leaving: np.ndarray) -> np.ndarray:
     """The mean time a chain spends in each state (columns), from each
     (rows), before it leaves them all: ``rates`` between them (its diagonal
     is not read) and, from each, the rate ``leaving`` them, which every
-    state must have a way to.
+    state must have a way to. ``Endless`` if one is too long for a number.
 
     It solves ``(diag(out) - rates) times = 1``, ``out`` the whole rate
-    out of each state, by eliminating a state at a time, the last first:
-    what enters it goes on, at once, to where it would have gone. Each step
-    adds and multiplies numbers that are not negative (Grassmann, Taksar
-    and Heyman, Operations Research 33(5), 1985)."""
-    between = np.array(rates, dtype=float)
-    leaving = np.array(leaving, dtype=float)
-    size = len(between)
-    times = np.identity(size)
-    out = np.empty(size)
-    for k in range(size - 1, -1, -1):
-        out[k] = between[k, :k].sum() + leaving[k]
-        share = between[:k, k] / out[k]
-        between[:k, :k] += np.outer(share, between[k, :k])
-        leaving[:k] += share * leaving[k]
-        times[:k] += np.outer(share, times[k])
-    for k in range(size):
-        times[k] = (times[k] + between[k, :k] @ times[:k]) / out[k]
-    return times
+    out of each state, by ``_eliminated``."""
+    size = len(rates)
+    if size == 0:
+        return np.zeros((0, 0))
+    kept, between, out = _eliminated(rates, leaving)
+    if not out[0] > 0.0:
+        raise Endless
+    times = np.identity(size)[kept]
+    for k in range(size - 1, 0, -1):
+        times[:k] += np.outer(between[:k, k] / out[k], times[k])
+    with np.errstate(over="ignore", invalid="ignore"):
+        for k in range(size):
+            times[k] = (times[k] + between[k, :k] @ times[:k]) / out[k]
+    if not np.isfinite(times).all():
+        raise Endless
+    found = np.empty((size, size))
+    found[kept] = times
+    return found
 
 
 def _stationary(rates: np.ndarray) -> np.ndarray:
     """The long-run distribution of a chain whose states all reach each
-    other: the mean time in each between two visits to the first."""
-    if len(rates) == 1:
-        return np.ones(1)
-    rest = stays(rates[1:, 1:], rates[1:, 0])
-    each = np.append(1.0, rates[0, 1:] @ rest)
-    return each / each.sum()
+    other. A state too unlikely for a number (below 1e-308) has 0."""
+    kept, between, out = _eliminated(rates, np.zeros(len(rates)))
+    share = np.zeros(len(rates))
+    share[0] = 1.0
+    for k in range(1, len(rates)):
+        share[k] = share[:k] @ between[:k, k] / out[k]
+        share[: k + 1] /= share[: k + 1].sum()
+    found = np.empty(len(rates))
+    found[kept] = share
+    return found
 
 
 def reached(moves: np.ndarray, start: np.ndarray) -> np.ndarray:
@@ -99,7 +151,8 @@ def long_run(rates: np.ndarray, start: np.ndarray) -> LongRun:
     """The long run of the chain with these ``rates`` between its states
     (0 on the diagonal), from the distribution ``start``: the chance that
     it ends in each set of states that it cannot leave, spread over the
-    set's own long-run distribution."""
+    set's own long-run distribution. ``Endless`` if it takes too long for a
+    number to leave the others."""
     from scipy.sparse.csgraph import connected_components
 
     count, label = connected_components(
@@ -136,7 +189,7 @@ def before_leaving(
     """How long a chain stays in the states ``inside`` (a mask) before it
     first leaves them: the mean time in each from ``start``, and from each
     state it can be in till then, the mean time until it leaves (0 in the
-    others). None if it may never leave."""
+    others). None if it may never leave, or takes too long for a number."""
     within = (rates > 0.0) & np.outer(inside, inside)
     can = reached(within, inside & (start > 0.0))
     ends = can & (rates[:, ~inside] > 0.0).any(axis=1)
@@ -145,7 +198,10 @@ def before_leaving(
     spent, until = np.zeros(len(rates)), np.zeros(len(rates))
     if can.any():
         out = rates[can]
-        times = stays(out[:, can], out[:, ~inside].sum(axis=1))
+        try:
+            times = stays(out[:, can], out[:, ~inside].sum(axis=1))
+        except Endless:
+            return None
         spent[can] = start[can] @ times
         until[can] = times.sum(axis=1)
     return spent, until
@@ -197,27 +253,28 @@ def slopes(rates: np.ndarray, start: np.ndarray, counted: Gains) -> np.ndarray:
     all, over the long-run mean (Poisson's equation). For one it leaves for
     good, the mean time in it, times how much more the long run is worth
     from the state moved to. What is gained in every state alike moves with
-    no rate: it is counted from the gain of the state it is most in, so
-    that a tiny difference keeps its digits."""
+    no rate, so gains are counted from that of the state it is most in: a
+    tiny difference keeps its digits."""
     run = long_run(rates, start)
     gains = counted.rate(rates)
-    gains = gains - gains[np.argmax(run.steady)]
     ahead = np.zeros(len(rates))
     worth = np.zeros(len(rates))
     for members in run.sets:
         own = rates[np.ix_(members, members)]
         share = _stationary(own)
-        worth[members] = mean = share @ gains[members]
-        # Counted until the state it is most in, where every path meets.
         main = int(np.argmax(share))
+        more = gains[members] - gains[members[main]]
+        mean = share @ more
+        worth[members] = gains[members[main]] + mean
+        # Counted until the state it is most in, where every path meets.
         rest = np.delete(np.arange(len(members)), main)
         times = stays(own[np.ix_(rest, rest)], own[rest, main])
-        ahead[members[rest]] = times @ gains[members[rest]] - mean * times.sum(
-            axis=1
-        )
+        ahead[members[rest]] = times @ more[rest] - mean * times.sum(axis=1)
+    worth -= worth[np.argmax(run.steady)]
     passing = run.spent > 0.0
     left = ~np.isin(np.arange(len(rates)), np.concatenate(run.sets))
     if left.any():
+        worth[left] = 0.0
         worth[left] = _passing_stays(rates, left) @ (rates[left] @ worth)
     # (A move from a state left for good counts once, which is nothing a
     # unit of time in the long run.)
@@ -497,21 +554,35 @@ class MarkovChain:
 
     def _set_chain(self, rates: np.ndarray) -> None:
         """Follow the chain with these ``rates`` between its states."""
-        self._chain = _generator(rates)
-        self._run = long_run(rates, self._start)
-        self._steady = self._run.steady
+        self._moving = rates
+        self._settled: Optional[LongRun] = None
         self._followed: Any = None
+
+    @property
+    def _run(self) -> LongRun:
+        """Its long run."""
+        if self._settled is None:
+            self._settled = long_run(self._moving, self._start)
+        return self._settled
+
+    @property
+    def _steady(self) -> np.ndarray:
+        """The long-run probability of each state."""
+        return self._run.steady
 
     def _follow(self):
         """The chain followed over time from its start: every state's
         probability (``_chain_transient``'s vectors the identity)."""
         if self._followed is None:
-            self._followed = _chain_transient.followed(
-                self._chain,
-                self._start,
-                self._steady,
-                np.identity(len(self.states)),
-                doubled=DOUBLED_STATES,
+            self._followed = (
+                followed_from(self._moving, self._start)
+                if len(self.states) <= DOUBLED_STATES
+                else _chain_transient.Uniformized(
+                    _generator(self._moving),
+                    self._start,
+                    self._steady,
+                    np.identity(len(self.states)),
+                )
             )
         return self._followed
 
@@ -521,10 +592,12 @@ class MarkovChain:
         x = real_array(x, "x").ravel()
         if np.any(x < 0.0) or np.any(np.isnan(x)):
             raise ValueError("x must be times of at least 0.")
-        out = np.tile(self._steady, (len(x), 1))
+        out = np.empty((len(x), len(self.states)))
         before = np.isfinite(x)
         if before.any():
             out[before] = self._follow().values(x[before])
+        if not before.all():
+            out[~before] = self._steady
         return np.clip(out, 0.0, 1.0)
 
     # A copy with other rates, and saving.

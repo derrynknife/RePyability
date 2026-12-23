@@ -40,6 +40,10 @@
 
 ::: repyability.ExpectedEvents
 
+::: repyability.ExpectedVisits
+
+::: repyability.MarkovCost
+
 ::: repyability.FirstFailureBounds
 
 ::: repyability.EventsByWindow

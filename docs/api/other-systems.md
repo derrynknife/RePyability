@@ -1,4 +1,4 @@
-# Fault trees, phased missions, campaigns, networks and safety functions
+# Fault trees, phased missions, campaigns, networks, Markov models and safety functions
 
 ::: repyability.FaultTree
 
@@ -15,6 +15,8 @@
 ::: repyability.Leg
 
 ::: repyability.Network
+
+::: repyability.MarkovModel
 
 ::: repyability.EventTree
 

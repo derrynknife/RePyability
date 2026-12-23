@@ -1214,7 +1214,9 @@ birth-death chain, and the system is down when all three are.)
 - **Over time.** From new, or from the components' states, the same chain
   is followed over time by uniformization: its state after a Poisson
   number of steps of a discrete chain, taken until it has settled at its
-  long run, to about 1e-13. `point_availability`, `mission_availability`,
+  long run, to about 1e-13. (A chain of up to 64 states takes a short time
+  so, and then doubles it, so its rates may be as far apart as you like.)
+  `point_availability`, `mission_availability`,
   `expected_failures`, `failure_frequency`, `expected_events`,
   `expected_cost`, `point_capacity` and `mission_capacity` come from it. A nested RBD, with crews of its own,
   is independent of the chain: the availability over time is worked out for
@@ -1482,7 +1484,8 @@ between them, give them as a
 [`MarkovComponent`](../api/nodes.md#repyability.MarkovComponent): the
 states, the rate of each transition, and the states it works in (`up`)
 or each state's capacity. It is a component like any other, independent
-of the rest of the diagram.
+of the rest of the diagram. (A whole system given by its states is a
+[`MarkovModel`](markov-models.md).)
 
 ```python
 from repyability import MarkovComponent
@@ -1512,12 +1515,12 @@ line.expected_failures(100.0)            # -> 0.382
 ```
 
 Its long-run values come from the chain's long-run distribution
-(exact), and its values over time from the chain followed from its start
-by uniformization, as the standby groups' and repair crews' chains are;
-the unavailability is summed over the failed states, so a small one
-keeps its digits. The simulations (in Python) draw its time in each
-state and its next state from streams of its own, so adding one to a
-diagram changes no other component's draws.
+(exact), and its values over time from the chain followed from its start,
+as the standby groups' and repair crews' chains are; the unavailability is
+summed over the failed states, so a small one keeps its digits. The
+simulations (in Python) draw its time in each state and its next state from
+streams of its own, so adding one to a diagram changes no other component's
+draws.
 
 It starts in its first state; `start=` gives another, or the probability
 of each (`start={"degraded": 0.5, "failed": 0.5}`), for the values over

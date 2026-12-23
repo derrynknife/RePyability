@@ -428,12 +428,12 @@ class Doubled:
         return _knots(self.rate, self.settle, start, stop)
 
 
-def followed(generator, start, steady, vectors, doubled=_DOUBLED_STATES):
+def followed(generator, start, steady, vectors):
     """``p(t) v`` and its integral from 0 for the columns ``v`` of
     ``vectors`` (see the module docstring): by doubling (``Doubled``) for a
-    chain of at most ``doubled`` states, by its steps (``Uniformized``) for
-    a larger one."""
-    if np.shape(generator)[0] <= doubled:
+    chain of at most ``_DOUBLED_STATES`` states, by its steps
+    (``Uniformized``) for a larger one."""
+    if np.shape(generator)[0] <= _DOUBLED_STATES:
         return Doubled(generator, start, vectors)
     return Uniformized(generator, start, steady, vectors)
 
