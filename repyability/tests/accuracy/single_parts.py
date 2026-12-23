@@ -1393,11 +1393,7 @@ def hidden_until_a_test(rng):
     if not renewed:
         life = Life(life.modes, life.offset, life.dead)
     every = life.mean * float(10 ** rng.uniform(-2, 1))
-    # (The package has a rule of its own for a unit dead as a test that
-    # takes no time puts it in, so one that can be is given a time.)
-    off = every * float(10 ** rng.uniform(-5, -0.5))
-    if not (life.dead and not renewed) and rng.random() < 0.5:
-        off = 0.0
+    off = every * float(10 ** rng.uniform(-5, -0.5) * (rng.random() < 0.5))
     test, repair, harm = 10 ** rng.uniform(0, 6, 3)
     demands = float(10 ** rng.uniform(-3, 1)) / life.mean
     device = NonRepairable(life.model())
@@ -1431,7 +1427,7 @@ def hidden_until_a_test(rng):
     least_down = hidden(life, 1e-3 * life.mean, 0.0, renewed)[2]
     limit = hidden(life, every, 0.0, renewed)[2]
     said = "optimal_failure_finding_interval "
-    if not life.dead and not life.never and limit > 1.01 * least_down:
+    if not life.never and limit > 1.01 * least_down:
         yield Answer(
             said + "target",
             lambda: hidden(
@@ -1448,8 +1444,6 @@ def hidden_until_a_test(rng):
         )
     # The cheapest, tried over all intervals, the age before which it cannot
     # fail, and leaving it failed.
-    if life.dead:
-        return
     _, best = least(
         lambda t: cost(t, 0.0), 1e-4 * life.mean, 1e3 * life.mean, points=71
     )
@@ -1474,8 +1468,7 @@ def hidden_over_a_window(rng):
     step, _, age, until = on_a_grid(rng, life, 25)
     whole = round(until / step)
     points = np.arange(1, whole + 1)
-    # (One with units dead on arrival takes the package far longer.)
-    many = min(int(rng.integers(0, 3 if life.dead else 8)), whole)
+    many = min(int(rng.integers(0, 8)), whole)
     days = np.sort(rng.choice(points, many, replace=False))
     tests = days * step
     demands = float(10 ** rng.uniform(-2, 1)) / life.mean
@@ -1527,7 +1520,6 @@ def hidden_over_a_window(rng):
             discount_rate=rate,
             demands_reveal=shows,
             times=np.r_[0.0, points] * step,
-            tolerance=1e-4 if life.dead else 1e-6,
         ),
         right,
         found_at_tests=np.maximum(found, SEEN),
