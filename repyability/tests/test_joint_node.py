@@ -8,6 +8,7 @@ are against those values worked out by hand, and the simulations against
 them within their sampling error."""
 
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -21,7 +22,9 @@ from repyability import (
     RepairableRBD,
 )
 from repyability.rbd import routes
+from repyability.rbd.joint_node import rough_from
 from repyability.rbd.serialisation import exactly, serialise_model
+from repyability.tests.accuracy.other_lives import fitted_together
 from repyability.tests.catalogue import PUMP, joint_model, joint_unit
 
 SERIES = [("in", "pump"), ("pump", "valve"), ("valve", "out")]
@@ -305,3 +308,54 @@ def test_measurements_are_refused_clearly(pred):
         JointNode(model, markers=PUMP["markers"], i="P-101", **given)
     with pytest.raises(TypeError, match="leave out markers"):
         JointNode(pred, markers=_fleet(), i="P-101")
+
+
+# -- a marker that acts too strongly for surpyval's few points ---------------
+
+
+def _strong(effect, **unit):
+    """A new unit (or the one given) of an accelerated joint model of scale
+    1000 and shape 3 whose marker is level, 0.5 apart between units."""
+    fit = fitted_together("AFT")
+    # The start and the slope, each with its shift by the load; their
+    # spreads and correlation; the noise; the life; and the two effects.
+    level = fit.marker_reference
+    model = fit.with_params(
+        [level, 0, 0, 0, 0.5, 1e-7, 0, 0.1, 1000.0, 3.0, 0, effect]
+    )
+    return JointNode(model, Z={"load": 0.0}, **unit)
+
+
+def test_it_warns_where_the_marker_acts_too_strongly():
+    t = np.array([50.0, 200.0, 500.0, 1000.0])
+
+    def failed(effect):
+        z, h = np.linspace(-12.0, 12.0, 4001, retstep=True)
+        weight = np.exp(-(z**2) / 2) / np.sqrt(2 * np.pi) * h
+        used = (t[:, None] / 1000) ** 3 * np.exp(3 * effect * 0.5 * z)
+        return -np.expm1(-used) @ weight
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        mild = _strong(1.0)
+    np.testing.assert_allclose(mild.ff(t), failed(1.0), rtol=1e-3)
+    with pytest.warns(UserWarning, match="acts so strongly.*every age") as w:
+        strong = _strong(3.0)
+    assert w[0].filename == __file__
+    assert np.max(np.abs(strong.ff(t) / failed(3.0) - 1)) > 0.05
+    # Its readings narrow its path, and the values hold again.
+    level = strong.model.marker_reference
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _strong(3.0, markers={10.0 * k: level for k in range(9)}, age=90.0)
+
+
+def test_an_ordinary_unit_is_warned_about_next_to_nowhere():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        joint_unit()
+    # A new one's path may be any of the fleet's: that is told only of ages
+    # that next to none reach.
+    for load in (0.0, 1.0):
+        new = joint_model().predict({"load": load})
+        assert new.sf(rough_from(new)) < 1e-4

@@ -517,6 +517,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A `JointNode` warns where the marker acts too strongly for surpyval's
+  prediction to be within 0.1%, and says from which age: with an accelerated
+  model of shape 3, an effect of 3 and a spread of 0.5 between units, the
+  chance of failing was up to 7% off, and nothing was said. It checks a model
+  whose hazard follows one marker's value.
 - `compare` of two diagrams, networks or fault trees that may both never fail
   warns that the difference of their means is no number, and says what to
   compare instead; it gave nan and said nothing. Simulated, where only one of

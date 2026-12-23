@@ -527,6 +527,13 @@ line.sf_given_state(20, {"valve": NodeState(age=30)})   # -> 0.6048
   5e-9), so `JointNode(pump).mean()` is `inf`, as the mean of such a
   model is. The reliability, the B-lives and a system whose other parts
   wear out (`line` above) are not affected.
+- **A marker that acts very strongly.** surpyval averages over a few values
+  of what varies between units' marker paths. Where that leaves units'
+  hazards too far apart (a spread of more than about 1.65 in the logarithm
+  of the cumulative hazard, given the unit's readings, with one or two
+  parameters that vary), the prediction is more than 0.1% off, and the node
+  warns, saying from which age. More readings narrow the unit's path. It
+  checks a model whose hazard follows one marker's value.
 - **Parameter uncertainty** (`sf_uncertainty` and the others) draws the
   joint model's parameters from its fit's covariance (surpyval rebuilds
   a prediction at other parameters), the pump's
