@@ -104,6 +104,20 @@ def some_shifts(rng):
     return given, runs
 
 
+def usual_shifts(rng):
+    """The same, of a plant like most: a run on each working day, or one
+    from Monday on, from midnight or from the morning."""
+    start = 4 * int(rng.choice([0, 0, 6, 8]))
+    if rng.random() < 0.3:
+        hours = int(rng.choice([60, 104, 120]))
+        return [("Mon", clock(start), float(hours))], [(0, start, 4 * hours)]
+    days = range(int(rng.choice([5, 5, 6, 7])))
+    long = 4 * int(rng.choice([8, 8, 10, 16]))
+    named = ", ".join(WEEK[day] for day in days)
+    runs = [(day, start, long) for day in days]
+    return [(named, clock(start), clock(start + long))], runs
+
+
 def lay(site: Site, runs) -> list:
     """Each week's ``runs`` on the site's walk, in real quarters."""
     found = []
@@ -130,6 +144,15 @@ class Plant:
             change = int(rng.choice(changes))
             self.first = change - int(rng.integers(min(self.long, 40)))
             self.first = max(min(self.first, 360 - self.long), 5)
+        usual = rng.random() < 0.4
+        if usual:
+            # From a Monday, or the first of a month, to another.
+            last = self.first + self.long
+            begins = np.array(
+                period_starts(str(rng.choice(["month", "week"])))
+            )
+            self.first = int(begins[begins <= self.first][-1])
+            self.long = int(begins[begins >= last][0]) - self.first
         working = Working(site)
         shut: list = []
         if rng.random() < 0.4:
@@ -144,11 +167,11 @@ class Plant:
             shut.append((WEEK[week], clock(start), clock(start + long)))
             for run in lay(site, [(week, start, long)]):
                 working.shut(*run)
-        self.share = float(rng.choice([1.0, 1.0, 0.8]))
+        self.share = float(rng.choice([1.0, 1.0, 0.9, 0.8, 0.7]))
         parts: List[object] = []
-        self.by_runs = not rates or rng.random() < 0.7
+        self.by_runs = usual or not rates or rng.random() < 0.6
         if self.by_runs:
-            given, runs = some_shifts(rng)
+            given, runs = (usual_shifts if usual else some_shifts)(rng)
             parts.append(Shifts(given))
             laid = lay(site, runs)
             working.runs(laid, self.share)
@@ -177,10 +200,9 @@ class Plant:
             **more,
         )
         self.working = working
-        self.start = self.first, int(rng.choice([0, rng.integers(DAY)]))
-        self.stop = self.first + self.long, int(
-            rng.choice([0, rng.integers(DAY)])
-        )
+        early, late = rng.choice([0, 1], 2) * rng.integers(DAY, size=2)
+        self.start = self.first, 0 if usual else int(early)
+        self.stop = self.first + self.long, 0 if usual else int(late)
         self.begin, self.end = (
             int(site.when(*at)) for at in (self.start, self.stop)
         )
@@ -359,14 +381,17 @@ def when_it_gets_there(rng):
         "UsageForecast.reading", lambda: ask().reading(unit)[1], scale
     )
     begun, ended = gauge.at([plant.begin, plant.end])
+    # What it runs from the start on: with a run that starts just then.
+    new = float(gauge.at(plant.begin, before=True))
     # One it gets to as the forecast ends (a start then) counts.
     span = ended - begun
     moments = [a_moment(rng, plant) for _ in range(12)]
+    read = gauge.at(moments, before=True)
     yield Answer(
         "UsageForecast.model_time",
         lambda: ask().model_time([site.instant(a) for a in moments], unit),
-        (gauge.at(moments) - begun) / scale,
-        rounding(gauge.at(moments)) / scale,
+        (read - new) / scale,
+        rounding(read) / scale,
     )
 
     def reached(reading: float) -> float:
@@ -381,7 +406,7 @@ def when_it_gets_there(rng):
     yield Answer(
         "UsageForecast.moment",
         lambda: [site.real(ask().moment(x / scale, unit)) for x in ahead],
-        [reached(begun + x) if x else plant.begin for x in ahead],
+        [reached(new + x) if x else plant.begin for x in ahead],
         MOMENT,
     )
     if plant.by_runs and meter in ("hours", "tonnes"):
@@ -484,13 +509,22 @@ def _due(rng, plant: Plant, ask, meter: str):
     last = max(begun - every * float(rng.uniform(0, 4)), 0.0)
     if meter == "starts":
         every, last = float(np.ceil(every)), float(np.floor(last))
+    elif begun and rng.random() < 0.2:
+        # One is due just as it starts, so is late.
+        last = max(begun - every * int(rng.integers(1, 4)), 0.0)
+    elif plant.by_runs and meter == "hours" and rng.random() < 0.5:
+        # Some are due just as runs stop: all, where they are all alike.
+        stops = plant.stops()
+        stops = stops[(stops > low) & (stops <= high)]
+        if stops.size:
+            last = begun
+            every = float(gauge.at(rng.choice(stops)) - begun)
+            every /= int(rng.integers(1, 15))
     never = rng.random() < 0.3
     limit = Usage(every, meter, first=last + every if never else None)
-    due = last + every * np.arange(1, 200)
-    if (np.abs(due - begun) < 1e-6).any():
-        return  # (just as it starts: due, or overdue, by a rounding)
-    late = due[due <= begun][:1]
-    ahead = due[(due > begun) & (due <= ended + 1e-9)]
+    due = last + every * np.arange(1, int((ended - last) / every) + 3)
+    late = due[due <= begun + 1e-9][:1]
+    ahead = due[(due > begun + 1e-9) & (due <= ended + 1e-9)]
     said_due = functools.cache(
         lambda: ask().due(limit, None if never else last, **span)
     )
