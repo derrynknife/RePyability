@@ -354,9 +354,10 @@ given. It says nothing of what an assessor also asks:
   counted in `safe` is a safe one: a failure with no effect is not;
 - the data. Route 2H wants field data collected to a standard, with the
   failure rates' uncertainty carried to a 90% confidence that the target is
-  met, and IEC 61511 wants evidence of prior use or a certified device. The
-  one condition of theirs that is a number is checked: Route 2H refuses a
-  type B channel with a diagnostic coverage below 60%;
+  met, and IEC 61511 wants evidence of prior use or a certified device;
+- the diagnostic coverage of a programmable device in IEC 61511, at least
+  60%: no channel says that it is one. The same condition on Route 2H's type
+  B elements (clause 7.4.4.3.4) is checked, and a channel below it refused;
 - the cases where a standard lets a lower tolerance be argued for.
 
 ## The simplified formulas, beside the exact values
