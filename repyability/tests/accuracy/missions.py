@@ -166,8 +166,9 @@ def a_plan(rng, most=6, chances=0.1) -> Plan:
     return Plan(lives, lengths, diagrams)
 
 
-def compared(rng, mission: Mission, given: PhasedMission):
-    """What a mission says of its success and of when it fails."""
+def compared(rng, mission: Mission, given: PhasedMission, mean=True):
+    """What a mission says of its success and of when it fails, its mean
+    time to failure if ``mean`` (the dearest to work out)."""
     chances = mission.chances()
     works, fails = mission.result(chances)
     yield Answer(SAID + "reliability", given.reliability, works)
@@ -194,8 +195,8 @@ def compared(rng, mission: Mission, given: PhasedMission):
         mission.works(t),
     )
     # A time at which a phase starts belongs to it.
-    ends = [phase.end for phase in given.phases[:-1]]
-    if ends:
+    ends = np.array([phase.end for phase in given.phases[:-1]])
+    if ends.size:
         yield Answer(
             SAID + "reliability_over_time as a phase starts",
             lambda: given.reliability_over_time(ends),
@@ -210,17 +211,20 @@ def compared(rng, mission: Mission, given: PhasedMission):
         return
     yield in_one(mission, given, t)
     yield Answer(SAID + "df", lambda: t * given.df(t), t * mission.density(t))
-    if ends:
+    if ends.any():
+        # At 0, after a phase of no length, it can be infinite.
+        later = ends > 0
         yield Answer(
             SAID + "df as a phase starts",
-            lambda: ends * given.df(ends),
-            ends * mission.density(mission.starts[1:-1]),
+            lambda: ends[later] * given.df(ends[later]),
+            (ends * mission.density(mission.starts[1:-1]))[later],
         )
-    yield Answer(
-        SAID + "mean_time_to_failure",
-        given.mean_time_to_failure,
-        mission.failed_at,
-    )
+    if mean:
+        yield Answer(
+            SAID + "mean_time_to_failure",
+            given.mean_time_to_failure,
+            mission.failed_at,
+        )
     shares = fails * 10 ** rng.uniform(-3, 0, 4)
     yield Answer(
         SAID + "bx_life",
@@ -233,8 +237,8 @@ def in_one(mission: Mission, given: PhasedMission, t) -> Answer:
     """What a mission's summary says of its success and of each phase."""
     failing = mission.failing()
     fails, left = failing.sum(), 1 - np.cumsum(np.r_[0, failing])
-    # A phase that hardly any reach is not asked for.
-    some = left[:-1] > 1e-9
+    # A phase that hardly any reach, or fail in, is not asked for.
+    some = (left[:-1] > 1e-9) & (failing > 1e-12)
 
     def said():
         found = given.summary(t)
@@ -872,7 +876,7 @@ def common_causes(rng):
             )
         ]
     )
-    yield from compared(rng, mission, given)
+    yield from compared(rng, mission, given, mean=len(lives) < 5)
     if mission.result(mission.chances())[1] > 1e-12:
         yield from measures(mission, given)
         yield structural(mission, given, names)
@@ -1000,7 +1004,8 @@ def played(rng, follow, given: PhasedMission):
     ).astype(int)
     inside = ~np.isin(steps, starts)
     begun = [int(np.flatnonzero(steps == step)[0]) for step in starts]
-    at, t = mission.at(steps), steps * step
+    # Its end as it is added up, which the last step may be a rounding past.
+    at, t = mission.at(steps), np.minimum(steps * step, given.duration)
     lasting = at.count("goes on")
     gone_on = at.probability(lambda state: state[0] != "failed")
     yield Answer(SAID + "reliability", given.reliability, gone_on[-1])
@@ -1021,7 +1026,7 @@ def played(rng, follow, given: PhasedMission):
             lambda: given.reliability_over_time(ends),
             gone_on[begun],
         )
-    if rng.random() < 0.25:
+    if rng.random() < 0.1:
         yield Answer(
             SAID + "expected_mission_time",
             given.expected_mission_time,

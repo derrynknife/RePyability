@@ -684,7 +684,7 @@ def area(f, marks, ends=False, tolerance=1e-9):
         after = total(each)
         # Those that are next to nothing beside the others are left at that.
         most = np.max(np.abs(after))
-        near = tolerance * np.maximum(np.abs(after), 1e-6 * most)
+        near = tolerance * np.maximum(np.abs(after), 1e-6 * most) + 1e-290
         if np.all(np.abs(after - before) <= near):
             return after
         before = after

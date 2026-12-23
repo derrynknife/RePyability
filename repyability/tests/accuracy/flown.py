@@ -10,7 +10,7 @@ import itertools
 import math
 from dataclasses import dataclass
 from itertools import product
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -86,8 +86,9 @@ class Part:
         self.lives: List[Any] = []
         for use in uses:
             age = self.ages[-1]
-            # One new or never yet able to fail may be dead on arrival.
-            new = age == 0 and self.alive[-1] == 1
+            # One new or never yet able to fail may be dead on arrival; the
+            # life of one that has surely failed does not matter.
+            new = age == 0 and self.alive[-1] == 1 or not self.alive[-1]
             self.lives.append(use.life if new else use.life.aged(age))
             lasts = 1.0 if use.sure else float(self.lives[-1].lasts(use.by))
             self.alive.append(self.alive[-1] * lasts)
@@ -122,10 +123,10 @@ class Part:
         return self.alive[phase] * use.by * found
 
     @property
-    def first(self) -> Optional[int]:
-        """The first phase it can fail in."""
+    def first(self) -> int:
+        """The first phase it can fail in, or past the last."""
         can = (j for j, use in enumerate(self.uses) if not use.sure)
-        return next(can, None)
+        return next(can, len(self.uses))
 
 
 class Outcomes:
@@ -224,7 +225,7 @@ class Mission:
         for name in (*works, *failed):
             sure = np.zeros_like(chances[name])
             first = self.parts[name].first
-            sure[-1 if name in works or first is None else first] = 1.0
+            sure[-1 if name in works else first] = 1.0
             found[name] = sure
         return found
 

@@ -15,6 +15,7 @@ FAMILIES = (
     "diagrams",
     "missions",
     "networks",
+    "unrepaired_designs",
 )
 
 

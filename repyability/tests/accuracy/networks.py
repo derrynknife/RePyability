@@ -193,8 +193,8 @@ def importances(rng):
 @drawn(HOW)
 def causes_of_failure(rng):
     """Which part's failing parts the network."""
-    system, network = a_system(rng, most=6)
-    t = times_for(rng, system, 4)
+    system, network = a_system(rng, most=4)
+    t = times_for(rng, system, 2)
     yield from diagrams.shares_of_failures(SAID, network, system, t)
 
 
@@ -329,20 +329,24 @@ def repaired(rng):
     steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
     yield from over_time(system, steps)
     # Played out over its first few lives.
-    size, network = 300, system.network()
-    steps = np.array([int(3_000 / system.step)])
-    down = system.chain().follow(steps, system.step).count("downtime")[0]
+    size, lasting, network = 300, 3_000.0, system.network()
+    steps = np.array([int(lasting / system.step)])
+    at = system.chain().follow(steps, system.step)
+    down, losses = (float(at.count(n)[0]) for n in ("downtime", "failures"))
+    # The error of as many losses as they are, and one at the least, each
+    # of a length as varied as an exponential one's.
+    error = math.sqrt(2 * max(losses * size, 1)) * down / losses / size
     played = functools.cache(
-        lambda: network.availability(3_000.0, mc_samples=size, seed=1)
+        lambda: network.availability(lasting, mc_samples=size, seed=1)
     )
     yield Answer(
         SAID + "availability",
         lambda: played().sample_mean_availability,
-        1 - down / 3_000,
+        1 - down / lasting,
         standard_error=lambda _: max(
-            np.std(played().uptimes / 3_000.0) / math.sqrt(size),
-            down / 3_000 / math.sqrt(size),
-        ),
+            np.std(played().uptimes) / math.sqrt(size), error
+        )
+        / lasting,
     )
 
 

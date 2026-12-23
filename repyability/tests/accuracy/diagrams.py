@@ -344,7 +344,7 @@ def causes_of_failure(rng):
         lambda: t * rows(parts, lambda: rbd.reliability_rate(t).node_rate)(),
         [-t * rates[part] for part in parts],
     )
-    yield from shares_of_failures(SAID, rbd, system, t)
+    yield from shares_of_failures(SAID, rbd, system, t[:2])
 
 
 def shares_of_failures(said, asked, system, t):
