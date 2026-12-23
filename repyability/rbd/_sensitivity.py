@@ -745,29 +745,30 @@ def _mission_levers(mission) -> List[_Lever]:
     return out
 
 
+def _own_levers(model) -> List[tuple]:
+    """``(name, value, set, bounds, scale)`` for each lever of the
+    ``model`` of a network's element or an event tree's event: its
+    parameters, by their own names, or, for a repaired one (a spec), its
+    life's, repair's and tests', as a diagram's component's
+    (``reliability.<name>``, ...)."""
+    if isinstance(model, dict):
+        return [
+            (name, value, moved, bounds, scale)
+            for name, value, moved, _, bounds, scale in _spec_levers(model)
+        ]
+    return _model_levers("", model, lambda m: m)
+
+
 def _network_levers(net) -> List[_Lever]:
     """Every lever of a ``net``work, as its ``parameter_sensitivity``
-    reports them: each link's and failing node's model's parameters, by
-    their own names, or a repaired one's spec's levers, as a diagram's
-    component's, in the order of ``net.models`` (the links, then the
-    nodes). A moved model goes back into the link or node it belongs to."""
+    reports them: each link's and failing node's own (``_own_levers``), in
+    the order of ``net.models`` (the links, then the nodes). A moved model
+    goes back into the link or node it belongs to."""
     args = net._init_args
     out: List[_Lever] = []
     for name, model in net.models.items():
         is_link = name in net.links
-        # A repaired element's spec: its life's, repair's and tests'
-        # levers, as a diagram's component's (``reliability.<name>``, ...).
-        found = (
-            [
-                (parameter, value, moved, bounds, scale)
-                for parameter, value, moved, _, bounds, scale in _spec_levers(
-                    model
-                )
-            ]
-            if isinstance(model, dict)
-            else _model_levers("", model, lambda m: m)
-        )
-        for parameter, value, moved, bounds, scale in found:
+        for parameter, value, moved, bounds, scale in _own_levers(model):
 
             def build(v, name=name, moved=moved, is_link=is_link):
                 changed = moved(v)
@@ -783,6 +784,41 @@ def _network_levers(net) -> List[_Lever]:
                 _Lever(
                     name, parameter, value, False, build, name, bounds, scale
                 )
+            )
+    return out
+
+
+def _event_tree_levers(tree) -> List[_Lever]:
+    """Every lever of an event ``tree``, as its ``parameter_sensitivity``
+    reports them: the initiating event's frequency, under ``None``, where
+    it is a number, then each event's own (``_own_levers``), in the order
+    of ``tree.events``. A moved model goes into every heading that has the
+    event."""
+    args = tree._init_args
+    out: List[_Lever] = []
+    if tree._has_own_frequency:
+        out.append(
+            _Lever(
+                None,
+                "frequency",
+                tree.frequency,
+                False,
+                lambda v: {**args, "initiator": v},
+                None,
+                (0.0, math.inf),
+                tree.frequency,
+            )
+        )
+    for event in tree.events:
+        for name, value, moved, bounds, scale in _own_levers(
+            tree._event_model(event)
+        ):
+
+            def build(v, event=event, moved=moved):
+                return {**args, "headings": tree._with_event(event, moved(v))}
+
+            out.append(
+                _Lever(event, name, value, False, build, event, bounds, scale)
             )
     return out
 
@@ -916,8 +952,9 @@ def _shutdown_levers(args: dict) -> List[_Lever]:
 
 
 def _levers_of(rbd) -> List[_Lever]:
-    """``rbd``'s levers, repairable or not, or a fault tree's, a
-    network's or a phased mission's."""
+    """``rbd``'s levers, repairable or not, or a fault tree's, an event
+    tree's, a network's or a phased mission's."""
+    from repyability.event_tree import EventTree
     from repyability.fault_tree import FaultTree
     from repyability.network import Network
 
@@ -926,6 +963,8 @@ def _levers_of(rbd) -> List[_Lever]:
 
     if isinstance(rbd, FaultTree):
         return _fault_tree_levers(rbd)
+    if isinstance(rbd, EventTree):
+        return _event_tree_levers(rbd)
     if isinstance(rbd, PhasedMission):
         return _mission_levers(rbd)
     if isinstance(rbd, Network):
@@ -1089,8 +1128,13 @@ def _calendar_lever(rbd, lever: _Lever) -> bool:
     block replacement's or a test's interval) that others share: the
     long-run values jump as it leaves their common calendar, and are
     averaged over a common period that it would make too long to follow
-    (see ``_common._common_period``)."""
+    (see ``_common._common_period``). An event tree's values are at a time,
+    never in the long run."""
+    from repyability.event_tree import EventTree
+
     if lever.name not in ("preventive.interval", "inspection.interval"):
+        return False
+    if isinstance(rbd, EventTree):
         return False
     members = set(lever.key) if isinstance(lever.key, tuple) else {lever.key}
     calendar = set(_long_run._block_nodes(rbd)) | set(rbd._inspection)
@@ -1428,6 +1472,7 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
     """The error for a lever ``rbd`` does not have, with the closest name
     if one is close (#232): of the levers of ``key``, or else of the keys,
     which are named by the kind of diagram."""
+    from repyability.event_tree import EventTree
     from repyability.fault_tree import FaultTree
     from repyability.network import Network
 
@@ -1448,6 +1493,12 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
 
     if isinstance(rbd, FaultTree):
         holders = "event with a model or common-cause group"
+    elif isinstance(rbd, EventTree):
+        holders = "event with a model, or the initiating event (None)" + (
+            ""
+            if rbd._has_own_frequency
+            else " where its frequency is a number, not a fault tree's"
+        )
     elif isinstance(rbd, PhasedMission):
         holders = "component with a model, or the phases' durations (None)"
     elif isinstance(rbd, Network):
@@ -1633,8 +1684,8 @@ def _tornado(
     ranges,
     relative,
 ):
-    """The tornado data of ``rbd`` (a diagram or a fault tree): for
-    each lever, ``evaluate`` of the diagram rebuilt with the lever at its
+    """The tornado data of ``rbd`` (a diagram, or a fault or event tree):
+    for each lever, ``evaluate`` of the diagram rebuilt with the lever at its
     low and at its high, every other lever at its value; sorted by the
     swing, the levers with no range listed as skipped."""
     from .results import TornadoResult, TornadoRow

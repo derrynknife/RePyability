@@ -3526,7 +3526,7 @@ class Lever(_ResultMapping):
         Whose lever it is, as ``parameter_sensitivity`` keys its result: a
         node; the tuple of a common-cause group's members, for the
         parameters of the model they share and the group's own; or None,
-        for the repair crews.
+        for the repair crews, or an event tree's initiating event.
     name : str
         The lever, as ``parameter_sensitivity`` names it: in a
         ``RepairableRBD`` ``"reliability.alpha"``,
@@ -3613,16 +3613,18 @@ class TornadoResult(_ResultMapping):
     value most, and by how much. ``tornado()`` of a
     [`RepairableRBD`][repyability.RepairableRBD.tornado],
     [`NonRepairableRBD`][repyability.NonRepairableRBD.tornado],
-    [`FaultTree`][repyability.FaultTree.tornado] or
-    [`Network`][repyability.Network.tornado] gives it; drawing the
+    [`FaultTree`][repyability.FaultTree.tornado],
+    [`Network`][repyability.Network.tornado] or
+    [`EventTree`][repyability.EventTree.tornado] gives it; drawing the
     chart is left to the caller.
 
     Attributes
     ----------
     quantity : str
         What the values are of: ``"availability"`` or ``"cost_rate"`` (a
-        repairable diagram), ``"reliability"`` (a non-repairable one) or
-        ``"top_event_probability"`` (a fault tree).
+        repairable diagram), ``"reliability"`` (a non-repairable one),
+        ``"top_event_probability"`` (a fault tree) or
+        ``"outcome_frequency"`` (an event tree).
     base_value : float
         The system's value with every lever at its value.
     rows : list of TornadoRow
@@ -5776,8 +5778,9 @@ class ImportanceTable(_ResultMapping):
     [`NonRepairableRBD`][repyability.NonRepairableRBD],
     [`RepairableRBD`][repyability.RepairableRBD],
     [`FaultTree`][repyability.FaultTree],
-    [`Network`][repyability.Network] and
-    [`PhasedMission`][repyability.PhasedMission].
+    [`Network`][repyability.Network],
+    [`PhasedMission`][repyability.PhasedMission] and
+    [`EventTree`][repyability.EventTree].
 
     Each entry of ``measures`` is exactly what the measure's own method
     returns (the Birnbaum importance is ``birnbaum_importance``'s result),

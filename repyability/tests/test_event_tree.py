@@ -420,11 +420,28 @@ EVENT_TREE_CALLS = {
             X, uncertain(tree), n_draws=3, seed=1
         )
     ),
-    "birnbaum_importance": lambda tree: tree.birnbaum_importance(
-        next(iter(tree.sequences.values())), X
+    **{
+        name: (
+            lambda name: lambda tree: getattr(tree, name)(
+                next(iter(tree.sequences.values())), X
+            )
+        )(name)
+        for name in (
+            "birnbaum_importance",
+            "improvement_potential",
+            "risk_achievement_worth",
+            "risk_reduction_worth",
+            "criticality_importance",
+            "fussell_vesely",
+            "importances",
+            "parameter_sensitivity",
+        )
+    },
+    "tornado": lambda tree: tree.tornado(
+        next(iter(tree.sequences.values())), 50.0
     ),
-    "fussell_vesely": lambda tree: tree.fussell_vesely(
-        next(iter(tree.sequences.values())), X
+    "compare": lambda tree: tree.compare(
+        tree, next(iter(tree.sequences.values())), 50.0
     ),
 }
 
@@ -434,6 +451,7 @@ EVENT_TREE_CALLS = {
 ROUTES = {
     "sequence_frequencies_uncertainty": routes.SIMULATED,
     "outcome_frequencies_uncertainty": routes.SIMULATED,
+    "parameter_sensitivity": routes.NUMERICAL,
 }
 
 
@@ -455,6 +473,8 @@ def test_the_event_tree_report_covers_every_public_analysis():
         "to_dict",
         "to_json",
         "sequence_tree",
+        "levers",
+        "with_levers",
     }
     public = {
         name

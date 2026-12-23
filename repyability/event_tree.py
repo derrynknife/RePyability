@@ -42,15 +42,20 @@ from numpy.typing import ArrayLike
 
 from repyability.fault_tree import FaultTree
 from repyability.rbd import _measures
+from repyability.rbd._importances import with_importances
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.utils.checks import is_number, one_of, real_array
 from repyability.utils.deprecation import refuse_removed_names
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.results import (
+        ConfidenceInterval,
+        ImportanceTable,
+        Lever,
         OutcomeFrequencies,
         SequenceFrequencies,
         SequenceProbabilities,
+        TornadoResult,
     )
 
 #: A heading's branches on a path: it succeeded, it failed, or the path
@@ -380,6 +385,47 @@ class EventTree:
         tree = FaultTree({_Gate(): ("or", [event])}, {event: model})
         p, q = tree._event_probabilities(times)
         return p[event], q[event]
+
+    def _failing(self, t) -> Dict[Hashable, np.ndarray]:
+        """Each event's probability of having occurred at ``t``, in the
+        shape of ``t``."""
+        times, shape = self._pool._times(t)
+        _, q = self._pool._event_probabilities(times)
+        return {event: row.reshape(shape) for event, row in q.items()}
+
+    # -- rebuilding ------------------------------------------------------
+
+    @property
+    def _init_args(self) -> dict:
+        """The constructor's arguments for this event tree."""
+        return {
+            "initiator": self.initiator,
+            "headings": dict(self.headings),
+            "sequences": dict(self.sequences),
+        }
+
+    @property
+    def _has_own_frequency(self) -> bool:
+        """Whether the initiating event's frequency is a number, rather
+        than a fault tree's."""
+        return not isinstance(self.initiator, FaultTree)
+
+    def _with_event(self, event: Hashable, model: Any) -> dict:
+        """The headings with another ``model`` for ``event``, in every one
+        that has it (an event given as a probability staying one)."""
+        given = self._pool._as_event(event, model)
+        out: Dict[Hashable, Any] = {}
+        for name, heading in self.headings.items():
+            if not isinstance(heading, FaultTree):
+                out[name] = given if name == event else heading
+            elif event in heading.events:
+                args = heading._init_args
+                out[name] = FaultTree(
+                    **{**args, "events": {**args["events"], event: given}}
+                )
+            else:
+                out[name] = heading
+        return out
 
     # -- values ----------------------------------------------------------
 
@@ -792,20 +838,27 @@ class EventTree:
 
     # -- importance ------------------------------------------------------
 
-    def _outcome_paths(self, outcome: Hashable) -> List[Path]:
+    def _outcome_paths(
+        self, outcome: Hashable, whose: str = "the event tree"
+    ) -> List[Path]:
+        """The paths of an ``outcome``, or, for one of the paths, that
+        path alone."""
         paths = [p for p, o in self.sequences.items() if o == outcome]
+        if not paths:
+            paths = [p for p in self.sequences if p == outcome]
         if not paths:
             named = list(dict.fromkeys(self.sequences.values()))
             raise ValueError(
-                f"{outcome!r} is not an outcome of the event tree: give one "
-                f"of {named}."
+                f"{outcome!r} is not an outcome of {whose}: give one of "
+                f"{named}, or one of its paths (see sequences)."
             )
         return paths
 
-    def _conditioned(self, outcome: Hashable, t) -> tuple:
-        """The outcome's frequency, and with each event held occurred and
-        held not occurred, from its sequences' trees conditioned on it (an
-        event a sequence's tree does not have leaves it as it is)."""
+    def _given(self, outcome: Hashable, t) -> tuple:
+        """The outcome's probability given the initiating event, and that
+        with each event held occurred and held not occurred, from its
+        sequences' trees conditioned on it (an event a sequence's tree does
+        not have leaves it as it is); and the shape of ``t``."""
         paths = self._outcome_paths(outcome)
         times, shape = self._times(t)
         total: Any = np.zeros(shape)
@@ -829,6 +882,12 @@ class EventTree:
                 not_occurred[e] = not_occurred[e] + np.asarray(
                     given.given_not_occurred.get(e, top), dtype=float
                 )
+        return total, occurred, not_occurred, shape
+
+    def _conditioned(self, outcome: Hashable, t) -> tuple:
+        """``_given`` as frequencies: the outcome's, and with each event
+        held occurred and held not occurred; and the shape of ``t``."""
+        total, occurred, not_occurred, shape = self._given(outcome, t)
         f = self.frequency
         return (
             f * total,
@@ -859,7 +918,8 @@ class EventTree:
         Parameters
         ----------
         outcome : Hashable
-            One of the outcomes (see ``sequences``).
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
         t : array_like, optional
             Time/s, as for ``sequence_probabilities``.
 
@@ -873,8 +933,8 @@ class EventTree:
         Raises
         ------
         ValueError
-            If ``outcome`` is not an outcome of the tree, or ``t`` is left
-            out and an event's probability depends on time.
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
 
         Examples
         --------
@@ -887,6 +947,200 @@ class EventTree:
         _, occurred, not_occurred, shape = self._conditioned(outcome, t)
         return self._out(
             {e: occurred[e] - not_occurred[e] for e in self.events}, shape
+        )
+
+    def improvement_potential(
+        self, outcome: Hashable, t: Optional[ArrayLike] = None
+    ) -> dict:
+        """Improvement potential of each basic event to an outcome's
+        frequency: how far the frequency would fall if the event never
+        occurred, ``F - F given e did not occur``.
+
+        Exact: the event's Birnbaum importance times its own probability.
+        Negative for an event whose occurring lowers the outcome.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+
+        Returns
+        -------
+        dict
+            ``{event: importance}`` over ``events``, in the outcome's
+            frequency's unit: floats for a number ``t``, arrays for an
+            array.
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> potential = tree.improvement_potential(("failure", "success"))
+        >>> round(potential["alarm"], 6)  # all of it, 0.5 * 0.1 * 0.99
+        0.0495
+        """
+        birnbaum = self.birnbaum_importance(outcome, t)
+        return self._out(
+            _measures.improvement_potential(birnbaum, self._failing(t)),
+            np.shape(t) if t is not None else (),
+        )
+
+    def risk_achievement_worth(
+        self, outcome: Hashable, t: Optional[ArrayLike] = None
+    ) -> dict:
+        """Risk achievement worth of each basic event to an outcome's
+        frequency: how many times larger the frequency would be if the
+        event had occurred for certain, ``F given e occurred / F``.
+
+        Exact, on each of the outcome's sequences' trees conditioned on
+        the event. Below 1 for an event whose occurring lowers the
+        outcome. Where the outcome's frequency is 0 it is infinite, or NaN
+        for an event that would not make it larger.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+
+        Returns
+        -------
+        dict
+            ``{event: worth}`` over ``events``: floats for a number ``t``,
+            arrays for an array.
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> raw = tree.risk_achievement_worth(("failure", "failure"))
+        >>> round(raw["relief"], 6)  # 1 / 0.01
+        100.0
+        """
+        total, occurred, _, shape = self._conditioned(outcome, t)
+        return self._out(
+            _measures.risk_achievement_worth(occurred, total), shape
+        )
+
+    def risk_reduction_worth(
+        self, outcome: Hashable, t: Optional[ArrayLike] = None
+    ) -> dict:
+        """Risk reduction worth of each basic event to an outcome's
+        frequency: how many times smaller the frequency would be if the
+        event never occurred, ``F / F given e did not occur``.
+
+        Exact, on each of the outcome's sequences' trees conditioned on
+        the event. Infinite for an event the outcome cannot come about
+        without; below 1 for one whose occurring lowers the outcome.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+
+        Returns
+        -------
+        dict
+            ``{event: worth}`` over ``events``: floats for a number ``t``,
+            arrays for an array.
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
+
+        Examples
+        --------
+        Of the ways an alarm or a relief valve fails, 0.5 * (1 - 0.9 *
+        0.99) a year, a valve that never failed would leave 0.5 * 0.1:
+
+        >>> from repyability import EventTree
+        >>> tree = EventTree(
+        ...     0.5,
+        ...     [("alarm", 0.1), ("relief", 0.01)],
+        ...     {
+        ...         ("success", "success"): "safe",
+        ...         ("success", "failure"): "upset",
+        ...         ("failure", None): "upset",
+        ...     },
+        ... )
+        >>> round(tree.risk_reduction_worth("upset")["relief"], 6)
+        1.09
+        """
+        total, _, not_occurred, shape = self._conditioned(outcome, t)
+        return self._out(
+            _measures.risk_reduction_worth(total, not_occurred), shape
+        )
+
+    def criticality_importance(
+        self, outcome: Hashable, t: Optional[ArrayLike] = None
+    ) -> dict:
+        """Criticality importance of each basic event to an outcome's
+        frequency: its Birnbaum importance times its own probability over
+        the outcome's frequency, the relative change of the frequency for
+        a small relative change of the event's probability.
+
+        An outcome's frequency moves in a straight line with each event's
+        probability, so here this is the same number as
+        ``fussell_vesely``. NaN where the outcome's frequency is 0.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+
+        Returns
+        -------
+        dict
+            ``{event: importance}`` over ``events``: floats for a number
+            ``t``, arrays for an array.
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> critical = tree.criticality_importance(("failure", "success"))
+        >>> round(critical["relief"], 6)  # -0.01 / 0.99
+        -0.010101
+        """
+        total, occurred, not_occurred, shape = self._conditioned(outcome, t)
+        return self._out(
+            _measures.criticality_importance(
+                {e: occurred[e] - not_occurred[e] for e in self.events},
+                self._failing(t),
+                total,
+            ),
+            shape,
         )
 
     def fussell_vesely(
@@ -905,7 +1159,8 @@ class EventTree:
         Parameters
         ----------
         outcome : Hashable
-            One of the outcomes (see ``sequences``).
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
         t : array_like, optional
             Time/s, as for ``sequence_probabilities``.
 
@@ -918,8 +1173,8 @@ class EventTree:
         Raises
         ------
         ValueError
-            If ``outcome`` is not an outcome of the tree, or ``t`` is left
-            out and an event's probability depends on time.
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
 
         Examples
         --------
@@ -935,6 +1190,410 @@ class EventTree:
                 {e: total - not_occurred[e] for e in self.events}, total
             ),
             shape,
+        )
+
+    def importances(
+        self, outcome: Hashable, t: Optional[ArrayLike] = None
+    ) -> "ImportanceTable":
+        """Every importance measure of an outcome's frequency in one
+        table: Birnbaum's, the improvement potential, the risk achievement
+        and reduction worths, criticality and Fussell-Vesely, each exactly
+        what its own method gives.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+
+        Returns
+        -------
+        ImportanceTable
+            [`ImportanceTable`][repyability.ImportanceTable]: ``measures``
+            (``{method name: {event: value}}``) and ``rows()``, one plain
+            dict per event for a table.
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, or
+            ``t`` is left out and an event's probability depends on time.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> table = tree.importances(("failure", "failure"))
+        >>> row = table.rows()[1]
+        >>> row["component"], round(row["risk_achievement_worth"], 6)
+        ('relief', 100.0)
+        """
+        from repyability.rbd import _importances
+
+        return _importances.table(
+            self,
+            {
+                name: (lambda name: lambda: getattr(self, name)(outcome, t))(
+                    name
+                )
+                for name in _importances.MEASURES
+                if hasattr(self, name)
+            },
+            False,
+        )
+
+    # -- what moves the answer --------------------------------------------
+
+    def parameter_sensitivity(
+        self,
+        outcome: Hashable,
+        t: Optional[ArrayLike] = None,
+        rel_step: Optional[float] = None,
+    ) -> Dict[Any, Dict[str, Any]]:
+        """The sensitivity of an outcome's frequency to each number the
+        tree is made of: its derivative with respect to the initiating
+        event's frequency, and to each parameter of the events' models.
+
+        For the parameter ``theta`` of an event it is the event's exact
+        Birnbaum importance times the derivative of the event's own
+        probability, by a central difference with step ``rel_step *
+        |theta|`` (``rel_step`` if ``theta`` is 0), one-sided where one
+        side is not a valid value and NaN where neither is. For the
+        initiating event it is the outcome's probability given that event.
+        An event in several headings moves in all of them.
+        [`levers`][repyability.EventTree.levers] lists the parameters, with
+        their values and ranges, and
+        [`with_levers`][repyability.EventTree.with_levers] builds the tree
+        with them moved.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+        rel_step : float, optional
+            The relative step of the differences: by default 1e-5, and
+            1e-3 for a repaired event, whose probability of being down is
+            worked out numerically.
+
+        Returns
+        -------
+        dict
+            ``{event: {parameter: sensitivity}}``, by surpyval's parameter
+            names (``p`` for an event or a heading given as a probability;
+            a repaired event's with their role, ``reliability.alpha``),
+            the initiating event's under ``None`` as ``frequency``: floats
+            for a number ``t``, arrays for an array. An event whose model
+            has no parameters to move is left out, as is an initiating
+            event given as a fault tree (give its frequency as a number to
+            move it).
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, ``t``
+            is left out and an event's probability depends on time, or
+            ``rel_step`` is not in ``(0, 0.5)``.
+
+        Examples
+        --------
+        The frequency at which an alarm and then a relief valve fail, 0.5
+        * 0.1 * 0.01, against each of the three numbers:
+
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> slopes = tree.parameter_sensitivity(("failure", "failure"))
+        >>> round(slopes[None]["frequency"], 6)  # 0.1 * 0.01
+        0.001
+        >>> round(slopes["alarm"]["p"], 6)  # 0.5 * 0.01
+        0.005
+        >>> round(slopes["relief"]["p"], 6)  # 0.5 * 0.1
+        0.05
+        """
+        from repyability.rbd import _sensitivity
+        from repyability.rbd.non_repairable_rbd import _system_difference
+
+        if rel_step is not None and not (
+            is_number(rel_step) and 0.0 < float(rel_step) < 0.5
+        ):
+            raise ValueError(
+                f"rel_step must be a number in (0, 0.5), got {rel_step!r}."
+            )
+        total, _, _, shape = self._given(outcome, t)
+        birnbaum = self.birnbaum_importance(outcome, t)
+        times, _ = self._pool._times(t)
+        p, q = self._pool._event_probabilities(times)
+        out: Dict[Any, Dict[str, Any]] = {}
+        if self._has_own_frequency:
+            out[None] = self._out({"frequency": total}, shape)
+        for event in self.events:
+            model = self._event_model(event)
+            step = rel_step or (1e-3 if isinstance(model, dict) else 1e-5)
+            slopes = {}
+            for name, value, moved, _, _ in _sensitivity._own_levers(model):
+
+                def at(v, event=event, moved=moved):
+                    try:
+                        return self._alone(event, moved(v), times)
+                    except (ValueError, TypeError):
+                        return None
+
+                fall = _system_difference(
+                    at, value, step, (p[event], q[event])
+                )
+                slopes[name] = -fall.reshape(shape) * birnbaum[event]
+            if slopes:
+                out[event] = self._out(slopes, shape)
+        return out
+
+    def levers(self) -> List["Lever"]:
+        """The numbers ``parameter_sensitivity`` moves, in the order it
+        reports them: the initiating event's frequency, under ``None``
+        (where it is a number, not a fault tree's), then each event's
+        model's parameters, each a [`Lever`][repyability.Lever] with its
+        value and range. Nothing is worked out;
+        [`with_levers`][repyability.EventTree.with_levers] sets them.
+
+        Returns
+        -------
+        list of Lever
+            The levers, in ``parameter_sensitivity``'s order.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> for lever in tree.levers():
+        ...     print(lever.key, lever.name, lever.value, lever.bounds)
+        None frequency 0.5 (0.0, inf)
+        alarm p 0.1 (0.0, 1.0)
+        relief p 0.01 (0.0, 1.0)
+        """
+        from repyability.rbd import _sensitivity
+
+        return _sensitivity.public_levers(self)
+
+    def with_levers(self, values) -> "EventTree":
+        """A copy of this event tree with numbers at new values, each moved
+        as ``parameter_sensitivity`` moves it: an event's model rebuilt
+        with the parameter changed, in every heading that has the event
+        (one given as a probability keeps being one). ``levers()`` lists
+        them.
+
+        Parameters
+        ----------
+        values : dict
+            Each new value, by its [`Lever`][repyability.Lever] (from
+            ``levers()``) or by its ``(key, name)``, as
+            ``parameter_sensitivity`` reports it.
+
+        Returns
+        -------
+        EventTree
+            The event tree with those numbers changed.
+
+        Raises
+        ------
+        ValueError
+            If the tree has no such lever, or a value is outside its range
+            or refused by its model.
+        TypeError
+            If ``values`` is not a dict of numbers by lever.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> tested = tree.with_levers({("relief", "p"): 0.005})
+        >>> tested.headings["relief"], tree.headings["relief"]
+        (0.005, 0.01)
+        >>> rarer = tree.with_levers({(None, "frequency"): 0.2})
+        >>> rarer.frequency
+        0.2
+        """
+        from repyability.rbd import _sensitivity
+
+        return _sensitivity.with_levers(self, values)
+
+    @staticmethod
+    def _one_time(t, method: str) -> None:
+        """Refuse a ``t`` that is not one time (or left out)."""
+        if t is not None and (np.ndim(t) != 0 or not is_number(t)):
+            raise ValueError(
+                f"{method} takes one time t, got {t!r}: call it once for "
+                "each time."
+            )
+
+    def _frequency_of(self, outcome: Hashable, t) -> float:
+        """The frequency of an outcome, or of one of the paths, at the one
+        time ``t``."""
+        paths = self._outcome_paths(outcome)
+        if paths == [outcome]:
+            return self.sequence_frequencies(t).frequencies[paths[0]]
+        return self.outcome_frequencies(t).frequencies[outcome]
+
+    def tornado(
+        self,
+        outcome: Hashable,
+        t: Optional[float] = None,
+        *,
+        ranges: Optional[dict] = None,
+        relative: float = 0.1,
+    ) -> "TornadoResult":
+        """The numbers of a tornado chart: an outcome's frequency with each
+        lever at its low and at its high, every other at its value, the
+        levers sorted by how far they swing it.
+
+        Where ``parameter_sensitivity`` gives each lever's slope, this
+        gives what a range of it does: each end is the tree rebuilt with
+        the lever there (as ``with_levers`` builds it), and its frequency
+        worked out exactly. A lever's range is ``ranges[lever]`` where
+        given, and otherwise a share ``relative`` of its scale either way:
+        of its value, or for a parameter on a log scale (a LogNormal's
+        ``mu``) of 1. A range is cut to the lever's range of values
+        (``Lever.bounds``: a probability's to ``[0, 1]``), and its row says
+        so. A lever at 0 has no relative change, so without a range it is
+        listed in ``skipped``, as is one whose tree cannot be built or
+        worked out at an end, with the reason.
+
+        Parameters
+        ----------
+        outcome : Hashable
+            One of the outcomes, or one of the paths for that sequence
+            alone (see ``sequences``).
+        t : float, optional
+            One time. May be left out when no event's probability depends
+            on time.
+        ranges : dict, optional
+            ``{lever: (low, high)}``, each lever by its
+            [`Lever`][repyability.Lever] (from ``levers()``) or its
+            ``(key, name)``.
+        relative : float, optional
+            The share of each lever's scale it moves either way where no
+            range is given, in ``(0, 1)``; by default 0.1.
+
+        Returns
+        -------
+        TornadoResult
+            The base frequency, a [`TornadoRow`][repyability.TornadoRow]
+            for each lever, the largest swing first, and those skipped.
+
+        Raises
+        ------
+        ValueError
+            If ``outcome`` is not an outcome or a path of the tree, ``t``
+            is not one time (or is left out and an event's probability
+            depends on it), or a range or share is not valid.
+
+        Examples
+        --------
+        The relief valve's probability is known to a factor of 2 either
+        way and the alarm's to a fifth; the initiating event moves by a
+        tenth:
+
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.1), ("relief", 0.01)])
+        >>> result = tree.tornado(
+        ...     ("failure", "failure"),
+        ...     ranges={
+        ...         ("relief", "p"): (0.005, 0.02),
+        ...         ("alarm", "p"): (0.08, 0.12),
+        ...     },
+        ... )
+        >>> for row in result.rows:
+        ...     print(row.key, round(row.value_low, 6),
+        ...           round(row.value_high, 6))
+        relief 0.00025 0.001
+        alarm 0.0004 0.0006
+        None 0.00045 0.00055
+        """
+        from repyability.rbd import _sensitivity
+
+        self._one_time(t, "tornado")
+        self._outcome_paths(outcome)
+        return _sensitivity._tornado(
+            self,
+            lambda tree: tree._frequency_of(outcome, t),
+            "outcome_frequency",
+            ranges,
+            relative,
+        )
+
+    def compare(
+        self,
+        other: "EventTree",
+        outcome: Hashable,
+        t: Optional[float] = None,
+        *,
+        confidence: float = 0.95,
+    ) -> "ConfidenceInterval":
+        """How much more (or less) often an outcome comes about in this
+        event tree than in ``other``: the exact difference of its
+        frequencies, for two designs, or one before and after a change.
+
+        Parameters
+        ----------
+        other : EventTree
+            The event tree to compare with. Its headings may differ.
+        outcome : Hashable
+            An outcome of both trees, or one of the paths of both.
+        t : float, optional
+            One time. May be left out when no event's probability depends
+            on time.
+        confidence : float, optional
+            The confidence level the result carries, by default 0.95; the
+            difference is exact, so its interval is the difference itself.
+
+        Returns
+        -------
+        ConfidenceInterval
+            This tree's frequency less ``other``'s, exact
+            (``method="exact"``, with no error).
+
+        Raises
+        ------
+        TypeError
+            If ``other`` is not an ``EventTree``.
+        ValueError
+            If ``outcome`` is not an outcome or a path of both trees, ``t``
+            is not one time (or is left out and an event's probability
+            depends on it), or ``confidence`` is not valid.
+
+        Examples
+        --------
+        A second relief valve, on the outcome that both designs name:
+
+        >>> from repyability import EventTree
+        >>> def design(relief):
+        ...     return EventTree(
+        ...         0.5,
+        ...         [("alarm", 0.1), ("relief", relief)],
+        ...         {
+        ...             ("success", None): "safe",
+        ...             ("failure", "success"): "safe",
+        ...             ("failure", "failure"): "release",
+        ...         },
+        ...     )
+        >>> gain = design(0.01 * 0.01).compare(design(0.01), "release")
+        >>> round(gain.estimate, 8), gain.method
+        (-0.000495, 'exact')
+        """
+        from repyability.rbd import _paired
+
+        _paired.check("exact", 1, confidence)
+        _paired.same_kind(
+            self, other, "an event tree compares with another event tree"
+        )
+        self._one_time(t, "compare")
+        self._outcome_paths(outcome)
+        other._outcome_paths(outcome, "the event tree compared with")
+        return _paired.exact(
+            self._frequency_of(outcome, t) - other._frequency_of(outcome, t),
+            confidence,
         )
 
     # -- routes ----------------------------------------------------------
@@ -1008,7 +1667,26 @@ class EventTree:
             "event, exactly.",
             [r["conditional_probabilities"] for r in reports],
         )
-        return AnalysisRoutes(
+        slope = (
+            importance
+            if importance.route == routes.REFUSED
+            else AnalysisRoute(
+                routes.NUMERICAL,
+                "Each event's exact Birnbaum importance times the derivative "
+                "of its own probability by each parameter, by differences; "
+                "by the initiator's frequency, exactly.",
+                importance.nodes,
+            )
+        )
+
+        def of_frequency(reason: str) -> AnalysisRoute:
+            if frequency.route == routes.REFUSED:
+                return frequency
+            return dataclasses.replace(
+                frequency, reason=reason + frequency.reason
+            )
+
+        return with_importances(
             {
                 "sequence_probabilities": given,
                 "sequence_frequencies": frequency,
@@ -1016,7 +1694,19 @@ class EventTree:
                 "sequence_frequencies_uncertainty": spread,
                 "outcome_frequencies_uncertainty": spread,
                 "birnbaum_importance": importance,
+                "improvement_potential": importance,
+                "risk_achievement_worth": importance,
+                "risk_reduction_worth": importance,
+                "criticality_importance": importance,
                 "fussell_vesely": importance,
+                "parameter_sensitivity": slope,
+                "tornado": of_frequency(
+                    "The outcome's frequency with each lever at its low and "
+                    "at its high, the tree rebuilt: "
+                ),
+                "compare": of_frequency(
+                    "The difference of the two trees' frequencies: "
+                ),
             }
         )
 

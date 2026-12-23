@@ -169,22 +169,73 @@ approximation named in them.
 sequence's smallest combinations of events occurring and not occurring
 (its cut sets, with the successes it needs).
 
-## Importance
+## Importance: which event matters
 
-`birnbaum_importance(outcome, t)` gives each basic event's Birnbaum
-importance to an outcome's frequency: the outcome's frequency given that
-the event occurred less that given that it did not, the rate at which the
-frequency rises with the event's probability. `fussell_vesely(outcome,
-t)` gives the share of the frequency the event's occurring takes part in,
-`(F − F given the event did not occur) / F`, the form PSA codes report as
-`1 − 1/RRW`. Both are exact, on each of the outcome's sequences' trees
-conditioned on the event. An event that a success branch needs not to
-occur can lower an outcome, so either can be negative.
+Each measure takes an outcome (or one path, for that sequence alone) and,
+where an event depends on time, `t`. With `F` the outcome's frequency:
+
+- `birnbaum_importance` is `F` given that the event occurred less `F`
+  given that it did not: the rate at which `F` rises with the event's
+  probability.
+- `improvement_potential` is how far `F` would fall if the event never
+  occurred, and `risk_reduction_worth` how many times smaller `F` would
+  be.
+- `risk_achievement_worth` is how many times larger `F` would be if the
+  event had occurred for certain.
+- `fussell_vesely` is the share of `F` the event's occurring takes part
+  in, `(F − F given the event did not occur) / F`, the form PSA codes
+  report as `1 − 1/RRW`. `F` moves in a straight line with an event's
+  probability, so `criticality_importance` is the same number.
+
+All are exact, on each of the outcome's sequences' trees conditioned on
+the event. An event that a success branch needs not to occur can lower an
+outcome, so an importance can be negative and a worth below 1.
+`importances` gives them all in one table.
 
 ```python
 tree.fussell_vesely("core damage")
 # -> {'pump A': 0.2722, 'power': 0.05225, 'pump B': 0.5747,
 #     'detection': 0.05225}
+rows = tree.importances("core damage").rows()   # a dict per event
+rows[2]["component"]                 # 'pump B'
+rows[2]["risk_reduction_worth"]      # -> 2.351
+rows[2]["risk_achievement_worth"]    # -> 6.172
+```
+
+## What moves an outcome
+
+`parameter_sensitivity(outcome, t)` gives the slope of the outcome's
+frequency in every number the tree is made of: each parameter of each
+event's model (`p` for a probability), and the initiating event's
+`frequency`, under `None`. These are the tree's *levers*: `levers()` lists
+them with their values and ranges, and `with_levers` builds the tree with
+some of them moved, a shared event in every heading that has it.
+
+`tornado(outcome, t)` puts them on one footing: the frequency with each
+lever at its low and at its high, a tenth of its value either way or a
+range given, the widest swing first. Here the initiating event is known to
+a factor of 2 and the power supply's probability to a factor of 3:
+
+```python
+spread = tree.tornado(
+    "core damage",
+    ranges={
+        (None, "frequency"): (0.05, 0.2),
+        ("power", "p"): (0.01 / 3, 0.03),
+    },
+)
+[row.key for row in spread.rows]
+# [None, 'power', 'pump B', 'pump A', 'detection']
+widest = spread.rows[0]
+widest.value_low, widest.value_high      # -> (0.00810, 0.03240)
+```
+
+`compare` sets one design against another: the exact difference of an
+outcome's frequency, this tree's less the other's.
+
+```python
+better = tree.with_levers({("pump B", "p"): 0.05})
+better.compare(tree, "core damage").estimate   # -> -0.004655 a year
 ```
 
 ## How sure the frequencies are

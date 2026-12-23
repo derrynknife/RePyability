@@ -17,7 +17,6 @@ from typing import Any, Dict, Hashable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from repyability.fault_tree import FaultTree
 from repyability.rbd import _repairable_uncertainty
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd.results import UncertaintyResult
@@ -78,7 +77,7 @@ def _fitted(tree, models: Dict[Hashable, Any]) -> dict:
 
 def _frequency(tree, spec) -> Any:
     """The distribution of the initiating event's frequency, checked."""
-    if isinstance(tree.initiator, FaultTree):
+    if not tree._has_own_frequency:
         raise NotImplementedError(
             "The initiating event (None) is a fault tree, whose long-run "
             "frequency is not drawn here: give the event tree that "
