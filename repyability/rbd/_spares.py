@@ -2495,18 +2495,22 @@ def spares_stock(
         constant = _constant_rates(models[m] for m in members)
         exact = constant is not None and len(set(constant)) == 1
         if emergency_time is not None and not exact:
-            raise NotImplementedError(
-                f"Component {members[0]!r}: how often a shelf sends for an "
-                "emergency order is worked out for units with a constant "
-                "failure rate, replaced in no time and on no schedule. "
-                "method='simulate', with a horizon, runs the shelf for the "
-                "others."
+            whose = (
+                f"Component {members[0]!r}"
                 if len(members) == 1
-                else f"The components {list(members)} that share a shelf: "
-                "how often it sends for an emergency order is worked out "
-                "for units with one constant failure rate, replaced in no "
-                "time and on no schedule. method='simulate', with a "
-                "horizon, runs the shelf for the others."
+                else f"The components {list(members)} that share a shelf"
+            )
+            refused = _shelves.why_none(rbd, members)
+            raise NotImplementedError(
+                f"{whose}: how often a shelf sends for an emergency order "
+                "is worked out for units with one constant failure rate, "
+                "replaced in no time and on no schedule. "
+                + (
+                    "method='simulate', with a horizon, runs the shelf for "
+                    "the others."
+                    if refused is None
+                    else f"Nor is the shelf simulated here, as {refused}."
+                )
             )
         if constant is not None and exact:
             # The finite source exactly: Poisson at the units' summed
@@ -2657,14 +2661,7 @@ def _simulated_long_run(
         if per_unit >= LONG_LEAD and margin >= COMMON_STOCKOUT:
             flagged[name] = (members, per_unit)
     for name, (members, per_unit) in flagged.items():
-        refused = next(
-            (
-                _shelves.why_not(rbd, m)
-                for m in members
-                if _shelves.why_not(rbd, m) is not None
-            ),
-            None,
-        )
+        refused = _shelves.why_none(rbd, members)
         lives = f"{per_unit:.3g}"
         if refused is not None:
             out[name] = dataclasses.replace(

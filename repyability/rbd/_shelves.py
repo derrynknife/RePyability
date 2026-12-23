@@ -247,6 +247,13 @@ def why_not(rbd, node) -> Optional[str]:
     return _why_not(rbd, node)
 
 
+def why_none(rbd, nodes) -> Optional[str]:
+    """Why some components cannot share a shelf in the simulation: the
+    reason of the first of them that cannot draw on one (``why_not``), or
+    None."""
+    return next(filter(None, (why_not(rbd, node) for node in nodes)), None)
+
+
 def _why_not(rbd, node) -> Optional[str]:
     from repyability.rbd import _crews, _shutdowns
     from repyability.rbd.repairable_rbd import RepairableRBD

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import MarkovComponent, RepairableRBD
 from repyability.rbd import _echelons, _shelves, _supply
 
 E = surv.Exponential.from_params
@@ -324,6 +324,19 @@ def test_one_shelf_refuses_what_it_cannot_work_out():
         two.spares_stock(
             100.0, parts={"p": ["a", "b"]}, **{**given, "emergency_time": 9.0}
         )
+
+
+def test_one_shelf_that_no_simulation_runs_says_what_to_do_instead():
+    """A Markov component draws on no simulated shelf, so the refusal does
+    not send the reader to one."""
+    states = MarkovComponent(
+        ["up", "down"], {("up", "down"): 1e-3, ("down", "up"): 0.1}, up=["up"]
+    )
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": states})
+    assert rbd.spares_stock(100.0, fill_rate=0.7)["a"].stock == 1
+    with pytest.raises(NotImplementedError, match="as a state") as refusal:
+        rbd.spares_stock(100.0, fill_rate=0.7, emergency_time=9.0)
+    assert "simulate'" not in str(refusal.value)
 
 
 @pytest.mark.parametrize(
