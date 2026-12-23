@@ -270,7 +270,8 @@ def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
 class _Plan:
     """The two sides of a task's value: each a count of events that
     accrues with the part's operating time, at ``event_cost`` each, and,
-    with the task, its own cost and ``extra`` at instants."""
+    with the task, its own cost, ``extra`` at instants and what ``else``
+    costs money as time passes."""
 
     with_events: Callable[[np.ndarray], np.ndarray]
     without_events: Callable[[np.ndarray], np.ndarray]
@@ -280,6 +281,9 @@ class _Plan:
     with_words: str
     without_words: str
     notes: Tuple[str, ...]
+    # What else costs money with the task as the part's time passes, up to
+    # each time: the demands while a device is under test.
+    with_else: Callable[[np.ndarray], np.ndarray] = np.zeros_like
     with_hidden: Any = None  # the device's hidden failures (Finds)
     without_hidden: Any = None
     found: Optional[np.ndarray] = None  # at each of extra_seconds
@@ -363,16 +367,14 @@ def _testing(
         )
     return _Plan(
         with_events=lambda ends: demand * tested.failed_time(ends),
-        # A demand while the device is tested meets it off line.
         without_events=lambda ends: demand * never.failed_time(ends),
         event_cost=each,
-        extra_seconds=np.r_[done_s[first], done_s[first]],
-        # The demands while each test runs (inside the window), at its
-        # start.
-        extra_amounts=np.r_[
-            repair * tested.found,
-            demand * consequence * tested.off.each_in_window(),
-        ],
+        extra_seconds=done_s[first],
+        extra_amounts=repair * tested.found,
+        # A demand while the device is tested meets it off line.
+        with_else=lambda ends: (
+            demand * consequence * tested.off.testing(ends)
+        ),
         error=(
             each * demand * (tested.time_error + never.time_error)
             + repair * tested.found_error
@@ -415,7 +417,7 @@ def _testing(
         ),
         with_hidden=tested,
         without_hidden=never,
-        found=np.r_[tested.found, np.zeros(first.size)],
+        found=tested.found,
     )
 
 
@@ -540,6 +542,23 @@ def _amounts(
     return np.bincount(index, weights=weights, minlength=ends.size)
 
 
+def _costs(plan: _Plan):
+    """What each side (with the task, without it) costs as the part's time
+    passes, but for what it costs at instants: in each stretch of it ending
+    at ``ends``."""
+    each = plan.event_cost
+
+    def with_task(ends: np.ndarray) -> np.ndarray:
+        return each * np.diff(plan.with_events(ends), prepend=0.0) + np.diff(
+            plan.with_else(ends), prepend=0.0
+        )
+
+    def without(ends: np.ndarray) -> np.ndarray:
+        return each * np.diff(plan.without_events(ends), prepend=0.0)
+
+    return with_task, without
+
+
 def _accrued(
     plan: _Plan,
     usage,
@@ -552,12 +571,8 @@ def _accrued(
     """What the events of each side (with the task, without it) cost in
     each period ending at ``seconds``, as present values with a
     ``discount``, and how far the two integrals can be out."""
-    each = plan.event_cost
     found, halves = [], 0.0
-    for expected in (plan.with_events, plan.without_events):
-
-        def costs(ends: np.ndarray, expected=expected) -> np.ndarray:
-            return each * np.diff(expected(ends), prepend=0.0)
+    for costs in _costs(plan):
 
         if discount:
             money, _, half = _accrued_npv(
@@ -1147,16 +1162,15 @@ def task_value(
             )
 
         plan = sides(usage, age, done_s, times, float(ends[-1]), notes)
-        each = plan.event_cost
         fails_with = np.diff(plan.with_events(ends), prepend=0.0)
         fails_without = np.diff(plan.without_events(ends), prepend=0.0)
 
-        cost_with = each * fails_with + task_cost
+        cost_with, cost_without = (costs(ends) for costs in _costs(plan))
+        cost_with = cost_with + task_cost
         if plan.extra_seconds.size:
             cost_with = cost_with + _amounts(
                 seconds, plan.extra_seconds, plan.extra_amounts, None
             )
-        cost_without = each * fails_without
 
         precision, period_precision = plan.error, plan.period_error
         if discount is None or discount == 0.0:

@@ -2054,9 +2054,9 @@ in `test_schedule_forecast.py`.
   test's duration is taken off the device's clock (it does not age
   then): the tests are laid on that clock, the failed time is read
   through it, and the time in tests is added to the unavailability,
-  each demand then costing the consequence (at the test's start; in
-  the costs and the unavailability, not in the demands that meet it
-  failed). A test at the start finds nothing but is off line all the
+  each demand then costing the consequence (as it comes; in the costs
+  and the unavailability, not in the demands that meet it failed). A
+  test at the start finds nothing but is off line all the
   same; one that runs past the window counts its time inside it.
 - **Decisions (defaults):**
   - **Coverage as a diagram's inspection has it:** the share of

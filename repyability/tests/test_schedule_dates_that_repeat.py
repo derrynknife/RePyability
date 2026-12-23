@@ -190,21 +190,20 @@ def test_a_test_that_takes_time_for_ever():
         v = math.exp(-rho * T)
         return stretch(0.0) + v * each / (1.0 - v), each
 
-    _for_ever_and_a_year(_every(200, cost), does, by_hand, T, (None,))
+    _for_ever_and_a_year(_every(200, cost), does, by_hand, T)
 
 
-def _for_ever_and_a_year(task, does, by_hand, T, discounts=(0.07, None)):
+def _for_ever_and_a_year(task, does, by_hand, T):
     """The task's value from two months, for ever and a year, against
     ``by_hand(rho)``: all it costs, and what one of its stretches ``T``
     years long does in the end."""
     ask = dict(unit="years", for_ever=True)
     usage = _calendar("2027-03-01")
-    if 0.07 in discounts:
-        value = task_value(task, does, usage, discount=0.07, **ask)
-        got, precision = _ends(value)
-        right, _ = by_hand(RHO)
-        assert precision < 5e-4 * right
-        assert got == pytest.approx(right, abs=precision)
+    value = task_value(task, does, usage, discount=0.07, **ask)
+    got, precision = _ends(value)
+    right, _ = by_hand(RHO)
+    assert precision < 5e-4 * right
+    assert got == pytest.approx(right, abs=precision)
     value = task_value(task, does, usage, **ask).eac_for_ever
     _, each = by_hand(0.0)
     assert value["precision"] < 3e-4 * each / T

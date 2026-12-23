@@ -161,6 +161,33 @@ def test_a_test_at_the_start_is_off_line_too():
     assert off == pytest.approx(2 * days, rel=1e-9)
 
 
+def test_a_demand_during_a_test_costs_when_it_comes():
+    # A test of 10 days on 27 January: 5 of them in February. The trip never
+    # fails, so the demands in the test are all there is to pay.
+    never = surv.Exponential.from_params([1e-9])
+    finds = Finds(
+        NonRepairable(never),
+        demand_rate=DEMAND,
+        consequence_cost=CONSEQUENCE,
+        duration=10.0 / 365.25,
+    )
+    task = Task("long test", every=Recurrence.on(["2027-01-27"]), cost=0.0)
+    usage = UsageForecast.calendar("2027-01-01", "2027-03-01")
+    ask = dict(unit="years", period="month")
+    each = DEMAND * CONSEQUENCE / 365.25
+    plain = task_value(task, finds, usage, **ask)
+    assert plain.with_task == pytest.approx([5.0 * each, 5.0 * each], 1e-5)
+    # At 50% a year, each day's from when it comes (10 days are 1.1% of it).
+    worth = task_value(task, finds, usage, discount=0.5, **ask)
+    rate = np.log(1.5) / 365.25
+    days = np.array([26.0, 31.0, 36.0])
+    paid = each * -np.diff(np.exp(-rate * days)) / rate
+    assert worth.with_task == pytest.approx(paid, rel=1e-3)
+    assert worth.total["with_task"] == pytest.approx(
+        paid.sum(), abs=worth.precision
+    )
+
+
 def test_a_weekend_in_the_middle_of_a_test_is_off_line():
     """Weekdays 06:00 to 22:00, a test of 2 h due at 79 running hours: one
     hour of it on Friday night and one on Monday morning. The trip is off
