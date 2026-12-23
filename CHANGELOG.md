@@ -167,6 +167,14 @@ release between minors that only adds (0.19.1).
 - **Parts dead on arrival that are put in at one instant fail one at a
   time**, in the diagram's order, each before the next is in, in the exact
   methods as in the simulations.
+- **The hours after a test were off where the test's time and the repair's
+  both vary** (neither fixed nor instant), their total read off the grid of
+  the test interval. For a part of mean life 40,000 hours tested once a year,
+  its tests an hour and its repairs three on average, the chance of being
+  down 6 hours after a test was 5.9% for the right 4.2%, and the system's
+  `availability_rate` followed. The total is now worked out as itself. A part
+  of a steep life first tested early (`offset`) was up to 0.1% off in the
+  hours after that test, and is now right to a thousandth of that.
 - **Standby pairs whose units may be dead on arrival were worked out wrong.**
   Unless both units aged alike or had a crew each, the numerical methods left
   the dead units out of the pair's failures or its downtime. With 1 in 10

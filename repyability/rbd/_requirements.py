@@ -935,6 +935,7 @@ def _tested_unit(rbd, node, any_kind: bool = False) -> Optional[TestedUnit]:
         float(inspection.interval),
         float(inspection.coverage),
         inspection.per_full_test,
+        inspection.offset,
     )
     if key not in cache:
         cache[key] = TestedUnit(
@@ -946,6 +947,7 @@ def _tested_unit(rbd, node, any_kind: bool = False) -> Optional[TestedUnit]:
             inspection.per_full_test,
             node,
             _constant_rate(component.reliability),
+            inspection.offset or None,
         )
     return cache[key]
 

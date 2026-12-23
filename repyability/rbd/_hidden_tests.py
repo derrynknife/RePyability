@@ -42,8 +42,9 @@ follow from them and the cycle's lags.
 
 When a test is over, and when a unit is back in service, are kept out of
 the grid: they are times from a test, exactly, so their CDFs are exact at
-any time (but for the sum of two spread times, taken on the grid). In each
-interval, ``s`` after its test, the unit is up with probability
+any time (a test's time and a repair's together, both spread, by
+quadrature: ``_two_times``). In each interval, ``s`` after its test, the
+unit is up with probability
 
 ``tested * G(s) + sum_l coef[l] * restart.cdf(l, s) - failures(s)``,
 
@@ -75,6 +76,7 @@ into service at a fixed time is followed on an age grid through its exact
 ages.
 """
 
+import math
 import weakref
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
@@ -82,6 +84,7 @@ import numpy as np
 
 from ._block_replacement import (
     _MAX_GRID,
+    _MAX_STEPS,
     _MAX_VALUES,
     _UNSUPPORTED,
     _check_life,
@@ -97,7 +100,11 @@ from ._point_availability import (
     Atoms,
     _cell_integrals,
     _events,
+    _inverted,
+    _sf_moments,
+    knots,
 )
+from ._two_times import two_times
 
 #: A unit's chance of still working below which a cycle has ended (its
 #: later terms are then exact to rounding).
@@ -116,6 +123,11 @@ MAX_RENEWAL_TESTS = 200_000
 #: How close the values over time must come to the long run's (a bound on
 #: the distance) to be taken to repeat them.
 SETTLED = 1e-12
+#: The steps of the grid up to an early first test, at least (within
+#: ``_MAX_STEPS`` an interval): a test's time of random length is taken as
+#: masses on the grid's points, which is as close as the steps are short
+#: against the age of the units tested.
+_STEPS_TO_FIRST = 100
 
 
 def check(
@@ -223,25 +235,24 @@ def _survival(duration) -> Callable:
     return lambda x: np.clip(_values(model.sf, x), 0.0, 1.0)
 
 
-#: Gauss-Legendre points for the survival function of a test's time and
-#: a repair's together, both spread (see ``_Spread.total``).
-_GAUSS_SUM = np.polynomial.legendre.leggauss(32)
-
-
 class _Spread:
     """A time until a unit is back in service, as a ``_Duration`` (its
     ``sf``, ``cdf`` and ``tail``; ``fixed`` if it is a fixed time),
     built from tests' and repairs' times (see ``total``, ``past`` and
     ``mixed``)."""
 
-    def __init__(self, sf: Callable, tail: float, fixed=None):
+    def __init__(
+        self,
+        sf: Callable,
+        tail: float,
+        fixed=None,
+        cdf: Optional[Callable] = None,
+    ):
         self.sf = sf
+        self.cdf = (lambda x: 1.0 - sf(x)) if cdf is None else cdf
         self._tail = float(tail)
         self.fixed = None if fixed is None else float(fixed)
         self.model = None
-
-    def cdf(self, x) -> np.ndarray:
-        return 1.0 - self.sf(x)
 
     def tail(self) -> float:
         return self._tail
@@ -256,10 +267,7 @@ class _Spread:
     @classmethod
     def total(cls, test, repair) -> "_Spread":
         """A test's time and then a repair's (``_Duration``s): the time
-        from a test that finds a failure until the unit is back. With
-        both spread, ``P(D + R > x) = P(D > x) + integral_0^{F_D(x)}
-        P(R > x - Q_D(p)) dp``, by Gauss-Legendre quadrature on the
-        probabilities (``Q_D`` the test's quantile function)."""
+        from a test that finds a failure until the unit is back."""
         if test.fixed is not None and repair.fixed is not None:
             fixed = test.fixed + repair.fixed
             return cls(_at_most(fixed), fixed, fixed)
@@ -277,26 +285,8 @@ class _Spread:
                 return np.where(x < shift, 1.0, sf(np.maximum(x - shift, 0.0)))
 
             return cls(shifted, tail)
-        test_sf, repair_sf = _survival(test), _survival(repair)
-        points, weights = _GAUSS_SUM
-        model = test.model
-
-        def summed(x):
-            x = np.asarray(x, dtype=float)
-            flat = np.maximum(x.ravel(), 0.0)
-            top = np.clip(_values(model.ff, flat), 0.0, 1.0)
-            p = 0.5 * top[:, None] * (1.0 + points[None, :])
-            d = np.clip(_values(model.qf, p), 0.0, None)
-            left = np.where(
-                d < flat[:, None],
-                repair_sf(np.maximum(flat[:, None] - d, 0.0)),
-                1.0,
-            )
-            inner = 0.5 * top * (left @ weights)
-            out = np.clip(test_sf(flat) + inner, 0.0, 1.0)
-            return out.reshape(x.shape)
-
-        return cls(summed, tail)
+        both = two_times(test.model, repair.model)
+        return cls(both.sf, tail, cdf=both.cdf)
 
     def past(self, elapsed: float) -> Tuple[float, "_Spread"]:
         """The chance that it lasts longer than ``elapsed``, and what is
@@ -343,38 +333,39 @@ def _at_most(fixed: float) -> Callable:
 _GAUSS = np.polynomial.legendre.leggauss(8)
 
 
-def _shares(sf, cells: int, h: float, shift: float = 0.0, origin=0.0):
-    """A time ``shift`` plus a duration whose survival function is ``sf``,
-    on the grid of step ``h`` from ``origin``: each of the first ``cells``
-    cells' probability split between its two ends so that its mean is kept,
-    ``left = S(x_c) - (mean of S over the cell)`` and ``right = (mean of S)
-    - S(x_{c + 1})``, ``S`` the time's survival function. Each is a
-    difference of values near each other, to rounding (where one from a
-    running integral would lose ``h`` against the grid's length); the
-    cell the time starts in is split there."""
-    points, weights = _GAUSS
+def _bends_of(duration) -> np.ndarray:
+    """The times between which a duration's distribution (a ``_Duration``,
+    ``_Left`` or ``_Spread`` that is not fixed) is smooth: its quantiles."""
+    if isinstance(duration, _Duration):
+        return knots(duration.model)
+    quantiles = _inverted(duration.sf, 1.0 - _KNOT_PROBABILITIES)
+    return quantiles[np.isfinite(quantiles)]
+
+
+def _shares(duration, cells: int, h: float, shift: float = 0.0, origin=0.0):
+    """A time ``shift`` plus a ``duration``, on the grid of step ``h``
+    from ``origin``: each of the first ``cells`` cells' probability split
+    between its two ends so that its mean is kept, ``left = S(x_c) - (mean
+    of S over the cell)`` and ``right = (mean of S) - S(x_{c + 1})``, ``S``
+    the time's survival function; and how much less it is spread than those
+    masses, ``bend = integral_0^1 (z - 1/2) S(x_c + z h) dz`` (see
+    ``_Setup.failed_after``). Each is a difference of values near each
+    other, to rounding (where one from a running integral would lose ``h``
+    against the grid's length); a cell is split where the time starts and at
+    its quantiles, as it may be far shorter than one."""
     x = origin + h * np.arange(cells + 1)
 
     def survival(t):
         t = np.asarray(t, dtype=float)
         since = np.maximum(t - shift, 0.0)
-        return np.where(t > shift, np.clip(_values(sf, since), 0.0, 1.0), 1.0)
+        return np.where(t > shift, np.clip(duration.sf(since), 0.0, 1.0), 1.0)
 
     S = survival(x)
-    a = x[:-1]
-    half = 0.5 * h
-    nodes = (a + half)[:, None] + half * points[None, :]
-    mean = 0.5 * (survival(nodes) @ weights)
-    first = int(np.floor((shift - origin) / h))
-    if 0 <= first < cells and shift > x[first]:
-        # Split at the shift: 1 before it, the duration's survival after.
-        lo, hi = shift, x[first + 1]
-        mid, width = 0.5 * (lo + hi), 0.5 * (hi - lo)
-        after = width * float(survival(mid + width * points) @ weights)
-        mean[first] = ((shift - x[first]) + after) / h
+    splits = shift + np.append(0.0, _bends_of(duration))
+    mean, first = _sf_moments(survival, x, x[:-1], h, splits, powers=2) / h
     left = np.maximum(S[:-1] - mean, 0.0)
     right = np.maximum(mean - S[1:], 0.0)
-    return left, right
+    return left, right, first - 0.5 * mean
 
 
 class _Entry:
@@ -382,7 +373,7 @@ class _Entry:
     that they have by ``s`` after its test (``cdf``, exact at any time),
     its values at the grid's points (``on_grid``); ``atom``, the time
     they all do, if it is one, and else ``start``, before which none
-    does."""
+    does; and ``bends``, the times across the interval it may bend at."""
 
     def __init__(
         self,
@@ -393,13 +384,16 @@ class _Entry:
         setup: Optional["_Setup"] = None,
         failures: Optional[np.ndarray] = None,
         near: Optional["_Near"] = None,
+        bends=(),
     ):
         self.cdf = cdf
         self.grid = grid
         self.on_grid = np.asarray(cdf(grid), dtype=float)
         self.atom = None if atom is None else float(atom)
         self.start = float(start)
+        self.bends = np.asarray(bends, dtype=float)
         self._whole: Dict[float, np.ndarray] = {}
+        self._waited: Dict[float, tuple] = {}
         #: For new units (a restart's): those that have failed by each
         #: point of the grid (``_Restart.failed``).
         self.setup, self.failures, self.near = setup, failures, near
@@ -420,20 +414,42 @@ class _Entry:
         the grid, those with a life of constant ``rate`` that have failed
         by ``s``: ``rate`` times the integral, from that point to ``s``,
         of ``exp(-rate (s - u))`` times those in service by ``u``, by
-        3-point Gauss-Legendre quadrature from where they start (or from
-        the atom, exactly). ``cdf`` is ``self.cdf(s)``, if known."""
-        before = self.on_grid[j]
+        quadrature between the times its CDF bends at (or from the atom,
+        exactly). ``cdf`` is ``self.cdf(s)``, if known."""
         if self.atom is not None:
             cdf = self.cdf(s) if cdf is None else cdf
             age = np.maximum(s - self.atom, 0.0)
-            return np.maximum(cdf - before, 0.0) * -np.expm1(-rate * age)
+            entered = np.maximum(cdf - self.on_grid[j], 0.0)
+            return entered * -np.expm1(-rate * age)
+        if rate not in self._waited:
+            # The integral, times exp(rate (s - point)), up to each edge.
+            grid = self.grid
+            inside = (self.bends > grid[0]) & (self.bends < grid[-1])
+            edges = np.unique(np.concatenate([grid, self.bends[inside]]))
+            cell = np.searchsorted(grid, edges[:-1], "right") - 1
+            waited = self._waiting(rate, cell, edges[:-1], edges[1:])
+            self._waited[rate] = (
+                edges,
+                np.concatenate([[0.0], np.cumsum(waited)]),
+                np.searchsorted(edges, grid),
+            )
+        edges, total, first = self._waited[rate]
+        begin = first[j]
+        k = np.maximum(np.searchsorted(edges, s) - 1, begin)
+        waited = total[k] - total[begin]
+        waited = waited + self._waiting(rate, j, edges[k], s)
+        return rate * np.exp(-rate * (s - self.grid[j])) * waited
+
+    def _waiting(self, rate: float, j, a, b) -> np.ndarray:
+        """``integral_a^b exp(rate (u - p)) (cdf(u) - cdf(p)) du``, ``p``
+        the ``j``-th point of the grid, by 3-point Gauss-Legendre
+        quadrature."""
         points, weights = _GAUSS3
-        lo = np.maximum(self.grid[j], self.start)
-        half = 0.5 * np.maximum(s - lo, 0.0)
-        u = lo[:, None] + half[:, None] * (1.0 + points)[None, :]
-        entered = np.maximum(self.cdf(u) - before[:, None], 0.0)
-        kept = np.exp(-rate * (s[:, None] - u))
-        return rate * half * ((entered * kept) @ weights)
+        half = 0.5 * np.maximum(b - a, 0.0)
+        u = a[:, None] + half[:, None] * (1.0 + points)[None, :]
+        entered = np.maximum(self.cdf(u) - self.on_grid[j][:, None], 0.0)
+        since = np.exp(rate * (u - self.grid[j][:, None]))
+        return half * ((entered * since) @ weights)
 
     def whole(self, rate: float) -> np.ndarray:
         """``failed`` over each whole cell of the grid."""
@@ -501,12 +517,11 @@ class _Restart:
     - ``pending(l)``, the probability that it is not by the ``l``-th test,
       which, falling in the repair, is not done;
     - ``cdf(l, s)``, the probability that it is in the ``l``-th interval,
-      by ``s`` after its start: exactly, or linear between the grid's
-      points for the sum of two spread times.
+      by ``s`` after its start, exactly.
 
     It is a fixed time (``atom``: one within rounding of a test starts the
-    interval after it, whose test is then not done), a duration from
-    ``shift`` on, or the sum of two."""
+    interval after it, whose test is then not done), or a duration from
+    ``shift`` on."""
 
     def __init__(self, setup: "_Setup", left, right):
         self.T, self.steps, self.h = setup.interval, setup.steps, setup.h
@@ -539,16 +554,12 @@ class _Restart:
         self._by_row: Dict[int, Tuple[Any, _ByRow]] = {}
         share = in_each[:count]
         self._pending = np.concatenate([np.cumsum(share[::-1])[::-1], [0.0]])
-        #: Its CDF at the long grid's points.
-        self.P = np.concatenate([[0.0], np.cumsum((left + right).ravel())])[
-            : count * steps + 1
-        ]
         self.atom: Optional[Tuple[int, float]] = None
         self._entries: Dict[int, _Entry] = {}
-        self.duration = None
+        self.duration: Any = None
         self.shift = 0.0
-        at = np.searchsorted(self.P, _KNOT_PROBABILITIES * self.P[-1])
-        self._knots = np.unique(self.h * np.clip(at, 0, len(self.P) - 1))
+        #: Where its CDF bends, on the frame.
+        self._knots = np.empty(0)
 
     @classmethod
     def at(cls, setup: "_Setup", time: float) -> "_Restart":
@@ -571,27 +582,10 @@ class _Restart:
         if duration.fixed is not None:
             return cls.at(setup, shift + duration.fixed)
         cells = setup.cells(shift + duration.tail())
-        sf = getattr(duration, "sf", None) or duration.model.sf
-        out = cls(setup, *_shares(sf, cells, setup.h, shift))
+        out = cls(setup, *_shares(duration, cells, setup.h, shift)[:2])
         out.duration, out.shift = duration, float(shift)
+        out._knots = shift + _bends_of(duration)
         return out
-
-    @classmethod
-    def sum_of(cls, setup: "_Setup", first, second) -> "_Restart":
-        """``first``, then ``second``, both spread: ``first`` as masses on
-        the grid's points, which move ``second``'s cells whole."""
-        from scipy.signal import fftconvolve
-
-        cells = setup.cells(first.tail() + second.tail())
-        h = setup.h
-        left, right = _shares(first.model.sf, cells, h)
-        points = np.concatenate([left, [0.0]]) + np.concatenate([[0.0], right])
-        later = _shares(second.model.sf, cells, h)
-        moved = [
-            np.maximum(fftconvolve(points, part)[:cells], 0.0)
-            for part in later
-        ]
-        return cls(setup, *moved)
 
     @property
     def lags(self) -> int:
@@ -727,8 +721,9 @@ class _Restart:
         reach = last * h - origin
         cells = _FINER * max(int(round(reach / h)), 1)
         step = reach / cells
-        sf = getattr(self.duration, "sf", None) or self.duration.model.sf
-        left, right = _shares(sf, cells, step, self.shift, begin + origin)
+        left, right, _ = _shares(
+            self.duration, cells, step, self.shift, begin + origin
+        )
         left, right = left / self._total, right / self._total
         flat, slope = setup.aged(step, cells)
         values = np.zeros(cells + 1)
@@ -739,10 +734,8 @@ class _Restart:
 
     def _frame_cdf(self, x: np.ndarray) -> np.ndarray:
         """``P(put into service by x)``, ``x`` from the frame's start."""
-        if self.duration is not None:
-            since = np.maximum(x - self.shift, 0.0)
-            return np.where(x >= self.shift, self.duration.cdf(since), 0.0)
-        return np.interp(x, self.h * np.arange(len(self.P)), self.P)
+        since = np.maximum(x - self.shift, 0.0)
+        return np.where(x >= self.shift, self.duration.cdf(since), 0.0)
 
     def cdf(self, lag: int, s) -> np.ndarray:
         """``P(put into service in the lag-th interval, by s after its
@@ -771,6 +764,7 @@ class _Restart:
                 self.setup,
                 self.failed(lag),
                 self.near(lag),
+                np.concatenate([self.knots(lag), self.starts(lag)]),
             )
         return self._entries[lag]
 
@@ -870,7 +864,7 @@ class _Starts(_Restart):
         self.atom = None
         self._entries = {}
         self._mixed: Dict[int, Optional[_MixedEntry]] = {}
-        self.duration = None
+        self.duration: Any = None
         self.shift = 0.0
 
     def cdf(self, lag: int, s) -> np.ndarray:
@@ -944,6 +938,7 @@ class _Setup:
         interval: float,
         node=None,
         rate: Optional[float] = None,
+        first: Optional[float] = None,
     ):
         _check_life(life, node)
         self.life, self.node = life, node
@@ -961,7 +956,11 @@ class _Setup:
                 "test interval, which the numerical values of its hidden "
                 f"failures do not take. {_UNSUPPORTED}"
             )
-        self.steps = steps = _steps(life, T)
+        steps = _steps(life, T)
+        if self.test.fixed is None and first is not None:
+            wanted = math.ceil(_STEPS_TO_FIRST * T / float(first))
+            steps = max(steps, min(wanted, _MAX_STEPS))
+        self.steps = steps
         self.h = h = T / steps
         self.grid = h * np.arange(steps + 1)
         D, R = self.test, self.fix
@@ -969,26 +968,19 @@ class _Setup:
             position = D.fixed / h
             cell = int(np.floor(position + 1e-9))
             g = np.zeros(cell + 2)
-            g[cell] = 1.0 - max(position - cell, 0.0)
-            g[cell + 1] = max(position - cell, 0.0)
+            past = max(position - cell, 0.0)
+            g[cell], g[cell + 1] = 1.0 - past, past
+            self.bend = np.append(np.zeros(cell), 0.5 * past * (past - 1.0))
         else:
             # Up to where it is all but surely over (its far tail would
             # spread the ages a walk follows for nothing).
             cells = min(steps, int(np.ceil(D.tail() / h)) + 1)
-            left, right = _shares(D.model.sf, cells, h)
+            left, right, self.bend = _shares(D, cells, h)
             g = np.concatenate([left, [0.0]]) + np.concatenate([[0.0], right])
             g = g / g.sum()
         nonzero = np.flatnonzero(g)
         #: The test's time as masses on the grid's points.
         self.g = g[: (int(nonzero[-1]) if nonzero.size else 0) + 1]
-        #: How long a unit working at a test has been back from it by
-        #: each point of the grid, ``integral_0^s G``, from those masses
-        #: (as its failures on the grid are); and the grid's first point
-        #: by which that is more than a thousandth of a step (before it,
-        #: failures for each unit of that time would be rounding).
-        over = np.cumsum(_padded(self.g, steps + 1))
-        self.back = h * np.concatenate([[0.0], np.cumsum(over)[:-1]])
-        self.back_from = int(np.searchsorted(self.back, 1e-3 * h))
         self._back_edges: Optional[Tuple[np.ndarray, np.ndarray]] = None
         self.F = np.clip(_values(life.ff, self.grid), 0.0, 1.0)
         self.F[0] = 0.0
@@ -997,7 +989,7 @@ class _Setup:
         elif R.fixed is not None:
             self.restart = _Restart.after(self, R.fixed, D)
         else:
-            self.restart = _Restart.sum_of(self, D, R)
+            self.restart = _Restart.after(self, 0.0, _Spread.total(D, R))
         self._entry: Optional[_Entry] = None
         self._aged: Dict[tuple, Tuple[np.ndarray, np.ndarray]] = {}
         #: Where in an interval the test's CDF bends.
@@ -1005,8 +997,14 @@ class _Setup:
         if D.fixed is not None and D.fixed > 0.0:
             self.test_knots = np.array([D.fixed], dtype=float)
         elif D.fixed is None and D.model is not None:
-            q = np.ravel(_values(D.model.qf, _KNOT_PROBABILITIES))
-            self.test_knots = np.unique(q[np.isfinite(q) & (q > 0.0)])
+            q = _bends_of(D)
+            self.test_knots = np.unique(q[q > 0.0])
+        #: How long a unit working at a test has been back from it by
+        #: each point of the grid; and the first point by which that is
+        #: more than a thousandth of a step (before it, failures for each
+        #: unit of that time would be rounding).
+        self.back = self.back_by(self.grid)
+        self.back_from = int(np.searchsorted(self.back, 1e-3 * h))
 
     def failed_by(self, age) -> np.ndarray:
         """The life's CDF at each ``age`` (0 before 0)."""
@@ -1083,10 +1081,35 @@ class _Setup:
         nodes = (edges[cell] + half)[..., None] + half[..., None] * points
         return total[cell] + half * (self.G(nodes) @ weights)
 
+    def failed_after(self, by_age: np.ndarray) -> np.ndarray:
+        """The units working at a test that have failed by each point of
+        the grid after it: ``by_age``, those that would have by as much
+        more age, at each point, once the test is over.
+
+        The test's time is its masses ``g``, which keep its mean over each
+        cell but are spread wider than it: that counts ``by_age`` as a line
+        across each cell, and what it bends within one (its second
+        difference) is taken off, by ``bend`` (see ``_shares``). By the
+        interval's end the count is the masses' (it is then a part in some
+        millions from the other), whose ages go on to the next test
+        (``_walk``), so that the unit's chances add up."""
+        failed = _convolve(self.g, by_age)[: self.steps + 1]
+        if not np.any(self.bend) or not failed[-1] > 0.0:
+            return np.maximum(failed, 0.0)
+        change = np.zeros(self.steps + 1)
+        change[1:-1] = by_age[2:] - 2.0 * by_age[1:-1] + by_age[:-2]
+        change[0], change[-1] = change[1], change[-2]
+        within = 0.5 * (change[1:] + change[:-1])
+        less = np.append(0.0, _convolve(self.bend, within)[: self.steps])
+        less -= less[-1] * failed / failed[-1]
+        return np.maximum(failed + less, 0.0)
+
     def entry(self) -> "_Entry":
         """The units working at a test, back in service when it is over."""
         if self._entry is None:
-            self._entry = _Entry(self.G, self.grid, self.test.fixed)
+            self._entry = _Entry(
+                self.G, self.grid, self.test.fixed, bends=self.test_knots
+            )
         return self._entry
 
     @property
@@ -1276,7 +1299,7 @@ def _walk(
             Q = fresh[1] if Q is None else Q + fresh[1]
         if Q is not None:
             p = float(Q[0])
-            failures = np.maximum(_convolve(g, p - Q)[: steps + 1], 0.0)
+            failures = setup.failed_after(p - Q)
         w = None
         if restart is not None and lag < restart.lags:
             w = restart.masses[lag]
@@ -1414,7 +1437,7 @@ class _Chain:
         self.setup, self.coverage, self.per = setup, coverage, per
         F = setup.F
         restart = setup.restart
-        self.tf = _convolve(setup.g, F)[: setup.steps + 1]
+        self.tf = setup.failed_after(F)
         self.kappa = 1.0 - float(self.tf[-1])
         self.rf = np.array(
             [restart.failed(lag) for lag in range(restart.lags)]
@@ -2471,7 +2494,8 @@ class TestedUnit:
     ``coverage``, but every ``per``-th, which finds every one: its long run
     (``long_run``) and its values over time (``curve``). ``rate`` is its
     failure rate, for an exponential life (its chain needs no ages), or
-    None."""
+    None; ``first`` when a new one is first tested, if earlier than an
+    interval on."""
 
     def __init__(
         self,
@@ -2483,8 +2507,9 @@ class TestedUnit:
         per: int = 1,
         node=None,
         rate: Optional[float] = None,
+        first: Optional[float] = None,
     ):
-        self.setup = _Setup(life, repair, test, interval, node, rate)
+        self.setup = _Setup(life, repair, test, interval, node, rate, first)
         self.coverage = float(coverage)
         self.per = max(1, int(per)) if self.coverage < 1.0 else 1
         self.rate = rate

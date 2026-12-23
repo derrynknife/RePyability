@@ -11,6 +11,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import (
     BetaFactor,
@@ -689,6 +690,40 @@ def test_a_weibull_unit_back_at_a_fixed_time_in_closed_form(beta):
     )
     np.testing.assert_allclose(
         long_run.intensity(s), density.sum(axis=0) / tests, rtol=1e-10
+    )
+
+
+@pytest.mark.parametrize("offset", [5.0, 20.0, 100.0])
+def test_an_early_first_test_of_random_length(offset):
+    # A unit of a steep life first tested early, for an exponential time
+    # of mean 0.3 h, and repaired at once: s after that test it is down
+    # while the test lasts, and once it has failed since the test ended.
+    # (Units renewed at the test fail again a million times less often.)
+    life, mean = W([1000, 4]), 0.3
+    spec = {
+        "reliability": life,
+        "repairability": "instant",
+        "inspection": {
+            "interval": 1000.0,
+            "offset": offset,
+            "duration": E([1 / mean]),
+        },
+    }
+    rbd = RepairableRBD(SINGLE, {"c": spec})
+    since = np.array([1.0, 3.0, 5.0, 10.0, 50.0])
+    down = []
+    for s in since:
+        failed, _ = quad(
+            lambda u: float(life.df(offset + u)) * -np.expm1(-(s - u) / mean),
+            0.0,
+            s,
+            points=[max(s - 10 * mean, 0.0)],
+            epsabs=0.0,
+            epsrel=1e-10,
+        )
+        down.append(np.exp(-s / mean) + failed)
+    np.testing.assert_allclose(
+        rbd.point_unavailability(offset + since), down, rtol=1e-5
     )
 
 
