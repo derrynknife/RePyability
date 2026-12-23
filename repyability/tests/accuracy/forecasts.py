@@ -1011,12 +1011,14 @@ def what_a_test_on_shifts_is_worth(rng):
         )
     )
     meets = prices["demand_rate"]
+    # (The demands that come while a test has it off line are missed too.)
+    missed = counts["failed"] + counts["testing"]
     rows = [
         ("with_task", pay, None),
         ("without_task", avoided, None),
         ("cost_with", cost, None),
         ("cost_without", without, None),
-        ("failures_with", meets * counts["failed"], None),
+        ("failures_with", meets * missed, None),
         ("failures_without", meets * never["failed"], None),
         ("found", counts["found"], None),
         ("unavailability_with", share(counts, begun), None),

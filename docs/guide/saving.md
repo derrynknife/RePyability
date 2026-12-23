@@ -238,7 +238,8 @@ The nodes can change a route:
   they may take none, whose replacements can come several at one instant),
   and with hidden failures on the tests that find them, whatever the tests
   and repairs take (with tests that can miss a failure, over where each
-  cycle starts between the full tests). Standby groups, renewals at a
+  cycle starts between the full tests). A Markov component's failures are
+  counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
 - **Imperfect repair.** `Repairable` policies are analytic for a power-law

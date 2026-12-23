@@ -22,7 +22,7 @@ import numpy as np
 
 from repyability.event_tree import _same
 from repyability.fault_tree import FaultTree
-from repyability.rbd import _repairable_uncertainty
+from repyability.rbd import _repairable_uncertainty, _sensitivity
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd.results import UncertaintyResult
 from repyability.rbd.uncertainty import (
@@ -374,7 +374,7 @@ def _samples(
         for rows in tree._pool._event_probabilities(times)
     )
     for event, models in drawn.items():
-        rows = [tree._alone(event, model, times) for model in models]
+        rows = [_sensitivity._outcomes(event, m, times) for m in models]
         p[event] = np.concatenate([row[0] for row in rows])
         q[event] = np.concatenate([row[1] for row in rows])
     rate = np.repeat(

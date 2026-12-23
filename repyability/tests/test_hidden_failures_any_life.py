@@ -722,3 +722,55 @@ def test_the_simulation_agrees():
     assert result.cost.mean == pytest.approx(
         rbd.expected_cost(window).mean, rel=0.03
     )
+
+
+@pytest.mark.parametrize("shape", [0.4, 0.7, 1.0, 2.0])
+@pytest.mark.parametrize(
+    "threshold, interval, offset, repair",
+    [
+        (1000.0, 5000.0, 0.0, None),
+        (1000.0, 700.0, 0.0, None),
+        (0.0, 700.0, 300.0, None),
+        (1000.0, 5000.0, 300.0, None),
+        (1000.0, 5000.0, 0.0, 10.0),
+        (1000.0, 1500.0, 0.0, 100.0),
+    ],
+)
+def test_how_often_a_unit_with_a_threshold_fails(
+    shape, threshold, interval, offset, repair
+):
+    # A Weibull life of shape below 1 fails without bound just after it
+    # starts, at the threshold or at a test. A unit repaired in ``r`` is
+    # ``k T - r`` old at the k-th test after the one that found the last
+    # failed: once in every ``T (1 + sum_k R(k T - r))``.
+    model = Weibull.from_params([1661.32, shape], gamma=threshold)
+    spec = {
+        "reliability": model,
+        "repairability": (
+            "instant" if repair is None else ExactEventTime.from_params(repair)
+        ),
+        "inspection": {"interval": interval, "offset": offset},
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    ages = interval * np.arange(1, 100_000) - (repair or 0.0)
+    each = 1 / (interval * (1 + model.sf(ages).sum()))
+    assert rbd.system_failure_frequency() == pytest.approx(each, rel=2e-5)
+    # Beside a unit replaced on dates, which are on a grid of their own.
+    if repair is None:
+        steady = {
+            "reliability": Exponential.from_params([1 / 500]),
+            "repairability": Exponential.from_params([1 / 50]),
+            "preventive": {
+                "policy": "block",
+                "interval": 2 * interval,
+                "duration": "instant",
+            },
+        }
+        both = RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")], {"a": spec, "b": steady}
+        )
+        up = model.mean() * each
+        right = each * 500 / 550 + up / 550
+        assert both.system_failure_frequency() == pytest.approx(
+            right, rel=2e-5
+        )

@@ -145,6 +145,30 @@ def test_as_two_lives_in_line_begin(system):
     np.testing.assert_allclose(pair.df(t), right * left, rtol=1e-12)
 
 
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+def test_as_a_life_in_a_diagram_of_its_own_begins(dead):
+    # A tenth of it, or none, dead on arrival at 0, and the others from
+    # 100 h on: nothing between.
+    lives = {"a": E([0.01], gamma=100.0, f0=dead)}
+    inner = NonRepairableRBD([("s", "a"), ("a", "t")], lives)
+    outer = NonRepairableRBD([("s", "x"), ("x", "t")], {"x": inner})
+    t = np.array([0.0, 99.9999, 100.0, 150.0])
+    right = (1.0 - dead) * np.array([0.0, 0.0, 0.01, 0.01 * math.exp(-0.5)])
+    for rbd in (inner, outer):
+        np.testing.assert_allclose(rbd.df(t), right, rtol=1e-12)
+
+
+def test_soon_after_a_life_with_an_infinite_density_begins():
+    # s after 100 h, F = 1 - exp(-(s / 1000)^0.4), but for how near to 100
+    # the numbers next to it are.
+    lives = {"a": W([1000.0, 0.4], gamma=100.0)}
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], lives)
+    t = 100.0 + np.array([1e-5, 1e-3, 1.0])
+    z = ((t - 100.0) / 1000.0) ** 0.4
+    right = 0.4 * z / (t - 100.0) * np.exp(-z)
+    np.testing.assert_allclose(rbd.df(t), right, rtol=1e-12)
+
+
 @pytest.mark.parametrize("offset", [0.0, 100.0])
 @pytest.mark.parametrize("system", SYSTEMS)
 def test_as_two_lives_that_fail_at_once_begin(system, offset):
@@ -185,6 +209,9 @@ def test_as_a_group_begins(monkeypatch, written):
         assert system.df(99.9999) == 0.0
         right = 0.0019 * math.exp(-0.0019 * 50.0)
         assert system.df(150.0) == close(right, rel=1e-12)
+    # It is the only part of the diagram's.
+    part = diagram.reliability_rate(100.0).node_rate[("a", "b")]
+    assert part == close(-0.0019, rel=1e-12)
 
 
 @pytest.mark.parametrize("shape, right", [(0.5, np.inf), (1.0, 1.0), (2.0, 0)])

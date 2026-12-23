@@ -378,14 +378,17 @@ def each_way(system):
         )
 
 
-def followed(system, steps, step) -> dict:
+def followed(system, steps, step, for_ever=True) -> dict:
     """What a system comes to at each of ``steps`` and in the long run, by
     name: whether each gate is in effect, and what the top event's
-    occurrences and its time in effect have come to."""
+    occurrences and its time in effect have come to. (Not ``for_ever`` of
+    one that may settle in more ways than one: a life of several routes
+    that never gets its turn stays on its own.)"""
     total: dict = {}
     for share, each in each_way(system):
         chain = each.chain()
-        at, ever = chain.follow(steps, step), chain.long_run()
+        at = chain.follow(steps, step)
+        ever = chain.long_run() if for_ever else {}
         n = len(chain.states)
         rate = np.zeros(n)
         if "failures" in chain.names:
@@ -607,7 +610,7 @@ def dynamic_gates_simulated(rng):
     system = Repaired(words, of_other_lives(rng, events))
     tree, size = system.tree(given), 4_000
     steps = np.array([200, 1000, 4000])
-    right = followed(system, steps, 1.0)
+    right = followed(system, steps, 1.0, for_ever=False)
     gates = [g for g in given if given[g][0] != "fdep"]
     chance = np.array([right["gate", gate] for gate in gates])
     yield Answer(

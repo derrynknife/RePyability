@@ -5740,20 +5740,21 @@ class FaultTree:
             models[node] = PerfectReliability
             return node
 
-        def join(ends: Tuple[set, set], label) -> Hashable:
+        def join(exits: list, label) -> Hashable:
             # One node for a block's exits, so that a vote counts blocks.
-            entries, exits = ends
             if len(exits) == 1:
-                return next(iter(exits))
+                return exits[0]
             node = junction(label)
             edges.extend((x, node) for x in exits)
             return node
 
-        def block(x) -> Tuple[set, set]:
-            # The block's entry and exit nodes (drawn afresh at each use).
+        def block(x) -> Tuple[list, list]:
+            # The block's entry and exit nodes (drawn afresh at each use), in
+            # the inputs' order: the diagram's nodes, and so its draws, are
+            # in it.
             if x in self.events:
                 node = place(x)
-                return {node}, {node}
+                return [node], [node]
             gate = self._gates[x]
             parts = [block(c) for c in gate.inputs]
             n = len(parts)
@@ -5762,14 +5763,14 @@ class FaultTree:
                 for (_, before), (after, _) in zip(parts[:-1], parts[1:]):
                     edges.extend((u, v) for u in before for v in after)
                 return parts[0][0], parts[-1][1]
-            entries = set().union(*(e for e, _ in parts))
+            entries = [node for starts, _ in parts for node in starts]
             if working == 1:  # in parallel
-                return entries, set().union(*(x for _, x in parts))
+                return entries, [node for _, ends in parts for node in ends]
             vote = junction(f"{x} (vote)")
             k[vote] = working
-            for i, part in enumerate(parts):
-                edges.append((join(part, f"{x} ({i + 1})"), vote))
-            return entries, {vote}
+            for i, (_, ends) in enumerate(parts):
+                edges.append((join(ends, f"{x} ({i + 1})"), vote))
+            return entries, [vote]
 
         entries, exits = block(self.top)
         source, sink = fresh("input"), fresh("output")
