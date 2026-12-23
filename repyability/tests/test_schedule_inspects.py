@@ -519,6 +519,30 @@ def test_refusals(pump):
     )
 
 
+def test_a_part_that_can_be_dead_on_arrival(pump):
+    # Those put in on a warning and dead on arrival were left out, and every
+    # part after them. Refused, saying what to do: count the parts that work,
+    # each of them after f0 / (1 - f0) that do not.
+    window, rounds, runs = 4380.0, np.arange(300.0, 4300.0, 365.0), 4000
+    life = surv.Weibull.from_params([1500.0, 2.5], f0=0.3)
+    with pytest.raises(ValueError, match="with a chance of 0.3: a new part"):
+        task_value(
+            vibration_round(), Inspects(bearing(life), pf_interval=PF), pump
+        )
+    with pytest.raises(ValueError, match="after 0.428571 that do not"):
+        _inspected(life, 0.0, rounds, window, PF, P)
+    works = surv.Weibull.from_params([1500.0, 2.5])
+    each = _inspected(works, 0.0, rounds, window, PF, P)
+    failures, found = float(each.failures(np.array([window]))[0]), each.found
+    # (The part in at the start works, as ``simulate`` has it.)
+    failures += 0.3 / 0.7 * (failures + found.sum())
+    drawn, finds = simulate(life, 0.0, rounds, window, PF, P, runs, seed=90)
+    error = drawn.std(ddof=1) / math.sqrt(runs)
+    assert abs(drawn.mean() - failures) < 4.0 * error
+    error = finds.std(axis=0, ddof=1) / math.sqrt(runs)
+    assert np.all(np.abs(finds.mean(axis=0) - found) < 4.0 * error)
+
+
 def test_rounds_within_the_warning_count_in_the_work_and_are_refused():
     # 1,000 rounds 10 apart with a warning 1e5 long: each round's finds
     # are summed over every round before it, some 1.7e9 survival values

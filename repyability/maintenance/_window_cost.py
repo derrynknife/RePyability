@@ -113,6 +113,7 @@ import numpy as np
 from scipy.special import betainc, gammaln
 
 from repyability.maintenance._at_times import AtTimes, in_windows
+from repyability.maintenance._decisions import _none_fails_at_0
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
@@ -449,13 +450,7 @@ def _check_part(part, priced: bool = True) -> None:
             "degradation process); this part's is "
             f"{part.model_parameterization}."
         )
-    if float(np.ravel(part.reliability_function(0.0))[0]) < 1.0:
-        raise ValueError(
-            "The part's life fails at age 0 with a chance above 0 (a "
-            "zero-inflated life): a new part could fail at once, again and "
-            "again, so the counts have no distribution. Give a life with "
-            "no failures at age 0."
-        )
+    _none_fails_at_0(part.reliability)
     replace = float(np.ravel(part.time_to_replace.mean())[0])
     if replace != 0.0:
         raise ValueError(

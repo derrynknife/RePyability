@@ -54,7 +54,7 @@ from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._decisions import _survival_at
+from ._decisions import _none_fails_at_0, _survival_at
 from ._two_grids import (
     STEPS,
     TOLERANCE,
@@ -413,6 +413,7 @@ def _inspected(
     def survival(times) -> np.ndarray:
         return _survival_at(model, times)
 
+    _none_fails_at_0(model)
     cuts, counts = _grid(survival, [age], rounds, window, pf)
 
     def halving(steps: np.ndarray) -> float:

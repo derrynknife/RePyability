@@ -859,7 +859,8 @@ def task_value(
         The part has no ``unplanned_cost``; the task and the part give
         two prices for the planned replacement, or neither gives one; a
         task that tests or inspects has no ``cost``; with ``Inspects``,
-        no ``found_cost`` and no ``planned_cost``; or as ``Task.due`` and
+        no ``found_cost`` and no ``planned_cost``, or a life that can
+        fail at age 0 (``f0``); or as ``Task.due`` and
         ``failures_by_period``.
     NotImplementedError
         With ``Finds``: more than 2,000 tests in the forecast; with

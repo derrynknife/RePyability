@@ -185,6 +185,18 @@ release between minors that only adds (0.19.1).
 - With `escalation` above `discount`, the precision `task_value` with
   `Inspects` gives was too small: a net rate below 0 weighs late costs by
   more than 1. The values were right.
+- **`task_value` with `Inspects` counted too few failures for a part that can
+  be dead on arrival** (a life with `f0`). A new part put in on a warning and
+  dead on arrival was left out, and so was every part after it; and a part new
+  at the start was taken to work, though not on the side without the task.
+  With `Weibull.from_params([1500, 2.5], f0=0.3)`, inspected monthly over a
+  year at 12 hours a day, it said 2.55 failures where there are 3.68. Such a
+  life is now refused, as the counts and costs over windows refuse it, and the
+  error says what to do: give the life of the parts that work, each of which
+  comes after `f0 / (1 - f0)` that do not, on average.
+- `counts_by_window`, `cost_by_window` and `cost_distribution` refused some
+  mixtures as lives that fail at age 0, where the weights add up to just under
+  1 as floats (0.7, 0.2 and 0.1).
 - **`events_by_period(cost=True, discount=)` on a duty plan that changes
   over time, with repairs or tasks that take time, gave wrong present
   values** for a unit whose plan has terms of its own. Its purchase price

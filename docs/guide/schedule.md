@@ -10,7 +10,8 @@ puts tasks counted in running hours on dates; and, through that map,
 **failures, events and shuts on the calendar** (`failures_by_period`,
 `events_by_period`, `shutdown_spec`, `Opportunity.from_recurrence`),
 and what a task is worth against not doing it (`task_value`): a
-replacement, or a test that finds a hidden failure.
+replacement, a service, an inspection for a warning, or a test that finds
+a hidden failure.
 
 The module computes and stores nothing. You pass it dates, rules and what
 you know (when a task was last done); it never reads the clock. Dates are
@@ -1596,8 +1597,8 @@ Some lives are fitted on two clocks, such as running hours and starts
 (surpyval's `EquivalenceModel`). The plan supplies the rate between
 the two clocks: `usage.rate("starts", per="hours")` is 0.0625 for the
 weekday pump (one start for each 16-hour run). `usage.life_at_usage(model)`
-passes that rate to `model.at_usage` and returns a life in hours. With an
-earlier surpyval, it refuses and names the version it needs.
+passes that rate to `model.at_usage` and returns a life in hours. A model
+that is not a life on two clocks is refused.
 
 ### Two limits, and the one doing nothing
 
