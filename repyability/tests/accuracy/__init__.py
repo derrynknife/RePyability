@@ -1,0 +1,21 @@
+"""The accuracy standard's problems, and the check of the package on them.
+
+``standard`` holds the promise's numbers, and what a problem is.
+``chain`` works out right answers for systems that change over time. Each
+of the other modules holds the problems of one family of results. Run them
+with ``python -m repyability.tests.accuracy``.
+"""
+
+import importlib
+
+#: The modules of problems. A new one is added here.
+FAMILIES = ("nonrepairable",)
+
+
+def load() -> dict:
+    """Every problem, by name."""
+    for family in FAMILIES:
+        importlib.import_module(f"{__name__}.{family}")
+    from repyability.tests.accuracy.standard import PROBLEMS
+
+    return PROBLEMS

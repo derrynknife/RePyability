@@ -1,0 +1,139 @@
+"""The accuracy standard, version 1 (``docs/accuracy.md`` says it in full).
+
+The promise: a result RePyability works out (its route is exact or
+numerical), for a problem in the range below, is within 0.1% of the right
+answer, or RePyability warns or refuses. A simulated result comes with its
+standard error, and the right answer lies where that error says.
+
+The numbers here are the standard. They change only by the maintainer's
+decision, between releases, with a new version and its date: never to let
+a result pass.
+
+A problem is a function that gives ``Answer``s: what RePyability says, and
+the right answer worked out apart from it. ``problem`` registers one with
+fixed numbers and ``drawn`` one that draws its numbers from the range,
+with the random generator it is given. ``python -m
+repyability.tests.accuracy`` runs them all.
+"""
+
+import inspect
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, Iterable, List, Optional
+
+import numpy as np
+
+VERSION = 1
+
+#: A result that is worked out is within this share of the right answer.
+TOLERANCE = 1e-3
+
+#: A right answer smaller than this (a probability of 1e-12) is held to
+#: this size's share instead of its own.
+SMALLEST = 1e-12
+
+#: A simulated result is within this many of its own standard errors.
+STANDARD_ERRORS = 5.0
+
+#: What the promise covers. Lives and tasks are given by their spread
+#: (standard deviation over mean), and times by the longest-lived part's
+#: mean life.
+RANGE = {
+    "spread of a life": (0.1, 3.0),
+    "spread of a repair or a task": (0.0, 3.0),
+    "share dead on arrival": (0.0, 0.5),
+    "share that never fails": (0.0, 0.5),
+    "mean repair or task, as a share of the mean life": (1e-5, 1.0),
+    "planned interval, in mean lives": (0.01, 10.0),
+    "time, in mean lives": (0.0, 100.0),
+}
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One result against the right answer.
+
+    ``result`` names the analysis as ``"Class.method"`` (or the function's
+    name), with the field after a space where it gives several
+    (``"RepairableRBD.expected_events system_failures"``). ``given`` and
+    ``right`` are numbers or arrays. ``size`` is what an amount made of
+    parts that cancel (a net value) is measured by: the sum of its parts'
+    sizes. ``standard_error`` is a simulated result's own."""
+
+    result: str
+    given: Any
+    right: Any
+    size: Optional[Any] = None
+    standard_error: Optional[Any] = None
+
+    @property
+    def simulated(self) -> bool:
+        return self.standard_error is not None
+
+    @property
+    def off(self) -> float:
+        """How far off it is at worst: a share of the right answer, or for
+        a simulated result a number of standard errors."""
+        given, right = np.broadcast_arrays(
+            np.asarray(self.given, float), np.asarray(self.right, float)
+        )
+        size = np.abs(right if self.size is None else self.size)
+        if self.simulated:
+            size = np.asarray(self.standard_error, float)
+        apart = np.where(given == right, 0.0, np.abs(given - right))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            off = apart / np.maximum(size, SMALLEST)
+        return float(np.where(np.isnan(off), np.inf, off).max(initial=0.0))
+
+    @property
+    def allowed(self) -> float:
+        return STANDARD_ERRORS if self.simulated else TOLERANCE
+
+    @property
+    def right_enough(self) -> bool:
+        return self.off <= self.allowed
+
+
+@dataclass(frozen=True)
+class Problem:
+    """A registered problem: ``source`` says where its right answers come
+    from, and ``answers()`` works them out beside RePyability's."""
+
+    name: str
+    about: str
+    source: str
+    run: Callable[..., Iterable[Answer]]
+    is_drawn: bool = False
+
+    def answers(self, seed: int = 0) -> List[Answer]:
+        if self.is_drawn:
+            return list(self.run(np.random.default_rng(seed)))
+        return list(self.run())
+
+
+PROBLEMS: Dict[str, Problem] = {}
+
+
+def _registered(source: str, is_drawn: bool):
+    def register(run):
+        family = run.__module__.rpartition(".")[2]
+        name = f"{family}.{run.__name__}"
+        if name in PROBLEMS:
+            raise ValueError(f"Two problems are named {name!r}.")
+        about = " ".join((inspect.getdoc(run) or "").split())
+        PROBLEMS[name] = Problem(name, about, source, run, is_drawn)
+        return run
+
+    return register
+
+
+def problem(source: str):
+    """Registers a problem with fixed numbers. ``source`` says where its
+    right answers come from: ``"closed form"``, ``"published: ..."`` with
+    the reference, or how they are worked out."""
+    return _registered(source, False)
+
+
+def drawn(source: str):
+    """Registers a problem that draws its numbers from the range, with the
+    generator it is called with: one problem for each seed."""
+    return _registered(source, True)
