@@ -932,10 +932,11 @@ def when_tasks_by_use_fall_due(rng):
 
 
 def _by_use(rng, chance, duty, meters):
-    made, limits, visits = by_minute.task(
+    made, asked = by_minute.task(
         chance, meters, at_stops=chance.random() < 0.5
     )
-    found = by_minute.walk(limits, visits)
+    found = [walked[:4] for walked in by_minute.walk(*asked)]
+    changes = asked[-1].asked() if asked[-1] is not None else {}
     many = len(found)
     due, done, which, at = np.array(found, float).reshape(many, 4).T
     discount, rises, net = of_money(rng)
@@ -948,6 +949,7 @@ def _by_use(rng, chance, duty, meters):
             usage=duty.forecast,
             discount=discount,
             escalation=rises,
+            **changes,
         )
     )
     keys = ["every", "also", "also 2", "also 3"]

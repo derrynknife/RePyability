@@ -93,13 +93,16 @@ class Now(Alone):
             if self.maintained:
                 assert unit.replaced is not None
                 time, doing = unit.replaced[1], "task"
-            return [(c, (doing, s)) for c, s in time.begins(self.down_for)]
-        up = [(c, s) for c, s, _ in unit.new(unit.age)]
+            return [(c, (doing, s), {}) for c, s in time.begins(self.down_for)]
+        up = super().begins()
         if not unit.tested or not unit.age:
             return up
         known = unit.age - min(unit.age, self.since * self.step)
         kept = unit.life.outlasts(unit.age) / unit.life.outlasts(known)
-        return [(kept * c, s) for c, s in up] + [(1 - kept, ("hidden", True))]
+        return [
+            *((kept * c, s, counts) for c, s, counts in up),
+            (1 - kept, ("hidden", True), {}),
+        ]
 
     def due(self, t):
         return super().due(t + self.since)
