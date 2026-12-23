@@ -359,3 +359,14 @@ def test_an_ordinary_unit_is_warned_about_next_to_nowhere():
     for load in (0.0, 1.0):
         new = joint_model().predict({"load": load})
         assert new.sf(rough_from(new)) < 1e-4
+
+
+def test_a_band_warns_of_the_unit_once_not_at_each_draw():
+    model = joint_model()
+    with pytest.warns(UserWarning, match="acts so strongly"):
+        node = JointNode(model, Z={"load": 0.0})
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        band = rbd.sf_uncertainty(50.0, n_draws=20, seed=1)
+    assert float(band.lower) < float(node.sf(50.0)) < float(band.upper)
