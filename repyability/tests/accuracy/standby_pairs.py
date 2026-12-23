@@ -1,0 +1,260 @@
+"""Repaired pairs of units, one working and one standing by, against the
+chain of their states, its rules written from the guide's words ("Standby
+groups", in "Repairable systems")."""
+
+import functools
+from collections import Counter
+from dataclasses import dataclass, replace
+from typing import Dict, Hashable, List, Tuple
+
+import numpy as np
+
+from repyability import RepairableRBD
+from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.repairable import a_time
+from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.systems import Stages
+
+HOW = "every state followed (chain.Chain), its rules from the guide"
+
+ON, SPARE, REPAIR, QUEUE = "on", "spare", "repair", "waits for the crew"
+#: A unit: what it does, and the stage its life or repair is at. A cold
+#: spare's life has not begun (its stage None).
+One = Tuple[str, Hashable]
+#: ``(chance or rate, the two units after it, what it counts)``.
+Outcome = Tuple[float, Tuple[One, One], Dict[str, float]]
+
+
+@dataclass(frozen=True)
+class Standby:
+    """Two alike units. One works; the other waits, its life used at
+    ``ageing`` of the pace of one that works, and takes over with the
+    chance ``switches``. ``crews`` units can be repaired at once."""
+
+    life: Stages
+    repair: Stages
+    ageing: float = 0.0
+    crews: int = 2
+    switches: float = 1.0
+
+    def rbd(self) -> RepairableRBD:
+        return RepairableRBD(
+            [("s", "pair"), ("pair", "t")],
+            {
+                "pair": {
+                    "reliability": self.life.model(),
+                    "repairability": self.repair.model(),
+                    "standby": {
+                        "units": 2,
+                        "k": 1,
+                        "dormancy_factor": self.ageing,
+                        "switching_probability": self.switches,
+                    },
+                }
+            },
+            repair_crews=1 if self.crews == 1 else None,
+        )
+
+    def mended(self, other: One) -> List[Tuple[float, One]]:
+        """A unit just failed: in repair, or waiting while the one crew is
+        at the ``other``."""
+        if other[0] == REPAIR and self.crews == 1:
+            return [(1.0, (QUEUE, None))]
+        return [(p, (REPAIR, stage)) for p, stage in self.repair.begins()]
+
+    def fails(self, other: One, counts={}) -> List[Outcome]:
+        """The unit that works fails. The other takes over if it waits and
+        the switch works; or the pair is down."""
+        counts = dict(Counter(counts) + Counter({"units": 1}))
+        down = dict(Counter(counts) + Counter({"pair": 1}))
+        out: List[Outcome] = []
+        for p, mine in self.mended(other):
+            takes = self.switches if other[0] == SPARE else 0.0
+            out.append((p * (1 - takes), (mine, other), down))
+            if takes:
+                out += [
+                    (p * takes * q, state, more)
+                    for q, state, more in self.works(other[1], mine, counts)
+                ]
+        return [each for each in out if each[0] > 0]
+
+    def works(self, stage, other: One, counts={}) -> List[Outcome]:
+        """A unit is put to work, at a stage of its life or new."""
+        if stage is not None:
+            return [(1.0, ((ON, stage), other), dict(counts))]
+        dead = self.life.at_once
+        out: List[Outcome] = [
+            ((1 - dead) * p, ((ON, begun), other), dict(counts))
+            for p, begun in self.life.begins()
+        ]
+        if dead:
+            out += [
+                (dead * p, state, more)
+                for p, state, more in self.fails(other, counts)
+            ]
+        return out
+
+    def waits(self, beside: One) -> List[Outcome]:
+        """A new unit starts to wait. One that ages is found at once if it
+        is dead on arrival, and one that does not as it is called on."""
+        if not self.ageing:
+            return [(1.0, (beside, (SPARE, None)), {})]
+        dead = self.life.at_once
+        out: List[Outcome] = [
+            ((1 - dead) * p, (beside, (SPARE, begun)), {})
+            for p, begun in self.life.begins()
+        ]
+        if dead:
+            out += [
+                (dead * p, (beside, mine), {"units": 1})
+                for p, mine in self.mended(beside)
+            ]
+        return out
+
+    def begins(self) -> List[Outcome]:
+        """Both new at 0."""
+        out: List[Outcome] = []
+        for p, (one, other), counts in self.works(None, (SPARE, None)):
+            if not self.ageing or other[0] != SPARE:
+                out.append((p, (one, other), counts))
+                continue
+            out += [(p * q, *rest) for q, *rest in self.waits(one)]
+        return out
+
+    def moves(self, state) -> List[Outcome]:
+        out: List[Outcome] = []
+        for (what, stage), other in (state, state[::-1]):
+            law = self.repair if what == REPAIR else self.life
+            pace = self.ageing if what == SPARE else 1.0
+            if what == QUEUE or not pace:
+                continue
+            (route, left), after = stage, []
+            if left > 1:
+                after = [(1.0, ((what, (route, left - 1)), other), {})]
+            elif what == ON:
+                after = self.fails(other)
+            elif what == SPARE:
+                after = [
+                    (p, (other, mine), {"units": 1})
+                    for p, mine in self.mended(other)
+                ]
+            else:
+                # The crew goes to the one that waits for it.
+                begun = [(1.0, other)]
+                if other[0] == QUEUE:
+                    begun = [(p, (REPAIR, first)) for p, first in law.begins()]
+                for p, then in begun:
+                    ready = (
+                        self.waits(then)
+                        if then[0] == ON
+                        else self.works(None, then)
+                    )
+                    after += [(p * q, *rest) for q, *rest in ready]
+            out += [
+                (pace * law.rate(stage) * p, _alike(units), counts)
+                for p, units, counts in after
+            ]
+        return [each for each in out if each[0] > 0]
+
+    def chain(self) -> Chain:
+        start: Counter = Counter()
+        begun: Counter = Counter()
+        for p, units, counts in self.begins():
+            start[_alike(units)] += p  # type: ignore[assignment]
+            for name, count in counts.items():
+                begun[name] += p * count  # type: ignore[assignment]
+        return Chain(
+            start,
+            self.moves,
+            lambda units: {"downtime": 1.0} if down(units) else {},
+            begun=begun,
+        )
+
+
+def _alike(units):
+    """The units are alike: which is which does not matter."""
+    return tuple(sorted(units, key=repr))
+
+
+def down(units) -> bool:
+    return all(what != ON for what, _ in units)
+
+
+def over_time(pair: Standby, times, step: float):
+    """What the package says of a pair at whole numbers of a ``step``."""
+    rbd, times = pair.rbd(), np.asarray(times)
+    at, t = pair.chain().follow(times, step), times * step
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        at.probability(down),
+    )
+    yield Answer(
+        "RepairableRBD.mission_unavailability",
+        lambda: rbd.mission_unavailability(t),
+        at.count("downtime") / t,
+    )
+    said = "RepairableRBD.expected_events "
+    events = functools.cache(lambda: rbd.expected_events(t))
+    yield Answer(
+        said + "system_failures",
+        lambda: events().system_failures,
+        at.count("pair"),
+    )
+    yield Answer(
+        said + "node_corrective",
+        lambda: events().node_corrective["pair"],
+        at.count("units"),
+    )
+
+
+def for_ever(pair: Standby):
+    """What it says of the pair in the long run."""
+    rbd, ever = pair.rbd(), pair.chain().long_run()
+    yield Answer(
+        "RepairableRBD.mean_unavailability",
+        lambda: rbd.mean_unavailability(),
+        ever["downtime"],
+    )
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        lambda: rbd.system_failure_frequency(),
+        ever["pair"],
+    )
+
+
+def a_pair(rng, most: int, **given) -> Tuple[Standby, float]:
+    """A pair drawn from the range, its times of up to ``most`` stages, and
+    its mean life."""
+    mean = float(1000 * np.exp(rng.uniform(-1, 1)))
+    life = a_time(rng, mean, int(rng.integers(1, most + 1)))
+    if len(life.routes) == 1 and rng.random() < 0.4:
+        share = float(rng.uniform(0.01, 0.5))
+        kind = rng.choice(["at_once", "never"], p=[0.7, 0.3])
+        life = replace(life, **{str(kind): share})
+    repair = a_time(
+        rng, mean * 10 ** rng.uniform(-5, 0), int(rng.integers(2, 9))
+    )
+    if rng.random() < 0.4:
+        given["switches"] = float(rng.uniform(0.3, 1))
+    return Standby(life, repair, **given), mean
+
+
+def some_times(rng) -> np.ndarray:
+    """Whole numbers of a 64th of a mean life, up to 100 of those."""
+    wide = np.exp(rng.uniform(0, np.log(6400), 6))
+    return np.unique(np.round(wide)).astype(int)
+
+
+@drawn(HOW)
+def cold_with_a_crew_each(rng):
+    """A cold pair, both units repaired at once, over time."""
+    pair, mean = a_pair(rng, 60)
+    yield from over_time(pair, some_times(rng), mean / 64)
+
+
+@drawn(HOW)
+def cold_with_one_crew(rng):
+    """A cold pair, one repair at a time, over time."""
+    pair, mean = a_pair(rng, 60, crews=1)
+    yield from over_time(pair, some_times(rng), mean / 64)
