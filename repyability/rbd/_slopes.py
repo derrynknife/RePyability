@@ -25,6 +25,8 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.wrappers import outside_level
 
+from ._model_utils import nudging
+
 #: The first step either way, as a share of the lever's size, how many times
 #: smaller each next one is, and how many there are at most.
 FIRST_STEP, SMALLER, MOST_STEPS = 1e-2, 4.0, 8
@@ -99,7 +101,8 @@ def settled_slope(
 
     def rate(step):
         """How far the values move by ``step``, per unit of it."""
-        found = at(value + step)
+        with nudging():
+            found = at(value + step)
         if found is None:
             return np.full(base.shape, np.nan)
         with np.errstate(all="ignore"):

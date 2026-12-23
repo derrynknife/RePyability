@@ -73,6 +73,7 @@ from ._model_utils import (
     UsageSpec,
     is_fixed_probability,
     lever_spec,
+    nudged,
     parametric_spec,
 )
 from ._slopes import (
@@ -177,7 +178,7 @@ def _model_levers(prefix: str, model, rebuild) -> List[tuple]:
         def moved(v, j=j):
             trial = list(spec.params)
             trial[j] = v
-            return rebuild(spec.build(trial))
+            return rebuild(nudged(spec.build(trial), model))
 
         named = f"{prefix}.{name}" if prefix else name
         scale = _proportional_scale(spec, name, spec.params[j])
