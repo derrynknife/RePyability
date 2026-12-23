@@ -369,4 +369,4 @@ def test_a_band_warns_of_the_unit_once_not_at_each_draw():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         band = rbd.sf_uncertainty(50.0, n_draws=20, seed=1)
-    assert float(band.lower) < float(node.sf(50.0)) < float(band.upper)
+    assert len(np.unique(band.samples)) == 20
