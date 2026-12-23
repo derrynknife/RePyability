@@ -334,8 +334,9 @@ looked_at(1000).analysis_routes()["spares_demand"].route   # -> 'refused'
 ```
 
 `spares_demand` is refused with a block on standby, or with a hidden failure
-that can outlast a mission: the units used then turn on what else fails. The
-`spares` of `simulate` count them.
+that can outlast a mission: the units used then turn on what else fails. It
+is refused too where a check on the calendar may find a new unit dead on
+arrival before it has flown. The `spares` of `simulate` count them.
 
 ## Not modelled yet
 

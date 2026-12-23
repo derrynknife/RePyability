@@ -6266,8 +6266,8 @@ coarsest grid's refusal.
   chance that the unit now fitted went in after mission *b* and that *n*
   have been used is carried from mission to mission; the members' and the
   places' counts are independent and add up. A sum of products of chances,
-  so that a small one keeps its digits, a unit dead on arrival fails in its
-  first mission, and one that never fails never does.
+  so that a small one keeps its digits, a unit dead on arrival fails in the
+  phase that first runs it, and one that never fails never does.
 - **Today** (by hand): 1,200 sorties. The generator fails in one with the
   chance `1 - e^(-1.5/900)` = 0.00166528, whatever its age, so the count is
   binomial: 1.99833 expected (hours times rate say 2), no more than 4 in
@@ -6358,7 +6358,9 @@ coarsest grid's refusal.
   hidden failure stays until a check finds it, or a mission fails, after
   which everything failed is found. Planned replacements are in UC-152's
   exact count too (a unit's last mission before its interval is known), and
-  so is a hidden component that is checked after every mission.
+  so is a hidden component that is checked after every mission. (A check on
+  the calendar as well can find a new unit dead on arrival before it has
+  flown, and then the next one: that is left to the simulation.)
 - **Today** (by hand): two pumps, each failing in a sortie with the chance
   `p` = 1 - e^(-3/150) = 0.0198013, either enough. Checked after each
   sortie, one fails with the chance `p^2` = 0.00039209, 0.39 in a thousand.
@@ -6378,6 +6380,10 @@ coarsest grid's refusal.
   - *An aborted mission is what finds the failures nobody looked for*,
     since the member is then looked over. Were it not, a pair with a dead
     back-up would fly on as one pump.
+  - *A check runs the unit*, so it finds one that was dead on arrival, and
+    one that has passed it was not. With four new pumps in ten dead, a check
+    before each flight beside the one after it uses more pumps and loses
+    fewer flights than the one after it alone.
 
 ### UC-155: "We fly 95% of our sorties or we lose the contract. What is the least we can have on the shelf?"
 

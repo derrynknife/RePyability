@@ -850,8 +850,9 @@ class MissionProgramme:
         Raises
         ------
         NotImplementedError
-            If the mission has blocks on standby, or a hidden failure can
-            wait for a check: ``simulate`` counts their parts.
+            If the mission has blocks on standby, a hidden failure can wait
+            for a check, or a check between two missions may find a new unit
+            dead on arrival: ``simulate`` counts their parts.
         ValueError
             If a member is due to fly again before it is back from its
             last mission and turned round, whatever fails; or the periods

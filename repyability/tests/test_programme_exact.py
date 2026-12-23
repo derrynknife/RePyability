@@ -573,6 +573,42 @@ def test_what_is_refused_says_why():
     assert checked.spares_demand(240.0).used == plain.spares_demand(240.0).used
 
 
+@pytest.mark.parametrize(
+    "dead, early, fleet, refused",
+    [
+        (0.4, ("calendar", 0.0), 2, True),
+        (0.0, ("calendar", 0.0), 2, False),
+        # Due as the programme starts, on a unit that is new.
+        (0.4, ("missions", 1.0), 2, True),
+        (0.4, ("missions", 0.0), 2, False),
+        (0.4, ("missions", 1.0), {"m": {"a": 9.0}}, False),
+        (0.4, ("missions", {"m": 1.0}), {"m": {"a": 9.0}, "n": {}}, False),
+    ],
+)
+def test_a_check_that_may_find_a_new_unit_dead_on_arrival(
+    dead, early, fleet, refused
+):
+    basis, since = early
+    tasks = [
+        ProgrammeTask("after each", 1, "missions", checks=["a"]),
+        ProgrammeTask("early", 1, basis, checks=["a"], since=since),
+    ]
+    programme = MissionProgramme(
+        a_flight(2.0, a=E([0.01], f0=dead)),
+        fleet,
+        1,
+        per=24.0,
+        hidden=["a"],
+        tasks=tasks,
+    )
+    if not refused:
+        assert programme.spares_demand(96.0).used["a"] > 0.0
+        return
+    with pytest.raises(NotImplementedError, match="'a' dead on arrival .*sim"):
+        programme.spares_demand(96.0)
+    assert programme.analysis_routes()["spares_demand"].route == "refused"
+
+
 def test_a_fleet_too_small_to_fly_every_mission():
     programme = MissionProgramme(
         a_flight(2.0, a=E([0.01])), fleet=2, demand=[0.0, 1.0, 1.5]
