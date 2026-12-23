@@ -275,7 +275,8 @@ def _found(values: SystemValues, p: Dict, q: Dict) -> _Found:
         names.append(name)
         columns.append(0.5 * (ends[:, _FROM] + ends[:, _TO]) * gain)
         own.append(gain)
-        rounding.append(least * gain[:, 0])
+        # (A probability of having failed may fall, by its last digit.)
+        rounding.append(least * np.abs(gain[:, 0]))
     estimates, errors = zip(*map(_extrapolated, columns))
     # Where two elements have much of their failures over the piece in the
     # same eighth of it, they may fail there at two times that no step tells
