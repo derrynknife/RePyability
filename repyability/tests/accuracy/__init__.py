@@ -12,7 +12,7 @@ import importlib
 FAMILIES = (
     "nonrepairable",
     "repairable",
-    "parts",
+    "single_parts",
     "spares",
     "money",
 )

@@ -36,8 +36,8 @@ from repyability.tests.accuracy.lives import (
     least,
     replacements,
 )
-from repyability.tests.accuracy.parts import a_rate, ahead, eac, prices
 from repyability.tests.accuracy.repairable import SHAPES, a_time
+from repyability.tests.accuracy.single_parts import a_rate, ahead, eac, prices
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
 
