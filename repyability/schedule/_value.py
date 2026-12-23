@@ -172,8 +172,9 @@ class TaskValue(_Plain):
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
         operating time it is failed or off line for a test (in a period
-        it does not run, its chance of being failed then); ``total`` has
-        each over the whole forecast. None otherwise.
+        it does not run, its chance of being failed then, or 1 while a
+        test is under way); ``total`` has each over the whole forecast.
+        None otherwise.
     method : str
         ``"exact"``, or ``"simulated"``: a service with a condition, or with
         a restoration that is not worked out or whose simulation was asked
@@ -501,11 +502,11 @@ def _serviced_or_not(
 
 def _in_periods(ends: np.ndarray, hidden) -> np.ndarray:
     """A device's mean unavailability in each period of operating time
-    ending at ``ends``: its chance of being failed then where the period
-    has none."""
+    ending at ``ends``: what it is then where the period has none (1 if a
+    test is under way)."""
     failed = np.diff(hidden.down_time(ends), prepend=0.0)
     ran = np.diff(ends, prepend=0.0)
-    at = hidden.hidden.unavailability(hidden.off.aged(ends))
+    at = hidden.unavailability(ends)
     return np.where(ran > 0.0, failed / np.where(ran > 0.0, ran, 1.0), at)
 
 

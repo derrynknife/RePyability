@@ -10,9 +10,12 @@ from scipy.linalg import expm
 
 from repyability import NonRepairable, failure_finding_window
 from repyability.schedule import (
+    DutyPlan,
     Finds,
     Recurrence,
+    Shifts,
     Task,
+    Usage,
     UsageForecast,
     task_value,
 )
@@ -156,6 +159,53 @@ def test_a_test_at_the_start_is_off_line_too():
         value.total["failures_with"] / DEMAND
     )
     assert off == pytest.approx(2 * days, rel=1e-9)
+
+
+def test_a_weekend_in_the_middle_of_a_test_is_off_line():
+    """Weekdays 06:00 to 22:00, a test of 2 h due at 79 running hours: one
+    hour of it on Friday night and one on Monday morning. The trip is off
+    line all the weekend, when the plant does not run."""
+    rate = 1e-3
+    found = task_value(
+        Task(
+            "test",
+            every=Usage(79.0, "hours"),
+            last_done_reading=0.0,
+            cost=0.0,
+        ),
+        Finds(
+            NonRepairable(surv.Exponential.from_params([rate])),
+            demand_rate=1e-4,
+            consequence_cost=1.0,
+            duration=2.0,
+            demands_reveal=False,
+        ),
+        DutyPlan(background=Shifts("Mon-Fri", "06:00", "22:00")).forecast(
+            "2027-01-04", "2027-01-12"
+        ),
+        unit="hours",
+        period="day",
+    )
+
+    def failed(a, b):
+        """The time failed from ``a`` to ``b`` hours after it was new."""
+        return (b - a) - (np.exp(-rate * a) - np.exp(-rate * b)) / rate
+
+    np.testing.assert_allclose(
+        found.unavailability_with,
+        [
+            *(failed(16.0 * d, 16.0 * (d + 1)) / 16.0 for d in range(4)),
+            (failed(64.0, 79.0) + 1.0) / 16.0,
+            1.0,
+            1.0,
+            (1.0 + failed(0.0, 15.0)) / 16.0,
+        ],
+        rtol=1e-6,
+    )
+    # Never tested, it is as likely to have failed as when it last ran.
+    np.testing.assert_allclose(
+        found.unavailability_without[5:7], -np.expm1(-rate * 80.0), rtol=1e-6
+    )
 
 
 def test_a_test_past_the_window_counts_its_time_inside():
