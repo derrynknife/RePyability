@@ -194,6 +194,7 @@ ELEMENT_SPEC_KEYS = ("reliability", "repairability", "inspection")
 _LONG_RUN = frozenset(
     {
         "mean_availability",
+        "mean_availability_uncertainty",
         "mean_unavailability",
         "system_failure_frequency",
         "capacity_distribution",
@@ -218,6 +219,9 @@ _REPAIRED_OWN = frozenset(
         "expected_failures",
         "system_failure_frequency",
         "vesely_rate",
+        "point_availability_uncertainty",
+        "mission_availability_uncertainty",
+        "mean_availability_uncertainty",
     }
 )
 #: The analyses of a network of repaired elements that simulate it, or
@@ -534,28 +538,7 @@ class Network:
         # What a repaired network is simulated as (see ``_simulated``).
         self._simulation: Any = None
         if self.is_repairable:
-            from repyability.rbd._event_curves import Structured
-
-            # The repaired elements as one diagram's components, over
-            # the network's own structure, the others its fixed inputs
-            # and lives of their own: their curves, and the values over
-            # time.
-            fixed, lives = {}, {}
-            for name, model in self.models.items():
-                if isinstance(model, dict):
-                    continue
-                if is_fixed_probability(model):
-                    fixed[name] = float(
-                        np.ravel(np.asarray(model.ff(1.0), dtype=float))[0]
-                    )
-                else:
-                    lives[name] = model
-            self._repaired = Structured(
-                {name: self.models[name] for name in specs},
-                _Joined(self),
-                fixed=fixed,
-                lives=lives,
-            )
+            self._repaired = self._structured(self.models)
             self.unit: Optional[str] = self._repaired.unit
         else:
             self.unit = diagram_unit(self.models, "network")
@@ -568,6 +551,25 @@ class Network:
         # Why the exact values were refused, once found (#229): the search
         # that found it is not repeated.
         self._refused: Optional[str] = None
+
+    def _structured(self, models: Mapping[Hashable, Any]) -> Any:
+        """The repaired elements among ``models`` as one diagram's
+        components, over the network's own structure, the others its fixed
+        inputs and lives of their own: their curves, and the values over
+        time."""
+        from repyability.rbd._event_curves import Structured
+
+        specs, fixed, lives = {}, {}, {}
+        for name, model in models.items():
+            if isinstance(model, dict):
+                specs[name] = model
+            elif is_fixed_probability(model):
+                fixed[name] = float(
+                    np.ravel(np.asarray(model.ff(1.0), dtype=float))[0]
+                )
+            else:
+                lives[name] = model
+        return Structured(specs, _Joined(self), fixed=fixed, lives=lives)
 
     @staticmethod
     def _terminals(
@@ -1111,12 +1113,18 @@ class Network:
             if name not in _REPAIRED_OWN:
                 return
             instead = (
-                "hf gives the rate at which they part at x if they are "
-                "still joined"
-                if name == "vesely_rate"
-                else "sf gives the probability that they are still joined "
-                "at x"
+                "sf gives the probability that they are still joined at x"
             )
+            if name == "vesely_rate":
+                instead = (
+                    "hf gives the rate at which they part at x if they are "
+                    "still joined"
+                )
+            elif name.endswith("_uncertainty"):
+                instead = (
+                    "sf_uncertainty and mean_uncertainty give how sure the "
+                    "reliability and the mean life are"
+                )
             raise Refused(
                 f"{name}() works on repaired elements, and this network "
                 "has none: once its terminals are parted they stay parted "
@@ -1135,7 +1143,15 @@ class Network:
                 "its connection comes and goes as they fail and are "
                 "repaired. Ask for point_availability (the probability "
                 "that the terminals are joined at x), mean_availability, "
-                "failure_frequency or expected_failures."
+                "failure_frequency or expected_failures"
+                + (
+                    "; how sure an availability is, "
+                    "point_availability_uncertainty, "
+                    "mission_availability_uncertainty or "
+                    "mean_availability_uncertainty."
+                    if name.endswith("_uncertainty")
+                    else "."
+                )
             )
         raise NotImplementedError(
             f"{name}() is not available for a network of repaired elements "
@@ -3916,6 +3932,242 @@ class Network:
         times, shape = self._repaired_times(t, "vesely_rate")
         return self._shaped(self._repaired.vesely_rate(x=times), shape)
 
+    def mean_availability_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """The long-run availability over plausible models of the links and
+        nodes (parameter uncertainty), as
+        [`RepairableRBD.mean_availability_uncertainty`][repyability.RepairableRBD.mean_availability_uncertainty]
+        gives a diagram's: each of the ``n_draws`` draws gives every
+        uncertain model a plausible value, and the network its long-run
+        availability with them, worked out exactly.
+
+        A repaired element has several models: its life
+        (``"reliability"``), its repair (``"repairability"``) and how long
+        its tests take (``"inspection.duration"``). ``uncertainty`` maps a
+        link, a node, or a tuple of them that share one model (which each
+        draw gives them alike) to
+
+        - ``"fit"``: every one of its models that is a surpyval fit, drawn
+          from its parameters' covariance, or, for a Bayesian fit, from its
+          posterior;
+        - ``{role: uncertainty}``: each model named drawn as its
+          uncertainty says (``"fit"``, ``{parameter: distribution}`` or a
+          list of models), the others kept;
+        - ``{parameter: distribution}`` or a list of models: its life's, or
+          the probability of an element given as one (its parameter
+          ``"p"``).
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            ``{link, node or tuple of them: uncertainty}`` (see above). By
+            default, every model that is a surpyval fit with a parameter
+            covariance or a Bayesian fit, drawn once for all the elements
+            that hold it.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seed for the draws.
+        sampling : str, optional
+            ``"random"`` (the default), or ``"sobol"``: scrambled Sobol
+            points, which cover the parameters more evenly.
+
+        Returns
+        -------
+        UncertaintyResult
+            Each draw's long-run availability (``samples``), the one with
+            the models as they are (``nominal``) and their summaries.
+
+        Raises
+        ------
+        Refused
+            If the network has no repaired elements, or no ``uncertainty``
+            is given and no model is a fit.
+        ValueError
+            If an uncertainty is not one of the above, or names no link or
+            failing node.
+        NotImplementedError
+            As for ``mean_availability``.
+
+        Examples
+        --------
+        Two lines side by side, each down 0.01 / (0.01 + 0.5) of the time,
+        whose failure rate is only known to lie between 0.005 and 0.015:
+
+        >>> import scipy.stats as st
+        >>> import surpyval as surv
+        >>> from repyability import Network
+        >>> line = {
+        ...     "reliability": surv.Exponential.from_params([0.01]),
+        ...     "repairability": surv.Exponential.from_params([0.5]),
+        ... }
+        >>> pair = Network(
+        ...     {"a": ("s", "t", line), "b": ("s", "t", line)}, "s", "t"
+        ... )
+        >>> rate = {"failure_rate": st.uniform(0.005, 0.01)}
+        >>> sure = pair.mean_availability_uncertainty(
+        ...     {("a", "b"): rate}, n_draws=500, seed=1
+        ... )
+        >>> round(sure.nominal, 6)
+        0.999616
+        >>> lower, upper = sure.interval(0.9)
+        >>> 0.9991 < lower < upper < 0.9999
+        True
+        """
+        from repyability.rbd import _network_uncertainty
+
+        return _network_uncertainty.availability_range(
+            self,
+            "mean_availability",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
+    def point_availability_uncertainty(
+        self,
+        x: ArrayLike,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """The point availability at time/s ``x`` over plausible models of
+        the links and nodes, each draw worked out as ``point_availability``
+        works it out: the inputs and their uncertainty as for
+        ``mean_availability_uncertainty``.
+
+        Parameters
+        ----------
+        x : float or array_like
+            Time/s, 0 or more, the elements new at 0.
+        uncertainty : dict, optional
+            As for ``mean_availability_uncertainty``.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seed for the draws.
+        sampling : str, optional
+            ``"random"`` (the default) or ``"sobol"``.
+
+        Returns
+        -------
+        UncertaintyResult
+            Each draw's availability at each time (``samples``: a value a
+            draw for a number ``x``, else ``x``'s shape for each draw), the
+            ``nominal`` values and their summaries.
+
+        Raises
+        ------
+        Refused, ValueError, NotImplementedError
+            As for ``mean_availability_uncertainty`` and
+            ``point_availability``.
+
+        Examples
+        --------
+        >>> import scipy.stats as st
+        >>> import surpyval as surv
+        >>> from repyability import Network
+        >>> line = {
+        ...     "reliability": surv.Exponential.from_params([0.01]),
+        ...     "repairability": surv.Exponential.from_params([0.5]),
+        ... }
+        >>> chain = Network({"a": (0, 1, line), "b": (1, 2, line)}, 0, 2)
+        >>> repair = {"repairability": {"failure_rate": st.uniform(0.25, 0.5)}}
+        >>> sure = chain.point_availability_uncertainty(
+        ...     [1.0, 100.0], {("a", "b"): repair}, n_draws=200, seed=1
+        ... )
+        >>> sure.samples.shape
+        (200, 2)
+        >>> sure.nominal.round(5).tolist()
+        [0.98439, 0.96117]
+        """
+        from repyability.rbd import _network_uncertainty
+
+        return _network_uncertainty.availability_range(
+            self, "point_availability", x, uncertainty, n_draws, seed, sampling
+        )
+
+    def mission_availability_uncertainty(
+        self,
+        t: ArrayLike,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """The mission availability over ``[0, t]`` over plausible models of
+        the links and nodes, each draw worked out as
+        ``mission_availability`` works it out: the inputs and their
+        uncertainty as for ``mean_availability_uncertainty``.
+
+        Parameters
+        ----------
+        t : float or array_like
+            The missions' length/s, 0 or more, the elements new at 0.
+        uncertainty : dict, optional
+            As for ``mean_availability_uncertainty``.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seed for the draws.
+        sampling : str, optional
+            ``"random"`` (the default) or ``"sobol"``.
+
+        Returns
+        -------
+        UncertaintyResult
+            Each draw's mission availability for each length (``samples``,
+            laid out as ``point_availability_uncertainty``'s), the
+            ``nominal`` values and their summaries.
+
+        Raises
+        ------
+        Refused, ValueError, NotImplementedError
+            As for ``mean_availability_uncertainty`` and
+            ``mission_availability``.
+
+        Examples
+        --------
+        >>> import scipy.stats as st
+        >>> import surpyval as surv
+        >>> from repyability import Network
+        >>> line = {
+        ...     "reliability": surv.Exponential.from_params([0.01]),
+        ...     "repairability": surv.Exponential.from_params([0.5]),
+        ... }
+        >>> chain = Network({"a": (0, 1, line), "b": (1, 2, line)}, 0, 2)
+        >>> rate = {"failure_rate": st.uniform(0.005, 0.01)}
+        >>> sure = chain.mission_availability_uncertainty(
+        ...     50.0, {("a", "b"): rate}, n_draws=200, seed=1
+        ... )
+        >>> round(sure.nominal, 5)
+        0.96268
+        >>> sure.interval(0.9)[0] < sure.nominal < sure.interval(0.9)[1]
+        True
+        """
+        from repyability.rbd import _network_uncertainty
+
+        return _network_uncertainty.availability_range(
+            self,
+            "mission_availability",
+            t,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
     # ------------------------------------------------------------------
     # Simulation, and the first loss
     # ------------------------------------------------------------------
@@ -5249,6 +5501,12 @@ class Network:
             "left out, the long run, from system_failure_frequency. "
             + out["failure_frequency"].reason,
         )
+        from repyability.rbd import _network_uncertainty
+
+        for name in _network_uncertainty.QUANTITIES:
+            out[f"{name}_uncertainty"] = _network_uncertainty.route(
+                self, name, out[name]
+            )
 
     def _simulated_routes(self, out: dict) -> None:
         """The routes of a repaired network's simulation and first loss,

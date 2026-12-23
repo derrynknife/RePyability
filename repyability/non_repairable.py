@@ -159,8 +159,7 @@ class NonRepairable:
           availability methods reject it, and its draws in
           ``next_event()`` cannot be seeded;
         - a [`StandbyModel`][repyability.StandbyModel], in any of its
-          forms (a closed form, a convolution or a simulation), through its
-          survival function ``sf``.
+          forms that has a survival function, through its ``sf``.
     time_to_replace : surpyval model or "instant", optional
         The distribution of the time taken to replace the unit after a
         failure, used by the availability and event methods. By default

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import cached_property
 from itertools import islice
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
 
 import numpy as np
 from dateutil.rrule import (
@@ -1322,7 +1322,7 @@ class Recurrence:
             )
             if day > np.datetime64(date.max):
                 return
-            yield day.item()
+            yield cast(date, day.item())
             place += self.every_n
 
     def _cycle_months(self, lo: date) -> Iterator[date]:

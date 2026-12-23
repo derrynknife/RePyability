@@ -381,17 +381,16 @@ def when_it_gets_there(rng):
         "UsageForecast.reading", lambda: ask().reading(unit)[1], scale
     )
     begun, ended = gauge.at([plant.begin, plant.end])
-    # What it runs from the start on: with a run that starts just then.
-    new = float(gauge.at(plant.begin, before=True))
+    # In model time a run's start counts just after it, at 0 too.
+    zero = gauge.at(plant.begin, before=True)
     # One it gets to as the forecast ends (a start then) counts.
     span = ended - begun
     moments = [a_moment(rng, plant) for _ in range(12)]
-    read = gauge.at(moments, before=True)
     yield Answer(
         "UsageForecast.model_time",
         lambda: ask().model_time([site.instant(a) for a in moments], unit),
-        (read - new) / scale,
-        rounding(read) / scale,
+        (gauge.at(moments, before=True) - zero) / scale,
+        rounding(gauge.at(moments)) / scale,
     )
 
     def reached(reading: float) -> float:
@@ -406,7 +405,7 @@ def when_it_gets_there(rng):
     yield Answer(
         "UsageForecast.moment",
         lambda: [site.real(ask().moment(x / scale, unit)) for x in ahead],
-        [reached(new + x) if x else plant.begin for x in ahead],
+        [reached(zero + x) if x else plant.begin for x in ahead],
         MOMENT,
     )
     if plant.by_runs and meter in ("hours", "tonnes"):
@@ -933,7 +932,9 @@ def when_tasks_by_use_fall_due(rng):
 
 
 def _by_use(rng, chance, duty, meters):
-    made, limits, visits = by_minute.task(chance, meters)
+    made, limits, visits = by_minute.task(
+        chance, meters, at_stops=chance.random() < 0.5
+    )
     found = by_minute.walk(limits, visits)
     many = len(found)
     due, done, which, at = np.array(found, float).reshape(many, 4).T
