@@ -403,8 +403,12 @@ def _life(model) -> Tabulated:
     """See ``tabulated_life``."""
     never = never_ends(model)
     ff = getattr(model, "ff", None)
+    at_once = getattr(model, "_chances", None)
 
     def chances(t):
+        if at_once is not None:  # both from one working out
+            fails, works = at_once(t)
+            return fails, works - never
         works = _values(model.sf, t)
         fails = _values(ff, t) if callable(ff) else 1.0 - works
         return fails, works - never

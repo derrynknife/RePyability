@@ -56,13 +56,15 @@ def law_of(kind, params):
     return stats.weibull_min(second, scale=first)
 
 
-def a_life(rng, mean, at_once=True, least=0.1):
+def a_life(rng, mean, at_once=True, never=True, least=0.1):
     """A life with, at times, a share dead on arrival, one never failing or
     an offset, or several of these: the surpyval model and its ``Shape``."""
     kind, params, law = a_shape(rng, mean, least=least)
     given, shares = {}, some_shares(rng)
     if not at_once:
         shares.pop("at_once", None)
+    if not never:
+        shares.pop("never", None)
     if shares.get("at_once"):
         given["f0"] = shares["at_once"]
     if shares.get("never"):
@@ -353,6 +355,186 @@ def a_tested_life(rng):
     )
 
 
+def _chance_down(works, names, chances):
+    """The chance that a system which ``works`` with some of its units up is
+    down, from each unit's."""
+    total = 0.0
+    for state in product([True, False], repeat=len(names)):
+        if not works({n for n, up in zip(names, state) if up}):
+            total = total + math.prod(
+                1 - chances[n] if up else chances[n]
+                for n, up in zip(names, state)
+            )
+    return total
+
+
+class _Tested:
+    """A unit of ``life`` tested at ``tests`` (rising, the first after 0),
+    in service at 0 at ``age``, and renewed in no time by the test that
+    finds it failed."""
+
+    def __init__(self, life, tests, age=0.0):
+        self.life, self.age = life, age
+        self.times = np.r_[0.0, tests]
+        # The chance that each test puts in a new unit: one put in before
+        # it, failed since the test before.
+        self.put = np.r_[1.0, np.zeros(len(tests))]
+        for j in range(1, len(self.times)):
+            by = self._failed(j, self.times[j])
+            by[:-1] -= self._failed(j - 1, self.times[j - 1])
+            self.put[j] = self.put[:j] @ by
+
+    def _failed(self, j, t):
+        """The chance that the unit put in at each test before the ``j``-th
+        has failed by ``t``."""
+        by = _failed(self.life, t - self.times[:j])
+        if j and self.age:
+            before, now = _failed(self.life, self.age + np.r_[0.0, t])
+            by[0] = (now - before) / (1 - before)
+        return by
+
+    def down(self, t, before=False):
+        """Its chance of being down at ``t``, or just before it."""
+        side = "left" if before else "right"
+        j = max(int(np.searchsorted(self.times, t, side=side)), 1)
+        by = self._failed(j, t)
+        by[:-1] -= self._failed(j - 1, self.times[j - 1])
+        return self.put[:j] @ by
+
+
+@drawn(
+    "sums over the tests, one of which puts in each new unit, and every "
+    "combination of the units up and down"
+)
+def tested_systems(rng):
+    """Two or three units of lives that spread widely, whose rate of failing
+    may have no bound as they are put in, tested at the same times or in
+    turn: over a window from new or from an age, and in the long run."""
+    shape = rng.choice([name for name in SHAPES if name != "one"])
+    names, edges, votes = SHAPES[shape]
+    system = System(dict.fromkeys(names), edges, votes)
+    chance_down = functools.partial(_chance_down, system.works, names)
+    every = float(1000 * 10 ** rng.uniform(-0.7, 0.7))
+    in_turn = rng.random() < 0.5
+    end = float(every * rng.uniform(0.2, 12))
+    nodes, lives, units, state, first = {}, {}, {}, {}, {}
+    for i, name in enumerate(names):
+        # (Units dead on arrival at one test are counted in an order.)
+        model, life = a_life(
+            rng,
+            1000 * np.exp(rng.uniform(-1, 1)),
+            at_once=in_turn,
+            never=False,
+            least=float(3 ** rng.random()),
+        )
+        first[name] = every * (i / len(names) if in_turn and i else 1.0)
+        test = {"interval": every}
+        if in_turn and i:
+            test["offset"] = first[name]
+        nodes[name] = {
+            "reliability": model,
+            "repairability": "instant",
+            "inspection": test,
+        }
+        lives[name] = life
+    aged = rng.random() < 0.4
+    for name, life in lives.items():
+        age = float(1000 * rng.uniform(0.1, 1.5)) if aged else 0.0
+        state[name] = NodeState(age=age)
+        tests = np.arange(first[name], end, every)
+        units[name] = _Tested(life, tests, age)
+    nodes |= {vote: PerfectReliability for vote in votes}
+    rbd = RepairableRBD(edges, nodes, k=votes)
+
+    # Between tests the system only fails; and a unit put in at a test may
+    # be dead on arrival.
+    stops = np.unique(np.concatenate([u.times for u in units.values()]))
+    failures = 0.0
+    for a, b in zip(stops, np.r_[stops[1:], end]):
+        at = {n: u.down(a) for n, u in units.items()}
+        failures += chance_down(
+            {n: u.down(b, before=True) for n, u in units.items()}
+        ) - (chance_down(at) if a else 0.0)
+        for name, unit in units.items():
+            if a and a in unit.times:
+                put = unit.put[np.searchsorted(unit.times, a)]
+                failures += (put * lives[name].at_once) * (
+                    chance_down({**at, name: 1.0})
+                    - chance_down({**at, name: 0.0})
+                )
+
+    def values(t):
+        return np.array(
+            [
+                [
+                    chance_down({n: u.down(x) for n, u in units.items()})
+                    for x in t
+                ]
+            ]
+        )
+
+    begins = [
+        a + life.offset
+        for n, life in lives.items()
+        for a in units[n].times
+        if a + life.offset < end
+    ]
+    pieces = np.unique(np.r_[stops, begins, end])
+    given = {"state": state} if aged else {}
+    events = functools.cache(lambda: rbd.expected_events(end, **given))
+    said = "RepairableRBD.expected_events "
+    yield Answer(
+        said + "system_failures", lambda: events().system_failures, failures
+    )
+    yield Answer(
+        said + "system_downtime",
+        lambda: events().system_downtime,
+        integrals(values, pieces)[0],
+    )
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(end, **given),
+        values([end])[0, 0],
+    )
+
+    # The long run: one test in so many puts in a new unit, whatever came
+    # before.
+    settled = {}
+    for name, life in lives.items():
+        tests, size = np.arange(1.0), 1000
+        while _failed(life, every * tests[-1]) < 1 - 1e-9 and size < 10**7:
+            tests, size = np.arange(float(size)), 2 * size
+        settled[name] = life, every * tests
+
+    def long_run(name, since):
+        """Its chance of being down so long after a test."""
+        life, tests = settled[name]
+        by = _failed(life, tests)
+        now = _failed(life, tests + since)
+        rise = (now - np.r_[0.0, by[1:]]).sum()
+        return rise / (1 + (1 - by[1:]).sum())
+
+    failures = 0.0
+    stops = np.unique([first[n] % every for n in names])
+    for a, b in zip(stops, np.r_[stops[1:], every]):
+        since = {n: (a - first[n]) % every for n in names}
+        at = {n: long_run(n, since[n]) for n in names}
+        failures += chance_down(
+            {n: long_run(n, since[n] + b - a) for n in names}
+        ) - chance_down(at)
+        for name in names:
+            if first[name] % every == a:
+                failures += at[name] * (
+                    chance_down({**at, name: 1.0})
+                    - chance_down({**at, name: 0.0})
+                )
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        rbd.system_failure_frequency,
+        failures / every,
+    )
+
+
 @drawn(HOW + ", and every combination of the units up and down")
 def systems(rng):
     """Two or three such units in a diagram, from new, over one window:
@@ -394,16 +576,7 @@ def by_the_end(works, units, end) -> np.ndarray:
     with the units ``up``; not a number where one cannot be said here."""
     names = [*units]
 
-    def chance_down(chances):
-        """The system's chance of being down, from each unit's."""
-        total = 0.0
-        for state in product([True, False], repeat=len(names)):
-            if not works({n for n, up in zip(names, state) if up}):
-                total = total + math.prod(
-                    1 - chances[n] if up else chances[n]
-                    for n, up in zip(names, state)
-                )
-        return total
+    chance_down = functools.partial(_chance_down, works, names)
 
     def values(t, other):
         """The system's chance of being down and its failures per unit
