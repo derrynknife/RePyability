@@ -87,8 +87,8 @@ class Answer:
                 except NotImplementedError as refusal:
                     given, refused = None, str(refusal)
         error = self.standard_error
-        if callable(error) and not refused:
-            error = error(given)
+        if callable(error):
+            error = None if refused else error(given)
         return Check(
             self, given, error, refused, [str(w.message) for w in said]
         )
