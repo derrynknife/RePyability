@@ -14,22 +14,36 @@ import itertools
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Dict, Hashable, List, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
 
 from repyability import (
+    BlockSetting,
+    MissionPhase,
     MissionProgramme,
     NodeState,
     NonRepairableRBD,
     PhasedMission,
     ProgrammeTask,
+    RegressionNode,
 )
-from repyability.tests.accuracy.diagrams import built
-from repyability.tests.accuracy.missions import renamed
+from repyability.tests.accuracy.flown import (
+    Part,
+    Phase,
+    Use,
+    chance_of_failing,
+)
+from repyability.tests.accuracy.missions import (
+    Block,
+    Plan,
+    renamed,
+    set_by_phase,
+)
 from repyability.tests.accuracy.standard import Answer, drawn, problem
-from repyability.tests.accuracy.unrepaired import Life, a_diagram, a_life
+from repyability.tests.accuracy.unrepaired import a_diagram, a_life
 
 HOW = "every way each mission can go counted, by the guide's rules"
 
@@ -39,70 +53,121 @@ PROGRAMME = "MissionProgramme."
 SIZE, EACH = 10_000, 2_000
 
 
+#: A unit: how long it had run as the programme started, on the life that
+#: the mission uses it on, and the missions that it has flown since.
+Unit = Tuple[float, int]
+
+NEW: Unit = (0, 0)
+
+
 @dataclass
 class Flight:
-    """A mission drawn: how long each phase ``lasts`` and the diagram of it,
-    over components of the ``lives`` given."""
+    """A mission drawn: the ``phases`` that it is followed through, and as
+    RePyability is given it. An age on a component's model is so many times
+    as long as its ``clocks`` say (1 if they do not) on the life that the
+    phases use it on. Those ``afresh`` fail with a chance that is each
+    mission's own."""
 
-    lasts: List[int]
-    diagrams: list
-    lives: Dict[str, Life]
+    phases: List[Phase]
+    mission: PhasedMission
+    clocks: Dict[str, float]
+    afresh: set
 
     @property
     def lasting(self) -> int:
-        return sum(self.lasts)
+        return sum(int(phase.lasting) for phase in self.phases)
 
-    def mission(self) -> PhasedMission:
-        models = {name: life.model() for name, life in self.lives.items()}
-        return PhasedMission(
-            [
-                (j, lasts, built(d, {name: models[name] for name in d.parts}))
-                for j, (lasts, d) in enumerate(zip(self.lasts, self.diagrams))
-            ]
-        )
+    @property
+    def names(self) -> List[str]:
+        """The components, in the order that a member's are given spares."""
+        return list(self.mission.components)
 
-    def chances(self, name: str, age: int, ends) -> Tuple[Any, float]:
-        """The chance that a unit has failed by each of the ``ends``, so
-        long into a mission, and that it has not by the last."""
-        # A new one may be dead on arrival.
-        life = self.lives[name]
-        unit: Any = life.aged(age) if age else life
-        ends = np.array(ends, float)
-        return unit.fails(ends), float(unit.lasts(ends[-1]))
+    def uses(self, name: str) -> List[Use]:
+        return [phase.uses[name] for phase in self.phases]
 
-    def ways(self, ages: Tuple[Optional[int], ...]):
-        """How the mission can go for units of the ``ages`` given, None for
-        one that has failed: the chance of each way, whether each unit has
-        failed by its end, and whether it succeeds."""
-        last, when = len(self.lasts), []
-        for name, age in zip(self.lives, ages):
-            if age is None:
-                when.append([(-1, 1.0)])
-                continue
-            by, lasts = self.chances(name, age, np.cumsum(self.lasts))
-            when.append([*enumerate([*np.diff(by, prepend=0.0), lasts])])
+    def started(self, name: str, age: float) -> Unit:
+        """A unit that is ``age`` old as the programme starts."""
+        return age * self.clocks.get(name, 1), 0
+
+    def flown(self, name: str, unit: Unit) -> Fraction:
+        """The missions that a unit has flown, its age as the programme
+        started taken as so many of them."""
+        adds = sum(use.by for use in self.uses(name))
+        before = Fraction(unit[0]) / Fraction(adds) if adds else 0
+        return before + Fraction(unit[1])
+
+    def chances(self, name: str, unit: Unit) -> List[float]:
+        """The chance that a unit that works as a mission starts fails in
+        each phase of it, and the chance that it does not."""
+        uses, before = self.uses(name), []
+        run = unit[0] + unit[1] * sum(use.by for use in uses)
+        if run and name not in self.afresh:
+            # It works and has run: as if it had been guaranteed till now.
+            before = [Use(uses[0].life, run, sure=True)]
+        part = Part([*before, *uses])
+        found = part.chances(len(part.uses) - 1, 1.0)
+        return found[len(before) :, 0].tolist()
+
+    def ways(self, units: Tuple[Optional[Unit], ...]):
+        """How the mission can go for the ``units``, None for one that has
+        failed: the chance of each way, whether each unit has failed by its
+        end, and whether it succeeds."""
+        last, when, names = len(self.phases), [], self.names
+        for name, unit in zip(names, units):
+            when.append(
+                [(-1, 1.0)]
+                if unit is None
+                else [*enumerate(self.chances(name, unit))]
+            )
         found: Dict[Any, float] = defaultdict(float)
         for each in itertools.product(*when):
             up = [
-                {n for n, (phase, _) in zip(self.lives, each) if phase > j}
+                frozenset(n for n, (phase, _) in zip(names, each) if phase > j)
                 for j in range(last)
             ]
-            ok = all(d.works(some) for d, some in zip(self.diagrams, up))
+            ok = all(p.works(some) for p, some in zip(self.phases, up))
             gone = tuple(phase < last for phase, _ in each)
             found[gone, ok] += math.prod(chance for _, chance in each)
         return [(p, *way) for way, p in found.items() if p]
 
 
-def a_flight(rng, size: int, mean: float, rare=0.0) -> Flight:
-    """A mission of up to three phases over ``size`` components, whose mean
-    lives are about ``mean``, or a millionth of it now and then where
-    ``rare`` says how often."""
+def some_phases(rng) -> List[int]:
+    """How long each phase of a mission lasts: up to three of them."""
+    return [int(n) for n in rng.integers(1, 9, int(rng.integers(1, 4)))]
+
+
+def a_flight(rng, size: int, lasts: List[int], mean: float, rare=0.0):
+    """A mission through phases that last ``lasts``, over ``size``
+    components whose mean lives are about ``mean``, or a million times that
+    now and then where ``rare`` says how often. Its phases are set on one
+    diagram (blocks guaranteed, not needed, on a life or at covariates of
+    the phase's own, or called on so many times), or are a diagram each."""
     names = [f"c{i + 1}" for i in range(size)]
-    lives = {}
-    for name in names:
-        about = mean * math.exp(rng.uniform(-1, 1))
-        lives[name] = a_life(rng, about * (1e6 if rng.random() < rare else 1))
-    lasts = [int(n) for n in rng.integers(1, 9, int(rng.integers(1, 4)))]
+    means = {
+        name: mean
+        * math.exp(rng.uniform(-1, 1))
+        * (1e6 if rng.random() < rare else 1)
+        for name in names
+    }
+    chances = {name for name in names if rng.random() < 0.1}
+    if rng.random() < 0.7:
+        diagram = renamed(a_diagram(rng, size), names)
+        blocks = {
+            name: Block(rng, name, lasts, means[name], "by chance" * is_one)
+            for name in names
+            for is_one in [name in chances]
+        }
+        phases, mission = set_by_phase(rng, diagram, lasts, blocks)
+        clocks = {name: block.clock for name, block in blocks.items()}
+        return Flight(phases, mission, clocks, chances)
+    lives = {
+        name: (
+            chance_of_failing(float(10 ** rng.uniform(-6, -0.5)))
+            if name in chances
+            else a_life(rng, means[name])
+        )
+        for name in names
+    }
     left, diagrams = set(names), []
     for j in range(len(lasts)):
         some = set(rng.choice(names, int(rng.integers(1, size + 1)), False))
@@ -112,20 +177,20 @@ def a_flight(rng, size: int, mean: float, rare=0.0) -> Flight:
         diagrams.append(
             renamed(a_diagram(rng, len(some)), sorted(map(str, some)))
         )
-    # Spares go to a member's components in the mission's order of them.
-    order = Flight(lasts, diagrams, lives).mission().components
-    return Flight(lasts, diagrams, {name: lives[name] for name in order})
+    plan = Plan(lives, lasts, diagrams)
+    return Flight(plan.mission().phases, plan.given(), {}, chances)
 
 
-def an_age(rng, life: Life, most: float = math.inf) -> int:
+def an_age(rng, flight: Flight, name: str) -> int:
     """How old a unit is as a programme starts: new, or an age that more
-    than one in twenty reach, up to ``most``."""
+    than one in twenty reach, up to a hundred missions'."""
     if rng.random() < 0.4:
         return 0
-    age = min(life.mean * rng.uniform(0, 1.5), most)
-    while life.lasts(age) < 0.05:
+    use = flight.uses(name)[0]
+    age = rng.uniform(0, 100) * sum(use.by for use in flight.uses(name))
+    while use.life.lasts(age) < 0.05:
         age /= 2
-    return int(age)
+    return int(age / flight.clocks.get(name, 1))
 
 
 def by_period(ends, t) -> int:
@@ -141,60 +206,59 @@ class Place:
     ``steps`` in turn, each ``(what, period)``, a ``"mission"``, one at
     whose landing a task replaces the unit (``"landing"``), or a task
     between two missions (``"ground"``). A unit is replaced too before it
-    would be more than ``limit`` old. ``age`` is the first one's, None if it
-    has failed."""
+    would have flown more than ``limit`` missions. The first is ``unit``,
+    None if it has failed."""
 
-    def __init__(self, flight: Flight, name, age, limit, steps):
-        self.age, self.steps, self.lasting = age, steps, flight.lasting
-        self.limit = limit
-        self.chances = functools.cache(
-            lambda age: flight.chances(name, age, [flight.lasting])
-        )
+    def __init__(self, flight: Flight, name, unit, limit, steps):
+        self.unit, self.steps, self.limit = unit, steps, limit
+        self.chances = functools.cache(functools.partial(flight.chances, name))
+        self.flown = functools.cache(functools.partial(flight.flown, name))
 
     def used(self, count) -> tuple:
         """The chance of each number of units used in the periods that
         ``count`` holds of, and the number expected after a failure and by
         a task."""
         after: Dict[str, float] = {"failure": 0.0, "task": 0.0}
-        states: Dict[Tuple[int, int], float] = defaultdict(float)
+        states: Dict[Tuple[Unit, int], float] = defaultdict(float)
         first = int(count(0))
-        if self.age is None:
+        if self.unit is None:
             after["failure"] += first
-            states[0, first] = 1.0
-        elif self.steps[:1] == [("start", 0)] or self.late(self.age):
+            states[NEW, first] = 1.0
+        elif self.steps[:1] == [("start", 0)] or self.late(self.unit):
             after["task"] += first
-            states[0, first] = 1.0
+            states[NEW, first] = 1.0
         else:
-            states[self.age, 0] = 1.0
+            states[self.unit, 0] = 1.0
         for what, period in self.steps:
             if what == "start":
                 continue
             one, then = int(count(period)), defaultdict(float)
-            for (age, n), p in states.items():
+            for (unit, n), p in states.items():
                 if not p:
                     continue
                 if what == "ground":
                     after["task"] += one * p
-                    then[0, n + one] += p
+                    then[NEW, n + one] += p
                     continue
-                (fails,), lasts = self.chances(age)
+                *each, lasts = self.chances(unit)
+                fails = sum(each)
                 after["failure"] += one * p * fails
-                then[0, n + one] += p * fails
-                age += self.lasting
-                if what == "landing" or self.late(age):
+                then[NEW, n + one] += p * fails
+                unit = unit[0], unit[1] + 1
+                if what == "landing" or self.late(unit):
                     after["task"] += one * p * lasts
-                    then[0, n + one] += p * lasts
+                    then[NEW, n + one] += p * lasts
                 else:
-                    then[age, n] += p * lasts
+                    then[unit, n] += p * lasts
             states = then
         chances = np.zeros(1 + max(n for _, n in states))
         for (_, n), p in states.items():
             chances[n] += p
         return chances, after["failure"], after["task"]
 
-    def late(self, age: int) -> bool:
+    def late(self, unit: Unit) -> bool:
         """Whether one more mission would take a unit past its limit."""
-        return self.limit is not None and age + self.lasting > self.limit
+        return self.limit is not None and self.flown(unit) + 1 > self.limit
 
 
 def steps_of(due, lasting, dates, ends) -> list:
@@ -227,16 +291,17 @@ def least_for(chances, share) -> int:
 def parts_used(rng):
     """The units of each part that a fleet uses, by period, with every
     mission flown: ages, tasks by hours, by missions and on the calendar,
-    and one part in several places."""
+    failures that only a check after each mission finds, and one part in
+    several places."""
     size, members = int(rng.integers(1, 4)), int(rng.integers(1, 5))
     each = int(np.exp(rng.uniform(0, math.log(40))))
-    flight = a_flight(rng, size, 1.0, rare=0.3)
-    lasting = flight.lasting
+    lasts = some_phases(rng)
+    lasting = sum(lasts)
     # The hours that a member flies come to a hundredth of a mean life and
     # up to a hundred of them.
     mean = each * lasting * 10 ** rng.uniform(-2, 2)
-    flight.lives = {n: life.scaled(mean) for n, life in flight.lives.items()}
-    names = list(flight.lives)
+    flight = a_flight(rng, size, lasts, mean, rare=0.3)
+    names = flight.names
     apart = max(1, math.ceil(lasting / members)) + int(rng.integers(0, 4))
     count = max(1, each * members - int(rng.integers(0, members)))
     due = [apart * n + 3 for n in range(count)]
@@ -245,15 +310,14 @@ def parts_used(rng):
     ends = ends if rng.random() < 0.7 else ends[-1:]
     limits, dates, tasks = {}, {}, []
     for name in names:
-        kind, wide = rng.integers(0, 4), flight.lives[name].mean
-        interval = wide * 10 ** rng.uniform(-2, 1)
+        kind, interval = rng.integers(0, 4), mean * 10 ** rng.uniform(-2, 1)
         limits[name], dates[name], gone = None, [], 0
         if kind == 1:
             basis, every = "operating", max(lasting, int(interval))
-            limits[name] = every
+            limits[name] = Fraction(every, lasting)
         elif kind == 2:
             basis, every = "missions", max(1, round(interval / lasting))
-            limits[name] = every * lasting
+            limits[name] = every
         elif kind == 3:
             basis, every = "calendar", max(2, int(min(interval, last)))
             gone = int(rng.integers(0, every + 1))
@@ -262,18 +326,21 @@ def parts_used(rng):
             tasks.append(
                 ProgrammeTask(name, every, basis, replaces=[name], since=gone)
             )
+    hidden = [name for name in names if rng.random() < 0.2]
+    if hidden:
+        tasks.append(ProgrammeTask("look", 1, "missions", checks=hidden))
     parts = {name: str(rng.choice(["p", "q"])) for name in names}
     fleet, places = {}, defaultdict(list)
     for m in range(members):
         ages = {}
-        for name, life in flight.lives.items():
-            age = an_age(rng, life, 1e15)
+        for name in names:
+            age = an_age(rng, flight, name)
             ages[name] = None if rng.random() < 0.1 else age
             places[parts[name]].append(
                 Place(
                     flight,
                     name,
-                    ages[name],
+                    None if ages[name] is None else flight.started(name, age),
                     limits[name],
                     steps_of(due[m::members], lasting, dates[name], ends),
                 )
@@ -283,7 +350,7 @@ def parts_used(rng):
             for name, age in ages.items()
         }
     programme = MissionProgramme(
-        flight.mission(), fleet, due, tasks=tasks, parts=parts
+        flight.mission, fleet, due, tasks=tasks, parts=parts, hidden=hidden
     )
     alone = len(ends) == 1
     ask = functools.cache(
@@ -404,7 +471,7 @@ class Operation:
                 )
             )
         return MissionProgramme(
-            self.flight.mission(),
+            self.flight.mission,
             {
                 m: {
                     name: NodeState(alive=False) if a is None else float(a)
@@ -426,22 +493,25 @@ class Operation:
         """What to expect with ``stock``, every way it can go counted.
 
         A state is whose turn it is; each member's time of being ready, its
-        units' ages and the missions since its last check; and when each
-        spare held or on order is there. Its chance goes with that times
-        what ``of`` has come to, and times its square."""
+        units and the missions since its last check; and when each spare
+        held or on order is there. Its chance goes with that times what
+        ``of`` has come to, and times its square."""
         totals = Totals(self.ends, of)
-        names, lasting = list(self.flight.lives), self.flight.lasting
+        names, lasting = self.flight.names, self.flight.lasting
         ways = functools.cache(self.flight.ways)
         shelves = {part: (0,) * n for part, n in (stock or {}).items()}
         members = []
-        for unit in self.fleet:
-            ages = tuple(unit.values())
-            found = {name: 0 for name in names if unit[name] is None}
-            over, ages, shelves = self.landed(
-                0, 0, ages, found, shelves, 1.0, totals
+        for ages in self.fleet:
+            units = tuple(
+                None if ages[n] is None else self.flight.started(n, ages[n])
+                for n in names
+            )
+            found = {name: 0 for name in names if ages[name] is None}
+            over, units, shelves = self.landed(
+                0, 0, units, found, shelves, 1.0, totals
             )
             totals.time("unfit", 0, over, 1.0)
-            members.append((over, ages, 0))
+            members.append((over, units, 0))
         start = 0, tuple(members), tuple(shelves.items())
         states = {start: np.array([1.0, 0.0, 0.0])}
         for t, then in zip(self.due, (*self.due[1:], self.ends[-1])):
@@ -454,8 +524,8 @@ class Operation:
                     after[turn, fleet, shelves] += chances
                     continue
                 m = ready[0]
-                _, ages, since = fleet[m]
-                for share, gone, ok in ways(ages):
+                _, before, since = fleet[m]
+                for share, gone, ok in ways(before):
                     p = chances * share
                     totals.count("flown", period, p[0])
                     totals.count("completed", period, p[0] * ok)
@@ -473,8 +543,8 @@ class Operation:
                         for name in failed:
                             found.setdefault(name, seen_at)
                     units = tuple(
-                        None if has else age + lasting
-                        for age, has in zip(ages, gone)
+                        None if has else (unit[0], unit[1] + 1)
+                        for unit, has in zip(before, gone)
                     )
                     done, units, left = self.landed(
                         lands,
@@ -506,19 +576,20 @@ class Operation:
         totals.end(states)
         return totals
 
-    def landed(self, t, period, ages, found, shelves, chance, totals):
-        """The units of a member on the ground at ``t`` that have failed
+    def landed(self, t, period, units, found, shelves, chance, totals):
+        """The ``units`` of a member on the ground at ``t`` that have failed
         replaced, each known of at the time in ``found``, and those due for
-        a change: when that is over, the units' ages, and the shelves."""
-        ages, over, spares = list(ages), t, [t]
-        for i, name in enumerate(self.flight.lives):
+        a change: when that is over, the units, and the shelves."""
+        units, over, spares = list(units), t, [t]
+        for i, name in enumerate(self.flight.names):
             why, begins, takes = "failures", 0, self.repairs[name]
             if name in found:
                 begins = found[name]
             else:
-                every, takes = self.changes.get(name, (math.inf, 0))
-                last = (every - 1) * self.flight.lasting
-                if ages[i] is None or ages[i] <= last:
+                if name not in self.changes or units[i] is None:
+                    continue
+                every, takes = self.changes[name]
+                if self.flight.flown(name, units[i]) + 1 <= every:
                     continue
                 why = "planned"
             part, spare = self.parts[name], t
@@ -527,13 +598,13 @@ class Operation:
                 shelf = (*shelves[part], t + self.comes[part])
                 spare = max(t, shelf[0])
                 shelves = {**shelves, part: shelf[1:]}
-            ages[i], over = 0, max(over, max(begins, spare) + takes)
+            units[i], over = NEW, max(over, max(begins, spare) + takes)
             spares.append(spare)
             totals.count((why, part), period, chance)
             totals.count(("short", part), period, chance * (spare > t))
             totals.time(("backorders", part), t, spare, chance)
         totals.time("waiting", t, max(spares), chance)
-        return over, tuple(ages), shelves
+        return over, tuple(units), shelves
 
 
 class Totals:
@@ -576,11 +647,13 @@ class Totals:
 
 def an_operation(rng, size, members, count, simple=False) -> Operation:
     """An operation of ``count`` missions, with everything that can happen
-    on the ground but in a ``simple`` one."""
-    flight = a_flight(rng, size, 1.0)
-    lasting, names = flight.lasting, list(flight.lives)
+    on the ground but in a ``simple`` one. A unit at covariates starts new,
+    as RePyability draws no life for one that is not (and says so)."""
+    lasts = some_phases(rng)
+    lasting = sum(lasts)
     mean = lasting * 10 ** rng.uniform(-0.3, 1.2)
-    flight.lives = {n: life.scaled(mean) for n, life in flight.lives.items()}
+    flight = a_flight(rng, size, lasts, mean)
+    names = flight.names
     due = np.cumsum(rng.integers(0, 2 + 2 * lasting // members, count))
     last = int(due[-1]) + int(rng.integers(1, 2 * lasting))
     middle = int(rng.integers(1, last)) if rng.random() < 0.6 else last
@@ -591,7 +664,14 @@ def an_operation(rng, size, members, count, simple=False) -> Operation:
         [int(t) for t in due],
         sorted({middle, last}),
         [
-            {name: an_age(rng, life) for name, life in flight.lives.items()}
+            {
+                name: (
+                    0
+                    if isinstance(model, RegressionNode)
+                    else an_age(rng, flight, name)
+                )
+                for name, model in flight.mission.components.items()
+            }
             for _ in range(members)
         ],
         one,
@@ -744,10 +824,9 @@ def one_and_its_repairs():
     kept = [(1 - q) ** n for n in range(count)]
     slow = MissionProgramme(flight, 1, 6, per=24.0, repair_time=3.0)
     bare = MissionProgramme(flight, 1, 6, per=24.0, lead_time=math.inf)
-    for programme, right, away in (
-        (slow, flown, [3 * q * p for p in flown]),
-        (bare, kept, [(240 - 4 * n - 3) * q * p for n, p in enumerate(kept)]),
-    ):
+    left = [240 - 4 * n - 3 for n in range(count)]
+    for programme, right, longest in (slow, flown, 3), (bare, kept, 240):
+        away = [min(t, longest) * q * p for t, p in zip(left, right)]
         found = programme.simulate(240.0, mc_samples=10_000, seed=1)
         for name, value in (
             ("flown", math.fsum(right)),
@@ -767,6 +846,94 @@ def one_and_its_repairs():
             found.spares.used["a"],
             math.fsum(right) * q,
             standard_error=found.spares.standard_errors["used"]["a"],
+        )
+
+
+@problem("by hand: whether the pump is new, from day to day")
+def a_check_between_flights():
+    """A pump flown each day, checked after its flight and again before the
+    next: four new ones in ten are dead on arrival, and of those fitted
+    after a flight that check finds each before it has flown."""
+    dead, days = 0.4, 30
+    rbd = NonRepairableRBD(
+        [("s", "pump"), ("pump", "t")],
+        {"pump": surv.Exponential.from_params([1 / 20], f0=dead)},
+    )
+    after = ProgrammeTask("after each", 1, "missions", checks=["pump"])
+    before = ProgrammeTask(
+        "before each", 24.0, "calendar", checks=["pump"], since=24.0
+    )
+    programme = MissionProgramme(
+        PhasedMission([("flight", 2.0, rbd)]),
+        1,
+        [6.0],
+        per=24.0,
+        hidden=["pump"],
+        tasks=[after, before],
+    )
+    wears, new, used, failed = -math.expm1(-2 / 20), 1.0, 0.0, 0.0
+    for _ in range(days):
+        # One found dead before the flight is followed by one that is new.
+        used, new = used + new * dead, new * dead
+        fails = new * dead + (1 - new * dead) * wears
+        used, new, failed = used + fails, fails, failed + fails
+    found = programme.simulate(24.0 * days, mc_samples=10_000, seed=1)
+    yield Answer(
+        PROGRAMME + "simulate used",
+        found.spares.used["pump"],
+        used,
+        standard_error=found.spares.standard_errors["used"]["pump"],
+    )
+    for name, value in (
+        ("aborted", failed),
+        ("completed_share", 1 - failed / days),
+    ):
+        yield Answer(
+            f"{PROGRAMME}simulate {name}",
+            getattr(found, name),
+            value,
+            standard_error=found.standard_errors[name],
+        )
+
+
+@problem("closed form: a cold spare that takes over once, or fails to")
+def a_pump_and_its_spare():
+    """A pump and a spare that is started when it fails, and starts nine
+    times in ten: both are right again before the next mission."""
+    rate, spare, starts, lasting = 1 / 10, 1 / 20, 0.9, 3.0
+    rbd = NonRepairableRBD(
+        [("s", "main"), ("s", "spare"), ("main", "t"), ("spare", "t")],
+        {
+            "main": surv.Exponential.from_params([rate]),
+            "spare": surv.Exponential.from_params([spare]),
+        },
+    )
+    held = BlockSetting(state="standby", start_probability=starts)
+    programme = MissionProgramme(
+        PhasedMission.from_diagram(
+            rbd, [MissionPhase("sortie", lasting, blocks={"spare": held})]
+        ),
+        2,
+        4,
+        per=24.0,
+    )
+    main, lasts = -math.expm1(-rate * lasting), math.exp(-spare * lasting)
+    # The main pump fails, and the spare works from then to the end.
+    covers = rate * (lasts - 1 + main) / (rate - spare)
+    fails = main - starts * covers
+    found = programme.simulate(240.0, mc_samples=10_000, seed=1)
+    yield Answer(
+        PROGRAMME + "simulate aborted",
+        found.aborted,
+        40 * fails,
+        standard_error=found.standard_errors["aborted"],
+    )
+    for name, chance in ("main", main), ("spare", fails):
+        yield Answer(
+            PROGRAMME + "simulate used",
+            found.spares.used[name],
+            40 * chance,
+            standard_error=found.spares.standard_errors["used"][name],
         )
 
 
