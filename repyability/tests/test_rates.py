@@ -1095,7 +1095,7 @@ def test_window_shares_with_crews_against_the_simulation():
 
 def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
     # A unit and a cold spare with a crew each: the availability falls by
-    # less than 1e-13 an hour, which rounding hides in values close to 1.
+    # 5e-16 an hour after five, which rounding hides in values near 1.
     fails, mended = 1e-3, 4.0
     rbd = RepairableRBD(
         [("s", "pair"), ("pair", "t")],
@@ -1107,7 +1107,7 @@ def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
             }
         },
     )
-    t = np.array([0.5, 1.5, 2.5])
+    t = np.array([0.5, 2.5, 5.0])
     with mpmath.workdps(40):
         rates = mpmath.matrix(
             [
@@ -1120,5 +1120,5 @@ def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
             float((mpmath.expm(rates * float(x)) * rates)[0, 2]) for x in t
         ]
     assert rbd.availability_rate(t).rate == pytest.approx(
-        -np.array(falls), rel=1e-6
+        -np.array(falls), rel=1e-6, abs=0.0
     )
