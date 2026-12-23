@@ -387,11 +387,11 @@ runs to 1): split the failure rate instead (`basis="rate"`).
 ### Sensitivities and levers
 
 `parameter_sensitivity(t)` gives how far `sf(t)` moves with each parameter
-of each event's model, the event's Birnbaum importance times its model's
-parameter derivative (an event given as a probability has the one lever
-`p`; a common-cause group's parameters, and its model's `ccf_beta`, ...,
-are reported once under the tuple of its members, by differences of the
-exact probability). `levers()` lists the parameters, with their values and
+of each event's model, the event's Birnbaum importance times the slope of its
+own probability ([how a slope is taken](greeks.md#how-a-slope-is-taken); an
+event given as a probability has the one lever `p`; a common-cause group's
+parameters, and its model's `ccf_beta`, ..., are reported once under the
+tuple of its members). `levers()` lists the parameters, with their values and
 ranges, and `with_levers` builds the tree with some moved, as a diagram's
 do ([Sensitivities: the Greeks](greeks.md)):
 

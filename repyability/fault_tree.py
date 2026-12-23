@@ -4492,7 +4492,7 @@ class FaultTree:
         return _barlow_proschan.shares(self._system_values(), lives, t)
 
     def parameter_sensitivity(
-        self, t: Optional[ArrayLike] = None, rel_step: float = 1e-5
+        self, t: Optional[ArrayLike] = None, rel_step: Optional[float] = None
     ) -> Dict[Any, Dict[str, Any]]:
         """The sensitivity of the probability that the top event has not
         occurred (``sf``) to each parameter of the events' models.
@@ -4503,20 +4503,20 @@ class FaultTree:
         For event ``e`` with parameter ``theta``, ``d sf / d theta =
         I_B(e) * d sf_e(t; theta) / d theta``: its Birnbaum importance
         times how far its model's reliability moves with the parameter,
-        the latter by a central difference with step ``rel_step *
-        |theta|`` (``rel_step`` if ``theta`` is 0), the model rebuilt with
-        ``from_params`` (one-sided where one side is not a valid value, nan
-        where neither is), as ``NonRepairableRBD.parameter_sensitivity``
-        works out the diagram's. An event given as a probability has one
-        parameter, ``p``, the probability (as a ``FixedEventProbability``
-        names it). The members of a common-cause group carry one model,
-        so its parameters are reported once, under the tuple of the
-        members, each moved for every member at once, and so are the
-        group's own (``"ccf_beta"``, and an [`MGL`][repyability.MGL]
-        model's ``"ccf_gamma"``, ...), each by a central difference of
-        the exact probabilities with the groups. ``levers()`` lists the
-        parameters, with their values and ranges, and ``with_levers``
-        builds the tree with them moved.
+        the latter by differences over smaller and smaller changes of the
+        parameter, to no change, until they agree to 0.1% or better, as
+        ``NonRepairableRBD.parameter_sensitivity`` works out the diagram's
+        (one-sided at the end of the parameter's range; nan, with a
+        warning, where they do not agree). An event given as a probability
+        has one parameter, ``p``, the probability (as a
+        ``FixedEventProbability`` names it). The members of a common-cause
+        group carry one model, so its parameters are reported once, under
+        the tuple of the members, each moved for every member at once, and
+        so are the group's own (``"ccf_beta"``, and an
+        [`MGL`][repyability.MGL] model's ``"ccf_gamma"``, ...), each
+        differenced in the same way on the exact probabilities with the
+        groups. ``levers()`` lists the parameters, with their values and
+        ranges, and ``with_levers`` builds the tree with them moved.
 
         Parameters
         ----------
@@ -4524,7 +4524,10 @@ class FaultTree:
             Time/s, a number or an array. May be left out when no event's
             probability depends on time.
         rel_step : float, optional
-            The relative step of the differences, by default 1e-5.
+            The first and largest change of each parameter, as a share of
+            its size (its value; 1 for the log of a time; for one at 0 the
+            end of its range, or 1), by default 0.01. The slopes do not
+            turn on it.
 
         Returns
         -------
@@ -4555,39 +4558,40 @@ class FaultTree:
         {'failure_rate': -9.048}
         """
         self._refuse("parameter_sensitivity")
-        from repyability.rbd._model_utils import lever_spec
+        from repyability.rbd import _sensitivity, _slopes
         from repyability.rbd.ccf import CCFGroup
-        from repyability.rbd.non_repairable_rbd import (
-            _dsf_dparam,
-            ccf_group_sensitivity,
-        )
 
+        first = _slopes.first_step(rel_step)
         times, shape = self._times(t)
         size = len(times)
         _, _, birnbaum, _, _ = self._critical(times)
         p, q = self._event_probabilities(times)
         groups = list(self.ccf_groups)
         group_of = {m: g for g in groups for m in g.members}
-        out: Dict[Any, Dict[str, Any]] = {}
+
+        found: Dict[Any, Dict[str, np.ndarray]] = {}
         for event in self.events:
-            spec = lever_spec(self._event_model(event))
+            model = self._event_model(event)
+
+            def alone(model, event=event):
+                return _sensitivity._outcomes(event, model, times)
+
             if event not in group_of:
-                if spec is None:
-                    continue
-                moved = self._levels.specs(event, spec)
-                out[event] = {
-                    name: self._out(
-                        np.sum(
-                            [
-                                birnbaum[leaf]
-                                * _dsf_dparam(own, j, times, rel_step)
-                                for leaf, own in moved.items()
-                            ],
-                            axis=0,
-                        ),
-                        shape,
+                if _ft_levels.is_distribution(model):
+                    continue  # the levels' probabilities are no levers
+                # Its parameters move every event the tree has in its place.
+                moved = [
+                    _sensitivity._element_slopes(
+                        birnbaum[leaf],
+                        model,
+                        lambda model, at=at: alone(at(model)),
+                        first,
                     )
-                    for j, name in enumerate(spec.names)
+                    for leaf, at in self._levels.asked(event).items()
+                ]
+                found[event] = {
+                    name: sum(slopes[name] for slopes in moved)
+                    for name in moved[0]
                 }
                 continue
             group = group_of[event]
@@ -4613,12 +4617,15 @@ class FaultTree:
                     np.broadcast_to(np.asarray(down, dtype=float), (size,)),
                 )
 
-            values = ccf_group_sensitivity(
-                system, group, spec, times, rel_step
+            found[tuple(group.members)] = _sensitivity._group_slopes(
+                system, group, model, alone, first
             )
-            out[tuple(group.members)] = {
-                name: self._out(value, shape) for name, value in values.items()
-            }
+        out = {
+            key: {name: self._out(v, shape) for name, v in slopes.items()}
+            for key, slopes in found.items()
+            if slopes
+        }
+        _slopes.warn_undefined(out, np.reshape(times, shape), "t")
         return out
 
     def levers(self) -> List["Lever"]:
@@ -5474,8 +5481,8 @@ class FaultTree:
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times each parameter's "
-            "derivative, by differences."
+            "The exact Birnbaum importance times the slope of the event's own "
+            "probability in each parameter, by differences."
             + (
                 " A common-cause group's parameters, and its model's, by "
                 "differences of the exact top event probability."

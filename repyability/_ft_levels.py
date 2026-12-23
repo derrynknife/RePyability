@@ -25,13 +25,14 @@ that ends as the first stage at the level or below begins, and a repair that
 lasts the rest of the stages and the component's own repair.
 """
 
+import functools
 import math
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     Mapping,
-    NamedTuple,
     Optional,
     Sequence,
     Tuple,
@@ -194,25 +195,6 @@ def _chain_at(component: MarkovComponent, level: float) -> MarkovComponent:
     )
 
 
-class _SpecAt(NamedTuple):
-    """What a parameter's sensitivity moves (a ``_model_utils.lever_spec``)
-    in the model of a component being at ``level`` or worse: the
-    parameters of the component's own ``spec``."""
-
-    name: Hashable
-    spec: Any
-    level: float
-
-    @property
-    def params(self) -> list:
-        """The parameters' values."""
-        return self.spec.params
-
-    def build(self, values) -> Any:
-        """The model with the parameters at ``values``."""
-        return at_or_worse(self.name, self.spec.build(values), self.level)
-
-
 class Levels:
     """What a tree's level gates ask of its components: for each component
     asked about, its ``leaves``, the events "at this level or worse", from
@@ -260,13 +242,13 @@ class Levels:
         and the place of ``event`` among them: a two-state event is alone."""
         return self._place.get(event, ((event,), 0))
 
-    def specs(self, event: Hashable, spec: Any) -> Dict[Hashable, Any]:
-        """What moves the parameters of ``spec``, the model's of ``event``,
-        in each two-state event that the tree has in its place."""
+    def asked(self, event: Hashable) -> Dict[Hashable, Callable[[Any], Any]]:
+        """Each two-state event that the tree has in the place of ``event``,
+        with what gives its model from the component's."""
         return {
-            leaf: _SpecAt(event, spec, leaf[1])
+            leaf: functools.partial(at_or_worse, event, level=leaf[1])
             for leaf in self.leaves.get(event, ())
-        } or {event: spec}
+        } or {event: lambda model: model}
 
     def even(self, events) -> Dict[Hashable, np.ndarray]:
         """The probability of each of the ``events`` with every state that

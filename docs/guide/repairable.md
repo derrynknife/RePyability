@@ -941,14 +941,16 @@ availability, failures, cost and capacity over the next month?* Pass
   `G(r + s) / G(r)`, and the unit is then new;
 - **on a calendar:** `since_scheduled`, the time since its last block
   replacement or test, so that the next falls `interval - since_scheduled`
-  from now. A unit with
+  from now: 0 where one has just been done, the whole `interval` where one is
+  due now and still to be done. A unit with
   hidden failures is known to have been up only at its last test (or when
   put into service, if that was since): it may have failed since, unseen,
   and the next test finds it;
 - **its next planned replacement moved:** `due_in`, the time from now to it,
   where that is not when its policy has it. `NodeState(age=700.0,
   due_in=300.0)` is a pump replaced at 800 hours whose replacement has been
-  put off by 200, and `due_in=math.inf` one that is to run until it fails.
+  put off by 200, `due_in=0.0` one that is to be replaced now, and
+  `due_in=math.inf` one that is to run until it fails.
   The policy goes on after it: at an age, the next unit is due at its own; on
   block dates, those before the time given are left out and the rest stay
   where they are. There `due_in` may also be the times of the next few, in

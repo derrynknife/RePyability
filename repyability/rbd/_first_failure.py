@@ -1093,7 +1093,7 @@ def _sf_by_phases(
     probability of failing by any other. The levels' chance of no failure by
     a time is extrapolated, or their chance of one: the lesser, whose
     digits the other would lose."""
-    fails: Optional[np.ndarray] = None
+    fails: Any = None
 
     def lesser(factored: _Factored, which: np.ndarray) -> np.ndarray:
         nonlocal fails
