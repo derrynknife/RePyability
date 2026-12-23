@@ -6695,6 +6695,9 @@ coarsest grid's refusal.
     comes back dead has failed again before the next is back, which counts
     an outage more. A diagram's simulation does the same, and holds the
     tree's to it.
+  - *A tree of which nothing is repaired* was simulated by other code, which
+    disagreed on what falls at one instant. Every way that a few lives of
+    whole hours can be, in twenty trees, now gives both the same times.
   - *Two alike pumps, some dead on arrival, are not a diagram's standby
     group* when the reserve is cold: the tree's repaired primary takes over,
     and is found dead, at once; the group's waits in reserve, found dead

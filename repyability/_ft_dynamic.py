@@ -17,11 +17,12 @@ so the tree is worked out over time, from the times its events occur:
   working unit fails it takes the first spare in its own list that has
   neither failed in reserve nor been taken by another gate of the pool,
   and a spare once taken serves that gate alone. Gates whose working units
-  fail at one instant take their spares in the order the gates are listed
+  fail at one instant take a spare each, in the order the gates are listed
   in the tree. The gates of a pool share one dormancy factor, and a
   primary may not depend on a gate or spare of its own pool. Gates that
   share spares are not independent modules, so they are simulated
-  (``method="simulate"``);
+  (``method="simulate"``). A cold spare that is dead on arrival is found
+  so when it is switched in: as an event it occurs then, not before;
 - **SEQ** (sequence enforcing) makes its inputs, basic events, occur in
   their order: each starts ageing when the one before it occurs, so the
   gate occurs at the sum of their lives;
@@ -164,6 +165,13 @@ def _refined(base: np.ndarray, level: int) -> np.ndarray:
     fractions = np.arange(parts) / parts
     inner = base[:-1, None] + steps[:, None] * fractions[None, :]
     return np.concatenate((inner.reshape(-1), base[-1:]))
+
+
+def _is_chance(model) -> bool:
+    """Whether an event is given as a probability, whatever the time."""
+    from repyability.rbd._model_utils import is_fixed_probability
+
+    return isinstance(model, float) or is_fixed_probability(model)
 
 
 class Simulated:
@@ -706,7 +714,6 @@ class Dynamic:
         key it, so a part simulated alone draws what the whole tree
         draws; or, given ``uniforms``, ``uniforms(event)`` (keyed by the
         event's name, for common random numbers: see ``_paired``)."""
-        from repyability.rbd._model_utils import is_fixed_probability
         from repyability.rbd._sampling import stream_sampler
 
         events = list(self.tree.events)
@@ -721,7 +728,7 @@ class Dynamic:
                 else uniforms(e)
             )
             model = self.tree.events[e]
-            if isinstance(model, float) or is_fixed_probability(model):
+            if _is_chance(model):
                 p = (
                     model
                     if isinstance(model, float)
@@ -809,6 +816,13 @@ class Dynamic:
                 times[x] = lives[x]
         return times
 
+    def reserve(self, gate, x: Hashable) -> float:
+        """How fast the spare ``x`` of a SPARE ``gate`` ages in reserve: at
+        the gate's dormancy factor, but for one that is a probability. It
+        is down from the start or never, as a hot one that is dead on
+        arrival or never fails."""
+        return 1.0 if _is_chance(self.tree.events[x]) else gate.dormancy
+
     def _run(
         self,
         name: Hashable,
@@ -828,14 +842,11 @@ class Dynamic:
                     times[x] = clock
                 times[name] = clock
                 return
-            a = gate.dormancy
             clock = times[gate.inputs[0]]
             for x in gate.inputs[1:]:
-                life = lives[x]
-                if a > 0.0:
-                    in_reserve = life / a
-                else:
-                    in_reserve = np.where(life == 0.0, 0.0, np.inf)
+                life, a = lives[x], self.reserve(gate, x)
+                # A cold one may be dead on arrival, but is found so later.
+                in_reserve = life / a if a > 0.0 else np.inf
                 passed = in_reserve <= clock
                 ends = np.where(passed, clock, clock + life - a * clock)
                 times[x] = np.where(passed, in_reserve, ends)
@@ -849,57 +860,45 @@ class Dynamic:
         times: Dict[Hashable, np.ndarray],
     ) -> None:
         """The times of the SPARE gates of a pool that share spares, and
-        of their spares, into ``times`` (once): one switch per sample at a
-        time, the gate whose working unit fails first (the first listed at
-        a tie) taking the first spare of its own list that has neither
+        of their spares, into ``times`` (once): one instant per sample at a
+        time, the gates whose working units fail first each taking, in the
+        tree's order, the first spare of its own list that has neither
         failed in reserve nor been taken."""
         if pool[0] in times:
             return
         gates = self.tree._gates
-        a = gates[pool[0]].dormancy
-        spares: List[Hashable] = []
-        for g in pool:
-            spares += [x for x in gates[g].inputs[1:] if x not in spares]
-        with np.errstate(invalid="ignore", divide="ignore"):
-            reserve = {
-                x: (
-                    lives[x] / a
-                    if a > 0.0
-                    else np.where(lives[x] == 0.0, 0.0, np.inf)
-                )
-                for x in spares
-            }
+        spares = {
+            x: self.reserve(gates[g], x)
+            for g in pool
+            for x in gates[g].inputs[1:]
+        }
+        with np.errstate(invalid="ignore"):
             clock = np.vstack([times[gates[g].inputs[0]] for g in pool])
-            size = clock.shape[1]
             done = np.zeros(clock.shape, dtype=bool)
+            size = clock.shape[1]
             taken = {x: np.zeros(size, dtype=bool) for x in spares}
-            ends = {x: reserve[x].copy() for x in spares}
-            for _ in range(len(spares) + len(pool)):
-                waiting = np.where(done, np.inf, clock)
-                g_next = np.argmin(waiting, axis=0)
-                active = ~np.all(done, axis=0)
-                if not active.any():
-                    break
-                at = waiting[g_next, np.arange(size)]
+            # When each fails if it is never switched in.
+            reserve = {
+                x: lives[x] / a if a > 0.0 else np.full(size, np.inf)
+                for x, a in spares.items()
+            }
+            ends = dict(reserve)
+            while not done.all():
                 # A working unit that never fails needs no spare.
-                never = active & ~np.isfinite(at)
-                done[:, never] = True
+                done |= np.isinf(clock)
+                first = np.where(done, np.inf, clock).min(axis=0)
                 for i, g in enumerate(pool):
-                    rows = active & ~never & (g_next == i)
-                    if not rows.any():
-                        continue
                     now = clock[i].copy()
-                    found = np.zeros(size, dtype=bool)
+                    lost = ~done[i] & (now == first)
                     for x in gates[g].inputs[1:]:
-                        take = rows & ~found & ~taken[x] & (reserve[x] > now)
-                        if not take.any():
-                            continue
-                        end = now + lives[x] - a * now
+                        take = lost & ~taken[x] & (reserve[x] > now)
+                        end = now + lives[x] - spares[x] * now
                         ends[x] = np.where(take, end, ends[x])
                         clock[i] = np.where(take, end, clock[i])
                         taken[x] |= take
-                        found |= take
-                    done[i] |= rows & ~found
+                        lost &= ~take
+                    # What found no spare is down for good.
+                    done[i] |= lost
         for i, g in enumerate(pool):
             times[g] = clock[i]
         for x in spares:
