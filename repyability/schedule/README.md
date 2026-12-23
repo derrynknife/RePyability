@@ -148,6 +148,7 @@ another site's calendar with other plans.
 | UC-193 | Every 100 hours, 10 early to 30 late: what does the next one count from? And by law, whenever it was done? | **Built**: `Task(tolerance=)` by days, use or a share, `resets="window"` and `"due"` |
 | UC-194 | A 250-hour check, 60 hours either side, and the service that covers it | **Built**: `Package(window=Usage(60, "hours"))` |
 | UC-195 | Never more than 600 hours or 13 months since the last | **Built**: `limit=` on `Task` and `Package`, `past_limit` |
+| UC-196 | One visit put off, one left out, and a rhythm started again: what is due now? | **Built**: `deferred=`, `skipped=` and `restarted=` on `Task.due` and `Strategy.visits` |
 
 ## Use cases
 
@@ -3884,6 +3885,57 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   window. Work never done has no last time, and so no limit, but where its last
   reading is given as 0.
 - **Checks:** `test_schedule_windows.py`; the walked packages.
+
+### UC-196: "June's inspection is put off to 10 July, we are leaving out the September round, and the engine came back from overhaul at 10,400 hours. What is due when now?"
+
+- **Status:** built: `deferred=`, `skipped=` and `restarted=` on
+  `Task.due(...)` and `Strategy.visits(...)`; `changes` in their results.
+- **Who asks:** a planner whose plan has met the site: some visits were moved,
+  some left out, and one machine started its rhythm again.
+- **What they know:** which visit (by the date, or the reading, it was due
+  at) and where it went; for a restart, the date or the reading it counts from
+  and which visit of its rhythm comes next.
+- **The answer, by hand:**
+  - *Restarted on its rhythm:* a service every 500 h runs A, B, A, C: A on
+    every 2nd visit from the 1st, B on every 4th from the 2nd, C on every 4th
+    from the 4th. Restarted at 10,400 h at step 1: **A at 10,900 h, B at
+    11,400, A at 11,900, C at 12,400**.
+  - *Restarted on a date:* a six-monthly inspection due 23 June 2027,
+    restarted 1 April 2027: next **1 October 2027**.
+  - *Put off:* a monthly check on the 1st, window 5 days either side, is
+    covered by the quarterly service of 1 June. Put the service off to 4 June
+    and the check is still covered, on 4 June, 3 days late. Put it off to 10
+    June, past the check's window: the check is **held on 1 June**, and the
+    service on 10 June.
+  - *Left out:* every 30 days from 1 June, the visit of 1 July skipped: 1
+    June, **31 July**. It keeps its number, so the visit of 31 July is the
+    third.
+- **How it is solved:** the clock is told of each as it comes to it. A visit
+  put off is done on its new date, and what follows counts from that by its own
+  rule (`resets=`). One left out is not done: the limits that were due go on to
+  their next points, and `limit=` still counts from the time before. A restart
+  is applied at the first due point on or after it (or at once, where it is
+  before the period): the limits count from it, and the next visit has the
+  number given. The packages are then worked out as always, so a visit that no
+  longer covers another uncovers it.
+- **Decisions:**
+  - They are arguments of the question, not of the package: what has happened
+    is the caller's record. Each is plain data: `{"Service": {"2027-06-01":
+    "2027-06-10"}}`, `{"Service": ["2027-09-01"]}`, `{"Service": ("2027-04-01",
+    1)}`; a visit due by use may be named by its reading, and a pair in a list
+    does where JSON has no number for a key.
+  - A visit is put off to later, never sooner. On its new date it is done with
+    a visit there that it needs, that covers it or that it joins; its window is
+    not looked at, as someone chose the date.
+  - A visit named that is not due in the period is an error, with the dates
+    that are; one before or after the period is noted and left. After a
+    restart, one named that the restart took away is noted too.
+  - An interval restarted counts from there; a pattern keeps its own dates and
+    takes the number.
+  - `separate`, every package on its own, has the same changes where the visit
+    named is due there.
+- **Checks:** `test_schedule_changes.py`: the dates above; the walked packages
+  and tasks with changes drawn at random.
 
 ## Candidates
 
