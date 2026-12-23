@@ -1214,7 +1214,7 @@ def _long_run_points(
     assert not rbd.ccf_groups
     if rbd._tied_groups:
         _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
-        return _ccf_groups._with_ccf_groups(
+        points = _ccf_groups._with_ccf_groups(
             rbd,
             times,
             probabilities,
@@ -1222,6 +1222,8 @@ def _long_run_points(
             weights,
             what="pfd_breakdown()",
         )
+        assert points[1] is not None  # as its failures were given
+        return points[0], points[1], points[2], points[3]
     return probabilities, failures, weights, np.arange(len(times))
 
 
