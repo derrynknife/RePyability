@@ -867,3 +867,77 @@ manned.reliability_interval(200_000, seed=1).estimate    # -> 0.6638
 **Not modelled yet.** A switch that takes time (see above). Exact values
 with a block on standby or repaired and a life whose rate is not constant
 are not worked out: such a mission is simulated.
+
+## How sure the answer is
+
+The lives and the repairs behind a mission are fitted to records, and a fit
+to 25 failures is not the life itself. `sf_uncertainty` says how far the
+reliability may be off for that, as a diagram's does: each draw takes a
+plausible life and repair for every fitted block, from its fit, and the
+mission is worked out exactly with them ([uncertainty in the component
+models](reliability.md#uncertainty-in-the-component-models) says how each
+kind of fit is drawn, and how to give distributions or a list of models
+instead). The pumps at sea again, on records of 25 failures and 10 repairs:
+
+```python
+import numpy as np
+
+failures = surv.Exponential.fit(cooling.qf(np.linspace(0.02, 0.98, 25)))
+repairs = surv.Exponential.fit(engineer.qf(np.linspace(0.05, 0.95, 10)))
+pair = NonRepairableRBD(
+    [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": failures, "b": failures}
+)
+recorded = PhasedMission.from_diagram(
+    pair, watch, repairability={"a": repairs, "b": repairs}
+)
+found = recorded.sf_uncertainty(n_draws=256, sampling="sobol", seed=1)
+found.nominal                   # -> 0.6629   with the fits as they are
+found.interval(0.9)             # (0.433, 0.826)   from the 5th to the 95th percentile
+```
+
+By these records two watches in three are completed, but 43% or 83% would be
+no surprise. By hand, for one pump over a shift of 20 hours: its reliability
+falls as the failure rate rises, so its 5th percentile is its value at the
+rate's 95th, and a rate fitted to `n` failures is drawn log-normal about its
+estimate, with a spread of `1 / sqrt(n)`:
+
+```python
+one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": failures})
+shift = PhasedMission([("shift", 20.0, one)])
+shift.sf_uncertainty(n_draws=4096, sampling="sobol", seed=1).interval(0.9)  # (0.754, 0.864)
+fitted_rate = failures.params[0]
+[math.exp(-20 * fitted_rate * math.exp(z / 5)) for z in (1.6449, -1.6449)]  # [0.754, 0.864]
+```
+
+The two pumps hold one fit, so each draw gives both the same life: one
+record, one uncertainty. Blocks with fits of their own are drawn apart. A
+mission's other values have their ranges too, drawn the same way:
+
+| Method | The range of |
+|---|---|
+| `sf_uncertainty(x)` | the reliability at mission times `x` (by default, of the whole mission) |
+| `phase_failure_probabilities_uncertainty()` | the chance of failing in each phase |
+| `bx_life_uncertainty(x)` | the mission time by which `x` percent of missions have failed (`inf` in a draw where fewer do) |
+| `mean_time_to_failure_uncertainty()` | the mean time to failure of the missions that fail |
+| `expected_mission_time_uncertainty()` | the time a mission is expected to run |
+
+`uncertainty_importance` says which record to add to first: each input's
+share of the variance. The lives are one input here and the repairs another,
+so each has a key of its own (the two pumps, named in either order):
+
+```python
+shares = recorded.uncertainty_importance(uncertainty={
+    ("a", "b"): {"reliability": "fit"}, ("b", "a"): {"repairability": "fit"},
+}).first_order
+shares["a", "b"], shares["b", "a"]    # (0.663, 0.337)   the failures, the repairs
+```
+
+A variance halves with twice the record, so twice the failures would take
+away a third of the reliability's, and twice the repairs a sixth. The life a
+[phase gives a block of its own](#a-different-life-in-one-phase) is an input
+too, named `(block, phase)`.
+
+Each draw is worked out exactly, so a mission whose values are simulated (a
+wear-out life with blocks on standby or repaired) refuses these: draw the
+lives yourself, and simulate a mission of each to see how far its values
+move.
