@@ -21,6 +21,7 @@ import surpyval as surv
 from repyability import (
     CCFGroup,
     DegradingNode,
+    PerfectReliability,
     RepairableRBD,
     Shocks,
 )
