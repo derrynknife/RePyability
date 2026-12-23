@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Hashable, Optional, Tuple
 
 import numpy as np
+import surpyval as surv
 from scipy import optimize, special, stats
 
 from repyability import (
@@ -24,23 +25,37 @@ from repyability import (
     CCFGroup,
     PerfectReliability,
     RepairableRBD,
+    Timeline,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.lives import Life, exponential, few_digits
+from repyability.tests.accuracy.lives import Life, exponential, few_digits, halved
 from repyability.tests.accuracy.lives import a_life as any_life
 from repyability.tests.accuracy.missions_ranges import on_record
-from repyability.tests.accuracy.money import Priced, worth
-from repyability.tests.accuracy.parts import Crewed, Diagram
-from repyability.tests.accuracy.repairable import HOW, a_life, a_time
+from repyability.tests.accuracy.money import Priced, Run, a_way_of_running, an_amount, worth
+from repyability.tests.accuracy.parts import Alone, Crewed, Diagram
+from repyability.tests.accuracy.repairable import (
+    HOW,
+    a_life,
+    a_time,
+    drawn_times,
+)
 from repyability.tests.accuracy.shared import (
     SHAPES,
     a_component,
     a_mean,
+    a_plain_unit,
     a_shape,
+    crewed,
+    estimated,
     steady,
+    with_common_causes,
 )
 from repyability.tests.accuracy.single_parts import a_rate, hidden, prices
 from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.system_results import (
+    importances,
+    of_independent_units,
+)
 from repyability.tests.accuracy.systems import System, Unit
 
 SAID = "RepairableRBD."
@@ -784,6 +799,8 @@ class Rates:
     lost: float
     earned: float = 0.0
     discount: float = 0.0
+    #: Those in a repair at 0.
+    failed: Tuple[Hashable, ...] = ()
 
     def __post_init__(self):
         self.plant = Plant(dict.fromkeys(self.rates), self.edges, self.votes)
@@ -818,6 +835,8 @@ class Rates:
         for name, (fails, mended) in self.rates.items():
             both = np.asarray(fails + mended)
             found[name] = fails / both * -np.expm1(-both * t)
+            if name in self.failed:
+                found[name] = found[name] + np.exp(-both * t)
         return found
 
     def spent(self, q) -> Any:
@@ -2259,3 +2278,686 @@ def discounted(unit: Unit, paid: dict, step: float, rate: float) -> float:
     goes += np.outer([1 - lasts, 1.0], new)
     found = np.linalg.solve(np.eye(2) - later * goes, first)
     return float(rate * (new @ found))
+
+
+# ----------------------------------------------------------------------
+# How sure to be of the time down, and when to run harder
+# ----------------------------------------------------------------------
+
+
+class TimeDown:
+    """How the time a system of units of constant rates is down by ``t``
+    is spread, from new.
+
+    Every state is looked at at the times of a Poisson process, faster
+    than any changes; how many of the stretches between its times are
+    spent down is counted state by state, and any ``k`` of the ``n + 1``
+    stretches ``n`` times make are a share of the time as the ``k``-th of
+    ``n`` random numbers is spread (E. de Souza e Silva and H. R. Gail,
+    'Calculating cumulative operational time distributions of repairable
+    computer systems', IEEE Transactions on Computers C-35(4), 1986, pages
+    322-332)."""
+
+    def __init__(self, units: list, works: Callable, t: float):
+        self.t = t
+        states = list(itertools.product((True, False), repeat=len(units)))
+        rates = np.zeros((len(states),) * 2)
+        for i, state in enumerate(states):
+            for j, (fails, mended) in enumerate(units):
+                then = (*state[:j], not state[j], *state[j + 1 :])
+                rates[i, states.index(then)] = fails if state[j] else mended
+        out = rates.sum(1)
+        fast = 1.02 * float(out.max())
+        moves = rates / fast + np.diag(1 - out / fast)
+        down = np.array([not works(state) for state in states])
+        most = int(stats.poisson.isf(1e-14, fast * t)) + 2
+        self.often = stats.poisson.pmf(np.arange(most), fast * t)
+        # How likely each state is with each number of stretches down.
+        row = np.zeros((most + 1, len(states)))
+        row[int(down[0]), 0] = 1.0
+        self.counts = np.zeros((most, most + 1))
+        for n in range(most):
+            self.counts[n] = row.sum(1)
+            row = row @ moves
+            row[1:, down] = row[:-1, down]
+            row[0, down] = 0.0
+
+    def within(self, x: float) -> float:
+        """The chance that it is down no longer than ``x``."""
+        share = min(x / self.t, 1.0)
+        if share >= 1:
+            return 1.0
+        n = np.arange(len(self.often))[:, None]
+        k = np.arange(self.counts.shape[1])[None, :]
+        inner = (k > 0) & (k < n + 1)
+        chance = np.where(k == 0, 1.0, 0.0)
+        shape = np.where(inner, k, 1), np.where(inner, n + 1 - k, 1)
+        chance = np.where(inner, special.betainc(*shape, share), chance)
+        return float(self.often @ (self.counts * chance).sum(1))
+
+    @functools.cached_property
+    def moments(self) -> Tuple[float, float]:
+        """Its mean and its standard deviation: ``k`` of ``n + 1``
+        stretches are ``k / (n + 1)`` of the time, on average."""
+        n = np.arange(len(self.often))[:, None]
+        k = np.arange(self.counts.shape[1])[None, :]
+        weights = self.often[:, None] * self.counts
+        mean = float((weights * k / (n + 1)).sum())
+        square = float((weights * k * (k + 1) / (n + 1) / (n + 2)).sum())
+        return self.t * mean, self.t * math.sqrt(square - mean**2)
+
+
+@problem("closed form: one that fails once, and is not mended in the time")
+def the_time_down_of_one():
+    """The reference's own check: a unit all but never mended is down from
+    its failure on, and one of a pair in series is down as one that fails
+    twice as often."""
+    down = TimeDown([(1e-3, 1e-13)], lambda state: state[0], 1000.0)
+    x = [100.0, 500.0, 900.0]
+    rbd = RepairableRBD(
+        SHAPES["one"][1], {"a": a_component(1e-3, 1 / 50, acquisition_cost=1.0)}
+    )
+    given = [down.within(each) for each in x]
+    right = [math.exp(-1e-3 * (1000 - each)) for each in x]
+    assert np.allclose(given, right, rtol=1e-9)
+    lost = -math.expm1(-1.0) * 1000
+    assert math.isclose(down.moments[0], 1000 - lost, rel_tol=1e-9)
+    # One that is never down longer than the time there is.
+    found = rbd.least_spend_for_downtime(
+        1000.0, 1000.0, redundancy={"a": 1.0}, mc_samples=200, seed=1
+    )
+    yield Answer(
+        f"{SAID}least_spend_for_downtime spend, nothing needed",
+        found.design.spend,
+        0.0,
+    )
+
+
+@problem("closed form: each unit alone, up or down at constant rates")
+def a_pump_and_a_valve_copied():
+    """A pump feeding a valve, both given a copy: either pump serves either
+    valve, so the system is down with both pumps or both valves."""
+    fails, mended, t = 1 / 1000, 1 / 100, 1e5
+    unit = a_component(fails, mended)
+    rbd = RepairableRBD(SHAPES["series"][1], {"a": unit, "b": unit})
+    pair = Rates(
+        dict.fromkeys("abcd", (fails, mended)),
+        dict.fromkeys("abcd", (0.0, 0.0)),
+        *SHAPES["two pairs"][1:],
+        0.0,
+    )
+    found = rbd.least_spend_for_downtime(
+        t,
+        1.0,
+        redundancy={"a": 1.0, "b": 1.0},
+        max_units={"a": 1, "b": 1},
+        mc_samples=1_000,
+        seed=1,
+    )
+    (both,) = (d for d in found.frontier if set(d.copies.values()) == {1})
+    exact = TimeDown(
+        [(fails, mended)] * 4,
+        lambda up: (up[0] or up[1]) and (up[2] or up[3]),
+        t / 10,
+    )
+    yield Answer(
+        f"{SAID}least_spend_for_downtime mean_hours, a pump and a valve",
+        both.unplanned["mean_hours"],
+        t * (1 - pair.value("mission_availability", t)),
+        # (Over ten times as long, the spread is the root of ten as wide.)
+        standard_error=exact.moments[1] * math.sqrt(10 / 1_000),
+    )
+
+
+@problem("the time down's distribution, every state followed")
+def the_cheapest_that_will_do():
+    """A copy of a unit at 917, or a better unit at 263 (each copy its own
+    price too): the copy alone keeps to the limit, and the better unit,
+    then a copy of it, costs half as much again."""
+    a, b, better = (1 / 900, 1 / 310), (1 / 770, 1 / 66), 1 / 2015
+    horizon, limit = 2117.0, 545.0
+    rbd = RepairableRBD(
+        SHAPES["series"][1], {"a": a_component(*a), "b": a_component(*b)}
+    )
+    found = rbd.least_spend_for_downtime(
+        horizon,
+        limit,
+        level=0.8,
+        redundancy={"a": 917.0},
+        max_units={"a": 1},
+        upgrades={"a": {"reliability": steady(better).model(), "cost": 263.0}},
+        mc_samples=4_000,
+        seed=1,
+    )
+
+    def keeps(*units):
+        """How sure one is to keep to the limit with these for the first."""
+        down = TimeDown(
+            [*units, b], lambda up: any(up[:-1]) and up[-1], horizon
+        )
+        return down.within(limit)
+
+    assert keeps(a) < keeps((better, a[1])) < 0.78 and keeps(a, a) > 0.83
+    yield Answer(
+        f"{SAID}least_spend_for_downtime spend, a copy or a better unit",
+        found.design.spend,
+        917.0,
+    )
+
+
+@drawn("the time down's distribution, every state followed")
+def sure_of_the_time_down(rng):
+    """The least to spend on copies of up to three units, and on better
+    ones, to be so sure that the system is down no longer than a limit."""
+    # (Whether a copy beside a unit that votes has a vote of its own, two
+    # methods read differently, and it is not asked here.)
+    votes: Any = True
+    while votes:
+        names, edges, votes = a_shape(rng, 1, 3)
+    mean = a_mean(rng)
+    rates = {}
+    for name in names:
+        own = mean * float(10 ** rng.uniform(-0.3, 0.3))
+        rates[name] = 1 / own, 1 / (own * float(10 ** rng.uniform(-1.5, -0.3)))
+    horizon = mean * float(rng.uniform(1, 5))
+    price = {name: float(rng.integers(100, 1000)) for name in names}
+    better = {name: float(rng.integers(100, 1000)) for name in names[:1]}
+    longer = float(rng.uniform(1.5, 5))
+    if len(names) > 2 or rng.random() < 0.5:
+        better = {}
+    most = 2 if len(names) == 1 else 1
+    places = System(dict.fromkeys(names), edges, votes)
+
+    @functools.cache
+    def spread(ways):
+        """The time down with so many copies more of each, and which of
+        them are of the better units."""
+        units, whose = [], []
+        for name, (copies, good) in zip(names, ways):
+            fails, mended = rates[name]
+            units += [(fails / (longer if good else 1), mended)] * (copies + 1)
+            whose += [name] * (copies + 1)
+
+        def works(state):
+            return places.works({n for n, up in zip(whose, state) if up})
+
+        return TimeDown(units, works, horizon)
+
+    def spend(ways):
+        return sum(
+            copies * price[name] + good * better.get(name, 0.0) * (copies + 1)
+            for name, (copies, good) in zip(names, ways)
+        )
+
+    every = [
+        ways
+        for ways in itertools.product(
+            *(
+                list(itertools.product(range(most + 1), range(2 if n in better else 1)))
+                for n in names
+            )
+        )
+    ]
+    level, n = float(rng.choice([0.8, 0.9, 0.95])), 1_000
+    # A limit that some design keeps to, and the system as it is does not.
+    middle = every[int(rng.integers(1, len(every)))]
+    limit = root(
+        lambda x: spread(middle).within(x) - level - 0.03, 0.0, horizon
+    ) if spread(middle).within(0.0) < level + 0.03 else 0.02 * horizon
+    offers = {
+        name: {"reliability": steady(rates[name][0] / longer).model(), "cost": c}
+        for name, c in better.items()
+    }
+    rbd = RepairableRBD(
+        edges,
+        {name: a_component(*rates[name]) for name in names}
+        | {vote: PerfectReliability for vote in votes},
+        k=votes,
+    )
+    found = rbd.least_spend_for_downtime(
+        horizon,
+        limit,
+        level=level,
+        redundancy=price,
+        max_units=dict.fromkeys(names, most),
+        upgrades=offers or None,
+        mc_samples=n,
+        seed=int(rng.integers(2**31)),
+    )
+
+    def ways_of(design):
+        return tuple(
+            (design.copies[name], int(bool(design.upgrades.get(name))))
+            for name in names
+        )
+
+    said = f"{SAID}least_spend_for_downtime "
+    error = math.sqrt(level * (1 - level) / n)
+    for design in found.frontier:
+        ways = ways_of(design)
+        yield Answer(said + "spend of a design", design.spend, spend(ways))
+        middle_, about = spread(ways).moments
+        if spread(ways).within(0.0) < 0.95:
+            yield Answer(
+                said + "mean_hours",
+                design.unplanned["mean_hours"],
+                middle_,
+                standard_error=about / math.sqrt(n),
+            )
+        if spread(ways).within(0.0) < level - 5 * error:
+            yield Answer(
+                said + "estimate",
+                spread(ways).within(design.estimate),
+                level,
+                standard_error=error,
+            )
+    # What its bound allows for: the runs' own luck, once in twenty.
+    margin = 1.645 * error
+    sure = [w for w in every if spread(w).within(limit) > level + margin + 5 * error]
+    if sure:
+        yield Answer(said + "met", float(found.met), 1.0)
+        least = min(map(spend, sure))
+        yield Answer(
+            said + "spend", max(found.design.spend, least), least
+        )
+    if found.met:
+        kept = spread(ways_of(found.design)).within(limit)
+        yield Answer(
+            said + "kept to",
+            min(kept, level + margin),
+            level + margin,
+            standard_error=error,
+        )
+
+
+@drawn("a renewal equation, its step halved until two agree")
+def when_to_run_a_system_harder(rng):
+    """When to turn one unit of a system from one load to another, beside
+    a second unit: what each time to turn it is worth."""
+    scale, shape, by_load, model = a_way_of_running(rng)
+    until = scale * float(10 ** rng.uniform(-0.3, 0.3))
+    loads = np.sort(rng.uniform(0, 1.0, 2))[:: int(rng.choice([1, -1]))]
+    speeds = tuple(np.exp(by_load * loads))
+    price = an_amount(rng)
+    earned = price / scale * float(10 ** rng.uniform(-0.5, 1))
+    earns = earned * np.array([1.0, float(rng.uniform(0.5, 2))])
+    rate = float(rng.uniform(0, 1)) / scale if rng.random() < 0.6 else 0.0
+    beside = None
+    nodes = {
+        "a": {
+            "reliability": model,
+            "repairability": "instant",
+            "replace_cost": price,
+            "covariates": surv.StepSchedule.from_changepoints(
+                [0.0], [[float(loads[0])]]
+            ),
+        }
+    }
+    edges = SHAPES["one"][1]
+    if rng.random() < 0.5:
+        beside = Rates(
+            {"b": (1 / scale, 1 / (scale * float(10 ** rng.uniform(-2, -0.5))))},
+            {"b": (0.0, 0.0)},
+            SHAPES["one"][1],
+            {},
+            0.0,
+        )
+        edges = SHAPES["series"][1]
+        nodes["b"] = a_component(*beside.rates["b"])
+    rbd = RepairableRBD(edges, nodes)
+
+    def lasts(end):
+        """The time that the system is up by ``end``, discounted."""
+        if beside is None:
+            return -math.expm1(-rate * end) / rate if rate else end
+        if not end:
+            return 0.0
+        return beside.over(lambda t: 1 - beside.off(t)["b"], end, rate)
+
+    @functools.cache
+    def valued(switch):
+        ends = np.unique([0.0, switch, until])
+        run = Run(scale, shape, (0.0, switch), speeds, 0.0, 0.0)
+        cells = max(16, math.ceil(4 * until / scale))
+        failures, _ = halved(
+            lambda n: run.follow(ends, rate, n), cells, agree=1e-4, most=6
+        )
+        up = lasts(switch)
+        value = earns[0] * up + earns[1] * (lasts(until) - up)
+        return float(value - price * failures.sum())
+
+    n = 400
+    found = rbd.best_switch_time(
+        {"a": [[float(load)] for load in loads]},
+        [float(each) for each in earns],
+        until,
+        discount_rate=rate,
+        mc_samples=n,
+        seed=int(rng.integers(2**31)),
+        scan=5,
+    )
+
+    def error(samples):
+        # (Their own value, which hardly varies when nothing may fail.)
+        return max(
+            float(np.std(samples, ddof=1)) / math.sqrt(n), 3e-5 * earned * until
+        )
+
+    said = f"{SAID}best_switch_time "
+    for name, given, samples, switch in (
+        ("never", found.never_switch_npv, found.never_switch_samples, until),
+        ("at once", found.switch_at_once_npv, found.switch_at_once_samples, 0.0),
+        ("npv", found.npv, found.samples, found.switch_time),
+    ):
+        yield Answer(
+            said + name,
+            given,
+            valued(float(switch)),
+            standard_error=error(samples),
+        )
+    best = max(found.times, key=lambda switch: valued(float(switch)))
+    apart = max(
+        error(found.samples - found.never_switch_samples),
+        error(found.samples - found.switch_at_once_samples),
+    )
+    yield Answer(
+        said + "switch_time",
+        valued(float(found.switch_time)),
+        valued(float(best)),
+        standard_error=apart,
+    )
+
+
+# ----------------------------------------------------------------------
+# Runs, records, and what is made of the diagram
+# ----------------------------------------------------------------------
+
+
+@drawn(HOW)
+def one_against_another(rng):
+    """How much more a system is up, and costs, over a window than one that
+    differs in one or two of its numbers."""
+    tended = a_tended(rng)
+    other = tended
+    levers = [k for k in tended.levers if not k[1].endswith("interval")]
+    for i in rng.choice(len(levers), min(2, len(levers)), replace=False):
+        value = tended.levers[levers[i]]
+        most = 1 / value if levers[i][1].endswith(BOUNDED) else 3.0
+        by = float(np.exp(rng.uniform(-1, min(1, math.log(most)))))
+        other = other.moved(levers[i], value * by)
+    steps = int(rng.integers(2, 256))
+    t = steps * tended.priced.system.step
+    one, two = (each.priced.rbd() for each in (tended, other))
+    first, second = (each.rates("window", steps) for each in (tended, other))
+    for i, quantity in enumerate(("availability", "cost")):
+        right = first[i] - second[i]
+        right = right * t if i else -right
+        size = (first[i] + second[i]) * (t if i else 1)
+        yield Answer(
+            f"{SAID}compare {quantity}",
+            functools.partial(
+                lambda q: one.compare(two, t, quantity=q).estimate, quantity
+            ),
+            right,
+            size,
+        )
+
+
+BOUNDED = ("f0", "lfp_p", "coverage")
+
+
+@drawn(HOW)
+def runs_in_chunks(rng):
+    """A simulation cut into chunks, put together again in any order: with
+    the means worked out, and with the simulations' own."""
+    tended = a_tended(rng)
+    steps, rbd = int(rng.integers(32, 256)), tended.priced.rbd()
+    t, seed = steps * tended.priced.system.step, int(rng.integers(2**31))
+    cuts = np.unique(np.r_[0, rng.integers(1, 1000, 2), 1000])
+    chunks = [
+        rbd.simulate_chunk(t, int(a), int(b), seed=seed)
+        for a, b in zip(cuts, cuts[1:])
+    ]
+    rng.shuffle(chunks)
+    down, cost = tended.rates("window", steps)
+    said = f"{SAID}availability_from_chunks "
+    whole = rbd.availability_from_chunks(chunks)
+    yield Answer(said + "n_simulations", whole.n_simulations, 1000)
+    own = rbd.availability_from_chunks(
+        chunks, control_variate=False, conditional=False
+    )
+    for how, found in (("", whole), ("their own", own)):
+        yield estimated(
+            f"{said}{how} mean_availability".replace("  ", " "),
+            found.mean_availability_interval(),
+            1 - down,
+        )
+        yield estimated(
+            f"{said}{how} cost".replace("  ", " "),
+            found.cost.mean_interval(),
+            cost * t,
+        )
+
+
+@drawn("each outage of the record charged by hand, and closed forms ahead")
+def a_plan_and_its_record(rng):
+    """What a plan was expected to earn and spend by now, what its record
+    of outages says it did, and what is left of it is worth from here."""
+    system = of_rates(rng, 3)
+    names = list(system.rates)
+    now = 1 / min(r for r, _ in system.rates.values())
+    now *= float(rng.uniform(0.2, 3))
+    horizon = now * float(rng.uniform(1.1, 4))
+    logs, down = {}, []
+    for name in names:
+        many = int(rng.integers(0, 4))
+        ends = np.sort(rng.uniform(0, now, 2 * many))
+        outages = [(float(a), float(b)) for a, b in ends.reshape(-1, 2)]
+        if rng.random() < 0.4:
+            # Down now, for as long as a repair may well take.
+            start = outages[-1][1] if outages else 0.0
+            start = max(start, now - 5 / system.rates[name][1])
+            outages.append((float(rng.uniform(start, now)), now))
+            down.append(name)
+        logs[name] = outages
+    # At times two of them fail at one instant.
+    if len(names) > 1 and logs[names[0]]:
+        logs[names[1]] = [
+            (start, end) for start, end in logs[names[0]][:1] if end < now
+        ]
+        down = [name for name in down if name != names[1]]
+    bought = {name: an_amount(rng) for name in names}
+    nodes = {
+        name: a_component(
+            *system.rates[name],
+            repair_cost=system.prices[name][0],
+            downtime_cost=system.prices[name][1],
+            acquisition_cost=bought[name],
+        )
+        for name in names
+    }
+    nodes |= {vote: PerfectReliability for vote in system.votes}
+    rbd = RepairableRBD(
+        system.edges, nodes, k=system.votes, downtime_cost_rate=system.lost
+    )
+    rate = system.discount
+
+    def span(a, b):
+        if not rate:
+            return b - a
+        return (math.exp(-rate * a) - math.exp(-rate * b)) / rate
+
+    marks = sorted({0.0, now, *(x for log in logs.values() for o in log for x in o)})
+    earned = spent = 0.0
+    for a, b in zip(marks, marks[1:]):
+        middle = (a + b) / 2
+        up = {
+            name
+            for name, log in logs.items()
+            if not any(start < middle < end for start, end in log)
+        }
+        if system.plant.places.works(up):
+            earned += system.earned * span(a, b)
+        else:
+            spent += system.lost * span(a, b)
+        spent += sum(
+            system.prices[name][1] * span(a, b) for name in names if name not in up
+        )
+    for name, log in logs.items():
+        for start, _ in log:
+            spent += system.prices[name][0] * math.exp(-rate * start)
+    before = system.value("expected_npv", now)
+    ahead = replace(system, failed=tuple(down))
+    later = math.exp(-rate * now)
+    rest = later * ahead.value("expected_npv", horizon - now)
+    whole = system.value("expected_npv", horizon)
+    paid = sum(bought.values())
+    found = functools.cache(
+        lambda: rbd.plan_vs_actual(
+            {n: Timeline.from_outages(log, now) for n, log in logs.items()},
+            now,
+            horizon,
+            discount_rate=rate,
+            value_rate=system.earned,
+        )
+    )
+    about = system.turnover(horizon) + earned + spent + paid
+    so_far = system.turnover(now)
+    for name, right, size in (
+        ("expected_so_far", before, so_far),
+        ("actual_so_far", earned - spent, earned + spent),
+        (
+            "variance_so_far",
+            earned - spent - before,
+            earned + spent + so_far,
+        ),
+        ("as_planned_so_far", -paid, paid),
+        ("rest_npv", rest, later * ahead.turnover(horizon - now)),
+        ("plan_npv", whole - paid, about),
+        ("plan_rest_npv", whole - before, about),
+        ("revalued_npv", earned - spent - paid + rest, about),
+        ("change", earned - spent + rest - whole, about),
+    ):
+        yield Answer(
+            f"{SAID}plan_vs_actual {name}",
+            functools.partial(lambda name: getattr(found(), name), name),
+            right,
+            size,
+        )
+
+
+class Tabled:
+    """A diagram whose importance measures are read from the one table of
+    them all."""
+
+    def __init__(self, diagram):
+        self.diagram = diagram
+
+    def __getattr__(self, name):
+        return getattr(self.diagram, name)
+
+    def rbd(self):
+        rbd = self.diagram.rbd()
+        known: dict = {}
+
+        class Table:
+            def __getattr__(self, name):
+                def measure(**given):
+                    # (An array has no hash, and the last asked is as good.)
+                    key = tuple(sorted(given))
+                    if key not in known:
+                        known[key] = rbd.importances(**given)
+                    if name in known[key].refused:
+                        raise NotImplementedError(known[key].refused[name])
+                    return known[key].measures[name]
+
+                return measure
+
+        return Table()
+
+
+@drawn(HOW + "; each measure from its definition")
+def all_measures_at_once(rng):
+    """The table of every importance measure, in the long run and at times
+    from new."""
+    kind = str(rng.choice(["alone", "crews", "causes"]))
+    if kind == "crews":
+        diagram = crewed(rng, 3)
+    elif kind == "causes":
+        diagram = with_common_causes(rng, 3)
+    else:
+        diagram = of_independent_units(rng, 4)
+    times = drawn_times(rng, 20_000, diagram.step)[2:]
+    for when, at in ((None, ()), ("x", times)):
+        for answer in importances(Tabled(diagram), when, at):
+            name, _, more = answer.result.partition(" ")
+            if more and more != when:
+                continue  # The table has each measure as it is by default.
+            name = name.removeprefix(SAID)
+            yield replace(answer, result=f"{SAID}importances {name}")
+
+
+@drawn("every state counted")
+def what_a_diagram_makes_of_chances(rng):
+    """The chance that each way through works whole, how much the system
+    carries, and the jobs its crews may have."""
+    names, edges, votes = a_shape(rng, 1, 5)
+    p = {name: float(1 - 10 ** rng.uniform(-6, -0.1)) for name in names}
+    parts = [Alone(name, a_plain_unit(rng)) for name in names]
+    capacity = {n: float(rng.integers(1, 6)) for n in names if rng.random() < 0.8}
+    capacity[names[0]] = float(rng.integers(1, 6))
+    diagram = Diagram(parts, edges, votes, capacity=capacity)
+    rbd = diagram.rbd()
+    ways = [
+        set(some)
+        for size in range(1, len(names) + 1)
+        for some in itertools.combinations(names, size)
+        if diagram.works(some)
+    ]
+    least = [way for way in ways if not any(less < way for less in ways)]
+    yield Answer(
+        f"{SAID}path_set_probabilities",
+        lambda: np.sort(rbd.path_set_probabilities(p)),
+        sorted(math.prod(p[name] for name in way) for way in least),
+    )
+    carried: Dict[float, float] = {}
+    for state in itertools.product((True, False), repeat=len(names)):
+        chance = math.prod(
+            p[n] if up else 1 - p[n] for n, up in zip(names, state)
+        )
+        each = [unit_state(part, up) for part, up in zip(parts, state)]
+        for most, share in diagram.carried(tuple(each)).items():
+            carried[most] = carried.get(most, 0.0) + chance * share
+    levels = sorted(carried)
+
+    def said():
+        found = rbd.system_capacity(p)
+        given = dict(zip(map(float, found.levels), found.probabilities))
+        assert set(given) <= set(levels), given
+        return [given.get(level, 0.0) for level in levels]
+
+    yield Answer(
+        f"{SAID}system_capacity", said, [carried[level] for level in levels]
+    )
+    spares = int(rng.integers(2, 5))
+    nodes: dict = {
+        name: a_component(0.01, 0.5)
+        | ({"standby": {"units": spares}} if name == names[0] else {})
+        for name in names
+    }
+    nodes |= {vote: PerfectReliability for vote in votes}
+    staffed = RepairableRBD(edges, nodes, k=votes, repair_crews=1)
+    right = {(names[0], unit) for unit in range(spares)}
+    right |= {(name, None) for name in names[1:]}
+
+    def jobs():
+        found = [(job.node, job.unit) for job in staffed.crew_jobs()]
+        return [len(found), len(right & set(found))]
+
+    yield Answer(f"{SAID}crew_jobs", jobs, [len(right)] * 2)
+
+
+def unit_state(part: Alone, up: bool):
+    """A state of a unit of constant rates: up, or in a repair."""
+    states = part.begins() if up else replace(part, failed=True).begins()
+    return states[0][1]
