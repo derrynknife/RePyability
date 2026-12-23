@@ -27,7 +27,9 @@ the questions asked of them, not about estimation.
    ├── event tree           # an initiator through barriers to outcomes
    ├── network              # two-terminal, K-terminal, all-terminal; directed;
    │                        #   link capacities (maximum flow)
-   ├── phased mission       # phases, each its own diagram over one set of blocks
+   ├── phased mission       # phases, each its own diagram over one set of blocks;
+   │                        #   its missions as a campaign's legs, or as a fleet's
+   │                        #   programme
    ├── safety function      # voted channels with proof tests and diagnostics
    │                        #   (IEC 61508's PFDavg, PFH, SIL)
    ├── Markov / state model # a whole system given as states and rates
@@ -143,6 +145,7 @@ question they serve.
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg, how sure they are from the fits | model time, from ages |
+| `MissionProgramme` | programme: a phased mission that falls due again and again, shared by a fleet | non-repairable in the mission (standby, on demand, a life that changes by phase), replaced by a new unit on the ground; failures that do not show | shared crews, shared spares | corrective, tasks (`ProgrammeTask`) by hours, missions or the calendar, checks for hidden failures, spares (a stock reordered one for one, a lead time), crews | missions flown, completed, aborted and lost, the time members are fit, parts used by period, the spares to hold for a target | model time, from ages |
 | `SafetyFunction` | safety function (voted channels, 1oo2D, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
 | `Repairable` | single unit | minimal or imperfect repair (power law) | — | overhaul, failure limit, overhaul-replace | cost rate, optimal policies | model time |
@@ -195,6 +198,7 @@ are the calendar side.
 | Capacity | `CapacityDistribution` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
+| Mission programmes | `ProgrammeTask`, `ProgrammeSpares`, `ProgrammeResult`, `ProgrammeStock` |
 | Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `ArchitecturalConstraints`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies` |
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
 | Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `ReliabilityAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
@@ -508,7 +512,8 @@ left out here.
   Fussell-Vesely or Barlow-Proschan importance, and their importance,
   sensitivity and ranges over uncertain lives need a Markov chain of
   exponential blocks. **A campaign** has such ranges only of what is exact
-  for it, and no importance or sensitivity.
+  for it, and no importance or sensitivity, and **a programme** none of the
+  three.
 - **Diagrams too meshed for a decision diagram** (`bdd.STEP_LIMIT`) are
   simulated only.
 - **On the calendar:** a test's, an inspection's or a service's value
@@ -545,6 +550,7 @@ recommendations are proposals: the maintainer decides build or drop.
 |---|---|---|---|---|
 | Phased missions. Built: repair during a mission that has a block on standby (UC-150), how sure each value is from the fits (UC-151), the density, B-life, mean time to failure of the missions that fail, structural importance and `tornado` (UC-80), repair between missions (UC-83), a maintenance stop inside a mission as a campaign's legs of one mission each (the campaigns guide's recipe), the expected missions completed (UC-86), and blocks used by how many times a phase calls on them | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Built** |
 | Campaigns (#628's later list): resupply and stock at several places, kit targets, k of the members needed, robbing parts between members, clocks other than operating time (landings, starts), phases on repairable diagrams, covariates or a life that change by leg | BlockSim phase diagrams; MIL-HDBK-338 mission profiles | low to medium | medium each | **Drop** for 1.0 (struck): each is a use case of its own, none asked for; a campaign started from a leg's `hand_off` state covers a change of covariates or kit between legs (the ages rescaled where the covariates rescale time, as the refusal says) |
+| A fleet on a programme of missions. Built: the parts used by period when every mission is flown, the missions flown and completed with the turnaround, repairs, tasks, checks, crews and spares on order, and the spares to hold for a target (UC-152 to UC-155). Not built: taking parts from one grounded member for another, a mission put off or flown again, several kinds of mission, supply times that vary, how sure each value is from the fits | Sortie generation models (the US Air Force's LCOM) | medium | large | **Built** |
 | Event trees: no uncertainty, sensitivity, tornado or `compare`; only Birnbaum and Fussell-Vesely; no consequence weighting (risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Build.** It reuses the fault tree's machinery |
 | Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
 | Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |

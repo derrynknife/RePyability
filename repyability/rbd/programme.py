@@ -1,4 +1,4 @@
-"""Mission programmes (UC-152 to UC-156 of the maintenance README): a fleet
+"""Mission programmes (UC-152 to UC-155 of the maintenance README): a fleet
 that flies one mission again and again, looked after on the ground.
 
 A ``PhasedMission`` is one mission and a ``Campaign`` its legs flown

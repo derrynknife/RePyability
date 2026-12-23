@@ -200,7 +200,8 @@ class Search:
             room = spend - sum(price[p] * n for p, n in zip(others, held))
             most = math.ceil(room / price[last]) - 1
             if most >= low[last]:
-                yield {**dict(zip(others, held)), last: most}
+                counts = {**dict(zip(others, held)), last: most}
+                yield {part: counts[part] for part in self.parts}
             elif held != start:
                 continue  # Holding more of the others leaves less room.
             for step in (-1, 1):
