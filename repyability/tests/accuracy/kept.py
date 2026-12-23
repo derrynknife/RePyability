@@ -141,6 +141,8 @@ class Kept:
             paced[pace]._powers = [
                 exponential(rates, step) * math.exp(lift * step)
             ]
+            rates[states, states] += lift
+            paced[pace].rates = rates
         turns = np.flatnonzero(np.diff(running)) + 1
         done, over = set(self.done.tolist()), set(np.asarray(ends).tolist())
         row, now, found = chain.start.copy(), 0, []
