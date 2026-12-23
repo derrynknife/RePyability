@@ -365,10 +365,7 @@ def _can_wait(rbd) -> str:
     """That a job may have to wait, as a refusal begins."""
     if _short(rbd):
         own, more = len(_crew_served(rbd)), rbd._jobs_to_come
-        copies = ""
-        if more:
-            many = "their" if more == math.inf else f"up to {more:g}"
-            copies = f" and {many} copies"
+        copies = " and their copies" if more else ""
         return (
             f"With {rbd.repair_crews} repair crew(s) for "
             f"{own} component{'s' * (own != 1)}{copies}, a component "
