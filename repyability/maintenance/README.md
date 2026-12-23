@@ -1829,9 +1829,14 @@ answers back into dates is Reliafy's too.)
 - **How it is solved:** age replacement at `T` and at `T + slack`:
   the chance of a failure first and the long-run cost rate
   (`(planned R + unplanned (1 - R)) / integral of R`), their
-  differences, and the rate averaged over a uniform lateness.
+  differences, and the rate with every replacement late by a time of its
+  own, any up to the slack as likely: the mean cost of a cycle over its
+  mean length (not the mean of the rates at each lateness, which counts
+  a short cycle as much as a long one).
 - **Checks:** both rates against a seeded simulation of the cycles;
-  the risk against the survival function.
+  the risk against the survival function; the rate of the late
+  replacements against closed forms for an exponential life and a
+  Weibull of shape 2.
 - **Learned:** below the optimal age a slip can lower the cost rate
   (a negative `added_cost_rate`): the tolerance is then free.
 
