@@ -172,7 +172,7 @@ maintenance or hidden failures):
 | `sf`, `ff`, `Hf`, `cs`, `birnbaum_importance` and the other importance measures (`differential_importance` and `joint_importance` among them), `sf_given_state`, `structural_importance` | exact | From the node reliabilities. |
 | `df`, `hf` | numerical | The exact reliability, differentiated numerically. |
 | `time_to_reliability`, `bx_life`, `remaining_life` | numerical | The exact reliability, inverted by root-finding. |
-| `parameter_sensitivity` | numerical | The exact Birnbaum importance times a numerical parameter derivative; a repairable diagram's, central differences of its long-run values in each lever. |
+| `parameter_sensitivity` | numerical | The exact Birnbaum importance times the slope of the node's own probability in each parameter, by differences; a repairable diagram's likewise where a component stands apart from the others, else of the whole diagram's value, rebuilt with the lever moved. |
 | `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density: the system's density, split by node. |
 | `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's Birnbaum importance, integrated against its own failures over time. |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature (to about `1e-10`). |
@@ -239,7 +239,8 @@ The nodes can change a route:
   they may take none, whose replacements can come several at one instant),
   and with hidden failures on the tests that find them, whatever the tests
   and repairs take (with tests that can miss a failure, over where each
-  cycle starts between the full tests). Standby groups, renewals at a
+  cycle starts between the full tests). A Markov component's failures are
+  counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
 - **Imperfect repair.** `Repairable` policies are analytic for a power-law

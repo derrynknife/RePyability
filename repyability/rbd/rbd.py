@@ -2378,6 +2378,13 @@ class RBD:
 
         return _capacity.system_distribution(flow, component, size)
 
+    def _capacity_in_states(
+        self, arrays: Dict, size: int, own: Optional[Dict] = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``_capacity_arrays`` in ``size`` states: each node surely up or
+        down in each (1.0 or 0.0), as a simulation asks for it."""
+        return self._capacity_arrays(arrays, size, own)
+
     def _forced(
         self, distribution: tuple, node, working_nodes, broken_nodes
     ) -> tuple:

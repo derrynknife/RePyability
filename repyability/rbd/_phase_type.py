@@ -286,7 +286,7 @@ def approximate(
         if ended.any() and never > 0.0:
             # The rest never end: a phase of their own.
             lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)
-            reached += 1
+            reached = len(lasts)
         if reached is not None:
             return Phases(
                 tuple(1.0 / lasts[:reached]),

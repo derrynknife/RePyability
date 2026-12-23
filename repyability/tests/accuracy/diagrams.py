@@ -46,12 +46,16 @@ from repyability.tests.accuracy.unrepaired import (
     pieces,
     shared_shares,
     shares,
+    slopes_beside,
     together,
     when,
 )
 
 HOW = "every state of the parts counted, each life's formula written out"
 SAID = "NonRepairableRBD."
+#: A step along i, which gives a slope as the imaginary part, of no
+#: difference.
+STEP = 1e-30j
 
 
 def built(diagram, models, **more) -> NonRepairableRBD:
@@ -818,10 +822,16 @@ def common_causes(rng):
         if first_letter:
             moved[0] -= 1e-30j
         slopes[name] = moves([], 0.0, moved)
+    # For a change in proportion.
+    by = [1.0 if n == "mu" else first.number(n) for n in first.names]
+    by = np.array([by + numbers[first_letter:]]).T
+    moved = -by * [*slopes.values()]
+    asked = rows(slopes, lambda: rbd.parameter_sensitivity(t)[tuple(members)])
     yield Answer(
         SAID + "parameter_sensitivity common cause",
-        rows(slopes, lambda: rbd.parameter_sensitivity(t)[tuple(members)]),
-        [-slope for slope in slopes.values()],
+        lambda: by * asked(),
+        moved,
+        size=slopes_beside(moved, np.minimum(works, fails)),
     )
     if how == "rate":
 
@@ -862,18 +872,34 @@ def outside_shocks(rng):
         ccf_groups=[CCFGroup(members, Shocks(rate, fails, lethal))],
     )
 
-    def chances(t, held=None):
+    def used(some, t):
+        """How far the shocks that fail ``some`` have come by ``t``."""
+        k = len(some)
+        each = rate * fails**k * (1 - fails) ** (size - k)
+        return (each + lethal * (k == size)) * t
+
+    shocks = [
+        some
+        for k in range(1, size + 1)
+        for some in itertools.combinations(members, k)
+    ]
+
+    def chances(t, held=None, moved=None, by=0.0):
         """The chances of working and of having failed at ``t``, with the
-        own failures of one member ``held`` off, or sure."""
+        own failures of one member ``held`` off, or sure, or the chance
+        that one part, or one kind of shock, has ``moved`` up ``by`` so
+        much of a step along i."""
         p, q = system.at(t)
         if held:
             p[held[0]], q[held[0]] = held[1] + 0 * t, 1 - held[1] + 0 * t
+        if moved in p:
+            p[moved], q[moved] = p[moved] - by * STEP, q[moved] + by * STEP
         causes = [({member}, p[member], q[member]) for member in members]
-        for k in range(1, size + 1):
-            each = rate * fails**k * (1 - fails) ** (size - k)
-            used = (each + lethal * (k == size)) * t
-            for some in itertools.combinations(members, k):
-                causes.append((some, np.exp(-used), -np.expm1(-used)))
+        for some in shocks:
+            rise = by * STEP if some == moved else 0.0
+            spent = used(some, t)
+            lasts, strikes = np.exp(-spent) - rise, rise - np.expm1(-spent)
+            causes.append((some, lasts, strikes))
         failed = together((frozenset(c), a, b) for c, a, b in causes)
         chance = counted.weights(p, q, members, failed)
         return (
@@ -895,6 +921,36 @@ def outside_shocks(rng):
         SAID + "risk_reduction_worth shocks",
         rows(members, rbd.risk_reduction_worth, t),
         chances(t)[1] / np.array(sure),
+    )
+    # What each number and each kind of shock's rate moves, in proportion.
+    right = {}
+    for part, life in system.lives.items():
+        for name in life.names:
+            by = 1.0 if name == "mu" else life.number(name)
+            by = -by * life.slope(name, t)
+            right[part, name] = chances(t, moved=part, by=by)[0].imag
+    for some in shocks:
+        by = used(some, t) * np.exp(-used(some, t))
+        right[some, "rate"] = chances(t, moved=some, by=by)[0].imag
+
+    def slopes():
+        found = {}
+        for key, each in rbd.parameter_sensitivity(t).items():
+            if key[0] == "shock":
+                in_a_unit = used(key[1], 1.0)
+                found[key[1], "rate"] = in_a_unit * each["failure_rate"]
+                continue
+            for name, slope in each.items():
+                by = 1.0 if name == "mu" else system.lives[key].number(name)
+                found[key, name] = by * slope
+        return found
+
+    right = {key: each / STEP.imag for key, each in right.items()}
+    yield Answer(
+        SAID + "parameter_sensitivity shocks",
+        rows(right, slopes),
+        [*right.values()],
+        size=slopes_beside([*right.values()], np.minimum(*chances(t))),
     )
     if not system.never or lethal:
         end = 50 / (rate * fails**size + lethal)
@@ -1622,16 +1678,12 @@ def whose_uncertainty(rng):
     known, spreads = {}, {}
     for part, life in lives.items():
         for name in life.names[:2]:
-            if name in ("lfp_p", "f0"):
-                continue
             value = life.number(name)
             by = float(rng.uniform(0.001, 0.05)) * abs(value)
             spreads[part, name] = by
             known.setdefault(part, {})[name] = surv.Normal.from_params(
                 [value, by]
             )
-    if not known:
-        return
     t = times_for(rng, system, 4)
     critical = system.counted.birnbaum(*system.at(t))
     parts = {
@@ -1643,7 +1695,9 @@ def whose_uncertainty(rng):
         for part in known
     }
     whole = sum(parts.values())
-    some = np.sqrt(whole) > 1e-9
+    # Not of next to nothing beside the chance itself.
+    chance = np.minimum(*system.counted.chances(*system.at(t)))
+    some = np.sqrt(whole) > 1e-9 * chance
     if some.any():
         found = functools.cache(
             lambda: rbd.uncertainty_importance(t[some], known)
@@ -1653,10 +1707,15 @@ def whose_uncertainty(rng):
             lambda: np.sqrt(found().variance),
             np.sqrt(whole[some]),
         )
+        shares = np.array(
+            [part[some] / whole[some] for part in parts.values()]
+        )
         yield Answer(
             SAID + "uncertainty_importance first_order",
             rows(parts, lambda: found().first_order),
-            [part[some] / whole[some] for part in parts.values()],
+            shares,
+            # One of less than a millionth, as a millionth.
+            size=np.maximum(shares, 1e-6),
         )
 
 

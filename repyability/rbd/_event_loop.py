@@ -2172,7 +2172,12 @@ def _start_queue(
     rbd._run_state._groups = {
         node: (
             _MarkovUnit(
-                rbd, node, rbd.components[node], sources[node], t_simulation
+                rbd,
+                node,
+                rbd.components[node],
+                sources[node],
+                t_simulation,
+                states.get(node),
             )
             if arrangement.key == "markov"
             else _StandbyGroup(
