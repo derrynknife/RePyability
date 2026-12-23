@@ -322,7 +322,7 @@ sure = supply.mean_availability_uncertainty(
 )
 1 - sure.nominal                     # -> 2.0289e-06
 low, high = sure.interval(0.9)
-f"{1 - high:.2g} to {1 - low:.2g}"   # '9.4e-07 to 3.5e-06'
+f"{1 - high:.2g} to {1 - low:.2g}"   # '9.1e-07 to 3.5e-06'
 ```
 
 - **Not yet.** A repaired network has no time at which its terminals part
