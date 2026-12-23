@@ -22,6 +22,7 @@ FAMILIES = (
     "event_trees",
     "fault_trees",
     "forecasts",
+    "markov_nodes",
     "missions",
     "missions_ranges",
     "missions_repairs",

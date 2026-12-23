@@ -266,9 +266,9 @@ def refuse_in_chain(states: dict) -> None:
 def state_to_dict(state) -> dict:
     """A ``NodeState`` as plain data, for a run's settings (see
     ``_runs._state_key``): its fields, but a level, a model, a chance
-    of starting or a replacement moved only when given (so that a state
-    without them reads as it always has), and a model in its saved form
-    (``serialisation.serialise_model``)."""
+    of starting, a replacement moved or a named state only when given (so
+    that a state without them reads as it always has), and a model in its
+    saved form (``serialisation.serialise_model``)."""
     import dataclasses
 
     from repyability.rbd.serialisation import serialise_model
@@ -276,7 +276,8 @@ def state_to_dict(state) -> dict:
     out = {
         field.name: getattr(state, field.name)
         for field in dataclasses.fields(state)
-        if field.name not in ("level", "model", "start_probability", "due_in")
+        if field.name
+        not in ("level", "model", "start_probability", "due_in", "state")
     }
     if state.level is not None:
         out["level"] = float(state.level)
@@ -286,15 +287,18 @@ def state_to_dict(state) -> dict:
         out["start_probability"] = float(state.start_probability)
     if state.due_in is not None:
         out["due_in"] = np.asarray(state.due_in).tolist()
+    if state.state is not None:
+        out["state"] = state.state
     return out
 
 
 def state_from_dict(value: dict):
     """The ``NodeState`` :func:`state_to_dict` made ``value`` of."""
     from repyability.rbd.node_state import NodeState
-    from repyability.rbd.serialisation import deserialise_model
+    from repyability.rbd.serialisation import _node_name, deserialise_model
 
     value = dict(value)
+    value["state"] = _node_name(value.get("state"))
     if value.get("model") is not None:
         value["model"] = deserialise_model(value["model"])
     return NodeState(**value)
