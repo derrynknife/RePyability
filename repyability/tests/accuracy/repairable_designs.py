@@ -28,10 +28,19 @@ from repyability import (
     Timeline,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.lives import Life, exponential, few_digits, halved
+from repyability.tests.accuracy.lives import (
+    Life,
+)
 from repyability.tests.accuracy.lives import a_life as any_life
+from repyability.tests.accuracy.lives import exponential, few_digits, halved
 from repyability.tests.accuracy.missions_ranges import on_record
-from repyability.tests.accuracy.money import Priced, Run, a_way_of_running, an_amount, worth
+from repyability.tests.accuracy.money import (
+    Priced,
+    Run,
+    a_way_of_running,
+    an_amount,
+    worth,
+)
 from repyability.tests.accuracy.parts import Alone, Crewed, Diagram
 from repyability.tests.accuracy.repairable import (
     HOW,
@@ -62,6 +71,7 @@ SAID = "RepairableRBD."
 
 #: A lever: whose it is, and its name.
 Lever = Tuple[Hashable, str]
+FAILS, MENDED = "reliability.failure_rate", "repairability.failure_rate"
 
 # ----------------------------------------------------------------------
 # A unit by its renewal cycle, and units that are independent
@@ -249,7 +259,9 @@ class Plant:
 
     @property
     def cost(self) -> float:
-        return sum(o.cost for o in self.units.values()) + self.lost * self.down()
+        return (
+            sum(o.cost for o in self.units.values()) + self.lost * self.down()
+        )
 
     @property
     def levers(self) -> Dict[Lever, float]:
@@ -283,7 +295,11 @@ def a_one(rng, kind: str, mean: float) -> One:
     """A unit of a ``kind``: mended, replaced at an age, or tested."""
     life = any_life(rng, mean)
     planned, unplanned = prices(rng)
-    paid = unplanned, planned, unplanned / mean * float(10 ** rng.uniform(-2, 2))
+    paid = (
+        unplanned,
+        planned,
+        unplanned / mean * float(10 ** rng.uniform(-2, 2)),
+    )
     if kind == "tested":
         life = replace(life, never=0.0)
         every = life.mean * float(10 ** rng.uniform(-2, 0.7))
@@ -344,6 +360,59 @@ def asked_slopes(ask, levers):
     return given
 
 
+@problem("closed form: up m / (l + m) of the time")
+def slopes_of_a_pump_and_its_spare():
+    """Two pumps of constant rates, one enough: the slopes of the time that
+    both are down, and of what they cost, by hand; and both with a tenth
+    more or less on each rate."""
+    fails, mended = 1 / 1000, 1 / 10
+    paid, lost = 500.0, 1000.0
+    pump = a_component(fails, mended, repair_cost=paid)
+    rbd = RepairableRBD(
+        SHAPES["parallel"][1], {"a": pump, "b": pump}, downtime_cost_rate=lost
+    )
+    both = fails + mended
+    q = fails / both
+    # Of the one pump: d q / d l and d q / d m; it is mended l (1 - q).
+    by_fails, by_mended = mended / both**2, -fails / both**2
+    right = {
+        "availability": [-q * by_fails, -q * by_mended],
+        "cost_rate": [
+            lost * q * by_fails + paid * (1 - q - fails * by_fails),
+            lost * q * by_mended - paid * fails * by_mended,
+        ],
+    }
+    for of, slopes in right.items():
+        yield Answer(
+            f"{SAID}parameter_sensitivity {of}",
+            lambda of=of: list(rbd.parameter_sensitivity(of=of)["a"].values()),
+            slopes,
+        )
+
+    def worth_at(fails, mended):
+        return 1 - q * fails / (fails + mended)
+
+    found = functools.cache(rbd.tornado)
+    for name, by_low, by_high in (
+        (FAILS, worth_at(0.9 * fails, mended), worth_at(1.1 * fails, mended)),
+        (MENDED, worth_at(fails, 0.9 * mended), worth_at(fails, 1.1 * mended)),
+    ):
+
+        def row(name=name):
+            return next(r for r in found().rows if r.name == name)
+
+        yield Answer(
+            f"{SAID}tornado availability",
+            lambda row=row: [row().value_low, row().value_high],
+            [by_low, by_high],
+        )
+        yield Answer(
+            f"{SAID}tornado availability swing",
+            lambda row=row: row().swing,
+            abs(by_high - by_low),
+        )
+
+
 @drawn("each unit's renewal cycle, with each number moved either way")
 def slopes_of_any_lives(rng):
     """How the availability and the cost rate move in the long run with
@@ -352,7 +421,9 @@ def slopes_of_any_lives(rng):
     plant = a_plant(rng)
     rbd, levers = plant.rbd(), plant.levers
     if not levers:
-        plant = Plant({"a": One(exponential(100.0), exponential(1.0))}, SHAPES["one"][1])
+        plant = Plant(
+            {"a": One(exponential(100.0), exponential(1.0))}, SHAPES["one"][1]
+        )
         rbd, levers = plant.rbd(), plant.levers
     asked = functools.cache(
         lambda: rbd.parameter_sensitivity(of=("availability", "cost_rate"))
@@ -364,9 +435,11 @@ def slopes_of_any_lives(rng):
 
         def of(kind):
             return slope(
-                lambda v: getattr(one.moved(own, v), "cost")
-                if kind == "cost"
-                else one.moved(own, v).rates["down"],
+                lambda v: (
+                    getattr(one.moved(own, v), "cost")
+                    if kind == "cost"
+                    else one.moved(own, v).rates["down"]
+                ),
                 value,
                 scale,
             )
@@ -383,7 +456,9 @@ def slopes_of_any_lives(rng):
         ("availability", up, ups),
         ("cost_rate", cost, costs),
     ):
-        for lever, value, right_, size_ in zip(levers, levers.values(), right, size):
+        for lever, value, right_, size_ in zip(
+            levers, levers.values(), right, size
+        ):
             yield Answer(
                 f"{SAID}parameter_sensitivity {of}",
                 asked_slopes(lambda of=of: asked()[of], {lever: value}),
@@ -418,10 +493,12 @@ def ends_of(found, quantity, moved, down=None, cost=None):
         if quantity == "availability":
             off = [down(plant) for plant in at]
             right, size = [1 - q for q in off], sum(off)
+            # (What is left of 1 has the rounding of 1.)
+            each = np.maximum(right, 1e-6)
         else:
-            right = [cost(plant) for plant in at]
+            right = each = [cost(plant) for plant in at]
             size = sum(right)
-        yield Answer(f"{SAID}tornado {quantity}", given, right)
+        yield Answer(f"{SAID}tornado {quantity}", given, right, each)
         yield Answer(
             f"{SAID}tornado {quantity} swing",
             row.swing,
@@ -608,15 +685,16 @@ def slopes_from_state_to_state(rng):
         if when:
             # The clock's steps would not reach the time with an interval
             # moved; and of the others two are enough.
-            levers = {k: v for k, v in levers.items() if "interval" not in k[1]}
+            levers = {
+                k: v for k, v in levers.items() if "interval" not in k[1]
+            }
             some = rng.choice(len(levers), min(2, len(levers)), replace=False)
             levers = dict(list(levers.items())[i] for i in some)
             of = "availability" if when == "x" else of
             given = {when: steps * step}
+        more = given | {"unit_costs": dict.fromkeys(levers, 1.0)}
         asked = functools.cache(
-            lambda given=given, of=of, levers=levers: rbd.parameter_sensitivity(
-                of=of, unit_costs=dict.fromkeys(levers, 1.0), **given
-            )
+            lambda more=more, of=of: rbd.parameter_sensitivity(of=of, **more)
         )
         which = int(of == "cost_rate")
         base = tended.rates(when, steps)[which]
@@ -753,8 +831,9 @@ def slopes_of_units_together(rng):
                 )
                 right = (low - high) / (2 * h)
                 size = max(abs(right), 0.01 * base)
+            said = f"{SAID}parameter_sensitivity {lever[1]}"
             yield Answer(
-                f"{SAID}parameter_sensitivity {lever[1]} {when or ''}".rstrip(),
+                f"{said} {when}" if when else said,
                 asked_slopes(asked, {lever: value}),
                 [right],
                 [size],
@@ -883,7 +962,6 @@ class Rates:
         return float(2 * spent + self.value("expected_npv", t))
 
 
-FAILS, MENDED = "reliability.failure_rate", "repairability.failure_rate"
 #: The methods that give a range, and by whom each is asked at a time.
 RANGES = (
     "mean_availability",
@@ -1045,7 +1123,9 @@ def whose_uncertainty_it_is(rng):
     if math.sqrt(whole) < 1e-7 * size:
         # What hardly moves at all is asked of a rate that matters.
         of, t = "mean_availability", math.inf
-        system = Rates({"a": (0.01, 1.0)}, {"a": (1.0, 1.0)}, *SHAPES["one"][1:], 1.0)
+        system = Rates(
+            {"a": (0.01, 1.0)}, {"a": (1.0, 1.0)}, *SHAPES["one"][1:], 1.0
+        )
         rbd = system.rbd()
         known = {("a", FAILS): stats.uniform(0.005, 0.01)}
         ends = {("a", FAILS): (0.005, 0.01)}
@@ -1440,9 +1520,7 @@ class Bettered:
             ]
             return here, np.array(rises)
 
-        even = root(
-            lambda z: short(np.full(many, math.exp(z)))[0], -40, 40
-        )
+        even = root(lambda z: short(np.full(many, math.exp(z)))[0], -40, 40)
         start, found = math.exp(even), math.inf
         shake = np.random.default_rng(0)
         for by in (0.0, 0.3, 1.0, 1.0, 2.0):
@@ -1800,6 +1878,40 @@ class Bought:
         return float((half @ (down**copies @ w)) / every)
 
 
+@problem("closed form: the machine repair model, one repairman")
+def a_pump_and_its_one_crew():
+    """A pump with one crew to repair it: how many pumps to have, all to be
+    repaired by that crew, for the least total cost over ten years."""
+    fails, mended, years = 1 / 1000, 1 / 50, 87_600.0
+    paid, price, lost = 500.0, 20_000.0, 1000.0
+
+    def of(n):
+        """The time down and the total cost of ``n`` pumps: ``k`` of them
+        are down with a chance in proportion to ``n! / (n - k)! r ** k``."""
+        terms = [math.perm(n, k) * (fails / mended) ** k for k in range(n + 1)]
+        down = terms[n] / math.fsum(terms)
+        busy = 1 - terms[0] / math.fsum(terms)
+        rate = paid * mended * busy + lost * down
+        return down, n * price + years * rate
+
+    unit = a_component(fails, mended, repair_cost=paid, acquisition_cost=price)
+    found = functools.cache(
+        lambda: RepairableRBD(
+            SHAPES["one"][1],
+            {"a": unit},
+            repair_crews=1,
+            downtime_cost_rate=lost,
+        ).allocate_redundancy(years)
+    )
+    best = min(range(1, 10), key=lambda n: of(n)[1])
+    said = f"{SAID}allocate_redundancy with 1 crew, "
+    yield Answer(said + "units", lambda: found().units["a"], best)
+    yield Answer(said + "total_cost", lambda: found().total_cost, of(best)[1])
+    yield Answer(
+        said + "availability", lambda: 1 - found().availability, of(best)[0]
+    )
+
+
 @drawn("every number of copies tried, on each unit's renewal cycle")
 def how_many_copies(rng):
     """How many copies of each unit to fit, for the least total cost or the
@@ -1845,7 +1957,9 @@ def how_many_copies(rng):
         )
 
     def down(ways):
-        return plant.down({name: each[name][n - 1] for name, n in ways.items()})
+        return plant.down(
+            {name: each[name][n - 1] for name, n in ways.items()}
+        )
 
     specs = {name: bought.spec() for name, bought in units.items()}
     specs |= {vote: PerfectReliability for vote in plant.votes}
@@ -1855,9 +1969,7 @@ def how_many_copies(rng):
     yield from the_best_of(rng, rbd, most, spent, down, plant.lost, horizon)
 
 
-def the_best_of(
-    rng, rbd, most, spent, down, lost, horizon, kind="", **more
-):
+def the_best_of(rng, rbd, most, spent, down, lost, horizon, kind="", **more):
     """The best of every design with up to ``most`` of each."""
     rate = 0.0
     if rng.random() < 0.5:
@@ -1905,7 +2017,10 @@ def the_best_of(
     yield Answer(said + objective, lambda: total.get(chosen(), math.inf), best)
     # What it says of its own choice.
     for field_, right in (
-        ("total_cost", lambda: every[chosen()][0] + lasts * every[chosen()][1]),
+        (
+            "total_cost",
+            lambda: every[chosen()][0] + lasts * every[chosen()][1],
+        ),
         ("acquisition_cost", lambda: every[chosen()][0]),
         ("cost_rate", lambda: every[chosen()][1]),
     ):
@@ -1942,10 +2057,14 @@ def how_many_together(rng, kind):
     common to all of two units' copies."""
     names, edges, votes = a_shape(rng, 1 if kind == "crews" else 2, 2)
     mean = a_mean(rng)
-    rates = {name: 1 / (mean * math.exp(rng.uniform(-0.5, 0.5))) for name in names}
+    rates = {
+        name: 1 / (mean * math.exp(rng.uniform(-0.5, 0.5))) for name in names
+    }
     if kind == "cause":
         rates = dict.fromkeys(names, 1 / mean)
-    mended = {n: rates[n] / float(10 ** rng.uniform(-2.5, -0.3)) for n in names}
+    mended = {
+        n: rates[n] / float(10 ** rng.uniform(-2.5, -0.3)) for n in names
+    }
     beta = float(rng.uniform(0.01, 0.3))
     if kind == "cause":
         mended = dict.fromkeys(names, mended[names[0]])
@@ -1953,7 +2072,9 @@ def how_many_together(rng, kind):
     most = dict.fromkeys(names, 4 if len(names) == 1 else 2)
     horizon = mean * float(10 ** rng.uniform(0, 2))
     lost = float(10 ** rng.uniform(0, 4))
-    price = {n: lost * horizon * float(10 ** rng.uniform(-4, -1)) for n in names}
+    price = {
+        n: lost * horizon * float(10 ** rng.uniform(-4, -1)) for n in names
+    }
     repair = {n: lost * mean * float(10 ** rng.uniform(-4, -1)) for n in names}
 
     @functools.cache
@@ -1964,7 +2085,9 @@ def how_many_together(rng, kind):
             (name, i): name for name, n in zip(names, ways) for i in range(n)
         }
         own = 1 - beta if kind == "cause" else 1.0
-        causes = [(own * rates[name], (copy,)) for copy, name in copies.items()]
+        causes = [
+            (own * rates[name], (copy,)) for copy, name in copies.items()
+        ]
         if kind == "cause":
             causes.append((beta / mean, tuple(copies)))
         part = Crewed(
@@ -2040,7 +2163,9 @@ def how_many_trains(rng):
     pump, motor = (
         Bought(
             replace(
-                a_one(rng, "mended", mean * float(10 ** rng.uniform(-0.3, 0.3))),
+                a_one(
+                    rng, "mended", mean * float(10 ** rng.uniform(-0.3, 0.3))
+                ),
                 repair=exponential(mean * float(10 ** rng.uniform(-4, -0.5))),
                 prices=(lost * mean * float(10 ** rng.uniform(-4, -1)), 0, 0),
             ),
@@ -2097,7 +2222,11 @@ def how_often_to_test(rng):
     timed = rng.random() < 0.3 and len(names) < 3
     units, paid = {}, {}
     for name in names:
-        own, off, mends = mean * float(10 ** rng.uniform(-0.3, 0.3)), None, None
+        own, off, mends = (
+            mean * float(10 ** rng.uniform(-0.3, 0.3)),
+            None,
+            None,
+        )
         dead = 0.0
         if timed:
             off, mends = steady(4 / step), steady(1 / step / 2)
@@ -2355,7 +2484,8 @@ def the_time_down_of_one():
     down = TimeDown([(1e-3, 1e-13)], lambda state: state[0], 1000.0)
     x = [100.0, 500.0, 900.0]
     rbd = RepairableRBD(
-        SHAPES["one"][1], {"a": a_component(1e-3, 1 / 50, acquisition_cost=1.0)}
+        SHAPES["one"][1],
+        {"a": a_component(1e-3, 1 / 50, acquisition_cost=1.0)},
     )
     given = [down.within(each) for each in x]
     right = [math.exp(-1e-3 * (1000 - each)) for each in x]
@@ -2493,7 +2623,11 @@ def sure_of_the_time_down(rng):
         ways
         for ways in itertools.product(
             *(
-                list(itertools.product(range(most + 1), range(2 if n in better else 1)))
+                list(
+                    itertools.product(
+                        range(most + 1), range(2 if n in better else 1)
+                    )
+                )
                 for n in names
             )
         )
@@ -2501,11 +2635,16 @@ def sure_of_the_time_down(rng):
     level, n = float(rng.choice([0.8, 0.9, 0.95])), 1_000
     # A limit that some design keeps to, and the system as it is does not.
     middle = every[int(rng.integers(1, len(every)))]
-    limit = root(
-        lambda x: spread(middle).within(x) - level - 0.03, 0.0, horizon
-    ) if spread(middle).within(0.0) < level + 0.03 else 0.02 * horizon
+    limit = (
+        root(lambda x: spread(middle).within(x) - level - 0.03, 0.0, horizon)
+        if spread(middle).within(0.0) < level + 0.03
+        else 0.02 * horizon
+    )
     offers = {
-        name: {"reliability": steady(rates[name][0] / longer).model(), "cost": c}
+        name: {
+            "reliability": steady(rates[name][0] / longer).model(),
+            "cost": c,
+        }
         for name, c in better.items()
     }
     rbd = RepairableRBD(
@@ -2553,13 +2692,15 @@ def sure_of_the_time_down(rng):
             )
     # What its bound allows for: the runs' own luck, once in twenty.
     margin = 1.645 * error
-    sure = [w for w in every if spread(w).within(limit) > level + margin + 5 * error]
+    sure = [
+        w
+        for w in every
+        if spread(w).within(limit) > level + margin + 5 * error
+    ]
     if sure:
         yield Answer(said + "met", float(found.met), 1.0)
         least = min(map(spend, sure))
-        yield Answer(
-            said + "spend", max(found.design.spend, least), least
-        )
+        yield Answer(said + "spend", max(found.design.spend, least), least)
     if found.met:
         kept = spread(ways_of(found.design)).within(limit)
         yield Answer(
@@ -2596,7 +2737,12 @@ def when_to_run_a_system_harder(rng):
     edges = SHAPES["one"][1]
     if rng.random() < 0.5:
         beside = Rates(
-            {"b": (1 / scale, 1 / (scale * float(10 ** rng.uniform(-2, -0.5))))},
+            {
+                "b": (
+                    1 / scale,
+                    1 / (scale * float(10 ** rng.uniform(-2, -0.5))),
+                )
+            },
             {"b": (0.0, 0.0)},
             SHAPES["one"][1],
             {},
@@ -2640,13 +2786,19 @@ def when_to_run_a_system_harder(rng):
     def error(samples):
         # (Their own value, which hardly varies when nothing may fail.)
         return max(
-            float(np.std(samples, ddof=1)) / math.sqrt(n), 3e-5 * earned * until
+            float(np.std(samples, ddof=1)) / math.sqrt(n),
+            3e-5 * earned * until,
         )
 
     said = f"{SAID}best_switch_time "
     for name, given, samples, switch in (
         ("never", found.never_switch_npv, found.never_switch_samples, until),
-        ("at once", found.switch_at_once_npv, found.switch_at_once_samples, 0.0),
+        (
+            "at once",
+            found.switch_at_once_npv,
+            found.switch_at_once_samples,
+            0.0,
+        ),
         ("npv", found.npv, found.samples, found.switch_time),
     ):
         yield Answer(
@@ -2787,7 +2939,9 @@ def a_plan_and_its_record(rng):
             return b - a
         return (math.exp(-rate * a) - math.exp(-rate * b)) / rate
 
-    marks = sorted({0.0, now, *(x for log in logs.values() for o in log for x in o)})
+    marks = sorted(
+        {0.0, now, *(x for log in logs.values() for o in log for x in o)}
+    )
     earned = spent = 0.0
     for a, b in zip(marks, marks[1:]):
         middle = (a + b) / 2
@@ -2801,7 +2955,9 @@ def a_plan_and_its_record(rng):
         else:
             spent += system.lost * span(a, b)
         spent += sum(
-            system.prices[name][1] * span(a, b) for name in names if name not in up
+            system.prices[name][1] * span(a, b)
+            for name in names
+            if name not in up
         )
     for name, log in logs.items():
         for start, _ in log:
@@ -2894,6 +3050,9 @@ def all_measures_at_once(rng):
             if more and more != when:
                 continue  # The table has each measure as it is by default.
             name = name.removeprefix(SAID)
+            if name == "improvement_potential":
+                # One that comes to nothing is the rounding of two chains.
+                answer = replace(answer, size=answer.size + 1e-8)
             yield replace(answer, result=f"{SAID}importances {name}")
 
 
@@ -2904,7 +3063,9 @@ def what_a_diagram_makes_of_chances(rng):
     names, edges, votes = a_shape(rng, 1, 5)
     p = {name: float(1 - 10 ** rng.uniform(-6, -0.1)) for name in names}
     parts = [Alone(name, a_plain_unit(rng)) for name in names]
-    capacity = {n: float(rng.integers(1, 6)) for n in names if rng.random() < 0.8}
+    capacity = {
+        n: float(rng.integers(1, 6)) for n in names if rng.random() < 0.8
+    }
     capacity[names[0]] = float(rng.integers(1, 6))
     diagram = Diagram(parts, edges, votes, capacity=capacity)
     rbd = diagram.rbd()
