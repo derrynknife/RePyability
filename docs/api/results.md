@@ -132,6 +132,8 @@
 
 ::: repyability.StressStrengthCurve
 
+::: repyability.ReliabilityAllocation
+
 ::: repyability.AvailabilityAllocation
 
 ::: repyability.SparesDemand

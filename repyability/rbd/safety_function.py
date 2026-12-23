@@ -58,6 +58,7 @@ from repyability.rbd.results import (
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.utils.checks import (
+    fraction,
     is_number,
     no_distribution,
     number_or_nan,
@@ -285,11 +286,9 @@ def architectural_sil(
         one_of("mode", mode, MODES)
         return _TOLERANCE_ALONE[str(mode)][tolerance]
     one_of("element_type", element_type, _ELEMENT_TYPES)
-    fraction = round(
-        _fraction(safe_failure_fraction, "safe_failure_fraction"), 12
-    )
+    share = round(fraction(safe_failure_fraction, "safe_failure_fraction"), 12)
     rows = _ROUTE_1H[str(element_type)]
-    return rows[max(least for least in rows if fraction >= least)][tolerance]
+    return rows[max(least for least in rows if share >= least)][tolerance]
 
 
 def _rate(value, name: str) -> float:
@@ -300,13 +299,6 @@ def _rate(value, name: str) -> float:
             f"0, got {value!r}."
         )
     return rate
-
-
-def _fraction(value, name: str) -> float:
-    fraction = number_or_nan(value)
-    if not 0.0 <= fraction <= 1.0:
-        raise ValueError(f"{name} must be a number in [0, 1], got {value!r}.")
-    return fraction
 
 
 def _repair_model(value, name: str):
@@ -461,7 +453,7 @@ class SafetyChannel:
                 "A SafetyChannel needs its proof_test_interval, a "
                 f"positive, finite time, got {self.proof_test_interval!r}."
             )
-        _fraction(self.proof_test_coverage, "proof_test_coverage")
+        fraction(self.proof_test_coverage, "proof_test_coverage")
         offset = number_or_nan(self.proof_test_offset)
         if not 0.0 <= offset < interval:
             raise ValueError(
@@ -470,9 +462,7 @@ class SafetyChannel:
                 f"{self.proof_test_offset!r}."
             )
         if self.safe_diagnostic_coverage is not None:
-            _fraction(
-                self.safe_diagnostic_coverage, "safe_diagnostic_coverage"
-            )
+            fraction(self.safe_diagnostic_coverage, "safe_diagnostic_coverage")
         if self.element_type is not None:
             one_of("element_type", self.element_type, _ELEMENT_TYPES)
 
@@ -510,8 +500,8 @@ class SafetyChannel:
             * (1 - dangerous_fraction)``.
         """
         total = _rate(rate, "rate")
-        dangerous = total * _fraction(dangerous_fraction, "dangerous_fraction")
-        coverage = _fraction(diagnostic_coverage, "diagnostic_coverage")
+        dangerous = total * fraction(dangerous_fraction, "dangerous_fraction")
+        coverage = fraction(diagnostic_coverage, "diagnostic_coverage")
         return cls(
             dangerous_undetected=dangerous * (1.0 - coverage),
             dangerous_detected=dangerous * coverage,
@@ -975,7 +965,7 @@ class SafetyFunction:
                 f"{detected_trips!r}."
             )
         if switching_efficiency is not None:
-            switching_efficiency = _fraction(
+            switching_efficiency = fraction(
                 switching_efficiency, "switching_efficiency"
             )
             if (k, len(channels), detected_trips) != (1, 2, False):
@@ -989,9 +979,9 @@ class SafetyFunction:
         stage = _Stage(
             channels,
             k,
-            _fraction(beta, "beta"),
-            _fraction(beta_detected, "beta_detected"),
-            _fraction(beta_safe, "beta_safe"),
+            fraction(beta, "beta"),
+            fraction(beta_detected, "beta_detected"),
+            fraction(beta_safe, "beta_safe"),
             detected_trips,
             switching_efficiency,
         )
@@ -1122,9 +1112,9 @@ class SafetyFunction:
                 for p in parts
             ),
             k,
-            _fraction(beta, "beta"),
-            _fraction(beta_detected, "beta_detected"),
-            _fraction(beta_safe, "beta_safe"),
+            fraction(beta, "beta"),
+            fraction(beta_detected, "beta_detected"),
+            fraction(beta_safe, "beta_safe"),
         )
         out = cls.__new__(cls)
         out._build(_Series((part,)))
@@ -2148,7 +2138,7 @@ class SafetyFunction:
 
                 def shared(v, part=part, field=field):
                     return self._with(
-                        {}, {id(part): {field: _fraction(v, field)}}
+                        {}, {id(part): {field: fraction(v, field)}}
                     )
 
                 if value == 0.0 and field in _BETAS:

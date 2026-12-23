@@ -426,6 +426,8 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                     "cost_based_allocation",
                     "improvement_allocation",
                     "minimum_effort_allocation",
+                    "agree_allocation",
+                    "feasibility_allocation",
                 ),
             ),
             (

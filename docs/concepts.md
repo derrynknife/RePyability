@@ -766,6 +766,14 @@ There are many allocations that meet a target; each rule picks one.
   `c_i'(R_i) / I_B(i) = λ` with `I_B(i)` its Birnbaum importance, and a
   component left unchanged would cost more than `λ` per unit: the
   improvement goes where it is cheapest per unit of system reliability.
+- *AGREE* (1957) is for a series system early in design. A subsystem with
+  `n_i` of the system's `N` modules, whose failure fails the system with
+  probability `E_i`, needs `1 − E_i (1 − R_i) = R*^{n_i/N}` over the time
+  `t_i` it operates: at a constant failure rate, an MTTF of `−t_i / ln R_i`.
+- *Feasibility of objectives* (MIL-HDBK-338B) shares the system's failure
+  rate over a mission `T` in proportion to `w_k`, the product of four ratings
+  from 1 to 10 (intricacy, state of the art, performance time, environment):
+  `λ_k = (w_k / Σ w) · (−ln R*) / T`.
 - The *smallest log-odds change* (not a named method) starts every
   component at 0.5 and minimises `Σ s_i² / w_i`, with `s_i` component *i*'s
   log-odds `log(p_i / (1 − p_i))` and `w_i` its weight, subject to the

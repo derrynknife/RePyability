@@ -5615,6 +5615,10 @@ class NonRepairableRBD(RBD):
         out["minimum_effort_allocation"] = (
             r.refused(series) if series else allocation
         )
+        give(
+            ("agree_allocation", "feasibility_allocation"),
+            r.refused(series) if series else r.SHARED_OUT,
+        )
         groups_drawn = (
             " The common-cause groups are in each draw, and their models may "
             "be drawn too."

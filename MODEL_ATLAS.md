@@ -196,7 +196,7 @@ are the calendar side.
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
 | Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `ArchitecturalConstraints`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies` |
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
-| Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
+| Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `ReliabilityAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
 | Uncertainty | `UncertaintyResult`, `UncertaintyImportance` |
 | Spares | `SparesDemand`, `SparesStock`, `SimulatedSparesStock`, `SparesAllocation` |
 | Stress-strength | `StressStrengthResult`, `StressStrengthCurve` |
@@ -231,14 +231,14 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 35 | 57 | 1995 | 740 | 684 | 256 | 204 | 111 |
-| `RepairableRBD` | 137 | 84 | 11508 | 1632 | 3481 | 2066 | 2835 | 1494 |
+| `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
+| `RepairableRBD` | 137 | 86 | 11782 | 1654 | 3481 | 2066 | 2835 | 1746 |
 | `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
 | `PhasedMission` | 16 | 27 | 432 | 234 | 65 | 36 | 97 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 245 | 264 | 15643 | 3104 | 4698 | 2462 | 3491 | 1888 |
+| **All** | 245 | 268 | 15987 | 3126 | 4698 | 2462 | 3491 | 2210 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -533,7 +533,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | A nested `RepairableRBD`'s costs counted in the diagram it is a node of | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Built** (0.21), exact and simulated, each cost labelled with where it falls (the costs guide's "A subsystem's costs") |
 | Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates are refused by the reader | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Build.** `sf_uncertainty` already takes distributions over parameters; this is the PRA spelling of it |
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
-| Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Build**, with the other named methods, or strike in writing. Do not leave it open |
+| Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Built**: `agree_allocation` and `feasibility_allocation`, beside the other named methods |
 | Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Build** event trees once the event-tree row is done. **Drop** the rest |
 | Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply | BlockSim spare pools; AWB; MIL-HDBK-338 | low to medium | small; large; large; large | **Build** emergency orders. **Drop** the other three until a user asks (the spares guide already says "not yet") |
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
@@ -559,7 +559,7 @@ Expected by those users, but not RePyability's:
 | Plots, diagram drawing, bow-ties, reports, FRACAS | all | high | **Reliafy** |
 | State-change triggers between arbitrary blocks | BlockSim | low | **Drop.** Standby groups, FDEP, opportunities and shutdowns are the named cases |
 
-Checked and found built (so not gaps): House events, XOR/NAND/NOR, NOT gates and prime implicants, dynamic gates, Open-PSA both ways; beta, MGL, alpha and binomial-failure-rate common cause; PFDavg, PFH, spurious trips, SIL, architectural constraints, 1oo2D votes, proof-test coverage with a full test (partial stroke), test offsets (staggering), demand modes; Markov components with state probabilities and capacities; K-terminal and directed networks, repaired, with flow; multi-state capacity; echelon spares; crews with priorities and call-out; P-F interval and failure finding; layered visits (task packaging); equal, ARINC, minimum-effort and cost-based allocation; units read from the models; life-cycle cost and NPV; rare-event simulation; Sobol sampling.
+Checked and found built (so not gaps): House events, XOR/NAND/NOR, NOT gates and prime implicants, dynamic gates, Open-PSA both ways; beta, MGL, alpha and binomial-failure-rate common cause; PFDavg, PFH, spurious trips, SIL, architectural constraints, 1oo2D votes, proof-test coverage with a full test (partial stroke), test offsets (staggering), demand modes; Markov components with state probabilities and capacities; K-terminal and directed networks, repaired, with flow; multi-state capacity; echelon spares; crews with priorities and call-out; P-F interval and failure finding; layered visits (task packaging); equal, ARINC, minimum-effort, cost-based, AGREE and feasibility-of-objectives allocation; units read from the models; life-cycle cost and NPV; rare-event simulation; Sobol sampling.
 
 ## Out of scope
 

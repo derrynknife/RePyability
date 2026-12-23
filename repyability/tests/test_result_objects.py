@@ -147,6 +147,18 @@ def test_a_safety_function_s_results_go_through_json():
     )
 
 
+def test_a_reliability_allocation_goes_through_json():
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": W([100, 2]), "b": W([90, 2])},
+    )
+    need = rbd.agree_allocation(0.9, {"a": 1, "b": 2}, 10.0)
+    out = as_json(need)
+    assert set(out) == fields_of(need)
+    assert out["reliability"] == need["reliability"] == need.reliability
+    assert set(out["mttf"]) == {"a", "b"}
+
+
 def test_the_single_unit_policies_go_through_json():
     from repyability import (
         FailureLimitPolicy,
