@@ -1058,6 +1058,34 @@ def repairable_kinds():
                     {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
                 )
             ),
+            # A repair that waits a time first, fixed or not: the unit
+            # is down for the delay and then the repair, one time to the
+            # exact methods (UC-131 of the maintenance README).
+            "a delay before the repair": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        repair_delay=5.0, preventive={"interval": 300.0}
+                    ),
+                    "b": unit(repair_delay=E([0.2])),
+                    "c": unit(repairability="instant", repair_delay=2.0),
+                },
+            ),
+            # A delay of exponential units that share one crew, which each
+            # asks for once its delay is over: only the simulations follow
+            # it, the crews' chain refusing it.
+            "a delay before a limited crew": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.01]),
+                        "repairability": E([0.1]),
+                        "repair_delay": 5.0,
+                    }
+                    for node in "abc"
+                },
+                repair_crews=1,
+            ),
             # Upgraded, and block-replaced before and after (the
             # upgrade as one more replacement): over a horizon.
             "upgraded at a time, block-replaced": system(

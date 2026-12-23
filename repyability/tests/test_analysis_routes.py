@@ -401,6 +401,7 @@ REPAIRABLE_CALLS = {
     "initialize_event_queue": stepped,
     "next_event": stepped,
     "node_action_rates": lambda rbd: rbd.node_action_rates(),
+    "availability_kinds": lambda rbd: rbd.availability_kinds(),
     "crew_states": lambda rbd: rbd.crew_states(),
     "replacement_cycle": lambda rbd: rbd.replacement_cycle(replaced(rbd)),
     "simulation_samples": lambda rbd: rbd.simulation_samples(
@@ -1469,6 +1470,16 @@ def test_the_readme_says_what_is_simulated():
             (crew, "allocate_redundancy", "exact"),
             (crew, "availability_allocation", "refused"),
             (repairable["one repair crew"], "mean_availability", "refused"),
+            (
+                repairable["a delay before a limited crew"],
+                "mean_availability",
+                "refused",
+            ),
+            (
+                repairable["a delay before a limited crew"],
+                "availability",
+                "simulated",
+            ),
             (
                 repairable["common cause, one repair crew"],
                 "mean_availability",

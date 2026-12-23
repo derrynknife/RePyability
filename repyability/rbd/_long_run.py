@@ -1216,12 +1216,14 @@ def _standby_rates(rbd, node) -> Tuple[float, float]:
         return math.nan, math.nan
     life = _constant_rate(component.reliability)
     repair = _constant_rate(component.time_to_replace)
-    if life is None or repair is None:
+    delays = _crews._delays_crews(rbd, node)
+    if life is None or repair is None or delays:
         raise NotImplementedError(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "exact long-run values come from a Markov chain of its units, "
-            "which needs their lives and repair times exponential: "
-            "simulate it with availability() or cost()."
+            "which needs their lives and repair times exponential"
+            + (", with no repair_delay before a limited crew" * delays)
+            + ": simulate it with availability() or cost()."
         )
     return life, repair
 
@@ -1277,6 +1279,11 @@ def _standby_cycle_blocker(
     arrangement = rbd._standby[node]
     reason = _standby_cycle.why_not(arrangement)
     component = rbd.components[node]
+    if reason is None and _crews._delays_crews(rbd, node):
+        reason = (
+            "its repairs wait out a delay (its repair_delay) before they "
+            "ask for one of the limited repair crews"
+        )
     warm = reason is None and arrangement.dormancy_factor != 0.0
     if warm and over_time:
         reason = "its spare ages while it waits (a warm spare)"
@@ -1720,6 +1727,7 @@ def mean_down_time(
 #: once upgraded all the same (``ROUTED_AFTER_UPGRADES``).
 AFTER_UPGRADES = (
     "availability_allocation",
+    "availability_kinds",
     "barlow_proschan_importance",
     "birnbaum_importance",
     "capacity_distribution",

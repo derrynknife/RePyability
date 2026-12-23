@@ -146,6 +146,7 @@ from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
     ArchitecturalConstraints,
     AvailabilityAllocation,
+    AvailabilityKinds,
     AvailabilityResult,
     CampaignCompletion,
     CampaignFailures,
@@ -175,6 +176,7 @@ from repyability.rbd.results import (
     FailureForecast,
     FirstFailureBounds,
     ImportanceTable,
+    ItemAvailability,
     Lever,
     MaintenanceEffect,
     MaintenancePlan,
@@ -215,6 +217,7 @@ from repyability.rbd.results import (
     TotalCostAllocation,
     UncertaintyImportance,
     UncertaintyResult,
+    UpAndDownTimes,
     UpDownImportance,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
@@ -321,6 +324,9 @@ __all__ = [
     "AvailabilityContract",
     "ValueSchedule",
     "MaintenanceEffect",
+    "AvailabilityKinds",
+    "ItemAvailability",
+    "UpAndDownTimes",
     "PlanVsActual",
     "EventsByWindow",
     "CostByWindow",

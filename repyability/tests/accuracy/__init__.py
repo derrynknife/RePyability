@@ -11,6 +11,7 @@ import importlib
 #: The modules of problems. A new one is added here.
 FAMILIES = (
     "any_life",
+    "availability_kinds",
     "by_age",
     "design",
     "diagrams",

@@ -67,6 +67,9 @@ SOJOURN, MOVE, MARKOV_START = 15, 16, 17
 #: The uniform that decides whether a component called on at 0 starts (a
 #: state's ``start_probability``, see ``_starts``): one per simulation.
 CALLED = 18
+#: The delay before each repair of a component with one of its own (a
+#: spec's ``"repair_delay"``), drawn beside the repair (``Spec.before``).
+REPAIR_DELAY = 20
 #: The kind of each cost that can be a distribution, by its cost key.
 COST_KINDS = {
     "repair_cost": 3,
@@ -132,13 +135,16 @@ def cost_sampler(cost) -> Callable[[np.ndarray], np.ndarray]:
 class Spec:
     """One stream of a run: its name (the place and the kind of quantity),
     the function from uniforms to draws, the rows of its first chunk and
-    the width of its blocks."""
+    the width of its blocks. With ``before``, the stream of a time that
+    comes first (the delay before a repair), each of its draws is that
+    one's, at the same place, and then its own: their sum."""
 
     path: tuple
     kind: int
     sampler: Callable[[np.ndarray], np.ndarray]
     rows: int
     width: int
+    before: Optional["Spec"] = None
 
     @property
     def name(self) -> Name:
@@ -187,7 +193,8 @@ class Block:
     antithetic pairs), extended a chunk of rows at a time. ``values`` holds
     a row per simulation, ``values[j, k]`` being simulation ``j``'s
     ``k``-th draw (with pairs, a pair's first simulation and then its
-    second, in turn)."""
+    second, in turn). For a stream with a time ``before`` its own, each
+    value has the block of that stream's (``before``) added to it."""
 
     __slots__ = (
         "_key",
@@ -196,14 +203,23 @@ class Block:
         "_antithetic",
         "chunks",
         "values",
+        "before",
     )
 
-    def __init__(self, key, spec: Spec, index: int, antithetic: bool):
+    def __init__(
+        self,
+        key,
+        spec: Spec,
+        index: int,
+        antithetic: bool,
+        before: Optional["Block"] = None,
+    ):
         self._key = key
         first = index * spec.width
         self._counters = np.arange(first, first + spec.width, dtype=np.uint64)
         self._spec = spec
         self._antithetic = antithetic
+        self.before = before
         self.chunks = 0
         self.values = np.empty((0, 0))
         self.extend()
@@ -223,6 +239,10 @@ class Block:
             chunk[1::2] = _values(spec.sampler, 1.0 - u).reshape(width, rows)
         else:
             chunk = draws
+        if self.before is not None:
+            if self.before.chunks == self.chunks:
+                self.before.extend()
+            chunk = chunk + self.before.values[:, done:]
         if self.chunks:
             chunk = np.concatenate((self.values, chunk), axis=1)
         self.values = np.ascontiguousarray(chunk)
@@ -248,7 +268,10 @@ class Plan:
         found = self._keys.get(spec.name)
         if found is None:
             found = self._keys[spec.name] = key(self.entropy, spec)
-        return Block(found, spec, index, self.antithetic)
+        before = (
+            None if spec.before is None else self.block(spec.before, index)
+        )
+        return Block(found, spec, index, self.antithetic, before)
 
 
 def replication_seed(entropy, replication: int) -> np.ndarray:
@@ -388,6 +411,11 @@ class Stream:
             self._column = block.values[self._j].tolist()  # type: ignore
         self._k = k + 1
         return self._column[k]
+
+    def before(self) -> float:
+        """How much of the last draw came first (``Spec.before``)."""
+        first = self._block.before  # type: ignore[union-attr]
+        return float(first.values[self._j, self._k - 1])  # type: ignore
 
     def _start(self) -> None:
         replication = self._replication = self._run.replication

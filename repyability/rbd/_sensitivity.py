@@ -212,9 +212,20 @@ def _spec_levers(spec: dict) -> List[tuple]:
     """``(name, value, set, discrete, bounds)`` for each lever of a
     component's spec dict, ``set(v)`` giving the spec with it at ``v``."""
     out: List[tuple] = []
-    for key in ("reliability", "repairability"):
+    for key in ("reliability", "repairability", "repair_delay"):
         model = spec.get(key)
         if model is None or isinstance(model, str):
+            continue
+        if key == "repair_delay" and is_number(model):
+            # A fixed delay, given as its length.
+
+            def moved_delay(v):
+                return {**spec, "repair_delay": v}
+
+            delay = float(model)
+            out.append(
+                (key, delay, moved_delay, False, (0.0, math.inf), delay)
+            )
             continue
         if key == "reliability" and spec.get("covariates") is not None:
             # A regression run on a covariate schedule: its parameters

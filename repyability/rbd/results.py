@@ -2139,6 +2139,120 @@ class ExpectedCost(_ResultMapping):
         return float(rate) if np.ndim(rate) == 0 else rate
 
 
+@dataclass(frozen=True)
+class UpAndDownTimes(_ResultMapping):
+    """An item's availability of one kind and the times it is made of: held
+    by [`ItemAvailability`][repyability.ItemAvailability].
+
+    An *outage* is a time down that the kind counts: a failure's repair,
+    and, but for the inherent availability, planned work that takes time.
+    ``availability`` is ``mean_up_time / (mean_up_time + mean_down_time)``.
+
+    Attributes
+    ----------
+    availability : float
+        The long-run share of the time it is up.
+    unavailability : float
+        The long-run share of the time it is down, worked out as itself, so
+        that a small one keeps its precision.
+    mean_up_time : float
+        The mean time up between two outages: infinite if there are none.
+    mean_down_time : float
+        The mean length of an outage: 0 if there are none.
+    """
+
+    availability: float
+    unavailability: float
+    mean_up_time: float
+    mean_down_time: float
+
+
+@dataclass(frozen=True)
+class ItemAvailability(_ResultMapping):
+    """The three availabilities of one item, the system or a component:
+    held by [`AvailabilityKinds`][repyability.AvailabilityKinds], whose
+    ``definitions`` say what each is.
+
+    Attributes
+    ----------
+    inherent : UpAndDownTimes
+        With its repairs its only downtime.
+    achieved : UpAndDownTimes
+        With its repairs and its planned work.
+    operational : UpAndDownTimes
+        With all its downtime: those, and what they wait for.
+    """
+
+    inherent: UpAndDownTimes
+    achieved: UpAndDownTimes
+    operational: UpAndDownTimes
+
+
+@dataclass(frozen=True)
+class AvailabilityKinds(_ResultMapping):
+    """A diagram's long-run availability by its named kinds, each with the
+    up and down times it is made of: returned by
+    [`RepairableRBD.availability_kinds`][repyability.RepairableRBD.availability_kinds].
+
+    The three count more and more of the downtime: *inherent*, the repairs
+    alone; *achieved*, the planned work too; *operational*, everything a
+    job waits for before work on it starts as well (a component's own
+    ``"repair_delay"``, a crew, the test that finds a hidden failure).
+
+    Attributes
+    ----------
+    system : ItemAvailability
+        The system's three, each from its structure over its components'
+        of that kind.
+    nodes : dict
+        Each component's three.
+    definitions : dict
+        ``{kind: definition}`` for ``"inherent"``, ``"achieved"`` and
+        ``"operational"``: what each is, and where it is defined.
+
+    Examples
+    --------
+    A worked case of the US Department of Defense's primer on reliability,
+    availability and maintainability (DoD 3235.1-H, 1982, Case Study 4-2):
+    50 hours of operation between failures, half an hour to repair one,
+    about 20 hours of delay before each repair, and 10 hours of planned
+    work per 1,000 hours of operation (done here at the age of 50 ln 21
+    hours, which is reached once in that time):
+
+    >>> import math
+    >>> import surpyval as surv
+    >>> from repyability import RepairableRBD
+    >>> system = RepairableRBD(
+    ...     [("s", "a"), ("a", "t")],
+    ...     {
+    ...         "a": {
+    ...             "reliability": surv.Exponential.from_params([1 / 50]),
+    ...             "repairability": surv.ExactEventTime.from_params([0.5]),
+    ...             "repair_delay": 20.0,
+    ...             "preventive": {
+    ...                 "interval": 50 * math.log(21),
+    ...                 "duration": 10.0,
+    ...             },
+    ...         }
+    ...     },
+    ... )
+    >>> kinds = system.availability_kinds()
+    >>> round(kinds.system.inherent.availability, 2)
+    0.99
+    >>> round(kinds.system.achieved.availability, 2)
+    0.98
+    >>> round(kinds.system.operational.availability, 3)
+    0.704
+    >>> outage = kinds.nodes["a"].operational
+    >>> round(outage.mean_up_time, 2), round(outage.mean_down_time, 2)
+    (47.62, 20.0)
+    """
+
+    system: ItemAvailability
+    nodes: Dict[Hashable, ItemAvailability]
+    definitions: Dict[str, str]
+
+
 @dataclass
 class MaintenanceEffect(_ResultMapping):
     """What a diagram's planned work does: how much of its downtime and
