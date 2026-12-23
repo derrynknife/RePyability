@@ -191,7 +191,7 @@ FAR = 36_000
 def on_dates(mean, every):
     """The last time to ask of units with work every so often: a hundred
     mean lives, or as many dates as are worked out in good time."""
-    return min(100 * mean, 1000 * every)
+    return min(100 * mean, 300 * every)
 
 
 def drawn_times(rng, longest, steps):
@@ -303,7 +303,10 @@ def units_replaced_on_condition(rng):
         age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
         k = int(rng.integers(2, 5))
         units[name] = Unit(
-            Stages(((1.0, k, k / (mean * np.exp(rng.uniform(-0.5, 0.5)))),)),
+            Stages(
+                ((1.0, k, k / (mean * np.exp(rng.uniform(-0.5, 0.5)))),),
+                at_once=rng.uniform(0.01, 0.5) if rng.random() < 0.3 else 0.0,
+            ),
             a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
             on_condition=(every, age + (age % every == 0), time),
         )

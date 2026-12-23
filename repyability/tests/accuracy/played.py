@@ -426,7 +426,12 @@ def crews_and_shocks(rng):
             return any(path <= up for path in paths)
         return "c" in up and ("a" in up or "b" in up)
 
-    rbd = RepairableRBD(edges, specs(lives, repairs), k=dict(votes), **options)
+    rbd = RepairableRBD(
+        edges,
+        specs(lives, repairs) | dict.fromkeys(votes, PerfectReliability),
+        k=dict(votes),
+        **options,
+    )
     played = Crews(lives, repairs, works, crews, rate, p)
     until = float(max(means.values()) * rng.uniform(1, 5))
     return held(rng, rbd, played, until, names)
