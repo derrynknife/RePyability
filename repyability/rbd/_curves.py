@@ -837,14 +837,16 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
-        # (As far as the operating time by then, and what is due at it.)
+        # (As far as the operating time by then, and what is due at it. With
+        # its counts whatever is asked, as it is read beside its events: see
+        # TimeChangedCurve._own.)
         ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
             max(ran, 1e-12 * horizon),
-            counts,
+            True,
             degrading,
             stages,
             start,
