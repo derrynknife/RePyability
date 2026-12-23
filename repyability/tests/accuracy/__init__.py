@@ -34,6 +34,7 @@ FAMILIES = (
     "shared",
     "single_parts",
     "spares",
+    "standby_pairs",
     "system_results",
     "unrepaired_designs",
 )

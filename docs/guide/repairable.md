@@ -1556,9 +1556,15 @@ the pair is up 0.9910.)
   the pair above is up 0.97116 of its first 2,500 h and has failed 0.3365
   times by then (20,000 runs: 0.97092, -0.6 standard errors, and 0.3388,
   +0.6).
+  With a crew each it is followed over time as well, with a switch that can
+  fail or not: from one start of a unit to the next, by how long the other
+  has left of its repair (within 0.1% of each value; it warns where it
+  cannot). The pair above, with a sure switch, is then up 0.99434 of its
+  first 2,500 h and has failed 0.1261 times by then (100,000 runs: 0.99441,
+  +1.1 standard errors, and 0.1263, +0.2). A life or a repair of a fixed
+  length is not taken over time.
   More units, a warm pair with both units repaired at once and a switch
-  that can fail, and over time any warm spare or both units repaired at
-  once, are simulated, for now.
+  that can fail, and over time any warm spare, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 

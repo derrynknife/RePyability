@@ -121,6 +121,7 @@ Not yet single:
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
 
 ## How a use case is added
 
@@ -6770,3 +6771,41 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-205: "We are starting up with a new pump and a new spare on the shelf, and a fitter for each if both go. How much flow do we lose in the first year?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a cold
+  `"standby"` pair with no `repair_crews` limit.
+- **Who asks, and why.** Whoever plans the first year of a new line. The
+  long run says 8 hours down in 1,000, but a new pair does not fail in its
+  first months, and the first failures then come together.
+- **What they know.** The pump's life and its repair time, fitted, of any
+  shape; whether the changeover can fail; that two repairs can go on at once.
+- **What they want back.** The chance of no flow at a time, the share of
+  the year without flow, the stops and the repairs to pay for.
+- **How it is solved.** The pair starts afresh each time a pump fails with
+  the other ready (`_standby_cycle`'s renewal equation). Between two such
+  times both may be in repair by turns: that part is followed from one start
+  of a pump to the next, by the time the other has left of its repair
+  (`_standby_both_cycle`). The rest of the equation is the one that is used
+  for one repair at a time.
+- **Today** (by hand). A pump that fails every 1,000 h at a steady rate,
+  repaired in 100 h on average at a steady rate, 50 h after the start: two
+  failures in turn are due by then with the chance `1 - e^-x (1 + x)`, `x =
+  0.05`, 0.00121; less those already repaired. The chain of three states
+  gives 0.00075. In the long run the pair is down for `r^2 / 2 / (1 + r +
+  r^2 / 2)`, `r = 0.1`: 0.00452, six times as
+  often as at 50 h.
+- **Checks.** `test_standby_both_window.py`: the chain of steady rates, from
+  minutes to 100 lives; two lives in turn by hand, before any repair is over;
+  the simulation; the long run. `accuracy/standby_pairs.py`: random pairs
+  whose lives and repairs are up to 60 stages, some dead on arrival or never
+  failing, their switch failing or not, against every state followed.
+- **Learned / open questions.**
+  - Following the time a repair has *left* loses no digits where a repair is
+    long; the time it has run so far did.
+  - The chance that a cycle ends must not be cut off at 0 where rounding
+    takes it just below: a share of 0.00006 a cycle grew to 0.8% in 90
+    lives.
+  - A fixed life or repair time is refused (its failures fall at exact
+    times), and simulated.

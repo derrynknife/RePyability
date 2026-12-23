@@ -1273,7 +1273,7 @@ def _standby_cycle_blocker(
     has no long-run values from its cycle (``_standby_cycle``, or
     ``_standby_both`` with both units repaired at once), as the refusal's
     message, or None. With ``over_time``, why it has no values over time
-    from its cycle's renewal equation (one repair at a time alone)."""
+    from its cycle's renewal equation."""
     from repyability.rbd import _standby_cycle
     from repyability.rbd._covariate_schedule import ClockLife
 
@@ -1306,13 +1306,8 @@ def _standby_cycle_blocker(
         for m in (component.reliability, component.time_to_replace)
     ):
         reason = "its life or repair is not a distribution of times"
-    if reason is None and over_time and _standby_crews(rbd) != 1:
-        reason = (
-            "both units can be repaired at once (one repair at a time, "
-            "repair_crews=1, is followed over time)"
-        )
-    if reason is None and (warm or _standby_crews(rbd) == 1):
-        # Those with both units of a cold pair repaired at once need none.
+    if reason is None and (over_time or warm or _standby_crews(rbd) == 1):
+        # The long run of a cold pair both repaired at once needs none.
         if not has_density(component.reliability):
             reason = "its life is a fixed time (it has no density)"
         elif over_time and not has_density(component.time_to_replace):
@@ -1324,7 +1319,7 @@ def _standby_cycle_blocker(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "values over time come from a Markov chain of its units, "
             "which needs their lives and repair times exponential, or (a "
-            "cold standby pair, one needed, one repair at a time) from "
+            "cold standby pair, one needed) from "
             f"its cycle's renewal equation; {reason}: "
             "simulate it with availability() or cost()."
         )
