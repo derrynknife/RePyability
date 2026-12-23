@@ -43,7 +43,7 @@ from repyability.utils.checks import (
 )
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
-from . import _ccf_modules
+from . import _barlow_proschan, _ccf_modules
 from . import _montecarlo as montecarlo
 from . import _paired, _sensitivity
 from . import capacity as _capacity
@@ -53,13 +53,12 @@ from ._degradation import check_life, is_degradation
 from ._importances import with_importances
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
 from ._measures import (
-    barlow_proschan,
+    SystemValues,
     cumulative_hazard,
     density,
     density_by_differences,
     difference_steps,
     invert_reliability,
-    life_end,
     model_scale,
     rate_parts,
 )
@@ -5456,19 +5455,14 @@ class NonRepairableRBD(RBD):
                 ),
             ),
         )
-        densities = r.refusal(
-            lambda: self._require_varying_lifetimes(
-                "lifetimes, so no failure density over time to share out"
-            )
-        )
+        failures = r.refusal(self._require_failures)
         out["barlow_proschan_importance"] = (
-            r.refused(densities)
-            if densities
+            r.refused(failures)
+            if failures
             else built(
                 r.NUMERICAL,
-                "Each node's part of the system's failure density (see "
-                "reliability_rate), integrated over time by adaptive "
-                "Gauss-Legendre quadrature (to about 1e-9).",
+                "Each node's Birnbaum importance, integrated against its "
+                "own failures over time.",
             )
         )
         out["parameter_sensitivity"] = built(
@@ -6440,12 +6434,19 @@ class NonRepairableRBD(RBD):
     ) -> None:
         """Raise if every node is a fixed probability: the system then fails
         at the start or never, so it has no lifetimes (no ``what``: none to
-        average, no failure density over time)."""
+        average, no failures over time)."""
         if self.is_fixed:
             raise Refused(
                 "System reliability does not vary with time (all nodes are "
                 f"fixed-probability): the system has no {what}."
             )
+
+    def _require_failures(self) -> None:
+        """Raise if no node fails as time goes on, so that none can bring
+        the system down."""
+        self._require_varying_lifetimes(
+            "lifetimes, so no failures over time to share out"
+        )
 
     def _require_lifetimes(self) -> None:
         """Raise unless the system's exact mean lifetime is defined: its
@@ -9267,16 +9268,24 @@ class NonRepairableRBD(RBD):
 
         A node's failure fails the system when the node is critical then,
         so the probability that the system has failed by ``x``, through
-        node ``i``, is ``integral_0^x I_B^i(t) f_i(t) dt``: the
-        node's part of the system's failure density
-        (``reliability_rate``), integrated. Its share of the sum over the
-        nodes, the system's unreliability by ``x``, is the node's
-        importance; the shares add up to 1. With ``x`` left out the
-        integrals run over the whole life. A common-cause group's part is
-        its members' together, under the tuple of their names.
+        node ``i``, is ``integral_0^x I_B^i(t) dF_i(t)``: its Birnbaum
+        importance integrated against its own failures, ``F_i`` its
+        probability of having failed (which is its part of the system's
+        failure density, ``reliability_rate``, integrated over time). Its
+        share of the sum over the nodes, the probability that the system
+        fails after 0 and by ``x``, is the node's importance; the shares
+        add up to 1. With ``x`` left out the integrals run over the whole
+        life. A common-cause group's part is its members' together, under
+        the tuple of their names.
 
-        The integrals are by adaptive Gauss-Legendre quadrature, as
-        ``mean`` integrates the reliability, to about ``1e-9``, relative.
+        What has failed at 0 already (units dead on arrival, a node of a
+        fixed probability) is in no node's part. Nodes that fail at one and
+        the same time, as two lives of exactly 30 do, share what their
+        failures do then as if each came on gradually, in step.
+
+        The integrals are numerical and need no density: a life may start
+        with an infinite failure rate (a Weibull life of a shape below 1)
+        or end at a fixed time.
 
         Parameters
         ----------
@@ -9318,24 +9327,47 @@ class NonRepairableRBD(RBD):
         >>> {node: round(share, 6) for node, share in shares.items()}
         {'a': 0.25, 'b': 0.75}
         """
-        self._require_varying_lifetimes(
-            "lifetimes, so no failure density over time to share out"
-        )
-        return barlow_proschan(
-            lambda t: self._rate_parts(t, working_nodes, broken_nodes),
-            self.reliabilities.values(),
-            x,
-            lambda knots: self._life_end(knots, working_nodes, broken_nodes),
+        self._require_failures()
+        return _barlow_proschan.shares(
+            self._system_values(working_nodes, broken_nodes), x
         )
 
-    def _life_end(
-        self, knots: np.ndarray, working_nodes, broken_nodes
-    ) -> float:
-        """A time by which what is left of the system's failures is
-        negligible: its reliability within ``1e-14`` of what it never
-        loses (see ``_measures.life_end``)."""
-        return life_end(
-            lambda t: self._sf_and_ff(t, working_nodes, broken_nodes)[0], knots
+    def _system_values(self, working_nodes, broken_nodes) -> SystemValues:
+        """What the measures over time need of the diagram, with nodes held
+        working and failed (after checking them) and without its perfect
+        junctions."""
+        working, broken = self._held_nodes(working_nodes, broken_nodes)
+        junctions = self._junctions()
+
+        def system(p, q) -> Tuple[np.ndarray, np.ndarray]:
+            if self.ccf_groups:
+                return self._ccf_system_pair(p, q, working, broken)
+            works, fails = self._system_probabilities(p, q)
+            assert works is not None  # asked for
+            return works, fails
+
+        def importances(p, q) -> Tuple[dict, np.ndarray, np.ndarray]:
+            if self.ccf_groups:
+                found = self._ccf_measure_at("birnbaum", p, q, working, broken)
+                works, fails = system(p, q)
+            else:
+                found, works, fails, _, _ = self._importances(p, q)
+            return (
+                {n: v for n, v in found.items() if n not in junctions},
+                works,
+                fails,
+            )
+
+        return SystemValues(
+            {
+                node: model
+                for node, model in self.reliabilities.items()
+                if node not in junctions | working | broken
+            },
+            lambda t: self._importance_inputs(t, working, broken),
+            system,
+            importances,
+            tuple(tuple(group.members) for group in self.ccf_groups),
         )
 
 

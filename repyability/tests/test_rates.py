@@ -22,9 +22,10 @@ from repyability import (
     Network,
     NodeState,
     NonRepairableRBD,
+    RegressionNode,
     RepairableRBD,
 )
-from repyability.rbd import _crews, _curves, _rates
+from repyability.rbd import _barlow_proschan, _crews, _curves, _rates
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 
@@ -187,37 +188,212 @@ def series_with(life, rate):
     )
 
 
-@pytest.mark.parametrize("offset", [None, 10.0, 1000.0])
-@pytest.mark.parametrize("shape", [0.4, 0.5, 0.9])
+@pytest.mark.parametrize("offset", [None, 1.0, 1000.0])
+@pytest.mark.parametrize("shape", [1 / 9, 0.4, 0.5, 0.9])
 def test_barlow_proschan_of_a_density_infinite_where_it_starts(shape, offset):
     # A gamma life T of shape under 1 fails first with probability
-    # E[exp(-r T)], r the other part's rate.
+    # E[exp(-r T)], r the other part's rate. Of a ninth, a spread of 3, 1.4%
+    # of the units fail before the next time a float can hold after 1000.
     rate, r = shape * 1e-3, 1e-3
     life = surv.Gamma.from_params([shape, rate], gamma=offset)
     right = (rate / (rate + r)) ** shape * np.exp(-r * (offset or 0.0))
     for system in series_with(life, r):
-        shares = system.barlow_proschan_importance()
-        assert shares["a"] == pytest.approx(right, rel=1e-6)
-        assert shares["b"] == pytest.approx(1 - right, rel=1e-6)
-
-
-def test_a_life_that_barlow_proschan_cannot_see_the_whole_of():
-    # A shape far under 1: from an offset, a part of its failures come
-    # before the next time a float can hold, and it says so.
-    shape, rate, r = 0.111, 1.11e-4, 1e-3
-    right = (rate / (rate + r)) ** shape
-    life = surv.Gamma.from_params([shape, rate], gamma=1000.0)
-    for system in series_with(life, r):
-        with pytest.warns(UserWarning, match="chance of 1.4%") as caught:
-            shares = system.barlow_proschan_importance()
-        assert caught[0].filename == __file__
-        assert shares["a"] == pytest.approx(right * np.exp(-1.0), rel=0.02)
-    # From 0 it is seen whole.
-    for system in series_with(surv.Gamma.from_params([shape, rate]), r):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             shares = system.barlow_proschan_importance()
+        assert shares["a"] == pytest.approx(right, rel=2e-9)
+        assert shares["b"] == pytest.approx(1 - right, rel=2e-9)
+
+
+@pytest.mark.parametrize(
+    "shape, right", [(0.9, 0.5244093444612117), (0.7, 0.577076364995802)]
+)
+def test_barlow_proschan_by_a_time_of_a_density_infinite_at_0(shape, right):
+    # The Weibull's part over the sum by 500, both parts' integrals by mpmath
+    # at 30 digits.
+    for system in series_with(W([1000.0, shape]), 1e-3):
+        shares = system.barlow_proschan_importance(500.0)
         assert shares["a"] == pytest.approx(right, rel=1e-9)
+        assert shares["b"] == pytest.approx(1 - right, rel=1e-9)
+
+
+def test_barlow_proschan_of_a_life_that_ends_at_a_fixed_time():
+    # It brings the system down if the other part lasts to 30.
+    right = np.exp(-0.02 * 30.0)
+    for system in series_with(surv.ExactEventTime.from_params(30.0), 0.02):
+        shares = system.barlow_proschan_importance()
+        assert shares["a"] == pytest.approx(right, rel=1e-12)
+        assert shares["b"] == pytest.approx(1 - right, rel=1e-12)
+        by = system.barlow_proschan_importance([29.9, 30.0])
+        np.testing.assert_allclose(by["a"], [0.0, right], rtol=1e-12)
+
+
+def test_parts_that_fail_at_one_and_the_same_time_share_what_they_do():
+    names = "abc"
+    rbd = NonRepairableRBD(
+        [("s", n) for n in names]
+        + [(n, "v") for n in names]
+        + [("v", "x"), ("x", "t")],
+        {**{n: surv.ExactEventTime.from_params(30.0) for n in names}}
+        | {"v": E([0.01]), "x": E([0.02])},
+        k={"v": 2},
+    )
+    shares = rbd.barlow_proschan_importance()
+    last = np.exp(-0.03 * 30.0)
+    for n in names:
+        assert shares[n] == pytest.approx(last / 3, rel=1e-9)
+    assert shares["v"] == pytest.approx((1 - last) / 3, rel=1e-9)
+    assert shares["x"] == pytest.approx((1 - last) * 2 / 3, rel=1e-9)
+
+
+@pytest.mark.parametrize("n", [10, 1000])
+def test_barlow_proschan_of_failures_at_the_times_in_the_data(n):
+    # A Kaplan-Meier fit fails 1/n of the units at each of n times; the
+    # other part fails at the rate r in between.
+    times, r = np.arange(1.0, n + 1.0), 2.0 / n
+    first = np.exp(-r * times).sum() / n
+    before = np.exp(-r * np.append(0.0, times))
+    other = np.sum((1.0 - np.arange(n) / n) * (before[:-1] - before[1:]))
+    right = first / (first + other)
+    life = surv.KaplanMeier.fit(times)
+    _, tree, network = series_with(E([1.0]), r)
+    tree = FaultTree(tree.gates, {**tree.events, "a": life})
+    network = Network(
+        {"a": ("s", "m", life), "b": ("m", "t", E([r]))}, "s", "t"
+    )
+    for system in (tree, network):
+        shares = system.barlow_proschan_importance()
+        assert shares["a"] == pytest.approx(right, rel=1e-12)
+    # Two of them, the second's failures half a step after the first's, and
+    # both needed: the one to fail last brings it about.
+    late = surv.KaplanMeier.fit(times + 0.5)
+    both = FaultTree({"top": ("and", ["a", "b"])}, {"a": life, "b": late})
+    shares = both.barlow_proschan_importance()
+    assert shares["a"] == pytest.approx((n - 1) / (2 * n), rel=1e-12)
+
+
+def test_units_dead_on_arrival_have_no_part():
+    # Two in parallel, a share of each dead at 0: a brings the system down
+    # if it is alive at 0 and fails after b, which may be dead at 0.
+    dead, rates = {"a": 0.3, "b": 0.05}, {"a": 0.3, "b": 0.1}
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {n: E([rates[n]], f0=dead[n]) for n in "ab"},
+    )
+    parts = {
+        n: (1 - dead[n]) * (1 - (1 - dead[m]) * rates[n] / sum(rates.values()))
+        for n, m in ("ab", "ba")
+    }
+    shares = rbd.barlow_proschan_importance()
+    for n, part in parts.items():
+        assert shares[n] == pytest.approx(part / sum(parts.values()), rel=1e-9)
+    # Held, a node brings nothing down.
+    assert rbd.barlow_proschan_importance(broken_nodes=["b"]) == {
+        "a": 1.0,
+        "b": 0.0,
+    }
+    held = rbd.barlow_proschan_importance(working_nodes=["b"])
+    assert all(np.isnan(share) for share in held.values())
+
+
+@pytest.mark.parametrize("offset", [0.0, 1000.0])
+def test_barlow_proschan_of_a_common_cause_group_at_an_offset(offset):
+    # Two exponential units beside each other, a tenth of their failure rate
+    # shared, then an exponential valve, all from the offset: the pair works
+    # with probability 2 exp(-1.9 r t) - exp(-2.8 r t).
+    r, v = 0.01, 0.004
+    unit = E([r], gamma=offset) if offset else E([r])
+    valve = E([v], gamma=offset) if offset else E([v])
+    rbd = NonRepairableRBD(
+        PAIR_THEN_C,
+        {"a": unit, "b": unit, "c": valve},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))],
+    )
+    c = 0.1 * r
+    right = 2 * v / (v + c + 0.9 * r) - v / (v + c + 1.8 * r)
+    shares = rbd.barlow_proschan_importance()
+    assert shares["c"] == pytest.approx(right, rel=1e-9)
+    assert shares["a", "b"] == pytest.approx(1 - right, rel=1e-9)
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1.0, 1e6])
+def test_barlow_proschan_early_in_life_asked_with_late(unit):
+    # Two in parallel whose chances of failing grow as t^12 and t^6: early on
+    # (1e-36 and 1e-18 here) the first fails last 12 times in 18. Asked for
+    # with the whole life's, the early shares are as close.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": W([100.0 * unit, 12.0]), "b": W([100.0 * unit, 6.0])},
+    )
+    shares = rbd.barlow_proschan_importance([0.1 * unit, 1000.0 * unit])
+    np.testing.assert_allclose(shares["a"][0], 2 / 3, rtol=1e-10)
+    np.testing.assert_allclose(shares["b"][0], 1 / 3, rtol=1e-10)
+    alone = rbd.barlow_proschan_importance()
+    assert shares["a"][1] == pytest.approx(alone["a"], rel=1e-9)
+
+
+def test_barlow_proschan_of_lives_whose_load_changes():
+    # Exponential lives in series, a's load going down and b's up at 1. No
+    # quantiles of theirs are known: the integral has the time 1 alone, and
+    # goes on until both have failed.
+    rng = np.random.default_rng(7)
+    load = np.repeat([1.0, 2.0], 40)
+    lifetimes = 100.0 * rng.weibull(1.5, load.size) / load**2
+    model = surv.ExponentialPH.fit(lifetimes, Z=load[:, None])
+    low, high = (
+        float(model.Hf(np.ones(1), np.array([[at]]))[0]) for at in (1.0, 2.0)
+    )
+
+    def under(first, then):
+        changes = surv.StepSchedule.from_changepoints(
+            [0.0, 1.0], [[first], [then]]
+        )
+        return RegressionNode(model, schedule=changes)
+
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": under(2.0, 1.0), "b": under(1.0, 2.0)},
+    )
+    left = np.exp(-(low + high))
+    right = (high * (1.0 - left) + low * left) / (low + high)
+    shares = rbd.barlow_proschan_importance()
+    assert shares["a"] == pytest.approx(right, rel=1e-9)
+    assert shares["b"] == pytest.approx(1.0 - right, rel=1e-9)
+
+
+def test_lives_of_a_user_s_own_that_go_in_steps():
+    # Each part fails at one of ten times, as likely at each, and its
+    # reliability alone says so. At the same ten times the two share alike.
+    # With the second's each the next number after the first's, the first
+    # fails first 55 times in 100: at an earlier time of the ten, or at the
+    # same one.
+    class Steps:
+        def __init__(self, times):
+            self.times = np.sort(times)
+
+        def sf(self, x):
+            failed = np.searchsorted(self.times, x, side="right")
+            return 1.0 - failed / len(self.times)
+
+    def shares(first, second):
+        rbd = NonRepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {"a": Steps(first), "b": Steps(second)},
+        )
+        return rbd.barlow_proschan_importance()["a"]
+
+    times = np.random.default_rng(3).uniform(1.0, 100.0, 10)
+    assert shares(times, times) == pytest.approx(0.5, rel=1e-9)
+    later = np.nextafter(times, np.inf)
+    assert shares(times, later) == pytest.approx(0.55, rel=1e-9)
+
+
+def test_barlow_proschan_says_where_it_falls_short(monkeypatch):
+    monkeypatch.setattr(_barlow_proschan, "MOST", 8)
+    rbd = NonRepairableRBD(BRIDGE, lives())
+    with pytest.warns(RuntimeWarning, match="target accuracy") as caught:
+        rbd.barlow_proschan_importance()
+    assert caught[0].filename == __file__
 
 
 def test_shapes_and_a_system_that_has_not_failed():

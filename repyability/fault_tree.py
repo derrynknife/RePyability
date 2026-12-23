@@ -89,6 +89,7 @@ from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:  # pragma: no cover
+    from repyability.rbd._measures import SystemValues
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
     from repyability.rbd.repairable_rbd import RepairableRBD
     from repyability.rbd.results import (
@@ -1199,33 +1200,19 @@ class FaultTree:
     ) -> None:
         """Raise if every event is a probability: the top event then
         occurs at the start or never, so the system has no lifetimes (no
-        ``what``: none to average, no failure density over time)."""
+        ``what``: none to average, no failures over time)."""
         if self.is_fixed:
             raise Refused(
                 "The top event probability does not vary with time (every "
                 f"event is a fixed probability): the system has no {what}."
             )
 
-    def _require_densities(self) -> None:
-        """Raise unless the events give a failure density over time to share
-        out: some event's probability must vary with time, and none be a
-        non-parametric fit, whose failures are all at the times in its
-        data."""
-        from repyability.rbd._model_utils import nonparametric_nodes
-
+    def _require_failures(self) -> None:
+        """Raise if no event occurs as time goes on, so that none can bring
+        the top event about."""
         self._require_varying_lifetimes(
-            "lifetimes, so no failure density over time to share out"
+            "lifetimes, so no failures over time to share out"
         )
-        in_steps = nonparametric_nodes(self.events)
-        if in_steps:
-            raise NotImplementedError(
-                "barlow_proschan_importance() shares out the events' failure "
-                f"densities, and event(s) {in_steps} have none: a "
-                "non-parametric fit (Kaplan-Meier or similar) puts every "
-                "failure at a time in its data. Fit a parametric "
-                "distribution in surpyval (e.g. surpyval.Weibull.fit(times)) "
-                "and use that."
-            )
 
     def _require_lifetimes(self) -> None:
         """Raise unless the exact mean time to the top event is defined:
@@ -3421,11 +3408,59 @@ class FaultTree:
             _, _, occurred, not_occurred, _, _, _ = self._conditioned(times)
             return {e: occurred[e] - not_occurred[e] for e in self.events}
         p, q = self._event_probabilities(times)
-        _, _, waits = self._decomposition.value_and_gradient(
-            p, q, shape=len(times)
+        return self._waits(p, q, len(times))[0]
+
+    def _waits(
+        self, p: dict, q: dict, size: int
+    ) -> Tuple[Dict[Hashable, np.ndarray], np.ndarray, np.ndarray]:
+        """The probability that the top event waits for each event alone, of
+        independent events in a tree with no NOT gates, and the top event's
+        probabilities of not having occurred and of having."""
+        works, fails, waits = self._decomposition.value_and_gradient(
+            p, q, shape=size
         )
-        none = np.zeros(len(times))
-        return {e: none + waits.get(e, none) for e in self.events}
+        none = np.zeros(size)
+        return (
+            {e: none + waits.get(e, none) for e in self.events},
+            none + works,
+            none + fails,
+        )
+
+    def _system_values(self) -> "SystemValues":
+        """What the measures over time need of the tree (see
+        ``NonRepairableRBD._system_values``)."""
+        from repyability.rbd._measures import SystemValues, gained
+
+        def system(p, q) -> Tuple[np.ndarray, np.ndarray]:
+            size = len(next(iter(p.values())))
+            if self.ccf_groups:
+                pair = self._evaluation(p, q, size).system()
+            else:
+                pair = self._decomposition.probabilities(
+                    p, q, shape=size, works=True, fails=True
+                )
+            works, fails = (np.zeros(size) + value for value in pair)
+            return works, fails
+
+        def importances(p, q) -> Tuple[dict, np.ndarray, np.ndarray]:
+            size = len(next(iter(p.values())))
+            if not self.ccf_groups:
+                return self._waits(p, q, size)
+            evaluation = self._evaluation(p, q, size)
+            found = {}
+            for e in self.events:
+                given = evaluation.given((e,))
+                (_, *before), (_, *after) = given[True,], given[False,]
+                found[e] = gained(before, after)
+            return found, *system(p, q)
+
+        return SystemValues(
+            {e: m for e, m in self.events.items() if not isinstance(m, float)},
+            self._event_probabilities,
+            system,
+            importances,
+            tuple(tuple(group.members) for group in self.ccf_groups),
+        )
 
     def criticality_importance(
         self, t: Optional[ArrayLike] = None, kind: str = "failure"
@@ -3962,17 +3997,16 @@ class FaultTree:
 
         An event's occurring causes the top event when the event is
         critical then, so the probability that the top event has occurred
-        by ``t`` through event ``e`` is ``integral_0^t I_B^e(s) f_e(s)
-        ds``, its Birnbaum importance times its model's density, and its
-        share of the sum over the events is its importance: the shares add
-        up to 1. A common-cause group's part is its members' together,
-        under the tuple of their names (the top event probability's change
-        with the members' lives moved on, by differences). The integrals
-        are by adaptive quadrature to about ``1e-9``, as
-        ``NonRepairableRBD.barlow_proschan_importance`` works out the
-        diagram's. An event given as a probability has no density, so no
-        share; with every event one, the top event occurs at the start or
-        never, and the measure is refused.
+        by ``t`` through event ``e`` is ``integral_0^t I_B^e(s) dF_e(s)``,
+        its Birnbaum importance integrated (numerically) against its
+        occurring, ``F_e`` its probability of having occurred. Its share of
+        the sum over the events is its importance: the shares add up to 1.
+        A common-cause group's part is its members' together, under the
+        tuple of their names. An event given as a probability occurs at the
+        start or never, so it has no share; with every event one, the
+        measure is refused. It is worked out as
+        [`NonRepairableRBD.barlow_proschan_importance`][repyability.NonRepairableRBD.barlow_proschan_importance]
+        works out the diagram's.
 
         Parameters
         ----------
@@ -3992,9 +4026,6 @@ class FaultTree:
         ValueError
             For a negative time, or if every event is a probability (the
             system then has no lifetimes).
-        NotImplementedError
-            If an event's life is a non-parametric fit, which has no
-            density.
 
         Examples
         --------
@@ -4012,19 +4043,10 @@ class FaultTree:
         {'a': 0.25, 'b': 0.75}
         """
         self._refuse("barlow_proschan_importance")
-        from repyability.rbd._measures import barlow_proschan, life_end
+        from repyability.rbd import _barlow_proschan
 
-        self._require_densities()
-
-        def sf(x: np.ndarray) -> np.ndarray:
-            return np.asarray(self.sf(np.atleast_1d(x)), dtype=float).ravel()
-
-        return barlow_proschan(
-            self._rate_parts,
-            self._lifetime_models(),
-            t,
-            lambda knots: life_end(sf, knots),
-        )
+        self._require_failures()
+        return _barlow_proschan.shares(self._system_values(), t)
 
     def parameter_sensitivity(
         self, t: Optional[ArrayLike] = None, rel_step: float = 1e-5
@@ -4990,22 +5012,14 @@ class FaultTree:
         out["structural_importance"] = AnalysisRoute(
             r.EXACT, "From the gates alone."
         )
-        densities = r.refusal(self._require_densities)
+        failures = r.refusal(self._require_failures)
         out["barlow_proschan_importance"] = (
-            r.refused(densities)
-            if densities
+            r.refused(failures)
+            if failures
             else built(
                 r.NUMERICAL,
-                "Each event's Birnbaum importance times its model's failure "
-                f"density{by_differences}"
-                + (
-                    ", a common-cause group's part by differences of the "
-                    "top event probability with its members' lives moved on"
-                    if grouped
-                    else ""
-                )
-                + ", integrated over time by adaptive quadrature (to about "
-                "1e-9).",
+                "Each event's Birnbaum importance, integrated against its "
+                "own occurring over time.",
             )
         )
         out["parameter_sensitivity"] = built(
