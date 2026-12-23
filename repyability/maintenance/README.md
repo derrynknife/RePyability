@@ -123,6 +123,8 @@ Not yet single:
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 | UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
+| UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
+| UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
 
 ## How a use case is added
 
@@ -6833,3 +6835,49 @@ coarsest grid's refusal.
     capacities. A diagram works out all that its nodes could pass at once: a
     5-by-5 grid of one-way lines had not finished after 100 s, where the flow
     of each state took a second.
+
+### UC-202: "The lines could carry 120. The transformers at the station could not."
+
+- **Status.** Built: a node in a `Network`'s `capacity`.
+- **Who asks, and why.** A planner whose limit is a station, not the lines
+  that meet at it.
+- **What they know.** What each station passes at most, and what each line
+  carries.
+- **What they want back.** The distribution of what is delivered, as with
+  the lines' limits alone, exactly and simulated.
+- **Today (by hand).** Two lines of 60 into a station that passes 80, one
+  line of 100 out, each line working with chance 0.9: with both lines in, 80
+  gets through, and with one, 60. So 80 with chance `0.9^3 = 0.729`, 60 with
+  `2 x 0.9 x 0.1 x 0.9 = 0.162`, and nothing otherwise.
+- **How it is solved.** The node is split into the side that its links reach
+  and the side that they leave, joined by an arc of its capacity, and the
+  maximum flow is found as before. A link that works both ways and meets
+  such a node becomes an arc each way: a flow both ways at once is no more
+  than one of the two less the other.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against the least total of links and nodes whose loss parts the terminals,
+  every set tried, in fractions. `accuracy/networks.py`: the same of random
+  networks.
+- **Learned / open questions.**
+  - A node may share a link's name where it cannot fail. Its capacity is
+    then the link's, as it was before nodes had any.
+
+### UC-203: "Line 4 is out until spring. What gets through without it?"
+
+- **Status.** Built: `working_nodes=` and `broken_nodes=` in the capacity
+  methods.
+- **Who asks, and why.** An operator with a line out for a long time, or one
+  who asks what it would be worth never to lose a line.
+- **What they know.** The network, and which links and nodes are held.
+- **What they want back.** The distribution of what is delivered with them
+  held, at a time, over a window and in the long run.
+- **Today (by hand).** Lines of 60 and 40 side by side, each up 50/51 of the
+  time: with the 60 out, 40 for 50/51 of the time. With it never failing,
+  100 for 50/51 of the time and 60 for the rest.
+- **How it is solved.** A held element's chance of working is 1 or 0 at every
+  time. The states that matter are the ones already found.
+- **Checks.** Every state enumerated with the held elements certain; the
+  closed forms above; `accuracy/networks.py`.
+- **Learned / open questions.**
+  - The arguments have the names a diagram's methods give them, though a
+    network's are links as well as nodes.

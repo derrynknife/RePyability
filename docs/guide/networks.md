@@ -337,7 +337,8 @@ A line carries only so much. Give each link the most it carries with
 the `source` to the `target`: a link carries up to its capacity while it
 works (either way, unless the network is directed), a link given none
 limits nothing, and a failed link, or a link at a failed node, carries
-nothing. `capacity_distribution(x)` gives the distribution of what is
+nothing (a node can have a limit of its own, below).
+`capacity_distribution(x)` gives the distribution of what is
 delivered at `x`, a
 [`CapacityDistribution`](capacity.md) as a diagram's:
 
@@ -404,10 +405,24 @@ played.delivered_fraction           # -> 0.99819   as mission_capacity's
 played.sample_delivered_fraction    # -> 0.99818   simulated
 ```
 
+- **Nodes.** A substation or a pumping station limits too: name the node in
+  `capacity`, and it passes at most that amount while it works. The
+  terminals can be given one, for what the source can feed in and the target
+  can take. (A name that is both a link's and a node's is the link's.)
+- **Held working or failed.** `working_nodes` and `broken_nodes` hold links
+  and nodes that can fail one way in any of the three methods, whatever
+  their models say: a line out for the season, or one that will not be
+  allowed to fail.
+
+```python
+limited = Network(links, source="G", target="L", capacity={**rating, "B": 50})
+limited.capacity_distribution(1.0).meets(90)    # -> 0.63763   station B passes 50 at most
+rated.capacity_distribution(1.0, broken_nodes=["GA"]).delivered_fraction(100)   # -> 0.53063
+```
+
 - **Two terminals.** A flow runs from a source to a target, so capacities
-  take two terminals; they are the links' (a node passes whatever its
-  links bring while it works). `to_rbd()` passes a directed network's
-  capacities on to its diagram's nodes.
+  take two terminals. `to_rbd()` passes the capacities of a network that
+  can be drawn on to its diagram's nodes.
 
 ## Importance, lives, uncertainty and saving
 

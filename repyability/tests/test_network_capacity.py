@@ -501,14 +501,14 @@ def test_a_lifetime_network_needs_a_time():
 @pytest.mark.parametrize(
     "capacity, error, match",
     [
-        ({"z": 1}, ValueError, "Unknown link 'z'"),
-        ({"x": 1}, ValueError, "'x' in capacity is a node"),
+        ({"z": 1}, ValueError, "'z' in capacity is neither a link nor a n"),
+        ({"x": 0}, ValueError, "capacity of node 'x' must be positive"),
         ({"a": 0}, ValueError, "must be positive"),
         ({"a": -1.0}, ValueError, "must be positive"),
         ({"a": float("nan")}, ValueError, "must be positive"),
         ({"a": "3"}, ValueError, "must be a number"),
         ({"a": True}, ValueError, "must be a number"),
-        ([("a", 1)], ValueError, "dict of link: amount"),
+        ([("a", 1)], ValueError, "dict of link or node: amount"),
     ],
 )
 def test_capacities_are_checked(capacity, error, match):
@@ -748,3 +748,200 @@ def test_a_demand_needs_capacities():
     assert net.availability(1.0, mc_samples=10).capacity is None
     with pytest.raises(ValueError, match="demand must be a positive"):
         exponential_pair().availability(1.0, mc_samples=10, demand=0)
+
+
+# -- nodes with a capacity (UC-202) -------------------------------------------
+
+
+def with_nodes():
+    """Networks whose nodes pass no more than an amount: one in the middle
+    that can fail, one of a bridge crossed both ways, the terminals, one
+    way, and beside links of no limit."""
+    links = {"a": 3, "b": 2, "c": 1, "d": 2, "e": 3}
+    mesh = {**BRIDGE, "f": ("s", "t")}
+    return {
+        "a failing node": Network(
+            fixed(BRIDGE),
+            "s",
+            "t",
+            nodes={"x": float(Q["x"])},
+            capacity={**links, "x": 2.5},
+        ),
+        "nodes joined both ways": Network(
+            fixed(BRIDGE), "s", "t", capacity={**links, "x": 1.5, "y": 2.5}
+        ),
+        "nodes alone": Network(
+            fixed(mesh), "s", "t", capacity={"x": 2, "y": 3, "s": 4}
+        ),
+        "terminals": Network(
+            fixed(mesh),
+            "s",
+            "t",
+            nodes={n: float(Q[n]) for n in ("s", "t")},
+            capacity={**links, "f": 4, "s": 7, "t": 6},
+        ),
+        "one way": Network(
+            fixed({**BRIDGE, "c": ("y", "x")}),
+            "s",
+            "t",
+            directed=True,
+            nodes={"y": float(Q["x"])},
+            capacity={"a": 1, "b": 4, "c": 2, "d": 3, "x": 2.5, "y": 3},
+        ),
+        # A link out of the target, which can bring nothing.
+        "a loop": Network(
+            fixed(
+                {
+                    "a": ("s", "x"),
+                    "b": ("s", "y"),
+                    "c": ("x", "y"),
+                    "d": ("y", "t"),
+                    "e": ("t", "y"),
+                }
+            ),
+            "s",
+            "t",
+            capacity={"a": 1, "b": 1, "c": 1, "d": 1, "e": 2, "y": 2.5},
+        ),
+    }
+
+
+def least_loss(net, works):
+    """The maximum flow of the state ``works`` by Menger's theorem: the
+    least total capacity of working links and nodes that, taken away, part
+    the terminals (``inf`` where only those of no limit would)."""
+
+    def joined(gone):
+        def off(name):
+            return name in gone or not works.get(name, True)
+
+        if off(net.source) or off(net.target):
+            return False
+        seen, ahead = {net.source}, [net.source]
+        while ahead:
+            here = ahead.pop()
+            for name, (u, v) in net.links.items():
+                for start, end in ((u, v), (v, u))[: 2 - net.directed]:
+                    if start == here and end not in seen:
+                        if not (off(name) or off(end)):
+                            seen.add(end)
+                            ahead.append(end)
+        return net.target in seen
+
+    limited = list(net.capacity)
+    return min(
+        (
+            sum((Fraction(str(net.capacity[n])) for n in gone), Fraction(0))
+            for size in range(len(limited) + 1)
+            for gone in itertools.combinations(limited, size)
+            if not joined(gone)
+        ),
+        default=math.inf,
+    )
+
+
+@pytest.mark.parametrize("name", sorted(with_nodes()))
+def test_a_node_s_capacity_is_the_least_loss_on_every_state(name):
+    net = with_nodes()[name]
+    flows = _network_capacity.graph(net)
+    exact: dict = {}
+    for works in states(net):
+        level = least_loss(net, works)
+        assert flows.value([works[n] for n in net.models]) == float(level)
+        p = Fraction(1)
+        for element, up in works.items():
+            q = Q.get(element, Q["x"])
+            p *= 1 - q if up else q
+        exact[level] = exact.get(level, 0) + p
+    close(net.capacity_distribution(), exact, 1e-13)
+
+
+def test_the_least_loss_is_the_least_cut():
+    for net in cases().values():
+        for works in states(net):
+            assert least_loss(net, works) == least_cut(net, works)
+
+
+def test_a_node_s_capacity_is_saved_and_drawn():
+    for name in ("one way", "terminals", "nodes joined both ways"):
+        net = with_nodes()[name]
+        again = Network.from_json(net.to_json())
+        assert again.capacity == net.capacity
+        same(again.capacity_distribution(), net.capacity_distribution(), 1e-15)
+    # The diagram's junctions carry what the network's nodes do.
+    net = with_nodes()["one way"]
+    same(
+        net.to_rbd().capacity_distribution(),
+        net.capacity_distribution(),
+        1e-12,
+    )
+
+
+def test_a_name_of_a_link_and_a_node_is_the_link_s():
+    net = Network(
+        {"a": ("s", "a", 0.1), "b": ("a", "t", 0.1)},
+        "s",
+        "t",
+        capacity={"a": 2, "b": 3},
+    )
+    assert net.capacity_distribution().levels.tolist() == [0.0, 2.0]
+    limited = Network.from_json(net.to_json())
+    assert limited.capacity_distribution().levels.tolist() == [0.0, 2.0]
+
+
+# -- elements held working or failed (UC-203) ---------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(cases()))
+def test_elements_held_are_certain_to_work_or_to_have_failed(name):
+    net = cases()[name]
+    first, second, *_ = net.models
+    q = {**Q, first: Fraction(1), second: Fraction(0)}
+    held = {"working_nodes": [second], "broken_nodes": [first]}
+    close(net.capacity_distribution(**held), enumerated(net, q), 1e-13)
+    estimate = net.capacity_distribution(
+        method="simulate", mc_samples=2000, seed=1, **held
+    )
+    exact = {float(k): float(p) for k, p in enumerated(net, q).items() if p}
+    assert set(estimate.levels.tolist()) <= set(exact)
+    for level, share in zip(estimate.levels.tolist(), estimate.probabilities):
+        p = exact[level]
+        assert abs(share - p) <= 4 * math.sqrt(p * (1 - p) / 2000)
+
+
+def test_repaired_elements_held():
+    # One line held working beside one that fails, or held out for good.
+    net, t = exponential_pair(), np.array([2.0, 50.0])
+    q = 0.01 / 0.51 * -np.expm1(-0.51 * t)
+    over = 0.01 / 0.51 * (1 + np.expm1(-0.51 * t) / (0.51 * t))
+    for down, found in (
+        (q, net.point_capacity(t, working_nodes=["a"])),
+        (over, net.mission_capacity(t, working_nodes=["a"])),
+    ):
+        assert found.levels.tolist() == [60.0, 100.0]
+        np.testing.assert_allclose(
+            found.probabilities, [down, 1 - down], rtol=1e-6
+        )
+    long = net.capacity_distribution(broken_nodes={"a"})
+    assert long.levels.tolist() == [0.0, 40.0]
+    assert long.probabilities == pytest.approx([1 / 51, 50 / 51], rel=1e-13)
+    for method in ("point_capacity", "mission_capacity"):
+        estimate = getattr(net, method)(
+            50.0,
+            method="simulate",
+            mc_samples=4000,
+            seed=1,
+            broken_nodes={"b"},
+        )
+        assert set(estimate.levels.tolist()) == {0.0, 60.0}
+        assert estimate.mean == pytest.approx(60 * 50 / 51, rel=0.01)
+
+
+def test_what_is_held_is_checked():
+    net = cases()["bridge"]
+    with pytest.raises(ValueError, match=r"\['a'\] given in both"):
+        net.capacity_distribution(working_nodes=["a", "b"], broken_nodes=["a"])
+    with pytest.raises(ValueError, match=r"\['y'\] given in working_nodes"):
+        net.capacity_distribution(working_nodes=["y"])
+    with pytest.raises(TypeError, match="broken_nodes takes a collection"):
+        net.capacity_distribution(broken_nodes="a")
