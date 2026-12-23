@@ -612,6 +612,21 @@ class _BoundMeter:
             return self._met(when)
         return self.forecast.at(when)[self.meter]
 
+    def _restarted_at(self, at, given) -> float:
+        """What the meter read at a restart ``at`` (``given`` as a date,
+        readings or both)."""
+        readings = dict(given.readings)
+        if self.meter in readings:
+            return readings[self.meter]
+        if at.moment.date() < self.forecast.start.date():
+            raise ValueError(
+                f"{self.name!r} was restarted before the usage forecast "
+                f"starts, and what {self.meter!r} read then is not known: "
+                "give the reading, restarted=({"
+                f"{self.meter!r}: ...}}, 1)."
+            )
+        return self._reading(at)
+
     def _due_reading(self, due) -> float:
         """What the meter reads at ``due``: its reading, or for one on a
         date, what it reads then."""
@@ -679,9 +694,6 @@ class _BoundMeter:
             )
         else:
             moment = c.moment.replace(tzinfo=None)
-            until = self.limit.usage.until
-            if until is not None and moment.date() > until:
-                return None
         stop = c.next_stop_after
         self.pending = _Due(
             moment,
@@ -690,7 +702,9 @@ class _BoundMeter:
             meter=self.meter,
             stop_after=None if stop is None else stop.replace(tzinfo=None),
         )
-        return self.pending
+        until = self.limit.usage.until
+        over = until is not None and c.moment is not None
+        return None if over and moment.date() > until else self.pending
 
     def _met(self, done) -> float:
         """Where whole runs are lost: the reading a task done at ``done``
@@ -866,6 +880,17 @@ class _BoundUsage(_BoundMeter):
             nxt = self._due(self.last + self.index * self.amount)
         return nxt
 
+    def skip(self):
+        self._pass(1)
+        self.index += 1
+        return self._due(self.last + self.index * self.amount)
+
+    def restart(self, at, given, past):
+        self.last, self.index, self.least = self._restarted_at(at, given), 1, 1
+        if self.left is not None:
+            self.left = self.limit.usage.count - past
+        return self._due(self.last + self.amount)
+
     def _pass(self, times: int) -> None:
         """So many of the times it falls due are over."""
         if self.left is not None:
@@ -893,6 +918,9 @@ class _BoundReadings(_BoundMeter):
         usage = limit.usage
         self.last = last or 0.0
         self.jobs = list(zip_longest(usage.readings, usage.by))
+
+    def begin(self, due) -> None:
+        self._next(self.last, None)
 
     def _next(self, reading: float, day: Optional[date]):
         """The first job that neither the meter at ``reading`` nor the date
@@ -923,6 +951,13 @@ class _BoundReadings(_BoundMeter):
                 "date, too."
             )
         return due
+
+    def skip(self):
+        self.jobs.pop(0)
+        return self._next(0.0, None)
+
+    def restart(self, at, given, past):
+        return self._next(self._restarted_at(at, given), at.moment.date())
 
     def after(self, at, due):
         f, done = self.forecast, at.moment

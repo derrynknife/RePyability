@@ -599,6 +599,52 @@ it. Where several rules meet, the first of these decides: its limit, a
 shutdown it needs, a visit that covers it, one it joins, its own date, and
 last, the move of that date off an excluded day.
 
+### What has happened: put off, left out, started again
+
+`visits()` takes what has become of a plan's visits, by package: `deferred=`,
+each to a later date or reading, by when it was due; `skipped=`; and
+`restarted=`, a date or a reading a package counts from again, with the number
+of the visit that comes next. A 500-hour service runs A, B, A, C, and starts
+again from 10,400 hours at its first step:
+
+```python
+engine = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2028-01-01", readings={"hours": 10_200}
+)
+service = Package(
+    "Service", every=Usage(500, "hours"), last_done_reading=9_900,
+    tasks=[PackageTask("A", every_nth=2),
+           PackageTask("B", every_nth=4, first=2),
+           PackageTask("C", every_nth=4, first=4)],
+)
+plan = Strategy([service]).visits(
+    "2027-01-01", "2027-04-30", engine, restarted={"Service": (10_400, 1)}
+)
+[(v.reading, v.tasks) for v in plan.visits["Service"]]
+# [(10900.0, ('A',)), (11400.0, ('B',)), (11900.0, ('A',)), (12400.0, ('C',))]
+```
+
+A bigger visit put off past a smaller one's window no longer covers it, and
+the smaller one is held on its own date again:
+
+```python
+check = Package("Check", every=Recurrence.monthly(day=1), window=(5, 5))
+quarter = Package("Quarterly", covers="Check",
+                  every=Recurrence.every(3, "months", "2027-03-01"))
+plan = Strategy([check, quarter]).visits(
+    "2027-06-01", "2027-06-30",
+    deferred={"Quarterly": {"2027-06-01": "2027-06-10"}},
+)
+[(v.package, v.status, str(v.due), str(v.date)) for s in plan.stops for v in s.held]
+# [('Check', 'held', '2027-06-01', '2027-06-01'), ('Quarterly', 'deferred', '2027-06-01', '2027-06-10')]
+```
+
+A visit left out has the status `"skipped"`, makes no stop, and keeps its
+number. `plan.changes` lists what became of each: its status, when it was due
+and the date it moved to. `Task.due` takes the same three for one task:
+`deferred={"2027-06-23": "2027-07-10"}`, `skipped=["2027-09-23"]`,
+`restarted="2027-04-01"`.
+
 ### By period, and each package counted
 
 `plan.by_period("month")` sums the stops in each period, for the

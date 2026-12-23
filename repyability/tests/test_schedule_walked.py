@@ -2,7 +2,7 @@
 time, by the guide's words and not the code's: which minutes the equipment
 runs, what its meters read, and when each task falls due and is done
 (UC-31, UC-32, UC-100, UC-102, UC-103, UC-107 to UC-110, UC-190, UC-191,
-UC-193 and UC-195 of ``repyability/schedule/README.md``)."""
+UC-193, UC-195 and UC-196 of ``repyability/schedule/README.md``)."""
 
 import json
 import math
@@ -370,6 +370,26 @@ class Limit:
     def begin(self, t, reading, meter):
         self.first = t
 
+    def skip(self, t):
+        """The visit due at ``t`` is left out: on to its next point after,
+        if it was due by that day."""
+        due = self.next() if self.first is None else self.first
+        self.first = None
+        if due is None or due // DAY > t // DAY:
+            return
+        self.on()
+        while (due := self.next()) is not None and (
+            due < t or (self.by_day() and due // DAY <= t // DAY)
+        ):
+            self.on()
+
+    def by_day(self):
+        return False
+
+    def named(self):
+        """The reading its next visit is called by; None for its day."""
+        return None
+
     def keeps(self, lies):
         """Whether it goes on from its own due point: always, never, or by
         whether the work was in its window (or late, where the law has it)."""
@@ -386,6 +406,10 @@ class ByUse(Limit):
     def __init__(self, meter, every, due, resets, last=END, left=END):
         self.meter, self.every, self.resets = meter, every, resets
         self.due, self.last, self.left = due, last, left
+        self.count = left
+
+    def named(self):
+        return self.due
 
     def lies(self, t):
         due = self.meter.reaches(self.due)
@@ -409,6 +433,14 @@ class ByUse(Limit):
         self.go_on(self.meter.at(t), self.lies(t))
         self.first = None
 
+    def on(self):
+        self.due += self.every
+        self.left -= 1
+
+    def restart(self, t, reading, number):
+        self.first, self.left = None, self.count - number + 1
+        self.due = self.every + reading
+
     def go_on(self, now, lies):
         if not self.keeps(lies):
             self.left -= self.due <= now + NEAR
@@ -416,8 +448,7 @@ class ByUse(Limit):
         elif self.resets:  # in its window: this one is done, early or not
             now = max(now, self.due)
         while self.due <= now + NEAR:
-            self.due += self.every
-            self.left -= 1
+            self.on()
 
 
 class AtReadings(Limit):
@@ -440,8 +471,29 @@ class AtReadings(Limit):
         times = [self.meter.reaches(reading), day * DAY]
         return min(t for t in times if t is not None)
 
+    def by_day(self):
+        reading, day = self.jobs[0]
+        t = self.meter.reaches(reading)
+        return t is None or day * DAY <= t
+
+    def skip(self, t):
+        self.first = None  # (its jobs are due when they are, whatever is not)
+        super().skip(t)
+
+    def on(self):
+        self.jobs.pop(0)
+
+    def named(self):
+        return None if self.by_day() else self.jobs[0][0]
+
+    def restart(self, t, reading, number):
+        self.go_on(reading, t)
+
     def done(self, t):
-        now, self.first = self.meter.at(t), None
+        self.go_on(self.meter.at(t), t)
+
+    def go_on(self, now, t):
+        self.first = None
         while self.jobs:
             reading, day = self.jobs[0]
             if reading > now + NEAR and day > t // DAY:
@@ -456,6 +508,7 @@ class ByDays(Limit):
     def __init__(self, every, day, last, resets, left=END):
         self.every, self.day, self.resets = every, day, resets
         self.last, self.left = last, left
+        self.count = left
 
     def next(self):
         over = self.day > self.last or self.left <= 0
@@ -466,6 +519,19 @@ class ByDays(Limit):
 
     def after(self, day):
         return day + self.every
+
+    def by_day(self):
+        return True
+
+    def on(self):
+        self.day = self.after(self.day)
+        self.left -= 1
+
+    def restart(self, t, reading, number):
+        self.day, self.left = (
+            self.after(int(t // DAY)),
+            self.count - number + 1,
+        )
 
     def lies(self, t):
         return self.window.lies(t // DAY - self.day, 0.0)
@@ -478,8 +544,7 @@ class ByDays(Limit):
         elif self.resets:
             day = max(day, self.day)
         while self.day <= day:
-            self.day = self.after(self.day)
-            self.left -= 1
+            self.on()
 
 
 class ByWorkingDays(ByDays):
@@ -517,7 +582,68 @@ class Most:
         return known and self.now(t) - self.since > self.most + NEAR
 
 
-def walk(limits, visits, last=False, first=None, most=()):
+class Met:
+    """What the visits meet, drawn as they are walked: some put off, some left
+    out, and one restart; and that as the call takes it."""
+
+    def __init__(self, rng, often, meters, limits):
+        self.rng, self.often = rng, often
+        self.deferred, self.skipped, self.seen = [], [], []
+        self.at, self.given, self.number = None, {}, rng.randint(1, 3)
+        if rng.random() < 0.6:
+            return
+        # Again from a day, or as a meter gets to a reading; before the first
+        # day, a day and what the meters read then.
+        at, given = rng.randint(-30, 90) * DAY, None
+        read = {m: float(each.at(max(at, 0))) for m, each in meters.items()}
+        if at < 0:
+            read = {m: x - rng.randint(0, 50) for m, x in read.items()}
+            given = {**read, "date": date(at // DAY)}
+        elif meters and rng.random() < 0.5:
+            # (To an odd fraction, so that it is got to at no midnight.)
+            m = rng.choice([*meters])
+            x = int(read[m]) + (m == "hours") * 0.4321
+            t = meters[m].reaches(x)
+            if t is not None and t >= 0:
+                at = t
+                read = {k: float(y.at(at)) for k, y in meters.items()}
+                read[m], given = x, {m: x}
+        self.at, self.read = at, read
+        self.given = {
+            "restarted": (given or date(int(at // DAY)), self.number)
+        }
+
+    def restarts(self, t):
+        """Whether the clock starts again before what is due at ``t``."""
+        return self.at is not None and (t is None or self.at <= max(t, 0))
+
+    def visit(self, t, reading):
+        """What the visit due at ``t`` meets: None, ``"skipped"``, or the day
+        it is put off to."""
+        which = date(int(t // DAY)) if reading is None else float(reading)
+        # (A name is the first visit's that has it.)
+        named = any(
+            which == x if reading is None else abs(reading - x) < 1
+            for x in self.seen
+            if isinstance(x, type(which))
+        )
+        self.seen.append(which)
+        if named or self.rng.random() >= self.often:
+            return None
+        if self.rng.random() < 0.5:
+            self.skipped.append(which)
+            return "skipped"
+        day = max(int(t // DAY), -1) + self.rng.randint(1, 30)
+        self.deferred.append([which, date(day)])
+        return day
+
+    def asked(self):
+        """The changes, as given."""
+        moved = dict(deferred=self.deferred, skipped=self.skipped)
+        return {**{k: v for k, v in moved.items() if v}, **self.given}
+
+
+def walk(limits, visits, last=False, first=None, most=(), met=None):
     """Each time the task falls due: the day, the day it is done, the limit
     that set it and when. The first limit reached does (at one moment, the
     first given), or with ``last`` the last of them, once all are. Where it
@@ -526,19 +652,41 @@ def walk(limits, visits, last=False, first=None, most=()):
     of the day of the first visit after that day; with no visit left it is
     not done. One due before the first day is done at its start. With each,
     whether that is in the window of the limit that set it, and whether it is
-    past the ``most`` there may be since it was last done."""
+    past the ``most`` there may be since it was last done. What it ``met``
+    goes first: one left out is not done, one put off is done as that day
+    starts, and a restart counts every limit again."""
     out = []
     taken = first is not None and first.day is not None
     if first is not None:
         # Until then none of its limits has a say.
         t = first.next()
-        if t is None:
+        if t is None and (met is None or met.at is None):
             return out
-        for limit in limits:
+        for limit in limits if t is not None else []:
             limit.begin(t, first.reading, first.meter)
     while True:
         reached = [(limit.next(), k) for k, limit in enumerate(limits)]
         reached = [r for r in reached if r[0] is not None and r[0] < END]
+        if met is not None and met.at is not None:
+            t = None
+            if first is not None:
+                t = first.next()
+            elif reached and not (last and len(reached) < len(limits)):
+                t = (max if last else min)(reached)[0]
+            if met.restarts(t) and not (taken and t is not None and t < 0):
+                for limit in limits:
+                    m = getattr(limit, "meter", None)
+                    jumps = m is not None and m.jumps
+                    read = met.read.get("starts" if jumps else "hours")
+                    limit.restart(met.at, read, met.number)
+                for one in most:
+                    one.since = met.at // DAY
+                    if one.meter is not None:
+                        jumps = one.meter.jumps
+                        one.since = met.read["starts" if jumps else "hours"]
+                first = met.at = None
+                taken = False  # since then it is as if it was done then
+                continue
         if first is not None:
             t, k = first.next(), 0
         elif not reached or (last and len(reached) < len(limits)):
@@ -550,7 +698,7 @@ def walk(limits, visits, last=False, first=None, most=()):
                 k = min(k for at, k in reached if at == t)
         if t >= END:
             return out
-        first = None
+        begun, first = first, None
         if t < 0 and taken:
             for limit in limits:
                 limit.done(t)
@@ -558,7 +706,19 @@ def walk(limits, visits, last=False, first=None, most=()):
                 one.since = one.now(t) if one.meter is None else None
             continue
         day = on = int(t // DAY)
-        if day < 0:
+        moved = None
+        if met is not None:
+            reading = limits[k].named()
+            if begun is not None:
+                reading = begun.reading
+            moved = met.visit(t, reading)
+        if moved == "skipped":
+            for limit in limits:
+                limit.skip(t)
+            continue
+        if moved is not None:
+            on = moved
+        elif day < 0:
             on = 0
         elif visits is not None:
             on = next((v for v in visits if v >= day), DAYS)
@@ -723,7 +883,8 @@ def task(rng, meters, at_stops):
     made = Task("t", every=given[0], also=given[1:], resets=resets, **kw)
     assert Task.from_dict(json.loads(json.dumps(made.to_dict()))) == made
     most = [one for one, _ in most]
-    return made, (limits, visits, "which" in kw, first, most)
+    met = None if rng.random() < 0.5 else Met(rng, 0.2, meters, limits)
+    return made, (limits, visits, "which" in kw, first, most, met)
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -764,8 +925,14 @@ def test_random_tasks_on_random_duties(seed):
             meters.pop("starts", None)  # an expected count, not a number
         for _ in range(6):
             made, asked = task(rng, meters, at_stops)
-            due = made.due(date(0), date(DAYS - 1), usage=duty.forecast)
             want = walk(*asked)
+            changes = asked[-1].asked() if asked[-1] is not None else {}
+            due = made.due(
+                date(0), date(DAYS - 1), usage=duty.forecast, **changes
+            )
+            assert sum(c.status == "skipped" for c in due.changes) == len(
+                changes.get("skipped", [])
+            )
             keys = ["every", "also", "also 2", "also 3"]
             assert [
                 (str(day), str(on), key)

@@ -46,6 +46,7 @@ answers and how it is solved.
 """
 
 from repyability.schedule._calendar import CalendarContext
+from repyability.schedule._changes import Change
 from repyability.schedule._does import Finds, Inspects, Replaces
 from repyability.schedule._duty import (
     Continuous,
@@ -132,6 +133,7 @@ __all__ = [
     "Package",
     "Alignment",
     "BestPackages",
+    "Change",
     "PackageSummary",
     "PackageTask",
     "PairAlignment",

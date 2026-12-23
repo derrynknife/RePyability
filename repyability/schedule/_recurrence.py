@@ -1215,6 +1215,15 @@ class Recurrence:
         copy._check_days_off()
         return copy
 
+    @cached_property
+    def _endless(self) -> "Recurrence":
+        """The rule with no ``until``."""
+        copy = object.__new__(Recurrence)
+        for f in dataclasses.fields(self):
+            object.__setattr__(copy, f.name, getattr(self, f.name))
+        object.__setattr__(copy, "until", None)
+        return copy
+
     def _again_from(self, day: date, over: int) -> "Recurrence":
         """``reanchored(day)``, giving as many dates after ``day`` as are
         left of its ``count`` once ``over`` of them are past."""
@@ -1249,7 +1258,7 @@ class Recurrence:
         for raw, final, _ in self._each(self.anchor):
             if final is None or (found and found[-1][1] == final):
                 continue
-            if len(found) == self.count:
+            if len(found) >= self.count:
                 break
             found.append((raw, final))
         return found
