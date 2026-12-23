@@ -6,6 +6,7 @@ checks it against the methods on every catalogue diagram.
 """
 
 import dataclasses
+import math
 from functools import partial
 from typing import (
     Dict,
@@ -75,7 +76,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     give(("mean_availability", "mean_unavailability"), long_run)
     out["node_availability"] = (
         _long_run._long_run_route(rbd, groups=False)
-        if rbd.ccf_groups
+        if rbd._joint_groups
         else long_run
     )
     frequencies = (
@@ -155,6 +156,15 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         if rbd._crews_couple()
         else r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
     )
+    # Crews enough for the diagram as it is may be too few for its copies:
+    # where none of them is to spare, no copy is worked out without them.
+    queued = _crews._with_copies(rbd, dict.fromkeys(rbd.components, math.inf))
+    queued_redundancy = queued._crews_couple() and not rbd._crews_couple()
+    unqueued = queued_redundancy and r.refusal(
+        partial(_repairable_allocation._require_crewed_copies, rbd, queued)
+    )
+    if unqueued and rbd.repair_crews <= len(_crews._crew_served(rbd)):
+        redundancy = unqueued
     allocation = r.refusal(
         partial(
             _crews._require_unlimited_crews,
@@ -163,13 +173,19 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     ) or r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
     conditioned = long_run
-    if rbd.ccf_groups and long_run.route != r.REFUSED:
+    if rbd._joint_groups and long_run.route != r.REFUSED:
         conditioned = dataclasses.replace(
             long_run,
             reason=long_run.reason
-            + " A common-cause group's member is conditioned on its "
-            "state at each time, as the shared causes tie the other "
-            "members' to it.",
+            + (
+                " A common-cause group's member is conditioned on its "
+                "state at each time, as the shared causes tie the other "
+                "members' to it."
+                if rbd.ccf_groups
+                else " A component tied to others by dependencies is "
+                "conditioned on its state at each time, which says "
+                "something of theirs."
+            ),
         )
     if rbd._crews_couple() and long_run.route != r.REFUSED:
         conditioned = dataclasses.replace(
@@ -200,8 +216,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 conditioned,
                 reason=(
                     "The system's availability given each of the pair up "
-                    "and down, a common-cause group's members conditioned "
-                    "on their states through the groups' chains. "
+                    "and down, the members of a group conditioned on "
+                    "their states through the groups' chains. "
                     if _ccf_groups._own_chains(rbd)
                     else "Each component's Birnbaum importance with the "
                     "other held up, less with it held down. "
@@ -238,9 +254,11 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         ("parameter_sensitivity",),
         from_long_run(
             r.NUMERICAL,
-            "Central differences of the long-run availability (or cost "
-            "rate) in each lever, the diagram rebuilt with the lever "
-            "moved; at times or over a window, of the values over time.",
+            "The slope of the long-run availability (or cost rate) in each "
+            "lever, by differences: a component's own times its Birnbaum "
+            "importance where it stands apart from the others, else the "
+            "whole diagram's, rebuilt with the lever moved; at times or "
+            "over a window, of the values over time.",
         ),
     )
     give(
@@ -353,12 +371,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "at scheduled events split along the path between the "
                 "values either side."
                 + (
-                    " A common-cause group's part is its chain's moves, "
+                    " A joint group's part is its chain's moves, "
                     "split by cause and by member repair, at the "
                     "system's availability with the group in each of "
                     "its states (exact); the jumps at a hidden group's "
                     "tests are split by the Shapley value of what jumps."
-                    if rbd.ccf_groups
+                    if rbd._joint_groups
                     else ""
                 ),
             )
@@ -455,6 +473,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "their MTTF and MTTR are their group's."
         if rbd.ccf_groups
         else ""
+    ) + (
+        " Components tied together by dependencies keep their availability."
+        if rbd._tied_groups
+        else ""
     )
     out["allocate_redundancy"] = (
         r.refused(redundancy)
@@ -467,13 +489,30 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "the crews' Markov chain of its components and their "
                 "copies, which queue for the crews together."
                 if rbd._crews_couple()
-                else ""
+                else (
+                    " Where max_units lets the copies outnumber the "
+                    + (
+                        "repair crews, refused: with a crew for each, the "
+                        "components are independent."
+                        if unqueued
+                        else "repair crews, each candidate's come from the "
+                        "crews' Markov chain."
+                    )
+                    if queued_redundancy
+                    else ""
+                )
             )
             + (
                 " A common-cause group member's copies join its group, "
                 "whose chain takes them in: a BetaFactor group's (an MGL "
                 "or AlphaFactor group's member refuses)."
                 if rbd.ccf_groups
+                else ""
+            )
+            + (
+                " A component tied to others by dependencies is given no "
+                "copies (it refuses)."
+                if rbd._tied_groups
                 else ""
             ),
         )
@@ -629,6 +668,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "failure, and otherwise from the cycle between the tests "
                 "that find failures, followed test by test (#159)."
                 + (
+                    " A Markov component's are counted along its own chain, "
+                    "beside its state (to about 1e-13)."
+                    if any(_crews._markov(rbd, n) for n in rbd._standby)
+                    else ""
+                )
+                + (
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "
@@ -755,8 +800,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             r.SIMULATED,
             "Each design's availability runs on one seed, its downtime per "
             "run (planned and unplanned) taken against the limit by an "
-            "upper bound on its risk measure; a greedy search over the "
-            "levers.",
+            "upper bound on its risk measure; a step-by-step search over "
+            "the levers, then every design that may be cheaper, where they "
+            "are few.",
             engine=out["availability"].engine,
             engine_reason=out["availability"].engine_reason,
         )

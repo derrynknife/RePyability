@@ -96,6 +96,7 @@ from repyability.rbd._mission_settings import (
 from repyability.rbd._ordered_bdd import FALSE, TRUE, OrderedBDD
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.ccf import as_groups
+from repyability.rbd.dependencies import check_repaired, written_out
 from repyability.rbd.rbd import Pairs
 from repyability.rbd.results import (
     ConfidenceInterval,
@@ -109,12 +110,7 @@ from repyability.rbd.shannon import (
     room,
     value_and_gradient,
 )
-from repyability.utils.checks import (
-    is_number,
-    one_of,
-    real_array,
-    simulation_options,
-)
+from repyability.utils.checks import one_of, real_array, simulation_options
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
 from repyability.utils.wrappers import numpy_seed
@@ -475,6 +471,13 @@ class PhasedMission:
         if not phases:
             raise ValueError("A mission needs at least one phase.")
         self._build(phases, as_groups(ccf_groups), repairability)
+        self._depend([d for _, _, rbd in phases for d in rbd.dependencies])
+
+    def _depend(self, dependencies: list) -> None:
+        """Keep its diagrams' ``dependencies``, for a campaign or a
+        programme to check, having checked them against its own repairs."""
+        self._dependencies = dependencies
+        check_repaired(dependencies, self.repairability, "a mission")
 
     def _build(
         self,
@@ -785,7 +788,7 @@ class PhasedMission:
                         f"{node!r}, which is not a node of the diagram."
                     )
         groups = as_groups(ccf_groups)
-        for group in groups:
+        for group in [*groups, *rbd.shock_groups]:
             for phase in phases:
                 for node in getattr(group, "members", ()):
                     setting = phase.blocks.get(node)
@@ -806,6 +809,7 @@ class PhasedMission:
             repairability,
             phases,
         )
+        mission._depend(rbd.dependencies)
         mission._init_args = {
             "rbd": rbd,
             "phases": phases,
@@ -817,8 +821,9 @@ class PhasedMission:
     @staticmethod
     def _as_seen(rbd: Any, phase: MissionPhase) -> Any:
         """The diagram as ``phase`` sees it: each block it does not need a
-        junction (always working), and its vote counts; the diagram itself
-        if it changes neither."""
+        junction (always working, whatever a shock has done to it and
+        whether or not it has what it needs), and its vote counts; the
+        diagram itself if it changes neither."""
         from repyability.rbd.helper_classes import PerfectReliability
         from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
@@ -829,10 +834,13 @@ class PhasedMission:
         ]
         if not dropped and not phase.k:
             return rbd
-        given = rbd._init_args
-        reliabilities = dict(given["reliabilities"])
-        for node in dropped:
-            reliabilities[node] = PerfectReliability
+        given = written_out(rbd._as_given(), unneeded=dropped)
+        in_edges = {node for edge in given["edges"] for node in edge}
+        reliabilities = {
+            node: PerfectReliability if node in dropped else model
+            for node, model in given["reliabilities"].items()
+            if node in in_edges
+        }
         try:
             return NonRepairableRBD(
                 given["edges"],
@@ -896,7 +904,7 @@ class PhasedMission:
             self._chain_values()
             return
         raise NotImplementedError(
-            f"The {what} of a mission with {chained} is "
+            f"A mission with {chained} has its {what} "
             "not worked out: failure_drivers gives each block's part in "
             "the mission's failures (exact where the mission is, else "
             "simulated)."
@@ -2397,8 +2405,7 @@ class PhasedMission:
                 life = self._lives[node]
                 return life.density(np.full(at.shape, j), at) / begun[node]
 
-            found, _, _ = values.importances(*values.elements(t[inside]))
-            parts = _measures.rate_parts(found, density, t[inside])
+            parts = _measures.rate_parts(values, density, t[inside])
             for node, part in parts.items():
                 out[node][inside] = part
         return out
@@ -2705,9 +2712,9 @@ class PhasedMission:
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]),
         from 0 to the duration, ``E[min(T, duration)]``: the duration
         less the time a failed mission loses. Exact, it is integrated by
-        adaptive Gauss-Legendre quadrature (to about ``1e-9``, relative),
-        on pieces split at the phases' boundaries; with blocks on standby
-        or repaired, by the mission's Markov chain, as
+        adaptive Gauss-Legendre quadrature on pieces split at the phases'
+        boundaries; with blocks on standby or repaired, by the mission's
+        Markov chain, as
         [`mean_time_to_failure`][repyability.PhasedMission.mean_time_to_failure].
 
         Parameters
@@ -2829,15 +2836,10 @@ class PhasedMission:
         derivative by the component's segment of the phase, over its
         reliability at the phase's start, times its density (its model's
         ``df``, or differences of its ``ff``): the parts of the Barlow-Proschan
-        importance, with no difference of the reliability over time. Late in
-        a phase it keeps its digits where a difference of ``F`` loses them;
-        early in one whose earlier phases hold most of ``F``, the diagram's
-        own differences of sub-diagram failure probabilities cost it some,
-        the more the nearer ``t`` is to the phase's start and the rarer the
-        failures (half an hour into a parallel phase after an hour in
-        series, a few ``1e-12`` relative at a rate of ``1e-4`` an hour and
-        ``1e-8`` at ``1e-8``; a thousandth of an hour in, ``6e-8`` and
-        ``2.5e-3``). With
+        importance, with no difference of the reliability over time, so that a
+        small one keeps its digits. (It has few in the first moments of a
+        phase that needs several failures, while the chance that all but the
+        last have come since it began is far below ``1e-12``.) With
         blocks on standby or repaired it is the mission's Markov chain's rate
         of flow into its failed states, exactly. At a phase's start the
         reliability may also step down, where the phase needs a block that has
@@ -2888,9 +2890,7 @@ class PhasedMission:
             # The chain's rate of flow into its failed states, exactly.
             out = self._chain_values().at(flat).density
         else:
-            parts = self._rate_parts(flat)
-            out = -np.sum(list(parts.values()), axis=0) if parts else 0 * flat
-            out = np.clip(out, 0.0, None)
+            out = _measures.system_density(self._rate_parts(flat))
         durations = np.asarray([p.duration for p in self.phases])
         out = np.where(durations[self._phase_of(flat)] > 0.0, out, 0.0)
         shaped = out.reshape(times.shape)
@@ -3001,11 +3001,10 @@ class PhasedMission:
         fail, ``D - (integral of F from 0 to D) / F(D)``, ``F`` the
         unreliability over the mission's time (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]),
-        integrated by adaptive Gauss-Legendre quadrature (to about
-        ``1e-9``, relative) on pieces split at the phases' boundaries;
-        with blocks on standby or repaired, from the mission's Markov
-        chain, each phase's integral by the exponential of its generator
-        bordered by its start.
+        integrated by adaptive Gauss-Legendre quadrature on pieces split
+        at the phases' boundaries; with blocks on standby or repaired,
+        from the mission's Markov chain, each phase's integral by the
+        exponential of its generator bordered by its start.
         [`expected_mission_time`][repyability.PhasedMission.expected_mission_time]
         is the mean time every mission runs, to its failure or its end.
 
@@ -3145,7 +3144,8 @@ class PhasedMission:
             raise NotImplementedError(
                 f"The structural importance of a mission with {chained} is "
                 "not worked out: a block's state over the mission is then "
-                "more than the phase it fails in."
+                "more than the phase it fails in. failure_drivers gives "
+                "each block's part in the mission's failures."
             )
 
     def structural_importance(self) -> Dict[Hashable, float]:
@@ -4065,7 +4065,7 @@ class PhasedMission:
         n_draws: int = 1000,
         seed=None,
         sampling: str = "random",
-        rel_step: float = 1e-4,
+        rel_step: Optional[float] = None,
     ) -> UncertaintyImportance:
         """Whose uncertain life makes the mission's reliability uncertain:
         each uncertain input's share of its variance over the lives'
@@ -4118,8 +4118,8 @@ class PhasedMission:
             With ``method="sobol"``, ``"random"`` (the default) or
             ``"sobol"``, as for ``sf_uncertainty``.
         rel_step : float, optional
-            With ``method="delta"``, the relative step of the
-            derivatives, by default 1e-4.
+            With ``method="delta"``, the levers' first step, as for
+            ``parameter_sensitivity``.
 
         Returns
         -------
@@ -4249,23 +4249,26 @@ class PhasedMission:
         return made
 
     def parameter_sensitivity(
-        self, rel_step: float = 1e-5
+        self, rel_step: Optional[float] = None
     ) -> Dict[Hashable, Dict[str, float]]:
         """The sensitivity of the mission's reliability to each lever: each
         component's model's parameters, by surpyval's names, and each
         phase's duration.
 
-        Each derivative is a central difference of the mission's exact
-        reliability, the mission rebuilt with the lever moved either way
-        by ``rel_step`` of its value (``rel_step`` itself at 0), as
-        [`with_levers`][repyability.PhasedMission.with_levers] builds it:
-        a component's model in every phase that uses it, a phase's
-        duration moving the later phases with it. It is one-sided where
-        one side is not a valid value, and nan where neither is; it is
-        differenced on the mission's unreliability where that is the
-        smaller, so a small change keeps its precision. A block's model
-        of a phase's own (a ``BlockSetting``'s ``model``) is not a lever.
-        ``levers()`` lists them, with their values and ranges.
+        Each is a derivative of the mission's exact reliability in the
+        lever, as [`with_levers`][repyability.PhasedMission.with_levers]
+        moves it: a component's model in every phase that uses it, a
+        phase's duration moving the later phases with it. For a component's
+        it is how far its chance of having failed by each phase's end moves,
+        times how much worse the mission does for its failing in that phase
+        rather than later. What moves is differenced over smaller and
+        smaller changes of the lever, to no change, until the slopes agree
+        to 0.1% or better (one-sided at the end of the lever's range); where
+        they do not, it is nan, with a warning. For blocks on standby or
+        repaired, for common-cause groups and for a duration the mission's
+        own unreliability is, or its reliability where that is the smaller.
+        A block's model of a phase's own (a ``BlockSetting``'s ``model``) is
+        not a lever. ``levers()`` lists them, with their values and ranges.
 
         In the guide's Greeks it is the levers' *deltas* (see
         [Sensitivities: the Greeks](../guide/greeks.md)).
@@ -4273,7 +4276,10 @@ class PhasedMission:
         Parameters
         ----------
         rel_step : float, optional
-            The relative step of the differences, by default 1e-5.
+            The first and largest change of each lever, as a share of its
+            size (its value; 1 for the log of a time; for a phase of no
+            duration the mission's, and for any other at 0 the end of its
+            range, or 1), by default 0.01. The slopes do not turn on it.
 
         Returns
         -------
@@ -4285,7 +4291,7 @@ class PhasedMission:
         Raises
         ------
         ValueError
-            If ``rel_step`` is not a number between 0 and 1.
+            If ``rel_step`` is not a number in ``(0, 0.5)``.
         NotImplementedError
             As ``reliability`` refuses, or, with blocks on standby whose
             Markov chain cannot be worked out, naming ``failure_drivers``.
@@ -4307,32 +4313,76 @@ class PhasedMission:
         >>> round(sens[None]["phase.back.duration"], 6)
         -0.008187
         """
-        from repyability.rbd import _sensitivity
+        from repyability.rbd import _sensitivity, _slopes
 
         self._require_measures("parameter sensitivities")
-        if not (is_number(rel_step) and 0.0 < float(rel_step) < 1.0):
-            raise ValueError(
-                f"rel_step must be a number between 0 and 1, got {rel_step!r}."
-            )
-        success, failure = self._exact(len(self.phases))
-        # Differences of the smaller of the two keep their precision.
-        smaller = 1 if failure <= success else 0
-        sign = -1.0 if smaller else 1.0
-        base = np.array([sign * (failure if smaller else success)])
-        out: Dict[Hashable, Dict[str, float]] = {}
-        for lever in _sensitivity._mission_levers(self):
+        first = _slopes.first_step(rel_step)
+        apart = not self._chained()
+        # What a phase of no duration is measured by.
+        lasts = sum(phase.duration for phase in self.phases)
 
-            def at(value, lever=lever):
+        def whole(mission) -> Tuple[np.ndarray, np.ndarray]:
+            success, failure = mission._exact(len(mission.phases))
+            return np.array([success]), np.array([failure])
+
+        def slope(of, lever) -> np.ndarray:
+            """How ``of(mission)[0]`` moves with the ``lever``, ``of``
+            giving probabilities and what each is short of 1, the smaller
+            of which is differenced."""
+            works, fails = of(self)
+            rare = fails <= works
+
+            def at(value):
                 try:
-                    changed = self._rebuilt(lever.build(value))
+                    works, fails = of(self._rebuilt(lever.build(value)))
                 except (ValueError, TypeError):
                     return None
-                found = changed._exact(len(changed.phases))
-                return np.array([sign * found[smaller]])
+                return np.where(rare, fails, works)
 
-            change = _sensitivity._difference(at, lever, float(rel_step), base)
-            out.setdefault(lever.key, {})[lever.name] = float(change[0])
+            base = np.where(rare, fails, works)
+            found = _sensitivity._change(at, lever, base, first, lasts or 1.0)
+            return np.where(rare, -found, found)
+
+        gains: Dict[Hashable, np.ndarray] = {}
+        out: Dict[Hashable, Dict[str, float]] = {}
+        for lever in _sensitivity._mission_levers(self):
+            node = lever.node
+            if apart and node is not None:
+                if node not in gains:
+                    gains[node] = self._gains(node)
+                each = slope(lambda m, node=node: m._at_ends()[node], lever)
+                parts = np.where(gains[node] == 0, 0.0, gains[node] * each)
+                change = float(parts.sum())
+            else:
+                change = float(slope(whole, lever)[0])
+            out.setdefault(lever.key, {})[lever.name] = change
+        _slopes.warn_undefined(out)
         return out
+
+    def _gains(self, node: Hashable) -> np.ndarray:
+        """For each phase, how much better the mission does with component
+        ``node`` lasting past its end than failing in it: its reliability
+        with it failing in the next phase (never, after the last) less that
+        with it failing in this one. The reliability is linear in the
+        chances of each, so it moves by this as the chance that ``node``
+        lasts past the phase's end does. Each is taken from the
+        probabilities of failing where the mission's own is the smaller."""
+        count = len(self.phases)
+        plan = self._plan(count)
+        p, q = self._segments()
+        success, failure = _outcomes(plan, p, q)
+        first = list(self.components).index(node) * count
+        lasts = np.arange(count + 1)  # how many phases it gets through
+        works = {name: np.full(count + 1, value) for name, value in p.items()}
+        fails = {name: np.full(count + 1, value) for name, value in q.items()}
+        for k in range(count):
+            works[first + k] = np.where(lasts > k, 1.0, 0.0)
+            fails[first + k] = np.where(lasts > k, 0.0, 1.0)
+        succeeds, falls = (
+            np.broadcast_to(value, (count + 1,))
+            for value in _replayed(plan, works, fails)
+        )
+        return -np.diff(falls) if failure <= success else np.diff(succeeds)
 
     def levers(self) -> List["Lever"]:
         """The levers ``parameter_sensitivity`` moves, in the order it
@@ -4808,9 +4858,8 @@ class PhasedMission:
             if moved or diagram.route == r.REFUSED
             else r.with_nodes(
                 r.NUMERICAL,
-                "Differences of the mission's exact reliability, the "
-                "mission rebuilt with each lever moved either way. "
-                + diagram.reason,
+                "The slope of the mission's exact reliability in each lever, "
+                "by differences. " + diagram.reason,
                 nodes,
                 "reliabilities",
             )
@@ -4856,8 +4905,7 @@ class PhasedMission:
             out["expected_mission_time"] = r.with_nodes(
                 r.NUMERICAL,
                 "The reliability over the mission's time integrated by "
-                "adaptive Gauss-Legendre quadrature (to about 1e-9). "
-                + diagram.reason,
+                "adaptive Gauss-Legendre quadrature. " + diagram.reason,
                 nodes,
                 "reliabilities",
             )
@@ -4866,10 +4914,11 @@ class PhasedMission:
         # refused where it is simulated.
         # Whether every model has a density of its own (else ``df``
         # differences that model's probability of failing).
-        dense = all(
-            callable(getattr(model, "df", None))
+        dense = not any(
+            _measures.differenced(
+                dict(enumerate([life.model, *life.models()]))
+            )
             for life in self._lives.values()
-            for model in [life.model, *life.models()]
         )
 
         def lifetime_refusal(what: str) -> Optional[str]:
@@ -4910,8 +4959,8 @@ class PhasedMission:
                     by_the_chain + "over the unreliability at its end."
                     if self._chained()
                     else "The unreliability over the mission's time "
-                    "integrated by adaptive Gauss-Legendre quadrature (to "
-                    "about 1e-9), over the unreliability at its end."
+                    "integrated by adaptive Gauss-Legendre quadrature, "
+                    "over the unreliability at its end."
                 ),
                 bool(self._chained()),
             ),
@@ -4995,8 +5044,8 @@ class PhasedMission:
             if own.route == r.REFUSED
             else r.AnalysisRoute(
                 r.NUMERICAL,
-                "The delta method: the exact reliability's differences in "
-                "each uncertain parameter, with the parameters' covariance "
+                "The delta method: the exact reliability's slope in each "
+                "uncertain parameter, with the parameters' covariance "
                 "(method='sobol' estimates Sobol indices from draws "
                 "instead)." + varied,
             )

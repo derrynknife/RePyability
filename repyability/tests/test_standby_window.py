@@ -227,8 +227,12 @@ def test_the_unit_of_time_does_not_matter():
     "words, rbd",
     [
         (
-            "repair_crews=1",
-            pair(W([1000.0, 2.5]), W([300.0, 1.5]), crews=None),
+            "its repair takes a fixed time",
+            pair(
+                W([1000.0, 2.5]),
+                surv.ExactEventTime.from_params([300.0]),
+                crews=None,
+            ),
         ),
         (
             "warm spare",

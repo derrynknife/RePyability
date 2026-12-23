@@ -99,7 +99,8 @@ python -m repyability.tests.accuracy --drawn 100 --seed 5000 --jobs 4
 
 It prints a table like the one below, every result that misses the standard
 with the problem and the seed that show it, and every refusal and warning with
-how often it came up. The same problems are part of the test suite, which runs
+how often it came up. (What numpy and SciPy say of their own arithmetic does
+not count as a warning.) The same problems are part of the test suite, which runs
 in full before each release.
 
 ## Is this number wrong?

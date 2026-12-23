@@ -160,7 +160,8 @@ def scale(model) -> float:
     if not (math.isfinite(size) and size > 0.0):
         raise NotImplementedError(
             "A time with neither a mean nor a median has no scale to "
-            "size its phases by."
+            "size its phases by: estimate the first failure by simulation "
+            "(method='simulate')."
         )
     return size
 
@@ -286,7 +287,7 @@ def approximate(
         if ended.any() and never > 0.0:
             # The rest never end: a phase of their own.
             lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)
-            reached += 1
+            reached = len(lasts)
         if reached is not None:
             return Phases(
                 tuple(1.0 / lasts[:reached]),

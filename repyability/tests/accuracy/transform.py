@@ -40,6 +40,11 @@ class Inversion:
         k = np.arange(terms + self.AVERAGED + 1)
         #: Where the transforms are needed: a row for each time.
         self.s = (self.a + 2j * np.pi * k) / (2 * self.t)
+        #: The longest piece of time over which its fastest wave turns no
+        #: more than Gauss's points follow, and the time past which a
+        #: transform has no more to add.
+        self.follows = 8 / float(np.abs(self.s.imag).max())
+        self.until = 80 * float(self.t.max()) / self.a
 
     def transform(self, x, chance) -> np.ndarray:
         """``E[exp(-s X)]`` at each ``s``, of an ``X`` that is each of ``x``
@@ -104,11 +109,13 @@ class Shape:
         offset."""
         return max(self.offset - age, 0.0)
 
-    def points(self, age: float = 0.0):
+    def points(self, age: float = 0.0, inversion=None):
         """The time left at ``age``, past its ``wait``, as points and the
         chance of each: Gauss points on even steps of its logarithm, and
-        what little ends before the first of them there. A new one dead on
-        arrival has none left, and one that never fails is in no point."""
+        what little ends before the first of them there; no steps, with an
+        ``inversion``, longer than it ``follows`` while it needs them. A new
+        one dead on arrival has none left, and one that never fails is in
+        no point."""
         start = max(age - self.offset, 0.0)
         left = float(self.law.sf(start))
         high = float(self.law.isf(1e-16 * left)) - start
@@ -118,6 +125,12 @@ class Shape:
         edges = np.linspace(
             math.log(low), math.log(high), 2 + int(10 * math.log(high / low))
         )
+        if inversion is not None:
+            wide = np.diff(np.exp(edges)) > inversion.follows
+            begin = math.exp(edges[:-1][wide][0]) if wide.any() else high
+            even = np.arange(begin, inversion.until, inversion.follows)
+            even = np.log(even[(even > low) & (even < high)])
+            edges = np.unique(np.r_[edges, even])
         half = 0.5 * np.diff(edges)[:, None]
         x = np.exp(edges[:-1, None] + half + half * _POINTS)
         chance = half * _WEIGHTS * x * self.law.pdf(start + x) / left
@@ -175,18 +188,22 @@ class Repaired:
                 continue
             if other:
                 a, terms = 24.0, terms * 5 // 4
-            out[:, which] = self._inverted(Inversion(t[which], a, terms))
+            # (Those of about one time together: they share their points.)
+            near = np.floor(4 * np.log2(np.where(which, t, 1.0)))
+            for each in np.unique(near[which]):
+                those = which & (near == each)
+                out[:, those] = self._inverted(Inversion(t[those], a, terms))
         return out
 
     def _inverted(self, inversion: Inversion):
         """The ``values`` at an inversion's times."""
         s = inversion.s
-        first = inversion.transform(*self.life.points(self.age))
+        first = inversion.transform(*self.life.points(self.age, inversion))
         again = np.exp(-s * self.life.wait())
-        again = again * inversion.transform(*self.life.points())
+        again = again * inversion.transform(*self.life.points(0.0, inversion))
         lasts = 0.0 * s
         if self.repair:
-            lasts = inversion.rest(*self.repair.points())
+            lasts = inversion.rest(*self.repair.points(0.0, inversion))
         rate = first / (1 - again * (1 - lasts))  # the failures' density
         down = rate * lasts / s
         return np.array(

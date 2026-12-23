@@ -2378,6 +2378,13 @@ class RBD:
 
         return _capacity.system_distribution(flow, component, size)
 
+    def _capacity_in_states(
+        self, arrays: Dict, size: int, own: Optional[Dict] = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``_capacity_arrays`` in ``size`` states: each node surely up or
+        down in each (1.0 or 0.0), as a simulation asks for it."""
+        return self._capacity_arrays(arrays, size, own)
+
     def _forced(
         self, distribution: tuple, node, working_nodes, broken_nodes
     ) -> tuple:
@@ -3509,7 +3516,9 @@ class RBD:
         that wrote it, plus the constructor inputs as given: the edges, the
         node models (or components), the k-out-of-n values and capacities,
         the input and output nodes, ``on_infeasible_rbd``, and the
-        common-cause groups or the downtime cost rate.
+        common-cause groups or the downtime cost rate. The ``"type"`` of a
+        diagram with ``dependencies`` says so (``"RepairableRBD with
+        dependencies"``), so that a release that knows of none refuses it.
         [`from_dict`][repyability.RBD.from_dict] rebuilds the RBD by calling
         its constructor again, so the round trip is faithful even for
         repeated nodes. Node models are serialised structurally: surpyval's
@@ -3650,9 +3659,9 @@ class RBD:
         >>> round(restored.sf(50), 4) == round(rbd.sf(50), 4)
         True
         """
-        from repyability.rbd.serialisation import rbd_from_dict
+        from repyability.rbd.serialisation import rbd_from_dict, saved_class
 
-        kind = d.get("type") if isinstance(d, Mapping) else None
+        kind = saved_class(d) if isinstance(d, Mapping) else None
         if kind is None:
             raise ValueError(
                 f"{cls.__name__}.from_dict takes a diagram's to_dict() "

@@ -303,7 +303,7 @@ def _validate_imperfect(rbd, node, spec: dict) -> Optional[_Imperfect]:
         raise ValueError(
             f"Component {node!r} is a standby group, whose units are "
             "renewed by their repairs, so it cannot be repaired "
-            "imperfectly."
+            "imperfectly: leave its 'repair' out."
         )
     preventive = spec.get("preventive")
     if isinstance(preventive, dict) and preventive.get("policy") == (
@@ -311,7 +311,8 @@ def _validate_imperfect(rbd, node, spec: dict) -> Optional[_Imperfect]:
     ):
         raise ValueError(
             f"Component {node!r} is replaced on condition, judged by its "
-            "age as new, so it cannot be repaired imperfectly."
+            "age as new, so it cannot be repaired imperfectly: leave its "
+            "'repair' out, or replace it at an age ('policy': 'age')."
         )
     life = spec["reliability"]
     if process is not None:
@@ -542,7 +543,8 @@ def _validate_restoration(
     if spec.get("standby") is not None:
         raise ValueError(
             f"Component {node!r} is a standby group, whose units are "
-            "renewed by their tasks, so its task cannot restore it partly."
+            "renewed by their tasks, so its task cannot restore it partly: "
+            "leave its 'restoration' (or 'restore_to') out."
         )
     if schedule is None or (
         q == 0.0 and (model == "kijima2" or imperfect is None)
@@ -587,7 +589,7 @@ def _validate_groups(
             if node in getattr(rbd, spec_key):
                 raise ValueError(
                     f"Component {node!r} has {what}, so it cannot be in "
-                    "a maintenance group."
+                    "a maintenance group: leave its 'group' out."
                 )
         members.setdefault(group, []).append(node)
     early = [
@@ -1215,7 +1217,12 @@ def _validate_units_group(node, spec: dict) -> Optional[Tuple[_Standby, Any]]:
         if spec.get(refused) is not None:
             raise ValueError(
                 f"Component {node!r} is {what}, which takes no {words} "
-                f"({refused!r}) yet."
+                f"({refused!r}) yet: leave it out"
+                + (
+                    ", or draw each unit as a component of its own."
+                    if key == "identical"
+                    else "."
+                )
             )
     if _repaired_at_once(node, spec):
         raise ValueError(
@@ -1369,28 +1376,6 @@ def _validate_markov(node, component) -> None:
 
 #: The keys a Markov component's spec may carry: itself and its prices.
 MARKOV_SPEC_KEYS = ("reliability",) + COST_KEYS + ("acquisition_cost",)
-
-
-def _refuse_life_capacities(node, spec: dict, capacity) -> None:
-    """Raise if a spec's life is a Markov component with a capacity in
-    each state and the node has no capacity of its own: its states are
-    not followed through its repairs."""
-    from repyability.rbd.markov_node import MarkovComponent
-
-    life = spec.get("reliability")
-    if (
-        isinstance(life, MarkovComponent)
-        and life.capacity is not None
-        and node not in (capacity or {})
-    ):
-        raise ValueError(
-            f"Component {node!r}: its life is a Markov component with a "
-            "capacity in each state, which is not followed through the "
-            "repairs of a spec's 'repairability'. Give the node a "
-            "capacity (capacity={node: level}), or write the repair into "
-            "the chain (a transition back from its failed states) and "
-            "give it as the component."
-        )
 
 
 def _markov_spec(component) -> bool:

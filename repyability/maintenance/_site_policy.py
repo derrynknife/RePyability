@@ -39,6 +39,7 @@ from repyability.maintenance._calendar import (
     Calendar,
     Opportunity,
 )
+from repyability.maintenance._opportunities import require_failure_price
 from repyability.maintenance._shutdowns import (
     SlowSolverWarning,
     _day_text,
@@ -1033,12 +1034,7 @@ def _averaged_model(layout: _Layout) -> _Averaged:
         kinds.append(
             (kind.name, kind.price, np.asarray(lengths), np.asarray(counts))
         )
-    part._require_costs() if False else None
-    if not hasattr(part, "cu"):
-        raise ValueError(
-            "A failure costs the part's own unplanned_cost, which this part "
-            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
-        )
+    require_failure_price(part)
     return _Averaged(part, kinds, layout.site.any_day, part.cu)
 
 
@@ -1223,11 +1219,7 @@ def find_policy(
 ) -> ShutdownPolicy:
     """The work of ``NonRepairable.optimal_opportunity_policy`` with a site
     (see there)."""
-    if not hasattr(part, "cu"):
-        raise ValueError(
-            "A failure costs the part's own unplanned_cost, which this part "
-            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
-        )
+    require_failure_price(part)
     layout = _Layout(
         part, site, plan=plan, now=now, readings=readings, unit=unit
     )
@@ -1669,11 +1661,7 @@ def price_rule(
     dated_until=None,
 ) -> RuleCost:
     """The work of ``NonRepairable.opportunity_policy_cost`` with a site."""
-    if not hasattr(part, "cu"):
-        raise ValueError(
-            "A failure costs the part's own unplanned_cost, which this part "
-            "has none of: give it one (NonRepairable(..., unplanned_cost=))."
-        )
+    require_failure_price(part)
     layout = _Layout(
         part, site, plan=plan, now=now, readings=readings, unit=unit
     )

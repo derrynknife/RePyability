@@ -40,9 +40,10 @@ for vega); this page runs one system through all of them.
   system's availability is multilinear in theirs, so delta, gamma, the
   shares among components and theta's split are exact given the
   components' values (which, over time, are worked out numerically on a
-  grid); a lever's derivative is a central difference of the system's own
-  value; vega is the delta method's linear approximation, or Sobol indices
-  estimated from draws. With limited repair crews or common-cause groups
+  grid); a lever's derivative is the slope that differences of the system's
+  own value settle on ([how a slope is taken](#how-a-slope-is-taken)); vega
+  is the delta method's linear approximation, or Sobol indices estimated
+  from draws. With limited repair crews or common-cause groups
   the components are not independent, and the measures follow the crews'
   and the groups' Markov chains instead, where they can (see the last
   section). `analysis_routes()` says, for a given diagram and without
@@ -121,6 +122,39 @@ Each is per unit of its lever, and the units differ: the valve's Weibull
 shape has none, a repair rate is per day, the interval is in days. Given
 what a unit of each costs, `unit_costs=` ranks them by availability per
 unit spent; the shares below put them on one footing instead.
+
+### How a slope is taken
+
+Every class takes a slope in the same way. It works the value out with the
+lever moved a little either way, then a quarter as far, and so on, and
+stops when the slopes agree to 0.1%; most do at the second. The first step
+is 1% of the lever's size, and `rel_step=` takes another share. A lever's
+size is its value, or 1 for the log of a time (a LogNormal's `mu`); one at 0
+has the end of its range, or 1. No one step would do for every lever: 1% of
+a test interval moves the fiftieth test past the time asked, and a step
+small enough for that shows the last digits of a value worked out on a grid.
+
+With independent components it is the component's own chance of having
+failed (or of being down) that is moved, times its Birnbaum importance, so
+that the slope of a chance of one in a billion keeps its digits. A slope of
+less than about `1e-5` of the value for a change of the lever by its whole
+size is good to that rather than to 0.1%.
+
+Some slopes do not exist. The valves still in their first life are replaced
+at 80 days, all at once, and any change of the interval moves that day past
+the time asked, up or down. The slope at 80 days is then `nan`, with a
+warning that names the lever and the time:
+
+```python
+early, on_the_day, late = station.parameter_sensitivity(
+    x=[79.0, 80.0, 81.0]
+)["valve"]["preventive.interval"]
+on_the_day   # nan
+late         # -> -0.0517
+```
+
+Ask a little before or after such a time, or ask `tornado()` below what a
+change of a size you choose does, across the jump or not.
 
 ### The levers themselves
 

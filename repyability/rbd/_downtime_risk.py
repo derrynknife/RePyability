@@ -48,14 +48,26 @@ A group of units (a standby, load-sharing or identical block) is one
 node: a copy of it is a second group in parallel, and its units'
 repairs are jobs for the crews as any other.
 
-The search is greedy marginal analysis, as the allocations' searches
-are: from the diagram as it is, each step takes the move that lowers the
-risk estimate most per extra spend, every design run on the same seed
-(common random numbers), until a design meets the limit or no move
-lowers the risk. Its designs are the frontier of spend against the bad
-run's downtime. When the levers stop short, the result says which floor
-stopped them: the budget, the levers' caps, or downtime no lever left
-lowers (the planned task downtime, when it is planned).
+The search has two parts, every design run on the same seed (common
+random numbers). Greedy marginal analysis, as the allocations' searches
+are, first finds a design that meets the limit: from the diagram as it
+is, each step takes the move that lowers the bad run's downtime most per
+extra spend (its bound, which is what meets the limit; or where no move
+lowers that, its estimate), until a design meets it or no move helps.
+Then every design that may be cheaper than the cheapest found is tried,
+the cheapest first (``_cheaper``), where there are no more than
+``MAX_CHEAPER``: the answer is then the cheapest there is, and the result
+says so (``cheapest``). A design's spend is known before it is run but for
+its running costs, which are at least 0 (and the crews' salaries), so a
+lower limit on it is. Copies alone, with a crew for every job, never add
+downtime to a run, as each component draws the same lives and repairs in
+every design: a design with no more of any copy than one that does not
+meet the limit does not either, and is not run.
+
+The answer is the cheapest of all designs run that meets the limit, and
+the frontier is made of them all. When none meets it, the result says
+which floor stopped the levers: the budget, the levers' caps, or downtime
+no lever left lowers (the planned task downtime, when it is planned).
 
 With ``uncertainty``, the models are not taken as known: each design
 is run over draws of the fitted models (as ``expected_npv_uncertainty``
@@ -68,8 +80,10 @@ simulation's, from the engines' own split, ``_unplanned``): their means
 and their quantiles at ``level``, in hours and, with a rate, in cost.
 """
 
+import heapq
 import math
 from typing import (
+    Callable,
     Dict,
     Hashable,
     List,
@@ -82,7 +96,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _shelves
+from repyability.rbd import _repairable_allocation, _shelves
 from repyability.rbd.results import DowntimeDesign, DowntimeRiskResult
 from repyability.utils import checks
 from repyability.value import _risk
@@ -91,6 +105,8 @@ from repyability.value import _risk
 MC_SAMPLES = 2000
 #: The most steps the search takes.
 MAX_STEPS = 200
+#: The most designs cheaper than the best found that are all tried.
+MAX_CHEAPER = 200
 
 
 def _share(value, name: str) -> float:
@@ -178,6 +194,13 @@ def _levers(
     levers: List[_Lever] = []
     for node, price in (redundancy or {}).items():
         _requirements._require_component(rbd, node, "redundancy")
+        if any(node in d.names() for d in rbd.dependencies):
+            raise NotImplementedError(
+                f"Node {node!r} needs another component or supplies one (the "
+                "diagram's dependencies), which its copies would have to "
+                "take part in: draw its copies and compare the designs with "
+                "compare(), or copy other nodes."
+            )
         allocation._allocation_trains(rbd, {("copies", node): [node]}, ())
         if not isinstance(rbd._init_args["components"].get(node), dict):
             raise ValueError(
@@ -581,16 +604,18 @@ def _design(rbd, levers: Sequence[_Lever], state: Sequence[int]):
             args["repair_crews"] = int(args["repair_crews"]) + step
         elif lever.kind == "call_out":
             args["call_out"] = dict(lever.options[step - 1])
+    copied = []
     for lever, step in zip(levers, state):
         if lever.kind != "copies":
             continue
         node = lever.node
-        feeds = list(rbd.G.predecessors(node))
-        exit_node = next(iter(rbd.G.successors(node)))
-        for index in range(1, step + 1):
-            name = _copy_name(rbd, node, index)
+        names = [_copy_name(rbd, node, i) for i in range(1, step + 1)]
+        for name in names:
             components[name] = components[node]
-            edges += [(u, name) for u in feeds] + [(name, exit_node)]
+            if node in k:
+                k[name] = k[node]
+        copied.append(((node,), [(name,) for name in names]))
+    edges = _repairable_allocation.copied_edges(edges, copied)
     args.update(edges=edges, components=components, k=k or None)
     return RepairableRBD(**args)
 
@@ -835,7 +860,6 @@ def least_spend_for_downtime(
 
     drawn = _drawn(rbd, uncertainty, n_draws, n, seed)
 
-    designs: List[DowntimeDesign] = []
     cache: Dict[Tuple[int, ...], DowntimeDesign] = {}
     base_spent: List[float] = []
     used = [engine]
@@ -891,52 +915,51 @@ def least_spend_for_downtime(
         cache[state] = design
         return design
 
-    state: Tuple[int, ...] = (0,) * len(levers)
-    current = score(state)
-    designs.append(current)
-    floor = None
-    over_budget = False
-    for _ in range(MAX_STEPS):
-        if current.meets:
-            break
-        moves = []
-        for i, lever in enumerate(levers):
-            if lever.options:
-                # Any later option: a quantile can stay put over one step.
-                for step in range(state[i] + 1, len(lever.options) + 1):
-                    moves.append(state[:i] + (step,) + state[i + 1 :])
-            elif lever.cap is None or state[i] < lever.cap:
-                moves.append(state[:i] + (state[i] + 1,) + state[i + 1 :])
-        if not moves:
-            floor = "caps"
-            break
-        best, best_gain = None, 0.0
-        over_budget = False
-        for move in moves:
-            option = score(move)
-            drop = current.estimate - option.estimate
-            if drop <= 0.0:
-                continue
-            if budget is not None and option.spend > budget:
-                over_budget = True
-                continue
-            extra = option.spend - current.spend
-            gain = math.inf if extra <= 0.0 else drop / extra
-            if best is None or gain > best_gain:
-                best, best_gain = (move, option), gain
-        if best is None:
-            floor = "budget" if over_budget else "lowest"
-            break
-        state, current = best
-        designs.append(current)
-    else:
-        floor = "steps"
+    state, floor = _stepped(levers, score, budget)
+    met = [d for d in cache.values() if d.meets]
+    most = math.inf if budget is None else budget
+    cheapest = True
 
+    def best() -> float:
+        """What a design may cost to be worth a try."""
+        spends = [d.spend for d in cache.values() if d.meets]
+        return min(spends) if spends else math.inf
+
+    def least(state: Tuple[int, ...]) -> float:
+        """What a design costs at least: its levers' prices, with its
+        running costs at the crews' salaries alone."""
+        crews_ = int(rbd.repair_crews or 0) + sum(
+            step for v, step in zip(levers, state) if v.kind == "crews"
+        )
+        salaries = float(rbd.crew_cost_rate) * crews_ * horizon
+        return _fixed_spend(levers, state) + salaries - base_spent[0]
+
+    if met or floor != "steps":
+        cheaper = _cheaper(levers, least, best(), most)
+        cheapest = cheaper is not None
+        copies_alone = rbd.repair_crews is None and not any(
+            v.kind != "copies" for v in levers
+        )
+        for low, tried in cheaper or ():
+            if low >= best():
+                break
+            if tried in cache or (
+                copies_alone
+                and any(
+                    not design.meets and all(a <= b for a, b in zip(tried, of))
+                    for of, design in cache.items()
+                )
+            ):
+                continue
+            score(tried)
+
+    designs = [d for s, d in cache.items() if not any(s) or d.spend <= most]
     met = [d for d in designs if d.meets]
+    lowest = min(designs, key=lambda d: (d.bound, d.estimate, d.spend))
     answer = min(met, key=lambda d: d.spend) if met else None
     stopped = None
     if answer is None:
-        last = designs[-1]
+        last = lowest
         planned_bad = float(last.planned["bad_hours"] or 0.0) * (
             1.0 if measure == "hours" else rate
         )
@@ -954,11 +977,7 @@ def least_spend_for_downtime(
         bound_method=methods[0],
         budget=budget,
         met=answer is not None,
-        design=(
-            answer
-            if answer is not None
-            else min(designs, key=lambda d: d.estimate)
-        ),
+        design=lowest if answer is None else answer,
         frontier=_frontier(list(cache.values())),
         floor=None if answer is not None else floor,
         stopped=stopped,
@@ -966,15 +985,114 @@ def least_spend_for_downtime(
         seed=seed,
         uncertainty=None if drawn is None else drawn.words,
         engine=used[0],
+        cheapest=cheapest,
     )
 
 
+def _stepped(
+    levers: Sequence[_Lever], score: Callable, budget: Optional[float]
+) -> Tuple[Tuple[int, ...], Optional[str]]:
+    """The design the steps end at from the diagram as given, each the
+    move that lowers the bad run's downtime most per extra spend, and what
+    stopped them (None: it meets the limit)."""
+    state: Tuple[int, ...] = (0,) * len(levers)
+    current = score(state)
+    for _ in range(MAX_STEPS):
+        if current.meets:
+            return state, None
+        moves = []
+        for i, lever in enumerate(levers):
+            last = _last(lever)
+            ahead = range(state[i] + 1, state[i] + 2)
+            if lever.options:
+                # Any later option: a quantile can stay put over one step.
+                ahead = range(state[i] + 1, len(lever.options) + 1)
+            moves += [
+                state[:i] + (step,) + state[i + 1 :]
+                for step in ahead
+                if step <= last
+            ]
+        if not moves:
+            return state, "caps"
+        options = [(move, score(move)) for move in moves]
+        within = [
+            (move, option)
+            for move, option in options
+            if budget is None or option.spend <= budget
+        ]
+        ranked = [
+            (_gain(current, option, by), move, option)
+            for by in ("bound", "estimate")
+            for move, option in within
+            if getattr(option, by) < getattr(current, by)
+        ]
+        lowers = [r for r in ranked if r[2].bound < current.bound] or ranked
+        if not lowers:
+            stuck = any(
+                option.bound < current.bound
+                or option.estimate < current.estimate
+                for _, option in options
+            )
+            return state, "budget" if stuck else "lowest"
+        _, state, current = max(lowers, key=lambda r: r[0])
+    return state, None if current.meets else "steps"
+
+
+def _last(lever: _Lever) -> float:
+    """The last step a lever can be taken to."""
+    if lever.options:
+        return len(lever.options)
+    return math.inf if lever.cap is None else lever.cap
+
+
+def _gain(before: DowntimeDesign, after: DowntimeDesign, by: str) -> float:
+    """How much lower the bad run's downtime is, per extra spend."""
+    extra = after.spend - before.spend
+    if extra <= 0.0:
+        return math.inf
+    return (getattr(before, by) - getattr(after, by)) / extra
+
+
+def _cheaper(
+    levers: Sequence[_Lever], least: Callable, below: float, most: float
+) -> Optional[List[Tuple[float, Tuple[int, ...]]]]:
+    """Every design that may cost less than ``below`` and no more than
+    ``most``, ``(least cost, state)``, the cheapest first; None if they
+    are more than ``MAX_CHEAPER``. A step more of any lever never costs
+    less at the least, but for the choice levers' (whose options are
+    tried each from the first)."""
+    start = (0,) * len(levers)
+    seen, ahead, found = {start}, [(least(start), start)], []
+    while ahead:
+        low, state = heapq.heappop(ahead)
+        if low < below and low <= most:
+            found.append((low, state))
+            if len(found) > MAX_CHEAPER:
+                return None
+        for i, lever in enumerate(levers):
+            more = state[:i] + (state[i] + 1,) + state[i + 1 :]
+            if state[i] >= _last(lever) or more in seen:
+                continue
+            cost = least(more)
+            # (A dearer option may come before a cheaper one.)
+            if lever.options or (cost < below and cost <= most):
+                seen.add(more)
+                heapq.heappush(ahead, (cost, more))
+                if len(seen) > 50 * MAX_CHEAPER:
+                    return None
+    return sorted(found)
+
+
 def _frontier(designs: List[DowntimeDesign]) -> List[DowntimeDesign]:
-    """The designs no other beats on both spend and bad-run downtime,
-    by spend: more spend never raises the downtime along it."""
+    """The designs no other beats on both spend and bad-run downtime (its
+    bound, which is what meets the limit), by spend: more spend never
+    raises the bound along it, and the cheapest design that meets the
+    limit is on it."""
     out: List[DowntimeDesign] = []
-    for design in sorted(designs, key=lambda d: (d.spend, d.estimate)):
-        if not out or design.estimate < out[-1].estimate:
+    for design in sorted(
+        designs, key=lambda d: (d.spend, d.bound, d.estimate)
+    ):
+        if not out or design.bound < out[-1].bound:
             out.append(design)
     return out
 
