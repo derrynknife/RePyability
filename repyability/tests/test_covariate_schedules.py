@@ -527,3 +527,42 @@ def test_a_start_state_a_schedule_cannot_take_is_refused(exp_ph, weibull_aft):
 def test_a_nonrepairable_given_a_regression_says_where_schedules_go(exp_ph):
     with pytest.raises(ValueError, match="'covariates'"):
         NonRepairable(exp_ph)
+
+
+@pytest.mark.parametrize("family", ["PH", "AH"])
+def test_a_unit_in_service_goes_on_along_a_path_from_its_age(family):
+    """A unit 300 h old at 0, where its path starts: its life left is where
+    its hazard along the path from then has gathered ``-log(1 - u)``."""
+    from scipy import integrate, optimize
+
+    from repyability.rbd._covariate_schedule import PathLife
+
+    z = np.linspace(0.0, 1.0, 40)
+    x = 1000 * np.random.default_rng(1).weibull(2.0, 40)
+    effect = 1.0 if family == "PH" else 1e-3
+    fit = getattr(surv, f"Weibull{family}").fit(x, Z=z[:, None])
+    model = fit.with_params([1000.0, 2.0, effect])
+    path = surv.univariate.regression.CovariatePath.from_points(
+        [0.0, 500.0], [[0.0], [1.0]]
+    )
+
+    def hazard(t):
+        own, load = 2.0 / 1000 * (300 + t) / 1000, np.interp(
+            t, [0, 500], [0, 1]
+        )
+        return own * np.exp(load) if family == "PH" else own + 1e-3 * load
+
+    def gathered(t):
+        return integrate.quad(hazard, 0, t, points=[min(t, 500.0)])[0]
+
+    life = PathLife(model, path, "a")
+    for u in (0.05, 0.5, 0.95):
+        right = optimize.brentq(
+            lambda t: gathered(t) + math.log1p(-u), 0, 1e4, xtol=1e-9
+        )
+        assert life.life_left(0.0, 300.0, u) == pytest.approx(right, rel=1e-5)
+    rbd = RepairableRBD(EDGES, {"a": _unit(model, path)})
+    run = rbd.simulate_timelines(
+        800.0, mc_samples=20, seed=1, state={"a": NodeState(age=300.0)}
+    )
+    assert run.n_simulations == 20

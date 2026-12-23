@@ -999,6 +999,26 @@ class _Blocks(NamedTuple):
         return min(float(np.max([*first, *self.gaps])), span)
 
 
+def planned_times(plan: _Plan, span: float) -> np.ndarray:
+    """When, before ``span`` from now, the policy can replace many parts at
+    once, the one in now if it does not fail among them: the times the
+    expected cost jumps at, in order."""
+    if plan.policy == CALENDAR:
+        found = [at for at, *_ in plan.calendar.schedule(until=span)]
+        # (That leaves out what is replaced on any other day.)
+        put_in = -plan.age
+        while put_in < span:
+            put_in, *_ = plan.calendar._next_planned(put_in, max(put_in, 0.0))
+            found.append(put_in)
+        return np.unique([at for at in found if at < span])
+    if math.isinf(plan.every):
+        return np.array([])
+    # (Age replacement: as if on fixed times, while the part does not fail.)
+    since = min(plan.age, plan.every) if plan.since is None else plan.since
+    window = np.array([0.0, span])
+    return _Blocks.of(plan._replace(since=since), window).times
+
+
 def _block_window(
     life: _Life, blocks: _Blocks, edges, i: int, j: int, h, cache: dict
 ):

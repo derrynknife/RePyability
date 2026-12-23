@@ -265,6 +265,28 @@ due.late  # (2, 1, 6, 6)
 due.on_time  # (True, True, False, False)
 ```
 
+Months counted from a **month's end** keep to it for as long as each is done
+on the day it falls due: from 31 January that is 28 February, then 31 March.
+Done on another day, the next counts from that day, and so on its day of the
+month. The last one you give as `last_done=` is such a day, whichever it is:
+28 February makes the next 28 March. For work that belongs at the month's end
+however it goes, give the pattern, `Recurrence.monthly(day=31)`, or
+`resets=False`.
+
+```python
+stocktake = Recurrence.every(1, "months", "2027-01-31")
+count = Task("Count the stock", every=stocktake)
+[str(d) for d in count.due("2027-02-01", "2027-05-31").dates]
+# ['2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']
+late = Task("Count the stock", every=stocktake, last_done="2027-03-02")
+[str(d) for d in late.due("2027-03-03", "2027-05-31").dates]
+# ['2027-04-02', '2027-05-02']
+month_end = Recurrence.monthly(day=31)
+late = Task("Count the stock", every=month_end, last_done="2027-03-02")
+[str(d) for d in late.due("2027-03-03", "2027-05-31").dates]
+# ['2027-03-31', '2027-04-30', '2027-05-31']
+```
+
 A task already due before the period starts (after `last_done`) is
 **overdue**: it comes first, with its missed date, done at the period's
 start (`due.overdue` is `True`).
@@ -1332,10 +1354,11 @@ round(worth.npv)  # -> 2883
 worth.npv_precision < 0.001 * worth.npv  # True
 ```
 
-`npv_tolerance` (0.001 by default) sets how small `npv_precision` must
-be, as a share of `npv`. `expected_cost` and its ranges (`cost_low`,
-`cost_high`) stay undiscounted: the present values are `expected_npv`
-and `npv`.
+`npv_tolerance` (0.001 by default) sets how close each period's present
+value is worked out, as a share of itself, and so how small
+`npv_precision` is as a share of `npv`. `expected_cost` and its ranges
+(`cost_low`, `cost_high`) stay undiscounted: the present values are
+`expected_npv` and `npv`.
 
 The present values have ranges of their own:
 `npv_low` and `npv_high` by period, and `total["npv_low"]` and

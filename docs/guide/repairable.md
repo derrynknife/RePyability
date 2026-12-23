@@ -152,6 +152,10 @@ rbd.mean_down_time()        # -> 22.77    0.2 * 72 + 8.37
   be [uncertain](#uncertain-component-models) and is saved with the diagram,
   as a repair is; [`UnitPlan`][repyability.UnitPlan] has it as
   `repair_delay=`.
+- **Down at the start.** A component that has just failed, or that may not
+  start (`NodeState`), has its whole delay ahead of it, and asks for a crew
+  when that is over. Before limited crews, one that has been down for a while
+  (`down_for`) is refused, as that does not say how far its repair is.
 - **Which part of the downtime it is.** The [availability by its named
   kinds](#availability-by-its-named-kinds) tells the delay from the repair.
 - **A planned task has no such delay**: it is planned, so what it needs is
@@ -1699,8 +1703,10 @@ the pair is up 0.9910.)
   switch: from one unit's run to the next, by how long it lasts (within 0.1%
   too, or it warns). Its spare ageing at half the rate, the pair above is up
   0.96242 of its first 2,500 h and has failed 0.5222 times by then (60,000
-  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life or a repair
-  of a fixed length is not taken over time.
+  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life that
+  cannot end before some time (a `gamma`) usually warns: the pair's first
+  failures then come all at once. A life or a repair of a fixed length is not
+  taken over time.
   More units, and over time a warm pair with both units repaired at once or
   a switch that can fail, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups

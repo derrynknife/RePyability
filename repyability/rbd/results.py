@@ -4290,8 +4290,23 @@ class Delivery(_ResultMapping):
         Simulated: the number of simulations; None when exact.
     standard_errors : dict or None
         Simulated: the standard errors of ``delivered``, ``shortfall``,
-        ``delivered_fraction``, ``time_short`` and ``met``, by name; None
+        ``delivered_fraction``, ``time_short`` and ``met`` (and with a
+        storage of ``mean_level``, ``empty`` and ``full``), by name; None
         when exact.
+    mean_level : float or None
+        With a storage, a tank between two stages: what it holds on average
+        over the window. None without one, as all that follow.
+    empty : float or None
+        With a storage: the share of the time it is empty.
+    full : float or None
+        With a storage: the share of the time it is full.
+    level_times : numpy.ndarray or None
+        With a storage: 101 times spread evenly over the window, from its
+        start to its end.
+    level : numpy.ndarray or None
+        With a storage: what it holds at each of ``level_times``, expected.
+    level_standard_errors : numpy.ndarray or None
+        With a storage: the standard error of each ``level``.
 
     Examples
     --------
@@ -4331,6 +4346,14 @@ class Delivery(_ResultMapping):
     met: float
     mc_samples: Optional[int] = None
     standard_errors: Optional[Dict[str, float]] = None
+    mean_level: Optional[float] = None
+    empty: Optional[float] = None
+    full: Optional[float] = None
+    level_times: Optional[np.ndarray] = field(default=None, repr=False)
+    level: Optional[np.ndarray] = field(default=None, repr=False)
+    level_standard_errors: Optional[np.ndarray] = field(
+        default=None, repr=False
+    )
 
 
 @dataclass
@@ -5279,6 +5302,19 @@ class SparesStock(_ResultMapping):
         ``stockout_probability`` simulated at each stock tried, by stock
         (``fill_rate_for`` and ``stockout_probability_for`` give these
         for a stock tried, the approximation for another).
+    emergency_time : float or None
+        The time an emergency order takes, where the shelf may place one:
+        a demand that would wait longer than this for a spare does so in
+        place of its ordinary order.
+    emergency_cost : float or None
+        What each emergency order costs, as given.
+    emergency_probability : float or None
+        With that stock, the chance that an order is an emergency.
+    emergency_rate : float or None
+        With that stock, the emergency orders expected per unit of time.
+    emergency_cost_rate : float or None
+        What those cost per unit of time (None with no
+        ``emergency_cost``).
 
     Examples
     --------
@@ -5320,12 +5356,58 @@ class SparesStock(_ResultMapping):
     method: str = ""
     reason: Optional[str] = None
     simulated: Optional[Dict[int, Dict[str, float]]] = None
+    emergency_time: Optional[float] = None
+    emergency_cost: Optional[float] = None
+    emergency_probability: Optional[float] = None
+    emergency_rate: Optional[float] = None
+    emergency_cost_rate: Optional[float] = None
 
     def __post_init__(self):
         if not self.method:
             object.__setattr__(
                 self, "method", "exact" if self.exact else "approximate"
             )
+
+    def _demand_rate(self) -> float:
+        """The demand per unit of time were no repair to wait."""
+        on_order = np.asarray(self.on_order, dtype=float)
+        return float(np.arange(len(on_order)) @ on_order) / self.lead_time
+
+    def _urgent(self, stock: int) -> Tuple[np.ndarray, np.ndarray]:
+        """With emergency orders and ``stock`` held: the chance, at a
+        random time, of ``i`` ordinary orders due later than the emergency
+        time ``E`` from now (a row each, no more than the stock: the next
+        demand would be an emergency) and ``j`` orders due sooner, of
+        either kind (a column each); and the share of the demand going on
+        in each (``a_k`` of ``_held``, at ``k = i + j`` on order).
+
+        An order is in the first group for ``L - E`` and then in the
+        second for ``E``, an emergency in the second alone. With Poisson
+        demand at a rate ``R a_k`` the chances are in proportion to ``(R
+        (L - E))^i / i!  (R E)^j / j!`` times the product of ``a_m`` for
+        ``m < k``, whatever the times' distributions (Moinzadeh and
+        Schmidt 1991, whose demand goes on: ``a_k = 1``). Worked in
+        logarithms, so that a small stock against a long lead time keeps
+        its digits."""
+        from scipy.special import gammaln, xlogy
+
+        assert self.sources is not None and self.emergency_time is not None
+        n = int(self.sources)
+        rate, urgent = self._demand_rate(), float(self.emergency_time)
+        i, j = np.ogrid[: stock + 1, : stock + n + 1]
+        k = np.arange(2 * stock + n + 1)
+        going = np.clip(n - np.maximum(k - stock, 0), 0, None) / n
+        with np.errstate(divide="ignore"):
+            reached = np.concatenate(([0.0], np.cumsum(np.log(going))))
+        weight = (
+            xlogy(i, rate * (self.lead_time - urgent))
+            - gammaln(i + 1.0)
+            + xlogy(j, rate * urgent)
+            - gammaln(j + 1.0)
+            + reached[i + j]
+        )
+        chance = np.exp(weight - weight.max())
+        return chance / chance.sum(), going[i + j]
 
     def _held(self, stock: int) -> Tuple[np.ndarray, np.ndarray]:
         """The spares on order with ``stock`` on the shelf, at a random
@@ -5340,6 +5422,14 @@ class SparesStock(_ResultMapping):
         lead time's (it is insensitive to it), and a demand finds it as a
         random time does but weighed by the demand going on (the arrival
         theorem)."""
+        if self.emergency_time is not None:
+            chance, up = self._urgent(stock)
+            i, j = np.indices(chance.shape)
+            found = [
+                np.bincount((i + j).ravel(), weights=weight.ravel())
+                for weight in (chance, chance * up)
+            ]
+            return found[0], found[1] / found[1].sum()
         random = np.asarray(self.on_order, dtype=float)
         before = np.asarray(self.on_order_at_demand, dtype=float)
         if self.sources is None:
@@ -5425,6 +5515,47 @@ class SparesStock(_ResultMapping):
         at_random = self._held(int(stock))[0]
         return float(max(1.0 - at_random[: int(stock)].sum(), 0.0))
 
+    def emergency_rate_for(self, stock: int) -> float:
+        """The emergency orders expected per unit of time with ``stock``
+        on the shelf: the demands that find as many ordinary orders as the
+        stock, all due later than an emergency order would be.
+
+        Parameters
+        ----------
+        stock : int
+            The spares held.
+
+        Returns
+        -------
+        float
+            The rate (0 where the shelf places no emergency order).
+        """
+        if self.emergency_time is None:
+            return 0.0
+        chance, up = self._urgent(max(int(stock), 0))
+        return self._demand_rate() * float((chance * up)[-1].sum())
+
+    def emergency_probability_for(self, stock: int) -> float:
+        """The chance that an order is an emergency with ``stock`` on the
+        shelf.
+
+        Parameters
+        ----------
+        stock : int
+            The spares held.
+
+        Returns
+        -------
+        float
+            The probability (0 where the shelf places no emergency
+            order).
+        """
+        if self.emergency_time is None:
+            return 0.0
+        chance, up = self._urgent(max(int(stock), 0))
+        demand = chance * up
+        return float(demand[-1].sum() / demand.sum())
+
 
 @dataclass
 class SimulatedSparesStock(_ResultMapping):
@@ -5479,6 +5610,23 @@ class SimulatedSparesStock(_ResultMapping):
         component's.
     method : str
         ``"simulate"``.
+    emergency_time : float or None
+        The time an emergency order takes, where the shelf may place one
+        (see [`SparesStock`][repyability.SparesStock]).
+    emergency_cost : float or None
+        What each costs, as given.
+    emergency_probability : float or None
+        With that stock, the share of the orders, over every run, that
+        were emergencies.
+    emergency_probability_se : float or None
+        Its standard error.
+    mean_emergencies : float or None
+        With that stock, the mean emergency orders in a run.
+    mean_emergencies_se : float or None
+        Its standard error.
+    mean_emergency_cost : float or None
+        What a run's emergency orders cost on average (None with no
+        ``emergency_cost``).
 
     Examples
     --------
@@ -5521,6 +5669,13 @@ class SimulatedSparesStock(_ResultMapping):
     seed: int
     members: Optional[tuple] = None
     method: str = "simulate"
+    emergency_time: Optional[float] = None
+    emergency_cost: Optional[float] = None
+    emergency_probability: Optional[float] = None
+    emergency_probability_se: Optional[float] = None
+    mean_emergencies: Optional[float] = None
+    mean_emergencies_se: Optional[float] = None
+    mean_emergency_cost: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -5533,16 +5688,23 @@ class SparesAllocation(_ResultMapping):
     the front, by ``RepairableRBD.spares_front``. Like the other result
     types it is also a read-only mapping of its fields.
 
+    A module of a part (its ``"modules"``) is ``(part, module)`` in the
+    stocks and the backorders: at a base, the part's repairs there that
+    wait for it, and at the depot, what the depot owes of it.
+
     Attributes
     ----------
     spend : float
         The price of every spare held, at the bases and the depot.
     availability : float
         The fraction of the fleet's systems not waiting for a part: the
-        bases' availabilities weighed by their systems.
+        bases' availabilities weighed by their systems. With
+        ``cannibalise=True``, that with each base's holes gathered into as
+        few of its systems as can be.
     backorders : float
         The expected number of parts the bases' systems are waiting for,
-        over every part and base.
+        over every part and base (not the modules: a system waits for
+        the part).
     depot_stock : dict
         The depot's stock of each part, ``{part: spares}``.
     base_stock : dict
@@ -5553,7 +5715,9 @@ class SparesAllocation(_ResultMapping):
         independently, with ``EBO`` the base's expected backorders of
         the part, ``N`` its systems and ``Z`` the part's number in a
         system. Where every part is needed (a series system), the
-        product over parts of ``(1 - EBO / (N Z))^Z``.
+        product over parts of ``(1 - EBO / (N Z))^Z``. With
+        ``cannibalise=True``, the mean number of its systems that the
+        parts it has can make up, over ``N``.
     base_backorders : dict
         Each base's expected backorders of each part, ``{base: {part:
         backorders}}``.
@@ -5569,7 +5733,36 @@ class SparesAllocation(_ResultMapping):
     objective : str
         What the front it is a point of removes per unit of spend:
         ``"backorders"`` or ``"availability"`` (the fleet availability
-        lost to holes).
+        lost to holes); ``"given"`` for a stock given, not chosen, and
+        ``"cost"`` for the one that costs the least with the systems it
+        leaves waiting (``RepairableRBD.repair_levels``).
+    models : dict
+        The approximation each part's waits come from, ``{part: name}``:
+        ``"vari-metric"``, ``"metric"``, ``"emergency orders"`` (Özkan,
+        van Houtum and Serin 2015), ``"lateral supply"`` (a pool of bases
+        as one shelf, how often each has a spare of its own by Axsäter
+        1990 as adapted by Kranenburg 2006) or ``"lateral supply and
+        emergency orders"``.
+    met_from : dict
+        For a part with emergency orders or sent from base to base, the
+        share of each base's demands met from its own ``"shelf"``, by
+        another base of its ``"pool"``, by an emergency order from the
+        ``"depot"`` and by one from ``"outside"``, and the share that has
+        to ``"wait"`` for the next to come back to its pool, ``{base:
+        {part: shares}}``.
+    emergency_rate : dict
+        The emergency orders expected per unit of time, ``{base: {part:
+        rate}}``.
+    transfer_rate : dict
+        The spares each base is sent by the others of its pool per unit
+        of time, those it waited for included, ``{base: {part: rate}}``.
+    supply_cost_rate : float
+        What the emergency orders and the transfers cost per unit of
+        time, over every part and base.
+    availability_in_place : float or None
+        With ``cannibalise=True``, what the availability would be with
+        each hole left in the system it opened in, as it is worked out
+        without; None without.
     """
 
     spend: float
@@ -5583,6 +5776,73 @@ class SparesAllocation(_ResultMapping):
     depot_delay: Dict[Hashable, float]
     method: str
     objective: str = "backorders"
+    models: Dict[Hashable, str] = field(default_factory=dict)
+    met_from: Dict[Hashable, Dict[Hashable, Dict[str, float]]] = field(
+        default_factory=dict
+    )
+    emergency_rate: Dict[Hashable, Dict[Hashable, float]] = field(
+        default_factory=dict
+    )
+    transfer_rate: Dict[Hashable, Dict[Hashable, float]] = field(
+        default_factory=dict
+    )
+    supply_cost_rate: float = 0.0
+    availability_in_place: Optional[float] = None
+
+
+@dataclass
+class RepairLevels(_ResultMapping):
+    """Where each part of a fleet is best repaired, or whether it is best
+    thrown away, with what every other choice would cost.
+
+    Returned by ``RepairableRBD.repair_levels``. Like the other result
+    types it is also a read-only mapping of its fields.
+
+    Every cost is over the horizon, at its present value where a
+    ``discount_rate`` was given. A module of a part (its ``"modules"``) is
+    ``(part, module)``.
+
+    Attributes
+    ----------
+    levels : dict
+        The cheapest level of each part and module: ``"base"`` (repaired
+        at the base), ``"depot"`` (repaired at the depot) or
+        ``"discard"`` (thrown away for a new one). A module of a part
+        thrown away goes with it.
+    total_cost : float
+        What the fleet's parts cost at those levels: every part's
+        ``part_costs`` and the ``equipment_costs``.
+    alternatives : dict
+        What the fleet would cost with a part or module at each level it
+        can be at, everything else then at its cheapest, ``{part: {level:
+        total cost}}``. At its own level that is ``total_cost``.
+    part_costs : dict
+        What each part and module costs beside the equipment, ``{part:
+        {kind: cost}}``: the ``"work"`` (repairs, or throwing it away),
+        the ``"transport"`` between the bases and the depot, the
+        ``"new"`` ones bought as others are thrown away, the
+        ``"spares"`` bought at the start, and the ``"waiting"`` (systems
+        down for want of one).
+    equipment_costs : dict
+        What each piece of equipment bought costs over every site that
+        has one.
+    base_equipment : dict
+        What is bought for each base, ``{base: [equipment]}``.
+    depot_equipment : list
+        What is bought for the depot.
+    stock : SparesAllocation
+        The spares held at those levels, with the backorders and the
+        availability they give (its ``objective`` is ``"cost"``).
+    """
+
+    levels: Dict[Hashable, str]
+    total_cost: float
+    alternatives: Dict[Hashable, Dict[str, float]]
+    part_costs: Dict[Hashable, Dict[str, float]]
+    equipment_costs: Dict[Hashable, float]
+    base_equipment: Dict[Hashable, List[Hashable]]
+    depot_equipment: List[Hashable]
+    stock: SparesAllocation
 
 
 @dataclass
@@ -5975,6 +6235,251 @@ class PlanVsActual(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ValueChange(_ResultMapping):
+    """What one event, or a stretch of time in which nothing happened, did
+    to a plan's value: a line of
+    [`ValueNow`][repyability.ValueNow]'s ``lines``.
+
+    Attributes
+    ----------
+    start : float
+        When the stretch of time began, on the plan's clock; for an event,
+        when it happened.
+    at : float
+        When the line ends: the event's time, or the stretch's end.
+    event : PlanEvent or None
+        What happened; None for time passing with nothing happening.
+    effect : float
+        What it did to the plan's value: ``cash + outlook``.
+    cash : float
+        The present value of the money that it took or brought in (spent is
+        below 0): the event's own price; or, over a stretch of time, the
+        time down, the value earned and the crews.
+    outlook : float
+        What it did to the expected value of the rest of the plan.
+    npv : float
+        The plan's value after it.
+    """
+
+    start: float
+    at: float
+    event: Optional[Any]
+    effect: float
+    cash: float
+    outlook: float
+    npv: float
+
+
+@dataclass(frozen=True)
+class ValueNow(_ResultMapping):
+    """What a plan is worth now, given what has happened, and what each
+    thing that happened did to that value: returned by
+    [`RepairableRBD.value_now`][repyability.RepairableRBD.value_now].
+
+    In plain terms: a plan has a value as it is made (``plan_npv``). Then
+    time passes, and things fail, are repaired and replaced. Its value now
+    (``npv``) is what has been spent and earned so far (``so_far``) plus
+    what the rest is expected to be worth from the components' states now
+    (``rest_npv``). ``lines`` goes from the one value to the other a step
+    at a time, in order: each event, and each stretch of time in which
+    nothing happened. Their effects add up to ``change`` exactly. Amounts
+    are present values as of the plan's start, costs negative: an effect
+    above 0 is in your favour.
+
+    Attributes
+    ----------
+    now : float
+        The time of the value, on the plan's clock.
+    horizon : float
+        The plan's horizon.
+    discount_rate : float
+        The continuous discount rate per unit time (0: undiscounted).
+    value_rate : float
+        The value earned per unit time while the system works (NaN with a
+        ``value_schedule``).
+    plan_npv : float
+        The plan's expected net present value as it was made.
+    npv : float
+        Its value now: ``so_far + rest_npv``.
+    change : float
+        ``npv - plan_npv``: the sum of the lines' effects.
+    so_far : float
+        The present value of what has been spent (below 0) and earned.
+    undiscounted_so_far : float
+        ``so_far`` with no discounting.
+    rest_npv : float
+        The expected value of the time from ``now`` to the horizon from the
+        ``states``, as of the plan's start (``rest.npv`` is it as of
+        ``now``), less the planned replacements ``assumed`` done now.
+    lines : list of ValueChange
+        What happened, in order, each event with its effect, and the time
+        between them.
+    time_passed : float
+        The effect of the time in which nothing happened, in all.
+    by_component : dict
+        The effect of each component's events, in all (None: of money that
+        is no component's).
+    states : dict
+        Each component's [`NodeState`][repyability.NodeState] now, by the
+        history, that the rest was valued from.
+    assumed : dict
+        What the history does not say and the plan has settled by now, by
+        component: ``"replaced"`` for one whose planned replacement is due
+        and not recorded, taken as done now at the plan's price;
+        ``"restored"`` for one whose repair, or replacement, has gone on
+        for longer than the plan has it ever take, taken as over now.
+    rest : ExpectedNPV
+        The rest valued as of ``now`` (its own clock from 0), with no
+        acquisition cost.
+    rate_basis : str
+        ``"nominal"`` or ``"real"``, as for ``ExpectedNPV``.
+    inflation : float or None
+        The continuous inflation per unit time real rates were made
+        nominal with; None when not given.
+    escalation : dict
+        Each stream's growth per unit time, as given (see
+        ``ExpectedNPV``); empty with none.
+    value_schedule : ValueSchedule or None
+        The value earned as steps, when given one (``value_rate`` is then
+        NaN); None for a single rate.
+    """
+
+    now: float
+    horizon: float
+    discount_rate: float
+    value_rate: float
+    plan_npv: float
+    npv: float
+    change: float
+    so_far: float
+    undiscounted_so_far: float
+    rest_npv: float
+    lines: List[ValueChange]
+    time_passed: float
+    by_component: Dict[Optional[Hashable], float]
+    states: Dict[Hashable, Any]
+    assumed: Dict[Hashable, str]
+    rest: ExpectedNPV
+    rate_basis: str = "nominal"
+    inflation: Optional[float] = None
+    escalation: Dict[Hashable, float] = field(default_factory=dict)
+    value_schedule: Any = None
+
+    def __repr__(self) -> str:
+        return (
+            f"ValueNow(now={self.now:g}, horizon={self.horizon:g}, "
+            f"plan_npv={self.plan_npv:.6g}, npv={self.npv:.6g}, "
+            f"so_far={self.so_far:.6g}, rest_npv={self.rest_npv:.6g}, "
+            f"lines={len(self.lines)})"
+        )
+
+
+@dataclass(frozen=True)
+class ActionValue(_ResultMapping):
+    """What one choice about a component's next planned replacement is
+    worth: one of the ``actions`` of
+    [`NextActions`][repyability.NextActions].
+
+    Attributes
+    ----------
+    component : hashable
+        The component.
+    kind : str
+        ``"replace"`` (as planned), ``"now"``, ``"defer"`` or ``"skip"``.
+    due : float
+        When the component's next planned replacement is then due, on the
+        plan's clock: ``now`` for one done now, and for one left out, when
+        the one after it is.
+    npv : float
+        What the rest of the plan is then expected to be worth, a
+        replacement done now paid for: a present value as of the plan's
+        start.
+    saving : float
+        What it saves against replacing as planned: that value less the
+        plan's (above 0: worth more than the plan).
+    """
+
+    component: Hashable
+    kind: str
+    due: float
+    npv: float
+    saving: float
+
+
+@dataclass(frozen=True)
+class NextActions(_ResultMapping):
+    """What each component's next planned replacement is worth, done now,
+    when it is due, later or not at all: returned by
+    [`RepairableRBD.next_actions`][repyability.RepairableRBD.next_actions].
+
+    Each choice is valued to the plan's horizon with everything else as
+    planned. Amounts are present values as of the plan's start, costs
+    negative.
+
+    Attributes
+    ----------
+    now : float
+        The time of the choice, on the plan's clock.
+    horizon : float
+        The plan's horizon.
+    discount_rate : float
+        The continuous discount rate per unit time (0: undiscounted).
+    value_rate : float
+        The value earned per unit time while the system works (NaN with a
+        ``value_schedule``).
+    rest_npv : float
+        What the rest of the plan is worth as planned, as
+        [`ValueNow`][repyability.ValueNow] has it.
+    actions : dict
+        ``{component: (ActionValue, ...)}``: the choices for each component
+        in service that has a planned replacement, replacing as planned
+        first.
+    best : dict
+        ``{component: ActionValue}``: the one of each worth the most (on a
+        tie, the first).
+    states : dict
+        Each component's state now, by the history.
+    assumed : dict
+        What the history does not say and the plan has settled by now, as
+        [`ValueNow`][repyability.ValueNow] has it.
+    rate_basis : str
+        ``"nominal"`` or ``"real"``, as for ``ExpectedNPV``.
+    inflation : float or None
+        The continuous inflation per unit time real rates were made
+        nominal with; None when not given.
+    escalation : dict
+        Each stream's growth per unit time, as given (see
+        ``ExpectedNPV``); empty with none.
+    value_schedule : ValueSchedule or None
+        The value earned as steps, when given one (``value_rate`` is then
+        NaN); None for a single rate.
+    """
+
+    now: float
+    horizon: float
+    discount_rate: float
+    value_rate: float
+    rest_npv: float
+    actions: Dict[Hashable, Tuple[ActionValue, ...]]
+    best: Dict[Hashable, ActionValue]
+    states: Dict[Hashable, Any]
+    assumed: Dict[Hashable, str]
+    rate_basis: str = "nominal"
+    inflation: Optional[float] = None
+    escalation: Dict[Hashable, float] = field(default_factory=dict)
+    value_schedule: Any = None
+
+    def __repr__(self) -> str:
+        best = ", ".join(
+            f"{node!r}: {choice.kind!r}" for node, choice in self.best.items()
+        )
+        return (
+            f"NextActions(now={self.now:g}, horizon={self.horizon:g}, "
+            f"rest_npv={self.rest_npv:.6g}, best={{{best}}})"
+        )
+
+
+@dataclass(frozen=True)
 class NodeActionRates(_ResultMapping):
     """A component's actions per unit time in the long run: returned, one
     for each component, by
@@ -6297,6 +6802,16 @@ class ConditionalProbabilities(_ResultMapping):
     ``given_occurred[e] - given_not_occurred[e]``, the risk achievement
     worth ``given_occurred[e] / top`` and the risk reduction worth
     ``top / given_not_occurred[e]``.
+
+    A component at several levels is the exception. Its event
+    ``(component, level)`` is that it is at the level or worse: the two
+    numbers, and the two worths, are given that it is, and that it is not,
+    at the levels this leaves it in proportion to their probabilities.
+    Birnbaum's importance is of the level itself (Griffith, 1980), and not
+    their difference: the top event's probability with the component exactly
+    at the level, less that with it one level better, of the levels that the
+    tree asks about (see
+    [`birnbaum_importance`][repyability.FaultTree.birnbaum_importance]).
 
     Attributes
     ----------
