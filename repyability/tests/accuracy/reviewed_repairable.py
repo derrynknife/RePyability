@@ -30,6 +30,7 @@ from repyability.tests.accuracy.parts import (
     Group,
     Inside,
     Markov,
+    Struck,
     fixed,
     times_due,
 )
@@ -658,6 +659,47 @@ def simulated_as_they_are_found(rng):
         SAID + "availability mean_availability",
         run.mean_availability_interval(),
         up,
+    )
+
+
+@problem(HOW + ", from its last test on")
+def a_pair_a_cause_may_have_failed_unseen():
+    """Two units in parallel, last tested 300 hours ago and next in 200,
+    nine failures in ten of a cause that fails both: worked out and
+    simulated from now."""
+    rate, share, since, every = 1 / 1000, 0.9, 300, 500
+
+    def unit(own, first):
+        tested = (every, first, None, 1.0, 1)
+        return Unit(steady(own), steady(1 / 20), tested=tested)
+
+    group = Struck(
+        dict.fromkeys("ab", unit((1 - share) * rate, every - since)),
+        ((share * rate, ("a", "b")),),
+        dict.fromkeys("ab", unit(rate, every)),
+        dict.fromkeys("ab", float(since)),
+    )
+    now = NodeState(age=700.0, since_scheduled=float(since))
+    diagram = Diagram(
+        [group],
+        repairable.SHAPES["parallel"][1],
+        options={"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]},
+        state={"a": now, "b": now},
+    )
+    times = [1, 150, 250, 1000]
+    yield from shared.compared(diagram, times, long_run=False)
+    down = diagram.chain().follow([250], schedule=diagram.schedule(250))
+    run = diagram.rbd().availability(
+        250.0,
+        mc_samples=2_000,
+        seed=1,
+        state=diagram.state,
+        control_variate=False,
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        1 - down.count("downtime")[0] / 250,
     )
 
 
