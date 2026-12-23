@@ -1744,12 +1744,9 @@ def visits_in_layers(rng):
     )
 
     def chosen():
-        try:
-            plan = optimal_layered_visits(
-                light, deep, visit_cost=visit, max_ratio=most
-            )
-        except ValueError:  # no refusal, but an error from within: a miss
-            return math.nan
+        plan = optimal_layered_visits(
+            light, deep, visit_cost=visit, max_ratio=most
+        )
         if math.isinf(plan.interval):
             return never
         return cost(plan.interval, [*layers[:-1], plan.ratio])
