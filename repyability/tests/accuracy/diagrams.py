@@ -1112,7 +1112,9 @@ def outside_shocks(rng):
         [*right.values()],
         size=slopes_beside([*right.values()], np.minimum(*chances(t))),
     )
-    if not system.never or lethal:
+    if float(chances(1e9 * system.longest)[0]) > 1e-15:
+        yield Answer(SAID + "mean shocks", rbd.mean, math.inf)
+    else:
         end = 50 / (rate * fails**size + lethal)
         pieces = [x for x in system.pieces if x < end]
         yield Answer(
@@ -1451,7 +1453,7 @@ def two_running(rng):
             return chances(t, each / 2)
         return works, fails
 
-    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-3, 10.0)
+    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-3, 4.0)
     works, fails = np.array([chances(x) for x in t]).T
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)

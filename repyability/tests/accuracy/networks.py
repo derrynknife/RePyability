@@ -32,6 +32,7 @@ from repyability.tests.accuracy.standard import (
 )
 from repyability.tests.accuracy.systems import Unit
 from repyability.tests.accuracy.unrepaired import (
+    Counted,
     System,
     a_life,
     area,
@@ -401,11 +402,11 @@ REPAIR = "mean repair or task, as a share of the mean life"
 INTERVAL = "planned interval, in mean lives"
 
 
-def of_any_lives(rng, joined, names):
+def of_any_lives(said, rng, joined, names):
     """The ``names`` as repaired units of any lives, some dead on arrival,
     never failing or with an offset, and any repairs or none that takes
-    time: RePyability's network or tree of them, ``joined``, and what
-    ``any_life.by_the_end`` works out of them by a time, which is given."""
+    time: how likely the network or tree of them, ``joined``, is to be down
+    at some times, and how often it fails then."""
     specs, units = {}, {}
     for name in names:
         mean = 1000 * math.exp(rng.uniform(-1, 1))
@@ -413,37 +414,40 @@ def of_any_lives(rng, joined, names):
         model, life = any_life.a_life(rng, mean, at_once=mend is not None)
         specs[name] = {"reliability": model, "repairability": repair}
         units[name] = transform.Repaired(life, mend)
-    end = float(1000 * 10 ** rng.uniform(-1.5, 0.7))
-    return (
-        joined.given(specs),
-        end,
-        any_life.by_the_end(joined.works, units, end),
+    t = np.sort(1000 * 10 ** rng.uniform(-3, 0.7, 4))
+    counted = Counted(names, joined.works)
+
+    def values(other):
+        found = {name: unit.values(t, other) for name, unit in units.items()}
+        q = {n: each[0] * bool(units[n].repair) for n, each in found.items()}
+        p = {n: 1 - q[n] for n in names}
+        waits = counted.birnbaum(p, q)
+        often = sum(waits[n] * found[n][1] for n in names)
+        return np.array([counted.chances(p, q)[1], t * often])
+
+    right = transform.agreed(values(False), values(True), rtol=1e-4)
+    keep = np.isfinite(right).all(0)  # those it can say
+    if not keep.any():
+        return
+    t, right, asked = t[keep], right[:, keep], joined.given(specs)
+    yield Answer(
+        said + "point_unavailability",
+        lambda: asked.point_unavailability(t),
+        right[0],
     )
-
-
-def by_a_time(said, asked, end, right):
-    """What a network or a tree says of a system by the ``end``, beside
-    ``of_any_lives``: what cannot be said there is left out."""
-    for name, value in zip(
-        ("point_unavailability", "mean_unavailability", "expected_failures"),
-        right,
-    ):
-        if name == "mean_unavailability" and said == SAID:
-            name = "mission_unavailability"
-        if np.isfinite(value):
-            yield Answer(
-                said + name,
-                functools.partial(getattr(asked, name), end),
-                value,
-            )
+    yield Answer(
+        said + "failure_frequency",
+        lambda: t * asked.failure_frequency(t),
+        right[1],
+    )
 
 
 @drawn(any_life.HOW + ", and every state of the links and nodes counted")
 def repaired_of_any_lives(rng):
     """Links and nodes that are repaired, of lives and repairs of any
-    shapes: by a time, from new."""
-    joined = a_network(rng, most=int(rng.integers(2, 4)))
-    yield from by_a_time(SAID, *of_any_lives(rng, joined, joined.parts))
+    shapes: at some times, from new."""
+    joined = a_network(rng, most=int(rng.integers(2, 5)))
+    yield from of_any_lives(SAID, rng, joined, joined.parts)
 
 
 @drawn(CHAIN)

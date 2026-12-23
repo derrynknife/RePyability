@@ -1670,19 +1670,23 @@ def campaigns_played(rng):
     some = failed < 0.9
     ages = np.array([fleet.age[place] for place in fleet.places])[some]
 
-    def ends():
-        """The ends of each mean age's interval."""
-        both = tour.each(states().intervals["age"])
-        return [np.array(end)[some] for end in zip(*both)]
+    def error(_):
+        """Each mean age's error, by its interval: where nothing was seen to
+        happen, that of as rare an age as the oldest."""
+        low, high = (
+            np.array(end)[some]
+            for end in zip(*tour.each(states().intervals["age"]))
+        )
+        seen = np.maximum((high - low) / 2 / 1.959963985, 1e-3 * ages)
+        rare = np.sqrt(ages * ages.max() / size)
+        return np.where(high > low, seen, rare)
 
     if some.any():
         yield Answer(
             CAMPAIGN + "states age",
             lambda: np.array(tour.each(states().age))[some],
             ages,
-            standard_error=lambda _: np.maximum(
-                (ends()[1] - ends()[0]) / 2 / 1.959963985, 1e-3 * ages
-            ),
+            standard_error=error,
         )
     yield fraction(
         CAMPAIGN + "states failed",

@@ -752,7 +752,7 @@ def repaired_events(rng):
 @drawn(any_life.HOW + ", and every state of the events counted")
 def repaired_of_any_lives(rng):
     """Two or three events that are repaired, of lives and repairs of any
-    shapes: by a time, from new."""
+    shapes: at some times, from new."""
     events = ["a", "b", "c"][: int(rng.integers(2, 4))]
     kind = str(rng.choice(["or", "and", "vote"]))
     if kind == "vote" and len(events) == 3:
@@ -760,9 +760,7 @@ def repaired_of_any_lives(rng):
     else:
         gates = {"top": (kind if kind != "vote" else "and", events)}
     tree = Tree(gates, events)
-    yield from networks.by_a_time(
-        SAID, *networks.of_any_lives(rng, tree, events)
-    )
+    yield from networks.of_any_lives(SAID, rng, tree, events)
 
 
 class Under(parts.Diagram):
