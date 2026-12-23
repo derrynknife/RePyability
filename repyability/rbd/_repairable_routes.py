@@ -645,7 +645,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "stocked with it: MOD-METRIC); a part with emergency "
                 "orders by Özkan, van Houtum and Serin's approximation "
                 "(each base an Erlang loss system, the depot a birth and "
-                "death process); with cannibalise=True, the systems that "
+                "death process); a pool of bases that send each other a "
+                "part as one shelf, how often each has one of its own by "
+                "Axsäter's approximation; with cannibalise=True, the "
+                "systems that "
                 "a base's parts can make up, from the chances of each "
                 "part's holes"
                 + (

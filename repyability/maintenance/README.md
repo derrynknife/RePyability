@@ -108,6 +108,7 @@ Not yet single:
 | UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
 | UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
 | UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
+| UC-143 | Spares sent from base to base: the availability of a stock where bases that share it send each other a part they are out of, the stock for a target with that, and what the sending costs | **Built**: `pools=` in `spares_front` and `spares_allocation`, with a part's `"transfer_time"` and `"transfer_cost"` |
 | UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
 
 ## How a use case is added
@@ -6107,6 +6108,56 @@ coarsest grid's refusal.
     not: the result says both.
   - It is an upper bound, as Sherbrooke warns: moving a part takes no
     time here, and breaks none.
+
+### UC-143: "North has a pump on the shelf and south has a system down for one, eight hours' drive away. Why hold two?"
+
+- **Status:** built: `pools=` in `spares_front` and `spares_allocation`,
+  with a part's `"transfer_time"` and `"transfer_cost"`; `transfer_rate`,
+  the pool's part in `met_from` and `supply_cost_rate`, and the
+  approximation named in `models` (numerical).
+- **Who asks, and why:** UC-74's planner, whose bases already ring each
+  other for a part; and whoever decides whether a second base needs its
+  own.
+- **What they know:** UC-74's, which bases send each other spares, how
+  long one takes from one to another and what sending it costs.
+- **What they want back:** UC-74's front and target with that, how often
+  each base is sent another's spare, and what the sending costs a year.
+- **How it is solved:** a base with none is sent the next base's that has
+  one; with none on any shelf of the pool, the next to come back to any of
+  them goes to its system that has waited longest. The failed part is
+  repaired as its own base's and makes good the shelf that served, so the
+  pool has on order what one shelf of all its stock would, and UC-74's
+  pipeline is its own: how often it has none, and how many wait. Each
+  base's part of that is an approximation: how often its own shelf has one
+  by Axsäter (1990) as Kranenburg (2006, ch. 6) adapted it, each shelf an
+  Erlang loss system asked by the others too; and whose systems wait by the
+  chance that a system is sent the very part it failed, with exponential
+  times of each base's own mean.
+- **Today:** by hand, from the pipelines of UC-74, for its stock of
+  246,000 with the bases eight hours apart: no pump on either shelf 0.2221
+  of the time, 0.6213 parts waited for in all (0.8563 apart), an
+  availability of 0.969257 (0.957783 apart).
+- **Checks:** the thesis's Tables 6.1 to 6.3, 26 pools, to the printed
+  digits; every state of a pool of two or three bases followed, whose times
+  are alike or not (how often it has none, how many of each base's systems
+  wait: exact; the share from another's shelf within 0.01); all the stock
+  at one base, where every share is exact; a pool behind a depot played
+  demand by demand; with emergency orders, Erlang's formula; a base in no
+  pool as it was, to the last bit; every split of a count tried.
+- **Learned / open questions:**
+  - 95% costs 218,000 with the bases eight hours apart, and 43 spares are
+    sent a year.
+  - Sent only at the moment a part fails (Lee 1987, Axsäter 1990), with a
+    system that finds none waiting for its own base's order, the
+    approximations tried had 4% to 17% too many waiting, or 6% to 70% too
+    few. Sent to the longest wait, the pool is one shelf, and only its
+    split between the bases is approximate.
+  - Splitting those that wait by the bases' demand alone was up to a third
+    out at a base whose parts come back much sooner than the others'; by
+    each base's own mean time it is a sixth at most, and 3% on average.
+  - Behind a depot that is often out, the bases run short together, and
+    the shelves' share of the demand is up to 0.06 out: the split takes
+    them as independent.
 
 ### UC-145: "We hold what we hold. What availability does it give us, and what would it give if the south base became a remote one?"
 

@@ -401,7 +401,6 @@ front[-1].availability               # -> 0.7217
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
   `spares_stock`'s `on_order` for a constant failure rate.
-- **Not yet:** lateral supply between bases.
 
 ### A base's own times
 
@@ -655,6 +654,93 @@ The 246,000 of stock that gives 0.9578 above gives 0.9655 so.
 - A system that can run on more of one part and fewer of another (one
   pump and two valves, or two pumps and one valve) is refused: how many
   of its systems a base can make up then depends on how it shares both.
+
+### Spares sent from base to base
+
+Bases near one another need not each hold a spare of their own. `pools`
+lists the groups of bases that send each other spares, and a part's
+`"transfer_time"` and `"transfer_cost"` say how long one takes and what it
+costs to send. A base with none on its shelf is sent one by the next base
+of its pool that has one, asked in turn from the one after it. With none on
+any of their shelves, the next to come back to any of them goes to the
+pool's system that has waited longest. The two bases above, eight hours
+apart:
+
+```python
+alone = system.spares_allocation(bases, parts, target_availability=0.95)
+sent = {name: {**part, "transfer_time": 8.0, "transfer_cost": 300.0}
+        for name, part in parts.items()}
+pools = [["north", "south"]]
+shared = system.spares_allocation(
+    bases, sent, pools=pools,
+    depot_stock=alone.depot_stock, base_stock=alone.base_stock)
+alone.availability                   # -> 0.9578
+shared.availability                  # -> 0.9693   with the same stock
+cheaper = system.spares_allocation(
+    bases, sent, pools=pools, target_availability=0.95)
+alone.spend                          # -> 246000.0
+cheaper.spend                        # -> 218000.0
+8760 * cheaper.supply_cost_rate      # -> 12843   a year, 43 spares sent
+```
+
+The stock costs 28,000 less, once, and sending the spares 12,843 every year:
+worth it where a spare costs much to hold or little to send. `met_from` says
+how each base's demands are met:
+
+```python
+south = shared.met_from["south"]["pump"]
+south["shelf"]                       # -> 0.5087   from its own shelf
+south["pool"]                        # -> 0.2692   from the north's
+south["wait"]                        # -> 0.2221   the next to come back
+```
+
+With [emergency orders](#emergency-orders-over-echelons) too, a base sends
+for one from outside when no shelf of its pool has one, and no system waits
+for the next to come back. The cheapest of that front's points, 109,107 a
+year above, is then
+
+```python
+both = {name: {**part, "transfer_time": 8.0, "transfer_cost": 300.0}
+        for name, part in flown.items()}
+best = min(system.spares_front(bases, both, budget=400000.0, pools=pools),
+           key=yearly)
+best.spend                           # -> 335000.0
+yearly(best)                         # -> 92726
+```
+
+- **One shelf.** Whichever base's shelf serves a system, the failed part is
+  repaired as its own base's and makes good that shelf. The pool then has
+  on order what one shelf of all its stock would for all its demand, so how
+  often none of them has one, and how many systems wait, are worked out as
+  a single base's are, with nothing more approximated.
+- **A base's own share of it is approximate** (the result's `models` says
+  `"lateral supply"`). How often its own shelf has one is by Axsäter's
+  approximation (1990) as Kranenburg adapted it (2006): each shelf an
+  Erlang loss system, its demand its own base's and what the others ask of
+  it. Which of the systems that wait are a base's follows from how soon its
+  own parts come back on average, exactly where the times are exponential.
+- **How far off it is.** The share sent from another base's shelf was off
+  by 0.005 on average and 0.039 at most in 393 pools of two or three bases
+  with no depot, against every state of each followed. Behind a depot,
+  whose delays leave the bases short together, it was off by 0.010 on
+  average and 0.061 at most in 80 pools of two to four bases, each
+  simulated. In those, the number waiting in a pool was 2% off on average
+  and 10% at most (METRIC's 15% and 63%), and at one base 3% and 17%, where
+  it was above 0.05.
+- **It is the fleet that gains.** A base that holds more than its share of
+  a part is short of it more often in a pool than on its own. And what is
+  gained falls with the time between the bases: a day apart, the 246,000 of
+  stock gives 0.9658. A `"transfer_time"` as long as a base's own wait for
+  a part, when the depot has one, is refused: nothing would be gained.
+- **The front** adds one spare at a time to the base where it leaves the
+  fewest waiting, for each stock at the depot, as with emergency orders.
+  (Every one of 560 counts checked was the best of all splits.)
+- **Another rule** (Lee's, 1987, and Axsäter's) sends a spare only at the
+  moment a part fails: a system that finds none in the pool then waits for
+  its own base's order. Here what comes back goes to whichever system has
+  waited longest, which leaves fewer waiting and needs each base to know of
+  the others' shortages.
+- A part with modules is not sent between bases (refused).
 
 ## Block replacement and proof tests
 

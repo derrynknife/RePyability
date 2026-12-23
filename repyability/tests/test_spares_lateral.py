@@ -838,6 +838,47 @@ def test_the_front_of_a_pool(objective):
         assert held[key] == point[key]
 
 
+def test_the_front_by_availability_of_a_pool_with_pumps_to_spare():
+    # Either of a system's two pumps is enough, so what counts is the
+    # chance that both are missing: every split of each count tried.
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": swapped(600.0), "b": swapped(600.0)},
+    )
+    parts = {
+        "pump": {
+            **{"price": 1.0, "nodes": ["a", "b"], "transfer_time": 4.0},
+            "base_repair_fraction": {"north": 0.3, "south": 0.0},
+            "base_repair_time": 60.0,
+            "ship_time": {"north": 200.0, "south": 30.0},
+            "depot_repair_time": 400.0,
+        }
+    }
+    bases, pools = {"north": 5, "south": 3}, [["north", "south"]]
+
+    def valued(depot, north, south):
+        held = {"pump": (depot, (north, south))}
+        return rbd.spares_allocation(
+            bases, parts, **stocks(held, bases), pools=pools
+        ).availability
+
+    front, owed = (
+        rbd.spares_front(
+            bases, parts, budget=4.0, pools=pools, objective=objective
+        )
+        for objective in ("availability", "backorders")
+    )
+    assert [point.spend for point in front] == [0.0, 1.0, 2.0, 3.0, 4.0]
+    for held, (point, other) in enumerate(zip(front, owed)):
+        best = max(
+            valued(held - north - south, north, south)
+            for north in range(held + 1)
+            for south in range(held + 1 - north)
+        )
+        assert point.availability == pytest.approx(best, rel=1e-12)
+        assert point.availability > other.availability + 1e-4 or not held
+
+
 @pytest.mark.parametrize("unit", [1e-6, 24.0, 1e6])
 def test_a_pool_does_not_depend_on_the_unit_of_time(unit):
     def valued(scale):
