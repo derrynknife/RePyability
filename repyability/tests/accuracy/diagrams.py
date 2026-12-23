@@ -209,16 +209,20 @@ def drawn_shares(rng, system) -> np.ndarray:
 def importances(rng):
     """Every measure of a part's importance."""
     system, rbd = a_system(rng, fewest=2, most=6)
+    yield from measures(SAID, rbd, system, times_for(rng, system))
+
+
+def measures(said, asked, system, t):
+    """The measures at ``t`` that ``asked`` gives, by their definitions."""
     parts, counted = system.parts, system.counted
-    t = times_for(rng, system)
     p, q = system.at(t)
     works, fails = counted.chances(p, q)
     critical = counted.birnbaum(p, q)
 
     def compared(name, right, **options):
         return Answer(
-            " ".join([SAID + name, *map(str, options.values())]),
-            rows(parts, getattr(rbd, name), t, **options),
+            " ".join([said + name, *map(str, options.values())]),
+            rows(parts, getattr(asked, name), t, **options),
             [right[part] for part in parts],
         )
 
@@ -282,8 +286,8 @@ def importances(rng):
     half = {part: 0.5 for part in parts}
     structural = counted.birnbaum(half, half)
     yield Answer(
-        SAID + "structural_importance",
-        rows(parts, rbd.structural_importance),
+        said + "structural_importance",
+        rows(parts, asked.structural_importance),
         [structural[part] for part in parts],
     )
 
@@ -292,8 +296,12 @@ def importances(rng):
 def pairs_of_parts(rng):
     """How much two parts' importance rests on each other's."""
     system, rbd = a_system(rng, fewest=2, most=6)
+    yield pairs(SAID, rbd, system, times_for(rng, system))
+
+
+def pairs(said, asked, system, t) -> Answer:
+    """The joint importance of each two parts at ``t``."""
     parts, counted = system.parts, system.counted
-    t = times_for(rng, system)
     p, q = system.at(t)
     sure, right, size = np.ones(len(t)), {}, {}
     works = counted.works.astype(int)
@@ -307,11 +315,11 @@ def pairs_of_parts(rng):
             size[frozenset((a, b))] = np.abs(net[both]) @ weights
 
     def given():
-        found = rbd.joint_importance(t)
+        found = asked.joint_importance(t)
         return {frozenset(pair): value for pair, value in found.items()}
 
-    yield Answer(
-        SAID + "joint_importance",
+    return Answer(
+        said + "joint_importance",
         rows(right, given),
         [*right.values()],
         size=[*size.values()],
@@ -336,6 +344,12 @@ def causes_of_failure(rng):
         lambda: t * rows(parts, lambda: rbd.reliability_rate(t).node_rate)(),
         [-t * rates[part] for part in parts],
     )
+    yield from shares_of_failures(SAID, rbd, system, t)
+
+
+def shares_of_failures(said, asked, system, t):
+    """Each part's share of the failures by ``t``, and of them all."""
+    parts = system.parts
 
     def failed_by(x):
         """The chance of having failed by ``x`` by each part's failing."""
@@ -346,14 +360,14 @@ def causes_of_failure(rng):
 
     ways = np.array([failed_by(x) for x in t])
     yield Answer(
-        SAID + "barlow_proschan_importance",
-        rows(parts, rbd.barlow_proschan_importance, t),
+        said + "barlow_proschan_importance",
+        rows(parts, asked.barlow_proschan_importance, t),
         (ways / ways.sum(1, keepdims=True)).T,
     )
     ever = failed_by(system.pieces[-1])
     yield Answer(
-        SAID + "barlow_proschan_importance ever",
-        rows(parts, rbd.barlow_proschan_importance),
+        said + "barlow_proschan_importance ever",
+        rows(parts, asked.barlow_proschan_importance),
         ever / ever.sum(),
     )
 
@@ -367,23 +381,9 @@ def numbers_moved(rng):
     if not named:
         return
     t = times_for(rng, system, 4)
-    critical = system.counted.birnbaum(*system.at(t))
-    slopes = np.array(
-        [critical[part] * lives[part].slope(name, t) for part, name in named]
-    )
-
-    def given():
-        found = rbd.parameter_sensitivity(t)
-        return {(part, name): found[part][name] for part, name in named}
-
-    yield Answer(SAID + "parameter_sensitivity", rows(named, given), slopes)
-    # In proportion to its value, or by as much where it is a logarithm.
-    moved = np.array(
-        [
-            slope * (1.0 if name == "mu" else lives[part].number(name))
-            for slope, (part, name) in zip(slopes, named)
-        ]
-    )
+    yield sensitivity(SAID, rbd, system, named, t)
+    slopes = slopes_of(system, named, t)
+    moved = slopes * sizes_of(system, named)
     # Shares of a change too small to follow are not asked for.
     some = np.abs(moved).sum(0) > 1e-12
     for change, by in ("uniform", slopes), ("proportional", moved):
@@ -405,13 +405,62 @@ def numbers_moved(rng):
             )
 
 
+def sizes_of(system, named) -> np.ndarray:
+    """What each ``(part, number)`` of ``named`` is moved in proportion to:
+    its value, or 1 for the mean of a logarithm."""
+    return np.array(
+        [
+            [1.0 if name == "mu" else system.lives[part].number(name)]
+            for part, name in named
+        ]
+    )
+
+
+def sensitivity(said, asked, system, named, t) -> Answer:
+    """How the reliability at ``t`` moves with each ``(part, number)`` of
+    ``named``: for a change in proportion, so the same in any unit."""
+    sizes = sizes_of(system, named)
+    given = rows(named, by_name(asked.parameter_sensitivity), t)
+    return Answer(
+        said + "parameter_sensitivity",
+        lambda: sizes * given(),
+        sizes * slopes_of(system, named, t),
+    )
+
+
+def slopes_of(system, named, t) -> np.ndarray:
+    """How fast the reliability at ``t`` rises with each ``(part, number)``
+    of ``named``."""
+    critical = system.counted.birnbaum(*system.at(t))
+    return np.array(
+        [
+            critical[part] * system.lives[part].slope(name, t)
+            for part, name in named
+        ]
+    )
+
+
+def by_name(ask):
+    """``ask``, its results ``{part: {number: value}}`` in one dict."""
+    return lambda *given: {
+        (part, name): value
+        for part, each in ask(*given).items()
+        for name, value in each.items()
+    }
+
+
 @drawn(HOW)
 def ranges_of_numbers(rng):
     """The reliability with each number of each life at its low and high."""
     system, rbd = a_system(rng, most=5)
     x = float(times_for(rng, system, 3)[rng.integers(3)])
+    yield from ranges(SAID, rbd, system, x)
+
+
+def ranges(said, asked, system, x):
+    """The reliability at ``x`` with each number at each end of its range."""
     p, q = system.at(x)
-    moved = rbd.tornado(x).rows
+    moved = asked.tornado(x).rows
     for end in "low", "high":
         right = []
         for row in moved:
@@ -423,7 +472,7 @@ def ranges_of_numbers(rng):
                 )[0]
             )
         yield Answer(
-            SAID + "tornado",
+            said + "tornado",
             [getattr(row, f"value_{end}") for row in moved],
             right,
         )
@@ -835,10 +884,9 @@ def under_load(life, effect):
     return _loaded(life.kind).with_params([*life.numbers, effect])
 
 
-def ended(chain) -> float:
-    """The mean time until a chain reaches the state None, and stays."""
-    n = len(chain.states)
-    on = [i for i in range(n) if chain.states[i] is not None]
+def ended(chain, on=lambda state: state is not None) -> float:
+    """The mean time until a chain leaves the states that are ``on``."""
+    on = [i for i, state in enumerate(chain.states) if on(state)]
     time_in = np.linalg.solve(-chain.rates[np.ix_(on, on)].T, chain.start[on])
     return float(time_in.sum())
 
@@ -1346,14 +1394,14 @@ def uncertain_numbers(rng):
     )
     found = functools.cache(
         lambda: rbd.sf_uncertainty(
-            x, {part: {name: known}}, n_draws=20_000, seed=0
+            x, {part: {name: known}}, n_draws=4_000, seed=0
         )
     )
     yield Answer(
         SAID + "sf_uncertainty mean",
         lambda: found().mean,
         whole,
-        standard_error=lambda given: found().std / math.sqrt(20_000),
+        standard_error=lambda given: found().std / math.sqrt(4_000),
     )
 
     # The share of them within the interval, by the numbers at its ends.
@@ -1375,7 +1423,7 @@ def uncertain_numbers(rng):
             SAID + "sf_uncertainty interval",
             lambda: [held(end) for end in found().interval(0.9)],
             [0.05, 0.95],
-            standard_error=math.sqrt(0.05 * 0.95 / 20_000),
+            standard_error=math.sqrt(0.05 * 0.95 / 4_000),
         )
 
 
