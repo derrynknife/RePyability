@@ -132,9 +132,9 @@ def an_amount(rng) -> float:
     return float(10 ** rng.uniform(0, 5))
 
 
-def a_priced_system(rng, most: int = 3) -> Priced:
+def a_priced_system(rng, most: int = 3, tested: bool = True) -> Priced:
     """A system of up to ``most`` units, mended, replaced on a calendar or
-    tested, and its prices."""
+    (unless not to be) ``tested``, and its prices."""
     fits = [name for name, shape in SHAPES.items() if len(shape[0]) <= most]
     names, edges, votes = SHAPES[str(rng.choice(fits))]
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
@@ -143,7 +143,8 @@ def a_priced_system(rng, most: int = 3) -> Priced:
     every = int(rng.integers(4, 65))
     for name in names:
         own = mean * float(10 ** rng.uniform(-0.3, 0.3))
-        kind = str(rng.choice(["mended", "on dates", "tested"]))
+        kinds = ["mended", "on dates", "tested"]
+        kind = str(rng.choice(kinds if tested else kinds[:2]))
         # (Replaced on dates, one of two modes is refused.)
         one = many > 2 or kind == "on dates"
         life = a_time(rng, own, most=4 if many < 3 else 2, one=one)
@@ -597,7 +598,10 @@ def met(priced: Priced, seen, ends) -> np.ndarray:
 def what_the_runs_say(rng):
     """The simulated cost of a time and net present value, and the cost of
     each of a run of windows, against what they come to on average."""
-    priced = a_priced_system(rng)
+    # A run's present value needs all that is charged to be in its record: a
+    # test is not, nor a replacement in no time (a system of three's).
+    recorded = bool(rng.random() < 0.5)
+    priced = a_priced_system(rng, 2 if recorded else 3, tested=not recorded)
     system, rbd = priced.system, priced.rbd()
     chain, step = system.chain(), system.step
     until = 4 * (int(8 * 10 ** rng.uniform(-0.3, 0.8)) + 1)
@@ -642,6 +646,8 @@ def what_the_runs_say(rng):
         total[-1],
         standard_error=lambda _: ask().mean_interval().standard_error,
     )
+    if not recorded:
+        return
     rate = a_rate(rng)
     earned = priced.lost * float(10 ** rng.uniform(-1, 1))
     now = worth(chain, rate).follow([until], step, plan)
