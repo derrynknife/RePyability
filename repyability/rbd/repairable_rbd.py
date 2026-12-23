@@ -2012,6 +2012,8 @@ class RepairableRBD(RBD):
         horizon: Optional[float] = None,
         no_stockout: Optional[float] = None,
         repairs: bool = False,
+        emergency_time: Optional[float] = None,
+        emergency_cost: Optional[float] = None,
         confidence: float = 0.95,
         mc_samples: Optional[int] = None,
         seed: Optional[int] = None,
@@ -2142,6 +2144,18 @@ class RepairableRBD(RBD):
         others' as at a random time (see the spares
         [guide](../guide/spares.md#one-shelf-for-interchangeable-parts)).
 
+        **Emergency orders.** With an ``emergency_time``, a demand that
+        would wait longer than that for a spare (none is on the shelf, and
+        none on order is due so soon) places an emergency order in place
+        of its ordinary one, and has its spare that much later. The result
+        gives the chance that an order is an emergency, how many to expect
+        per unit of time and what they cost (``emergency_probability``,
+        ``emergency_rate``, ``emergency_cost_rate``; at another stock,
+        ``emergency_rate_for``). In the long run that is exact, and for
+        units with one constant failure rate, replaced in no time and on
+        no schedule; for others, ``method="simulate"`` runs the shelf (see
+        the [guide](../guide/spares.md#emergency-orders)).
+
         Parameters
         ----------
         lead_time : float
@@ -2179,6 +2193,12 @@ class RepairableRBD(RBD):
             With ``method="simulate"``, whether a failure repaired
             imperfectly takes a spare too; by default False (only
             replacements do).
+        emergency_time : float, optional
+            The time an emergency order takes to arrive, less than the
+            lead time: a demand that would wait longer places one. By
+            default none is ever placed.
+        emergency_cost : float, optional
+            What each emergency order costs, for its cost in the result.
         confidence : float, optional
             With ``method="simulate"``, the level of the lower bound on
             the chance of no stock-out, by default 0.95.
@@ -2214,7 +2234,15 @@ class RepairableRBD(RBD):
             may end at 0, with hidden failures whose tests can last
             as long as their interval, a standby group or a life that may
             never end, or while a component can wait for a repair crew, or
-            if more than 2,000 replacements are likely in a lead time.
+            if more than 2,000 replacements are likely in a lead time. With
+            an ``emergency_time``, for units without one constant failure
+            rate or whose replacement takes time: ``method="simulate"``
+            runs their shelf.
+
+        References
+        ----------
+        K. Moinzadeh and C. P. Schmidt, "An (S-1, S) inventory system with
+        emergency orders", *Operations Research* 39(2), 1991, 308-321.
 
         Examples
         --------
@@ -2256,6 +2284,8 @@ class RepairableRBD(RBD):
                 mc_samples=mc_samples,
                 seed=seed,
                 confidence=confidence,
+                emergency_time=emergency_time,
+                emergency_cost=emergency_cost,
             )
         _spares.require_exact_stock(
             horizon, no_stockout, repairs, mc_samples, seed
@@ -2271,6 +2301,8 @@ class RepairableRBD(RBD):
             parts=parts,
             mc_samples=mc_samples,
             seed=seed,
+            emergency_time=emergency_time,
+            emergency_cost=emergency_cost,
         )
 
     def spares_front(
@@ -2325,6 +2357,13 @@ class RepairableRBD(RBD):
               needed by every system.
             - ``"quantity"``: how many a system has (by default the
               number of its nodes).
+            - ``"emergency_time"`` and ``"emergency_cost"``: with them, a
+              base with none on its shelf is sent one from outside, in
+              that mean time and at that cost (by default 0), in place of
+              its ordinary order. ``"depot_emergency_time"`` and
+              ``"depot_emergency_cost"``: the depot sends it by a faster
+              way when it has one (see the
+              [guide](../guide/spares.md#emergency-orders-over-echelons)).
 
             ``"base_repair_fraction"``, ``"base_repair_time"`` and
             ``"ship_time"`` each take one number, or a base's own as
@@ -2376,6 +2415,10 @@ class RepairableRBD(RBD):
         ----------
         C. C. Sherbrooke, *Optimal Inventory Modeling of Systems:
         Multi-Echelon Techniques*, 2nd ed., Kluwer, 2004, ch. 2 and 3.
+
+        E. Özkan, G. J. van Houtum and Y. Serin, "A new approximate
+        evaluation method for two-echelon inventory systems with emergency
+        shipments", *Annals of Operations Research* 224, 2015, 147-169.
 
         Examples
         --------
@@ -2429,13 +2472,17 @@ class RepairableRBD(RBD):
         *,
         target_availability: Optional[float] = None,
         budget: Optional[float] = None,
+        depot_stock: Optional[Mapping[Hashable, int]] = None,
+        base_stock: Optional[Mapping[Hashable, Mapping[Hashable, int]]] = None,
         method: str = "vari-metric",
         objective: str = "auto",
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
         a fleet availability target at the least spend, or the best
         within a budget: a point of
-        [`spares_front`][repyability.RepairableRBD.spares_front].
+        [`spares_front`][repyability.RepairableRBD.spares_front]. Or,
+        for a stock already held (``depot_stock`` and ``base_stock``),
+        what it gives.
 
         Parameters
         ----------
@@ -2450,6 +2497,13 @@ class RepairableRBD(RBD):
             The most to spend. Alone, the front's last point within it
             is returned; with a target, the target must be reached
             within it.
+        depot_stock : dict, optional
+            The depot's stock of each part, ``{part: spares}``, to be
+            valued rather than chosen (a part left out: none). It and
+            ``base_stock`` are a result's own fields, so that one fleet's
+            stock can be valued for another.
+        base_stock : dict, optional
+            Each base's, ``{base: {part: spares}}``.
         method : str, optional
             ``"vari-metric"`` (the default) or ``"metric"``, as for
             ``spares_front``.
@@ -2462,13 +2516,15 @@ class RepairableRBD(RBD):
         -------
         SparesAllocation
             Every site's stock of every part, with its spend, expected
-            backorders and availability.
+            backorders and availability (its ``objective`` is ``"given"``
+            for a stock given).
 
         Raises
         ------
         ValueError
-            On invalid input, or if no point of the front within the
-            budget reaches the target.
+            On invalid input, if no point of the front within the budget
+            reaches the target, or for a stock given with a target or a
+            budget.
         NotImplementedError
             As for ``spares_front``.
 
@@ -2498,6 +2554,14 @@ class RepairableRBD(RBD):
         (60000.0, {'pump': 3}, {'north': {'pump': 1}, 'south': {'pump': 1}})
         >>> round(held.availability, 4)
         0.9525
+
+        All five at the bases instead, three and two:
+
+        >>> ours = rbd.spares_allocation(
+        ...     {"north": 12, "south": 8}, {"pump": pump},
+        ...     base_stock={"north": {"pump": 3}, "south": {"pump": 2}})
+        >>> ours.spend, round(ours.availability, 4)
+        (60000.0, 0.9437)
         """
         _shutdowns.refuse(self, "spares_allocation")
         return _echelons.spares_allocation(
@@ -2508,6 +2572,8 @@ class RepairableRBD(RBD):
             target_availability=target_availability,
             method=method,
             objective=objective,
+            depot_stock=depot_stock,
+            base_stock=base_stock,
         )
 
     def allocate_redundancy(

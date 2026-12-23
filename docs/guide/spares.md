@@ -121,6 +121,53 @@ stock["pump"].fill_rate_for(26)       # -> 0.8942
 - **A fleet** shares one store, its systems' independent demands adding
   up.
 
+## Emergency orders
+
+A spare that takes three months by the ordinary route can often be had in
+three days for a price. With an `emergency_time`, a demand that would wait
+longer than that for a spare (none on the shelf, and none on order due so
+soon) places an emergency order in place of its ordinary one. Four pumps
+failing every 8,000 hours, 2,160 hours to get a spare, and 72 hours and
+6,500 for an emergency one:
+
+```python
+site = RepairableRBD(
+    [("s", "pump"), ("pump", "t")],
+    {"pump": {"reliability": surv.Exponential.from_params([1 / 8000]),
+              "repairability": "instant"}})
+urgent = site.spares_stock(
+    2160.0, fill_rate=0.9, fleet=4,
+    emergency_time=72.0, emergency_cost=6500.0)["pump"]
+urgent.stock                          # -> 3
+urgent.fill_rate                      # -> 0.9252
+urgent.emergency_probability          # -> 0.0677   an order is an emergency
+8760 * urgent.emergency_rate          # -> 0.2962   emergency orders a year
+8760 * urgent.emergency_cost_rate     # -> 1925.5   what they cost a year
+```
+
+`emergency_rate_for(s)` and `emergency_probability_for(s)` give any other
+stock's, so the stock can be weighed against the orders it saves. With
+2,400 a year to hold a spare, three are the cheapest:
+
+```python
+def yearly(stock):
+    orders = 8760 * urgent.emergency_rate_for(stock)
+    return 2400.0 * stock + 6500.0 * orders
+
+[round(yearly(stock)) for stock in range(5)]   # [28216, 16811, 10739, 9126, 10094]
+min(range(20), key=yearly)            # -> 3
+```
+
+- **What is exact.** For units with one constant failure rate, replaced
+  in no time, these are exact, the units that wait making no demand. They
+  depend on the two times only, not on how either varies. (The model is
+  Moinzadeh and Schmidt's, 1991, with a finite number of units.)
+- **Other lives** (wear-out, repairs that take time, schedules) are
+  refused, and simulated instead: `method="simulate"` with a `horizon`
+  takes the same `emergency_time` and `emergency_cost`, and gives
+  `emergency_probability` and `mean_emergencies` (in a run, from new) with
+  their standard errors.
+
 ## One shelf for interchangeable parts
 
 The same part often serves several positions: the seals of a station's
@@ -384,8 +431,18 @@ remote.depot_stock                   # {'pump': 4, 'valve': 2, 'controller': 3}
 remote.base_stock["south"]           # {'pump': 3, 'valve': 1, 'controller': 2}
 ```
 
-The stock moves from the depot to the bases, and to the south: the
-stock found for bases alike would give this fleet 0.9196.
+The stock moves from the depot to the bases, and to the south. The
+stock found for bases alike would give this fleet less, which is what
+`depot_stock` and `base_stock` are for: given, a stock is valued rather
+than chosen.
+
+```python
+as_before = system.spares_allocation(
+    bases, own, depot_stock=held.depot_stock, base_stock=held.base_stock)
+as_before.spend                      # -> 246000.0
+as_before.availability               # -> 0.9196
+as_before.base_availability["south"]  # -> 0.8633
+```
 
 ### Redundant parts
 
@@ -444,6 +501,53 @@ owed.spend                           # -> 278000.0
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
 - A diagram with a sub-system is refused: draw its components in the
   diagram itself.
+
+### Emergency orders over echelons
+
+With an `"emergency_time"` in a part's spec, a base that finds its shelf
+empty is sent one from outside in that time, at the `"emergency_cost"`, in
+place of its ordinary order (the failed part goes back in exchange). With
+a `"depot_emergency_time"` too, the depot sends it by a faster way
+whenever it has one. The fleet above, each part to be had in 24 hours:
+
+```python
+costs = {"pump": 5000.0, "valve": 1500.0, "controller": 4000.0}
+flown = {name: {**part, "emergency_time": 24.0,
+                "emergency_cost": costs[name]}
+         for name, part in parts.items()}
+front = system.spares_front(bases, flown, budget=600000.0)
+front[0].availability                # -> 0.9774   with nothing held
+8760 * front[0].supply_cost_rate     # -> 665760.0 a year, every failure an emergency
+```
+
+A system is never down for long, so the stock is there to save the
+orders. With a quarter of a spare's price a year to hold it, the cheapest
+of the front's points is
+
+```python
+def yearly(point):
+    return 0.25 * point.spend + 8760 * point.supply_cost_rate
+
+best = min(front, key=yearly)
+best.spend                           # -> 387000.0
+yearly(best)                         # -> 109107
+best.met_from["south"]["pump"]["shelf"]   # -> 0.9903
+8760 * best.emergency_rate["south"]["pump"]   # -> 0.3399 a year
+```
+
+- **An approximation**, of Özkan, van Houtum and Serin (2015): each base's
+  shelf is an Erlang loss system, the depot a birth and death process,
+  and the two are made to agree on how long an order waits at the depot.
+  The result says so (`models`). It takes the depot's stock and a base's
+  as independent, and a base is empty more often when the depot is.
+- **How far off it is.** Against the paper's simulations of 64 cases of
+  2 to 20 like bases, the share met from a base's shelf is off by 0.0067
+  on average and 0.031 at most; the depot's share by 0.013 and 0.080 (it
+  is overstated, most with two bases and one or two at the depot), and
+  that from outside by 0.011 and 0.058.
+- **The front** gives, for each count of a part, the split found by adding
+  one spare at a time where it leaves the fewest waiting, for each stock
+  at the depot. (Every one of 420 checked was the best of all splits.)
 
 ## Block replacement and proof tests
 

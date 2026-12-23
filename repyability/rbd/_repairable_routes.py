@@ -611,7 +611,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "
-                    "runs instead (the result's method says so)."
+                    "runs instead (the result's method says so). With an "
+                    "emergency_time, exact for units with one constant "
+                    "failure rate replaced in no time; others are refused, "
+                    'and simulated with method="simulate".'
                     if long_run_count
                     else ""
                 )
@@ -638,7 +641,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "base's a negative binomial of its mean and variance "
                 '(VARI-METRIC; method="metric" a Poisson), and the stocks '
                 "by marginal analysis on each part's convex hull of "
-                "backorders against the count held"
+                "backorders against the count held; a part with emergency "
+                "orders by Özkan, van Houtum and Serin's approximation "
+                "(each base an Erlang loss system, the depot a birth and "
+                "death process)"
                 + (
                     "."
                     if _echelons._every_part_needed(rbd)

@@ -105,6 +105,8 @@ Not yet single:
 | UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 | UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
+| UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
+| UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
 
 ## How a use case is added
 
@@ -5934,3 +5936,99 @@ coarsest grid's refusal.
   - *Left:* counts are added up over units of one life on one policy;
     those of a machine's different parts, or of a fleet on two policies,
     are not (their costs are).
+
+### UC-140: "A pump takes three months to come, or three days if we pay for it. How often will we pay, what does that cost a year, and how many should we still hold?"
+
+- **Status:** built: `spares_stock(emergency_time=, emergency_cost=)`
+  (`SparesStock.emergency_probability`, `emergency_rate`,
+  `emergency_cost_rate`; exact, or simulated with the shelf in the runs),
+  and a part's `"emergency_time"`, `"emergency_cost"`,
+  `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front`
+  and `spares_allocation` (`rbd/_supply.py`, numerical, an
+  approximation).
+- **Who asks, and why:** a site's storekeeper, whose supplier can send a
+  part by air; and UC-74's planner, whose bases can be sent one from the
+  depot by a faster way, or from outside.
+- **What they know:** at the site, four pumps, each failing every 8,000 h,
+  2,160 h for a spare to come, 72 h and 6,500 for an emergency one, and
+  2,400 a year to hold a spare. Over the bases, UC-74's fleet, with 24 h
+  and 5,000 for a pump from outside (or 10 h and 800 from the depot).
+- **What they want back:** the chance that an order is an emergency, how
+  many to expect a year and their cost, at each stock.
+- **How it is solved:** a demand takes the first spare free, on the shelf
+  or on order; if that is later than `E` from now it places an emergency
+  order instead of an ordinary one. *One site:* an ordinary order is
+  "late" for `L - E` and then "soon" for `E`, an emergency soon only.
+  With `i` late (at most the stock `S`) and `j` soon, and a demand rate
+  `r a_k` at `k = i + j` on order (`a_k` the share of the units not
+  waiting), the chance of the state is in proportion to
+  `(R (L - E))^i / i!  (R E)^j / j!  a_0 a_1 ... a_(k-1)`,
+  whatever the times' distributions, and an order is an emergency in the
+  states with `i = S` (Moinzadeh and Schmidt 1991, for a finite source).
+  *Bases and a depot:* Özkan, van Houtum and Serin (2015): each base an
+  Erlang loss system, the depot a birth and death process, and the wait
+  at the depot the one at which they agree.
+- **Today:** by hand, before it was built:
+  - *One site* (4 pumps):
+
+    | Held | Fill rate | An emergency | A year | Cost a year | With holding |
+    |---|---|---|---|---|---|
+    | 0 | 0 | 1 | 4.3409 | 28,216 | 28,216 |
+    | 1 | 0.47417 | 0.50852 | 2.2170 | 14,411 | 16,811 |
+    | 2 | 0.77654 | 0.20900 | 0.9136 | 5,939 | 10,739 |
+    | 3 | 0.92517 | 0.06768 | 0.2962 | 1,926 | 9,126 |
+
+    Four cost 10,094: hold three.
+  - *Two at the depot, two at the north and one at the south* (pumps
+    alone, emergencies from outside): an order waits 184.463 h at the
+    depot, which owes 0.880983; the bases' fill rates are 0.761688 and
+    0.563159; 0.034317 and 0.041937 pumps are waited for; and 27.83
+    emergency orders a year. With the depot sending some too, 206.882 h,
+    0.740568 and 0.543931.
+- **Checks:** *one site:* the chain of every order's own stage, solved
+  (each time in 1 to 4 exponential stages: the same values whatever the
+  number, to 1e-9); fixed times played out unit by unit, 40 runs of a
+  million demands (every value within 1.2 standard errors; a first look,
+  10 runs of 200,000, had one 2.5 off, and the longer one, on seeds of
+  its own, settled it); Erlang's loss formula with an emergency order
+  that takes no time, when no unit is ever down; the shelf in the runs. *Bases:* the paper's own 64 symmetric cases, all 192
+  numbers to the four places printed; its equations by plain
+  substitution, with bases that repair some themselves; Erlang's formula
+  where no depot is used; the split of each count against every split
+  (420 counts of 60 drawn parts).
+- **Learned / open questions:**
+  - The rule that waits for an ordinary order due sooner than the
+    emergency would be is the cheaper one, and no harder than "empty,
+    so send for one": only the states change.
+  - Over the bases the split of a part between two bases no longer
+    separates (a base's empty shelf spares the depot an order), so a
+    count's split is found a spare at a time.
+  - The approximation overstates what the depot can send in an emergency
+    with few bases, as the depot is short just when they are. The paper's
+    simulations put a base's fill rate within 0.031, and the depot's
+    share within 0.080.
+  - A front still steps by the backorders removed per dollar of stock. The
+    cheapest year is a point of it, found by the caller, who knows what
+    holding costs.
+
+### UC-145: "We hold what we hold. What availability does it give us, and what would it give if the south base became a remote one?"
+
+- **Status:** built: `spares_allocation(depot_stock=, base_stock=)`, which
+  values a stock rather than choosing one, numerical as the front is.
+- **Who asks, and why:** UC-74's planner, before buying anything; and
+  whoever compares two ways of running a fleet (bases that differ,
+  emergency orders, bases that share) on the stock already there.
+- **What they know:** UC-74's, and each site's stock of each part.
+- **What they want back:** the same result as a point of the front.
+- **How it is solved:** the front's own values at that stock; nothing is
+  searched. The arguments have a result's own names, so that one's
+  `depot_stock` and `base_stock` go straight into the other.
+- **Today:** by hand, UC-76's figure: UC-74's stock for 95% (246,000)
+  valued with the south base remote gives 0.91961, the south 0.86331.
+- **Checks:** a stock the front found is valued exactly as the front has
+  it; UC-76's hand-worked figures; with nothing at the depot, Poisson
+  pipelines summed by hand (three pumps at the north and two at the south
+  give 0.94369).
+- **Learned / open questions:** a part or base left out holds none. Stock
+  at a depot that repairs none of a part would never reach a base, and is
+  refused.

@@ -4715,6 +4715,19 @@ class SparesStock(_ResultMapping):
         ``stockout_probability`` simulated at each stock tried, by stock
         (``fill_rate_for`` and ``stockout_probability_for`` give these
         for a stock tried, the approximation for another).
+    emergency_time : float or None
+        The time an emergency order takes, where the shelf may place one:
+        a demand that would wait longer than this for a spare does so in
+        place of its ordinary order.
+    emergency_cost : float or None
+        What each emergency order costs, as given.
+    emergency_probability : float or None
+        With that stock, the chance that an order is an emergency.
+    emergency_rate : float or None
+        With that stock, the emergency orders expected per unit of time.
+    emergency_cost_rate : float or None
+        What those cost per unit of time (None with no
+        ``emergency_cost``).
 
     Examples
     --------
@@ -4756,12 +4769,58 @@ class SparesStock(_ResultMapping):
     method: str = ""
     reason: Optional[str] = None
     simulated: Optional[Dict[int, Dict[str, float]]] = None
+    emergency_time: Optional[float] = None
+    emergency_cost: Optional[float] = None
+    emergency_probability: Optional[float] = None
+    emergency_rate: Optional[float] = None
+    emergency_cost_rate: Optional[float] = None
 
     def __post_init__(self):
         if not self.method:
             object.__setattr__(
                 self, "method", "exact" if self.exact else "approximate"
             )
+
+    def _demand_rate(self) -> float:
+        """The demand per unit of time were no repair to wait."""
+        on_order = np.asarray(self.on_order, dtype=float)
+        return float(np.arange(len(on_order)) @ on_order) / self.lead_time
+
+    def _urgent(self, stock: int) -> Tuple[np.ndarray, np.ndarray]:
+        """With emergency orders and ``stock`` held: the chance, at a
+        random time, of ``i`` ordinary orders due later than the emergency
+        time ``E`` from now (a row each, no more than the stock: the next
+        demand would be an emergency) and ``j`` orders due sooner, of
+        either kind (a column each); and the share of the demand going on
+        in each (``a_k`` of ``_held``, at ``k = i + j`` on order).
+
+        An order is in the first group for ``L - E`` and then in the
+        second for ``E``, an emergency in the second alone. With Poisson
+        demand at a rate ``R a_k`` the chances are in proportion to ``(R
+        (L - E))^i / i!  (R E)^j / j!`` times the product of ``a_m`` for
+        ``m < k``, whatever the times' distributions (Moinzadeh and
+        Schmidt 1991, whose demand goes on: ``a_k = 1``). Worked in
+        logarithms, so that a small stock against a long lead time keeps
+        its digits."""
+        from scipy.special import gammaln, xlogy
+
+        assert self.sources is not None and self.emergency_time is not None
+        n = int(self.sources)
+        rate, urgent = self._demand_rate(), float(self.emergency_time)
+        i, j = np.ogrid[: stock + 1, : stock + n + 1]
+        k = np.arange(2 * stock + n + 1)
+        going = np.clip(n - np.maximum(k - stock, 0), 0, None) / n
+        with np.errstate(divide="ignore"):
+            reached = np.concatenate(([0.0], np.cumsum(np.log(going))))
+        weight = (
+            xlogy(i, rate * (self.lead_time - urgent))
+            - gammaln(i + 1.0)
+            + xlogy(j, rate * urgent)
+            - gammaln(j + 1.0)
+            + reached[i + j]
+        )
+        chance = np.exp(weight - weight.max())
+        return chance / chance.sum(), going[i + j]
 
     def _held(self, stock: int) -> Tuple[np.ndarray, np.ndarray]:
         """The spares on order with ``stock`` on the shelf, at a random
@@ -4776,6 +4835,14 @@ class SparesStock(_ResultMapping):
         lead time's (it is insensitive to it), and a demand finds it as a
         random time does but weighed by the demand going on (the arrival
         theorem)."""
+        if self.emergency_time is not None:
+            chance, up = self._urgent(stock)
+            i, j = np.indices(chance.shape)
+            found = [
+                np.bincount((i + j).ravel(), weights=weight.ravel())
+                for weight in (chance, chance * up)
+            ]
+            return found[0], found[1] / found[1].sum()
         random = np.asarray(self.on_order, dtype=float)
         before = np.asarray(self.on_order_at_demand, dtype=float)
         if self.sources is None:
@@ -4861,6 +4928,47 @@ class SparesStock(_ResultMapping):
         at_random = self._held(int(stock))[0]
         return float(max(1.0 - at_random[: int(stock)].sum(), 0.0))
 
+    def emergency_rate_for(self, stock: int) -> float:
+        """The emergency orders expected per unit of time with ``stock``
+        on the shelf: the demands that find as many ordinary orders as the
+        stock, all due later than an emergency order would be.
+
+        Parameters
+        ----------
+        stock : int
+            The spares held.
+
+        Returns
+        -------
+        float
+            The rate (0 where the shelf places no emergency order).
+        """
+        if self.emergency_time is None:
+            return 0.0
+        chance, up = self._urgent(max(int(stock), 0))
+        return self._demand_rate() * float((chance * up)[-1].sum())
+
+    def emergency_probability_for(self, stock: int) -> float:
+        """The chance that an order is an emergency with ``stock`` on the
+        shelf.
+
+        Parameters
+        ----------
+        stock : int
+            The spares held.
+
+        Returns
+        -------
+        float
+            The probability (0 where the shelf places no emergency
+            order).
+        """
+        if self.emergency_time is None:
+            return 0.0
+        chance, up = self._urgent(max(int(stock), 0))
+        demand = chance * up
+        return float(demand[-1].sum() / demand.sum())
+
 
 @dataclass
 class SimulatedSparesStock(_ResultMapping):
@@ -4915,6 +5023,23 @@ class SimulatedSparesStock(_ResultMapping):
         component's.
     method : str
         ``"simulate"``.
+    emergency_time : float or None
+        The time an emergency order takes, where the shelf may place one
+        (see [`SparesStock`][repyability.SparesStock]).
+    emergency_cost : float or None
+        What each costs, as given.
+    emergency_probability : float or None
+        With that stock, the share of the orders, over every run, that
+        were emergencies.
+    emergency_probability_se : float or None
+        Its standard error.
+    mean_emergencies : float or None
+        With that stock, the mean emergency orders in a run.
+    mean_emergencies_se : float or None
+        Its standard error.
+    mean_emergency_cost : float or None
+        What a run's emergency orders cost on average (None with no
+        ``emergency_cost``).
 
     Examples
     --------
@@ -4957,6 +5082,13 @@ class SimulatedSparesStock(_ResultMapping):
     seed: int
     members: Optional[tuple] = None
     method: str = "simulate"
+    emergency_time: Optional[float] = None
+    emergency_cost: Optional[float] = None
+    emergency_probability: Optional[float] = None
+    emergency_probability_se: Optional[float] = None
+    mean_emergencies: Optional[float] = None
+    mean_emergencies_se: Optional[float] = None
+    mean_emergency_cost: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -5005,7 +5137,22 @@ class SparesAllocation(_ResultMapping):
     objective : str
         What the front it is a point of removes per unit of spend:
         ``"backorders"`` or ``"availability"`` (the fleet availability
-        lost to holes).
+        lost to holes); ``"given"`` for a stock given, not chosen.
+    models : dict
+        The approximation each part's waits come from, ``{part: name}``:
+        ``"vari-metric"``, ``"metric"``, or ``"emergency orders"``
+        (Özkan, van Houtum and Serin 2015).
+    met_from : dict
+        For a part with emergency orders, the share of each base's
+        demands met from its own ``"shelf"``, by an emergency order from
+        the ``"depot"`` and by one from ``"outside"``, ``{base: {part:
+        shares}}``.
+    emergency_rate : dict
+        The emergency orders expected per unit of time, ``{base: {part:
+        rate}}``.
+    supply_cost_rate : float
+        What the emergency orders cost per unit of time, over every part
+        and base.
     """
 
     spend: float
@@ -5019,6 +5166,14 @@ class SparesAllocation(_ResultMapping):
     depot_delay: Dict[Hashable, float]
     method: str
     objective: str = "backorders"
+    models: Dict[Hashable, str] = field(default_factory=dict)
+    met_from: Dict[Hashable, Dict[Hashable, Dict[str, float]]] = field(
+        default_factory=dict
+    )
+    emergency_rate: Dict[Hashable, Dict[Hashable, float]] = field(
+        default_factory=dict
+    )
+    supply_cost_rate: float = 0.0
 
 
 @dataclass
