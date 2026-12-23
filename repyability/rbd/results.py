@@ -5848,6 +5848,146 @@ class PlanVsActual(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ValueChange(_ResultMapping):
+    """What one event, or a stretch of time in which nothing happened, did
+    to a plan's value: a line of
+    [`ValueNow`][repyability.ValueNow]'s ``lines``.
+
+    Attributes
+    ----------
+    start : float
+        When the stretch of time began, on the plan's clock; for an event,
+        when it happened.
+    at : float
+        When the line ends: the event's time, or the stretch's end.
+    event : PlanEvent or None
+        What happened; None for time passing with nothing happening.
+    effect : float
+        What it did to the plan's value: ``cash + outlook``.
+    cash : float
+        The present value of the money that it took or brought in (spent is
+        below 0): the event's own price; or, over a stretch of time, the
+        time down, the value earned and the crews.
+    outlook : float
+        What it did to the expected value of the rest of the plan.
+    npv : float
+        The plan's value after it.
+    """
+
+    start: float
+    at: float
+    event: Optional[Any]
+    effect: float
+    cash: float
+    outlook: float
+    npv: float
+
+
+@dataclass(frozen=True)
+class ValueNow(_ResultMapping):
+    """What a plan is worth now, given what has happened, and what each
+    thing that happened did to that value: returned by
+    [`RepairableRBD.value_now`][repyability.RepairableRBD.value_now].
+
+    In plain terms: a plan has a value as it is made (``plan_npv``). Then
+    time passes, and things fail, are repaired and replaced. Its value now
+    (``npv``) is what has been spent and earned so far (``so_far``) plus
+    what the rest is expected to be worth from the components' states now
+    (``rest_npv``). ``lines`` goes from the one value to the other a step
+    at a time, in order: each event, and each stretch of time in which
+    nothing happened. Their effects add up to ``change`` exactly. Amounts
+    are present values as of the plan's start, costs negative: an effect
+    above 0 is in your favour.
+
+    Attributes
+    ----------
+    now : float
+        The time of the value, on the plan's clock.
+    horizon : float
+        The plan's horizon.
+    discount_rate : float
+        The continuous discount rate per unit time (0: undiscounted).
+    value_rate : float
+        The value earned per unit time while the system works (NaN with a
+        ``value_schedule``).
+    plan_npv : float
+        The plan's expected net present value as it was made.
+    npv : float
+        Its value now: ``so_far + rest_npv``.
+    change : float
+        ``npv - plan_npv``: the sum of the lines' effects.
+    so_far : float
+        The present value of what has been spent (below 0) and earned.
+    undiscounted_so_far : float
+        ``so_far`` with no discounting.
+    rest_npv : float
+        The expected value of the time from ``now`` to the horizon from the
+        ``states``, as of the plan's start (``rest.npv`` is it as of
+        ``now``), less the planned replacements ``assumed`` done now.
+    lines : list of ValueChange
+        What happened, in order, each event with its effect, and the time
+        between them.
+    time_passed : float
+        The effect of the time in which nothing happened, in all.
+    by_component : dict
+        The effect of each component's events, in all (None: of money that
+        is no component's).
+    states : dict
+        Each component's [`NodeState`][repyability.NodeState] now, by the
+        history, that the rest was valued from.
+    assumed : dict
+        What the history does not say and the plan has settled by now, by
+        component: ``"replaced"`` for one whose planned replacement is due
+        and not recorded, taken as done now at the plan's price;
+        ``"restored"`` for one whose repair, or replacement, has gone on
+        for longer than the plan has it ever take, taken as over now.
+    rest : ExpectedNPV
+        The rest valued as of ``now`` (its own clock from 0), with no
+        acquisition cost.
+    rate_basis : str
+        ``"nominal"`` or ``"real"``, as for ``ExpectedNPV``.
+    inflation : float or None
+        The continuous inflation per unit time real rates were made
+        nominal with; None when not given.
+    escalation : dict
+        Each stream's growth per unit time, as given (see
+        ``ExpectedNPV``); empty with none.
+    value_schedule : ValueSchedule or None
+        The value earned as steps, when given one (``value_rate`` is then
+        NaN); None for a single rate.
+    """
+
+    now: float
+    horizon: float
+    discount_rate: float
+    value_rate: float
+    plan_npv: float
+    npv: float
+    change: float
+    so_far: float
+    undiscounted_so_far: float
+    rest_npv: float
+    lines: List[ValueChange]
+    time_passed: float
+    by_component: Dict[Optional[Hashable], float]
+    states: Dict[Hashable, Any]
+    assumed: Dict[Hashable, str]
+    rest: ExpectedNPV
+    rate_basis: str = "nominal"
+    inflation: Optional[float] = None
+    escalation: Dict[Hashable, float] = field(default_factory=dict)
+    value_schedule: Any = None
+
+    def __repr__(self) -> str:
+        return (
+            f"ValueNow(now={self.now:g}, horizon={self.horizon:g}, "
+            f"plan_npv={self.plan_npv:.6g}, npv={self.npv:.6g}, "
+            f"so_far={self.so_far:.6g}, rest_npv={self.rest_npv:.6g}, "
+            f"lines={len(self.lines)})"
+        )
+
+
+@dataclass(frozen=True)
 class NodeActionRates(_ResultMapping):
     """A component's actions per unit time in the long run: returned, one
     for each component, by

@@ -8,6 +8,8 @@
 
 ::: repyability.ValueSchedule
 
+::: repyability.PlanEvent
+
 ## Seeding simulations
 
 ::: repyability.seed_entropy

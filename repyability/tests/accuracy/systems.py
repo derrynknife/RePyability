@@ -311,6 +311,10 @@ class Unit:
             return [(chance / (1 - dead), s, again) for chance, s, _ in up]
         return up + [(dead * c, s, n) for c, s, n in self.failed()]
 
+    def starts(self):
+        """What it is doing at the start: up, at its age."""
+        return self.new(self.age)
+
     def failed(self):
         """What a failure leads to."""
         if self.tested:
@@ -636,7 +640,7 @@ class System:
         }
         start: Counter = Counter()
         begun: Counter = Counter()
-        for outcome in product(*(unit.new(unit.age) for unit in units)):
+        for outcome in product(*(unit.starts() for unit in units)):
             chances, state, more = zip(*outcome)
             chance = math.prod(chances)
             start[state] += chance

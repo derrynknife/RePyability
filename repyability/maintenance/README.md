@@ -110,6 +110,7 @@ Not yet single:
 | UC-126 | The same test in the long run, where a demand shows the failures it misses: how often the device is failed, the longest interval for a target (or what no interval can beat), and the cheapest | **Built**: `failure_finding(coverage=, demands_reveal=)`, `optimal_failure_finding_interval(coverage=, demands_reveal=)`; exact for an exponential life, numerical otherwise |
 | UC-130 | The availability on the maker's sheet, on the engineer's and on the plant's own report: inherent, achieved and operational, for each component and the system, with the up and down times each is made of | **Built**: `RepairableRBD.availability_kinds`; exact or numerical, as the long run is |
 | UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
+| UC-132 | A plan part way through: what it is worth now, given what has happened, and what each failure, repair and planned replacement did to it, line by line, with the time in which nothing happened | **Built**: `RepairableRBD.value_now`, a history of `PlanEvent`s; exact or numerical, as `expected_npv` is |
 | UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 | UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
 | UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact, and left to the simulation with blocks on standby, hidden failures that wait for a check, or a check on the ground that may find a new unit dead on arrival |
@@ -6315,6 +6316,84 @@ coarsest grid's refusal.
     before; it now can.
   - *The chain of the crews* could take exponential delays, a state more
     for each component. No one has asked for it yet.
+
+### UC-132: "We are two years into the plan. What is it worth now, and what did each thing that happened do to it?"
+
+- **Status:** built: `RepairableRBD.value_now(history, now, horizon, ...)`
+  (and `UnitPlan.value_now`), given the history as a list of `PlanEvent`s.
+- **Who asks, and why:** the asset manager who signed the plan off at a net
+  present value, and is asked every month where it stands. `plan_vs_actual`
+  says how the money differs from the plan's, by category. This is the
+  other half: the plan's value today as one number, and the list of what
+  moved it there, one line an event, in the order it happened.
+- **What they know:** the plan (the diagram, its prices, its horizon); what
+  has happened since it started, from the work orders: each failure, when it
+  was back in service, each planned replacement done, moved or skipped, what
+  was paid where that was not the plan's price, and an age read off a meter;
+  and the date, on the plan's clock.
+- **What they want back:** what has been spent and earned so far, and what
+  the rest is expected to be worth from the components as they are now; and
+  each event's effect on the total, so that the effects add up to the whole
+  change since the plan, with the time in which nothing happened a line of
+  its own.
+- **The answer, by hand:** a pump bought for 2,000 fails at random, once in
+  1,000 hours, and is mended in no time for 500. Over 5,000 hours the plan is
+  worth -2000 - 5 * 500 = **-4,500**. It has failed once by now, at 800
+  hours, and that repair cost 620. At 2,000 hours:
+
+  | From | To | What happened | Effect | Value then |
+  |---|---|---|---|---|
+  | 0 | 800 | nothing: 0.8 failures not had | +400 | -4,100 |
+  | 800 | | it failed; 620 paid | -620 | -4,720 |
+  | 800 | 2,000 | nothing: 1.2 failures not had | +600 | **-4,120** |
+
+  2,620 is spent and the 3,000 hours left are expected to cost 1,500. Time
+  in which nothing fails is good news, as every hour of the plan allowed for
+  some of a failure; a failure is bad news by what it costs. (This pump does
+  not age. One that wears out is worth more once it has failed and is as new,
+  and less with every hour on it, and both are in the effects.)
+- **Today:** `expected_npv` once for the plan and once from the state now
+  (`state=`), the state worked out from the history by hand; the money spent
+  added up and discounted by hand; and two more valuations by hand for every
+  event.
+- **How it is solved:** the value at a time is what has been spent and
+  earned by then, plus `expected_npv` over the time left from the components'
+  states then, on the plan's clock. Each event is valued just before it (the
+  state time alone has brought) and just after (the state it leaves), and
+  each effect is the difference of two values one after the other, so they
+  add up to the whole change whatever happened. The money so far is priced as
+  `plan_vs_actual` prices a log. Nothing is stored: the same history gives
+  the same answer whenever it is asked, and an event that is reported late
+  goes in its place by its time.
+- **Decisions (defaults):**
+  - *Six things can happen to a component:* it `"failed"`, it was
+    `"restored"` (its repair, or its planned work, is over), it was
+    `"replaced"` as planned, that replacement was `"rescheduled"` or
+    `"skipped"`, or its age was read (`"aged"`). Money paid for nothing of
+    these is `"paid"`.
+  - *A price not given is the plan's*: a failure's repair and replacement
+    costs, a planned replacement's cost, each grown as the plan has it. A
+    price given is the money of its day.
+  - *A planned replacement that is overdue is taken as done now.* So
+    doing it when it is due has no effect on the value, doing it late has the
+    effect of the delay (in the line of the time that passed), and leaving it
+    out has an effect only once it is recorded as skipped.
+  - *Work that has taken longer than the plan has it ever take* (a repair
+    planned at 10 hours, still going on after 14) *is taken as over now.*
+  - *Refused, with why:* components whose state such a history does not give
+    (hidden failures, standby groups, nested diagrams, Markov components,
+    imperfect repair, measured levels, common-cause groups, repair crews to
+    wait for), and replacements at shutdowns, on condition or at the times of
+    a plan. `plan_vs_actual` takes a state given for some of them.
+- **Checks** (`test_value_now.py`, and `tests/accuracy/value_now.py`): this
+  pump, and one whose repairs take time, by their closed forms; drawn systems
+  whose value at every line is a chain's from the state then; the money so
+  far against `plan_vs_actual`'s; and that at every moment the two kinds of
+  line balance: the value gained in an hour in which nothing fails is the
+  chance of a failure in it times what a failure would lose.
+- **Learned / open questions:**
+  - *Two valuations an event.* A year of a plant's work orders is some
+    hundreds, each as long as one `expected_npv`.
 
 ### UC-150: "On watch one cooling pump runs and a second stands by, and the engineer repairs whichever fails. What is the chance that we have cooling for the whole 500 hours?"
 

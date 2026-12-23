@@ -47,6 +47,7 @@ FAMILIES = (
     "system_results",
     "unit_plans",
     "unrepaired_designs",
+    "value_now",
 )
 
 
