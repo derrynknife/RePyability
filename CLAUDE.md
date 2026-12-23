@@ -593,7 +593,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   last known up (`_ccf_groups._known_up`), as the simulation draws its own
   cause's life from then and each shared cause's last strike before 0
   (`_event_loop._past_strikes`, the `CAUSE_START` stream): a change to one
-  goes into the other; `test_ccf_general.py` checks them.
+  goes into the other; `test_ccf_general.py` checks them. The long run is
+  the period between tests repeated until its largest relative change stops
+  falling (`OverTime._until_it_repeats`): settled if that is under 1e-9, and
+  refused by name if it is not, never a period taken as the last. The step
+  matrices' rows are kept as shares that add up to 1 each time they are
+  squared (`_shares`), or what the squaring rounds off grows with the
+  periods.
 - **A tested unit's numerical model (`repyability/rbd/_hidden_tests.py`,
   #159) copies the simulation's inspections** (`_event_loop._inspected_follow_up`,
   `_event_loop._inspected_next`): a test takes a working unit off line without ageing
@@ -1007,12 +1013,17 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `repyability/rbd/_measures.py`** (#314, #315): the ratios (improvement
   potential, the risk worths, criticality, Fussell-Vesely from numerators),
   an element's density, the finite-difference steps, the cumulative
-  hazard, the rate parts and Barlow-Proschan shares, a life's end and the
-  inversion of a reliability for a B-life. A diagram, a fault tree and a
-  network differ in how they work out the system with an element held
-  (a decomposition, the top event conditioned, a decision diagram
-  replayed), not in the measures: a new measure goes there, and each
-  class calls it with its own values.
+  hazard, the rate parts and the inversion of a reliability for a B-life.
+  A diagram, a fault tree and a network differ in how they work out the
+  system with an element held (a decomposition, the top event conditioned,
+  a decision diagram replayed), not in the measures: a new measure goes
+  there, and each class calls it with its own values (`SystemValues`).
+- **The Barlow-Proschan importance is integrated against each element's
+  own failures** (`_barlow_proschan.shares`), never against a density: a
+  life may start with an infinite one, end at a fixed time or go in steps,
+  and what is dead on arrival takes no part. A diagram, a fault tree and a
+  network give it their `SystemValues`; `test_rates.py` checks it against
+  closed forms.
 
 ## API conventions
 

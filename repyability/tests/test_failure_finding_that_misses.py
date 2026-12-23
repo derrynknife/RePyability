@@ -258,11 +258,8 @@ def test_the_same_numbers_as_on_dates(coverage, days):
     assert total["unavailability_with"] == pytest.approx(
         found.mean_unavailability, rel=1e-12
     )
-    # On dates, the demands that meet it failed leave out those that come
-    # while it is tested.
     assert total["failures_with"] == pytest.approx(
-        found.demands_on_failed - found.test_unavailability * 730.0 / 300,
-        rel=1e-9,
+        found.demands_on_failed, rel=1e-12
     )
 
 
