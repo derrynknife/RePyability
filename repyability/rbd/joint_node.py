@@ -21,7 +21,7 @@ age is the prediction's, so the node is not conditioned again on a
 import sys
 import warnings
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -490,6 +490,12 @@ class JointNode(LifeRoutes):
             The time(s) from now.
         """
         return self._at("ff", x)
+
+    def _chances(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """``ff`` and ``sf`` together, from one ``Hf``: the work is the
+        unit's path given its readings, which each would follow again."""
+        cumulative = np.asarray(self._at("Hf", x), dtype=float)
+        return -np.expm1(-cumulative), np.exp(-cumulative)
 
     def Hf(self, x: ArrayLike) -> Any:
         """The cumulative hazard over the next ``x``, ``-log sf(x)``.
