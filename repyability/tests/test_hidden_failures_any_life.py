@@ -604,7 +604,7 @@ def test_a_life_with_no_density_of_its_own():
 def test_what_stays_simulated():
     # Tests that miss failures, and tests and repairs that take time, are
     # numerical (#159, see test_hidden_failures_timed.py); a test that can
-    # last a whole interval, or a life with units dead on arrival, are not.
+    # last a whole interval is not.
     model = W([200.0, 2.5])
     for rbd in (
         RepairableRBD(
@@ -626,16 +626,15 @@ def test_what_stays_simulated():
         slow.mean_availability()
     with pytest.raises(NotImplementedError, match="within its test interval"):
         slow.point_availability(10.0)
-    # One in ten never fails, and so is never renewed.
+    # One in ten never fails, and is in for good in the end (see
+    # test_tested_shares.py).
     for_ever = W([200.0, 2.5], lfp_p=0.9)
     lasting = RepairableRBD(SINGLE, {"a": hidden(for_ever, 50.0)})
-    with pytest.raises(
-        NotImplementedError, match=r"units \(0.1\) never fails"
-    ):
-        lasting.mean_availability()
+    assert lasting.mean_availability() == pytest.approx(1.0, abs=1e-14)
+    assert lasting.mean_unavailability() == 0.0
     route = lasting.analysis_routes()["mean_availability"]
-    assert route.route == routes.REFUSED
-    # Nor one upgraded to such a life.
+    assert route.route == routes.NUMERICAL
+    # But not one upgraded to such a life.
     later = {
         **hidden(model, 50.0),
         "upgrade": {"at": 75, "reliability": for_ever},

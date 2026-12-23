@@ -4116,10 +4116,10 @@ class RepairableRBD(RBD):
             do not cover (see ``node_availability``), or has hidden
             failures whose tests or repairs take time, or whose tests can
             miss a failure, with a life that is not a surpyval parametric
-            model with a density, repairs or tests that may never end, or a
-            test that can last as long as its interval; or, while a
-            component can wait for a repair crew, if the Markov chain does
-            not cover the components (a life
+            model with a density or a mixture of them, repairs or tests
+            that may never end, or a test that can last as long as its
+            interval; or, while a component can wait for a repair crew, if
+            the Markov chain does not cover the components (a life
             or repair that is not exponential, scheduled maintenance, an
             inspection or a common-cause group) or would have more than
             15,000 states: simulate it with ``availability``.

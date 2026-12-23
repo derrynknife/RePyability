@@ -186,6 +186,7 @@ from repyability.rbd._hidden_life import (
     TestedLife,
 )
 from repyability.rbd._hidden_tests import check as check_tested
+from repyability.rbd._model_utils import never_fails
 from repyability.rbd.results import (
     SparesDemand,
     SparesStock,
@@ -2109,7 +2110,7 @@ def _replacements(rbd, node, long_run: bool = False):
             f"failures depend on each other: {simulate}"
         )
     if node in rbd._inspection:
-        return _tested_replacements(rbd, node, simulate)
+        return _tested_replacements(rbd, node, simulate, long_run)
     if node in rbd._restoring:
         raise NotImplementedError(
             f"Component {node!r} is restored only partly by its "
@@ -2179,12 +2180,7 @@ def _replacements(rbd, node, long_run: bool = False):
     )
     mean_cycle = up + down
     if long_run and not (0.0 < mean_cycle < math.inf):
-        raise NotImplementedError(
-            f"The life of component {node!r} may never end, or has no "
-            "mean, "
-            "so its demand has no long run: it has no stock level. "
-            "spares_demand(horizon) counts its spares over a window."
-        )
+        raise _no_long_run(node)
     return Replacements(
         _cdf(life),
         _cdf(repair),
@@ -2194,7 +2190,7 @@ def _replacements(rbd, node, long_run: bool = False):
     )
 
 
-def _tested_replacements(rbd, node, simulate: str) -> "Tested":
+def _tested_replacements(rbd, node, simulate: str, long_run: bool) -> "Tested":
     """A component with hidden failures: its replacements fall on its
     tests (see ``Tested``): exactly, tested and repaired in no
     time by tests that find every failure, or from its cycle on a grid
@@ -2202,6 +2198,10 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
     (#159); raise if they cannot be counted so."""
     inspection = rbd._inspection[node]
     component = rbd.components[node]
+    if long_run and never_fails(component.reliability) > 0.0:
+        raise _no_long_run(node)
+    first = float(inspection.offset or inspection.interval)
+    interval = float(inspection.interval)
     if inspection.partial or _requirements._tested_kind(rbd, node) == "unit":
         # The replacements still fall on the tests that find failures,
         # whatever the tests and repairs take; with tests that can miss
@@ -2218,15 +2218,12 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
         )
         unit = _requirements._tested_unit(rbd, node, any_kind=True)
         assert unit is not None
-        first = float(inspection.offset or inspection.interval)
         # The full tests are at the offset and every full test's
         # interval from it: the first test is one, or the first after
         # 0, an interval on, is the one after it.
         position = 0 if inspection.offset else 1 % unit.per
         found_at, cycle = unit.renewals(first, position, instead)
-        return Tested(
-            first, float(inspection.interval), found_at, cycle, position
-        )
+        return Tested(first, interval, found_at, cycle, position)
     life = _requirements._tested_life(rbd, node) or TestedLife(
         component.reliability, inspection.interval
     )
@@ -2236,8 +2233,6 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
         life.up[:-1] - life.up[1:],
     )
     model = component.reliability
-    first = float(inspection.offset or inspection.interval)
-    interval = float(inspection.interval)
 
     def found(tests: int) -> np.ndarray:
         # The unit new at 0 fails before the first test, or between two.
@@ -2252,6 +2247,14 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
         )
 
     return Tested(first, interval, found, np.maximum(cycle, 0.0))
+
+
+def _no_long_run(node) -> NotImplementedError:
+    return NotImplementedError(
+        f"The life of component {node!r} may never end, or has no mean, so "
+        "its demand has no long run: it has no stock level. "
+        "spares_demand(horizon) counts its spares over a window."
+    )
 
 
 def spares_demand(
