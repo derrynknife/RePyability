@@ -34,9 +34,11 @@ together.
   under a test while failed, and under repair. A test or repair of a fixed
   length ends at a fixed time after its test, as a test does; one of an
   exponential length at a rate, as a cause strikes. A test that falls in
-  a member's own test or repair is not done. With those, two periods from
-  all up reach the long run (a repair can run past a period's end), and a
-  third gives the state at each time.
+  a member's own test or repair is not done. With those a member is not as
+  new after its full test: it may still be in a repair, or have come back
+  from one some time after another did. So periods are followed from all up
+  until one ends as it began (``_Timed.settled``), and one more gives the
+  state at each time.
 
 In the redundancy allocation (#158) a member may have copies, which join
 its group (a ``BetaFactor`` model's ``beta`` holding at any size: its
@@ -637,6 +639,10 @@ class _Episode:
         return float(self.test[k]), float(self.repair[k])
 
 
+#: A period repeats once each state's chance at its end is its chance at
+#: its start: to this share of it, or of a chance that is next to nothing.
+_REPEATS, _NEXT_TO_NOTHING = 1e-12, 1e-18
+
 #: The most memory a chain's transitions over the steps it has taken more
 #: than once may hold (see ``_Hidden.evolve``).
 _TRANSITION_BYTES = 1 << 26
@@ -837,6 +843,16 @@ class _Hidden:
             out[batch] = values
             v, now, k = values[-1], float(times[batch[-1]]), end
         return out
+
+    def settled(
+        self, v: np.ndarray, tests, period: float, now: float = 0.0
+    ) -> Tuple[np.ndarray, int]:
+        """The states at the start of the periods that repeat, followed
+        from ``v`` at the start of one (``now``) through the ``tests`` of
+        each, and how many periods on that is: one, as every member is up
+        after its full test, whatever it was before."""
+        end = np.array([now + period])
+        return self.follow(_shifted(tests, now), end, v, now)[0], 1
 
     def grouped(self, states: np.ndarray) -> np.ndarray:
         """Each row of ``states`` summed over each combination of the
@@ -1103,6 +1119,21 @@ class _Timed(_Hidden):
                     out[i] = float(mine[-1]) + (cycle - 1) * period
         return out
 
+    def settled(
+        self, v: np.ndarray, tests, period: float, now: float = 0.0
+    ) -> Tuple[np.ndarray, int]:
+        """As ``_Hidden.settled``, but a member's repair, and how long ago
+        it was over, carry on into the next period: so period after period,
+        until one ends as it began."""
+        periods, last = 0, np.zeros_like(v)
+        while np.any(
+            np.abs(v - last) > _REPEATS * np.maximum(v, _NEXT_TO_NOTHING)
+        ):
+            last = v
+            v, _ = super().settled(v, tests, period, now)
+            v, periods = v / v.sum(), periods + 1
+        return v, periods
+
     def _advance(self, v: np.ndarray, start: float, stop: float):
         """``v`` followed from ``start`` to ``stop``, with no test
         between: at once where every rate is constant (see ``evolve``);
@@ -1362,30 +1393,15 @@ def hidden(
     (see ``_Counted``), tested together; or, with ``timings`` that take
     time, one copy of each, its tests and repairs taking them (see
     ``_Timed``)."""
+    chain: _Hidden
     if _timed(timings):
-        timed = _Timed(model, members, rate, coverage, timings)
-        events = timed_events(tests, timings, period)
-        timed.set_calendar(events, period)
-        v = timed.follow(events, np.array([period]))[0]
-        v = timed.follow(
-            _shifted(events, period), np.array([2.0 * period]), v, period
-        )[0]
-        out = timed.follow(
-            _shifted(events, 2.0 * period),
-            2.0 * period + np.asarray(times),
-            v,
-            2.0 * period,
-        )
-        return GroupStates(
-            tuple(members), timed.combinations, timed.grouped(out)
-        )
-    chain = _Hidden(model, members, rate, coverage, counts)
-    # From all up, one period reaches the long run (every member has had a
-    # full test by its end); a second gives the state at each time.
-    v = chain.follow(tests, np.array([period]))[0]
-    out = chain.follow(
-        _shifted(tests, period), period + np.asarray(times), v, period
-    )
+        chain = _Timed(model, members, rate, coverage, timings)
+        tests = timed_events(tests, timings, period)
+        chain.set_calendar(tests, period)
+    else:
+        chain = _Hidden(model, members, rate, coverage, counts)
+    v, _ = chain.settled(chain.start(), tests, period)
+    out = chain.follow(tests, times, v)
     return GroupStates(tuple(members), chain.combinations, chain.grouped(out))
 
 
@@ -1410,9 +1426,8 @@ class OverTime:
     """A group's members' joint states over time from every member up at
     0, or from their states (``Start``, #106) (see ``probabilities``):
     from its chain followed by uniformization (``revealed`` failures), or
-    (``hidden``) through its tests' first periods, by the end of which
-    every member has had a full test and the states repeat the long run's
-    every period."""
+    (``hidden``) through its tests' first periods, until the states repeat
+    the long run's every period (see ``_Hidden.settled``)."""
 
     def __init__(self, members, combinations, settle: float, period):
         self.members = tuple(members)
@@ -1485,23 +1500,21 @@ class OverTime:
     ) -> "OverTime":
         """A group whose failures are hidden (see ``hidden``): with
         ``timings`` that take time, its tests' and repairs' ends
-        among its tests, and settling after two periods. From every
-        member up at 0, or from ``start``: its long run at 0 (on the
-        calendar of ``tests``), or the states its members' give (see
-        ``_Hidden.started``), settling once the repairs under way at 0
-        are over too."""
+        among its tests. From every member up at 0, or from ``start``:
+        its long run at 0 (on the calendar of ``tests``), or the states
+        its members' give (see ``_Hidden.started``), settling once the
+        repairs under way at 0 are over (see ``Left``)."""
         chain: _Hidden
         lefts = {} if start is None else start.lefts
         if _timed(timings) or lefts:
             chain = _Timed(model, members, rate, coverage, timings, lefts)
             tests = timed_events(tests, timings, period)
             chain.set_calendar(tests, period)
-            settle = 2.0 * float(period)
         else:
             chain = _Hidden(model, members, rate, coverage)
-            settle = float(period)
             timings = None
-        out = cls(members, chain.combinations, settle, float(period))
+        period = float(period)
+        out = cls(members, chain.combinations, 0.0, period)
         out._chain = chain
         out._tests = sorted(tests)
         out._timings = timings
@@ -1509,35 +1522,44 @@ class OverTime:
         if start is not None and start.stationary:
             # The long run at 0: where the states repeat from every
             # member up, a whole number of periods on.
-            out._start = chain.follow(out._early(settle), np.array([settle]))[
-                0
-            ]
-            out.settle = 0.0
-        elif start is not None:
-            out._start = chain.started(
-                start.known,
-                {
-                    member: (left.level, start.up[member])
-                    for member, left in lefts.items()
-                },
+            out._start, _ = chain.settled(out._start, tests, period)
+            out._settled = out._start
+        else:
+            v, whole = out._start, 0
+            if start is not None:
+                out._start = chain.started(
+                    start.known,
+                    {
+                        member: (left.level, start.up[member])
+                        for member, left in lefts.items()
+                    },
+                )
+                out._once = started_ends(lefts)
+                # The periods by the end of which every repair under way
+                # at 0 is over (one that ends at a rate goes on as any
+                # other does).
+                longest = max(
+                    [0.0]
+                    + [
+                        (
+                            left.end
+                            if left.end is not None
+                            else float(left.pieces()[0][-1])
+                        )
+                        for left in lefts.values()
+                        if left.level == LEFT
+                    ]
+                )
+                whole = math.ceil(longest / period)
+                now = whole * period
+                v = chain.follow(
+                    out._early(now) + out._once, np.array([now]), out._start
+                )[0]
+            # The states at the start of the period that repeats.
+            out._settled, periods = chain.settled(
+                v, tests, period, whole * period
             )
-            out._once = started_ends(lefts)
-            longest = max(
-                [0.0]
-                + [
-                    (
-                        left.end
-                        if left.end is not None
-                        else float(left.pieces()[0][-1])
-                    )
-                    for left in lefts.values()
-                ]
-            )
-            out.settle = settle + float(period) * math.ceil(
-                longest / float(period)
-            )
-        # The states at the start of the period that repeats.
-        out._settled = out._follow_early(np.array([out.settle]))[0]
+            out.settle = (whole + periods) * period
         out.moves = chain.moves
         out.combination = chain.combination
         return out
