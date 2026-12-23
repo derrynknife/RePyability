@@ -143,10 +143,12 @@ def a_priced_system(rng, most: int = 3) -> Priced:
     every = int(rng.integers(4, 65))
     for name in names:
         own = mean * float(10 ** rng.uniform(-0.3, 0.3))
-        life = a_time(rng, own, most=4 if many < 3 else 2, one=many > 2)
+        kind = str(rng.choice(["mended", "on dates", "tested"]))
+        # (Replaced on dates, one of two modes is refused.)
+        one = many > 2 or kind == "on dates"
+        life = a_time(rng, own, most=4 if many < 3 else 2, one=one)
         short = own * float(10 ** rng.uniform(-4, -0.5))
         repair = a_time(rng, short, most=2, one=True)
-        kind = str(rng.choice(["mended", "on dates", "tested"]))
         if kind == "mended":
             units[name] = Unit(life, repair if rng.random() < 0.8 else None)
         elif kind == "on dates":
