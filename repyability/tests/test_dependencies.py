@@ -1,7 +1,7 @@
 """Components that need others to work (`FunctionalDependency`): the rules by
 hand, with lives of fixed lengths; the structure against every state of the
 parts; the exact values against published ones and against the states of
-random small plants followed one by one (``_tied.Plant``, whose rules are
+random small plants followed one by one (``tied.Plant``, whose rules are
 written out there from the guide's words); the simulation of general lives
 against the same; and what refuses."""
 
@@ -30,7 +30,14 @@ from repyability import (
 )
 from repyability.rbd import _timeline_runs
 from repyability.rbd.dependencies import Ties
-from repyability.tests._tied import Need, Part, Plant, draw, generalised
+from repyability.tests.accuracy import chains, tied
+from repyability.tests.accuracy.tied import (
+    Need,
+    Part,
+    Plant,
+    draw,
+    generalised,
+)
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -148,17 +155,18 @@ def test_a_diagram_says_that_it_has_dependencies():
 # -- the structure ----------------------------------------------------------
 
 
-def test_the_memory_of_the_fault_tree_handbook():
-    """NASA, Fault Tree Handbook with Aerospace Applications, version 1.1
-    (2002), section 13.1: five memory units, three of them needed, M1 and M2
-    through one interface unit, M4 and M5 through another, M3 through
-    either; the rates of section 13.2. Here with nothing uncovered."""
-    memory, unit = 6e-5, 5e-5
+def test_a_fault_tree_s_dependency_gates_have_the_same_structure():
+    """The memory of NASA's handbook (``chains.a_memory_and_its_interfaces``
+    of the accuracy standard), here with the diagram's needs, the tree made
+    of it and the tree drawn with ``fdep`` gates."""
     names = ["M1", "M2", "M3", "M4", "M5"]
-    rates = {**dict.fromkeys(names, memory), "I1": unit, "I2": unit}
+    lives = {
+        **dict.fromkeys(names, E([6e-5])),
+        **dict.fromkeys(["I1", "I2"], E([5e-5])),
+    }
     rbd = NonRepairableRBD(
         [("in", m) for m in names] + [(m, "out") for m in names],
-        {name: E([rate]) for name, rate in rates.items()},
+        lives,
         k={"out": 3},
         dependencies=[
             needs("I1", ["M1", "M2"]),
@@ -166,20 +174,6 @@ def test_the_memory_of_the_fault_tree_handbook():
             needs(["I1", "I2"], ["M3"], k=1),
         ],
     )
-    fails = {name: -math.expm1(-rate * 100.0) for name, rate in rates.items()}
-    right = 0.0
-    for states in itertools.product([False, True], repeat=7):
-        up = dict(zip(rates, states))
-        have = up["I1"] * (up["M1"] + up["M2"])
-        have += up["I2"] * (up["M4"] + up["M5"])
-        have += up["M3"] * (up["I1"] or up["I2"])
-        if have < 3:
-            right += math.prod(
-                1.0 - fails[name] if up[name] else fails[name]
-                for name in rates
-            )
-    assert rbd.ff(100.0) == pytest.approx(right, rel=1e-12)
-    # The same as a fault tree's functional dependency gates have it.
     tree = FaultTree(
         {
             "top": ("vote", 3, names),
@@ -188,11 +182,13 @@ def test_the_memory_of_the_fault_tree_handbook():
             "both": ("and", ["I1", "I2"]),
             "either": ("fdep", "both", ["M3"]),
         },
-        {name: E([rate]) for name, rate in rates.items()},
+        lives,
         top="top",
     )
-    assert tree.ff(100.0) == pytest.approx(right, rel=1e-12)
-    assert FaultTree.from_rbd(rbd).ff(100.0) == pytest.approx(right, rel=1e-12)
+    right = pytest.approx(2.0403269213123675e-4, rel=1e-12)
+    assert rbd.ff(100.0) == right
+    assert tree.ff(100.0) == right
+    assert FaultTree.from_rbd(rbd).ff(100.0) == right
 
 
 @pytest.mark.parametrize("seed", range(12))
@@ -401,6 +397,36 @@ def test_a_pump_and_its_board_by_hand(effect, given, pump, system):
     assert stepped(rbd) == system
 
 
+@pytest.mark.parametrize(
+    "effect, state, pump, system",
+    [
+        # The pump has run 10 h by 10, 20 by 24 and its 30 as the board
+        # fails at 46.
+        ("stops", {}, [46], [10, 14, 24, 36, 46]),
+        # Its 5 h of work: 10 to 15, and from 8 the next day to 13.
+        ("fails", {}, [10, 15, 24, 37, 46], [10, 15, 24, 37, 46]),
+        ("runs", {}, [30, 37], [10, 14, 24, 37, 46]),
+        # In a repair that no crew is on until 8: up at 13, it waits for
+        # the board to 14.
+        ("stops", {"pump": False}, [13], [14, 24, 36, 46]),
+        ("fails", {"pump": False}, [13, 24, 37, 46], [14, 24, 37, 46]),
+    ],
+)
+def test_crews_that_work_from_8_to_16(effect, state, pump, system):
+    """The board fails after 10 h and is 4 h of work: down from 10 to 14,
+    and from 24 to 36, as nobody works at midnight."""
+    rbd = on_board(
+        effect,
+        (30.0, 5.0),
+        (10.0, 4.0),
+        repair_crews=2,
+        crew_hours={"period": 24.0, "on": [(8.0, 16.0)]},
+    )
+    state = {name: NodeState(alive=up) for name, up in state.items()}
+    board = [10, 14, 24, 36, 46]
+    assert changes(rbd, 60.0, state=state) == [pump, board, system]
+
+
 def test_a_board_repaired_in_no_time():
     """It is down for an instant: a pump that stops does not notice, and
     one that fails with it fails."""
@@ -606,61 +632,22 @@ def test_a_pump_and_its_board_in_the_long_run(effect, availability, a_year):
     assert 8760.0 * rate == pytest.approx(a_year, rel=1e-6)
 
 
-#: Wang, Guo, Wen and Yang, "Availability and reliability of series systems
-#: under suspended animation", Eksploatacja i Niezawodnosc 21(2), 2019,
-#: table 1: mean lives and mean repairs of ten components, in hours.
-TEN = [
-    (1000, 30),
-    (900, 30),
-    (800, 25),
-    (2000, 60),
-    (750, 50),
-    (500, 25),
-    (1000, 20),
-    (600, 35),
-    (700, 30),
-    (500, 20),
-]
-
-
-def test_a_series_whose_components_all_stop_together():
-    """Barlow and Proschan's series in suspended animation (1973), as the
-    paper above has it in its equations 1 and 27: only one is ever down, so
-    the availability is ``1 / (1 + sum(MTTR / MTTF))`` and the system fails
-    ``sum(1 / MTTF)`` times per hour up. Five of its ten components (each
-    needs every other)."""
-    ten = TEN[:5]
-    names = [f"c{i}" for i in range(5)]
-    rbd = RepairableRBD(
-        list(zip(["in", *names], [*names, "out"])),
-        {
-            name: {
-                "reliability": E([1.0 / life]),
-                "repairability": E([1.0 / repair]),
-            }
-            for name, (life, repair) in zip(names, ten)
-        },
-        dependencies=[
-            needs([m for m in names if m != name], [name]) for name in names
-        ],
-    )
-    ratio = sum(repair / life for life, repair in ten)
-    rate = sum(1.0 / life for life, _ in ten)
-    availability = 1.0 / (1.0 + ratio)
-    assert rbd.mean_availability() == pytest.approx(availability, rel=1e-13)
-    assert rbd.system_failure_frequency() == pytest.approx(
-        availability * rate, rel=1e-13
-    )
-    assert rbd.mean_up_time() == pytest.approx(1.0 / rate, rel=1e-13)
-    assert rbd.mean_down_time() == pytest.approx(ratio / rate, rel=1e-13)
-    assert rbd.mean_time_to_first_failure() == pytest.approx(
-        1.0 / rate, rel=1e-9
-    )
+@pytest.mark.parametrize(
+    "published",
+    [chains.ten_that_stop_together, chains.a_memory_and_its_interfaces],
+)
+def test_the_published_examples_to_their_rounding(published):
+    """The accuracy standard's, whose right values are closed forms."""
+    for answer in published():
+        check = answer.check()
+        assert check.off < 1e-11, str(check)
 
 
 def test_general_lives_that_stop_together_by_simulation():
-    """The same equation holds for lives and repairs of any kind: here
-    Weibull lives, lognormal repairs, over a window long enough."""
+    """Barlow and Proschan's equation for units that stop while another is
+    down, ``1 / (1 + sum(MTTR / MTTF))``, holds for lives and repairs of
+    any kind: here Weibull lives, lognormal repairs, over a window long
+    enough."""
     lives = [W([500.0, 3.0]), W([800.0, 0.8]), E([1 / 700.0])]
     repairs = [surv.LogNormal.from_params([3.0, 0.8])] * 3
     rbd = RepairableRBD(
@@ -687,104 +674,25 @@ def test_general_lives_that_stop_together_by_simulation():
     assert abs(share.mean() - right) < 4.0 * error
 
 
-def compare(plant, end, rbd=None, down=(), rel=1e-8):
+def compare(plant, end, down=(), given=None, **more):
     """Every exact result of a plant against its states followed one by
     one: the long run (but from a start with some ``down``), and to
-    ``end``."""
-    names = plant.names
-    repair = {n: 7.0 + i for i, n in enumerate(names)}
-    hourly = {n: 0.3 + i for i, n in enumerate(names)}
-    specs = {
-        n: {"repair_cost": repair[n], "downtime_cost": hourly[n]}
-        for n in names
-    }
-    if rbd is None:
-        rbd = plant.rbd(specs, downtime_cost_rate=40.0)
-    chain = plant.chain(down)
-
-    def near(found, right, rel=rel):
-        assert np.asarray(found) == pytest.approx(
-            np.asarray(right), rel=rel, abs=1e-12 * rel
-        )
-
-    if not down:
-        run = chain.long_run()
-        out = run.get("system down", 0.0)
-        failures = run.get("system failures", 0.0)
-        near(rbd.mean_unavailability(), out)
-        near(rbd.system_failure_frequency(), failures)
-        if failures:
-            near(rbd.mean_up_time(), (1.0 - out) / failures)
-        near(
-            rbd.expected_cost_rate(),
-            40.0 * out
-            + sum(
-                repair[n] * run.get(("failures", n), 0.0)
-                + hourly[n] * run.get(("down", n), 0.0)
-                for n in names
-            ),
-        )
-        by = rbd.barlow_proschan_importance() if failures else {}
-        for n in names:
-            near(1.0 - rbd.node_availability()[n], run.get(("down", n), 0.0))
-            near(
-                rbd.node_action_rates()[n].corrective,
-                run.get(("failures", n), 0.0),
-            )
-            if failures:
-                right = run.get(("system failures by", n), 0.0) / failures
-                near(by.get(n, 0.0), right)
-        cuts = plant.cut_sets()
-        for n in names if out else ():
-            broken = sum(
-                run[state]
-                for state in chain.states
-                if any(n in c and not c & plant.up(state) for c in cuts)
-            )
-            near(rbd.fussell_vesely().get(n, 0.0), broken / out)
-    state = {n: NodeState(alive=False) for n in down} or None
-    followed = chain.follow([0, 50, 500], end / 500.0)
-    x = np.array([0.0, end / 10.0, end])
-
-    def fails(state):
-        return sum(
-            rate * counts.get("system failures", 0.0)
-            for rate, _, counts in plant.moves(state)
-        )
-
-    def is_down(state):
-        return not plant.works(plant.up(state))
-
-    near(
-        rbd.point_unavailability(x, state=state),
-        followed.probability(is_down),
-        1e-6,
+    ``end``. The diagram, which it gives back, is drawn of the plant, or
+    of the one ``given``, with ``more`` arguments."""
+    rbd = (given or plant).rbd(
+        tied.prices(plant), downtime_cost_rate=tied.AN_HOUR, **more
     )
-    near(
-        rbd.failure_frequency(x, state=state),
-        followed.probability(fails),
-        1e-6,
-    )
-    near(
-        rbd.expected_failures(end, state=state),
-        followed.count("system failures")[-1],
-        1e-6,
-    )
-    events = rbd.expected_events(end, state=state)
-    cost = 40.0 * followed.count("system down")[-1]
-    for n in names:
-        failed = followed.count(("failures", n))[-1]
-        lost = followed.count(("down", n))[-1]
-        near(events.node_failures[n], failed, 1e-6)
-        near(events.node_downtime[n], lost, 1e-6)
-        cost += repair[n] * failed + hourly[n] * lost
-    near(rbd.expected_cost(end, state=state).mean, cost, 1e-6)
-    ended = plant.until_failure(down).follow([50, 500], end / 500.0)
-    near(
-        1.0 - np.asarray(rbd.first_failure_sf(x[1:], state=state)),
-        ended.probability(lambda state: state is None),
-        1e-6,
-    )
+    steps = [0, 50, 500]
+    asked = [
+        (1e-8, () if down else tied.long_run(plant, rbd)),
+        (1e-6, tied.over_time(plant, rbd, steps, end / 500.0, down)),
+    ]
+    for within, answers in asked:
+        for answer in answers:
+            check = answer.check()
+            assert not (check.refused or check.warned), str(check)
+            assert check.off < within, str(check)
+    return rbd
 
 
 @pytest.mark.parametrize("seed", range(10))
@@ -806,6 +714,29 @@ def test_random_plants_from_a_start(seed):
     compare(plant, float(rng.uniform(0.5, 3.0)) / fastest, down=down)
 
 
+@pytest.mark.parametrize("seed, stages", [(0, 1), (1, 1), (2, 1), (3, 2)])
+def test_random_plants_whose_crews_take_time_to_come(seed, stages):
+    """A crew comes after ``stages`` stages, each at the rate at which it
+    then mends: a repair of one stage more."""
+    rng = np.random.default_rng(300 + seed)
+    plant = draw(rng)
+    plant.parts = {
+        name: replace(part, mends=0.05, fails=min(part.fails, 0.05))
+        for name, part in plant.parts.items()
+    }
+    plant = replace(plant, crews=plant.crews or len(plant.parts))
+    slow = {
+        name: replace(part, mending=1 + stages)
+        for name, part in plant.parts.items()
+    }
+    compare(
+        replace(plant, parts=slow),
+        float(rng.uniform(20.0, 200.0)),
+        given=plant,
+        crew_delay=surv.Gamma.from_params([stages, 0.05]),
+    )
+
+
 @pytest.mark.parametrize("crews", [1, 2])
 def test_shocks_that_strike_the_supplies_with_limited_crews(crews):
     """Two boards share a shock that fails them at once, each with the
@@ -824,16 +755,8 @@ def test_shocks_that_strike_the_supplies_with_limited_crews(crews):
         crews=crews,
         shocks={("p", "q"): 1 / 250},
     )
-    names = plant.names
-    rbd = plant.rbd(
-        {
-            n: {"repair_cost": 7.0 + i, "downtime_cost": 0.3 + i}
-            for i, n in enumerate(names)
-        },
-        downtime_cost_rate=40.0,
-        ccf_groups=[CCFGroup(["p", "q"], Shocks(1 / 250))],
-    )
-    compare(plant, 600.0, rbd)
+    shocks = CCFGroup(["p", "q"], Shocks(1 / 250))
+    rbd = compare(plant, 600.0, ccf_groups=[shocks])
     run = plant.chain().long_run()
     by = rbd.barlow_proschan_importance()
     assert by[("p", "q")] == pytest.approx(
@@ -928,6 +851,31 @@ def test_a_tied_plant_s_sensitivities(effect, crews):
     assert moved.dependencies == rbd.dependencies
     assert moved.mean_unavailability() == pytest.approx(
         unavailability(1.5), rel=1e-10
+    )
+
+
+@pytest.mark.parametrize("crews", [None, 1])
+@pytest.mark.parametrize("effect", EFFECTS)
+def test_the_first_failure_of_lives_that_wear(effect, crews):
+    """a, on its supply, or b, their lives and repairs of two stages: a
+    life that stands still stays in the stage it is in."""
+    plant = Plant(
+        PARALLEL,
+        {
+            "a": Part(1 / 30, 1 / 5, 2, 2),
+            "s": Part(1 / 40, 1 / 60, 2, 2),
+            "b": Part(1 / 90, 1 / 10, 2, 2),
+        },
+        [Need(("s",), ("a",), effect, 1)],
+        crews=crews,
+    )
+    rbd = plant.rbd()
+    chain = plant.until_failure()
+    ended = chain.follow([50, 500], 1.0).probability(lambda s: s is None)
+    failed = 1.0 - rbd.first_failure_sf([50.0, 500.0])
+    assert failed == pytest.approx(ended, rel=1e-7)
+    assert rbd.mean_time_to_first_failure() == pytest.approx(
+        plant.mean_until_failure(), rel=1e-7
     )
 
 
@@ -1069,6 +1017,20 @@ def test_random_plants_of_general_lives_by_simulation(seed):
         assert abs(np.mean(sample) - right) < 5.0 * error + 1e-9 * right
         checked += 1
     assert checked >= 4
+
+
+def test_a_pump_that_cannot_fail_before_an_age():
+    """It is safe for the first 100 h that it runs, not by the clock: its
+    board is off for 10 h after each 60."""
+    pump = {"reliability": E([1 / 20.0], gamma=100.0), "repairability": E([1])}
+    run = on_board("stops", pump).simulate_timelines(
+        1000.0, mc_samples=500, seed=1
+    )
+    first = np.array([one.changes[0] for one in run.components["pump"]])
+    ran = first - 10.0 * np.floor(first / 70.0)
+    assert first.min() > 110.0 and ran.min() > 100.0
+    error = ran.std(ddof=1) / math.sqrt(500)
+    assert abs(ran.mean() - 120.0) < 4.0 * error
 
 
 def test_a_run_beside_a_tied_set_conditional_on_what_it_simulates():

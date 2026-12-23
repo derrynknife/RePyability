@@ -3,31 +3,35 @@ right answers for diagrams with dependencies.
 
 The rules are written here from the guide's words, not from the code's: a
 ``Plant`` is told what its parts are and what they need, and makes the
-``Chain`` of its states (see ``accuracy/chain.py``). A part's life and its
-repair are of one or more exponential stages in turn (an Erlang time), and
-a new part may be dead on arrival or never fail.
+``Chain`` of its states (see ``chain``). A part's life and its repair are
+of one or more exponential stages in turn (an Erlang time), and a new part
+may be dead on arrival or never fail. ``long_run`` and ``over_time`` ask a
+plant's diagram for all that it says, beside its states' own.
 """
 
+import functools
 import itertools
 import math
 from dataclasses import dataclass, field, replace
-from functools import lru_cache
 from typing import (
     Any,
     Collection,
     Dict,
     FrozenSet,
     Hashable,
+    Iterator,
     List,
     Optional,
     Tuple,
 )
 
+import numpy as np
 import surpyval as surv
 
-from repyability import FunctionalDependency, RepairableRBD
+from repyability import FunctionalDependency, NodeState, RepairableRBD
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.standard import Answer
 
 #: What a part's life can be at, beside its stages 0, 1, ...: not begun
 #: (put in, and not run yet), without an end, and at its end already.
@@ -106,8 +110,8 @@ class Plant:
     def __post_init__(self):
         self.names = list(self.parts)
         self.place = {name: i for i, name in enumerate(self.names)}
-        self._usable = lru_cache(maxsize=None)(self.usable)
-        self._works = lru_cache(maxsize=None)(self.works)
+        self._usable = functools.lru_cache(maxsize=None)(self.usable)
+        self._works = functools.lru_cache(maxsize=None)(self.works)
 
     def rbd(self, specs: Dict[Hashable, dict] = {}, **more) -> RepairableRBD:
         """The diagram of it, with ``specs`` for its components' other
@@ -401,6 +405,215 @@ class Plant:
         return alive / self.until_failure(down, True).long_run()["ends"]
 
 
+# What its diagram says, beside its states.
+
+#: What an hour of the system down costs in a diagram that is asked for
+#: its costs.
+AN_HOUR = 40.0
+SAID = "RepairableRBD."
+
+
+def prices(plant: Plant) -> Dict[Hashable, dict]:
+    """What a repair of each part costs, and an hour of it down."""
+    return {
+        name: {"repair_cost": 7.0 + i, "downtime_cost": 0.3 + i}
+        for i, name in enumerate(plant.names)
+    }
+
+
+def state(down: Tuple[Hashable, ...]) -> Optional[Dict[Hashable, NodeState]]:
+    """The state of a diagram with some of its parts ``down``, each in a
+    repair that has just begun."""
+    return {name: NodeState(alive=False) for name in down} or None
+
+
+def paid(plant: Plant, count) -> Any:
+    """The cost of all that a plant's states ``count``, by name."""
+    return AN_HOUR * count("system down") + sum(
+        each["repair_cost"] * count(("failures", name))
+        + each["downtime_cost"] * count(("down", name))
+        for name, each in prices(plant).items()
+    )
+
+
+def long_run(plant: Plant, rbd: RepairableRBD) -> Iterator[Answer]:
+    """What the diagram of a plant with ``prices`` says of the long run,
+    and its first failure's mean time."""
+    names, chain = plant.names, plant.chain()
+    run = chain.long_run()
+
+    def of(name) -> float:
+        return run.get(name, 0.0)
+
+    def each(ask, of_name=lambda one: one, names=names):
+        """What an analysis says of every part, in their order."""
+
+        def asked():
+            found = ask()
+            return [of_name(found.get(name, 0.0)) for name in names]
+
+        return asked
+
+    out, failures = of("system down"), of("system failures")
+    up = math.fsum(run[s] for s in chain.states if plant._works(plant.up(s)))
+    yield Answer(SAID + "mean_unavailability", rbd.mean_unavailability, out)
+    yield Answer(SAID + "mean_availability", rbd.mean_availability, up)
+    yield Answer(
+        SAID + "system_failure_frequency",
+        rbd.system_failure_frequency,
+        failures,
+    )
+    yield Answer(
+        SAID + "expected_cost_rate", rbd.expected_cost_rate, paid(plant, of)
+    )
+    yield Answer(
+        SAID + "node_availability unavailability",
+        each(rbd.node_availability, lambda a: 1.0 - a),
+        [of(("down", name)) for name in names],
+    )
+    yield Answer(
+        SAID + "node_action_rates corrective",
+        each(rbd.node_action_rates, lambda rates: rates.corrective),
+        [of(("failures", name)) for name in names],
+    )
+    if failures:
+        yield Answer(SAID + "mean_up_time", rbd.mean_up_time, up / failures)
+        yield Answer(
+            SAID + "mean_down_time", rbd.mean_down_time, out / failures
+        )
+        yield Answer(SAID + "vesely_rate", rbd.vesely_rate, failures / up)
+        yield Answer(
+            SAID + "barlow_proschan_importance",
+            each(rbd.barlow_proschan_importance),
+            [of(("system failures by", n)) / failures for n in names],
+        )
+        yield Answer(
+            SAID + "mean_time_to_first_failure",
+            rbd.mean_time_to_first_failure,
+            plant.mean_until_failure(),
+        )
+    if out:
+        cuts = plant.cut_sets()
+        broken = [
+            math.fsum(
+                run[s]
+                for s in chain.states
+                if any(name in c and not c & plant.up(s) for c in cuts)
+            )
+            for name in names
+        ]
+        yield Answer(
+            SAID + "fussell_vesely",
+            each(rbd.fussell_vesely),
+            [each / out for each in broken],
+        )
+    # A part never down for any time has no share of the time down.
+    some = [n for n in names if plant.crews is not None or of(("down", n))]
+    yield Answer(
+        SAID + "birnbaum_importance",
+        each(rbd.birnbaum_importance, names=some),
+        [_weight(plant, chain, run, name) for name in some],
+    )
+
+
+def _weight(plant: Plant, chain: Chain, run, name) -> float:
+    """How much more the system is down with a part down than with it up:
+    of the time each way, or, where the parts share crews, with the part
+    held down and held up for good."""
+    if plant.crews is not None:
+        down, up = (
+            plant.holding(name, held).chain().long_run()
+            for held in (False, True)
+        )
+        return down.get("system down", 0.0) - up.get("system down", 0.0)
+    share = [0.0, 0.0]
+    lost = [0.0, 0.0]
+    for state in chain.states:
+        here = name in plant.up(state)
+        share[here] += run[state]
+        if not plant._works(plant.up(state)):
+            lost[here] += run[state]
+    return lost[0] / share[0] - lost[1] / share[1]
+
+
+def over_time(
+    plant: Plant,
+    rbd: RepairableRBD,
+    times,
+    step: float,
+    down: Tuple[Hashable, ...] = (),
+) -> Iterator[Answer]:
+    """What the diagram of a plant with ``prices`` says at ``times``, whole
+    numbers of a ``step``, and of the time until then, from new or with
+    some ``down``."""
+    chain = plant.chain(down)
+    at = chain.follow(times, step)
+    t = np.asarray(times) * step
+    given = {"state": state(down)}
+
+    def fails(state) -> float:
+        return sum(
+            rate * counts.get("system failures", 0.0)
+            for rate, _, counts in plant.moves(state)
+        )
+
+    yield Answer(
+        SAID + "point_unavailability",
+        lambda: rbd.point_unavailability(t, **given),
+        at.probability(lambda s: not plant._works(plant.up(s))),
+    )
+    yield Answer(
+        SAID + "point_availability",
+        lambda: rbd.point_availability(t, **given),
+        at.probability(lambda s: plant._works(plant.up(s))),
+    )
+    yield Answer(
+        SAID + "failure_frequency",
+        lambda: rbd.failure_frequency(t, **given),
+        at.probability(fails),
+    )
+    events = functools.cache(lambda: rbd.expected_events(t, **given))
+    said = SAID + "expected_events "
+    yield Answer(
+        said + "system_failures",
+        lambda: events().system_failures,
+        at.count("system failures"),
+    )
+    yield Answer(
+        said + "system_downtime",
+        lambda: events().system_downtime,
+        at.count("system down"),
+    )
+    for field_, count in ("node_failures", "failures"), (
+        "node_downtime",
+        "down",
+    ):
+        yield Answer(
+            said + field_,
+            lambda field_=field_: [
+                getattr(events(), field_)[name] for name in plant.names
+            ],
+            [at.count((count, name)) for name in plant.names],
+        )
+    yield Answer(
+        SAID + "expected_cost",
+        lambda: rbd.expected_cost(t[-1], **given).mean,
+        paid(plant, lambda name: at.count(name)[-1]),
+    )
+    first = plant.until_failure(down).follow(times, step)
+    ended = first.probability(lambda state: state is None)
+    yield Answer(
+        SAID + "first_failure_sf",
+        lambda: rbd.first_failure_sf(t, **given),
+        first.probability(lambda state: state is not None),
+    )
+    yield Answer(
+        SAID + "first_failure_sf failed",
+        lambda: 1.0 - rbd.first_failure_sf(t, **given),
+        ended,
+    )
+
+
 #: Small systems: their edges, and how many of those that feed a node it
 #: needs.
 SHAPES: List[Tuple[List[Tuple[str, str]], Dict[str, int]]] = [
@@ -421,12 +634,12 @@ SHAPES: List[Tuple[List[Tuple[str, str]], Dict[str, int]]] = [
 ]
 
 
-def draw(rng) -> Plant:
+def draw(rng, decades: float = 3.0) -> Plant:
     """A plant drawn at random: a small system, its parts in any order,
     with one or two supplies that are not drawn, and one to three needs of
     any effect, among any of them (rings included). A repair takes 1 to 100
-    hours on average, or no time, and a life 1 to 1,000 repairs. Every
-    supply feeds something the system has."""
+    hours on average, or no time, and a life from one repair to so many
+    ``decades`` more. Every supply feeds something the system has."""
     while True:
         edges, votes = SHAPES[rng.integers(len(SHAPES))]
         names = [n for n in "abc" if any(n in edge for edge in edges)]
@@ -434,7 +647,7 @@ def draw(rng) -> Plant:
         parts = {}
         for i in rng.permutation(len(names)):
             mends = 10.0 ** rng.uniform(-2, 0)
-            fails = mends * 10.0 ** rng.uniform(-3, 0)
+            fails = mends * 10.0 ** rng.uniform(-decades, 0)
             parts[names[i]] = Part(
                 fails, math.inf if rng.random() < 0.15 else mends
             )

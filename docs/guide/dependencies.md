@@ -178,9 +178,9 @@ present values, importances, sensitivities. A component that stops or fails
 with others is not independent of them, so the whole set (it, all it needs,
 and whatever else is tied to those) is solved as one Markov chain, and put
 together with the rest of the diagram as a common-cause group is. A set
-can have some 13 components: 15,000 states in the long run, and 4,096 over
-time. Beyond that, simulate. `analysis_routes()` says which way each result
-of your diagram is worked out.
+can have some 13 components in the long run (15,000 states) and 12 over
+time (4,096). Beyond that, simulate. `analysis_routes()` says which way each
+result of your diagram is worked out.
 
 ```python
 repairs = surv.LogNormal.from_params([3.5, 0.8])
@@ -205,6 +205,22 @@ and a repair of its own, and no more. One with scheduled maintenance, tests,
 imperfect repair, a standby group or a nested diagram in its place, or in a
 common-cause group, is refused, as the rules do not say what those do
 meanwhile; give it `effect="runs"`. What it needs may be any of these.
+
+Beside dependents that stop or fail:
+
+- **Limited [repair crews](repairable.md#repair-crews)** are in the same
+  chain, one queue for every component, and so are crews that take a while
+  to come (`crew_delay`, exponential or in whole stages). Crews that work
+  shifts are simulated.
+- **A common-cause group** that strikes what they need is in the chain with
+  limited crews, and simulated with a crew for every job.
+- **A [shutdown](system-maintenance.md#shutdowns)** is simulated. The blocks
+  it does not work on keep ageing (`idle_ageing`, as by default), but for
+  one whose supply is off line too: that one stands still.
+- **Copies and spares.** `allocate_redundancy` adds copies of the
+  components that need none of this and supply none, around those that do.
+  `spares_demand` and `spares_stock` count the spares of one that does by
+  simulation (`method="simulate"`).
 
 ## Capacities, missions and fault trees
 

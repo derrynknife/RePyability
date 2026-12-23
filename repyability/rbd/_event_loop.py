@@ -2148,7 +2148,7 @@ def _start_queue(
             t_event, event = source.next_event()
             first = Event(t_event, component_id, event)
 
-        if component_id in tied and not first.status:
+        if component_id in tied and first is not None and not first.status:
             lives.append(first)
             continue
         # Only consider it if it occurs within the simulation window
