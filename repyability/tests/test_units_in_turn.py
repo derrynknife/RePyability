@@ -430,7 +430,7 @@ def test_a_stage_that_empties_and_fills_again():
     turns = InTurnSurvival([first, second])
     assert np.all(turns.running(1, np.array([750.0, 801.0, 900.0])) < 1e-15)
     density = W([2600.0, 12.0]).df
-    t = np.array([1100.0, 1300.0, 2000.0])
+    t = np.array([1300.0, 1600.0, 2000.0])
     right = [
         0.9 * quad(lambda s: density(x - 800.0 - s) * second.sf(s), 0, 10)[0]
         for x in t

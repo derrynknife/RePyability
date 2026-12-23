@@ -73,9 +73,6 @@ _NOTHING = 1e-40
 #: for how fast to be known, and how many times over what a table tells
 #: from nothing the chance must be.
 _RISING, _SURE = 1e-3, 1e5
-#: The most that a chance rises by at an instant without a jump there, by
-#: rounding.
-_NO_JUMP = 1e-14
 #: A time nearer than this to a break, relative, is the break's own.
 INSTANT = 1e-12
 #: The cells each stretch between breaks starts from, and the most that a
@@ -144,6 +141,9 @@ class Tabulated:
         The breaks, and the ends of the cells (the breaks among them).
     jumps, where : numpy.ndarray
         The chances of its happening at each of the instants ``where``.
+    rounding : float
+        How small a chance of its happening after 0 is not to be told beside
+        that of its happening at 0.
     settled : bool
         Whether every cell came to agree with what is worked out, and the
         two chances add up.
@@ -164,8 +164,8 @@ class Tabulated:
         self._at_once = dead / max(dead + alive, _NOTHING)
         # A chance is known to its last digit, times the hazard that it is
         # the exponential of (a Normal life's, of ending before 0).
-        rounding = _EPS * dead * (1.0 - np.log(max(dead, _NOTHING)))
-        least = (least[0] + rounding, least[1])
+        self.rounding = _EPS * dead * (1.0 - np.log(max(dead, _NOTHING)))
+        least = (least[0] + self.rounding, least[1])
         told = LEAST + 2.0 * np.array(least)
 
         def worked_out(cells):
@@ -196,7 +196,7 @@ class Tabulated:
                 (_CLOSE + digit) * chance + 4.0 * small + _LEFT_OUT
                 for chance, small in zip(_chances(odds), least)
             ]
-            idle = over[:, 0] | (np.max(by, axis=1) <= told[0])
+            idle = over[:, 0] | (by[:, -1] <= told[0])
             idle |= t[:, -1] - t[:, 0] <= INSTANT * t[:, -1]
             return odds, np.stack(allowed), idle
 
@@ -241,21 +241,22 @@ class Tabulated:
         self._fit = odds[order] @ _FIT
         odds, left = odds[order], left[order]
         start, stop = start[order], stop[order]
+        # Each cell starts where the one before it stops, but the first after
+        # a break at the break: nothing happens before then. (Nor, at the
+        # first break of all, before its own start, but for a jump there: at
+        # 0 that is what happens at once.)
         opens = np.append(True, np.diff(left) > 0.0)
+        self._starts = np.concatenate((start[:1], stop[:-1]))
+        self._starts[opens] = left[opens] * (1.0 - INSTANT)
+        if self._at_once == 0.0 and (left[0] == 0.0 or odds[0, 0] <= sure):
+            self._starts[0] = start[0]
         self.breaks = left[opens]
         self.times = np.unique(np.concatenate((start, stop)))
         before = np.concatenate(([-np.inf], odds[:-1, -1]))
         jumps = (1.0 - self._at_once) * between(before, odds[:, 0])
         jumps[0] += self._at_once
         jumps *= self.ever
-        # Each cell starts where the one before it stops, but the first after
-        # a break at the break: nothing happens before then. (Nor, at the
-        # first break of all, before its own start, but for a jump there.)
-        self._starts = np.concatenate((start[:1], stop[:-1]))
-        self._starts[opens] = left[opens] * (1.0 - INSTANT)
-        if jumps[0] <= _NO_JUMP:
-            self._starts[0] = start[0]
-        some = opens | (jumps > _NO_JUMP)
+        some = opens | (jumps > 1e-14)
         self.jumps = jumps[some]
         self.where = np.where(opens, left, self._starts)[some]
         self._read_from = self._starts[some]
