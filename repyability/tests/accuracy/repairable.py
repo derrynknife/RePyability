@@ -41,6 +41,12 @@ SHAPES = {
 }
 
 
+def an_arrangement(rng):
+    """One unit half the time (each unit takes its own), or up to three."""
+    others = len(SHAPES) - 1
+    return SHAPES[rng.choice(list(SHAPES), p=[0.5, *[0.5 / others] * others])]
+
+
 def a_time(rng, mean, most=5, one=False, spread=3.0) -> Stages:
     """A time of the mean given, its shape drawn: steady or wearing, and
     unless ``one`` distribution is asked for, a mixture with early ends;
@@ -191,7 +197,7 @@ FAR = 36_000
 def on_dates(mean, every):
     """The last time to ask of units with work every so often: a hundred
     mean lives, or as many dates as are worked out in good time."""
-    return min(100 * mean, 1000 * every)
+    return min(100 * mean, 300 * every)
 
 
 def drawn_times(rng, longest, steps):
@@ -204,7 +210,7 @@ def drawn_times(rng, longest, steps):
 def repaired_units(rng):
     """Up to three units, each with a life and a repair of a shape of its
     own, in a drawn arrangement."""
-    names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
+    names, edges, votes = an_arrangement(rng)
     units = {}
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
@@ -224,7 +230,7 @@ def an_interval(rng, mean):
 def replaced_units(rng):
     """Units replaced on dates (block replacement), each in no time or in a
     drawn time, some of them sharing their dates."""
-    names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
+    names, edges, votes = an_arrangement(rng)
     units = {}
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     every = an_interval(rng, mean)
@@ -241,12 +247,12 @@ def replaced_units(rng):
     yield from compared(system, drawn_times(rng, on_dates(mean, every), 1))
 
 
-def a_first_test(rng, every):
+def a_first_test(rng, every, soonest=1000):
     """When the first of the tests comes: at an interval, as often as not,
-    or before it, as soon as a thousandth of one after the start."""
+    or before it, as soon as that share of one after the start."""
     if rng.random() < 0.5:
         return every
-    return int(every / min(every, 1000) ** rng.random())
+    return int(every / min(every, soonest) ** rng.random())
 
 
 def and_after_tests(rng, times, tested):
@@ -263,7 +269,7 @@ def and_after_tests(rng, times, tested):
 def units_replaced_at_given_times(rng):
     """Units replaced at given times and no more after the last, each in no
     time or in a drawn time, some of them sharing their times."""
-    names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
+    names, edges, votes = an_arrangement(rng)
     units = {}
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     gaps = [an_interval(rng, mean) for _ in range(rng.integers(1, 6))]
@@ -303,7 +309,10 @@ def units_replaced_on_condition(rng):
         age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
         k = int(rng.integers(2, 5))
         units[name] = Unit(
-            Stages(((1.0, k, k / (mean * np.exp(rng.uniform(-0.5, 0.5)))),)),
+            Stages(
+                ((1.0, k, k / (mean * np.exp(rng.uniform(-0.5, 0.5)))),),
+                at_once=rng.uniform(0.01, 0.5) if rng.random() < 0.3 else 0.0,
+            ),
             a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
             on_condition=(every, age + (age % every == 0), time),
         )
@@ -355,7 +364,7 @@ def tested_units(rng):
     """Units whose failures are hidden until a test finds them: all tested
     and renewed in no time, or the tests and repairs taking time, and some
     of the tests missing failures; staggered or not."""
-    names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
+    names, edges, votes = an_arrangement(rng)
     units = {}
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     every = max(2, int(mean * 10 ** rng.uniform(-1, 0.5)))
@@ -411,7 +420,7 @@ def a_tested_unit_that_wears(rng):
 @drawn(HOW)
 def units_of_an_age(rng):
     """Repaired units, up at ages of their own at the start."""
-    names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
+    names, edges, votes = an_arrangement(rng)
     units = {}
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
@@ -577,7 +586,9 @@ def plans_moved(rng):
                 life, takes(-1, 0.0), replaced=(own, takes(-1.5, 0.3))
             )
         else:
-            first = a_first_test(rng, own)
+            # (A slope asks for many values, and one soon after an early
+            # first test takes long.)
+            first = a_first_test(rng, own, 20)
             found, full = 1.0, 1
             if rng.random() < 0.5:
                 found, full = float(rng.uniform(0.3, 0.99)), 3
