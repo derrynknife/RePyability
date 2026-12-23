@@ -1993,7 +1993,7 @@ def tornado(
         )
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     asked = _Asked(
-        None if x is None else float(x),
+        None if x is None else np.array([float(x)]),
         None if window is None else float(window),
         state,
         working,

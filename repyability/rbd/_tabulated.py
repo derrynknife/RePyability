@@ -238,11 +238,12 @@ class Tabulated:
         start, stop = start[order], stop[order]
         # Each cell starts where the one before it stops, but the first after
         # a break at the break: nothing happens before then. (Nor, at the
-        # first break of all, before its own start, but for a jump there.)
+        # first break of all, before its own start, but for a jump there: at
+        # 0 that is what happens at once.)
         opens = np.append(True, np.diff(left) > 0.0)
         self._starts = np.concatenate((start[:1], stop[:-1]))
         self._starts[opens] = left[opens] * (1.0 - INSTANT)
-        if self._at_once == 0.0 and odds[0, 0] <= sure:
+        if self._at_once == 0.0 and (left[0] == 0.0 or odds[0, 0] <= sure):
             self._starts[0] = start[0]
         self.breaks = left[opens]
         self.times = np.unique(np.concatenate((start, stop)))
