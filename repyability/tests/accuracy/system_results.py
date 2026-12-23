@@ -204,7 +204,9 @@ def bracketed(diagram, rbd, times, lasts):
 def two_units_until_both_are_down():
     """A pair of alike units, each needed only while the other is down:
     both operating with a crew each, or one waiting as a spare that ages at
-    0.3 of its rate, with one crew."""
+    0.3 of its rate, with one crew; or both operating and one of them mended
+    in no time, so that the system fails, if only for an instant, when that
+    one fails while the other is down."""
     fails, mended = 1 / 500, 1 / 20
     both = RepairableRBD(
         SHAPES["parallel"][1],
@@ -216,8 +218,19 @@ def two_units_until_both_are_down():
         {"pair": a_component(fails, mended, standby=standby)},
         repair_crews=1,
     )
+    at_once = RepairableRBD(
+        SHAPES["parallel"][1],
+        {
+            "a": {**a_component(fails, mended), "repairability": "instant"},
+            "b": a_component(fails, mended),
+        },
+    )
     t = np.array([0.1, 1.0, 10.0, 100.0, 1e4, 1e5])
-    for rbd, first in ((both, 2 * fails), (spare, 1.3 * fails)):
+    for rbd, first in (
+        (both, 2 * fails),
+        (spare, 1.3 * fails),
+        (at_once, fails),
+    ):
         # Both up, one in repair, both down: the two rates at which the
         # chance of having failed settles are the roots r of
         # r^2 - (first + mended + fails) r + first fails.
@@ -296,6 +309,37 @@ def of_any_kind(rng) -> Diagram:
     return tested_in_turn(rng)
 
 
+@problem("closed form: a unit up or in a repair, begun in the repair")
+def a_unit_in_its_repair_at_first():
+    """A unit in its repair at 0: how often it fails, and how long it is
+    down, by times from half a minute on."""
+    fails, mended = 1 / 1000, 1 / 50
+    both = fails + mended
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": a_component(fails, mended)})
+    state = {"a": NodeState(alive=False)}
+    t = np.array([0.01, 0.1, 1.0, 10.0, 100.0, 1000.0])
+    # Up for this long by then: the balance's share of the time, less what
+    # is still to come of it.
+    late = np.where(
+        both * t < 0.01,
+        both * t**2 / 2 * (1 - both * t / 3 + (both * t) ** 2 / 12),
+        t + np.expm1(-both * t) / both,
+    )
+    up = mended / both * late
+
+    @functools.cache
+    def events():
+        return rbd.expected_events(t, state=state)
+
+    said = "RepairableRBD.expected_events "
+    yield Answer(
+        said + "system_failures", lambda: events().system_failures, fails * up
+    )
+    yield Answer(
+        said + "system_downtime", lambda: events().system_downtime, t - up
+    )
+
+
 @drawn(HOW)
 def times_up_and_down(rng):
     """How often a system fails in the long run, and how long it is then up
@@ -338,6 +382,11 @@ def long_run(rbd, diagram, given):
                 "RepairableRBD.node_availability",
                 lambda name=name: rbd.node_availability()[name],
                 1 - ever.get((name, "downtime"), 0.0),
+            )
+            yield Answer(
+                "RepairableRBD.node_action_rates",
+                lambda name=name: rbd.node_action_rates()[name].corrective,
+                ever.get((name, "corrective"), 0.0),
             )
 
 
@@ -427,6 +476,16 @@ class Weighed:
             "path": minimal(s for s in subsets(names) if works(s)),
         }
         self._known: dict = {}
+
+    def matters(self) -> np.ndarray:
+        """For each unit, the share of the states the others can be in where
+        the system works if and only if it does."""
+        works, found = self.diagram.works, []
+        for i in self.names:
+            states = [frozenset(), *subsets(set(self.names) - {i})]
+            critical = [works(up | {i}) and not works(up) for up in states]
+            found.append(np.mean(critical))
+        return np.array(found)
 
     def parts(self, state) -> dict:
         up = self.diagram.up(state)
@@ -616,22 +675,30 @@ def importances(diagram, when=None, times=()):
     def shares(values):
         return values / values.sum(axis=0)
 
-    def said(name, right, of=names, **more):
+    def said(name, right, of=names, size=None, **more):
         def asked():
-            with np.errstate(all="ignore"):
-                found = getattr(rbd, name)(**given, **more)
+            try:
+                with np.errstate(all="ignore"):
+                    found = getattr(rbd, name)(**given, **more)
+            except ValueError:
+                # An error, and no refusal: no answer, which is a miss.
+                return np.nan
             return np.array([found[i] for i in of])
 
         field = " ".join(["", *map(str, more.values()), when or ""]).rstrip()
-        return finite(f"RepairableRBD.{name}{field}", asked, right)
+        return finite(f"RepairableRBD.{name}{field}", asked, right, size=size)
 
     down, critical = part("down"), each("critical")
     yield said("birnbaum_importance", critical)
+    if not when:
+        yield said("structural_importance", weighed.matters())
     if way is held_from_crews:
         gain = each("gain")
     else:
         gain = each("critical, down")
-    yield said("improvement_potential", gain)
+    # A difference of two values is held to its own size, or to a ten
+    # millionth of theirs, near which it is mostly their rounding.
+    yield said("improvement_potential", gain, size=gain + 1e-7 * down)
     pairs = weighed.pairs
     if pairs:
         joint = each("joint", pairs) - each("joint, off", pairs)
@@ -654,6 +721,40 @@ def importances(diagram, when=None, times=()):
     yield said("fussell_vesely", each("cut") / down)
     yield said("fussell_vesely", each("path") / down, fv_type="p")
     yield said("fussell_vesely", each("cuts") / down, method="rare_event")
+
+
+@problem("closed form: the definitions, on two units in parallel")
+def a_pair_with_one_down():
+    """Two alike units in parallel, one of them in a repair at 0, with a
+    crew each or one crew between them: with either held up the pair never
+    fails, so both are behind all of its downtime."""
+    fails, mended = 1 / 500, 1 / 20
+    units = dict.fromkeys("ab", a_component(fails, mended))
+    state = {"a": NodeState(alive=False)}
+    for options in ({}, {"repair_crews": 1}):
+        rbd = RepairableRBD(SHAPES["parallel"][1], units, **options)
+        for when in ("x", "window"):
+            given = {when: 1_000.0, "state": state}
+
+            def asked(name, given=given, rbd=rbd):
+                try:
+                    with np.errstate(all="ignore"):
+                        return list(getattr(rbd, name)(**given).values())
+                except ValueError:
+                    # An error, and no refusal: no answer, which is a miss.
+                    return np.nan
+
+            for name, right in (
+                ("joint_importance", -1.0),
+                ("risk_reduction_worth", math.inf),
+                ("criticality_importance", 1.0),
+                ("fussell_vesely", 1.0),
+            ):
+                yield finite(
+                    f"RepairableRBD.{name} {when}",
+                    functools.partial(asked, name),
+                    right,
+                )
 
 
 @drawn(HOW + "; each measure from its definition")
@@ -691,6 +792,42 @@ def whose(diagram) -> list:
     fail several, by the tuple of all that they may fail."""
     shared = [part.together for part in diagram.parts if part.together]
     return [*diagram.units, *shared]
+
+
+@problem(HOW)
+def the_hours_after_a_test():
+    """A unit of a mean life of 50,000 hours, tested once a year, in 2 hours
+    on average, and mended in 8 when it is found failed: in the two days
+    after its first test. And a pair tested every 100 hours, in 1 hour on
+    average, and mended in half a minute: how much of the time it is
+    down."""
+    test = steady(1 / 2)
+    yearly = Unit(
+        steady(1 / 50_000),
+        steady(1 / 8),
+        tested=(8_760, 8_760, test, 1.0, 1),
+    )
+    diagram = Diagram([Alone("a", yearly)], SHAPES["one"][1])
+    times = 8_760 + np.array([1, 2, 4, 8, 16, 24, 48])
+    at = diagram.chain().follow(times, 1.0, diagram.schedule(max(times)))
+    rbd = diagram.rbd()
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(times.astype(float)),
+        at.probability(lambda state: not diagram.working(state)),
+    )
+    yield from rates_of_change(diagram, times)
+    often = Unit(
+        steady(1 / 1000), steady(100.0), tested=(100, 100, steady(1.0), 1.0, 1)
+    )
+    names, edges, votes = SHAPES["parallel"]
+    pair = Diagram([Alone(name, often) for name in names], edges, votes)
+    ever = pair.chain().long_run(1.0, 100, pair.schedule(100))
+    yield Answer(
+        "RepairableRBD.mean_unavailability",
+        lambda: pair.rbd().mean_unavailability(),
+        ever["downtime"],
+    )
 
 
 @drawn(HOW + "; each change is whose failure or repair it is")

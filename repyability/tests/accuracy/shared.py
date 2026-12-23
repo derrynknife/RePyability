@@ -199,6 +199,23 @@ def repair_crews(rng):
     """Units that share fewer repair crews than there are of them."""
     diagram = crewed(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    chain, together = diagram.chain(), {}
+    for state, share in chain.long_run(diagram.step).items():
+        if state in chain.index:
+            up = diagram.up(state)
+            together[up] = together.get(up, 0.0) + share
+
+    def said():
+        found = diagram.rbd().crew_states()
+        shares = dict.fromkeys(together, 0.0)
+        for k, share in enumerate(found.probabilities):
+            up = (n for n in diagram.units if found.node_availability[n][k])
+            shares[frozenset(up)] += share
+        return np.array(list(shares.values()))
+
+    yield Answer(
+        "RepairableRBD.crew_states", said, np.array(list(together.values()))
+    )
 
 
 def beside(rng, name, most=3):
