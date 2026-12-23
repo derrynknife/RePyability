@@ -81,6 +81,8 @@ from repyability.rbd._events import (
     _StandbyDraws,
     _StandbyGroup,
     _Unit,
+    due_on,
+    moved_dates,
 )
 from repyability.rbd._model_utils import (
     always_works,
@@ -1961,6 +1963,12 @@ def _start_queue(
             )
         )
     }
+    # The planned replacements a state has moved: by node, when they are due.
+    rbd._run_state._moved = {
+        node: tuple(moved_dates(rbd._preventive[node], start).tolist())
+        for node, start in states.items()
+        if isinstance(start, NodeState) and start.due_in is not None
+    }
 
     # Keep record of component status', initially they're all working
     component_status: dict[Any, bool] = {
@@ -2315,7 +2323,15 @@ def _due(rbd, node, schedule, t: float) -> float:
     """The next scheduled action of ``schedule`` (a ``_Preventive`` or
     ``_Inspection``) after ``t``, on ``node``'s calendar: shifted, from
     a state, by its phase, so that the last action fell that long
-    before 0."""
+    before 0. Those that a state has moved (``due_in``) come when it
+    says: under age replacement, that of the unit at 0, the first asked
+    for."""
+    moved = rbd._run_state._moved
+    if moved and node in moved:
+        dues = moved.pop(node) if schedule.policy == "age" else moved[node]
+        for due in dues:
+            if t < due:
+                return due
     phase = (
         rbd._run_state._phases.get(node) if rbd._run_state._phases else None
     )
@@ -2325,16 +2341,11 @@ def _due(rbd, node, schedule, t: float) -> float:
         # The phase places the calendar: no offset.
         schedule = schedule.without_offset()
     clock = schedule.clock
-    if clock is not None:
-        # In operating time on a plan that changes: the phase is too.
-        plain = schedule._replace(clock=None)
-        at = float(clock.operating(t))
-        due = plain.due(at + phase) - phase
-        if not due > at:
-            due += schedule.interval
-        return clock.inverse(due)
-    due = schedule.due(t + phase) - phase
-    return due if due > t else due + schedule.interval
+    if clock is None:
+        return due_on(schedule, t, phase)
+    # On a duty plan that changes, the phase is in operating time too.
+    plain = schedule._replace(clock=None)
+    return clock.next_due(lambda at: due_on(plain, at, phase), t)
 
 
 def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
@@ -2356,10 +2367,10 @@ def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
             found += inspection.interval
         when = clock.inverse(found)
         return when if when >= t else clock.inverse(found + plain.interval)
-    found = inspection.finds(t + phase) - phase
-    if found < t or found < 0.0:
-        found += inspection.interval
-    return found
+    found = inspection.finds(t + phase)
+    if found - phase < t or found - phase < 0.0:
+        found = inspection.due(found)
+    return found - phase
 
 
 def _follow_up(rbd, event: Event, source) -> Event:

@@ -4,6 +4,7 @@ runs, what its meters read, and when each task falls due and is done
 (UC-31, UC-32, UC-100, UC-102, UC-103 and UC-107 to UC-110 of
 ``repyability/schedule/README.md``)."""
 
+import math
 import random
 from datetime import datetime, timedelta
 
@@ -299,7 +300,7 @@ class Meter:
     """What a meter reads at any time, and when it gets to a reading."""
 
     def __init__(self, base, added, jumps):
-        self.jumps = jumps
+        self.added, self.jumps = added, jumps
         # At the start of each minute (starts: before the one in it).
         self.reading = base + np.r_[0.0, np.cumsum(added)]
 
@@ -317,7 +318,18 @@ class Meter:
         if self.jumps:
             return k - 1
         a, b = self.reading[k - 1 : k + 1]
-        return k - 1 + (x - a) / (b - a)
+        # (To a thousandth of a minute, as the sum above rounds: a run that
+        # stops at midnight does not stop the day before.)
+        return round(k - 1 + (x - a) / (b - a), 3)
+
+    def as_a_run_stops(self, rng):
+        """What it adds up to by a minute at which a run stops, if one
+        does."""
+        on = self.added > 0
+        stops = np.flatnonzero(on[:-1] & ~on[1:]) + 1
+        if not stops.size:
+            return None
+        return math.fsum(self.added[: rng.choice(stops.tolist())])
 
 
 # ----------------------------------------------------- limits, by the guide
@@ -419,8 +431,9 @@ def walk(limits, visits):
             limit.done(t if on == day else on * DAY)
 
 
-def task(rng, meters):
-    """A random task of one to four limits, and its limits for ``walk``."""
+def task(rng, meters, at_stops):
+    """A random task of one to four limits, and its limits for ``walk``;
+    ``at_stops``, one by the hours first falls due just as a run stops."""
     resets = rng.choice([None, True, False])
     counts_on = resets is not False
     given, limits = [], []
@@ -448,10 +461,13 @@ def task(rng, meters):
             given.append(Recurrence.every(every, unit, date(day), **ends))
             limits.append(by(every, day, last, counts_on))
             continue
-        # (Hours to an odd hundredth, so that none falls due at midnight.)
+        # (Hours to an odd hundredth, so that none falls due at midnight,
+        # but where a run stops at one.)
         more = rng.randint(1, 40)
         if name == "hours":
             more = round(rng.uniform(4, 900), 1) + 0.037
+            if at_stops:
+                more = meters[name].as_a_run_stops(rng) or more
         base = READINGS[name]
         if rng.random() < 0.25:
             # Given readings, each with a day by which it is due, or none.
@@ -487,9 +503,12 @@ def task(rng, meters):
     return made, limits, visits
 
 
-@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("seed", range(6))
 def test_random_tasks_on_random_duties(seed):
     rng = random.Random(seed)
+    # From seed 4, hours that fall due just as a run stops: then, and not as
+    # the next one starts, a weekend on.
+    at_stops = seed >= 4
     count = late = 0
     for _ in range(60):
         duty = Duty(rng)
@@ -521,7 +540,7 @@ def test_random_tasks_on_random_duties(seed):
         if duty.weight < 1.0:
             meters.pop("starts", None)  # an expected count, not a number
         for _ in range(3):
-            made, limits, visits = task(rng, meters)
+            made, limits, visits = task(rng, meters, at_stops)
             due = made.due(date(0), date(DAYS - 1), usage=duty.forecast)
             want = walk(limits, visits)
             keys = ["every", "also", "also 2", "also 3"]

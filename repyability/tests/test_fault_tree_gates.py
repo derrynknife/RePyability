@@ -684,6 +684,65 @@ def test_a_gate_takes_its_own_spares_in_order_past_a_taken_one():
     assert np.all(np.abs(estimate - exact) <= 4 * error)
 
 
+def test_at_one_instant_each_gate_has_a_spare_before_one_is_found_dead():
+    # a and b fail at the start: s1 takes c and s2 takes d. If c is dead on
+    # arrival s1 has none left then: each fails with the spare it took.
+    dead, t, n = 0.3, np.array([0.0, 20.0, 100.0]), 50_000
+    spare = E([M], f0=dead)
+    tree = FaultTree(
+        {
+            "top": ("and", ["s1", "s2"]),
+            "s1": ("spare", ["a", "c", "d"]),
+            "s2": ("spare", ["b", "c", "d"]),
+        },
+        {"a": 1.0, "b": 1.0, "c": spare, "d": spare},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    exact = dead - (1 - dead) * np.expm1(-M * t)
+    error = np.sqrt(exact * (1 - exact) / n)
+    for gate in "s1", "s2":
+        assert np.all(np.abs(found[gate] - exact) <= 4 * error)
+
+
+def test_a_cold_spare_dead_on_arrival_occurs_once_it_is_switched_in():
+    # So it always comes after the primary, and in the PAND's order.
+    dead, t, n = 0.3, np.array([20.0, 100.0]), 50_000
+    tree = FaultTree(
+        {
+            "top": ("or", ["none", "ordered"]),
+            "none": ("spare", ["a", "c"]),
+            "ordered": ("pand", ["a", "c"]),
+        },
+        {"a": E([M]), "c": E([M], f0=dead)},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    x = M * t
+    exact = 1 - np.exp(-x) * (1 + (1 - dead) * x)
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(found["none"] - exact) <= 4 * error)
+    np.testing.assert_array_equal(found["ordered"], found["none"])
+
+
+def test_a_spare_given_as_a_probability_is_down_from_the_start():
+    # Whatever the dormancy: so it comes before the primary, not after it.
+    down, t, n = 0.3, np.array([20.0, 100.0]), 50_000
+    tree = FaultTree(
+        {
+            "top": ("or", ["none", "after", "before"]),
+            "none": ("spare", ["a", "c"]),
+            "after": ("pand", ["a", "c"]),
+            "before": ("pand", ["c", "a"]),
+        },
+        {"a": E([M]), "c": down},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    exact = -down * np.expm1(-M * t)
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(found["none"] - exact) <= 4 * error)
+    np.testing.assert_array_equal(found["before"], found["none"])
+    np.testing.assert_array_equal(found["after"], 0.0)
+
+
 def test_what_a_spare_pool_refuses():
     events = {"a": 0.1, "b": 0.1, "c": 0.1}
     with pytest.raises(ValueError, match="same dormancy factor"):
