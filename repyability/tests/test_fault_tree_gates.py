@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ElementTree
 import numpy as np
 import pytest
 import scipy.integrate as integrate
+import scipy.stats
 import surpyval as surv
 
 from repyability import BetaFactor, CCFGroup, FaultTree, PrimeImplicant
@@ -296,6 +297,49 @@ def test_two_cold_spares_and_a_sequence_are_an_erlang():
     sequence = FaultTree({"top": ("seq", ["a", "b", "c"])}, events)
     assert np.allclose(spare.ff(T), erlang, rtol=0, atol=1e-8)
     assert np.allclose(sequence.ff(T), erlang, rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("dormancy", [0.0, 0.3, 1.0])
+def test_late_a_spare_s_chance_of_not_having_occurred_keeps_its_digits(
+    dormancy,
+):
+    """Down to 1e-22: the primary has not failed, or the spare has not,
+    switched in at ``s`` with the age ``a s``, in closed form."""
+    rate, t = 1e-3, np.array([1e2, 1e3, 1e4, 3e4, 5e4])
+    tree = FaultTree(
+        {"top": ("spare", dormancy, ["a", "b"])},
+        dict.fromkeys("ab", surv.Exponential.from_params([rate])),
+    )
+    x = rate * t
+    switched = -np.expm1(-dormancy * x) / dormancy if dormancy else x
+    right = np.exp(-x) * (1.0 + switched)
+    assert right[-1] < 1e-19
+    np.testing.assert_allclose(tree.sf(t), right, rtol=1e-6)
+    np.testing.assert_allclose(tree.ff(t), 1.0 - right, rtol=1e-6)
+
+
+def test_late_a_sequence_s_and_a_priority_and_s_chances_keep_their_digits():
+    """A SEQ of three alike is an Erlang; a PAND has not occurred while its
+    second input has not, or where that came first."""
+    t = np.array([10.0, 1e3, 1e4, 4e4])
+    alike = dict.fromkeys("abc", surv.Exponential.from_params([1e-3]))
+    line = FaultTree({"top": ("seq", ["a", "b", "c"])}, alike)
+    np.testing.assert_allclose(
+        line.sf(t), scipy.stats.gamma.sf(t, 3, scale=1e3), rtol=1e-6
+    )
+    first, second = 1.0, 1e-6
+    ordered = FaultTree(
+        {"top": ("pand", ["a", "b"])},
+        {
+            "a": surv.Exponential.from_params([first]),
+            "b": surv.Exponential.from_params([second]),
+        },
+    )
+    t = np.array([1.0, 1e5, 1e7, 1e8])
+    both = first + second
+    right = np.exp(-second * t) - second / both * np.expm1(-both * t)
+    assert right[-1] < 1.1e-6
+    np.testing.assert_allclose(ordered.sf(t), right, rtol=1e-6)
 
 
 def warm_pair():
