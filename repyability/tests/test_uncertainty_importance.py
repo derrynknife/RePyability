@@ -65,6 +65,72 @@ def test_the_variance_in_closed_form():
     assert mttf.variance == pytest.approx((VA + VB) / 0.02**4, rel=1e-6)
 
 
+@pytest.mark.parametrize("rate", [1e-2, 1e-4, 1e-6, 1e-7, 1e-12])
+def test_a_rare_failure_s_shares_and_variance(rate):
+    # A pair in parallel, each unit's rate known to a tenth: a change of a
+    # rate by d moves the pair's failures in an hour by d exp(-rate) times
+    # the other's chance of failing. 1 less it is all a reliability shows.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": E([rate]), "b": E([2 * rate])},
+    )
+    known = {
+        "a": {"failure_rate": st.norm(rate, 0.1 * rate)},
+        "b": {"failure_rate": st.norm(2 * rate, 0.2 * rate)},
+    }
+    by_a = 0.1 * rate * np.exp(-rate) * -np.expm1(-2 * rate)
+    by_b = 0.2 * rate * np.exp(-2 * rate) * -np.expm1(-rate)
+    parts = rbd.uncertainty_importance(1.0, known)
+    whole = by_a**2 + by_b**2
+    assert parts.variance == pytest.approx(whole, rel=1e-8, abs=0.0)
+    assert parts.first_order == pytest.approx(
+        {"a": by_a**2 / whole, "b": by_b**2 / whole}, rel=1e-8
+    )
+
+
+def test_the_shares_do_not_turn_on_the_first_step():
+    rbd = NonRepairableRBD(
+        [("s", "pump"), ("pump", "valve"), ("valve", "t")],
+        {"pump": fitted(100, 10), "valve": fitted(120, 40)},
+    )
+    for of, x in ("sf", 50.0), ("mean", None), ("bx_life", 10.0):
+        by_default = rbd.uncertainty_importance(x, of=of)
+        for step in 1e-4, 0.1:
+            again = rbd.uncertainty_importance(x, of=of, rel_step=step)
+            assert again.variance == pytest.approx(
+                by_default.variance, rel=1e-5
+            )
+            assert again.first_order == pytest.approx(
+                by_default.first_order, rel=1e-5
+            )
+    with pytest.raises(ValueError, match="rel_step must be a number in"):
+        rbd.uncertainty_importance(50.0, rel_step=0.5)
+
+
+def test_a_share_at_the_end_of_its_range():
+    # A share dead on arrival of next to nothing can hardly fall, only rise.
+    model = surv.Exponential.from_params([0.01], f0=1e-9)
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+    parts = rbd.uncertainty_importance(10.0, {"a": {"f0": st.norm(0, 0.01)}})
+    # F = 1 - (1 - f0) exp(-0.1).
+    assert parts.variance == pytest.approx(
+        (0.01 * np.exp(-0.1)) ** 2, rel=1e-6
+    )
+
+
+def test_a_reliability_with_no_slope_is_said():
+    # The last units fail at 100 h, where the reliability bends: it moves
+    # with that time while some units are still to fail, and not after.
+    model = surv.Uniform.from_params([0.0, 100.0])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+    known = {"a": {"b": st.norm(100.0, 1.0)}}
+    with pytest.warns(UserWarning, match="no slope in 'b' of 'a' at x = "):
+        parts = rbd.uncertainty_importance([50.0, 100.0], known)
+    # R(50) = 1 - 50 / b.
+    assert parts.variance[0] == pytest.approx((50 / 100**2) ** 2, rel=1e-6)
+    assert np.isnan(parts.first_order["a"][1])
+
+
 def test_a_fit_s_covariance_and_derivatives():
     pump = fitted(100, 10)
     rbd = NonRepairableRBD([("s", "pump"), ("pump", "t")], {"pump": pump})

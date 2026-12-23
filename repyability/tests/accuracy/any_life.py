@@ -4,6 +4,7 @@ and in diagrams."""
 
 import functools
 import math
+from dataclasses import replace
 from itertools import product
 
 import numpy as np
@@ -15,8 +16,12 @@ from repyability.tests.accuracy.repairable import SHAPES
 from repyability.tests.accuracy.standard import Answer, drawn
 from repyability.tests.accuracy.systems import System
 from repyability.tests.accuracy.transform import Repaired, Shape, agreed
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = "closed-form Laplace transforms, turned back into time (transform)"
+
+#: How far a number is moved for a slope, as a share of its size.
+STEP = 2e-3
 
 
 def a_shape(rng, mean, spread=3.0):
@@ -26,18 +31,24 @@ def a_shape(rng, mean, spread=3.0):
     wide = float(np.exp(rng.uniform(np.log(0.15), np.log(spread))))
     if kind == "LogNormal":
         sigma = np.sqrt(np.log1p(wide**2))
-        mu = np.log(mean) - sigma**2 / 2
-        return (
-            surv.LogNormal,
-            [mu, sigma],
-            stats.lognorm(sigma, scale=np.exp(mu)),
-        )
-    if kind == "Gamma":
+        given = surv.LogNormal, [np.log(mean) - sigma**2 / 2, sigma]
+    elif kind == "Gamma":
         k = 1 / wide**2
-        return surv.Gamma, [k, k / mean], stats.gamma(k, scale=mean / k)
-    shape = float(np.interp(-wide, *_weibull_spreads()))
-    scale = mean / stats.weibull_min(shape).mean()
-    return surv.Weibull, [scale, shape], stats.weibull_min(shape, scale=scale)
+        given = surv.Gamma, [k, k / mean]
+    else:
+        shape = float(np.interp(-wide, *_weibull_spreads()))
+        given = surv.Weibull, [mean / stats.weibull_min(shape).mean(), shape]
+    return *given, law_of(*given)
+
+
+def law_of(kind, params):
+    """scipy's law of a surpyval class and its parameters."""
+    first, second = params
+    if kind is surv.LogNormal:
+        return stats.lognorm(second, scale=np.exp(first))
+    if kind is surv.Gamma:
+        return stats.gamma(first, scale=1 / second)
+    return stats.weibull_min(second, scale=first)
 
 
 @functools.cache
@@ -127,6 +138,84 @@ def one_unit(rng):
             rbd.system_failure_frequency,
             1 / cycle,
         )
+
+
+def numbers_of(model, shape):
+    """The numbers of a surpyval ``model`` of a ``shape``, by their names:
+    what each is moved in proportion to (1 for the mean of a logarithm), and
+    the shape with it moved by a share of that."""
+    kind, params = model.dist, np.array(model.params, dtype=float)
+
+    def law(i, size, by):
+        each = params + by * size * (np.arange(len(params)) == i)
+        return replace(shape, law=law_of(kind, each))
+
+    found = {}
+    for i, name in enumerate(kind.parameter_names):
+        size = 1.0 if name == "mu" else params[i]
+        found[name] = size, functools.partial(law, i, size)
+    if shape.at_once:
+        found["f0"] = shape.at_once, lambda by: replace(
+            shape, at_once=shape.at_once * (1 + by)
+        )
+    if shape.never:
+        found["lfp_p"] = 1 - shape.never, lambda by: replace(
+            shape, never=1 - (1 - shape.never) * (1 + by)
+        )
+    return found
+
+
+@drawn(HOW)
+def one_unit_moved(rng):
+    """How far one unit's unavailability moves with each number of its life
+    and its repair, from when a failure is next to impossible on."""
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    models, shapes = {}, {}
+    for role, drawn_one in {
+        "reliability": a_life(rng, mean),
+        "repairability": a_repair(rng, mean * 10 ** rng.uniform(-5, 0)),
+    }.items():
+        models[role], shapes[role] = drawn_one
+    if not shapes["repairability"]:
+        return
+    age = float(mean * rng.uniform(0.1, 1.5)) if rng.random() < 0.3 else 0.0
+    t = np.sort(mean * 10 ** rng.uniform(-3, 1.5, 6))
+
+    def down(role, shape, other):
+        both = {**shapes, role: shape}
+        return Repaired(*both.values(), age).values(t, other)[0]
+
+    asked, sizes, right = [], [], []
+    for role, model in models.items():
+        for name, (size, moved) in numbers_of(model, shapes[role]).items():
+            asked.append(f"{role}.{name}")
+            sizes.append(size)
+            # By the differences of four points, in proportion.
+            ways = [
+                sum(
+                    share * down(role, moved(by * STEP), other)
+                    for by, share in ((1, 8), (-1, -8), (2, -1), (-2, 1))
+                )
+                / (12 * STEP)
+                for other in (False, True)
+            ]
+            right.append(agreed(*ways, rtol=1e-4))
+    now = Repaired(*shapes.values(), age).values(t)[0]
+    keep = np.isfinite(right).all(axis=0)  # those it can say
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": models})
+    state = {"a": NodeState(age=age)} if age else None
+
+    def given():
+        found = rbd.parameter_sensitivity(x=t, state=state)["a"]
+        return [-size * found[n][keep] for n, size in zip(asked, sizes)]
+
+    slopes = np.array(right)[:, keep]
+    yield Answer(
+        "RepairableRBD.parameter_sensitivity any life",
+        given,
+        slopes,
+        size=slopes_beside(slopes, now[keep], 1e-2),
+    )
 
 
 def integrals(values, edges, rtol=1e-4):

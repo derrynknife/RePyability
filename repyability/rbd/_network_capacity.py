@@ -4,7 +4,9 @@ flow through its working links, each carrying up to its capacity.
 A link given a capacity carries at most that amount while it works (either
 way in an undirected network, though not both ways at once; from its first
 node to its second in a directed one), a link given none limits nothing,
-and a failed link, or a link at a failed node, carries nothing. The
+and a failed link, or a link at a failed node, carries nothing. A node
+given a capacity passes at most that amount: it is split into the side its
+links reach and the side they leave, joined by an arc of its capacity. The
 delivered amount is the maximum flow from the source to the target, found
 by shortest augmenting paths (Edmonds and Karp) on the network's own
 graph, for one state of the elements (each working or failed).
@@ -31,12 +33,13 @@ taken as none.
 
 import math
 from collections import deque
-from typing import Dict, Hashable, List, Optional, Tuple
+from typing import Dict, Hashable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd.capacity import tidy
+from repyability.rbd.rbd import _node_collection
 from repyability.rbd.results import CapacityDistribution
 from repyability.rbd.routes import Refused
 from repyability.utils.checks import nonnegative_times, one_of
@@ -50,49 +53,85 @@ _UNDECIDED, _WORKS, _FAILED = 0, 1, 2
 MC_SAMPLES = 10_000
 
 
+class _Arc(NamedTuple):
+    """A line of the flow graph: the ``part`` (an element's position) that
+    must work for it (None: it always does), the most it carries, and
+    whether it carries it ``either`` way."""
+
+    part: Optional[int]
+    limit: float
+    either: bool
+
+
 class _Graph:
     """The network as a flow graph: its elements by position (the links,
-    then the nodes that can fail, as in ``network.models``), each link's
-    two nodes and capacity, and at each node the links that meet it."""
+    then the nodes that can fail, as in ``network.models``), its arcs, and
+    at each node the arcs that meet it. The arcs are the links, but that
+    one that works both ways is an arc each way where it meets a node with
+    a capacity (a flow both ways at once is no more than one of the two
+    less the other), and such nodes' own."""
 
     def __init__(self, network):
         self.names = list(network.models)
         position = {name: i for i, name in enumerate(self.names)}
-        node_id = {node: i for i, node in enumerate(network._adjacent)}
-        self.directed = network.directed
-        self.source = node_id[network.source]
-        self.target = node_id[network.target]
-        self.links = len(network.links)
-        self.limit = [
-            network.capacity.get(name, math.inf) for name in network.links
-        ]
-        # At each node: (link, the node at its other end, +1 if the node
-        # is the link's first and -1 if its second).
-        self.at: List[list] = [[] for _ in node_id]
-        for i, (u, v) in enumerate(network.links.values()):
-            self.at[node_id[u]].append((i, node_id[v], 1))
-            self.at[node_id[v]].append((i, node_id[u], -1))
-        # The element of each node that can fail (None: it always works).
-        self.element: List[Optional[int]] = [None] * len(node_id)
+        # The side of each node that its links reach and the side they
+        # leave: one, unless the node has a capacity.
+        limited = [n for n in network.capacity if n not in network.links]
+        reached = {node: i for i, node in enumerate(network._adjacent)}
+        left = dict(reached)
+        for i, node in enumerate(limited, len(reached)):
+            left[node] = i
+        self.source = reached[network.source]
+        self.target = left[network.target]
+        self.arcs: List[_Arc] = []
+        # At each side: (arc, the side at its other end, +1 if this is
+        # where the arc starts and -1 if where it ends).
+        self.at: List[list] = [[] for _ in range(len(reached) + len(limited))]
+        # The element of each side of a node that can fail (None: it
+        # always works).
+        self.element: List[Optional[int]] = [None] * len(self.at)
         for node in network.nodes:
-            self.element[node_id[node]] = position[node]
-        finite = [c for c in self.limit if math.isfinite(c)]
+            for side in (reached[node], left[node]):
+                self.element[side] = position[node]
+        for name, (u, v) in network.links.items():
+            limit = network.capacity.get(name, math.inf)
+            split = u in limited or v in limited
+            either = not network.directed and not split
+            self._add(position[name], limit, either, left[u], reached[v])
+            if not network.directed and split:
+                self._add(position[name], limit, either, left[v], reached[u])
+        for node in limited:
+            self._add(
+                self.element[left[node]],
+                network.capacity[node],
+                False,
+                reached[node],
+                left[node],
+            )
+        finite = [c for c in network.capacity.values() if math.isfinite(c)]
         #: A flow no larger is none (see the module docstring).
         self.eps = 1e-12 * (sum(finite) if finite else 1.0)
 
-    def _residual(self, link: int, sign: int, flow: list) -> float:
-        """What more the link can carry out of the node it meets with
-        ``sign``: an undirected link its capacity less what it carries
-        that way (plus what it carries the other way); a directed link
-        that from its first node, and from its second only what it
+    def _add(self, part, limit, either: bool, start: int, end: int) -> None:
+        """An arc from the side ``start`` to the side ``end``."""
+        self.at[start].append((len(self.arcs), end, 1))
+        self.at[end].append((len(self.arcs), start, -1))
+        self.arcs.append(_Arc(part, limit, either))
+
+    def _residual(self, arc: int, sign: int, flow: list) -> float:
+        """What more the arc can carry out of the side it meets with
+        ``sign``: one that works either way its capacity less what it
+        carries that way (plus what it carries the other way); one that
+        does not that from its start, and from its end only what it
         carries, taken back."""
-        if sign > 0 or not self.directed:
-            return self.limit[link] - sign * flow[link]
-        return flow[link]
+        _, limit, either = self.arcs[arc]
+        if sign > 0 or either:
+            return limit - sign * flow[arc]
+        return flow[arc]
 
     def _path(self, usable, flow: list) -> Optional[list]:
-        """The fewest links from the source to the target that can each
-        carry more, through usable elements: as (link, sign) from the
+        """The fewest arcs from the source to the target that can each
+        carry more, through usable elements: as (arc, sign) from the
         target back to the source, or None if there is none."""
         if not (self._open(self.source, usable)):
             return None
@@ -100,19 +139,20 @@ class _Graph:
         queue = deque([self.source])
         while queue:
             node = queue.popleft()
-            for link, other, sign in self.at[node]:
-                if other in back or not usable[link]:
+            for arc, other, sign in self.at[node]:
+                part = self.arcs[arc].part
+                if other in back or not (part is None or usable[part]):
                     continue
                 if not self._open(other, usable):
                     continue
-                if self._residual(link, sign, flow) <= self.eps:
+                if self._residual(arc, sign, flow) <= self.eps:
                     continue
-                back[other] = (link, sign, node)
+                back[other] = (arc, sign, node)
                 if other == self.target:
                     path = []
                     while other != self.source:
-                        link, sign, other = back[other]
-                        path.append((link, sign))
+                        arc, sign, other = back[other]
+                        path.append((arc, sign))
                     return path
                 queue.append(other)
         return None
@@ -123,25 +163,25 @@ class _Graph:
 
     def augment(self, usable, flow: list, value: float) -> float:
         """The maximum flow through the ``usable`` elements, reached from
-        ``flow`` (each link's, from its first node to its second), which
-        carries ``value`` and is updated in place: ``inf`` once a path of
-        links with no limit joins the terminals (``flow`` is then left as
+        ``flow`` (each arc's, from its start to its end), which carries
+        ``value`` and is updated in place: ``inf`` once a path of arcs
+        with no limit joins the terminals (``flow`` is then left as
         it was)."""
         while True:
             path = self._path(usable, flow)
             if path is None:
                 return value
-            more = min(self._residual(link, s, flow) for link, s in path)
+            more = min(self._residual(arc, s, flow) for arc, s in path)
             if math.isinf(more):
                 return math.inf
-            for link, sign in path:
-                flow[link] += sign * more
+            for arc, sign in path:
+                flow[arc] += sign * more
             value += more
 
     def value(self, usable) -> float:
         """The maximum flow through the ``usable`` elements (one state),
         tidied."""
-        return tidy(self.augment(usable, [0.0] * self.links, 0.0))
+        return tidy(self.augment(usable, [0.0] * len(self.arcs), 0.0))
 
     def decide(self, state: list) -> Tuple[float, Optional[int]]:
         """For the elements' ``state`` (each undecided, working or
@@ -149,7 +189,7 @@ class _Graph:
         change it; otherwise the undecided element to decide next, one
         the flow with them all working passes through (a node before a
         link, then the first in the elements' order)."""
-        flow = [0.0] * self.links
+        flow = [0.0] * len(self.arcs)
         works = [s == _WORKS for s in state]
         least = self.augment(works, flow, 0.0)
         if math.isinf(least):
@@ -160,19 +200,20 @@ class _Graph:
             # The path with no limit, through some undecided element.
             path = self._path(usable, flow)
             assert path is not None
-            carrying = {link for link, _ in path}
+            carrying = {arc for arc, _ in path}
         elif most - least <= self.eps:
             return tidy(least), None
         else:
-            carrying = {
-                link for link, f in enumerate(flow) if abs(f) > self.eps
-            }
+            carrying = {arc for arc, f in enumerate(flow) if abs(f) > self.eps}
         for node, element in enumerate(self.element):
             if element is not None and state[element] == _UNDECIDED:
-                if any(link in carrying for link, _, _ in self.at[node]):
+                if any(arc in carrying for arc, _, _ in self.at[node]):
                     return math.nan, element
+        parts = {self.arcs[arc].part for arc in carrying}
         return math.nan, min(
-            link for link in carrying if state[link] == _UNDECIDED
+            part
+            for part in parts
+            if part is not None and state[part] == _UNDECIDED
         )
 
 
@@ -251,13 +292,13 @@ def _too_many(most: int) -> NotImplementedError:
 
 def require_capacity(net, name: str) -> None:
     """Raise unless the analysis ``name`` of the capacity applies to the
-    ``net``work: some link has a capacity, and its elements are repaired
-    for the capacity over time."""
+    ``net``work: some link or node has a capacity, and its elements are
+    repaired for the capacity over time."""
     if not net.capacity:
         raise Refused(
             f"{name}() needs the links' capacities, and no link has one: "
             "give each link's throughput with capacity={link: amount} "
-            "when building the network."
+            "(or a node's) when building the network."
         )
     if name == "capacity_distribution" and net.is_repairable:
         net._refuse_unrepaired(name)
@@ -269,6 +310,26 @@ def require_capacity(net, name: str) -> None:
             "component specs ('reliability' and 'repairability') to have "
             "them repaired."
         )
+
+
+def _held(net, working_nodes, broken_nodes) -> Dict[Hashable, bool]:
+    """The elements held working (True) or failed, checked."""
+    working = _node_collection("working_nodes", working_nodes)
+    broken = _node_collection("broken_nodes", broken_nodes)
+    both = working & broken
+    if both:
+        raise ValueError(
+            f"Element(s) {sorted(both, key=str)} given in both working_nodes "
+            "and broken_nodes: hold each one way."
+        )
+    unknown = (working | broken) - set(net.models)
+    if unknown:
+        raise ValueError(
+            f"Element(s) {sorted(unknown, key=str)} given in working_nodes "
+            "or broken_nodes are no links of the network, nor nodes that can "
+            "fail (give a node its model in nodes= to hold it)."
+        )
+    return {**dict.fromkeys(working, True), **dict.fromkeys(broken, False)}
 
 
 def graph(net) -> _Graph:
@@ -312,6 +373,18 @@ def _exact(
         return states.levels, rows
     reached = np.any(rows != 0.0, axis=1)
     return states.levels[reached], rows[reached]
+
+
+def in_states(net, up: dict, size: int) -> Tuple[np.ndarray, np.ndarray]:
+    """The capacity in ``size`` states, each element surely ``up`` or down
+    in each (1 or 0): the levels it is at, and a row for each, 1 in the
+    states at it. A state's is its maximum flow, so this takes networks
+    with too many states for ``tree``."""
+    flows = graph(net)
+    states = np.column_stack(_columns(net, up)).astype(bool)
+    values = [flows.value(state) for state in states.tolist()]
+    levels, level = np.unique(values, return_inverse=True)
+    return levels, (np.arange(len(levels))[:, None] == level).astype(float)
 
 
 def _simulated(
@@ -375,10 +448,11 @@ def _result(levels, rows, scalar: bool) -> CapacityDistribution:
 
 
 def capacity_distribution(
-    net, x, method: str, mc_samples, seed
+    net, x, method: str, mc_samples, seed, working_nodes, broken_nodes
 ) -> CapacityDistribution:
     """See ``Network.capacity_distribution``."""
     require_capacity(net, "capacity_distribution")
+    hold = _held(net, working_nodes, broken_nodes)
     samples = _options(method, mc_samples, seed, "capacity_distribution")
     if net.is_repairable:
         if x is not None:
@@ -394,7 +468,7 @@ def capacity_distribution(
             net._repaired, None, None
         )
         q = net._with_fixed(q, len(weights))
-        p = {name: 1.0 - q[name] for name in net.models}
+        p, q = net._held({n: 1.0 - q[n] for n in net.models}, q, hold)
         if samples is None:
             levels, rows = _exact(net, p, q, len(weights))
             return CapacityDistribution(levels, rows @ weights)
@@ -409,7 +483,7 @@ def capacity_distribution(
     times, scalar = _times(net, x)
     shape = times.shape
     times = times.reshape(-1)
-    p, q = net._probabilities(times, net.models)
+    p, q = net._held(*net._probabilities(times, net.models), hold)
     if samples is None:
         levels, rows = _exact(net, p, q, times.size)
     else:
@@ -423,13 +497,16 @@ def capacity_distribution(
     return CapacityDistribution(levels, rows.reshape((len(levels),) + shape))
 
 
-def point_capacity(net, x, method: str, mc_samples, seed):
+def point_capacity(
+    net, x, method: str, mc_samples, seed, working_nodes, broken_nodes
+):
     """See ``Network.point_capacity``."""
     require_capacity(net, "point_capacity")
+    hold = _held(net, working_nodes, broken_nodes)
     samples = _options(method, mc_samples, seed, "point_capacity")
     times = nonnegative_times(x)
     ends = times.ravel()
-    p, q = net._availabilities(ends, net.models)
+    p, q = net._held(*net._availabilities(ends, net.models), hold)
     if samples is None:
         levels, rows = _exact(net, p, q, ends.size)
     else:
@@ -441,11 +518,14 @@ def point_capacity(net, x, method: str, mc_samples, seed):
     return _result(levels, rows, np.ndim(x) == 0)
 
 
-def mission_capacity(net, t, method: str, mc_samples, seed):
+def mission_capacity(
+    net, t, method: str, mc_samples, seed, working_nodes, broken_nodes
+):
     """See ``Network.mission_capacity``."""
     from repyability.rbd import _curves, _event_curves, _repairable_capacity
 
     require_capacity(net, "mission_capacity")
+    hold = _held(net, working_nodes, broken_nodes)
     samples = _options(method, mc_samples, seed, "mission_capacity")
     windows = nonnegative_times(t)
     ends = windows.ravel()
@@ -455,7 +535,9 @@ def mission_capacity(net, t, method: str, mc_samples, seed):
         # elements' states then.
         u = _uniforms(net, samples, seed, extra=1)
         moments = u[:, -1:] * ends[None, :]
-        p, _ = net._availabilities(moments.ravel(), net.models)
+        p, _ = net._held(
+            *net._availabilities(moments.ravel(), net.models), hold
+        )
         levels, rows = _simulated(
             net,
             np.array(_columns(net, p)).reshape(-1, samples, ends.size),
@@ -468,7 +550,7 @@ def mission_capacity(net, t, method: str, mc_samples, seed):
 
     def rows_at(x: np.ndarray):
         q = net._with_fixed(_curves._nodes_down_at(curves, x), len(x))
-        p = {name: 1.0 - value for name, value in q.items()}
+        p, q = net._held({n: 1.0 - v for n, v in q.items()}, q, hold)
         return _exact(net, p, q, len(x), every=True)
 
     levels, rows = _repairable_capacity._mission_rows(

@@ -134,21 +134,25 @@ def _markov_levels(rbd) -> dict:
     return {
         node: tuple(float(model.capacity[s]) for s in model.states)
         for node, model in rbd._capacity_models().items()
-        if isinstance(model, MarkovComponent) and model.capacity is not None
+        if isinstance(model, MarkovComponent)
+        and model.repairable
+        and model.capacity is not None
     }
 
 
 def _require_capacities_given(rbd) -> None:
     """Raise if a node takes its capacity from its model (a
-    ``DegradingNode``'s stages, or a nested RBD's capacities), which
-    the availability simulation does not follow. A Markov component's
-    states it follows (``_markov_levels``)."""
+    ``DegradingNode``'s stages, a Markov life's states or a nested RBD's
+    capacities), which the availability simulation does not follow. The
+    states of a Markov component restored by its own transitions it follows
+    (``_markov_levels``)."""
     own = set(rbd._capacity_models()) - set(_markov_levels(rbd))
     if own:
         raise NotImplementedError(
             f"Node(s) {sorted(own, key=str)} take their capacity from "
-            "their models (a DegradingNode's stages, or a nested RBD's "
-            "capacities), which the simulation does not follow. Give "
+            "their models (a DegradingNode's stages, a life of a "
+            "MarkovComponent's states, or a nested RBD's capacities), "
+            "which the simulation does not follow. Give "
             "them a capacity, or use capacity_distribution() for the "
             "long run."
         )
@@ -306,8 +310,16 @@ def _own_failures(rbd, node, simulate: str):
 
 
 def _require_unscheduled_stages(rbd, node) -> None:
-    """Raise if a degrading component is maintained or inspected on a
-    schedule: its long-run time in each stage has no exact value."""
+    """Raise if the stages of a degrading component (a ``DegradingNode``
+    for its life, or a ``MarkovComponent`` with a capacity in each state) are
+    not followed: maintained or inspected on a schedule, its long-run time in
+    each has no exact value; nor are they where a repair does not start them
+    again, or where the component is tied to others. (A Markov component
+    restored by its own transitions has a chain of its own.)"""
+    from repyability.rbd import _crews
+
+    if _crews._markov(rbd, node):
+        return
     if node in rbd._preventive or node in rbd._inspection:
         raise NotImplementedError(
             f"Component {node!r} degrades through stages and is "
@@ -315,6 +327,21 @@ def _require_unscheduled_stages(rbd, node) -> None:
             "each stage has no exact value here. Give it a capacity "
             "instead."
         )
+    if node in rbd._standby:
+        why = f"is {rbd._standby[node].what}"
+    elif node in rbd._imperfect or node in rbd._restoring:
+        why = "is repaired or maintained imperfectly"
+    elif any(node in group.members for group in rbd.ccf_groups):
+        why = "is in a common-cause group"
+    elif rbd._crews_couple():
+        why = "can wait for a repair crew"
+    else:
+        return
+    raise NotImplementedError(
+        f"Component {node!r} degrades through stages and {why}, with which "
+        "its stages are not followed: give it a capacity instead "
+        "(capacity={node: level})."
+    )
 
 
 def _imperfect_phrase(rbd, node) -> str:
@@ -819,6 +846,48 @@ def _check_plan_state(rbd, node, state) -> None:
         raise ValueError(
             f"Component {node!r} {whose}, counted from now, {places}: "
             "leave its since_scheduled out."
+        )
+
+
+def _check_moved(rbd, node, state) -> None:
+    """Refuse a planned replacement moved (a state's ``due_in``) for a
+    component that has none at an age or on block dates of its own, or
+    whose dates are counted another way."""
+    if state.due_in is None:
+        return
+    schedule = rbd._preventive.get(node)
+    if schedule is None or schedule.policy not in ("age", "block"):
+        raise ValueError(
+            f"Component {node!r} is not replaced at an age or on block "
+            "dates, whose next planned replacement a due_in moves: leave "
+            "it out."
+        )
+    if schedule.times is not None or schedule.shutdown is not None:
+        raise ValueError(
+            f"Component {node!r} is replaced at given times or at a "
+            "shutdown, counted from now: give those times as they now are, "
+            "and no due_in."
+        )
+    for has, why in (
+        (node in rbd._upgrades, "is upgraded at a time"),
+        (schedule.clock is not None, "is on a duty plan that changes"),
+        (node in rbd._imperfect, "is repaired imperfectly"),
+        (node in rbd._restoring, "is restored partly by its maintenance"),
+    ):
+        if has:
+            raise NotImplementedError(
+                f"Component {node!r} {why}, and a planned replacement of "
+                "its moved (due_in) is not followed with that: leave the "
+                "due_in out."
+            )
+    if schedule.policy == "age" and not (
+        state.alive and np.ndim(state.due_in) == 0
+    ):
+        raise ValueError(
+            f"Component {node!r} is replaced at an age, so only the unit in "
+            "service now has a planned replacement to move: give due_in one "
+            "time, and none for a component that is down (got "
+            f"{state.due_in!r})."
         )
 
 

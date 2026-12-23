@@ -1987,7 +1987,9 @@ def mended_or_replaced(rng):
     u = float(10 ** rng.uniform(-0.7, 0.7))
     age = min(often, fleet.lasts) * float(10 ** rng.uniform(-1, 0.3))
     just = bool(rng.random() < 0.5)
-    ahead = age * (1 + np.geomspace(1e-3, 30, 60))
+    # (To well past any write-off, for a unit however young.)
+    furthest = max(30.0, 10 * u ** (-ties / wears) * fleet.lasts / age)
+    ahead = age * (1 + np.geomspace(1e-3, furthest, 80))
 
     def savings(u) -> dict:
         """What each way to keep it saves on replacing it now."""
@@ -1999,7 +2001,7 @@ def mended_or_replaced(rng):
 
         later = [saved(fleet.kept(one, age, t, replace)) for t in ahead]
         i = int(np.argmax(later))
-        low, high = ahead[max(i - 1, 0)], ahead[min(i + 1, 59)]
+        low, high = ahead[max(i - 1, 0)], ahead[min(i + 1, 79)]
         later += [
             saved(fleet.kept(one, age, t, replace))
             for t in np.linspace(low, high, 20)

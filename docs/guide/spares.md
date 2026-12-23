@@ -4,7 +4,9 @@ Every failure uses a spare, and so does every preventive replacement. How
 many will a fleet use in a year, and how many should the store hold when a
 spare takes twelve weeks to arrive? `RepairableRBD.spares_demand` and
 `RepairableRBD.spares_stock` answer both for each component of a diagram,
-from the models behind its availability and costs.
+from the models behind its availability and costs. (For systems that are
+flown on missions, so many a day, by whichever of a fleet is ready, see
+[mission programmes](programmes.md#the-spares-to-hold).)
 
 ## Demand over a horizon
 
@@ -609,6 +611,14 @@ from the first's. From a random time, its next test at each place as
 often, the next replacement ends the cycle then in progress; before a
 replacement, the cycles back are those of the process reversed, from each
 place in proportion to its share of the replacements.
+
+A [Markov component](repairable.md#markov-components)'s replacements are its
+chain's moves from a working state to a failed one. The chance of each number
+of them is followed along the chain, beside the state it is in, over a span
+twice as long at each step, with no grid (to about 1e-13): from its start for
+the demand, from its long-run distribution for a random time, and from the
+states that a failure leaves it in for a demand. Its rates take in any wait
+for a part, so it draws on no simulated shelf: write the wait as a state.
 
 Some components' replacements are not counted this way, and the counts
 refuse, with the reason:

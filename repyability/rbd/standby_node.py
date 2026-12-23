@@ -1,5 +1,5 @@
 from queue import PriorityQueue
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from surpyval import Hypoexponential
@@ -9,20 +9,98 @@ from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import (
-    ColdPairSurvival,
+    ColdStandbySurvival,
+    InTurnSurvival,
     KOutOfNSurvival,
-    MayNotStart,
-    RenewalStandbySurvival,
-    WarmStandbySurvival,
+    node_density,
 )
 from ._markov_standby import MarkovStandbySurvival, TooManyStates
 from ._model_utils import is_exponential
 from ._sampling import RowSampler, column, inverse_sampler
-from .numerical_convolution import (
-    ConvolvedSurvival,
-    is_perfect_switching,
-    switch_success_probs,
-)
+from ._two_way_tables import ColdPairSurvival
+
+
+def switch_success_probs(
+    switching_probability, n, name: str = "switching_probability"
+) -> list:
+    """Normalise a switching probability into per-switch probabilities.
+
+    Returns the ``n - 1`` success probabilities of the switches into
+    components 2, ..., n of a standby chain.
+
+    Parameters
+    ----------
+    switching_probability : float or sequence of float
+        A scalar (the same probability for every switch) or a sequence of
+        length ``n - 1`` (one success probability per switch), each in
+        ``[0, 1]``.
+    n : int
+        The number of components in the chain.
+    name : str, optional
+        The argument's name, for the messages, by default
+        ``"switching_probability"``.
+
+    Returns
+    -------
+    list of float
+        The per-switch success probabilities; empty when ``n <= 1``, in
+        which case ``switching_probability`` is not checked.
+
+    Raises
+    ------
+    ValueError
+        If a sequence does not have length ``n - 1``, or a probability is
+        outside ``[0, 1]``.
+
+    Examples
+    --------
+    >>> from repyability.rbd.standby_node import switch_success_probs
+    >>> switch_success_probs(0.9, 3)
+    [0.9, 0.9]
+    >>> switch_success_probs([1.0, 0.5], 3)
+    [1.0, 0.5]
+    """
+    if n <= 1:
+        return []
+    if np.isscalar(switching_probability):
+        probs = [float(cast(float, switching_probability))] * (n - 1)
+    else:
+        probs = [float(p) for p in switching_probability]
+        if len(probs) != n - 1:
+            raise ValueError(
+                f"{name} sequence must have length "
+                f"{n - 1} (one per spare), got {len(probs)}"
+            )
+    for p in probs:
+        if not (0.0 <= p <= 1.0):
+            raise ValueError(f"{name} values must be in [0, 1], got {p}")
+    return probs
+
+
+def is_perfect_switching(switching_probability) -> bool:
+    """True if every switch succeeds with probability 1.
+
+    Parameters
+    ----------
+    switching_probability : float or sequence of float
+        A scalar, or one success probability per switch.
+
+    Returns
+    -------
+    bool
+        Whether the scalar, or every element of the sequence, equals 1.0
+        (an empty sequence counts as perfect). Values are not
+        range-checked.
+
+    Examples
+    --------
+    >>> from repyability.rbd.standby_node import is_perfect_switching
+    >>> is_perfect_switching(1.0), is_perfect_switching([1.0, 0.9])
+    (True, False)
+    """
+    if np.isscalar(switching_probability):
+        return float(cast(float, switching_probability)) == 1.0
+    return all(float(p) == 1.0 for p in switching_probability)
 
 
 def drawn_mean(model, name: str, exact, mc_samples, seed, method) -> float:
@@ -103,6 +181,13 @@ class _ExponentialStandbySurvival:
 
         return gamma.cdf(x, a=self.shape, scale=1.0 / self.rate)
 
+    def df(self, x):
+        from scipy.stats import gamma
+
+        with np.errstate(invalid="ignore"):
+            density = gamma.pdf(x, a=self.shape, scale=1.0 / self.rate)
+        return np.where(np.equal(x, np.inf), 0.0, density)[()]
+
     def mean(self, *args, **kwargs):
         return self.shape / self.rate
 
@@ -134,8 +219,8 @@ class StandbyModel:
     spare is switched in at once. A warm spare that died while it waited is
     passed over without a switch.
 
-    The survival function is set up once, at construction, by the first
-    of these methods that applies:
+    The survival function is worked out by the first of these methods that
+    applies:
 
     1. **Exact closed form**, for identical Exponential units (one common
        rate) with perfect switching and starts. Cold, the lifetime is
@@ -152,26 +237,26 @@ class StandbyModel:
        that may fail to switch in or start. The chain of which units are
        left is followed by uniformization, so each probability, of working
        and of having failed, keeps its precision however small. A chain of
-       more than 200 states (many different units, warm) is simulated.
-    4. **Numerical**, deterministic and accurate to about ``1e-5`` of a
-       probability or better:
+       more than 200 states (many different units, warm) is worked out as
+       other units are.
+    4. **Numerical**, with no simulation, for units of any lives:
 
-       - cold standby with ``k = 1``: the lifetime is the sum of the
-         units' lifetimes (under imperfect switching, a mixture of partial
-         sums; a spare that may fail to start has life 0 then), convolved
-         on a time grid;
-       - cold standby of identical units with ``k >= 2``: each operating
-         position runs a renewal process of the units' lives, and the
-         arrangement fails at the ``n - k + 1``-th failure in all;
-       - cold standby of different units with ``k = 2``: a recursion over
-         the switch-ins on the time and the other operating unit's start
-         (about ``1e-4``, ``1e-3`` for lives with a steep start, such as a
-         Weibull of shape below 1);
-       - warm or hot standby with ``k = 1``: a recursion over the spares'
-         switch-ins on a time grid (a spare switched in at ``tau`` has
-         aged ``dormancy_factor * tau``).
-    5. **None** otherwise (units not all Exponential in: cold standby of
-       different units with ``k >= 3``, warm standby with ``k >= 2``, and
+       - ``k = 1``, cold, warm or hot: when each spare is called on is an
+         integral over when the one before it was;
+       - cold with ``k >= 2`` and spares that are all alike: each operating
+         position runs its first unit and then spares, whatever happens at
+         the others, and the arrangement fails at the ``n - k + 1``-th
+         failure in all;
+       - cold with ``k = 2`` and spares that differ: an integral over each
+         spare's life and how much longer the other operating unit runs.
+
+       It is worked out the first time it is asked for, and kept. Each
+       integral is refined until it agrees with itself, and where it does
+       not come to (a life with steps or noise in it) a warning says so:
+       see the guide on
+       [accuracy](https://derrynknife.github.io/RePyability/accuracy/).
+    5. **None** otherwise (units not all Exponential in: cold standby with
+       ``k >= 3`` and spares that differ, warm standby with ``k >= 2``, and
        hot standby with ``k >= 2`` and spares that may fail to switch in
        or start): ``sf``, ``ff``, ``cs`` and ``mean()`` refuse, saying
        why, and ``is_simulated`` is True. Its lifetimes are still drawn by
@@ -285,10 +370,6 @@ class StandbyModel:
     0.7358
     """
 
-    # Whether a convolved survival function keeps every partial sum's too
-    # (a DegradingNode needs them for the stage it is in).
-    _partial_sums = False
-
     # The arrangement, when no exact or numerical method gives its
     # reliability ("warm standby with 2 units operating"), else None; and
     # why none does.
@@ -335,13 +416,9 @@ class StandbyModel:
         )
 
         rate = _identical_exponential_rate(reliabilities)
-        identical = all(
-            _same_unit(model, reliabilities[0]) for model in reliabilities
-        )
+        spares = reliabilities[k:]
         markov: Any = None
-        if all(is_exponential(model) for model in reliabilities) and not (
-            self._partial_sums
-        ):
+        if all(is_exponential(model) for model in reliabilities):
             # Exponential units: a Markov chain, whatever the dormancy, k,
             # rates and switching (#339), unless it would be too large.
             try:
@@ -357,113 +434,82 @@ class StandbyModel:
                     f"Its units are exponential, but {error}: give more of "
                     "its units one model, or fewer spares."
                 )
-        if self.dormancy_factor > 0.0:
-            # Warm/hot standby: dormant aging couples the spares' clocks to
-            # elapsed time, so the cold-only machinery (lifetime sums /
-            # convolution) does not apply.
-            closed_form: Any = None
-            if rate is not None and perfect:
-                # Identical Exponential units: with j units alive, k operate
-                # at rate `rate` and j - k sit dormant at `dormancy_factor *
-                # rate`, and by memorylessness the stage durations are
-                # independent Exponentials. The lifetime is hypoexponential
-                # with those stage rates; dormancy_factor == 1 gives j*rate,
-                # the ordinary k-out-of-n parallel order statistic.
-                stage_rates = [
-                    rate * (self.k + (j - self.k) * self.dormancy_factor)
-                    for j in range(self.N, self.k - 1, -1)
-                ]
-                try:
-                    closed_form = Hypoexponential.from_params(stage_rates)
-                except ValueError:
-                    # A tiny dormancy factor leaves the stage rates too close
-                    # for surpyval to separate: the Markov chain below.
-                    closed_form = None
-            if closed_form is not None:
-                self._sf_model = closed_form
-            elif self.dormancy_factor == 1.0 and perfect:
-                # Hot standby is active k-out-of-n redundancy: exact.
-                self._sf_model = KOutOfNSurvival(reliabilities, k)
-            elif markov is not None:
-                self._sf_model = markov
-            elif k == 1:
-                # One unit operating and warm spares: a recursion over the
-                # switch-ins (see WarmStandbySurvival).
-                self._sf_model = WarmStandbySurvival(
-                    reliabilities,
-                    self.dormancy_factor,
-                    switching=switching,
-                    starting=starting,
-                )
-            else:
-                kind = "hot" if self.dormancy_factor == 1.0 else "warm"
-                self._case = f"{kind} standby with {k} units operating"
-                self._why = self._why or (
-                    "Which spare is switched in where, and how much each "
-                    "operating unit and spare has aged, branch with the "
-                    "order of the failures: it is exact for exponential "
-                    "units, and numerical with one unit operating"
-                    + (
-                        "."
-                        if kind == "warm"
-                        else ", or with spares that always switch in and "
-                        "start (k-out-of-n)."
-                    )
-                )
-                self._sf_model = None
+        closed_form: Any = None
+        if rate is not None and perfect and self.dormancy_factor > 0.0:
+            # Identical Exponential units: with j units alive, k operate at
+            # rate `rate` and j - k sit dormant at `dormancy_factor * rate`,
+            # and by memorylessness the stage durations are independent
+            # Exponentials. The lifetime is hypoexponential with those stage
+            # rates; dormancy_factor == 1 gives j*rate, the ordinary k-out-of-n
+            # parallel order statistic.
+            stage_rates = [
+                rate * (self.k + (j - self.k) * self.dormancy_factor)
+                for j in range(self.N, self.k - 1, -1)
+            ]
+            try:
+                closed_form = Hypoexponential.from_params(stage_rates)
+            except ValueError:
+                # A tiny dormancy factor leaves the stage rates too close
+                # for surpyval to separate: the Markov chain below.
+                closed_form = None
         elif rate is not None and perfect:
-            # Identical exponential units: the cold standby lifetime is exactly
-            # Erlang(N-k+1, k*rate) for any k, by the memorylessness of the
-            # exponential. Use that closed form directly.
-            self._sf_model = _ExponentialStandbySurvival(rate, self.N, k)
+            # Cold, it is exactly Erlang(N-k+1, k*rate) for any k.
+            closed_form = _ExponentialStandbySurvival(rate, self.N, k)
+        if closed_form is not None:
+            self._sf_model = closed_form
+        elif perfect and (self.dormancy_factor == 1.0 or not spares):
+            # Hot standby, or no spares, is active k-out-of-n redundancy:
+            # exact.
+            self._sf_model = KOutOfNSurvival(reliabilities, k)
         elif markov is not None:
             self._sf_model = markov
         elif k == 1:
-            # Cold standby (k=1): the lifetime is the sum of the components'
-            # lifetimes (or a mixture of partial sums under imperfect
-            # switching), whose survival function is computed deterministically
-            # by numerical convolution rather than from Monte-Carlo samples.
-            # A spare that may fail to start is one of life 0 then.
-            self._sf_model = ConvolvedSurvival(
-                self._may_not_start(starting),
-                switching_probability=switching or 1.0,
-                partials=self._partial_sums,
+            # One unit operating at a time (see InTurnSurvival).
+            self._sf_model = InTurnSurvival(
+                reliabilities, switching, starting, self.dormancy_factor
             )
-        elif identical:
-            # Identical units with k operating: each operating position
-            # runs a renewal process of the units' lives (see
-            # RenewalStandbySurvival).
-            self._sf_model = RenewalStandbySurvival(
-                reliabilities[0], self.N, k, switching, start_probs=starting
+        elif self.dormancy_factor > 0.0:
+            kind = "hot" if self.dormancy_factor == 1.0 else "warm"
+            self._case = f"{kind} standby with {k} units operating"
+            self._why = self._why or (
+                "Which spare is switched in where, and how much each "
+                "operating unit and spare has aged, branch with the "
+                "order of the failures: it is exact for exponential "
+                "units, and numerical with one unit operating"
+                + (
+                    "."
+                    if kind == "warm"
+                    else ", or with spares that always switch in and "
+                    "start (k-out-of-n)."
+                )
+            )
+            self._sf_model = None
+        elif all(_same_unit(spare, spares[0]) for spare in spares):
+            # Spares all alike: each operating position runs its own units
+            # one after another (see ColdStandbySurvival).
+            self._sf_model = ColdStandbySurvival(
+                reliabilities, k, switching, starting
             )
         elif k == 2:
-            # Two different units operating: a recursion over the switch-ins
-            # on the time and the other operating unit's start (see
-            # ColdPairSurvival).
+            # Which spare goes where depends on the order in which the
+            # operating units fail, and so on how much longer the other one
+            # runs at each failure (see ColdPairSurvival).
             self._sf_model = ColdPairSurvival(
-                self._may_not_start(starting), switching
+                reliabilities, switching, starting
             )
         else:
-            # For k >= 3 different units the lifetime is not a simple sum
-            # (which spare goes where depends on the order in which the
-            # operating units fail, with more ages to track): only
-            # simulations take it.
-            self._case = f"cold standby with {k} different units operating"
+            # And with more of them running, on how much longer each does:
+            # only simulations take it.
+            self._case = (
+                f"cold standby with {k} units operating and different spares"
+            )
             self._why = self._why or (
                 "Which spare goes where, and how old the other operating "
                 "units are, branch with the order of the failures: it is "
-                "exact for exponential units, and numerical for identical "
-                "units or two operating."
+                "exact for exponential units, and numerical for spares all "
+                "alike, or with one or two units operating."
             )
             self._sf_model = None
-
-    def _may_not_start(self, starting) -> list:
-        """The units, each spare that may fail to start as a
-        ``MayNotStart`` (cold standby)."""
-        return list(self.reliabilities[: self.k]) + [
-            model if p == 1.0 else MayNotStart(model, p)
-            for model, p in zip(self.reliabilities[self.k :], starting)
-        ]
 
     def _no_reliability(self, what: str = "reliability") -> Exception:
         """The refusal of an arrangement with no exact or numerical
@@ -1041,7 +1087,8 @@ class StandbyModel:
         return self._sf_model.sf(x, *args, **kwargs)
 
     def ff(self, x, *args, **kwargs):
-        """Cumulative failure probability, ``1 - sf(x)``.
+        """Cumulative failure probability, ``1 - sf(x)``, to its own
+        digits however small.
 
         Evaluated from the same survival function as ``sf``.
 
@@ -1065,6 +1112,37 @@ class StandbyModel:
         if self._sf_model is None:
             raise self._no_reliability()
         return self._sf_model.ff(x, *args, **kwargs)
+
+    def df(self, x, continuous=False):
+        """Failure density of the arrangement: how fast its chance of having
+        failed rises at time/s ``x``.
+
+        It comes from what gives ``ff``, and is not a difference of it. At
+        0 it is, as in surpyval, the chance that the arrangement fails at
+        once, where it may (units dead on arrival).
+
+        Parameters
+        ----------
+        x : array_like
+            The time(s).
+        continuous : bool, optional
+            Whether to give the density alone at 0 too, by default False.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The density at ``x``, shaped as for ``sf``.
+
+        Raises
+        ------
+        NotImplementedError
+            As for ``sf``, and where the arrangement may fail at one given
+            instant after 0 (a unit's life is always of one length, say):
+            it has no density.
+        """
+        if self._sf_model is None:
+            raise self._no_reliability()
+        return node_density(self._sf_model, x, continuous)
 
     def cs(self, x, X):
         """Conditional survival ``R(x | X) = sf(X + x) / sf(X)``.

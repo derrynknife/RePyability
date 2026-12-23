@@ -36,6 +36,7 @@ from repyability.rbd._events import (
     TALLY_PREVENTIVE,
     TALLY_TEST,
 )
+from repyability.utils.vectors import ROUNDED
 
 # The kinds of term of the structure (see ``modular``).
 _NODE, _SERIES, _PARALLEL = 0, 1, 2
@@ -304,10 +305,11 @@ def _take_trail(split, child, L, c):
 # Where ``upkeep`` keeps the duty plans that change over time (see
 # ``_compiled._System.upkeep``): each component's plan (-1 for none) and
 # whether its preventive task (1) and its tests (2) are counted in
-# operating time; and each plan's first knot and number of knots in the
-# knots' times, shares and operating times (``_duty.PlannedLife``).
+# operating time; each plan's first knot and number of knots in the knots'
+# times, shares and operating times (``_duty.PlannedLife``); and the hours in
+# a unit of its clock.
 _PLAN_OF, _CLOCKED, _PLAN_FIRST, _PLAN_SIZE = 36, 37, 38, 39
-_PLAN_TIMES, _PLAN_SHARES, _PLAN_HOURS = 40, 41, 42
+_PLAN_TIMES, _PLAN_SHARES, _PLAN_HOURS, _PLAN_UNIT = 40, 41, 42, 43
 
 
 @njit(cache=True, inline="always")
@@ -334,15 +336,22 @@ def _inverse(p, y, upkeep):
         return y
     if y == np.inf:
         return np.inf
-    hours = upkeep[_PLAN_HOURS]
+    times, hours = upkeep[_PLAN_TIMES], upkeep[_PLAN_HOURS]
     k = upkeep[_PLAN_FIRST][p]
     last = k + upkeep[_PLAN_SIZE][p] - 1
-    while k < last and hours[k + 1] < y:
+    before = y * (1.0 - ROUNDED)
+    while k < last and hours[k + 1] < before:
         k += 1
     share = upkeep[_PLAN_SHARES][k]
     if share == 0.0:
         return np.inf
-    return upkeep[_PLAN_TIMES][k] + (y - hours[k]) / share
+    at = times[k] + (y - hours[k]) / share
+    if k < last:
+        at = min(at, times[k + 1])
+    # (``_duty._on_the_second``.)
+    unit = upkeep[_PLAN_UNIT][p]
+    second = np.rint(at * 3600.0 * unit) / 3600.0 / unit
+    return second if abs(at - second) <= ROUNDED * at else at
 
 
 @njit(cache=True, inline="always")
@@ -351,7 +360,29 @@ def _after(p, t, x, upkeep):
     or on plan ``p`` (``p >= 0``), ``t + PlannedLife.run_on(t, x)``."""
     if p < 0:
         return t + x
-    return t + (_inverse(p, _operating(p, t, upkeep) + x, upkeep) - t)
+    at = _inverse(p, _operating(p, t, upkeep) + x, upkeep)
+    return t + max(at - t, 0.0)
+
+
+@njit(cache=True, inline="always")
+def _task_due(r, policy, interval, phase):
+    """``_Preventive._due`` under age or block replacement: the first after
+    ``r``."""
+    if policy == 1:
+        return r + interval
+    if phase >= 0.0:
+        # On a shutdown's calendar: its first time, then every interval
+        # (as ``_Inspection.due`` with an offset).
+        k = np.floor((r - phase) / interval) + 1.0
+        due = phase + k * interval
+        if due > r:
+            return due
+        return phase + (k + 1.0) * interval
+    # The next multiple of the interval after r.
+    due = (np.floor(r / interval) + 1.0) * interval
+    if due > r:
+        return due
+    return due + interval
 
 
 @njit(cache=True, inline="always")
@@ -361,8 +392,8 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
     its failure or its maintenance, whichever is due first (a failure at
     the same time first). Returns a status code (a stream's number + 1 if
     it ran out of draws), the event's time and its kind."""
-    policy, interval, duration = maintenance[0], maintenance[1], maintenance[2]
-    phase = maintenance[32]
+    policy, interval = maintenance[0][c], maintenance[1][c]
+    phase = maintenance[32][c]
     s = fail[c]
     k = lives[c]
     if k >= limit[s]:
@@ -374,29 +405,18 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
     life = flat[base[s] + k]
     if p >= 0:
         life = _after(p, t, life, maintenance) - t
-    clocked = p >= 0 and (maintenance[_CLOCKED][c] & 1) != 0
-    r = _operating(p, t, maintenance) if clocked else t
-    if policy[c] == 1:
-        due = r + interval[c]
-    elif phase[c] >= 0.0:
-        # On a shutdown's calendar: its first time, then every interval
-        # (``_Preventive.due``, as ``_Inspection.due`` with an offset).
-        k = np.floor((r - phase[c]) / interval[c]) + 1.0
-        due = phase[c] + k * interval[c]
-        if not due > r:
-            due = phase[c] + (k + 1.0) * interval[c]
+    if p >= 0 and (maintenance[_CLOCKED][c] & 1) != 0:
+        # (``PlannedLife.next_due``.)
+        y = _task_due(_operating(p, t, maintenance), policy, interval, phase)
+        due = _inverse(p, y, maintenance)
+        if not due > t:
+            y = _task_due(y, policy, interval, phase)
+            due = _inverse(p, y, maintenance)
     else:
-        # The next multiple of the interval after t.
-        due = (np.floor(r / interval[c]) + 1.0) * interval[c]
-        if not due > r:
-            due = due + interval[c]
-    if clocked:
-        due = _inverse(p, due, maintenance)
-    if due < t:
-        due = t
+        due = _task_due(t, policy, interval, phase)
     if t + life <= due:
         return 0, t + life, _FAIL
-    if duration[c] < 0:
+    if maintenance[2][c] < 0:
         return 0, due, _PM_IN_PLACE
     return 0, due, _PM_START
 
@@ -461,8 +481,11 @@ def _next_test(c, t, upkeep):
     p = _test_clock(c, upkeep)
     if p < 0:
         return _test_due(t, interval[c], offset[c])
-    due = _test_due(_operating(p, t, upkeep), interval[c], offset[c])
-    return _inverse(p, due, upkeep)
+    y = _test_due(_operating(p, t, upkeep), interval[c], offset[c])
+    due = _inverse(p, y, upkeep)
+    if due > t:
+        return due
+    return _inverse(p, _test_due(y, interval[c], offset[c]), upkeep)
 
 
 @njit(cache=True, inline="always")

@@ -9,10 +9,20 @@ it: an exponential, a gamma, or a mixture of gammas.
 
 import math
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import product
-from typing import Dict, Hashable, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import surpyval as surv
 
@@ -98,6 +108,15 @@ def following(outcomes, counts):
     ]
 
 
+class Number(NamedTuple):
+    """A number of a unit: its ``value``, how far ``one`` small move takes
+    it, and ``moved(j)``, the unit with it ``j`` of them up."""
+
+    value: float
+    one: float
+    moved: Callable[[int], "Unit"]
+
+
 @dataclass(frozen=True)
 class Unit:
     """One component. ``repair`` None mends it in no time. ``replaced``
@@ -172,6 +191,111 @@ class Unit:
                 spec["inspection"]["coverage"] = found
                 spec["inspection"]["full_test"] = full * every * step
         return spec
+
+    def numbers(self, step: float) -> Dict[str, "Number"]:
+        """The numbers of the unit that can be moved a little, by the names
+        ``parameter_sensitivity`` has for them. How many stages a time has is
+        none here, as it is whole, though the package can move it."""
+        found = {}
+
+        def on_the_clock(name, value: int, moved):
+            """A time in whole steps, moved a millionth, or a step."""
+            by = max(1, value // 1_000_000)
+            found[name] = Number(
+                value * step, by * step, lambda j: moved(value + j * by)
+            )
+
+        def of_a_time(name, time, moved):
+            if isinstance(time, int):
+                on_the_clock(name + ".T", time, moved)
+            if not isinstance(time, Stages) or len(time.routes) > 1:
+                return
+            ((share, k, rate),) = time.routes
+            of = {
+                "failure_rate" if k == 1 else "beta": (
+                    rate,
+                    lambda v: replace(time, routes=((share, k, v),)),
+                )
+            }
+            if time.at_once:
+                of["f0"] = time.at_once, lambda v: replace(time, at_once=v)
+            if time.never:
+                of["lfp_p"] = (
+                    1 - time.never,
+                    lambda v: replace(time, never=1 - v),
+                )
+            for number, (value, given) in of.items():
+                found[f"{name}.{number}"] = Number(
+                    value,
+                    value / 1000,
+                    lambda j, value=value, given=given: moved(
+                        given(value + j * value / 1000)
+                    ),
+                )
+
+        def planned(k, value):
+            """Those replacements, with the ``k``-th of them at ``value``."""
+            times, time = self.replaced
+            times = (*times[:k], value, *times[k + 1 :])
+            return replace(self, replaced=(times, time))
+
+        of_a_time("reliability", self.life, lambda x: replace(self, life=x))
+        of_a_time(
+            "repairability", self.repair, lambda x: replace(self, repair=x)
+        )
+        if self.replaced:
+            every, time = self.replaced
+            if isinstance(every, tuple):
+                for k, due in enumerate(every):
+                    on_the_clock(
+                        f"preventive.replace_at.{k}", due, partial(planned, k)
+                    )
+            else:
+                on_the_clock(
+                    "preventive.interval",
+                    every,
+                    lambda x: replace(self, replaced=(x, time)),
+                )
+            of_a_time(
+                "preventive.duration",
+                time,
+                lambda x: replace(self, replaced=(every, x)),
+            )
+        if self.tested:
+            every, first, time, share, full = self.tested
+
+            def set_to(**given):
+                now = {
+                    "every": every,
+                    "first": first,
+                    "time": time,
+                    "share": share,
+                    **given,
+                }
+                return replace(self, tested=(*now.values(), full))
+
+            # With no first test of its own, that is an interval away.
+            on_the_clock(
+                "inspection.interval",
+                every,
+                lambda x: (
+                    set_to(every=x, first=x)
+                    if first == every
+                    else set_to(every=x)
+                ),
+            )
+            if first != every:
+                on_the_clock(
+                    "inspection.offset", first, lambda x: set_to(first=x)
+                )
+            if share < 1:
+                found["inspection.coverage"] = Number(
+                    share,
+                    share / 1000,
+                    lambda j: set_to(share=share + j * share / 1000),
+                )
+            of_a_time("inspection.duration", time, lambda x: set_to(time=x))
+        return found
 
     def new(self, age: float = 0.0):
         """What a unit put into service does, or one up at an age: ``(chance,
@@ -321,27 +445,50 @@ def is_planned(state) -> bool:
     return state[0] == "task" or state[0] == "test" and state[2][0] == "up"
 
 
+#: Where the spec of a unit has the price of each of its counts.
+PRICED = {
+    "corrective": ("repair_cost",),
+    "downtime": ("downtime_cost",),
+    "preventive": ("preventive", "cost"),
+    "inspections": ("inspection", "cost"),
+}
+
+
 @dataclass
 class System:
     """Units in a diagram of ``edges`` from ``"s"`` to ``"t"``, with
     ``votes`` (``{node: k}``, junctions that need ``k`` of the branches into
-    them). ``step`` is the length of the clock's step."""
+    them). ``step`` is the length of the clock's step. ``prices`` are what
+    a unit's counts are charged, by ``(unit, count)`` (see ``PRICED``), and
+    each hour that the system is down, as ``"downtime"``."""
 
     units: Dict[Hashable, Unit]
     edges: List[Tuple[Hashable, Hashable]]
     votes: Dict[Hashable, int] = field(default_factory=dict)
     step: float = 1.0
     crews: Optional[int] = None
+    prices: Dict[Hashable, float] = field(default_factory=dict)
     _known: Dict[frozenset, bool] = field(default_factory=dict, repr=False)
 
     def rbd(self, **options) -> RepairableRBD:
-        nodes = {
-            name: unit.spec(self.step) for name, unit in self.units.items()
-        }
+        nodes = {}
+        for name, unit in self.units.items():
+            nodes[name] = spec = unit.spec(self.step)
+            for count, (*into, key) in PRICED.items():
+                if (name, count) in self.prices:
+                    priced = spec[into[0]] if into else spec
+                    priced[key] = self.prices[name, count]
         nodes |= {vote: PerfectReliability for vote in self.votes}
         if self.crews is not None:
             options["repair_crews"] = self.crews
+        if "downtime" in self.prices:
+            options["downtime_cost_rate"] = self.prices["downtime"]
         return RepairableRBD(self.edges, nodes, k=self.votes, **options)
+
+    def spent(self, count: Callable[[Hashable], Any]) -> Any:
+        """What is paid, at the ``prices``, for what ``count`` gives of each
+        of the chain's counts."""
+        return sum(price * count(name) for name, price in self.prices.items())
 
     @property
     def state(self) -> Optional[dict]:
@@ -382,9 +529,31 @@ class System:
             self._known[up] = self.works(up)
         return self._known[up]
 
-    def chain(self, stop: bool = False) -> Chain:
+    def slopes(self, values: Callable[["System"], Any]) -> Dict[tuple, Any]:
+        """How ``values``, a function of a system, moves with each number of
+        each unit, ``{(unit, name): slope}``, for a change in proportion to
+        the number: by the differences of four points."""
+        found = {}
+        for name, unit in self.units.items():
+            for number, (value, one, moved) in unit.numbers(self.step).items():
+
+                def across(j, name=name, moved=moved):
+                    up, down = (
+                        values(
+                            replace(self, units={**self.units, name: moved(i)})
+                        )
+                        for i in (j, -j)
+                    )
+                    return up - down
+
+                rise = (8 * across(1) - across(2)) / 12
+                found[name, number] = value / one * rise
+        return found
+
+    def chain(self, stop: bool = False, until: Optional[int] = None) -> Chain:
         """The system's rules, for a chain whose states list each unit's.
-        With ``stop``, it is followed only to its first failure."""
+        With ``stop``, it is followed only to its first failure; the work
+        due after step ``until`` is left out."""
         names = list(self.units)
         units = list(self.units.values())
         works = self.working
@@ -460,9 +629,10 @@ class System:
 
             return rule
 
+        last = self.period or self.planned
         tasks = {
             t: task([unit.due(t) for unit in units])
-            for t in self._times(self.period or self.planned)
+            for t in self._times(last if until is None else min(last, until))
         }
         start: Counter = Counter()
         begun: Counter = Counter()

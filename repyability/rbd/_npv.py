@@ -421,8 +421,12 @@ def expected_npv(
     rates: str = "nominal",
     inflation=None,
     retired=None,
+    begun: Optional[Dict[Any, float]] = None,
 ) -> ExpectedNPV:
-    """See ``RepairableRBD.expected_npv``."""
+    """See ``RepairableRBD.expected_npv``. The work a component is down for
+    at 0 (``state``) began, and was charged, before then: ``begun`` is what
+    the work that begins at 0 itself costs, by component (None: the
+    system's) and category, which falls in the first period."""
     if not isinstance(rate_sensitivity, (bool, np.bool_)):
         raise TypeError(
             "rate_sensitivity must be True or False (whether to work out "
@@ -601,6 +605,16 @@ def expected_npv(
                 rate,
                 partial(_requirements._mean_lives, rbd),
             )
+
+    for (node, category), price in (begun or {}).items():
+        if node is None:
+            present, nominal = systems.get(category, (0.0, 0.0))
+            systems[category] = (present + price, nominal + price)
+        else:
+            for cells in (present_cells, nominal_cells):
+                cells[(node, category)] = (
+                    cells.get((node, category), 0.0) + price
+                )
 
     def increments(cumulative) -> np.ndarray:
         cumulative = np.broadcast_to(

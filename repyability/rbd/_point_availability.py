@@ -144,6 +144,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from repyability.utils.roots import last_within
+from repyability.utils.vectors import ROUNDED
 
 from ._model_utils import MODEL_ERRORS, never_fails
 
@@ -1036,6 +1037,15 @@ def _weighted(function: Callable, weight: float) -> Callable:
     return lambda x: weight * np.asarray(function(x), dtype=float)
 
 
+def _rows_of(function: Callable, count: int) -> List[Callable]:
+    """Each of the ``count`` rows of what ``function`` gives, as a function
+    of its own."""
+    return [
+        lambda x, j=j: np.asarray(function(x), dtype=float)[j]
+        for j in range(count)
+    ]
+
+
 def _hat_before(t: np.ndarray, at: float) -> np.ndarray:
     """The share of each grid point's mass that falls before ``at``,
     the point's mass spread over its hat (the point at 0 over the first
@@ -1785,12 +1795,14 @@ def _grid_curve(
         )
     if stages is not None:
         # In each stage: the first unit by its own age, the later ones by
-        # the renewals against the probability at each age (a unit renewed
-        # at a grid point itself, spread over its hat, is renewed before
-        # it half the time).
-        occupied = np.atleast_2d(np.asarray(stages(t), dtype=float))
-        occupied = occupied.copy()
-        occupied[:, 0] *= 0.5
+        # the renewals, each point's spread over its hat, against the
+        # integrals of the probability at each age, which a stage left in
+        # less than a step bends within the cells (most of all the first).
+        bends = step * 0.5 ** np.arange(1, 24)
+        occupied = [
+            _survival_weights(row, t, bends)[2]
+            for row in _rows_of(stages, len(np.asarray(stages(t[:1]))))
+        ]
         first_stages = _weighted(stages, weight)
         if first is not None:
             first_stages = first.stages or (
@@ -1992,6 +2004,32 @@ def chain_due(first_due: float, age: float, n):
     if first_due == age:
         return (n + 1.0) * age
     return first_due + n * age
+
+
+def since_block(x: np.ndarray, first: float, interval: float) -> np.ndarray:
+    """How long after a unit's first block time, ``first`` after its start,
+    each time ``x`` is: before, at or after each of its block times as ``x``
+    is before, at or after the time that one falls at (see ``chain_due``; the
+    difference, rounded, may not be)."""
+    since = np.asarray(x - first, dtype=float)
+    n = np.maximum(np.round(since / interval), 0.0)
+    block, at = n * interval, chain_due(first, interval, n)
+    since = np.where(
+        x > at, np.maximum(since, np.nextafter(block, np.inf)), since
+    )
+    since = np.where(
+        x < at, np.minimum(since, np.nextafter(block, -np.inf)), since
+    )
+    return np.where(x == at, block, since)
+
+
+def block_place(since: np.ndarray, interval: float) -> np.ndarray:
+    """The interval that each time ``since`` the first block time falls in:
+    the ``k``-th block time, ``k * interval``, starts the ``k``-th."""
+    k = np.maximum(np.floor(since / interval), 0.0)
+    # Rounding in the division: one more or one fewer.
+    k = np.where((k + 1.0) * interval <= since, k + 1.0, k)
+    return np.where((k >= 1.0) & (k * interval > since), k - 1.0, k)
 
 
 class _Passing:
@@ -3909,10 +3947,7 @@ class BlockCurve:
         """The interval each time falls in (``k``), and the time since its
         start (``s``, in ``[0, interval]``): a block time, ``k * interval``,
         starts its interval."""
-        k = np.maximum(np.floor(x / self.interval), 0.0)
-        # Rounding in the division: one more or one fewer.
-        k = np.where((k + 1.0) * self.interval <= x, k + 1.0, k)
-        k = np.where((k >= 1.0) & (k * self.interval > x), k - 1.0, k)
+        k = block_place(x, self.interval)
         return k, np.clip(x - k * self.interval, 0.0, self.interval)
 
     def _on_grid(
@@ -4783,10 +4818,11 @@ class TimeChangedCurve:
     tasks take no time: ``curve``, its process in operating time, seen
     through ``plan``'s ``D`` (a ``_duty.PlannedLife``), the operating
     time from 0 to each time on the diagram's clock. Its value at ``x``
-    is ``curve``'s at ``D(x)``, its events by ``x`` those by ``D(x)``, and
-    an event at operating time ``y`` falls at ``D⁻¹(y)``, the first time
-    ``D`` reaches it. The plan's times are its breaks, ``D`` bending
-    there. Followed as far as it is asked for, with no period."""
+    is ``curve``'s at ``D(x)``, and an event at operating time ``y`` falls
+    at ``D⁻¹(y)``, the first time ``D`` reaches it: one due as a run ends
+    has happened all the while until the next (see ``_own``). The plan's
+    times are its breaks, ``D`` bending there. Followed as far as it is
+    asked for, with no period."""
 
     settle = np.inf
     period = None
@@ -4799,35 +4835,58 @@ class TimeChangedCurve:
         """The plan's times in ``[start, stop]``, and ``of(curve, a, b)``
         (times in operating time) put on the diagram's clock."""
         plan = self.plan
-        inner = of(self.curve, plan.operating(start), plan.operating(stop))
+        first, last = plan.operating(np.array([start, stop], dtype=float))
+        inner = of(self.curve, first * (1.0 - ROUNDED), last * (1.0 + ROUNDED))
         own = plan._times[(plan._times >= start) & (plan._times <= stop)]
         times = np.unique(np.concatenate([own, plan.inverses(inner)]))
         return times[(times >= start) & (times <= stop)]
 
+    def _own(self, x, counted: bool = False) -> np.ndarray:
+        """The operating time at each time ``x``, as ``curve`` is read at it:
+        where it is that of one of ``curve``'s events at an exact time (in
+        rounding: ``ROUNDED``), as the run before ``x`` ended with it, just
+        after the event from the time it falls on; and only past that time,
+        for the events before ``x`` (``counted``)."""
+        x = np.asarray(x, dtype=float)
+        own = np.asarray(self.plan.operating(x), dtype=float)
+        if not x.size:
+            return own
+        last = float(np.max(own)) * (1.0 + 2.0 * ROUNDED)
+        events = np.unique(self.curve.atoms(last).times)
+        if not events.size:
+            return own
+        k = np.searchsorted(events, own * (1.0 - ROUNDED))
+        event = events[np.minimum(k, events.size - 1)]
+        falls = self.plan.inverses(event)
+        after = np.nextafter(event * (1.0 + ROUNDED), np.inf)
+        beside = np.where(
+            falls < x if counted else falls <= x,
+            after,
+            event * (1.0 - ROUNDED),
+        )
+        return np.where(np.abs(own - event) <= ROUNDED * event, beside, own)
+
     def at(self, x: np.ndarray) -> np.ndarray:
-        return self.curve.at(self.plan.operating(np.asarray(x, float)))
+        return self.curve.at(self._own(x))
 
     def down_at(self, x: np.ndarray) -> np.ndarray:
-        return self.curve.down_at(self.plan.operating(np.asarray(x, float)))
+        return self.curve.down_at(self._own(x))
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
-        return failed_at(self.curve, self.plan.operating(np.asarray(x, float)))
+        return failed_at(self.curve, self._own(x))
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         """Its rate of change: ``curve``'s at ``D(x)`` times ``D``'s slope
         just after ``x``."""
         from repyability.rbd._rates import derivative
 
-        x = np.asarray(x, dtype=float)
-        inner = derivative(self.curve, self.plan.operating(x), scale)
+        inner = derivative(self.curve, self._own(x), scale)
         return self.plan.share_after(x) * inner
 
     def intensity(self, x: np.ndarray) -> np.ndarray:
         """Its failures per unit of time at each ``x``: ``curve``'s at
         ``D(x)`` times ``D``'s slope just after ``x``."""
-        x = np.asarray(x, dtype=float)
-        inner = self.curve.intensity(self.plan.operating(x))
-        return self.plan.share_after(x) * inner
+        return self.plan.share_after(x) * self.curve.intensity(self._own(x))
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         return self._times(start, stop, lambda c, a, b: c.knots(a, b))
@@ -4845,10 +4904,10 @@ class TimeChangedCurve:
         return []
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
-        return self.curve.events(self.plan.operating(np.asarray(x, float)))
+        return self.curve.events(self._own(x, counted=True))
 
     def atoms(self, stop: float) -> Atoms:
-        inner = self.curve.atoms(float(self.plan.operating(stop)))
+        inner = self.curve.atoms(float(self._own(stop, counted=True)))
         return Atoms(self.plan.inverses(inner.times), *inner[1:])
 
 
@@ -5269,21 +5328,11 @@ class StartedBlockCurve:
         return chain_due(self.length, self.tail.interval, n)
 
     def _since(self, x: np.ndarray) -> np.ndarray:
-        """How long after the tail's start each time ``x`` is: before, at or
-        after each of its block times as ``x`` is before, at or after the
-        time ``atoms`` gives it (the difference, rounded, may not be)."""
-        since = np.asarray(x - self.shift, dtype=float)
+        """How long after the tail's start each time ``x`` is (of a tail on
+        a period, see ``since_block``)."""
         if not isinstance(self.tail, BlockCurve):
-            return since
-        n = np.maximum(np.round(since / self.tail.interval), 0.0)
-        block, at = n * self.tail.interval, self._due(n)
-        since = np.where(
-            x > at, np.maximum(since, np.nextafter(block, np.inf)), since
-        )
-        since = np.where(
-            x < at, np.minimum(since, np.nextafter(block, -np.inf)), since
-        )
-        return np.where(x == at, block, since)
+            return np.asarray(x - self.shift, dtype=float)
+        return since_block(x, self.length, self.tail.interval)
 
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its

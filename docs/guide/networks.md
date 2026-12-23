@@ -141,10 +141,14 @@ is what lets cycles in. It has more states than the same network with
 links both ways: a 6-by-6 grid with a cable each way between
 neighbours (120 links, over a million simple paths) has 0.4 million and
 takes a third of a second, and gives 0.994761 as the grid with links both
-ways does, as it must. It follows at most 64 nodes at once (the nodes with
-links decided and links to come, and the terminals not yet reached), so
-`terminals="all"` is for networks of up to about 64 nodes; beyond that,
-and past `MAX_STATES`, the exact values refuse and say to simulate. The
+ways does, as it must. The links are decided in the best of a few orders,
+by how many nodes each has the diagram follow at once (the nodes with links
+decided and links to come, and the terminals not yet reached), so it is a
+network's width that counts and not its length: a grid of 30 by 3 fed in
+the middle, or a ring of 200 nodes that each feed the next and the one
+three further on, takes a fraction of a second, every node a terminal.
+Past 64 nodes at once, and past `MAX_STATES`, the exact values refuse and
+say to simulate. The
 question it does not answer is whether the terminals can all reach each
 other, there and back.
 
@@ -299,15 +303,37 @@ standby.mean_unavailability()        # -> 1.8541e-05   0.02 times the line's
 - **Levers.** `levers()` lists the parameters of the elements' specs (their
   lives', repairs' and tests', named as a diagram's component's:
   `"reliability.failure_rate"`, ...), and `with_levers` sets them.
-  `parameter_sensitivity(x)` gives the availability's derivative in each
-  at `x` (in the long run with `x` left out), and `tornado(x)` the
-  availability with each at its low and high: the network rebuilt each
-  time, as a `RepairableRBD` gives them.
+  `parameter_sensitivity(x)` gives the availability's slope in each
+  at `x` (in the long run with `x` left out), an element's importance times
+  the slope of its own availability, and `tornado(x)` the availability with
+  each at its low and high, the network rebuilt each time, as a
+  `RepairableRBD` gives them.
+- **How sure an availability is.** `mean_availability_uncertainty()`,
+  `point_availability_uncertainty(x)` and
+  `mission_availability_uncertainty(t)` carry what the records leave
+  unknown of the elements' models to the availability, as a
+  `RepairableRBD`'s do (see [Repairable systems](repairable.md)): each
+  draw gives every uncertain life, repair and test duration a plausible
+  model, and the network's value with them is worked out as the network's
+  own is. Links given in a tuple share their draws. With the five lines'
+  failure rate known only to lie between 0.05 and 0.15 a year:
+
+```python
+import scipy.stats as st
+
+rate = {"failure_rate": st.uniform(0.05, 0.1)}
+sure = supply.mean_availability_uncertainty(
+    {("GA", "GB", "AC", "BC", "BL"): rate}, n_draws=1000, seed=1
+)
+1 - sure.nominal                     # -> 2.0289e-06
+low, high = sure.interval(0.9)
+f"{1 - high:.2g} to {1 - low:.2g}"   # '9.1e-07 to 3.5e-06'
+```
+
 - **Not yet.** A repaired network has no time at which its terminals part
   for good, so `sf`, `mean`, the B-lives and `random` refuse it. An
   element takes a life, a repair and tests only (no preventive
-  maintenance, crews or costs), and the parameters' uncertainty is not
-  drawn for it.
+  maintenance, crews or costs).
 
 ## Capacity
 
@@ -316,7 +342,8 @@ A line carries only so much. Give each link the most it carries with
 the `source` to the `target`: a link carries up to its capacity while it
 works (either way, unless the network is directed), a link given none
 limits nothing, and a failed link, or a link at a failed node, carries
-nothing. `capacity_distribution(x)` gives the distribution of what is
+nothing (a node can have a limit of its own, below).
+`capacity_distribution(x)` gives the distribution of what is
 delivered at `x`, a
 [`CapacityDistribution`](capacity.md) as a diagram's:
 
@@ -366,10 +393,41 @@ rated_supply.capacity_distribution().mean                     # -> 119.67
 rated.capacity_distribution(1.0, method="simulate", mc_samples=200_000, seed=1).meets(100)   # -> 0.57820   simulated
 ```
 
+- **Simulated.** `availability(t)` of a network with capacities follows
+  what it delivers too, as a diagram's does: the maximum flow through the
+  elements that are up, in each state a history passes through. Its result
+  gives the mean of what is delivered over time (`capacity`, from each time
+  in `capacity_timeline`), the time spent at each level (`capacity_time`)
+  and the share met of a `demand=` (by default what the network delivers
+  with every element up). It works out one state at a time, so it takes a
+  network too large for the exact distribution. The share is the exact one
+  where `mission_capacity` works it out, and `sample_delivered_fraction` is
+  the histories' own:
+
+```python
+played = rated_supply.availability(1.0, mc_samples=2000, seed=1, demand=100)
+played.delivered_fraction           # -> 0.99819   as mission_capacity's
+played.sample_delivered_fraction    # -> 0.99818   simulated
+```
+
+- **Nodes.** A substation or a pumping station limits too: name the node in
+  `capacity`, and it passes at most that amount while it works. The
+  terminals can be given one, for what the source can feed in and the target
+  can take. (A name that is both a link's and a node's is the link's.)
+- **Held working or failed.** `working_nodes` and `broken_nodes` hold links
+  and nodes that can fail one way in any of the three methods, whatever
+  their models say: a line out for the season, or one that will not be
+  allowed to fail.
+
+```python
+limited = Network(links, source="G", target="L", capacity={**rating, "B": 50})
+limited.capacity_distribution(1.0).meets(90)    # -> 0.63763   station B passes 50 at most
+rated.capacity_distribution(1.0, broken_nodes=["GA"]).delivered_fraction(100)   # -> 0.53063
+```
+
 - **Two terminals.** A flow runs from a source to a target, so capacities
-  take two terminals; they are the links' (a node passes whatever its
-  links bring while it works). `to_rbd()` passes a directed network's
-  capacities on to its diagram's nodes.
+  take two terminals. `to_rbd()` passes the capacities of a network that
+  can be drawn on to its diagram's nodes.
 
 ## Importance, lives, uncertainty and saving
 
@@ -409,7 +467,7 @@ grid.hf(1.0)    # -> 0.029968
 `parameter_sensitivity(x)` gives how far the reliability at `x` moves with
 each parameter of each link's and node's model: its Birnbaum importance
 times how far the element's own reliability moves with the parameter, as for
-a diagram (see [Sensitivities: the Greeks](greeks.md)). `levers()` lists the
+a diagram (see [How a slope is taken](greeks.md#how-a-slope-is-taken)). `levers()` lists the
 parameters it moves, each with its value and range, and
 `with_levers({("GA", "failure_rate"): 0.04})` builds the network with them
 moved, so that the slope can be checked, or a design tried.
@@ -441,7 +499,8 @@ grid.time_to_reliability(0.5)    # -> 7.4167
 ```
 
 `sf_uncertainty` and `mean_uncertainty` propagate the uncertainty of the
-links' and nodes' fitted models, as a diagram's do (see [Parameter
+links' and nodes' fitted models that are not repaired (repaired ones:
+[Repaired links](#repaired-links)), as a diagram's do (see [Parameter
 uncertainty](reliability.md#uncertainty-in-the-component-models)): each draw gives every
 uncertain element a plausible model (`"fit"` from its surpyval fit's
 covariance, distributions over its parameters, or a list of models), and
@@ -451,9 +510,6 @@ the five lines' failure rate known only to lie between 0.05 and 0.15 a
 year:
 
 ```python
-import scipy.stats as st
-
-rate = {"failure_rate": st.uniform(0.05, 0.1)}
 lines = ("GA", "GB", "AC", "BC", "BL")
 result = grid.sf_uncertainty(1.0, {lines: rate}, n_draws=4000, seed=1)
 result.nominal                       # -> 0.98509
