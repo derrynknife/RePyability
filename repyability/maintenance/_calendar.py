@@ -538,10 +538,11 @@ class Opportunity:
         opportunity's ``dates``: with ``usage`` (a
         [`UsageForecast`][repyability.schedule.UsageForecast]), the
         operating time since the forecast's start, for a life in operating
-        hours; without, the real time since ``start``'s midnight, for a
-        life in calendar time. Dates at one operating time (shuts while
-        the plant is idle) become one time. (To keep the rule on real
-        dates, give it to ``Opportunity`` itself.)
+        hours (a date gone by then, at its clock time, is left out, and one
+        the forecast does not reach is refused); without, the real time
+        since ``start``'s midnight, for a life in calendar time. Dates at
+        one operating time (shuts while the plant is idle) become one time.
+        (To keep the rule on real dates, give it to ``Opportunity`` itself.)
 
         Parameters
         ----------
