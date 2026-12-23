@@ -50,6 +50,7 @@ from repyability.tests.accuracy.unrepaired import (
     shared_shares,
     shares,
     slopes_beside,
+    some_shares,
     together,
     when,
 )
@@ -503,6 +504,12 @@ def ranges(said, asked, system, x):
     """The reliability at ``x`` with each number at each end of its range."""
     p, q = system.at(x)
     moved = asked.tornado(x).rows
+    named = [(n, name) for n in system.lives for name in system.lives[n].names]
+    if named:
+        sizes = dict(zip(named, sizes_of(system, named)[:, 0]))
+        yield ends_of_ranges(
+            said, moved, sizes, lambda n, name: system.lives[n].number(name)
+        )
     for end in "low", "high":
         right = []
         for row in moved:
@@ -518,6 +525,28 @@ def ranges(said, asked, system, x):
             [getattr(row, f"value_{end}") for row in moved],
             right,
         )
+
+
+def ends_of_ranges(said, moved, sizes, number) -> Answer:
+    """The two ends of each range of a tornado's rows, ``moved``: a tenth of
+    its size, of ``sizes``, either side of its ``number(part, name)``, and a
+    share no more than 1."""
+    right = []
+    for (part, name), size in sizes.items():
+        most = 1.0 if name in ("f0", "lfp_p") else math.inf
+        now = number(part, name)
+        right.append([now - size / 10, min(now + size / 10, most)])
+
+    def ends():
+        found = {(row.key, row.name): [row.low, row.high] for row in moved}
+        return [found.pop(each) for each in sizes] + [*found.values()]
+
+    return Answer(
+        said + "tornado ranges",
+        ends,
+        right,
+        size=np.array([*sizes.values()])[:, None],
+    )
 
 
 @drawn(HOW)
@@ -1449,10 +1478,11 @@ def two_running(rng):
         k=2,
         switching_probability=[once, twice],
     )
-    x, rest, weight = both_ends()
 
-    def chances(t):
-        """The chance of lasting to ``t``, and of not."""
+    def chances(t, each=1.0):
+        """The chance of lasting to ``t``, and of not: worked out on
+        smaller pieces until the two make up one."""
+        x, rest, weight = both_ends(each)
         # One of the first two fails at t x, and c takes over for as long
         # as it lasts; where the other lasts to t, d takes over from c.
         left = t * rest
@@ -1482,7 +1512,9 @@ def two_running(rng):
             fails += (1 - once) * (
                 fail * (other.lasts(t) + onward(after))
             ).sum()
-        assert abs(works + fails - 1) < 1e-6
+        if abs(works + fails - 1) > 1e-6:
+            assert each > 0.2
+            return chances(t, each / 2)
         return works, fails
 
     t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6, 10.0)
@@ -1561,11 +1593,11 @@ def alike_copies(rng):
 
 def stages_of_life(rng, mean, most=3) -> Stages:
     """A life of exponential stages: steady, wearing out, or with early
-    failures."""
+    failures; now and then some dead on arrival, or that never fail."""
     kind = rng.choice(["steady", "wears", "early"])
     if kind == "wears" and most > 1:
         count = int(rng.integers(2, most + 1))
-        return Stages(((1.0, count, count / mean),))
+        return Stages(((1.0, count, count / mean),), **some_shares(rng))
     if kind == "early":
         share, short = rng.uniform(0.05, 0.5), rng.uniform(0.05, 0.5)
         long = (1 - share * short) / (1 - share)
@@ -1575,7 +1607,7 @@ def stages_of_life(rng, mean, most=3) -> Stages:
                 (float(1 - share), 1, 1 / (long * mean)),
             )
         )
-    return Stages(((1.0, 1, 1 / mean),))
+    return Stages(((1.0, 1, 1 / mean),), **some_shares(rng))
 
 
 @drawn("every state followed (chain.Chain), its rules from the docstring")
@@ -1589,8 +1621,12 @@ def spares(rng):
     lives = [stages_of_life(rng, mean, most) for mean in lengths(rng, count)]
     if rng.random() < 0.5:
         lives = [lives[0]] * count
+    # (Whether one dead on arrival is switched in is only the same as whether
+    # it is passed over where every switch works.)
+    sure = any(life.at_once for life in lives)
     switches, starts = (
-        [sometimes(rng) for _ in range(count - needed)] for _ in range(2)
+        [1.0 if sure else sometimes(rng) for _ in range(count - needed)]
+        for _ in range(2)
     )
     model = StandbyModel(
         [life.model() for life in lives],
@@ -1639,11 +1675,15 @@ def spares(rng):
                 {},
             )
 
-    start = {}
-    for drawn_ in itertools.product(*(life.begins() for life in lives)):
-        units = tuple((i, stage) for i, (_, stage) in enumerate(drawn_))
+    start: dict = {}
+    for drawn_ in itertools.product(*map(begun, lives)):
+        units = tuple(
+            (i, stage) for i, (_, stage) in enumerate(drawn_) if stage
+        )
         chance = math.prod(share for share, _ in drawn_)
-        start[units[:needed], units[needed:]] = chance
+        state = (units[:needed], units[needed:])
+        state = state if len(units) >= needed else None
+        start[state] = start.get(state, 0.0) + chance
     chain = Chain(start, moves)
     steps = steps_for(rng)
     at = chain.follow(steps, step=1e-3)
@@ -1654,8 +1694,21 @@ def spares(rng):
         at.probability(lambda state: state is not None),
         at.probability(lambda state: state is None),
         ending(at, moves),
-        ended(chain),
+        (
+            math.inf
+            if sum(life.never > 0 for life in lives) >= needed
+            else ended(chain)
+        ),
     )
+
+
+def begun(life: Stages):
+    """``(chance, stage)`` for a new unit of a ``life``: None for one dead on
+    arrival."""
+    if life.at_once:
+        yield life.at_once, None
+    for share, stage in life.begins():
+        yield (1 - life.at_once) * share, stage
 
 
 @drawn("every state followed (chain.Chain), its rules from the docstring")
@@ -1674,8 +1727,12 @@ def wearing_down(rng):
         if n == len(stages):
             yield 1.0, None
             return
-        for share, left in stages[n].begins():
-            yield share, (n, left)
+        for share, left in begun(stages[n]):
+            if left:
+                yield share, (n, left)
+                continue
+            for chance, state in begins(n + 1):
+                yield share * chance, state
 
     def moves(state):
         if state is None:
@@ -1686,7 +1743,10 @@ def wearing_down(rng):
         for share, then in after:
             yield rate * share, then, {}
 
-    chain = Chain({state: share for share, state in begins(0)}, moves)
+    start: dict = {}
+    for share, state in begins(0):
+        start[state] = start.get(state, 0.0) + share
+    chain = Chain(start, moves)
     steps = steps_for(rng, 5)
     t = steps * 1e-3
     at = chain.follow(steps, step=1e-3)
@@ -1703,14 +1763,18 @@ def wearing_down(rng):
         works,
         fails,
         ending(at, moves),
-        ended(chain),
+        math.inf if any(each.never for each in stages) else ended(chain),
     )
     yield Answer(
         "DegradingNode.stage_probabilities",
         lambda: model.stage_probabilities(t),
         in_each,
     )
-    means = np.array([stage.mean for stage in stages])
+    means = np.array([(1 - each.at_once) * each.mean for each in stages])
+    never = np.array([each.never for each in stages])
+    if never.any():
+        # In the end, each is in the stage that it never leaves.
+        means = never * np.cumprod(np.r_[1.0, 1 - never[:-1]])
     yield Answer(
         "DegradingNode.stage_fractions",
         model.stage_fractions,

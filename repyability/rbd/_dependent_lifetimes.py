@@ -39,7 +39,6 @@ from ._mean_lifetime import (
 from ._measures import density
 from ._tabulated import (
     INSTANT,
-    LEAST,
     Tabulated,
     never_ends,
     over,
@@ -347,12 +346,15 @@ class InTurnSurvival(TabulatedLife):
         for m, call in enumerate(self.calls, 1):
 
             def chances(t, call=call, m=m):
+                # Each over the two of them, however few are called on yet:
+                # what is dead on arrival is the same share of any.
+                ends = 1.0 - self._never[m]
                 ended, runs = over(call, self._lives[m], -np.inf, t, t, -1.0)
-                runs += self._never[m] * call.by(t)
                 called = ended + runs
-                # One that is yet to be called on has not ended.
-                runs[called < LEAST] = called[called < LEAST] = 1.0
-                return ended / called, runs / called
+                none = called == 0.0
+                called = np.where(none, 1.0, called)
+                runs = np.where(none, 1.0, runs / called)
+                return ends * ended / called, ends * runs + self._never[m]
 
             tables.append(self._table(chances, m, [call], 1.0))
         return tables
