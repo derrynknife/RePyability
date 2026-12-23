@@ -1,16 +1,18 @@
 """The hours after a planned replacement, when a unit's chance of being down
 falls from that of a replacement under way to that of a new unit, many times
 smaller, and bends within far less than a step of the solvers' grids: against
-a chain of the unit's states followed exactly (``accuracy.systems``), whose
-every time is exponential or made of exponential stages, and against sums
-worked out here for a fixed repair, which such a chain does not have."""
+a chain of the unit's states followed exactly (``accuracy.systems``), or, for
+a unit replaced at an age, its states' delay equations (``accuracy.by_age``),
+whose every time is exponential or made of exponential stages, and against
+sums worked out here for a fixed repair, which neither has."""
 
 import numpy as np
 import pytest
 import surpyval as surv
 from scipy import stats
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
+from repyability.tests.accuracy.by_age import ByAge
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
 
@@ -109,3 +111,44 @@ def test_the_first_inspection_of_a_unit_rarely_inspected(every, repair, limit):
     assert events.node_preventive["c"][0] == 0.0
     assert events.node_preventive["c"][1] == pytest.approx(replaced, rel=1e-5)
     assert events.node_failures["c"][0] == pytest.approx(failures, rel=1e-6)
+
+
+BY_AGE = {
+    # (The second of these is where 0.559% down was given as 0.776%.)
+    "in no time": ByAge(stages(4, 1000.0), stages(1, 0.3), 400.0),
+    "in a short time": ByAge(LIFE, stages(2, 5.0), 600.0, time=stages(1, 3.0)),
+    "in a shorter time than a repair": ByAge(
+        stages(2, 1000.0), stages(1, 40.0), 250.0, time=stages(2, 0.05)
+    ),
+    "in a long time": ByAge(LIFE, stages(1, 0.5), 500.0, time=stages(1, 70.0)),
+    "from an age, in no time": ByAge(
+        LIFE, stages(2, 0.1), 900.0, parts=1, whole=3
+    ),
+    "from an age, in a short time": ByAge(
+        stages(1, 1000.0), stages(2, 2.0), 700.0, stages(1, 0.4), 1, 2
+    ),
+}
+
+
+@pytest.mark.parametrize("unit", BY_AGE.values(), ids=BY_AGE)
+def test_the_hours_after_a_unit_comes_to_its_age(unit):
+    """Within the accuracy standard's 0.1% from the instant it does, the
+    first time and the later ones: by then units that failed before have
+    come to their ages too, one after another, and more fail."""
+    rbd = RepairableRBD([("s", "c"), ("c", "t")], {"c": unit.spec()})
+    state = {"c": NodeState(age=unit.age)} if unit.age else None
+    visits = unit.at * np.array([1, 2, 3, 6]) - unit.age
+    t = np.unique(np.add.outer(visits, SOON[SOON < 0.5 * unit.at]))
+    down, _ = unit.values(t)
+    ours = rbd.point_unavailability(t, state=state)
+    assert ours == pytest.approx(down, rel=1e-3)
+    # (A count leaves out what falls at the time itself.)
+    t = t[~np.isin(t, visits)]
+    events = rbd.expected_events(t, state=state)
+    for ours, count in (
+        (events.node_failures, "failures"),
+        (events.node_preventive, "preventive"),
+        (events.node_downtime, "downtime"),
+    ):
+        right = unit.values(t)[1][count]
+        assert ours["c"] == pytest.approx(right, rel=2e-5)
