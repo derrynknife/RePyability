@@ -27,7 +27,7 @@ from repyability.tests.accuracy.standard import Answer, drawn, problem
 ONE: list = [("s", "a"), ("a", "t")]
 SAID = "RepairableRBD."
 HOW = "played by the model's own definition; simulated"
-PLAYS, RUNS = 20_000, 1_000
+PLAYS, RUNS = 40_000, 2_000
 
 
 def played(next_failure, until: float) -> np.ndarray:
@@ -159,20 +159,23 @@ def mean_of(counts):
     return counts.mean(), counts.std(ddof=1) / math.sqrt(len(counts))
 
 
-KINDS = ("one renewal", "age", "intensity", "kijima i", "kijima ii")
+#: Those whose repairs take off a part of the age or of the intensity.
+RULES = ("age", "intensity")
+OTHERS = ("one renewal", "kijima i", "kijima ii")
 
 
 @drawn(HOW)
 def by_a_fitted_process(rng):
-    """The failures of a unit mended by each fitted process's own rule, at
+    """The failures of a unit mended by a fitted process's own rule, at
     times replaced on dates by a new one."""
-    for kind in KINDS:
+    for kind in (*RULES, str(rng.choice(OTHERS))):
         scale = a_mean(rng)
-        shape = float(rng.uniform(1.1 if kind == "intensity" else 0.7, 3))
+        # (Steep enough for what the repairs take off to show.)
+        shape = float(rng.uniform(*((2, 3) if kind in RULES else (0.7, 3))))
         model, next_failure = a_process(rng, kind, scale, shape)
         # From new to a date, or to the end after the last.
-        every = float(scale * rng.uniform(1, 3))
-        dates = int(rng.integers(0, 3))
+        every = float(scale * rng.uniform(1.5, 3))
+        dates = int(rng.integers(0, 2))
         rest = float(every * rng.uniform(0.3, 0.9))
         spec = {
             "reliability": model,

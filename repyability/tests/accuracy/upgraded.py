@@ -8,12 +8,13 @@ the upgrade keep the old life past it, it is played one event at a time."""
 
 import functools
 import math
+from dataclasses import replace
 
 import numpy as np
 import surpyval as surv
 from scipy.linalg import expm
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable
 from repyability.tests.accuracy.by_age import COUNTS, ByAge, equations
 from repyability.tests.accuracy.chain import Chain
@@ -81,15 +82,19 @@ class Upgraded:
         swap = going and not self.kept
         return [(1.0, (1, state[1] if going else 1, swap, own), {})]
 
-    def chain(self, dates) -> Chain:
+    def chain(self, dates, start=None) -> Chain:
+        """Its states, from new or from the chances of each at the
+        ``start``."""
+
         def due(t):
             return lambda state: self.after(
                 state, self.unit(state).due(t)(state[3])
             )
 
-        start: dict = {}
+        new = () if start else self.units[0].new()
+        start = dict(start or {})
         begun: dict = {}
-        for chance, own, counts in self.units[0].new():
+        for chance, own, counts in new:
             start[0, 0, False, own] = chance
             for count, n in counts.items():
                 begun[count] = begun.get(count, 0.0) + chance * n
@@ -103,6 +108,10 @@ class Upgraded:
             {"upgrade": self.upgrade, **{t: due(t) for t in dates}},
             begun,
         )
+
+
+def first_of(due):
+    return due[0]
 
 
 def a_tested_plan(rng, every, kind):
@@ -290,7 +299,9 @@ def replaced_by_age_across_an_upgrade(rng):
     repair = repairable.a_time(rng, mean * share, 2, one=True)
     time = None
     if rng.random() < 0.7:
-        time = repairable.a_time(rng, mean * 10 ** rng.uniform(-3, -0.5), 1)
+        time = repairable.a_time(
+            rng, mean * 10 ** rng.uniform(-1.5, -0.3), 3, one=True
+        )
     old, new = (
         ByAge(repairable.a_life(rng, m, 2), repair, age, time)
         for m in (mean, mean * float(rng.uniform(1.2, 4)))
@@ -382,3 +393,69 @@ def kept_until_it_comes_out(rng):
             played.mean(),
             standard_error=max(played.std(ddof=1), 0.1) / math.sqrt(PLAYS),
         )
+
+
+@drawn(HOW)
+def of_an_age_and_then_upgraded(rng):
+    """A unit tested in no time, up at its last test and of an age now, and
+    upgraded later, replaced then or kept."""
+    for kept in (False, True):
+        mean = a_mean(rng)
+        every = max(12, int(mean * 10 ** rng.uniform(-1, 0.3)))
+        old, new = (
+            Unit(
+                replace(repairable.a_life(rng, m, 3, one=True), never=0.0),
+                tested=(every, every, None, 1.0, 1),
+            )
+            for m in (mean, mean * float(rng.uniform(1.2, 4)))
+        )
+        since = int(rng.integers(1, every))
+        # Put in before its last test, or since: failed unseen by now maybe.
+        age = since + float(rng.choice([-0.5 * since, mean * rng.random()]))
+        known = max(age - since, 0.0)
+        lasts = old.life.outlasts(age) / old.life.outlasts(known)
+        if not known:
+            lasts *= 1 - old.life.at_once
+        start = {
+            (0, 0, False, own): lasts * chance
+            for chance, own, _ in old.new(age)
+        }
+        start[0, 0, False, ("hidden", True)] = 1 - lasts
+        at = int(every * rng.uniform(0.1, 3)) + 1
+        at += (since + at) % every == 0
+        until = at + 2 * every
+        steps = np.unique(np.r_[rng.integers(1, until, 5), until])
+        steps = steps[((steps + since) % every > 0) & (steps != at)]
+        dates = [
+            (t, every) for t in range(1, until + 1) if (t + since) % every == 0
+        ]
+        found = (
+            Upgraded((old, new), kept)
+            .chain([every], start)
+            .follow(
+                steps, 1.0, sorted([*dates, (at, "upgrade")], key=first_of)
+            )
+        )
+        spec = old.spec(1.0)
+        spec["upgrade"] = {
+            "at": float(at),
+            "reliability": new.life.model(),
+            "replace_in_service": not kept,
+        }
+        rbd, t = RepairableRBD(ONE, {"a": spec}), steps.astype(float)
+        state = {"a": NodeState(age=age, since_scheduled=float(since))}
+        yield Answer(
+            SAID + "point_unavailability from an age",
+            lambda rbd=rbd, t=t, state=state: rbd.point_unavailability(
+                t, state=state
+            ),
+            found.probability(lambda s: s[3][0] != "up"),
+        )
+        for name in ("failures", "downtime"):
+            yield Answer(
+                f"{SAID}expected_events node_{name} from an age",
+                lambda rbd=rbd, t=t, state=state, name=name: getattr(
+                    rbd.expected_events(t, state=state), "node_" + name
+                )["a"],
+                found.count(name),
+            )
