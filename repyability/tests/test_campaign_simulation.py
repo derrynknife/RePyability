@@ -118,6 +118,7 @@ def test_the_simulation_agrees_with_every_exact_value(name):
         "a part of its own in stock": 1,
         "repairs in their window": 1,
         "repairs that can overrun": 0,
+        "units dead on arrival": 1,
     }
     assert against_exact(campaign_kinds()[name]) == expected.get(name, 2)
 

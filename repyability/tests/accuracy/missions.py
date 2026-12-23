@@ -1259,9 +1259,6 @@ def a_tour(rng, how) -> Tour:
     lives = {
         n: a_life(rng, mean * math.exp(rng.uniform(-1, 1))) for n in names
     }
-    if how != "bare":
-        # When a unit that is dead on arrival is swapped is not said.
-        lives = {n: replace(life, at_once=0.0) for n, life in lives.items()}
     models = {name: life.model() for name, life in lives.items()}
     whole = mean * 10 ** rng.uniform(-4, 0.5) * rng.dirichlet(np.ones(legs))
     flying, given, left = [], [], set(names)
@@ -1400,10 +1397,6 @@ def campaigns(rng):
         lambda: np.array(tour.each(states().age))[working],
         np.array([fleet.age[place] for place in fleet.places])[working],
     )
-    if any(life.at_once for life in fleet.lives.values()):
-        # Whether a unit dead on arrival is one of the leg's failures, the
-        # guide does not say.
-        return
     found = functools.cache(given.failures)
     failures = np.array([fleet.failures[place] for place in fleet.places])
     yield Answer(
@@ -1604,8 +1597,6 @@ def campaigns_played(rng):
             fleet.held[i],
             size,
         )
-    if any(life.at_once for life in fleet.lives.values()):
-        return
     found = functools.cache(lambda: given.failures(seed=4, **options))
     yield counted(
         CAMPAIGN + "failures",

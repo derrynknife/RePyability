@@ -457,8 +457,9 @@ class Campaign:
         Each member's components' states at the start, by member then
         component: an age, or a ``NodeState(age=, alive=)`` (a failed
         component's age is its age when it failed). A component left
-        out is new. The members are served from the stock in this
-        order.
+        out is new, of age 0: it may be dead on arrival where its life
+        gives a chance of it, as one swapped in may; one of any other
+        age works. The members are served from the stock in this order.
     stock : Mapping[Hashable, int], optional
         How many of each part are in stock at the start, by part. A part
         left out has none.
@@ -1419,8 +1420,10 @@ class Campaign:
         chances of which unit is fitted there, and of the stock left,
         are carried from mission to mission. With nothing swapped a
         component's expected failures in a leg are ``[F(a + t1) - F(a +
-        t0)] / R(a)``, from its age ``a``. Places that share a part in
-        stock are simulated (``method="simulate"``). See the [campaigns
+        t0)] / R(a)``, from its age ``a``. A unit dead on arrival is a
+        failure in the leg that fits it (one new as the campaign starts,
+        in the first). Places that share a part in stock are simulated
+        (``method="simulate"``). See the [campaigns
         guide](../guide/campaigns.md).
 
         Parameters
@@ -1641,8 +1644,8 @@ class Campaign:
         Exact a place at a time, as ``failures`` is. With nothing
         swapped, a component of age ``a`` at the start is failed at a
         leg's end, ``t`` operating hours in, with ``[F(a + t) - F(a)] /
-        R(a)``, and is ``a + t`` old if not. To hand a leg's end on from
-        what did fail in it, see ``hand_off``.
+        R(a)`` (a new one with ``F(t)``), and is ``a + t`` old if not. To
+        hand a leg's end on from what did fail in it, see ``hand_off``.
 
         Parameters
         ----------
