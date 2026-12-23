@@ -60,6 +60,8 @@
 
 ::: repyability.SILBand
 
+::: repyability.ArchitecturalConstraints
+
 ::: repyability.SimplifiedSafetyFormulas
 
 ::: repyability.ExpectedCost

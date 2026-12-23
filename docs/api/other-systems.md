@@ -21,3 +21,5 @@
 ::: repyability.SafetyChannel
 
 ::: repyability.sil_band
+
+::: repyability.architectural_sil

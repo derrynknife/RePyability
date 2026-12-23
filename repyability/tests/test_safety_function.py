@@ -21,6 +21,7 @@ from repyability import (
     SafetyFunction,
     SafetyFunctionResult,
     SILBand,
+    architectural_sil,
     sil_band,
 )
 from repyability.rbd import routes
@@ -87,6 +88,7 @@ def test_the_fractions_of_a_life_with_no_constant_rate_are_nan():
         ({"proof_test_interval": 0.0}, "needs its proof_test_interval"),
         ({"proof_test_coverage": 1.5}, "proof_test_coverage must be"),
         ({"proof_test_offset": T1}, "proof_test_offset must be"),
+        ({"element_type": "C"}, "element_type must be 'A' or 'B'"),
     ],
 )
 def test_a_channel_refuses_what_it_cannot_be(options, message):
@@ -194,6 +196,261 @@ def test_a_pfh_is_judged_per_hour():
         sil_band(1e-3, "low")
     with pytest.raises(ValueError, match="value must be"):
         sil_band(-1e-3, "low_demand")
+
+
+# -- the SIL the architecture allows ----------------------------------------
+
+#: IEC 61508-2 Tables 2 and 3, by the first and the last whole percent of
+#: each row: what a type A and a type B element may claim at a hardware
+#: fault tolerance of 0, 1 and 2 (0: not allowed). As printed in the
+#: first edition (IS/IEC 61508-2:2000, clause 7.4.3.1.4) and, for the
+#: second, in Lundteigen's compendium for TTK4175 (NTNU, chapter 9, rev.
+#: 2.1/2026, Tab. 6).
+ROUTE_1H = {
+    (0, 59): ((1, 2, 3), (0, 1, 2)),
+    (60, 89): ((2, 3, 4), (1, 2, 3)),
+    (90, 98): ((3, 4, 4), (2, 3, 4)),
+    (99, 100): ((3, 4, 4), (3, 4, 4)),
+}
+#: The least hardware fault tolerance of each SIL and demand mode by
+#: IEC 61511-1:2016 Table 6 (corrigendum 1), and by Route 2H (the same
+#: compendium, Tab. 7).
+LEAST_TOLERANCE = {
+    "low_demand": {1: 0, 2: 0, 3: 1, 4: 2},
+    "high_demand": {1: 0, 2: 1, 3: 1, 4: 2},
+    "continuous": {1: 0, 2: 1, 3: 1, 4: 2},
+}
+
+
+def element(percent, element_type="B", rate=1e-9):
+    """A channel of one element with a safe failure fraction of
+    ``percent``, in whole rates of a hundred."""
+    return SafetyChannel(
+        (100 - percent) * rate,
+        safe=percent * rate,
+        repair=MTTR,
+        proof_test_interval=T1,
+        element_type=element_type,
+    )
+
+
+def alone(name, percent, **options):
+    return SafetyFunction({name: element(percent, **options)}, 1)
+
+
+def test_route_1h_reads_iec_61508_2_tables_2_and_3():
+    for (first, last), by_type in ROUTE_1H.items():
+        for element_type, levels in zip("AB", by_type):
+            for tolerance, sil in enumerate(levels):
+                for percent in (first, last, (first + last) // 2):
+                    read = architectural_sil(
+                        tolerance,
+                        "1H",
+                        element_type=element_type,
+                        safe_failure_fraction=percent / 100,
+                    )
+                    assert read == sil, (percent, element_type, tolerance)
+    # Just below a row's edge is the row below it, and rounding is not.
+    for edge, below in ((0.6, 0), (0.9, 1), (0.99, 2)):
+        reads = [
+            architectural_sil(
+                0, "1H", element_type="B", safe_failure_fraction=fraction
+            )
+            for fraction in (edge - 1e-9, edge - 1e-16, edge)
+        ]
+        assert reads == [below, below + 1, below + 1]
+
+
+@pytest.mark.parametrize("route", ["2H", "61511"])
+@pytest.mark.parametrize("mode", sorted(LEAST_TOLERANCE))
+def test_the_tolerance_alone_is_iec_61511_table_6(route, mode):
+    least = LEAST_TOLERANCE[mode]
+    for tolerance in range(5):
+        assert architectural_sil(tolerance, route, mode=mode) == max(
+            sil for sil, needed in least.items() if needed <= tolerance
+        )
+
+
+def test_the_architecture_s_tables_refuse_what_they_cannot_read():
+    with pytest.raises(ValueError, match="route must be '1H', '2H' or"):
+        architectural_sil(1, "2h", mode="low_demand")
+    with pytest.raises(ValueError, match="hardware_fault_tolerance must be"):
+        architectural_sil(-1, "61511", mode="low_demand")
+    with pytest.raises(ValueError, match="mode must be .* got None"):
+        architectural_sil(1, "2H")
+    with pytest.raises(ValueError, match="element_type must be .* got None"):
+        architectural_sil(1, "1H", safe_failure_fraction=0.9)
+    with pytest.raises(ValueError, match="safe_failure_fraction must be"):
+        architectural_sil(1, "1H", element_type="A")
+    with pytest.raises(ValueError, match="safe_failure_fraction must be"):
+        architectural_sil(1, "1H", element_type="A", safe_failure_fraction=90)
+
+
+@pytest.mark.parametrize("k, n", [(1, 1), (1, 2), (2, 2), (2, 3), (2, 4)])
+@pytest.mark.parametrize("percent", [50, 80, 95, 99])
+@pytest.mark.parametrize("element_type", ["A", "B"])
+def test_a_vote_of_channels_alike_is_its_cell(k, n, percent, element_type):
+    function = vote(k, n, element(percent, element_type))
+    names = tuple(function.channels)
+    claim = function.architectural_constraints("1H", "low_demand")
+    assert claim.hardware_fault_tolerance == {names: n - k}
+    cell = next(
+        by_type["AB".index(element_type)][n - k]
+        for (first, last), by_type in ROUTE_1H.items()
+        if first <= percent <= last
+    )
+    assert claim.sil_allowed == {names: cell}
+    assert claim.sil_reached == function.sil("low_demand")
+    assert claim.sil_claimed == min(cell, function.sil("low_demand").sil)
+
+
+def test_channels_that_differ_against_the_standard_s_worked_example():
+    """IS/IEC 61508-2:2000, clause 7.4.3.1.6 and Figure 6: elements 1
+    (SIL 3 alone) and 2 (SIL 2) in series, in parallel with 4 (SIL 2) and
+    5 (SIL 1) in series, may claim SIL 3; in series with element 3 (SIL
+    2), the function may claim SIL 2. Lundteigen and Rausand's slides on
+    architectural constraints (NTNU, version 0.1, slide 19) work the same
+    system."""
+    first = SafetyFunction.series(alone(1, 99), alone(2, 95))
+    second = SafetyFunction.series(alone(4, 95), alone(5, 80))
+    whole = SafetyFunction.series(
+        SafetyFunction.vote(1, first, second), alone(3, 80, element_type="A")
+    )
+    claim = whole.architectural_constraints("1H", "low_demand")
+    assert claim.sil_allowed == {(1, 2, 4, 5): 3, (3,): 2}
+    assert claim.hardware_fault_tolerance == {(1, 2, 4, 5): 1, (3,): 0}
+    assert claim.sil_reached.sil == 4
+    assert claim.sil_claimed == 2
+
+
+def test_channels_that_differ_against_a_compendium_s_worked_example():
+    """Lundteigen, compendium for TTK4175 (NTNU), chapter 9 (rev.
+    2.1/2026), section 9.7.1.4 and Fig. 24: type B devices of SFF 75% and
+    95% in series, 85%, and 92%, voted 1oo3, may claim SIL 4; without the
+    first or the second channel SIL 3, without the third SIL 2."""
+    channels = {
+        1: SafetyFunction.series(alone("1", 75), alone("4", 95)),
+        2: alone("2", 85),
+        3: alone("3", 92),
+    }
+    for kept, sil in (((1, 2, 3), 4), ((2, 3), 3), ((1, 3), 3), ((1, 2), 2)):
+        function = SafetyFunction.vote(1, *(channels[i] for i in kept))
+        claim = function.architectural_constraints("1H", "high_demand")
+        assert set(claim.sil_allowed.values()) == {sil}
+        assert set(claim.hardware_fault_tolerance.values()) == {len(kept) - 1}
+
+
+def every_cut(function, vote):
+    """Each set of a vote's channels whose dangerous failures take it
+    down, found by failing every set of them in turn."""
+
+    def acts(part, failed):
+        if hasattr(part, "channels"):
+            return len(set(part.channels) - failed) >= part.k
+        up = [acts(inner, failed) for inner in part.parts]
+        return sum(up) >= getattr(part, "k", len(up))
+
+    names = list(function.channels)
+    for size in range(1, len(names) + 1):
+        for failed in itertools.combinations(names, size):
+            if not acts(vote, set(failed)):
+                yield failed
+
+
+def test_votes_of_channels_that_differ_against_every_set_that_fails():
+    """The rule by brute force: the least, over every set of channels that
+    takes the vote down, of what its best channel may claim at the
+    tolerance of the set."""
+    rng = np.random.default_rng(20)
+    for _ in range(60):
+        count = iter(range(20))
+
+        def drawn(depth):
+            n = int(rng.integers(1, 4))
+            if depth == 0 or rng.random() < 0.4:
+                return SafetyFunction(
+                    {
+                        f"c{next(count)}": element(
+                            int(rng.integers(0, 101)),
+                            str(rng.choice(["A", "B"])),
+                        )
+                        for _ in range(n)
+                    },
+                    int(rng.integers(1, n + 1)),
+                )
+            inner = [drawn(depth - 1) for _ in range(n)]
+            if rng.random() < 0.3:
+                return SafetyFunction.series(*inner)
+            return SafetyFunction.vote(int(rng.integers(1, n + 1)), *inner)
+
+        function = drawn(2)
+        if len(function.channels) > 8:
+            continue
+        claim = function.architectural_constraints("1H", "low_demand")
+        for part, (names, sil) in zip(
+            function._structure.parts, claim.sil_allowed.items()
+        ):
+            cuts = list(every_cut(function, part))
+            assert claim.hardware_fault_tolerance[names] == (
+                min(map(len, cuts)) - 1
+            )
+            assert sil == min(
+                max(
+                    architectural_sil(
+                        len(cut) - 1,
+                        "1H",
+                        element_type=function.channels[name].element_type,
+                        safe_failure_fraction=(
+                            function.channels[name].safe_failure_fraction
+                        ),
+                    )
+                    for name in cut
+                )
+                for cut in cuts
+            )
+
+
+def test_the_claim_is_the_least_of_what_is_reached_and_allowed():
+    """The rates alone, or the structure alone, can hold the claim."""
+    good = element(80, rate=1e-9)
+    single = SafetyFunction({"a": good}, 1)
+    claim = single.architectural_constraints("61511", "low_demand")
+    assert claim.sil_reached.sil == 4 and claim.sil_allowed == {("a",): 2}
+    assert claim.sil_claimed == 2
+    demanded = single.architectural_constraints("61511", "high_demand")
+    assert demanded.sil_allowed == {("a",): 1} and demanded.sil_claimed == 1
+    worn = vote(1, 3, element(80, rate=1e-6))
+    claim = worn.architectural_constraints("61511", "high_demand", 1.0)
+    assert set(claim.sil_allowed.values()) == {4}
+    assert claim.sil_claimed == claim.sil_reached.sil < 4
+    per_year = worn.architectural_constraints("61511", "high_demand", 8760.0)
+    assert per_year.sil_reached == worn.sil("high_demand", 8760.0)
+
+
+def test_a_route_refuses_a_channel_it_cannot_read():
+    with pytest.raises(ValueError, match="channel 'c0' has none: give its"):
+        vote(1, 2).architectural_constraints("1H", "low_demand")
+    fitted = vote(
+        1,
+        2,
+        channel(du=surv.Weibull.from_params([4e5, 1.5]), element_type="B"),
+    )
+    with pytest.raises(NotImplementedError, match="route='2H' or '61511'"):
+        fitted.architectural_constraints("1H", "low_demand")
+    assert fitted.architectural_constraints("61511", "low_demand")
+    # Route 2H asks a type B element for a diagnostic coverage of 60%.
+    assert vote(
+        1, 2, channel(du=4e-7, dd=6e-7, element_type="B")
+    ).architectural_constraints("2H", "low_demand").sil_allowed == {
+        ("c0", "c1"): 3
+    }
+    short = channel(du=4.1e-7, dd=5.9e-7, element_type="B")
+    with pytest.raises(ValueError, match="at least 60%, and channel 'c0'"):
+        vote(1, 2, short).architectural_constraints("2H", "low_demand")
+    with pytest.raises(ValueError, match="route must be"):
+        vote(1, 2).architectural_constraints("Route 1H", "low_demand")
+    with pytest.raises(ValueError, match="mode must be"):
+        vote(1, 2).architectural_constraints("61511", "demand")
 
 
 # -- one channel: closed forms ---------------------------------------------
@@ -1530,6 +1787,9 @@ SAFETY_CALLS = {
         function.safe_failure_fraction()
     ),
     "sil": lambda function: function.sil("high_demand"),
+    "architectural_constraints": lambda function: (
+        function.architectural_constraints("61511", "low_demand")
+    ),
     "results": lambda function: function.results("low_demand"),
     "simplified_formulas": lambda function: function.simplified_formulas(),
     "measure_uncertainty": lambda function: function.measure_uncertainty(

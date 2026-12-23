@@ -10,7 +10,8 @@ numbers of it:
 - the **PFH**, the average frequency of its dangerous failure, for one
   demanded often or all the time (high demand, continuous);
 - the **spurious-trip rate**: how often it acts with no demand;
-- the **SIL**, the band the PFDavg or the PFH falls in.
+- the **SIL**, the band the PFDavg or the PFH falls in, and no higher
+  than the function's architecture allows.
 
 [`SafetyFunction`][repyability.SafetyFunction] gives all four from the
 channels' failure rates, repairs and proof tests. It draws two
@@ -35,6 +36,7 @@ transmitter = SafetyChannel(
     safe=5e-6,
     repair=8.0,                  # mean time to restoration, hours
     proof_test_interval=8760.0,  # yearly
+    element_type="B",            # it has a processor in it (IEC 61508-2)
 )
 transmitter.safe_failure_fraction   # -> 0.8   (5 + 3) / 10
 transmitter.diagnostic_coverage     # -> 0.6   3 / (2 + 3)
@@ -85,10 +87,9 @@ The PFH's bands are per hour. For channels whose rates are in another
 unit, say how many hours it is: `function.sil("high_demand",
 hours_per_unit=8760)` for rates per year.
 
-`result.safe_failure_fraction` gives each channel's as a number. The
-architectural constraints it is read against (IEC 61508-2's hardware fault
-tolerance tables) are a judgement of the records behind the rates, and are
-not made here.
+`result.safe_failure_fraction` gives each channel's as a number.
+[The SIL the architecture allows](#the-sil-the-architecture-allows) reads
+it.
 
 ## What is computed
 
@@ -156,7 +157,9 @@ diagram, so votes tested at the same times are not treated as independent
 on average.
 
 ```python
-valve = SafetyChannel(5e-6, safe=2e-6, repair=24.0, proof_test_interval=8760.0)
+valve = SafetyChannel(
+    5e-6, safe=2e-6, repair=24.0, proof_test_interval=8760.0, element_type="A",
+)
 valves = SafetyFunction({"v1": valve, "v2": valve}, k=1, beta=0.05)
 whole = SafetyFunction.series(function, valves)
 whole.pfd_avg()   # -> 2.7774e-03
@@ -190,6 +193,104 @@ channel without a detected fault, and go to the safe state on faults in
 both or a discrepancy no diagnostic places) is not one of these, and is
 not built: the annex's formulas weigh the detected failures by a factor
 `K` that no openly available text defines.
+
+## The SIL the architecture allows
+
+Rates low enough reach any SIL on paper, so the standards also limit what
+a vote may claim from its structure alone. Its **hardware fault
+tolerance** (HFT) is how many dangerous failures it is sure to survive:
+N − M for an M-out-of-N vote, so 0 for one channel, 1 for 1oo2 and 2oo3.
+Diagnostics do not add to it. A table then gives the highest SIL, by one
+of three routes.
+
+**Route 1H** (`"1H"`; IEC 61508-2, clause 7.4.4.2, Tables 2 and 3) reads
+the channels' safe failure fraction and element type. Type A is a simple
+element: its failure modes are defined, its behaviour under fault is
+known and its failure data are dependable. Anything else is type B.
+
+| Safe failure fraction | A, HFT 0 | A, 1 | A, 2 | B, HFT 0 | B, 1 | B, 2 |
+|---|---|---|---|---|---|---|
+| below 60% | 1 | 2 | 3 | none | 1 | 2 |
+| 60% to below 90% | 2 | 3 | 4 | 1 | 2 | 3 |
+| 90% to below 99% | 3 | 4 | 4 | 2 | 3 | 4 |
+| 99% and above | 3 | 4 | 4 | 3 | 4 | 4 |
+
+**Route 2H** (`"2H"`; IEC 61508-2, clause 7.4.4.3) and **IEC 61511-1:2016's
+Table 6** (`"61511"`; clause 11.4, as corrigendum 1 of 2016 prints it)
+read the HFT and the demand mode alone:
+
+| Demand mode | HFT 0 | 1 | 2 |
+|---|---|---|---|
+| low | 2 | 3 | 4 |
+| high or continuous | 1 | 3 | 4 |
+
+`architectural_sil` reads one cell, and a function's
+`architectural_constraints(route, mode)` reads one for each of its votes
+in series. The SIL claimed is the lowest of those and of the SIL the
+PFDavg or the PFH reaches:
+
+```python
+from repyability import architectural_sil
+
+architectural_sil(1, "1H", element_type="B", safe_failure_fraction=0.8)   # -> 2
+
+claim = whole.architectural_constraints("1H", "low_demand")
+claim.hardware_fault_tolerance   # {('a', 'b', 'c'): 1, ('v1', 'v2'): 1}
+claim.sil_allowed                # {('a', 'b', 'c'): 2, ('v1', 'v2'): 2}
+claim.sil_reached.sil, claim.sil_claimed   # -> (2, 2)
+```
+
+It matters most where there is no redundancy. One of these transmitters
+tested monthly reaches SIL 3 by its PFDavg, and may claim SIL 1:
+
+```python
+from dataclasses import replace
+
+single = SafetyFunction({"a": replace(transmitter, proof_test_interval=730.0)}, 1)
+single.pfd_avg()   # -> 7.6959e-04
+claim = single.architectural_constraints("1H", "low_demand")
+claim.sil_reached.sil, claim.sil_claimed   # -> (3, 1)
+```
+
+**Channels that differ.** IEC 61508-2 gives elements in series the lowest
+SIL among them, and elements in parallel the highest SIL among them plus
+the HFT. A vote is read the same way however it is put together: every
+set of channels that takes it down by failing together is read by its best
+channel at the set's own tolerance, and the vote takes the least. Four type
+B devices in three channels voted 1oo3, one channel of two devices in
+series (safe failure fractions of 75% and 95%) and two of one (85% and
+92%), may claim SIL 4, and SIL 2 without the third channel (the worked
+example of M. A. Lundteigen's compendium for TTK4175, NTNU, chapter 9,
+section 9.7.1.4):
+
+```python
+def device(name, fraction):
+    unit = SafetyChannel(
+        (1 - fraction) * 1e-7, safe=fraction * 1e-7, repair=8.0,
+        proof_test_interval=8760.0, element_type="B",
+    )
+    return SafetyFunction({name: unit}, 1)
+
+first = SafetyFunction.series(device("1", 0.75), device("4", 0.95))
+three = SafetyFunction.vote(1, first, device("2", 0.85), device("3", 0.92))
+three.architectural_constraints("1H", "low_demand").sil_claimed   # -> 4
+two = SafetyFunction.vote(1, first, device("2", 0.85))
+two.architectural_constraints("1H", "low_demand").sil_claimed     # -> 2
+```
+
+**What it does not judge.** The answer is a table's, read with the numbers
+given. It says nothing of what an assessor also asks:
+
+- the *systematic capability* of each element (how it was specified,
+  designed, made and programmed), which caps the claim by itself;
+- whether an element is of the type given, and whether every failure
+  counted in `safe` is a safe one: a failure with no effect is not;
+- the data. Route 2H wants field data collected to a standard, with the
+  failure rates' uncertainty carried to a 90% confidence that the target is
+  met, and IEC 61511 wants evidence of prior use or a certified device. The
+  one condition of theirs that is a number is checked: Route 2H refuses a
+  type B channel with a diagnostic coverage below 60%;
+- the cases where a standard lets a lower tolerance be argued for.
 
 ## The simplified formulas, beside the exact values
 

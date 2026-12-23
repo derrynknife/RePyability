@@ -45,6 +45,7 @@ from repyability.rbd._model_utils import MODEL_ERRORS
 from repyability.rbd.ccf import BetaFactor, CCFGroup
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.rbd.results import (
+    ArchitecturalConstraints,
     Lever,
     PFDBreakdown,
     SafetyFunctionResult,
@@ -78,6 +79,40 @@ _MEASURE = {
 _SIL_EDGES = {
     "pfd_avg": {4: 1e-5, 3: 1e-4, 2: 1e-3, 1: 1e-2, 0: 1e-1},
     "pfh": {4: 1e-9, 3: 1e-8, 2: 1e-7, 1: 1e-6, 0: 1e-5},
+}
+
+#: The ways the highest SIL of an architecture is read, and the types of
+#: element Route 1H tells apart.
+_ROUTES = ("1H", "2H", "61511")
+_ELEMENT_TYPES = ("A", "B")
+
+#: The highest SIL an element may claim by Route 1H, by hardware fault
+#: tolerance (0, 1, 2), in rows of the least safe failure fraction each is
+#: for: IEC 61508-2 Table 2 (type A) and Table 3 (type B, whose first
+#: entry is "not allowed").
+_ROUTE_1H = {
+    "A": {
+        0.99: (3, 4, 4),
+        0.9: (3, 4, 4),
+        0.6: (2, 3, 4),
+        0.0: (1, 2, 3),
+    },
+    "B": {
+        0.99: (3, 4, 4),
+        0.9: (2, 3, 4),
+        0.6: (1, 2, 3),
+        0.0: (0, 1, 2),
+    },
+}
+
+#: The highest SIL a hardware fault tolerance of 0, 1 and 2 is enough for
+#: by Route 2H (IEC 61508-2 7.4.4.3) and by IEC 61511-1 Table 6, which
+#: give the same least tolerances: 0 for SIL 1, and for SIL 2 in low
+#: demand; 1 for SIL 2 otherwise, and for SIL 3; 2 for SIL 4.
+_TOLERANCE_ALONE = {
+    "low_demand": (2, 3, 4),
+    "high_demand": (1, 3, 4),
+    "continuous": (1, 3, 4),
 }
 
 #: The votes IEC 61508-6 Annex B gives simplified formulas for (B.3.2.2
@@ -167,6 +202,91 @@ def sil_band(value, mode: str, hours_per_unit: float = 1.0) -> SILBand:
             else (math.inf if judged == 0.0 else 1.0 / judged)
         ),
     )
+
+
+def architectural_sil(
+    hardware_fault_tolerance: int,
+    route: str,
+    mode: Optional[str] = None,
+    element_type: Optional[str] = None,
+    safe_failure_fraction: Optional[float] = None,
+) -> int:
+    """The highest safety integrity level a vote's architecture allows it
+    to claim, whatever its PFDavg or PFH: the architectural constraints of
+    IEC 61508-2 and of IEC 61511-1.
+
+    A hardware fault tolerance of N means that N + 1 dangerous failures
+    could take the vote down: N - M for an M-out-of-N vote, diagnostics
+    not counted. Each route reads the level from it by a table:
+
+    - ``"1H"``, IEC 61508-2's Route 1H (clause 7.4.4.2, Tables 2 and 3):
+      with the element's type and its safe failure fraction;
+    - ``"2H"``, its Route 2H (clause 7.4.4.3): with the demand mode;
+    - ``"61511"``, IEC 61511-1:2016's Table 6 (clause 11.4, as its
+      corrigendum 1 of 2016 prints it), whose levels are Route 2H's.
+
+    The tables stop at a hardware fault tolerance of 2, and a larger one
+    is read as 2. See [the SIL the architecture
+    allows](../guide/safety-functions.md#the-sil-the-architecture-allows)
+    for the tables, and for what else the standards ask that no table
+    says.
+
+    Parameters
+    ----------
+    hardware_fault_tolerance : int
+        The dangerous failures the vote is sure to survive, at least 0.
+    route : {"1H", "2H", "61511"}
+        The table to read.
+    mode : {"low_demand", "high_demand", "continuous"}, optional
+        The function's demand mode, for ``"2H"`` and ``"61511"``.
+    element_type : {"A", "B"}, optional
+        For ``"1H"``: ``"A"`` for a simple element (its failure modes
+        defined, its behaviour under fault known, its failure data
+        dependable), ``"B"`` for any other.
+    safe_failure_fraction : float, optional
+        For ``"1H"``: the element's safe failure fraction, in ``[0, 1]``.
+        It is read to 12 decimals, so that the rounding of a sum of rates
+        does not put 90% in the row below it.
+
+    Returns
+    -------
+    int
+        The level, 1 to 4, or 0 where the table allows none.
+
+    Raises
+    ------
+    ValueError
+        If ``route`` is none of the three, ``hardware_fault_tolerance`` is
+        not a whole number of at least 0, or an argument the route reads
+        is missing or not one it can be.
+
+    Examples
+    --------
+    A 1oo2 or 2oo3 vote (one fault tolerated) of type B transmitters, 80%
+    of whose failures are safe or detected:
+
+    >>> from repyability import architectural_sil
+    >>> architectural_sil(
+    ...     1, "1H", element_type="B", safe_failure_fraction=0.8
+    ... )
+    2
+    >>> architectural_sil(1, "61511", mode="low_demand")
+    3
+    """
+    one_of("route", route, _ROUTES)
+    tolerance = min(
+        whole_number(hardware_fault_tolerance, "hardware_fault_tolerance", 0),
+        2,
+    )
+    if route != "1H":
+        one_of("mode", mode, MODES)
+        return _TOLERANCE_ALONE[str(mode)][tolerance]
+    one_of("element_type", element_type, _ELEMENT_TYPES)
+    fraction = round(
+        _fraction(safe_failure_fraction, "safe_failure_fraction"), 12
+    )
+    rows = _ROUTE_1H[str(element_type)]
+    return rows[max(least for least in rows if fraction >= least)][tolerance]
 
 
 def _rate(value, name: str) -> float:
@@ -264,12 +384,19 @@ class SafetyChannel:
     undetected_repair : float, "instant" or surpyval model, optional
         The repair of a failure a proof test finds (the standard's MRT),
         given as ``repair`` is. By default the same as ``repair``.
+    element_type : {"A", "B"}, optional
+        The element's type in IEC 61508-2: ``"A"`` where its failure modes
+        are defined, its behaviour under fault known and its failure data
+        dependable, ``"B"`` otherwise (anything with a processor in it).
+        Read by
+        [`architectural_constraints`][repyability.SafetyFunction.architectural_constraints]
+        alone.
 
     Raises
     ------
     ValueError
-        If a rate is negative, a coverage is outside ``[0, 1]``, or a
-        repair is none of the three.
+        If a rate is negative, a coverage is outside ``[0, 1]``, a repair
+        is none of the three, or ``element_type`` is neither.
 
     Examples
     --------
@@ -296,6 +423,7 @@ class SafetyChannel:
     full_test: Optional[float] = None
     proof_test_offset: float = 0.0
     undetected_repair: Any = None
+    element_type: Optional[str] = None
 
     def __post_init__(self):
         if is_number(self.dangerous_undetected):
@@ -332,6 +460,8 @@ class SafetyChannel:
                 "than the proof_test_interval, got "
                 f"{self.proof_test_offset!r}."
             )
+        if self.element_type is not None:
+            one_of("element_type", self.element_type, _ELEMENT_TYPES)
 
     @classmethod
     def from_rate(
@@ -489,6 +619,23 @@ def _leaves(part: _Part) -> List[_Stage]:
     return [stage for inner in part.parts for stage in _leaves(inner)]
 
 
+def _names(part: _Part) -> Tuple[Hashable, ...]:
+    """The names of the channels in ``part``, in order."""
+    return tuple(name for stage in _leaves(part) for name in stage.channels)
+
+
+def _fewest_failures(part: _Part, among) -> float:
+    """The fewest channels of ``among`` that take ``part`` down by failing
+    dangerously together: infinite where they cannot."""
+    if isinstance(part, _Stage):
+        each = [1.0 if name in among else math.inf for name in part.channels]
+    else:
+        each = [_fewest_failures(inner, among) for inner in part.parts]
+        if isinstance(part, _Series):
+            return min(each)
+    return sum(sorted(each)[: len(each) - part.k + 1])
+
+
 def _with_channels(
     part: _Part,
     channels: Dict[Hashable, Any],
@@ -527,9 +674,7 @@ def _votes(structure: _Part) -> List[Tuple[Tuple[Hashable, ...], _Part]]:
                 walk(inner)
             if isinstance(part, _Series):
                 return
-        names = tuple(
-            name for stage in _leaves(part) for name in stage.channels
-        )
+        names = _names(part)
         if len(names) > 1 and frozenset(names) not in seen:
             seen.add(frozenset(names))
             out.append((names, part))
@@ -1167,10 +1312,9 @@ class SafetyFunction:
         """Each channel's safe failure fraction (SFF): its safe and
         detected dangerous rates over its total rate.
 
-        A number only. The architectural constraints it is read against
-        (IEC 61508-2's routes 1H and 2H, with the hardware fault
-        tolerance) are a judgement of the records behind the rates, and
-        are not made here.
+        [`architectural_constraints`][repyability.SafetyFunction.architectural_constraints]
+        reads it, with each vote's hardware fault tolerance, for the
+        highest SIL the architecture allows by IEC 61508-2's Route 1H.
 
         Returns
         -------
@@ -1206,6 +1350,153 @@ class SafetyFunction:
         one_of("mode", mode, MODES)
         value = self.pfd_avg() if _MEASURE[mode] == "pfd_avg" else self.pfh()
         return sil_band(value, mode, hours_per_unit)
+
+    def architectural_constraints(
+        self, route: str, mode: str, hours_per_unit: float = 1.0
+    ) -> ArchitecturalConstraints:
+        """The SIL the function may claim: the lower of the one its
+        PFDavg or PFH reaches (``sil``) and the one its architecture
+        allows, vote by vote.
+
+        A vote's hardware fault tolerance is one less than the fewest
+        dangerous channel failures that take it down (N - M for
+        M-out-of-N), and the route's table gives the highest SIL it
+        allows ([`architectural_sil`][repyability.architectural_sil]). By
+        Route 1H the table is read with the channels' types
+        (``element_type``) and safe failure fractions. Where a vote's
+        channels differ, IEC 61508-2 lets the best of the channels that
+        fail together speak for them, and takes the least over what is in
+        series: here, the least over every set of channels that takes the
+        vote down, each read by its best channel. The function may claim
+        no more than any of its votes in series.
+
+        It reads the tables and nothing else. Systematic capability, the
+        evidence of prior use, and the quality of the data behind the
+        rates are the assessor's to judge: see [the SIL the architecture
+        allows](../guide/safety-functions.md#the-sil-the-architecture-allows).
+
+        Parameters
+        ----------
+        route : {"1H", "2H", "61511"}
+            IEC 61508-2's Route 1H or 2H, or IEC 61511-1's Table 6.
+        mode : {"low_demand", "high_demand", "continuous"}
+            The demand mode, as for ``sil``.
+        hours_per_unit : float, optional
+            As for ``sil``.
+
+        Returns
+        -------
+        ArchitecturalConstraints
+            Each vote's hardware fault tolerance and the SIL it allows,
+            the SIL the function reaches, and the SIL it may claim.
+
+        Raises
+        ------
+        ValueError
+            If ``route`` or ``mode`` is none of its values; by Route 1H,
+            if a channel has no ``element_type``; or by Route 2H, if a
+            type B channel's diagnostic coverage is below the 60% the
+            route asks of it.
+        NotImplementedError
+            By Route 1H, for a channel with no safe failure fraction (its
+            undetected failures have no constant rate, or it never
+            fails); or as ``sil`` does.
+
+        Examples
+        --------
+        A single smart transmitter, tested monthly, reaches SIL 3 by its
+        PFDavg, but may claim SIL 1 alone:
+
+        >>> from repyability import SafetyChannel, SafetyFunction
+        >>> transmitter = SafetyChannel(
+        ...     1e-6, dangerous_detected=2e-6, safe=2e-6, repair=8.0,
+        ...     proof_test_interval=730.0, element_type="B",
+        ... )
+        >>> function = SafetyFunction({"a": transmitter}, k=1)
+        >>> claim = function.architectural_constraints("1H", "low_demand")
+        >>> claim.hardware_fault_tolerance, claim.sil_allowed
+        ({('a',): 0}, {('a',): 1})
+        >>> claim.sil_reached.sil, claim.sil_claimed
+        (3, 1)
+        """
+        one_of("route", route, _ROUTES)
+        one_of("mode", mode, MODES)
+        for name in self.channels:
+            self._check_route(route, name)
+        votes = {_names(vote): vote for vote in self._structure.parts}
+        tolerance = {
+            names: int(_fewest_failures(vote, names)) - 1
+            for names, vote in votes.items()
+        }
+        allowed = {
+            names: self._allowed(vote, route, mode)
+            for names, vote in votes.items()
+        }
+        reached = self.sil(mode, hours_per_unit)
+        return ArchitecturalConstraints(
+            route=route,
+            mode=mode,
+            hardware_fault_tolerance=tolerance,
+            sil_allowed=allowed,
+            sil_reached=reached,
+            sil_claimed=min(reached.sil, *allowed.values()),
+        )
+
+    def _allowed(self, vote: _Part, route: str, mode: str) -> int:
+        """The highest SIL ``vote``'s architecture allows by ``route``."""
+        names = _names(vote)
+
+        def best(name, failures) -> int:
+            """The level of ``failures`` channels failing together, the
+            best of them channel ``name``."""
+            channel = self.channels[name]
+            return architectural_sil(
+                int(failures) - 1,
+                route,
+                mode=mode,
+                element_type=channel.element_type,
+                safe_failure_fraction=channel.safe_failure_fraction,
+            )
+
+        alone = {name: best(name, 1) for name in names}
+        together = {
+            name: _fewest_failures(
+                vote, {other for other in names if alone[other] <= alone[name]}
+            )
+            for name in names
+        }
+        return min(
+            best(name, failures)
+            for name, failures in together.items()
+            if math.isfinite(failures)
+        )
+
+    def _check_route(self, route: str, name: Hashable) -> None:
+        """Refuse a channel ``route`` cannot read."""
+        channel = self.channels[name]
+        if route == "1H":
+            if channel.element_type is None:
+                raise ValueError(
+                    "Route 1H reads each channel's element_type, and "
+                    f"channel {name!r} has none: give its SafetyChannel "
+                    "element_type='A' (a simple element) or 'B'."
+                )
+            if math.isnan(channel.safe_failure_fraction):
+                raise NotImplementedError(
+                    "Route 1H reads each channel's safe failure fraction, "
+                    f"and channel {name!r} has none: its undetected "
+                    "failures have no constant rate, or it never fails. "
+                    "Take route='2H' or '61511', which read the hardware "
+                    "fault tolerance alone."
+                )
+        if route == "2H" and channel.element_type == "B":
+            coverage = channel.diagnostic_coverage
+            if not round(coverage, 12) >= 0.6:
+                raise ValueError(
+                    "Route 2H takes a type B element with a diagnostic "
+                    f"coverage of at least 60%, and channel {name!r} has "
+                    f"{coverage:.4g}. Take route='1H'."
+                )
 
     def results(
         self, mode: str, hours_per_unit: float = 1.0
@@ -2219,8 +2510,8 @@ class SafetyFunction:
             An [`AnalysisRoute`][repyability.AnalysisRoute] for each of
             ``pfd_avg``, ``pfd_breakdown``, ``pfh``,
             ``spurious_trip_rate``, ``safe_failure_fraction``, ``sil``,
-            ``results``, ``measure_uncertainty`` and
-            ``simplified_formulas``.
+            ``architectural_constraints``, ``results``,
+            ``measure_uncertainty`` and ``simplified_formulas``.
         """
         dangerous = self.dangerous.analysis_routes()
         pfd_avg = dangerous["mean_unavailability"]
@@ -2244,6 +2535,13 @@ class SafetyFunction:
                 ),
                 "sil": _worst(
                     "The band of the PFDavg or of the PFH, by the mode.",
+                    pfd_avg,
+                    pfh,
+                ),
+                "architectural_constraints": _worst(
+                    "The route's table read by each vote's hardware fault "
+                    "tolerance, beside the band of the PFDavg or of the "
+                    "PFH, by the mode.",
                     pfd_avg,
                     pfh,
                 ),

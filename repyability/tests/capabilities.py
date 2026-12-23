@@ -284,6 +284,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("SafetyFunction.sil", "SafetyFunction.safe_failure_fraction"),
             ),
             (
+                "Architectural constraints: the SIL that may be claimed",
+                ("SafetyFunction.architectural_constraints",),
+            ),
+            (
                 "Every result in one call, votes in series",
                 ("SafetyFunction.results", "SafetyFunction.series"),
             ),
