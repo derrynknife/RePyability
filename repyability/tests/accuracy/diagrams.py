@@ -40,6 +40,7 @@ from repyability.tests.accuracy.unrepaired import (
     area,
     by_shared_cause,
     drawn_times,
+    log_of,
     most_through,
     pieces,
     shared_shares,
@@ -139,8 +140,8 @@ def values(rng):
         yield Answer(
             SAID + "hf", lambda: s * rbd.hf(s), density[some] / works[some]
         )
-        hazard = np.where(fails < 0.5, -np.log1p(-fails), -np.log(works))
-        yield Answer(SAID + "Hf", lambda: rbd.Hf(s), hazard[some])
+        hazard = -log_of(works, fails)[some]
+        yield Answer(SAID + "Hf", lambda: rbd.Hf(s), hazard)
         more = drawn_times(rng, system.longest, len(s))
         yield Answer(
             SAID + "cs",

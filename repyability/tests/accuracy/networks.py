@@ -25,6 +25,7 @@ from repyability.tests.accuracy.unrepaired import (
     a_life,
     area,
     drawn_times,
+    log_of,
 )
 
 HOW = "every state of the links and nodes counted, each a formula"
@@ -158,8 +159,8 @@ def values(rng):
         yield Answer(
             SAID + "hf", lambda: s * network.hf(s), density[some] / works[some]
         )
-        hazard = np.where(fails < 0.5, -np.log1p(-fails), -np.log(works))
-        yield Answer(SAID + "Hf", lambda: network.Hf(s), hazard[some])
+        hazard = -log_of(works, fails)[some]
+        yield Answer(SAID + "Hf", lambda: network.Hf(s), hazard)
 
 
 @drawn(HOW)

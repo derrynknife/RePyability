@@ -623,6 +623,13 @@ def shared_shares(kind, numbers, size) -> List[float]:
     return [t / math.comb(size - 1, k) for k, t in enumerate(taken)]
 
 
+def log_of(p, q):
+    """The log of a chance ``p``, from it or from the rest ``q``, whichever
+    is the smaller."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(np.real(q) < 0.5, np.log1p(-q), np.log(p))
+
+
 def by_shared_cause(members, shares, p, q, how) -> Dict[frozenset, Any]:
     """The chance of each set of alike ``members`` having failed, each with
     a chance ``p`` of working and ``q`` of having failed that its causes
@@ -636,9 +643,9 @@ def by_shared_cause(members, shares, p, q, how) -> Dict[frozenset, Any]:
         if shares[k - 1]
     ]
     if how == "rate":
-        used = np.where(np.real(q) < 0.5, np.log1p(-q), np.log(p))
+        whole = log_of(p, q)
         return together(
-            (some, np.exp(share * used), -np.expm1(share * used))
+            (some, np.exp(share * whole), -np.expm1(share * whole))
             for some, share in sets
         )
     if how == "independent":
