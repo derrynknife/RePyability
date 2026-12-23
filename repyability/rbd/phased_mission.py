@@ -66,6 +66,7 @@ from repyability.rbd import (
     _mission_chain,
     _mission_repairs,
     _mission_runs,
+    _mission_uncertainty,
 )
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import bdd, modular, routes
@@ -91,10 +92,15 @@ from repyability.rbd._mission_settings import (
     settings_to_dict,
 )
 from repyability.rbd._ordered_bdd import FALSE, TRUE, OrderedBDD
-from repyability.rbd._units import diagram_unit
+from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.ccf import as_groups
 from repyability.rbd.rbd import Pairs
-from repyability.rbd.results import ConfidenceInterval, ImportanceTable
+from repyability.rbd.results import (
+    ConfidenceInterval,
+    ImportanceTable,
+    UncertaintyImportance,
+    UncertaintyResult,
+)
 from repyability.rbd.shannon import (
     _plan_rows,
     replay,
@@ -2913,20 +2919,28 @@ class PhasedMission:
         if not np.all((0.0 < shares) & (shares < 100.0)):
             raise ValueError("x must be a percentage in (0, 100).")
         self._require_lifetime("B-life")
-        targets = 1.0 - shares / 100.0
+        out = self._first_below(1.0 - shares / 100.0)
+        if np.any(np.isinf(out)):
+            raise ValueError(
+                f"x must be at most the share of missions that fail, "
+                f"{100.0 * float(np.sum(self._phase_failures())):.6g}%, got "
+                f"{x!r}: more never fail."
+            )
+        return float(out) if out.ndim == 0 else out
+
+    def _first_below(self, targets: np.ndarray) -> np.ndarray:
+        """The first mission time at which the exact reliability is each
+        of ``targets`` or less: ``inf`` for one below the reliability at
+        the mission's end."""
         starts = np.asarray(self._starts())
         # The reliability at each phase's start (after any step there),
         # and at its end, the phase whole.
         at_start = np.ravel(self._exact_over_time(starts))
         through = 1.0 - np.cumsum(self._phase_failures())
-        if np.any(targets < through[-1]):
-            raise ValueError(
-                f"x must be at most the share of missions that fail, "
-                f"{100.0 * (1.0 - through[-1]):.6g}%, got {x!r}: more "
-                "never fail."
-            )
 
         def life(target: float) -> float:
+            if target < through[-1]:
+                return math.inf
             for j, phase in enumerate(self.phases):
                 start = float(starts[j])
                 if at_start[j] <= target:
@@ -2947,8 +2961,7 @@ class PhasedMission:
             return self.duration  # reached at the end (rounding)
 
         out = np.array([life(float(target)) for target in targets.ravel()])
-        out = out.reshape(targets.shape)
-        return float(out) if out.ndim == 0 else out
+        return out.reshape(targets.shape)
 
     def mean_time_to_failure(self) -> float:
         """The mean time to failure of the missions that fail: ``E[T | T
@@ -2998,11 +3011,19 @@ class PhasedMission:
         True
         """
         self._require_lifetime("mean time to failure")
-        _, failing = self._exact(len(self.phases))
-        if failing <= 0.0:
+        found = self._mean_failure()
+        if math.isnan(found):
             raise ValueError(
                 "The mission cannot fail, so it has no time to failure."
             )
+        return found
+
+    def _mean_failure(self) -> float:
+        """The exact mean time to failure of the missions that fail; nan
+        for a mission that cannot fail."""
+        _, failing = self._exact(len(self.phases))
+        if failing <= 0.0:
+            return math.nan
         return _measures.mean_given_failure(
             self.duration, self._time_failed(), failing
         )
@@ -3593,6 +3614,515 @@ class PhasedMission:
         theirs = _mission_runs.keyed(other, mc_samples, key).phase == count[1]
         return _paired.simulated(
             ours.astype(float) - theirs.astype(float), confidence, clip=1.0
+        )
+
+    # ------------------------------------------------------------------
+    # Uncertain lives
+    # ------------------------------------------------------------------
+
+    def sf_uncertainty(
+        self,
+        x=None,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the mission's reliability is: its range over plausible
+        lives of the blocks (parameter uncertainty).
+
+        A block's life is estimated from data, so its parameters are
+        uncertain: *epistemic* uncertainty, about what the life is, as
+        opposed to the chance of failing that it describes. Each of the
+        ``n_draws`` draws gives every uncertain block a plausible life
+        (and a repaired one a plausible repair time) for the whole
+        mission, whose reliability is then worked out exactly, as
+        ``reliability`` works it out. The spread of the draws, and its
+        percentiles (``interval``), say how well the reliability is
+        known.
+
+        ``uncertainty`` maps an input to its uncertainty, as for a
+        repairable diagram. An input is a block; a tuple of blocks of one
+        population, holding one model, which each draw gives them alike;
+        a common-cause group (the [`CCFGroup`][repyability.CCFGroup]
+        itself, for its model); or ``(block, phase)``, for the model a
+        phase gives a block of its own (``BlockSetting``'s ``model``).
+        Its uncertainty is
+
+        - ``"fit"``: each of its models that is a surpyval fit is drawn
+          from the fit's parameter covariance, or from a Bayesian fit's
+          posterior, as
+          [`NonRepairableRBD.sf_uncertainty`][repyability.NonRepairableRBD.sf_uncertainty]
+          describes;
+        - ``{parameter: distribution}`` over its life's parameters, or a
+          list of lives (refits to resampled data, say), drawn with
+          replacement;
+        - ``{"reliability": ..., "repairability": ...}``: one of these for
+          a repaired block's life, its repair, or both.
+
+        See the [phased missions guide](../guide/phased-missions.md).
+
+        Parameters
+        ----------
+        x : float or array_like, optional
+            Mission times, from 0 to the duration, for the range of
+            ``reliability_over_time`` at each. By default the whole
+            mission.
+        uncertainty : dict, optional
+            ``{block, tuple of blocks, (block, phase) or CCFGroup:
+            uncertainty}`` (see above); the others keep their models. By
+            default, every model that is a surpyval fit is drawn as
+            ``"fit"``, once for all the blocks that hold it, and for a
+            common-cause group's members together.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seed for the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default) draws with pseudo-random numbers;
+            ``"sobol"`` from the points of a scrambled Sobol sequence,
+            which cover the parameters more evenly and shrink the error of
+            the summaries for the same number of draws.
+
+        Returns
+        -------
+        UncertaintyResult
+            The reliability of every draw (``samples``), the ``nominal``
+            value with the blocks' own models, summaries (``mean``,
+            ``median``, ``std``, ``percentile``, ``interval``), and what
+            the band is (``band``: a confidence band from fits, a credible
+            one from Bayesian fits, or mixed).
+
+        Raises
+        ------
+        ValueError
+            If a time is not from 0 to the duration; if ``uncertainty``
+            names an unknown block, or one twice, blocks of a population
+            with different models, or a common-cause group's members
+            apart; if none is given and no model is a fit
+            (``routes.Refused``); if a model's uncertainty cannot be
+            drawn; or if ``n_draws`` or ``sampling`` is invalid.
+        NotImplementedError
+            If the mission's reliability is only simulated (a block on
+            standby or repaired whose life is not exponential, say), or
+            its decision diagram is too large.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 100 h, flown out
+        and back: ``R = exp(-20 rate)``, the rate known to ``1 /
+        sqrt(40)`` of itself on a log scale.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> result = mission.sf_uncertainty(sampling="sobol", seed=0)
+        >>> round(result.nominal, 4), result.band
+        (0.8187, 'confidence')
+        >>> [round(end, 2) for end in result.interval(0.9)]
+        [0.77, 0.86]
+        >>> rates = 0.01 * np.exp(np.array([1.645, -1.645]) / 40**0.5)
+        >>> np.round(np.exp(-20 * rates), 2).tolist()  # in closed form
+        [0.77, 0.86]
+        """
+        return _mission_uncertainty.mission_range(
+            self, "sf", x, uncertainty, n_draws, seed, sampling
+        )
+
+    def phase_failure_probabilities_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> Dict[Hashable, UncertaintyResult]:
+        """How sure each phase's part of the mission's failures is: the
+        range of the probability that the mission fails in each phase
+        (``phase_failure_probabilities``) over plausible lives of the
+        blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them (the same draws, for the same seed).
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        dict
+            ``{phase name: UncertaintyResult}``, in order. A draw's
+            values add up to its mission's unreliability.
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A unit fitted to 40 failures at a mean life of 100 h, for two
+        phases of 10 h: the second fails the mission a little less often,
+        having to be reached.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> ranges = mission.phase_failure_probabilities_uncertainty(
+        ...     sampling="sobol", seed=0
+        ... )
+        >>> {name: round(r.nominal, 3) for name, r in ranges.items()}
+        {'out': 0.095, 'back': 0.086}
+        >>> [round(end, 2) for end in ranges["out"].interval(0.9)]
+        [0.07, 0.12]
+        """
+        whole = _mission_uncertainty.mission_range(
+            self,
+            "phase_failure_probabilities",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+        return {
+            phase.name: stamp_unit(
+                UncertaintyResult(
+                    whole.samples[:, j],
+                    float(whole.nominal[j]),
+                    n_draws,
+                    whole.band,
+                ),
+                self.unit,
+            )
+            for j, phase in enumerate(self.phases)
+        }
+
+    def bx_life_uncertainty(
+        self,
+        x,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the time by which ``x`` percent of missions have
+        failed is: the range of ``bx_life`` over plausible lives of the
+        blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them.
+
+        Parameters
+        ----------
+        x : float or array_like
+            The percentage failed (10 for the B10 life, not a fraction),
+            in (0, 100), or several.
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The mission time by which ``x`` percent have failed in every
+            draw: ``inf`` in a draw of which fewer ever fail.
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``, or as ``bx_life`` refuses the
+            mission itself.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 100 h, flown out
+        and back: ``R(t) = exp(-rate t)``, so the B10 life is ``-ln(0.9) /
+        rate``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> b10 = mission.bx_life_uncertainty(10, sampling="sobol", seed=0)
+        >>> round(b10.nominal, 1)
+        10.5
+        >>> [round(end) for end in b10.interval(0.9)]
+        [8, 14]
+        """
+        if x is None:
+            raise ValueError(
+                "x is required: the percentage failed (10 for the B10 life)."
+            )
+        return _mission_uncertainty.mission_range(
+            self, "bx_life", x, uncertainty, n_draws, seed, sampling
+        )
+
+    def mean_time_to_failure_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the mean time to failure of the missions that fail
+        is: the range of ``mean_time_to_failure`` over plausible lives of
+        the blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them.
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The mean time to failure of every draw's missions that fail:
+            ``nan`` for a draw that cannot fail, which the summaries leave
+            out (``undefined`` counts them).
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``, or if the mission itself cannot
+            fail.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A unit that wears out, fitted to 40 failures at 30 hours or so,
+        flown for 20: the missions that fail do so late, the later the
+        steeper its wear.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> unit = surv.Weibull.fit(
+        ...     30 * (-np.log(1 - (np.arange(40) + 0.5) / 40)) ** 0.5
+        ... )
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> mean = mission.mean_time_to_failure_uncertainty(
+        ...     sampling="sobol", seed=0
+        ... )
+        >>> round(mean.nominal, 1)
+        12.8
+        >>> [round(end, 1) for end in mean.interval(0.9)]
+        [11.7, 13.9]
+        """
+        return _mission_uncertainty.mission_range(
+            self,
+            "mean_time_to_failure",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
+    def expected_mission_time_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the expected time the mission runs, to its failure or
+        its end, is: the range of ``expected_mission_time`` over plausible
+        lives of the blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them.
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The expected mission time of every draw.
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 100 h, for 20 h:
+        ``(1 - exp(-20 rate)) / rate``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> time = mission.expected_mission_time_uncertainty(
+        ...     sampling="sobol", seed=0
+        ... )
+        >>> round(time.nominal, 1)
+        18.1
+        >>> [round(end, 1) for end in time.interval(0.9)]
+        [17.6, 18.5]
+        """
+        return _mission_uncertainty.mission_range(
+            self,
+            "expected_mission_time",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
+    def uncertainty_importance(
+        self,
+        x=None,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        of: str = "sf",
+        method: str = "delta",
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+        rel_step: float = 1e-4,
+    ) -> UncertaintyImportance:
+        """Whose uncertain life makes the mission's reliability uncertain:
+        each uncertain input's share of its variance over the lives'
+        uncertainty, the inputs as for
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty].
+
+        In the guide's Greeks it is *vega* (see [Sensitivities: the
+        Greeks](../guide/greeks.md)): the block with the largest share is
+        the one whose data would narrow the range the most.
+
+        ``method="delta"`` (the default) linearises the quantity in the
+        inputs' parameters: ``Var(Q) ~ sum_k g_k^T Sigma_k g_k``, ``g_k``
+        its derivatives in input ``k``'s parameters (the levers of
+        ``parameter_sensitivity``, a population's summed over its blocks,
+        which move together) and ``Sigma_k`` their covariance (a fit's
+        ``covariance()``, or the variances of the distributions given).
+        The inputs are independent, so the shares add up to 1. A list of
+        lives has no parameters to move, a Bayesian fit no one value of
+        them, and a regression's coefficients and a phase's own model of a
+        block are no levers: they need ``method="sobol"``. So does a B-life
+        that sits on a phase's start (see ``bx_life``): a small change of
+        the lives does not move it, so by the delta method it has no
+        variance, and its shares are ``nan``.
+
+        ``method="sobol"`` draws the inputs as ``sf_uncertainty`` does and
+        estimates the first-order and total Sobol indices (Jansen's
+        estimators) from ``n_draws`` draws of two independent sets and one
+        more set for each input, ``n_draws * (inputs + 2)`` missions in
+        all, at the cost of sampling error, which ``sampling="sobol"``
+        shrinks.
+
+        Parameters
+        ----------
+        x : float or array_like, optional
+            For ``of="sf"``, mission times (by default the whole mission);
+            for ``"bx_life"``, the percentage failed; none for the means.
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        of : str, optional
+            The quantity: ``"sf"`` (the default), ``"bx_life"``,
+            ``"mean_time_to_failure"`` or ``"expected_mission_time"``.
+        method : str, optional
+            ``"delta"`` (the default) or ``"sobol"``.
+        n_draws : int, optional
+            With ``method="sobol"``, the draws of each set, by default
+            1000.
+        seed : int, optional
+            With ``method="sobol"``, the seed of the draws.
+        sampling : str, optional
+            With ``method="sobol"``, ``"random"`` (the default) or
+            ``"sobol"``, as for ``sf_uncertainty``.
+        rel_step : float, optional
+            With ``method="delta"``, the relative step of the
+            derivatives, by default 1e-4.
+
+        Returns
+        -------
+        UncertaintyImportance
+            The ``method``, the quantity's ``variance``, and each input's
+            ``first_order`` and ``total`` shares, by the key it was given
+            under: floats, or arrays for an array ``x``.
+
+        Raises
+        ------
+        ValueError
+            For an unknown ``of`` or ``method``, an ``x`` the quantity
+            does not take, an input the delta method cannot move, or as
+            ``sf_uncertainty`` and the quantity's own method do.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A pump fitted to 10 failures in series with a valve fitted to 40
+        of the same life: each variance of a rate is the rate squared over
+        the number of failures, so the pump makes four fifths of it.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> def fitted(n):
+        ...     u = (np.arange(n) + 0.5) / n
+        ...     life = -np.log(1 - u)
+        ...     return surv.Exponential.fit(100 * life / life.mean())
+        >>> line = NonRepairableRBD(
+        ...     [("s", "pump"), ("pump", "valve"), ("valve", "t")],
+        ...     {"pump": fitted(10), "valve": fitted(40)},
+        ... )
+        >>> mission = PhasedMission([("out", 5.0, line), ("back", 5.0, line)])
+        >>> parts = mission.uncertainty_importance()
+        >>> {n: round(s, 3) for n, s in parts.first_order.items()}
+        {'pump': 0.8, 'valve': 0.2}
+        """
+        return _mission_uncertainty.uncertainty_importance(
+            self,
+            x,
+            uncertainty,
+            of=of,
+            method=method,
+            n_draws=n_draws,
+            seed=seed,
+            sampling=sampling,
+            rel_step=rel_step,
         )
 
     # ------------------------------------------------------------------
@@ -4385,6 +4915,46 @@ class PhasedMission:
                 "The Birnbaum importance with each other component's phase "
                 "of failure (or none) equally likely, through the mission's "
                 "decision diagram; no failure model is used.",
+            )
+        )
+        # The lives' uncertainty: each draw's mission worked out as its
+        # own, so refused where that is refused or simulated.
+        refused = r.refusal(lambda: _mission_uncertainty.of_mission(self))
+        ranged, varied = (
+            ("", "")
+            if refused
+            else _mission_uncertainty.route_notes(
+                _mission_uncertainty.of_mission(self)
+            )
+        )
+        for name in (
+            "sf",
+            "phase_failure_probabilities",
+            "bx_life",
+            "mean_time_to_failure",
+            "expected_mission_time",
+        ):
+            own = r.refused(refused) if refused else out[name]
+            out[f"{name}_uncertainty"] = (
+                own
+                if own.route == r.REFUSED
+                else r.AnalysisRoute(
+                    r.SIMULATED,
+                    "The blocks' models drawn from their uncertainty, and "
+                    f"each draw's mission's {name} worked out as its own "
+                    f"({own.route})." + ranged,
+                )
+            )
+        own = r.refused(refused) if refused else out["parameter_sensitivity"]
+        out["uncertainty_importance"] = (
+            own
+            if own.route == r.REFUSED
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                "The delta method: the exact reliability's differences in "
+                "each uncertain parameter, with the parameters' covariance "
+                "(method='sobol' estimates Sobol indices from draws "
+                "instead)." + varied,
             )
         )
         replay = r.refusal(lambda: _mission_runs.replayable(self))
