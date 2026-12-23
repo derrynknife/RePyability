@@ -247,6 +247,19 @@ def test_the_search_finds_the_cheapest(case):
     assert spend == pytest.approx(min(costs), rel=1e-12)
 
 
+def test_the_next_spare_is_the_one_waited_for_most_for_its_price():
+    # Any seven spares do. Waits of 8, 7 / 2, 6 / 3, 5 / 4, ... with 0, 1, 2,
+    # 3, ... held of a part put two of "a" before a "b" of three times its
+    # price, and so on.
+    def share(stock):
+        return 1.0 - 0.5 ** sum(stock.values())
+
+    found, _ = search(share, {"a": 1.0, "b": 3.0}, 0.99, 8)
+    path = [tuple(p.stock.values()) for p in found.cheapest(0).tried]
+    up = [(0, 0), (1, 0), (2, 0), (2, 1), (3, 1), (4, 1), (4, 2), (5, 2)]
+    assert path == up
+
+
 def test_few_tries_say_so():
     def share(stock):
         return 1.0 - 0.5 ** min(sum(stock.values()), 9)
