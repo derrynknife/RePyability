@@ -15,6 +15,7 @@ each element's part of the system's, and the inversion of the reliability
 for a B-life.
 """
 
+from inspect import signature
 from typing import (
     Any,
     Callable,
@@ -44,7 +45,7 @@ from repyability.rbd.helper_classes import (
     PerfectUnreliability,
     perfect_class,
 )
-from repyability.rbd.routes import EXACT
+from repyability.rbd.routes import EXACT, model_route
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
@@ -208,13 +209,24 @@ def _never_dense(model) -> bool:
     )
 
 
-def _own_density(model) -> bool:
-    """Whether a model's own failure density (``df``) is taken: a fit that
-    goes in steps has none, and some that surpyval gives lose their digits
-    (see ``density_by_differences``)."""
-    return callable(getattr(model, "df", None)) and not (
-        nonparametric(model) or density_by_differences(model)
-    )
+def _own_density(model, x: np.ndarray) -> Optional[np.ndarray]:
+    """A model's own failure density (its ``df``) at the times ``x``, or None
+    where it has none to take: a fit that goes in steps, one of surpyval's
+    that loses its digits (see ``density_by_differences``), a model with no
+    ``df``, and a group of units that may fail at one given instant, whose
+    refuses."""
+    if nonparametric(model) or density_by_differences(model):
+        return None
+    try:
+        # (Most give the share dead on arrival at 0, unless asked not to.)
+        apart = "continuous" in signature(model.df).parameters
+        with np.errstate(all="ignore"):
+            found = model.df(x, continuous=True) if apart else model.df(x)
+    except MODEL_ERRORS:
+        return None
+    # (surpyval's Bayesian fits give an infinite one as the largest number.)
+    out = np.asarray(found, dtype=float).reshape(x.shape)
+    return np.where(out == np.finfo(float).max, np.inf, out)
 
 
 def differenced(models: Mapping[Hashable, Any]) -> List[str]:
@@ -224,10 +236,14 @@ def differenced(models: Mapping[Hashable, Any]) -> List[str]:
     def exact(model) -> bool:
         if _never_dense(model):
             return True
-        # (A nested diagram's is as its own nodes' are.)
         routes = getattr(model, "analysis_routes", None)
-        return _own_density(model) and (
-            routes is None or routes()["df"].route == EXACT
+        if routes is not None:  # a nested diagram's is as its own nodes' are
+            return routes()["df"].route == EXACT
+        # (A life that is numerical gives its own, and may have to be worked
+        # out first: it is not asked.)
+        return (
+            model_route(model)[0] != EXACT
+            or _own_density(model, np.ones(1)) is not None
         )
 
     return sorted(str(name) for name in models if not exact(models[name]))
@@ -240,21 +256,8 @@ def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
     arrival is a probability at 0, not a density, and is left out."""
     if _never_dense(model):
         return np.zeros(x.shape)
-    if not _own_density(model):
-        return _slope(model, x, dx)
-    # (surpyval gives that share as the density at 0, unless it is asked not
-    # to; a Bayesian fit cannot be.)
-    of_surpyval = distribution_name(model) is not None
-    options = {"continuous": True} if of_surpyval else {}
-    try:
-        with np.errstate(all="ignore"):
-            found = np.asarray(model.df(x, **options), dtype=float)
-    except MODEL_ERRORS:
-        return _slope(model, x, dx)
-    found = found.reshape(x.shape)
-    if not of_surpyval and "f0" in getattr(model, "extras", ()):
-        found = np.where(x == 0.0, _slope(model, 0.0 * x, dx), found)
-    return found
+    found = _own_density(model, x)
+    return _slope(model, x, dx) if found is None else found
 
 
 def _slope(model, x: np.ndarray, dx: float) -> np.ndarray:

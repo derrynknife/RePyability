@@ -2107,7 +2107,7 @@ class Network:
         diagram's, so that a small density keeps its precision. A network
         of probabilities alone has a density of 0.
 
-        Where an element's model gives no density (a standby arrangement,
+        Where an element's model gives no density (a life at covariates,
         say), the element's is a finite difference of its probability of
         failing, over ``dx`` of the time (at 0, of its typical life) from
         ``x`` on, which assumes that it is smooth there. A non-parametric

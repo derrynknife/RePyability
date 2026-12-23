@@ -720,8 +720,7 @@ class Evaluation:
             for g, own, of, place in zip(owned, alone, outcomes, places):
                 for member, working in of[place].works.items():
                     slope = found.pop(member, 0.0)
-                    if member not in of[place].struck:
-                        add(self.groups[g], weight * own * working * slope)
+                    add(self.groups[g], weight * own * working * slope)
             for key, slope in found.items():
                 add(key, weight * slope)
         # Or a shared cause turns one outcome into another.

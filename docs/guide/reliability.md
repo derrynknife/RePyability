@@ -72,7 +72,7 @@ rbd.Hf(50)   # -> 0.1752     cumulative hazard H(t) = −ln R(t)
 `Hf` is exact, and so are `df` and `hf`: the density is each component's own,
 times the probability that the system waits for that component alone, added
 up, so a small one keeps its precision (where a component's model gives no
-density, a standby arrangement say, that component's is a finite difference
+density, a life at covariates say, that component's is a finite difference
 with relative step `dx`, by default `1e-6`). Units dead on arrival, and lives
 that are always the same length, fail with a probability at one instant, which
 is no part of a density. `hf` and `Hf` are infinite where the reliability has

@@ -4850,8 +4850,8 @@ class NonRepairableRBD(RBD):
 
         A probability of failing at one instant is not a density, and is
         left out: units dead on arrival, or a life that is always the same
-        length. Where a node's model gives no density (a standby
-        arrangement, say), the node's is a finite difference of its
+        length. Where a node's model gives no density (a life at
+        covariates, say), the node's is a finite difference of its
         probability of failing, over ``dx`` of the time (at 0, of its
         typical life) from ``x`` on, which assumes that it is smooth there.
 

@@ -2177,7 +2177,7 @@ class FaultTree:
         instant an event's life starts (its offset) it is the density just
         after. A tree of probabilities alone has a density of 0.
 
-        Where an event's model gives no density (a standby arrangement,
+        Where an event's model gives no density (a life at covariates,
         say), the event's is a finite difference of its probability, over
         ``dx`` of the time (at 0, of its typical life) from ``t`` on, which
         assumes that it is smooth there. A non-parametric fit goes in steps:

@@ -198,6 +198,65 @@ def test_a_share_dead_on_arrival_is_no_density(shape, right):
         assert system.df(0.0) == close(0.95 * 1e-3 * right, rel=1e-9)
 
 
+def test_as_a_bayesian_fit_begins():
+    # Two as likely: 1e-3 an hour with 10% dead on arrival, or 2e-3 with
+    # 30%. At 0 (0.9e-3 + 1.4e-3) / 2 an hour fail.
+    draws = surv.bayes.BayesianParametric.from_draws
+    names = ["failure_rate", "f0"]
+    fit = draws(surv.Exponential, [[1e-3, 0.1], [2e-3, 0.3]], names)
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": fit})
+    assert rbd.sf(0.0) == close(0.8, rel=1e-12)
+    assert rbd.df(0.0) == close(1.15e-3, rel=1e-12)
+    # Two of F(t) = c sqrt(t) as t falls to 0, c = (1/20 + 1/30) / 2, each
+    # at an infinite rate: beside each other, c^2 between them.
+    fit = draws(surv.Weibull, [[400.0, 0.5], [900.0, 0.5]])
+    pair = made("diagram", {"a": fit, "b": fit}, beside=True)
+    assert pair.df(0.0) == close((1 / 24) ** 2, rel=1e-6)
+
+
+@pytest.mark.parametrize("system", SYSTEMS)
+def test_two_beside_each_other_a_few_dead_on_arrival(system):
+    # The first to fail is dead on arrival, one in 10,000, and the other
+    # fails next: 2 f0 (1 - f0) / 1000 at 0, a tiny part of it, but the 5e-9
+    # an hour that the two would have a little later are much of a
+    # difference taken there.
+    unit = E([1e-3], f0=1e-4)
+    pair = made(system, {"a": unit, "b": unit}, beside=True)
+    right = 2.0 * 1e-4 * 0.9999 * 1e-3
+    assert pair.df(0.0) == close(right, rel=1e-12)
+    assert pair.hf(0.0) == close(right / (1.0 - 1e-8), rel=1e-12)
+
+
+@pytest.mark.parametrize("shape, right", [(0.5, np.inf), (1.0, 2.0), (1.5, 0)])
+def test_a_life_with_no_density_of_its_own_begins(shape, right):
+    # Two copies in line, whose first failure begins as a power of the time.
+    pair = RepeatedNode(W([1000.0, shape]), 2, "series")
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": pair})
+    assert rbd.df(0.0) == close(1e-3 * right, rel=1e-6)
+
+
+def test_a_group_of_units_gives_its_own():
+    # One of two that run together is dead on arrival (1 in 20) or both are,
+    # which is no part of the density of the pair, in the pair or beside it.
+    unit = E([1e-3], f0=0.05)
+    pair = StandbyModel([unit, unit], dormancy_factor=1.0)
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": pair})
+    t = np.array([0.0, 10.0, 3000.0])
+    alive = 0.95 * np.exp(-1e-3 * t)
+    right = 2e-3 * alive * (1.0 - alive)
+    np.testing.assert_allclose(rbd.df(t), right, rtol=1e-12)
+    # With one that always fails at 30 it may fail at that instant, and
+    # refuses: its chance of having failed is differenced.
+    fixed = surv.ExactEventTime.from_params([30.0])
+    mixed = StandbyModel([E([0.02]), fixed], dormancy_factor=1.0)
+    with pytest.raises(NotImplementedError, match="at one given instant"):
+        mixed.df(40.0)
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": mixed})
+    t = np.array([10.0, 30.0, 40.0])
+    right = 0.02 * np.exp(-0.02 * t) * (t >= 30.0)
+    np.testing.assert_allclose(rbd.df(t), right, rtol=1e-9)
+
+
 def test_a_life_that_ends_at_a_fixed_time():
     # One that fails at 30 beside one that fails at 0.02 an hour: nothing
     # until then, however near, and just after it all is up to the other. In
@@ -257,26 +316,41 @@ def test_which_densities_are_exact():
     # give is worked out by differences of its probability, and the route
     # says whose.
     unit, wear = W([1000.0, 1.5]), catalogue.wear()
-    spare = StandbyModel([unit, unit])
+    fixed = surv.ExactEventTime.from_params([30.0])
+    copies = RepeatedNode(unit, 2, "parallel")
     seen = surv.KaplanMeier.fit(np.arange(1.0, 11.0))
-    inner = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": spare})
+    inner = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": copies})
     whole = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
     exact = {
         "a unit": unit,
-        "a fixed life": surv.ExactEventTime.from_params([30.0]),
+        "a fixed life": fixed,
         "a diagram": whole,
+        "a group": StandbyModel([unit, unit], dormancy_factor=1.0),
     }
     for name, life in exact.items():
         for system in SYSTEMS:
             route = made(system, {"a": life, "b": unit}).analysis_routes()
             assert route["df"].route == route["hf"].route == "exact", name
-    differenced = {"spare": spare, "wear": wear, "a diagram": inner}
+    differenced = {
+        "copies": copies,
+        "wear": wear,
+        "a diagram": inner,
+        "one at 30": StandbyModel([unit, fixed], dormancy_factor=1.0),
+    }
     for name, life in differenced.items():
         for system in SYSTEMS:
             lives = {name: life, "unit": unit}
             route = made(system, lives).analysis_routes()["df"]
             assert route.route == "numerical"
             assert f"['{name}']" in route.reason
+    # A group's that is a numerical integral is its own too.
+    spare = StandbyModel([unit, unit])
+    for system in SYSTEMS:
+        lives = {"spare": spare, "unit": unit}
+        route = made(system, lives).analysis_routes()["df"]
+        assert route.route == "numerical"
+        assert route.nodes == ("spare",)
+        assert "differences" not in route.reason
     for system in ("tree", "network"):
         route = made(system, {"seen": seen, "unit": unit}).analysis_routes()
         assert route["df"].route == "numerical"
