@@ -454,12 +454,29 @@ def play(
     ``source``, and the ``places`` of ``draw_places`` (none needed where not
     given); the component ``held`` (if any) never failing (nor its
     switch)."""
-    count = len(mission.phases)
     state = started(lives, size, held)
     repairs = None
     if mission.repairability:
         assert source is not None
         repairs = _mission_repairs.Repairs(mission, state, source)
+    return play_from(mission, state, size, held, switches, repairs)
+
+
+def play_from(
+    mission,
+    state: State,
+    size: int,
+    held: Optional[Hashable] = None,
+    switches: Optional[Dict[Tuple[int, Hashable], np.ndarray]] = None,
+    repairs: Optional["_mission_repairs.Repairs"] = None,
+) -> Runs:
+    """The ``size`` missions whose blocks start in ``state``, which is
+    brought up to date in place: when they are over it holds each block
+    as the mission left it. A mission that fails is played on to its
+    planned end, its blocks as they were running, so that what one mission
+    leaves is what the next starts from (a programme's, see
+    ``_programme_play``)."""
+    count = len(mission.phases)
     phase_of = np.full(size, count)
     time_of = np.full(size, np.inf)
     started_in: Dict[Tuple[int, Hashable], np.ndarray] = {}

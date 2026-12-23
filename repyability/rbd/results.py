@@ -6910,3 +6910,224 @@ class CampaignStates(_ResultMapping):
             f"CampaignStates({self.method}; expected components failed at "
             f"the end of {_by_leg(self.legs, down)})"
         )
+
+
+@dataclass(frozen=True)
+class ProgrammeSpares(_ResultMapping):
+    """The units of each part a mission programme uses, by period, and how
+    much that can vary.
+
+    Returned by
+    [`MissionProgramme.spares_demand`][repyability.MissionProgramme.spares_demand],
+    worked out for every mission flown, and as the ``spares`` of
+    [`MissionProgramme.simulate`][repyability.MissionProgramme.simulate],
+    as the programme played out. Each value below is by part, and a number
+    where one horizon was asked for, an array by period where several
+    were.
+
+    Attributes
+    ----------
+    starts, ends : numpy.ndarray
+        The periods: each from its start up to its end. A mission's parts
+        count in the period it is due in.
+    used : dict
+        The expected number of units used, over the fleet.
+    failures : dict
+        Of those, the ones that replaced a failed unit.
+    planned : dict
+        Of those, the ones that a task replaced.
+    levels : tuple of float
+        The percentiles given, from 0 to 100.
+    percentiles : dict
+        The number used at each of ``levels`` (the least not exceeded with
+        at least that chance), by period then level.
+    demand : dict
+        The distribution of the number used, a
+        [`SparesDemand`][repyability.SparesDemand] (a list of them by
+        period): ``demand[part].stock(0.95)`` is how many cover the
+        period's use 95 times in 100, none coming back.
+    method : str
+        ``"exact"`` or ``"simulated"``.
+    standard_errors : dict or None
+        Simulated, the standard errors of ``"used"``, ``"failures"`` and
+        ``"planned"``, laid out as they are. None for exact values.
+    total : ProgrammeSpares or None
+        The periods together, as one horizon; None where one was asked
+        for. The percentiles of periods do not add up to its.
+    """
+
+    starts: np.ndarray
+    ends: np.ndarray
+    used: Dict[Hashable, Any]
+    failures: Dict[Hashable, Any]
+    planned: Dict[Hashable, Any]
+    levels: Tuple[float, ...]
+    percentiles: Dict[Hashable, np.ndarray]
+    demand: Dict[Hashable, Any]
+    method: str
+    standard_errors: Optional[Dict[str, Any]] = None
+    total: Optional["ProgrammeSpares"] = None
+
+    def __repr__(self) -> str:
+        whole = self if self.total is None else self.total
+        used = ", ".join(
+            f"{part!r} {float(value):.6g}"
+            for part, value in whole.used.items()
+        )
+        return (
+            f"ProgrammeSpares({self.method}; {len(self.ends)} period(s) to "
+            f"{self.ends[-1]:g}; expected use {used})"
+        )
+
+
+@dataclass(frozen=True)
+class ProgrammeResult(_ResultMapping):
+    """A mission programme as it plays out: the missions flown, completed
+    and lost, the fleet's fitness to fly, and the parts used, by period.
+
+    Returned by
+    [`MissionProgramme.simulate`][repyability.MissionProgramme.simulate].
+    Each value is the mean over the simulated programmes, with its
+    standard error in ``standard_errors``: a number where one horizon was
+    asked for, an array by period where several were. A mission counts in
+    the period it is due in.
+
+    Attributes
+    ----------
+    starts, ends : numpy.ndarray
+        The periods: each from its start up to its end.
+    demanded : int or numpy.ndarray
+        The missions that fall due.
+    flown : float or numpy.ndarray
+        Those that a member was ready to fly.
+    completed : float or numpy.ndarray
+        Those flown that succeeded.
+    aborted : float or numpy.ndarray
+        Those flown that failed.
+    not_flown : float or numpy.ndarray
+        Those lost, no member being ready.
+    flown_share : float or numpy.ndarray
+        ``flown`` over ``demanded``: the share of the demand met (NaN in a
+        period with none due).
+    completed_share : float or numpy.ndarray
+        ``completed`` over ``demanded``.
+    fit_share : float or numpy.ndarray
+        The share of the fleet's time that a member is fit to fly: flying,
+        or ready to, not being turned round, repaired, serviced or kept
+        waiting for a spare or a crew.
+    waiting_share : float or numpy.ndarray
+        The share of the fleet's time that a member is on the ground with
+        a spare still to come.
+    spares : ProgrammeSpares
+        The parts used.
+    fill_rates : dict
+        For each part with a lead time, the share of the units asked for
+        that were on the shelf (NaN where none was asked for).
+    backorders : dict
+        For each part with a lead time, how many units of it the fleet is
+        waiting for, on average over the time.
+    levels : tuple of float
+        The percentiles given, from 0 to 100.
+    flown_percentiles : numpy.ndarray
+        The number of missions flown at each of ``levels`` (the least not
+        exceeded with at least that chance), by period then level.
+    completed_percentiles : numpy.ndarray
+        The number completed at each of ``levels``.
+    standard_errors : dict
+        The standard error of each of the means above, by name (those of
+        ``"fill_rates"`` and ``"backorders"`` by part).
+    mc_samples : int
+        The programmes simulated.
+    total : ProgrammeResult or None
+        The periods together, as one horizon; None where one was asked
+        for.
+    """
+
+    starts: np.ndarray
+    ends: np.ndarray
+    demanded: Any
+    flown: Any
+    completed: Any
+    aborted: Any
+    not_flown: Any
+    flown_share: Any
+    completed_share: Any
+    fit_share: Any
+    waiting_share: Any
+    spares: ProgrammeSpares
+    fill_rates: Dict[Hashable, Any]
+    backorders: Dict[Hashable, Any]
+    levels: Tuple[float, ...]
+    flown_percentiles: np.ndarray
+    completed_percentiles: np.ndarray
+    standard_errors: Dict[str, Any]
+    mc_samples: int
+    total: Optional["ProgrammeResult"] = None
+
+    def __repr__(self) -> str:
+        whole = self if self.total is None else self.total
+        return (
+            f"ProgrammeResult({len(self.ends)} period(s) to "
+            f"{self.ends[-1]:g}; of {whole.demanded} missions, "
+            f"{whole.flown:.6g} flown ({whole.flown_share:.4g} +/- "
+            f"{whole.standard_errors['flown_share']:.2g}) and "
+            f"{whole.completed:.6g} completed; fit to fly "
+            f"{whole.fit_share:.4g} of the time; {self.mc_samples} "
+            "programmes)"
+        )
+
+
+@dataclass(frozen=True)
+class ProgrammeStock(_ResultMapping):
+    """The cheapest spares for a mission programme to meet a target.
+
+    Returned by
+    [`MissionProgramme.spares_stock`][repyability.MissionProgramme.spares_stock],
+    every stock tried being played out on the same simulated programmes.
+
+    Attributes
+    ----------
+    stock : dict
+        How many of each part with a lead time to hold.
+    spend : float
+        Their price: the number of spares, where no prices were given.
+    cheapest : bool
+        Whether every stock that costs less was tried or ruled out, so that
+        none meets the target on these programmes. False if the ``tries``
+        ran out first: a cheaper one may.
+    target : dict
+        What was asked for: ``{"flown": 0.95}``, say.
+    share : float
+        The share of it the stock gives.
+    standard_error : float
+        Its standard error. Within a few of these of the target, another
+        seed can find one spare more or fewer.
+    result : ProgrammeResult
+        The programme with the stock.
+    at_hand : ProgrammeResult
+        The programme with every part always at hand: what no stock can
+        better.
+    tried : list of dict
+        The stocks played with every part's number set, in turn, each with
+        its ``"stock"``, ``"spend"`` and ``"share"``.
+    """
+
+    stock: Dict[Hashable, int]
+    spend: float
+    cheapest: bool
+    target: Dict[str, float]
+    share: float
+    standard_error: float
+    result: ProgrammeResult
+    at_hand: ProgrammeResult
+    tried: List[Dict[str, Any]]
+
+    def __repr__(self) -> str:
+        ((of, target),) = self.target.items()
+        held = ", ".join(f"{part!r} {n}" for part, n in self.stock.items())
+        which = "the cheapest" if self.cheapest else "not proven the cheapest"
+        return (
+            f"ProgrammeStock({held}; {of} {self.share:.4g} +/- "
+            f"{self.standard_error:.2g} for a target of {target:g}; "
+            f"{which}; {len(self.tried)} stocks tried)"
+        )

@@ -99,6 +99,7 @@ nav:
       - Reliability of a system: guide/reliability.md
       - Phased missions: guide/phased-missions.md
       - Campaigns: guide/campaigns.md
+      - Mission programmes: guide/programmes.md
       - Networks: guide/networks.md
       - Importance measures: guide/importance.md
       - "Sensitivities: the Greeks": guide/greeks.md

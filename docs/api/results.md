@@ -16,6 +16,12 @@
 
 ::: repyability.CampaignStates
 
+::: repyability.ProgrammeSpares
+
+::: repyability.ProgrammeResult
+
+::: repyability.ProgrammeStock
+
 ::: repyability.MissionSummary
 
 ::: repyability.MissionPhaseSummary

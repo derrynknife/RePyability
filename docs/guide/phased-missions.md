@@ -73,7 +73,9 @@ alone = (
   [below](#repair-during-the-phases).
 - **Set elsewhere.** Repair between missions (a turnaround), and a stop
   between two phases, are a
-  [campaign](campaigns.md#repairs-between-missions)'s. A block on standby, a
+  [campaign](campaigns.md#repairs-between-missions)'s, and a mission that
+  falls due again and again for a fleet is a [programme](programmes.md)'s.
+  A block on standby, a
   block that cannot fail in a phase, a block's life model or
   covariates by phase, and a block used by
   [how many times a phase calls on it](#blocks-used-by-the-demand-not-by-the-hour)

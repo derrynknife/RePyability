@@ -15,7 +15,9 @@ mission, leg, campaign**:
   and whether it has failed, and the stock of spare parts.
 
 The same structure is a plant that runs a high-duty season and then a
-low-duty one.
+low-duty one. Where one mission falls due again and again, and is flown by
+whichever member is ready, with spares on order and work on the ground that
+takes time, take a [programme](programmes.md#a-campaign-or-a-programme).
 
 ## Legs and a campaign
 
@@ -448,10 +450,12 @@ yourself, and simulate a campaign of each to see how far its values move.
 
 ## Not modelled yet
 
-A crew shared by the members, repair times that vary, a sortie delayed until its repairs are done, resupply, stock at several
-places, a campaign that stops at a failed mission, k of the members
-needed, and clocks other than operating time (landings, starts). A leg's
-mission is one built from a diagram for each phase: one with blocks on
+A crew shared by the members, repair times that vary and resupply (a
+[programme](programmes.md) of one mission has these three), a sortie
+delayed until its repairs are done, stock at several places, a campaign
+that stops at a failed mission, k of the members needed, and clocks other
+than operating time (landings, starts). A leg's mission is one built from a
+diagram for each phase: one with blocks on
 standby or guaranteed, a block whose life changes by phase (a phase's
 own model or covariates), blocks used by how many times a phase calls on
 them (`demands`), repairs during its phases or common-cause groups is
