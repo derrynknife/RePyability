@@ -142,8 +142,11 @@ def settled_slope(
         if k == 0:
             done = moved <= least * first * whole
             slope, error = np.where(done, 0.0, slope), np.where(done, 0, error)
-        # A value moves less by a smaller step, but over a jump.
+        # A value moves less by a smaller step, but over a jump, which was
+        # in the slopes by the steps before, and may not have shown there.
         jumps = ~(moved <= was_moved / 2.0)
+        in_them = moved / (first * size * SMALLER ** (1 - k))
+        error = np.where(jumps & ~done, np.fmax(error, in_them), error)
         stuck = (two == was_two) & ~(surer | jumps | jumped)
         done |= (error <= SETTLED * abs(slope)) | stuck
         if k == 1 and (jumps & ~done).any():
@@ -189,7 +192,8 @@ def warn_undefined(report: Mapping, times=None, name: str = "x") -> None:
     )
     warnings.warn(
         f"There is no slope in {', '.join(lost)}, given as nan: smaller and "
-        f"smaller changes do not settle on one, {why} tornado() says what a "
-        "change of a size you choose does.",
+        f"smaller changes do not settle on one, {why} Or no value can be "
+        "worked out with it changed at all (with one more unit on standby, "
+        "say). tornado() says what a change of a size you choose does.",
         stacklevel=outside_level(),
     )

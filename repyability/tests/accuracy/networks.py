@@ -4,7 +4,7 @@ import functools
 import itertools
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -412,6 +412,28 @@ def tested(rng):
         )
     system = Mended(units, [], joined=joined)
     yield from over_time(system, repairable.drawn_times(rng, 20_000, 1)[1:])
+
+
+@drawn(CHAIN)
+def repaired_numbers_moved(rng):
+    """How far the connection moves with each number of each part: of its
+    life and its repair, and of the tests that find its hidden failures."""
+    system = some_units(rng, a_network(rng, most=4), 1)
+    if rng.random() < 0.4:
+        yield from repairable.moved(system, None, system.network())
+        return
+    if rng.random() < 0.5:
+        # All but one are tested, on a finer clock for how often they are.
+        every, units = int(rng.integers(100, 3000)) * 10_000, {}
+        for name, unit in system.units.items():
+            first = int(every * rng.uniform(0.1, 0.9))
+            plan = every, first, None, float(rng.uniform(0.5, 1)), 3
+            units[name] = replace(unit, tested=plan if units else None)
+        system = replace(system, units=units, step=1e-4)
+    times = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    plans = [u.tested[:2] for u in system.units.values() if u.tested]
+    few = repairable.clear_of(times, plans)
+    yield from repairable.moved(system, few, system.network())
 
 
 def some_capacities(rng, joined) -> Dict[str, float]:

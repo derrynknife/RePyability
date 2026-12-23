@@ -9851,7 +9851,8 @@ class RepairableRBD(RBD):
         coverage past 1, say). Where they settle on none the derivative is
         nan, with a warning that names the lever and the time: a test
         interval has no slope at the very time of a test, which any change
-        of it moves past.
+        of it moves past. So is that of a lever with which changed no value
+        can be worked out, as one more standby unit where only pairs can be.
 
         In the long run (the default) what is differenced is the exact
         long-run value, worked out as an unavailability so that a small one
@@ -9870,9 +9871,10 @@ class RepairableRBD(RBD):
         at each time (see ``birnbaum_importance``) times the slope of its
         own point availability, worked out on the component alone,
         and over a window the same averaged on the window's quadrature
-        points (but for a lever that moves its curve's breaks, an interval
-        or offset, differenced on the system). With limited repair crews
-        or common-cause groups the system itself is differenced.
+        points (but for a lever that moves its curve's breaks, an interval,
+        an offset or a fixed length of time, differenced on the system).
+        With limited repair crews or common-cause groups the system itself
+        is differenced.
 
         In the long run, a block replacement's or a test's interval of a
         component whose schedule shares a calendar with others' (other

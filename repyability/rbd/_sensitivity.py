@@ -87,10 +87,16 @@ from .markov_node import MarkovComponent
 
 #: What the sensitivities can be of.
 QUANTITIES = ("availability", "cost_rate")
-#: The maintenance options a lever moves, by spec key; those that move a
-#: curve's breaks are differenced on the system over a window.
+#: The maintenance options a lever moves, by spec key.
 _PREVENTIVE = ("interval", "threshold", "opportunity", "older_than")
 _INSPECTION = ("interval", "coverage", "offset")
+#: The levers of a plan's times are ``preventive.replace_at.0``, ..., and
+#: that of an upgrade's time this.
+_PLAN_TIME = "preventive.replace_at."
+_UPGRADE_TIME = "upgrade.at"
+#: The levers that move the times a curve breaks at: how often and when
+#: things are done, and how long a repair, a test or a replacement of a fixed
+#: length (``repairability.T``, ...) or its fixed delay takes.
 _MOVES_BREAKS = {
     "preventive.interval",
     "preventive.threshold",
@@ -98,24 +104,19 @@ _MOVES_BREAKS = {
     "preventive.older_than",
     "inspection.interval",
     "inspection.offset",
+    "repair_delay",
+    _UPGRADE_TIME,
 }
 
 
-#: The levers of a plan's times (``preventive.replace_at.0``, ...), which
-#: move its curve's breaks too.
-_PLAN_TIME = "preventive.replace_at."
-
-
-#: The lever of an upgrade's time, which moves its curve's breaks too.
-_UPGRADE_TIME = "upgrade.at"
-
-
 def _moves_breaks(name: str) -> bool:
-    """Whether the lever ``name`` moves its component's curve's breaks."""
+    """Whether the lever ``name`` moves the times that a curve breaks at,
+    which a window's quadrature has to follow: over a window it is
+    differenced on the system."""
     return (
         name in _MOVES_BREAKS
-        or name.startswith(_PLAN_TIME)
-        or name == _UPGRADE_TIME
+        or name.startswith((_PLAN_TIME, "shutdown."))
+        or name.endswith(".T")
     )
 
 

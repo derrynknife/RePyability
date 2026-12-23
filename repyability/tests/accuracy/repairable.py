@@ -3,9 +3,17 @@
 import functools
 from dataclasses import replace
 
+import mpmath
 import numpy as np
+import surpyval as surv
 
-from repyability.tests.accuracy.standard import SMALLEST, Answer, drawn
+from repyability import PerfectReliability, RepairableRBD
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.systems import Stages, System, Unit
 from repyability.tests.accuracy.unrepaired import slopes_beside
 
@@ -403,14 +411,16 @@ def priced(rng, system: System) -> System:
     return replace(system, prices=prices)
 
 
-def moved(system: System, times=None):
+def moved(system: System, times=None, network=None):
     """How a system's results move with each number of each unit, beside the
     chain's, in proportion, so the same in any unit: its unavailability at
     the ``times``, or, for one time, that over the window to it and its cost
-    per hour, or both in the long run for none. Each slope is held to a
-    hundredth of the value that it is a slope of at least."""
-    rbd, state = system.rbd(), system.state
+    per hour, or both in the long run for none; for a ``network`` of its
+    units, its unavailability alone. Each slope is held to a hundredth of
+    the value that it is a slope of at least."""
+    whose = system.rbd() if network is None else network
     last = 0 if times is None else int(np.max(times))
+    priced = network is None and not np.ndim(times)
 
     def down(state):
         return not system.working(state)
@@ -431,15 +441,15 @@ def moved(system: System, times=None):
         cost = system.spent(at.count)
         return np.r_[at.count("downtime"), cost] / (last * system.step)
 
-    asked: dict = {"of": ("availability", "cost_rate")}
-    results = ["window", "window cost_rate"]
-    if times is None:
-        results = ["long run", "long run cost_rate"]
-    elif np.ndim(times):
-        asked = {"x": np.asarray(times) * system.step, "state": state}
-        results = ["at times"]
+    asked: dict = {"of": ("availability", "cost_rate")} if priced else {}
+    if np.ndim(times):
+        asked["x"], when = np.asarray(times) * system.step, "at times"
+    elif times is not None:
+        asked["window"], when = last * system.step, "window"
     else:
-        asked |= {"window": last * system.step, "state": state}
+        when = "long run"
+    if times is not None and network is None:
+        asked["state"] = system.state
     slopes = system.slopes(values)
     right = np.array([*slopes.values()])
 
@@ -447,8 +457,8 @@ def moved(system: System, times=None):
     def given():
         """The package's, as ``values`` has them: of the unavailability, not
         of the availability."""
-        found = rbd.parameter_sensitivity(**asked)
-        found = found if "of" in asked else {"availability": found}
+        found = whose.parameter_sensitivity(**asked)
+        found = found if priced else {"availability": found}
         rows = []
         for unit, name in slopes:
             by = system.units[unit].numbers(system.step)[name].value
@@ -457,10 +467,12 @@ def moved(system: System, times=None):
         return np.array(rows)
 
     size = slopes_beside(right, values(system), 1e-2)
-    parts = [slice(None)] if len(results) == 1 else [0, 1]
-    for result, part in zip(results, parts):
+    parts = {when: 0, when + " cost_rate": 1} if priced else {when: 0}
+    if np.ndim(times):
+        parts = {when: slice(None)}
+    for result, part in parts.items():
         yield Answer(
-            f"RepairableRBD.parameter_sensitivity {result}",
+            f"{type(whose).__name__}.parameter_sensitivity {result}",
             lambda part=part: given()[:, part],
             right[:, part],
             size=size[:, part],
@@ -472,6 +484,15 @@ def asked_when(rng, times):
     run."""
     few = np.sort(rng.choice(times, 4, replace=False))
     return [few, int(times[-1]), None][rng.integers(3)]
+
+
+def clear_of(times, plans):
+    """The ``times`` that are not near a date of the ``plans``, each
+    ``(every, first)``: there a small move of either takes it past."""
+    for every, first in plans:
+        since = (times - first) % every / every
+        times = times[(since > 0.002) & (since < 0.998)]
+    return times
 
 
 @drawn(HOW)
@@ -532,10 +553,130 @@ def plans_moved(rng):
     if for_ever:
         yield from moved(system)
         return
-    # Up to 30 intervals on, not where a small move takes a date past.
-    times = every * rng.uniform(0.1, 30, 40)
-    for own, first in dates:
-        since = (times - first) % own / own
-        times = times[(since > 0.002) & (since < 0.998)]
-    few = np.sort(times[:4]).astype(int)
+    # Up to 30 intervals on.
+    few = np.sort(clear_of(every * rng.uniform(0.1, 30, 40), dates)[:4])
+    few = few.astype(int)
     yield from moved(system, few if rng.random() < 0.5 else int(few[-1]))
+
+
+@problem("closed forms, worked by hand")
+def many_tests_on():
+    """A unit tested every 100 h, up to eight hundred tests on. A failure
+    found is mended at once, so it is down for one since the last test
+    alone: with the chance ``1 - exp(-rate * (t - tests * every))``."""
+    rate, every = 1e-4, 100.0
+    t = np.array([50.0, 150.0, 1050.0, 5003.0, 5050.0, 10_003.0, 80_020.0])
+    tests, since = np.divmod(t, every)
+    lasts = np.exp(-rate * since)
+    unit = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": "instant",
+        "inspection": {"interval": every},
+    }
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": unit})
+    slopes = functools.cache(lambda: rbd.parameter_sensitivity(x=t)["a"])
+    said = "RepairableRBD.parameter_sensitivity many tests on"
+    yield Answer(
+        said, lambda: slopes()["inspection.interval"], tests * rate * lasts
+    )
+    yield Answer(
+        said, lambda: slopes()["reliability.failure_rate"], -since * lasts
+    )
+
+
+@problem("closed forms, worked by hand and differentiated by mpmath")
+def of_fixed_lengths():
+    """A window over one test and the repair after it, each of a fixed
+    length, which move the times that the unit goes down and comes back at.
+
+    A constant rate has no memory, so the unit starts as new after its test,
+    and after the repair that follows it if it had failed."""
+    names = {
+        "reliability.failure_rate": 1e-3,
+        "repairability.T": 5.0,
+        "inspection.interval": 100.0,
+        "inspection.duration.T": 2.0,
+    }
+    window, price, repair, lost = 170.0, 3.0, 40.0, 7.0
+
+    def answers(rate, mending, every, testing):
+        """The mean unavailability, and the cost per unit time."""
+
+        def failed(t):
+            return 1 - mpmath.exp(-rate * t)
+
+        def down(t):  # its integral, up to t from new
+            return t - failed(t) / rate
+
+        left, bad = window - every - testing, failed(every)
+        after = bad * (mending + down(left - mending)) + (1 - bad) * down(left)
+        whole = down(every) + testing + after
+        spent = price + bad * repair + lost * whole
+        return whole / window, spent / window
+
+    rate, mending, every, testing = names.values()
+    unit = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": surv.ExactEventTime.from_params([mending]),
+        "inspection": {
+            "interval": every,
+            "duration": surv.ExactEventTime.from_params([testing]),
+            "cost": price,
+        },
+        "repair_cost": repair,
+    }
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": unit}, downtime_cost_rate=lost)
+    of = "availability", "cost_rate"
+    given = functools.cache(
+        lambda: rbd.parameter_sensitivity(window=window, of=of)
+    )
+    said = "RepairableRBD.parameter_sensitivity of fixed lengths"
+    for q, quantity in enumerate(of):
+        for i, name in enumerate(names):
+            with mpmath.workdps(30):
+                turn = [int(i == j) for j in range(len(names))]
+                slope = mpmath.diff(
+                    lambda *v, q=q: answers(*v)[q],
+                    tuple(map(mpmath.mpf, names.values())),
+                    turn,
+                )
+            yield Answer(
+                f"{said} {quantity}",
+                lambda q=quantity, n=name: given()[q]["a"][n],
+                float(slope) * (1 if q else -1),
+            )
+
+
+@problem("what the answer does not turn on, by the guide's rules")
+def what_does_not_matter():
+    """A number that changes nothing has a slope of 0 itself: when the first
+    test is, in the long run; how often the later ones are and how long a
+    repair takes, before the first; and the numbers of a unit beside one that
+    never fails."""
+    tested = {
+        "reliability": surv.Weibull.from_params([900.0, 1.7]),
+        "repairability": surv.Weibull.from_params([20.0, 1.3]),
+        "inspection": {"interval": 100.0, "offset": 30.0},
+    }
+    one = RepairableRBD(SHAPES["one"][1], {"a": tested})
+    beside = RepairableRBD(
+        SHAPES["parallel"][1],
+        {"a": tested, "b": {"reliability": PerfectReliability}},
+    )
+    said, t = "RepairableRBD.parameter_sensitivity of nothing", [10.0, 25.0]
+    yield Answer(
+        said, lambda: one.parameter_sensitivity()["a"]["inspection.offset"], 0
+    )
+    early = functools.cache(lambda: one.parameter_sensitivity(x=t)["a"])
+    for name in "inspection.interval", "inspection.offset":
+        yield Answer(said, lambda name=name: early()[name], [0, 0])
+    for name in "repairability.alpha", "repairability.beta":
+        yield Answer(said, lambda name=name: early()[name], [0, 0])
+    for asked in {}, {"x": 500.0}, {"window": 500.0}:
+        yield Answer(
+            said,
+            lambda asked=asked: [
+                *beside.parameter_sensitivity(**asked)["a"].values()
+            ],
+            np.zeros(6),
+        )
