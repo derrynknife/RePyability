@@ -17,6 +17,7 @@ FAMILIES = (
     "chains",
     "design",
     "diagrams",
+    "dynamic",
     "event_trees",
     "fault_trees",
     "forecasts",

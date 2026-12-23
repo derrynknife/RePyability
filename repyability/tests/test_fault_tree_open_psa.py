@@ -912,11 +912,16 @@ REPAIRED = {
     for kind, tree in fault_tree_kinds().items()
     if tree.is_repairable
 }
-#: Those the format holds: not a common-cause group over repaired events,
-#: whose rates it splits (refused, see below).
-UNGROUPED = sorted(
-    kind for kind, tree in REPAIRED.items() if not tree.ccf_groups
+#: Those the format holds at a time: not a common-cause group over repaired
+#: events, whose rates it splits, nor dynamic gates or repair crews
+#: (refused, see below); and those it holds over time, which has no Markov
+#: component either.
+AT_A_TIME = sorted(
+    kind
+    for kind, tree in REPAIRED.items()
+    if not (tree.ccf_groups or tree.is_dynamic or tree.repair_crews)
 )
+OVER_TIME = [kind for kind in AT_A_TIME if "Markov" not in kind]
 #: Times between the tests of the catalogue's tested events (a value at a
 #: test is the one just after it, which a tool may give as the one before).
 TIMES = np.array([3.0, 39.5, 50.5, 77.0, 123.4, 301.0, 1234.5])
@@ -960,9 +965,19 @@ def test_the_repaired_catalogue_trees_are_exported_or_refused_by_event():
         "repaired, with a probability",
         "repaired, with a probability and a life",
         "repaired, common cause",
+        "repaired, dynamic",
+        "repaired, dynamic, other lives",
+        "repaired, one crew",
+        "repaired, Markov component",
     }
     for kind, tree in REPAIRED.items():
         if kind == "tested":
+            continue
+        if tree.is_dynamic or tree.repair_crews:
+            why = "no dynamic gates" if tree.is_dynamic else "no repair crews"
+            for t in (None, 40.0):
+                with pytest.raises(NotImplementedError, match=why):
+                    tree.to_open_psa(t)
             continue
         if tree.ccf_groups:
             with pytest.raises(
@@ -979,6 +994,8 @@ def test_the_repaired_catalogue_trees_are_exported_or_refused_by_event():
             match="Repaired event 'a': its life is a Weibull.*pass t",
         ):
             tree.to_open_psa()
+    with pytest.raises(NotImplementedError, match="event 'c' has no Open-PSA"):
+        exponential(REPAIRED["repaired, Markov component"]).to_open_psa()
 
 
 def exponential(tree: FaultTree) -> FaultTree:
@@ -987,7 +1004,8 @@ def exponential(tree: FaultTree) -> FaultTree:
     specs = {}
     for name, spec in tree.events.items():
         if not isinstance(spec, dict):
-            # A probability, or a life that is not repaired, as it is.
+            # A probability, a life that is not repaired, or a Markov
+            # component, as it is.
             specs[name] = spec
             continue
         spec = dict(spec)
@@ -998,7 +1016,7 @@ def exponential(tree: FaultTree) -> FaultTree:
     return FaultTree(tree.gates, specs, top=tree.top)
 
 
-@pytest.mark.parametrize("kind", UNGROUPED)
+@pytest.mark.parametrize("kind", OVER_TIME)
 def test_a_repaired_tree_reads_back_as_it_was_written(kind):
     tree = REPAIRED[kind]
     if kind != "tested":
@@ -1020,7 +1038,7 @@ def test_a_repaired_tree_reads_back_as_it_was_written(kind):
         assert '<bool value="false"/>' in document
 
 
-@pytest.mark.parametrize("kind", UNGROUPED)
+@pytest.mark.parametrize("kind", AT_A_TIME)
 def test_a_repaired_tree_at_a_time_is_its_events_unavailabilities(kind):
     tree = REPAIRED[kind]
     again = FaultTree.from_open_psa(tree.to_open_psa(t=40.0))

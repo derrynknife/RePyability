@@ -1958,6 +1958,9 @@ FAULT_TREE_CALLS = {
         )
     },
     "system_failure_frequency": lambda tree: tree.system_failure_frequency(),
+    "availability": lambda tree: tree.availability(
+        50.0, mc_samples=20, seed=1
+    ),
     "time_to_reliability": lambda tree: tree.time_to_reliability(0.5),
     "bx_life": lambda tree: tree.bx_life(10),
     "mean": lambda tree: tree.mean(),

@@ -452,7 +452,8 @@ class ChainCurve:
     a ``Uniformized`` chain whose vectors are, in each state, whether the
     group is up, the rate of its failures, that of its units' and whether
     it is down (its unavailability worked out as itself, #237); then, for
-    a Markov component, whether it is in each state it works in."""
+    a Markov component with capacities, whether it is in each state it
+    works in."""
 
     period = None
 
