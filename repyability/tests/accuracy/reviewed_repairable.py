@@ -835,6 +835,36 @@ def replacements_that_take_most_of_the_interval():
     yield from repairable.compared(system, [0, 500, 1250, 1500, 9000])
 
 
+@problem("closed form: a sum over the tests a unit is found up at")
+def a_guaranteed_life_tested():
+    """A unit guaranteed for 250 hours whose failures then come early, of a
+    Weibull life of shape 0.8, tested every 168 hours and renewed in no
+    time: how often it fails in the long run."""
+    safe, scale, shape, every = 250.0, 1000.0, 0.8, 168.0
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params(
+                    [scale, shape], gamma=safe
+                ),
+                "repairability": "instant",
+                "inspection": {"interval": every},
+            }
+        },
+    )
+    # A unit lasts a test more for each that finds it up.
+    ages = np.maximum(every * np.arange(1, 5000) - safe, 0.0)
+    often = 1 / (every * (1 + np.exp(-((ages / scale) ** shape)).sum()))
+    for method, right in (
+        ("system_failure_frequency", often),
+        ("mean_time_between_failures", 1 / often),
+    ):
+        yield Answer(SAID + method, getattr(rbd, method), right)
+    mean = safe + scale * math.gamma(1 + 1 / shape)
+    yield Answer(SAID + "mean_up_time", rbd.mean_up_time, mean)
+
+
 # The ends of the range.
 
 
