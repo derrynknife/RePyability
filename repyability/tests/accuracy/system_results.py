@@ -29,6 +29,7 @@ from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
     drawn,
+    often,
     problem,
 )
 from repyability.tests.accuracy.systems import Unit
@@ -1147,12 +1148,6 @@ def carried(name, given, diagram, part):
 # What the simulations say.
 
 RUNS = 300
-
-
-def often(count) -> bool:
-    """Whether so many events of a kind, expected over a run's simulations,
-    are enough for its standard error to say how far off it may be."""
-    return count >= 100
 
 
 @drawn(HOW + "; each estimate held to its own standard error")

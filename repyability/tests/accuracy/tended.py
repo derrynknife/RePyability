@@ -162,10 +162,15 @@ class Tended:
 
     def _between(self, low, high):
         """How much the life's hazard adds up to between two ages."""
-        lasts = self.life.lasts(low)
+        lasts, later = self.life.lasts(low), self.life.lasts(high)
+        by = self.life.failed(low)
         with np.errstate(divide="ignore", invalid="ignore"):
-            few = (self.life.failed(high) - self.life.failed(low)) / lasts
-            more = np.log(lasts) - np.log(self.life.lasts(high))
+            # (From the smaller chances of the two, which keep their digits.)
+            gone = np.where(
+                by < 0.5, self.life.failed(high) - by, lasts - later
+            )
+            few = gone / lasts
+            more = np.log(lasts) - np.log(later)
             return np.where(few < 0.5, -np.log1p(-np.minimum(few, 0.5)), more)
 
     def gone(self, y: float, i: int, stop: int, first: bool = False):

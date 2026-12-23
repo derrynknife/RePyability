@@ -1274,18 +1274,29 @@ def test_the_density_at_the_start():
         assert tree.hf(0.0) == pytest.approx(right)
 
 
+class OfItsProbabilities:
+    """A model by its probabilities alone: it gives no density."""
+
+    def __init__(self, model):
+        self.sf, self.ff = model.sf, model.ff
+
+
 def test_the_density_where_a_model_gives_none():
-    # A cold spare: the second of two exponential lives' ends, an event
-    # whose model gives no density of its own.
+    # A cold spare: the second of two exponential lives' ends. The group
+    # gives a density of its own; a model that gives none has differences.
     rate, t = 0.002, np.array([5.0, 400.0, 3000.0])
     unit = surv.Exponential.from_params([rate])
-    tree = FaultTree(
-        {"top": ("and", ["pair", "shut"])},
-        {"pair": StandbyModel([unit, unit]), "shut": 0.1},
-    )
+    pair = StandbyModel([unit, unit])
     density = 0.1 * rate**2 * t * np.exp(-rate * t)
-    np.testing.assert_allclose(tree.df(t), density, rtol=1e-6)
-    assert tree.analysis_routes()["df"].route == "numerical"
+    for model, route, rtol in (
+        (pair, "exact", 1e-13),
+        (OfItsProbabilities(pair), "numerical", 1e-6),
+    ):
+        tree = FaultTree(
+            {"top": ("and", ["pair", "shut"])}, {"pair": model, "shut": 0.1}
+        )
+        np.testing.assert_allclose(tree.df(t), density, rtol=rtol)
+        assert tree.analysis_routes()["df"].route == route
 
 
 def test_an_event_of_a_non_parametric_fit():

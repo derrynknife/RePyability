@@ -1615,13 +1615,15 @@ in `test_schedule_forecast.py`.
   old, with chance R(9,552) / R(5,200) = 40.4%, or a younger one, so
   its next failure comes sooner: worth **$37,126.84** on 1 December 2027,
   `cu E[exp(-r W)] / (1 - L)` (below), and 1.07^(-380 / 365.25) =
-  0.93203 of that today, **$34,603.31**. For ever, then,
-  **$37,486.05**, within **$8.24**: the weekly shifts put a moment of the
-  plan up to 30.8 h either side of the average pace, which can move the
-  long run by `exp(r_s 30.8 h) - 1` = 0.024% of it (the window's own
-  precision, $0.02, is in it too). An exponential part on a plan that
-  runs all the time has no such swing: `cu λ / r`, $64,781.08 for one
-  failure in 2,000 h at $1,000 and 7%, exactly.
+  0.93203 of that today, **$34,603.31** at the average pace. But the
+  running falls in the week's first days: from Wednesday 1 December on
+  it is worth 1.0000216 times as much, **$34,604.06**. For ever, then,
+  **$37,486.80**, within **$0.02**. An exponential part on a plan that
+  runs all the time has no such factor: `cu λ / r`, $64,781.08 for one
+  failure in 2,000 h at $1,000 and 7%, exactly. On a roster of 28 days on
+  and 28 off, 12 h a day, forecast from its first day for a year at 19%,
+  $100 a failure, it is worth **$634.09** for ever (its runs' discounted
+  hours, a sum over one cycle), and $636.40 at the average pace.
 - **How it is solved:** the window is UC-48's integral. Past it, a part
   run to failure is the first failure after the window's end, then a
   renewal from new: with `W` the operating time from the end `Y` to
@@ -1634,14 +1636,23 @@ in `test_schedule_forecast.py`.
   Gauss-Legendre on the cells between the ages needed and a quadrature
   past them; the integral against `dM` is summed on 2,048 cells and
   again on 1,024, the difference its error estimate, with twice `cu`
-  times `failures`' own error.
+  times `failures`' own error. That is at the average pace. When the
+  running falls (`_beyond.Duty`) comes in as one factor, `∫ exp(-r_s t)
+  dy` over the plan's cycle against the same at the average pace
+  (`Duty.factor`), which is all of it for failures that come evenly; what
+  the first 60 lives have over the long run's rate is summed over the
+  plan's own runs (`Duty.uneven`).
 - **Decisions (defaults):**
   - **A steady pace or nothing:** the plan past the window must be one
     part with no end and no season, with no part starting, and no
     specific part or outage, past the window; otherwise refused, saying
-    which. Its pace is the average over 28 years of it (as the dated
-    policies take one, `SPAN_YEARS`), and the most its moments stray from
-    that pace over them bounds what averaging moves (in the precision).
+    which. It is followed for a whole number of its rosters' and its
+    rules' own cycles, 28 years or more (and of 28 years, where a rule
+    goes by the month or the year), up to 224 years (`_beyond._cycle`):
+    28 years are not a whole number of 56-day cycles, and at 1% a year
+    that alone was 0.16% off. Where they come round together later than
+    that, the precision says how far it may be out, and a warning if that
+    is over 0.1%.
   - `G` is each age's discounted length (`_options._discounted_length`,
     to where the discount has fallen to `exp(-REACH)`) times its
     survival, never a difference: an old part of a falling hazard keeps
@@ -1654,7 +1665,8 @@ in `test_schedule_forecast.py`.
   - A discount above 0 is needed, net of any escalation (otherwise the
     costs add up without end); `for_ever` must be True or False; `eac_for_ever` is the present value times the
     continuous yearly rate, the steady cost a year for ever.
-- **Checks** (`test_schedule_for_ever.py`): the exponential on a plan of
+- **Checks** (`test_schedule_for_ever.py`, and `test_schedule_uneven_duty.py`
+  against sums over rosters' and night shifts' own runs): the exponential on a plan of
   all the time against `cu λ / r` (to 1e-6, its precision 0 but the
   grid's); the ring against a seeded simulation on the real shifts over
   300 years (within the precision and four standard errors); the
@@ -1677,25 +1689,24 @@ in `test_schedule_forecast.py`.
   $600 on 1 December and 1 June, `Recurrence.every(6, "months",
   "2026-12-01")`); 7% a year; the pump keeps its shifts.
 - **The answer, by hand:** without the task it is UC-87's ring for
-  ever, **$37,486.05**. With it: the window's $1,516.22 to $1,517.84
+  ever, **$37,486.80**. With it: the window's $1,516.22 to $1,517.84
   (UC-50), then, past 1 December 2027, a new ring at each 1 June and 1
   December for ever, $600 discounted from its date (a geometric-like sum
   over the dates, as `Task.long_run_value` sums them), and between two
   of them a new ring running 2,080 to 2,100 h at the pump's 4,174.29 h
   a year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
   undiscounted: about $724 every six months, some $21,700 for ever.
-  Worked out (below): **$21,693.30** with the task, against UC-87's
-  **$37,486.05** without, so the task is worth **$15,792.75** for ever,
-  within **$9.05** (mostly the shifts' swing about the average pace,
-  30.8 h, on both sides). An exponential part gains
+  Worked out (below): **$21,693.38** with the task, against UC-87's
+  **$37,486.80** without, so the task is worth **$15,793.42** for ever,
+  within **$0.16**. An exponential part gains
   nothing from a replacement, so its task is worth minus its own cost
   for ever: `-250 / (1 - 1.07^(-30 / 365.25))` = -$45,112 for $250 every
   30 days.
 - **How it is solved:** the window is UC-50's. Past it the task goes on
   by its own dates (`Task.due` to the date the discount has fallen to
   1e-12; the rest bounded by a replacement a day, in the precision),
-  each laid on the part's clock at the duty's average pace from the
-  window's end through the plan's own 28-year cycle (UC-87's), so each
+  each laid on the part's clock from the window's end through the plan's
+  own cycle (UC-87's), so each
   stretch is as long as the plan runs it (a stretch over a weekend of a
   weekday plan runs nothing). A planned replacement is discounted from
   its date's instant, exactly, as the window's are: `Task.due`'s dates
@@ -2176,12 +2187,16 @@ in `test_schedule_forecast.py`.
   cell's own failures from its middle on, solved for). Taking a cell's
   new bearings at its middle is right to the square of the step, so the
   whole is worked out on a grid and on one twice as fine, each number
-  taken from the two by Richardson's step (the failures at the coarse
-  grid's edges, its correction carried linearly between them onto the
-  finer grid's line: a count may fall between edges, and a period's
-  failures are not clipped at 0), and the grid halved until the two
-  agree to 1e-6 of the window's failures and of its finds, or as close
-  as the work limit allows. Their difference, in money, is in
+  taken from the two by Richardson's step, and the grid halved until the
+  two agree to 1e-6 of the window's failures and of its finds, or as
+  close as the work limit allows. A period may end inside a cell: the
+  failures by then are worked out as those by a cell's end are, the cell
+  cut short there, not read off a line across it, which gave one period
+  some of the next one's (so before the first round they are run to
+  failure's, and the round is worth nothing). Where many new bearings fail
+  soon after they are put in (a Weibull shape well under 1), the grid is
+  cut soon after each round too, at times that grow from it. The two
+  grids' difference, in money, is in
   `precision`, for the window's totals. Inside the window the two may be
   further apart than at its end (the grids' errors largely cancel by
   then), so a period has its own, `period_precision`: the range of their
@@ -2847,7 +2862,7 @@ in `test_schedule_forecast.py`.
   |---|---|---|---|---|---|---|---|
   | month | 11 | 0.18524 | $2,764.91 | $2,628.52 | 0.19570 | $24,796.07 | $23,569.29 |
   | 2 months | 5 | 0.45006 | **$4,387.14** | **$4,195.94** | 0.53393 | **$25,537.26** | **$24,287.35** |
-  | 3 months | 3 | 0.66486 | $3,409.45 | $3,260.03 | 0.90286 | $22,710.08 | $21,581.50 |
+  | 3 months | 3 | 0.66486 | $3,409.45 | $3,260.02 | 0.90286 | $22,710.08 | $21,581.50 |
   | 4 months | 2 | 0.81298 | $2,432.04 | $2,324.40 | 1.24822 | $19,365.75 | $18,388.89 |
   | 6 months | 1 | 0.98333 | $1,187.86 | $1,133.71 | 1.82676 | $13,223.39 | $12,540.05 |
 

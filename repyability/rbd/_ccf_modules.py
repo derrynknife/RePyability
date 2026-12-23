@@ -675,7 +675,8 @@ class Evaluation:
         is taken over a step, so a small one keeps its precision."""
         d = self.c.decomposition
         none = np.zeros(self.shape)
-        works, fails, found = none + 1.0, none, {}
+        works, fails = none + 1.0, none
+        found: Dict[Any, Any] = {}
         if not d.always_works:
             top = SYSTEM if d.root is None else d.root
             works, fails, found = self._slopes(top, {})

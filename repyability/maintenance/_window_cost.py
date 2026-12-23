@@ -97,7 +97,7 @@ each probability's share of the simulations.
 import math
 from collections import Counter
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from typing import (
     Any,
     Callable,
@@ -116,9 +116,10 @@ from repyability.maintenance._at_times import AtTimes, in_windows
 from repyability.maintenance._dead_on_arrival import (
     dead_share,
     or_one_more,
-    survival_in,
     with_dead,
+    working,
 )
+from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
@@ -469,7 +470,7 @@ class _Life:
 
     def __init__(self, part, age: float):
         self.part = part
-        self.sf = survival_in(part.reliability)
+        self.sf = partial(_survival_at, working(part.reliability))
         self.age = age
         self.base = float(np.ravel(self.sf(age))[0])
         if not self.base > 0.0:

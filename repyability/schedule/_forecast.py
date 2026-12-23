@@ -627,9 +627,10 @@ def failures_by_period(
         duty keeps a steady pace (``total`` then has ``"npv_beyond"``,
         ``"npv_for_ever"``, its ``"npv_precision_for_ever"`` and
         ``"eac_for_ever"``): the long run worked out from the window's
-        expected failures at the duty's average pace, its precision the
-        window's, the sums' error estimates and the bound on what the
-        duty's swing about that pace can move. By default False.
+        expected failures, each discounted from when the plan's own runs
+        bring it, its precision the window's and the sums' error estimates.
+        It warns if a plan whose cycles do not come round together may
+        move it by more than 0.1%. By default False.
 
     Returns
     -------
@@ -1312,29 +1313,24 @@ def _for_ever(
 
     assert npv is not None and discount is not None
     _, scale = usage.reading(unit)
-    pace, lag = _beyond.steady_pace(usage, meter, scale)
+    duty = _beyond.steady_duty(usage, meter, scale)
     per_second = _discount.continuous(discount) / _YEAR_SECONDS
     tail, error = _beyond.run_to_failure_beyond(
-        part, age, end, per_second / pace
+        part, age, end, per_second / duty.pace, duty
     )
     seconds = usage._end_s - usage._start_s
     at_end = math.exp(-per_second * seconds)
     beyond = at_end * tail
-    swing = math.expm1(per_second * lag)
     total["npv_beyond"] = beyond
     total["npv_for_ever"] = npv + beyond
-    total["npv_precision_for_ever"] = (
-        precision + at_end * error + beyond * swing
-    )
+    total["npv_precision_for_ever"] = precision + at_end * error
     total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
-    per_year = pace * _YEAR_SECONDS
+    per_year = duty.pace * _YEAR_SECONDS
     notes.append(
         f"For ever: past the forecast's end ({usage.end}) the duty keeps "
-        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
-        f"within {lag / 3600:.3g} h of that pace, which can move the long "
-        f"run by {swing:.2%} of it, in npv_precision_for_ever); run to "
-        "failure from the part as the window leaves it, discounted to the "
-        "forecast's start."
+        f"its pace, {per_year:,.4g} {unit} a year, each failure discounted "
+        "from when the plan's own runs bring it; run to failure from the "
+        "part as the window leaves it, discounted to the forecast's start."
     )
 
 

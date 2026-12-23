@@ -32,17 +32,29 @@ cell's new parts at its middle is right to the square of the step (for a
 life whose density is finite at 0; one with a Weibull shape under 1
 converges more slowly, and its precision says so): the
 whole is worked out on one grid and on one twice as fine, every number
-taken from the two by Richardson's step (``fine + (fine - coarse) / 3``)
-where both have it (the failures at the coarse edges, its correction
-carried linearly between them onto the fine grid's line), their
-difference the precision, the grid halved until that is within
+taken from the two by Richardson's step (``fine + (fine - coarse) / 3``),
+their difference the precision, the grid halved until that is within
 the tolerance, or as close as the work limit allows (``_two_grids``, the
 one driver of the dated models worked out on a grid).
 
-**Its work.** A cell's failures take a survival value for each part put
-in before it, and an inspection's finds one for each such part and each
-piece of its failure time, one more than the inspections within ``X``
-before it: inspections closer together than ``X`` multiply the work.
+**Between the grid's points** the failures by any time are worked out as
+those by a cell's end are, the cell cut short at that time (``_Pass.
+within``): each part put in before the cell fails in the piece of it with
+its own chance, exact at any time, and the cell's own are put in at the
+piece's middle. No line is drawn across a cell, on which a period that ends
+in one would give the next some of its failures, or take some of theirs
+(before the first inspection the failures are the part's run to failure).
+
+**Lives that often end soon** (a Weibull shape well under 1) put many of a
+cell's failures in the moment after a new part is, and those of what
+replaces them. After each inspection the grid is cut there too, at times
+that grow from it (``_soon``).
+
+**Its work.** A cell's failures take the chance that a life has ended by an
+age for each part put in before it, and an inspection's finds one for each
+such part and each piece of its failure time, one more than the inspections
+within ``X`` before it: inspections closer together than ``X`` multiply the
+work.
 ``_work`` counts it, and a window whose two first grids alone would pass
 ``MOST_WORK`` is refused, saying what to shorten. The halving stops, as
 it always has, where twice the last grid's edges, times that and the
@@ -50,11 +62,15 @@ inspections, would pass ``WORK`` of ``_two_grids``.
 """
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._dead_on_arrival import dead_share, survival_in
+from repyability.rbd._point_availability import _guaranteed
+
+from ._dead_on_arrival import dead_share, working
+from ._decisions import _failed_at, _survival_at
 from ._two_grids import (
     STEPS,
     TOLERANCE,
@@ -65,26 +81,63 @@ from ._two_grids import (
 
 #: The most inspections in a window.
 MAX_ROUNDS = 2000
-#: The most work (survival values) the first two grids may take,
+#: The most work (ages a life is asked about) the first two grids may take,
 #: half a minute's or more: past it the window is refused.
 MOST_WORK = 1.0e9
-#: The most survival values ``find`` takes at once (its memory).
+#: The most ages a life is asked about at once (the memory it takes).
 _BLOCK = 2_000_000
+#: The share of new parts that may fail in the first cell after they are
+#: put in, where many fail soon after, and the most quarters of a step
+#: looked for (``_soon``).
+_SOON = 0.02
+_QUARTERS = 60
 
 
 @dataclass(frozen=True)
 class _Pass:
-    """One grid's answer: the expected failures to each cell's edge, and
-    the chance each inspection finds a warning."""
+    """One grid's answer: the expected failures to each cell's edge, the
+    chance each inspection finds a warning, and ``within(cells, times)``,
+    the expected failures from the start of each of ``cells`` to each of
+    ``times``, in it."""
 
     edges: np.ndarray
     failed: np.ndarray  # cumulative, at the edges
     found: np.ndarray
+    within: Callable[[np.ndarray, np.ndarray], np.ndarray]
+
+    def with_dead(self, dead: float) -> "_Pass":
+        """With those dead on arrival, a chance ``dead`` each: each failure
+        of a part that worked is followed by those before the next that
+        works, counted with it."""
+        if not dead:
+            return self
+        works = 1.0 - dead
+        return _Pass(
+            self.edges,
+            self.failed / works,
+            self.found,
+            lambda cells, times: self.within(cells, times) / works,
+        )
 
     def failures(self, times: np.ndarray) -> np.ndarray:
-        """The expected failures from 0 to each of ``times``: linear
-        within each cell."""
-        return np.interp(times, self.edges, self.failed)
+        """The expected failures from 0 to each of ``times``: to the start
+        of the cell it is in and, in it, worked out as a whole cell's are
+        (its chances are exact to any time in it), not read off a line."""
+        cells = np.searchsorted(self.edges, times, side="left") - 1
+        failed = self.failed[cells + 1]
+        inside = np.flatnonzero(times != self.edges[cells + 1])
+        failed[inside] = self.failed[cells[inside]] + self.within(
+            cells[inside], times[inside]
+        )
+        return failed
+
+
+def _between(before, by) -> np.ndarray:
+    """The chance that a life ends between two ages, from the chances that it
+    has by each and that it has not: of the first where that is under a half,
+    as a small one keeps its digits, and of the second above."""
+    (failed, left), (failed_by, left_by) = before, by
+    return np.where(failed_by <= 0.5, failed_by - failed, left - left_by)
 
 
 class _Chances:
@@ -93,22 +146,22 @@ class _Chances:
     inspection finds its warning. (Its life is taken from new: a part in
     at the start, ``age`` old, takes ``1 / R(age)`` of either.)"""
 
-    def __init__(
-        self, survival: Callable, rounds: np.ndarray, pf: float, p: float
-    ):
-        self.survival, self.rounds = survival, rounds
+    def __init__(self, model, rounds: np.ndarray, pf: float, p: float):
+        self.model, self.rounds = model, rounds
         self.pf, self.p, self.q = pf, p, 1.0 - p
         # Each inspection plus ``pf``, the very numbers the cells are cut
         # at, so that which inspections a cell's failures met is decided
         # without rounding (``b - pf`` may miss an inspection by a bit).
         self.ends_of = rounds + pf
 
-    def R(self, x: np.ndarray) -> np.ndarray:
-        """The survival function of a new part."""
-        return self.survival(np.maximum(x, 0.0))
+    def lasts(self, ages: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The chances that a new part has failed by each of ``ages`` and
+        that it has not."""
+        ages = np.maximum(ages, 0.0)
+        return _failed_at(self.model, ages), _survival_at(self.model, ages)
 
     def fails(
-        self, met: int, a: float, b: float, s: np.ndarray, after: np.ndarray
+        self, met: int, a: float, b, s: np.ndarray, after: np.ndarray
     ) -> np.ndarray:
         """The chance each part fails in the cell ``(a, b]``, ``met``
         inspections at or before ``a``."""
@@ -116,12 +169,12 @@ class _Chances:
         # in), each missed.
         low = np.maximum(np.searchsorted(self.ends_of, b, side="left"), after)
         missed = np.maximum(met - low, 0)
-        return self.q**missed * (self.R(a - s) - self.R(b - s))
+        return self.q**missed * _between(self.lasts(a - s), self.lasts(b - s))
 
-    def fails_at_once(self, length: float) -> float:
+    def fails_at_once(self, length) -> np.ndarray:
         """The chance a part put in ``length`` before its cell's end fails
         in it."""
-        return 1.0 - float(self.R(np.array([length]))[0])
+        return _failed_at(self.model, length)
 
     def shows(self, k: int, s: np.ndarray, after: np.ndarray) -> np.ndarray:
         """The chance inspection ``k`` meets each part's warning, missed by
@@ -140,15 +193,15 @@ class _Chances:
         step = max(1, _BLOCK // (n + 2))
         for a0 in range(0, s.size, step):
             part = slice(a0, a0 + step)
-            alive = self.R(cuts[:, None] - s[None, part])
+            failed, left = self.lasts(cuts[:, None] - s[None, part])
             met = np.clip(
                 n - np.maximum(piece, after[None, part] - low), 0, None
             )
             met = np.minimum(met, n - piece)
             # Summed piece by piece, in order, whatever the block's width
             # (np.sum would pair them up in a narrow block).
-            terms = self.q**met * (alive[:-1] - alive[1:])
-            total[part] = np.cumsum(terms, axis=0)[-1]
+            ends = _between((failed[:-1], left[:-1]), (failed[1:], left[1:]))
+            total[part] = np.cumsum(self.q**met * ends, axis=0)[-1]
         return total
 
 
@@ -171,7 +224,7 @@ def _in_order(
 
 
 def _solve(
-    survival: Callable,
+    model,
     age: float,
     rounds: np.ndarray,
     window: float,
@@ -184,13 +237,12 @@ def _solve(
     """One grid's pass over the cells between ``edges`` (with every
     inspection and every inspection plus ``pf`` in the window among
     them); ``rounds`` the distinct inspection times in ``[0, window]``.
-    ``survival`` is of a part that works as it is put in, and a chance
-    ``dead`` that one does not: each that fails is then followed by those
-    dead before the next that works, counted with it. With ``once``, the
-    first failure ends it: no part is put in after one, and ``failed`` is the
-    chance that one that worked is the first to fail."""
-    chances = _Chances(survival, rounds, pf, p)
-    reached = float(survival(np.array([age]))[0])
+    ``model`` is the life of a part that works as it is put in, and a chance
+    ``dead`` that one does not. With ``once``, the first failure ends it: no
+    part is put in after one, and ``failed`` is the chance that one that
+    worked is the first to fail."""
+    chances = _Chances(model, rounds, pf, p)
+    reached = float(_survival_at(model, age))
     cells = edges.size - 1
     mids = 0.5 * (edges[:-1] + edges[1:])
     # The sources, in the order they come: the part in at the start, then
@@ -210,28 +262,50 @@ def _solve(
     count = 1
     found = np.zeros(rounds.size)
     failed = np.zeros(cells)
+    # How many sources, and how many inspections, come before each cell.
+    sources, met_by = np.zeros(cells, dtype=int), np.zeros(cells, dtype=int)
 
     def add(at: float, after: int, mass: float) -> None:
         nonlocal count
         starts[count], first[count], weight[count] = at, after, mass
         count += 1
 
+    def fail(j: int, times: np.ndarray) -> np.ndarray:
+        """The expected failures from the start of cell ``j`` to each of
+        ``times`` in it: of the parts put in before it, and of its own, put
+        in at the middle of what has passed of it."""
+        a, n = edges[j], sources[j]
+        chance = chances.fails(
+            met_by[j], a, times[:, None], starts[:n], first[:n]
+        )
+        each = np.einsum("ij,j->i", chance, weight[:n] * scale[:n])
+        if once:
+            return each
+        return each / (1.0 - chances.fails_at_once(times - 0.5 * (a + times)))
+
     for met, j in _in_order(rounds, edges):
-        s, after = starts[:count], first[:count]
-        w = weight[:count] * scale[:count]
         if j is None:
-            found[met] = p * float(np.dot(w, chances.shows(met, s, after)))
+            shows = chances.shows(met, starts[:count], first[:count])
+            w = weight[:count] * scale[:count]
+            found[met] = p * float(np.dot(w, shows))
             add(rounds[met], met + 1, found[met] * works)
             continue
-        a, b = edges[j], edges[j + 1]
-        failed[j] = float(np.dot(w, chances.fails(met, a, b, s, after)))
+        sources[j], met_by[j] = count, met
+        failed[j] = fail(j, edges[j + 1 : j + 2])[0]
         if not once:
-            # The cell's own new parts, from its middle on.
-            failed[j] /= 1.0 - chances.fails_at_once(b - mids[j])
             add(mids[j], met, failed[j])
-    if not once:
-        failed /= 1.0 - dead
-    return _Pass(edges, np.concatenate([[0.0], np.cumsum(failed)]), found)
+
+    def within(cells: np.ndarray, times: np.ndarray) -> np.ndarray:
+        each = np.empty(times.size)
+        for j in np.unique(cells):
+            here = np.flatnonzero(cells == j)
+            each[here] = fail(j, times[here])
+        return each
+
+    run = _Pass(
+        edges, np.concatenate([[0.0], np.cumsum(failed)]), found, within
+    )
+    return run if once else run.with_dead(dead)
 
 
 @dataclass(frozen=True)
@@ -245,13 +319,9 @@ class _Solved:
     def failures(self, times) -> np.ndarray:
         """The expected failures from 0 to each of ``times``."""
         times = np.clip(np.asarray(times, float), 0.0, self.window)
-        # Richardson's step where both grids have values, the coarse
-        # grid's edges (each a fine edge too), and its correction taken
-        # linearly between them onto the fine grid's line.
-        edges = self.coarse.edges
-        gap = (self.fine.failures(edges) - self.coarse.failed) / 3.0
-        both = self.fine.failures(times.ravel()) + np.interp(
-            times.ravel(), edges, gap
+        both = extrapolated(
+            self.fine.failures(times.ravel()),
+            self.coarse.failures(times.ravel()),
         )
         return both.reshape(times.shape)
 
@@ -277,11 +347,8 @@ class _Solved:
 
     @property
     def period_error(self) -> float:
-        """How far the failures in any period of the window can be out: at
-        every fine edge, the coarse grid's line read between its own, as
-        a period may end inside a cell. (A period that ends in the one
-        cell where a life starts to fail all but at once, a Weibull shape
-        well under 1 past its offset, may be out by up to twice this.)"""
+        """How far the failures in any period of the window can be out, from
+        the two grids at every fine edge."""
         coarse = self.coarse.failures(self.fine.edges)
         return period_gap(self.fine.failed, coarse)
 
@@ -298,6 +365,35 @@ class _Solved:
             failed * self.failures_error + finds,
             failed * self.period_error + finds,
         )
+
+
+def _soon(model, put_in: np.ndarray, window: float) -> np.ndarray:
+    """When the grid is cut besides, for the new parts ``put_in`` at known
+    times (increasing, one before 0 for the part in at the start): never, for
+    most lives. But where many new parts fail well within a step (a Weibull
+    or gamma shape well under 1; a mixture with a few that hardly last), what
+    replaces them fails as soon, all in the first cell of an even grid. So
+    after each time, from when a new part can first fail, there is a cut at a
+    step, at a quarter of it, a quarter of that and so on, to where next to
+    none have failed (``_SOON``): cells that grow with the time since."""
+    offset = _guaranteed(
+        partial(_failed_at, model),
+        (),
+        np.array([np.finfo(float).tiny, window]),
+    )
+    since = window / STEPS * 0.25 ** np.arange(_QUARTERS)
+    with np.errstate(divide="ignore"):
+        hazard = -np.log1p(-_failed_at(model, offset + since))
+    # (At random, a quarter of what comes in a time comes in its first
+    # quarter.)
+    many = (hazard[1:] > hazard[:-1] / 3.0) & (hazard[1:] > _SOON)
+    if not many.any():
+        return np.array([])
+    since = since[: np.flatnonzero(many)[-1] + 2]
+    if offset > since[-1]:
+        since = np.append(since, 0.0)
+    until = np.diff(np.append(put_in, np.inf))
+    return np.add.outer(put_in, offset + since)[np.less.outer(since, until).T]
 
 
 def _cuts(rounds: np.ndarray, window: float, pf: float, also=()):
@@ -319,15 +415,14 @@ def _edges(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
 
 
 def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
-    """The survival values a pass on the cells between ``edges`` takes:
-    each cell's at its two ends for the parts put in before it (the one
-    at the start, one at each inspection and each cell before it), and
-    one for its own, and each
-    inspection's for those parts and each piece of its failure time (one
-    more than the inspections within ``pf`` before it)."""
+    """The ages a pass on the cells between ``edges`` takes the life's
+    chances at: each cell's two ends for the parts put in before it (the one
+    at the start, one at each inspection and each cell before it), one for
+    its own, and each inspection's for those parts and each piece of its
+    failure time (one more than the inspections within ``pf`` before it)."""
     cells = edges.size - 1
     met = np.searchsorted(rounds, edges[:-1], side="right")
-    # Each part's survival at the cell's two ends, and the cell's own.
+    # Each part's age at the cell's two ends, and the cell's own.
     work = float(np.sum(3.0 + 2.0 * (np.arange(cells) + met)))
     k = np.arange(rounds.size)
     before = np.searchsorted(edges, rounds, side="right") - 1
@@ -336,7 +431,7 @@ def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
 
 
 def _grid(
-    survival: Callable,
+    model,
     ages: Sequence[float],
     rounds: np.ndarray,
     window: float,
@@ -355,7 +450,7 @@ def _grid(
             "on_condition."
         )
     for age in ages:
-        if not survival(np.array([age]))[0] > 0.0:
+        if not float(_survival_at(model, age)) > 0.0:
             raise ValueError(
                 f"The part has no chance of reaching age={age:g}: give the "
                 "age of a working part."
@@ -399,9 +494,9 @@ def _failed_by(
     ``times`` in the window, which so many of the inspections come
     ``before``. Exact, on the fewest cells: until the first failure every
     part is put in at the start or at an inspection, none within a cell."""
-    survival, dead = survival_in(model), dead_share(model)
-    cuts, _ = _grid(survival, [age], rounds, window, pf, times)
-    first = _solve(survival, age, rounds, window, pf, p, cuts, dead, once=True)
+    life, dead = working(model), dead_share(model)
+    cuts, _ = _grid(life, [age], rounds, window, pf, times)
+    first = _solve(life, age, rounds, window, pf, p, cuts, dead, once=True)
     if not dead:
         return first.failures(times)
     # Or one put in dead, new at the start or at an inspection.
@@ -422,9 +517,9 @@ def _inspected(
     inspected at ``rounds`` (distinct, increasing, in ``[0, window]``)
     for a warning ``pf`` before a failure, found with chance ``p``."""
     rounds = np.asarray(rounds, float)
-
-    survival, dead = survival_in(model), dead_share(model)
-    cuts, counts = _grid(survival, [age], rounds, window, pf)
+    life, dead = working(model), dead_share(model)
+    soon = _soon(life, np.append(-age, rounds), window)
+    cuts, counts = _grid(life, [age], rounds, window, pf, soon)
 
     def halving(steps: np.ndarray) -> float:
         # The halving stops as it always has (UC-90's numbers are as
@@ -435,7 +530,7 @@ def _inspected(
 
     return solved(
         lambda steps: _solve(
-            survival, age, rounds, window, pf, p, _edges(cuts, steps), dead
+            life, age, rounds, window, pf, p, _edges(cuts, steps), dead
         ),
         counts,
         window,

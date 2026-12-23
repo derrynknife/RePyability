@@ -6,7 +6,7 @@ on average, whatever else happens; and the part that stays in has the life
 given that it worked as it was put in, ``R(x) / R(0)``.
 
 What follows a part from when it is put in is then worked out for those that
-work (``survival_in``, ``hazard_in``), and the dead ones are added at each
+work (``working``, ``hazard_in``), and the dead ones are added at each
 instant a part is put in: at the start for a new part, and at each failure
 and each planned replacement.
 """
@@ -33,16 +33,26 @@ def dead_first(model) -> float:
     return dead / (1.0 - dead)
 
 
-def survival_in(model) -> Callable[..., np.ndarray]:
-    """The survival function of a part that worked as it was put in."""
-    works = 1.0 - dead_share(model)
+class _Working:
+    """The life of a part that worked as it was put in, of a ``model`` some
+    of whose parts, ``dead``, do not."""
 
-    def survival(x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        lasts = np.asarray(model.sf(x), dtype=float).reshape(x.shape)
-        return lasts if works == 1.0 else lasts / works
+    def __init__(self, model, dead: float):
+        self.model, self.dead = model, dead
 
-    return survival
+    def sf(self, x) -> np.ndarray:
+        return np.asarray(self.model.sf(x), dtype=float) / (1.0 - self.dead)
+
+    def ff(self, x) -> np.ndarray:
+        failed = np.asarray(self.model.ff(x), dtype=float) - self.dead
+        return np.maximum(failed, 0.0) / (1.0 - self.dead)
+
+
+def working(model):
+    """The life of a part that worked as it was put in: the ``model``'s own,
+    unless some are dead on arrival."""
+    dead = dead_share(model)
+    return _Working(model, dead) if dead else model
 
 
 def hazard_in(model) -> Callable[..., np.ndarray]:

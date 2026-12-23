@@ -18,7 +18,7 @@ A member's own values are those of its own state in the chain
 (``seen_alone``).
 """
 
-from typing import Hashable, List, NamedTuple, Optional, Tuple
+from typing import Hashable, List, NamedTuple, NoReturn, Optional, Tuple
 
 import numpy as np
 
@@ -68,7 +68,7 @@ def rates(rbd, group) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
     no time), for their chain. Raise, saying why and what to do, if it does
     not take them."""
 
-    def refuse(why: str):
+    def refuse(why: str) -> NoReturn:
         raise NotImplementedError(
             f"Components {list(group.members)} are tied together by "
             "dependencies (some of them stop or fail for want of others), "
@@ -83,7 +83,8 @@ def rates(rbd, group) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
             "components, which that chain does not follow (the crews' own "
             "takes them in where it works the values out)"
         )
-    lives, repairs = [], []
+    lives: List[float] = []
+    repairs: List[float] = []
     for member in group.members:
         what = more_than_a_unit(rbd, member)
         if what is not None:
@@ -242,6 +243,11 @@ class _Member:
         self._up = solved.up[:, place].astype(float)
         self._failures = solved.failures()[:, place]
         self._start = start
+
+    def _starting(self, now) -> Optional[np.ndarray]:
+        """The probability of each of the set's states at 0, which has the
+        member's own state, ``now``, in it."""
+        return self._start
 
 
 def seen_alone(rbd, group, node, states: Optional[dict] = None):
