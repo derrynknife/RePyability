@@ -127,6 +127,8 @@ Not yet single:
 | UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
 | UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
 | UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
+| UC-204 | Whether a signal sent out along one-way links reaches every node of a large network | **Built**: `Network(directed=True, terminals="all")`, exact by the network's width, not its number of nodes |
+| UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -3027,11 +3029,11 @@ own end next (`test_npv_runs_own_end.py`).
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
   | Availability | 0.98795 | 0.99062 | 0.99303 |
-  | Cost a year | 81,269 | 65,008 | **51,776** |
+  | Cost a year | 81,269 | 65,009 | **51,778** |
   | Failures a year (between shuts) | 0.4004 | 0.4237 | 0.5464 |
 
   At 12 months the unavailability is 0.00938, of which the shut's 72 h a
-  year (0.00822) is 88%; of 65,008 a year, the shut's own cost and its
+  year (0.00822) is 88%; of 65,009 a year, the shut's own cost and its
   lost production (10,000 + 36,000) are 71%. Over 10 years from new
   (`expected_cost(87600)`): 594,093, of which repairs 82,334, PM 48,672,
   lost production 373,087 and the shuts 90,000; 9 shuts, 8.98 planned
@@ -3118,7 +3120,7 @@ own end next (`test_npv_runs_own_end.py`).
   ```python
   value = rbd.expected_npv(4 * YEAR, discount_rate=np.log(1.08) / YEAR,
                            periods=4)
-  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,291.9
+  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,292
   value.cost                              # 193,053.8 at 8% a year
   value.cost_by_category["shutdown"]      # 26,697.2 (10,000 at each)
   rbd.mission_availability(4 * YEAR)      # 0.99238
@@ -4237,9 +4239,9 @@ coarsest grid's refusal.
   | A year | With the plan | Running to failure | The plan's effect |
   |---|---|---|---|
   | Downtime | 82.14 h: 71.94 planned, 10.20 unplanned | 23.52 h | 58.62 h more |
-  | Lost production | 41,070: 35,969 planned, 5,100 unplanned | 11,759 | |
-  | Failures | 0.4237 | 0.9791 | 0.5554 avoided |
-  | Cost | 65,008 | 31,372 | 33,636 more |
+  | Lost production | 41,070: 35,969 planned, 5,101 unplanned | 11,759 | |
+  | Failures | 0.4237 | 0.9791 | 0.5553 avoided |
+  | Cost | 65,009 | 31,372 | 33,636 more |
 
   The shut's 72 h a year are 71.94 h planned: the rest is failures that
   start or carry on in it (the blocks keep ageing through it). Over 10
@@ -6980,6 +6982,78 @@ coarsest grid's refusal.
 - **Learned / open questions.**
   - The arguments have the names a diagram's methods give them, though a
     network's are links as well as nodes.
+
+### UC-204: "The alarm goes round 150 stations. What is the chance that every one of them hears it?"
+
+- **Status.** Built: `Network(directed=True, terminals="all")`.
+- **Who asks, and why.** Whoever designs a broadcast or a one-way feed to
+  many places. The network was refused for its number of nodes, however
+  simple it was.
+- **What they know.** The links, which way each works, and each one's chance
+  of working or its life and repair.
+- **What they want back.** The chance that every node is reached, exactly.
+- **Today (by hand).** 150 stations, each called by the centre and by the
+  station before it round a ring; a call from the centre fails 2 times in
+  100, one from a neighbour 30. Every station hears where each has one link
+  in that works, but for the ring's own links alone going round and round:
+  `(1 - 0.02 x 0.3)^150 - (0.02 x 0.7)^150 = 0.4055`.
+- **How it is solved.** Two things made the decision diagram follow more
+  nodes than it had to. A terminal not reached yet was followed until it was,
+  though another terminal not reached yet leads to it, and must be reached
+  itself: it is now dropped. And the links were decided in one order: now in
+  the one of a few that follows the fewest nodes, counted before the diagram
+  is built, with that order to fall back on, so no network that was answered
+  is refused.
+- **Checks.** `test_network_directed.py`: every state of small networks
+  enumerated in fractions, for the links in any order; the closed form of
+  the ring and of 300 branches side by side; a long network fed in the middle
+  against the undirected one, whose diagram is another.
+  `accuracy/networks.py`.
+- **Learned / open questions.**
+  - Dropping the terminals mattered more than the order: with a ring of 30
+    nodes and links 3 ahead, 172,659 states became 2,546 in the same order.
+  - What is left grows with the width. A ring of 200 with links 7 ahead is
+    still refused, in every order tried: the links that close the ring are
+    open to the end, and with the seven beside the front they make 13 nodes
+    whose reaching of each other a state must say.
+
+### UC-205: "We are starting up with a new pump and a new spare on the shelf, and a fitter for each if both go. How much flow do we lose in the first year?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a cold
+  `"standby"` pair with no `repair_crews` limit.
+- **Who asks, and why.** Whoever plans the first year of a new line. The
+  long run says 8 hours down in 1,000, but a new pair does not fail in its
+  first months, and the first failures then come together.
+- **What they know.** The pump's life and its repair time, fitted, of any
+  shape; whether the changeover can fail; that two repairs can go on at once.
+- **What they want back.** The chance of no flow at a time, the share of
+  the year without flow, the stops and the repairs to pay for.
+- **How it is solved.** The pair starts afresh each time a pump fails with
+  the other ready (`_standby_cycle`'s renewal equation). Between two such
+  times both may be in repair by turns: that part is followed from one start
+  of a pump to the next, by the time the other has left of its repair
+  (`_standby_both_cycle`). The rest of the equation is the one that is used
+  for one repair at a time.
+- **Today** (by hand). A pump that fails every 1,000 h at a steady rate,
+  repaired in 100 h on average at a steady rate, 50 h after the start: two
+  failures in turn are due by then with the chance `1 - e^-x (1 + x)`, `x =
+  0.05`, 0.00121; less those already repaired. The chain of three states
+  gives 0.00075. In the long run the pair is down for `r^2 / 2 / (1 + r +
+  r^2 / 2)`, `r = 0.1`: 0.00452, six times as
+  often as at 50 h.
+- **Checks.** `test_standby_both_window.py`: the chain of steady rates, from
+  minutes to 100 lives; two lives in turn by hand, before any repair is over;
+  the simulation; the long run. `accuracy/standby_pairs.py`: random pairs
+  whose lives and repairs are up to 60 stages, some dead on arrival or never
+  failing, their switch failing or not, against every state followed.
+- **Learned / open questions.**
+  - Following the time a repair has *left* loses no digits where a repair is
+    long; the time it has run so far did.
+  - The chance that a cycle ends must not be cut off at 0 where rounding
+    takes it just below: a share of 0.00006 a cycle grew to 0.8% in 90
+    lives.
+  - A fixed life or repair time is refused (its failures fall at exact
+    times), and simulated.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 

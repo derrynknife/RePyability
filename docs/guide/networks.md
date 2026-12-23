@@ -141,10 +141,14 @@ is what lets cycles in. It has more states than the same network with
 links both ways: a 6-by-6 grid with a cable each way between
 neighbours (120 links, over a million simple paths) has 0.4 million and
 takes a third of a second, and gives 0.994761 as the grid with links both
-ways does, as it must. It follows at most 64 nodes at once (the nodes with
-links decided and links to come, and the terminals not yet reached), so
-`terminals="all"` is for networks of up to about 64 nodes; beyond that,
-and past `MAX_STATES`, the exact values refuse and say to simulate. The
+ways does, as it must. The links are decided in the best of a few orders,
+by how many nodes each has the diagram follow at once (the nodes with links
+decided and links to come, and the terminals not yet reached), so it is a
+network's width that counts and not its length: a grid of 30 by 3 fed in
+the middle, or a ring of 200 nodes that each feed the next and the one
+three further on, takes a fraction of a second, every node a terminal.
+Past 64 nodes at once, and past `MAX_STATES`, the exact values refuse and
+say to simulate. The
 question it does not answer is whether the terminals can all reach each
 other, there and back.
 

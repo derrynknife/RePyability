@@ -6938,16 +6938,19 @@ class NonRepairableRBD(RBD):
         )
         if method != "simulate":
             try:
-                exact = float(self._exact_mean() - other._exact_mean())
+                exact = _paired.between_means(
+                    self._exact_mean(), other._exact_mean()
+                )
             except (NotImplementedError, ValueError):
                 if method == "exact":
                     raise
             else:
                 return _paired.exact(exact, confidence)
         key = _paired.key(seed)
-        differences = self._keyed_lifetimes(
-            mc_samples, key
-        ) - other._keyed_lifetimes(mc_samples, key)
+        with np.errstate(invalid="ignore"):  # (both may last for ever)
+            differences = self._keyed_lifetimes(
+                mc_samples, key
+            ) - other._keyed_lifetimes(mc_samples, key)
         return _paired.simulated(differences, confidence)
 
     def _keyed_lifetimes(self, n: int, key: int) -> np.ndarray:
@@ -7275,6 +7278,36 @@ class NonRepairableRBD(RBD):
                     )
                 )
         return node_probabilities
+
+    def _state_node_failures(self, x, state, works) -> Dict[Any, ArrayLike]:
+        """Each node's probability of having failed by ``x`` given its
+        ``state``: one less ``works`` (``_state_node_probabilities``') where
+        that is a half or more, and worked out as itself where it is less,
+        so that a small one keeps its digits (see
+        ``_base_node_failures``)."""
+        from repyability.rbd._common import _cdf_from
+
+        node_failures: Dict[Any, ArrayLike] = {}
+        for node, model in self.reliabilities.items():
+            fails = 1.0 - np.asarray(works[node], dtype=float)
+            node_state = state.get(node)
+            if node_state is None:
+                own = np.atleast_1d(_model_ff(model, x))
+            elif not node_state.alive:
+                own = fails
+            else:
+                life, age = life_now(node, model, node_state)
+                left = (
+                    _model_ff(life, x)
+                    if age is None
+                    else _cdf_from(life, age)(x)
+                )
+                starts = node_state.start_probability
+                own = (1.0 - starts) + starts * np.atleast_1d(left)
+            # (nan at an age that the life's CDF rounds to 1 at.)
+            itself = (fails < 0.5) & np.isfinite(own)
+            node_failures[node] = np.where(itself, own, fails)
+        return node_failures
 
     @check_x
     def sf_given_state(
@@ -7641,12 +7674,9 @@ class NonRepairableRBD(RBD):
         scalar_in = np.ndim(x) == 0
         x_arr = np.atleast_1d(np.asarray(x, dtype=float))
         node_probabilities = self._state_node_probabilities(x_arr, state)
+        failures = self._state_node_failures(x_arr, state, node_probabilities)
         if self.ccf_groups:
             one_of("kind", kind, ("failure", "success"))
-            failures = {
-                node: 1.0 - np.asarray(value, dtype=float)
-                for node, value in node_probabilities.items()
-            }
             birnbaum: Dict[Any, Any]
             criticality: Dict[Any, Any]
             birnbaum, criticality = (
@@ -7656,9 +7686,11 @@ class NonRepairableRBD(RBD):
                 for measure in ("birnbaum", "criticality")
             )
         else:
-            birnbaum = super()._birnbaum_importance(node_probabilities)
+            birnbaum = super()._birnbaum_importance(
+                node_probabilities, node_failures=failures
+            )
             criticality = super()._criticality_importance(
-                node_probabilities, kind
+                node_probabilities, kind, node_failures=failures
             )
 
         def _squeeze(measure):

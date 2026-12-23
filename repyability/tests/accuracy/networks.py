@@ -758,3 +758,45 @@ def ladder():
             Network(given, terminals="all").sf(),
             (ends[0] ** steps - ends[1] ** steps) / root,
         )
+
+
+@problem("closed form")
+def one_way_and_wide():
+    """Many nodes to reach from one source by links that work one way: each
+    fed from it and by the node before it round a ring, or on a branch of
+    its own that ends at one node; the links working or repaired."""
+    n, a, b = 150, 0.02, 0.3
+    ring = {("fed", i): ("s", i, a) for i in range(n)} | {
+        ("on", i): (i, (i + 1) % n, b) for i in range(n)
+    }
+    branches = {("out", i): ("s", i, a) for i in range(n)} | {
+        ("in", i): (i, "t", b) for i in range(n)
+    }
+    # All of the ring are reached where each has a link in that works, but
+    # for the ring's own links alone.
+    round_it = (1 - a * b) ** n - (a * (1 - b)) ** n
+    each = (1 - a) ** n * (1 - b**n)
+    for links, works in (ring, round_it), (branches, each):
+        network = Network(links, source="s", terminals="all", directed=True)
+        yield Answer(SAID + "sf", network.sf, works)
+    ends = Network(branches, "s", "t", directed=True)
+    yield Answer(SAID + "ff", ends.ff, (1 - (1 - a) * (1 - b)) ** n)
+    exponential = surv.Exponential.from_params
+    fails, mends = 0.001, 0.05
+    link = {
+        "reliability": exponential([fails]),
+        "repairability": exponential([mends]),
+    }
+    network = Network(
+        {name: (u, v, link) for name, (u, v, _) in ring.items()},
+        source="s",
+        terminals="all",
+        directed=True,
+    )
+    for t in 1.0, 1000.0:
+        q = fails / (fails + mends) * -math.expm1(-(fails + mends) * t)
+        yield Answer(
+            SAID + "point_availability",
+            lambda t=t: network.point_availability(t),
+            (1 - q**2) ** n - (q * (1 - q)) ** n,
+        )
