@@ -5287,8 +5287,8 @@ class Network:
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times the slope of the element's own "
-            "probability in each parameter, by differences.",
+            "The exact Birnbaum importance times the slope of the element's "
+            "own probability in each parameter, by differences.",
         )
         out["tornado"] = built(
             r.EXACT,
