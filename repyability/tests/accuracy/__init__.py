@@ -44,6 +44,7 @@ FAMILIES = (
     "shared",
     "single_parts",
     "spares",
+    "spares_sites",
     "standby_pairs",
     "system_results",
     "unit_plans",

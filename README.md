@@ -112,7 +112,11 @@ taking already-fitted lifetime models (from
 - **Spares**: how many spares each component uses over a horizon, for a
   system or a fleet, and the stock that meets a fill rate or a stock-out
   target for a replenishment lead time, with interchangeable components'
-  spares pooled on one shelf.
+  spares pooled on one shelf. For a fleet at several bases with a depot,
+  the stock of each site for a budget or an availability, with the modules
+  inside each part, emergency orders, and spares sent from base to base;
+  and whether each part is best repaired at the base, at the depot or
+  thrown away.
 - **Timelines**: up/down histories, from outage logs or simulated, with
   their measures (time up, failures and who caused them, first failure);
   merged as a diagram's structure, so a system's history follows from its
@@ -258,6 +262,7 @@ Which analyses each model type has (the method; — where it has none):
 | Planned and unplanned downtime, failures the plan avoids | — | `maintenance_effect` | — | — | — | — | — |
 | Spares demand and stock | — | `spares_demand` | — | — | — | — | — |
 | Repairable spares over bases and a depot | — | `spares_front` | — | — | — | — | — |
+| Where each part is best repaired, or thrown away | — | `repair_levels` | — | — | — | — | — |
 | **Structure** | | | | | | | |
 | Minimal path and cut sets | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | — | — |
 | Prime implicants (NOT gates) | — | — | `prime_implicants` | — | — | — | — |

@@ -1254,6 +1254,7 @@ NOT_TAKEN = (
     "spares_stock",
     "spares_front",
     "spares_allocation",
+    "repair_levels",
     "allocate_redundancy",
     "availability_allocation",
     "mttf_mttr_allocation",

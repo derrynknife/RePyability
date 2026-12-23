@@ -56,7 +56,8 @@ the questions asked of them, not about estimation.
    ├── common cause         # beta factor, MGL, alpha factor; shocks at a rate
    ├── shared crews         # limited repair crews, priorities, call-out crews,
    │                        #   a delay before they start, shifts
-   ├── shared spares        # a shelf of spares; spares over bases and a depot
+   ├── shared spares        # a shelf of spares; spares over bases and a
+   │                        #   depot, or sent from base to base
    ├── load sharing         # survivors carry the load (AFT units)
    ├── functional dependency# what is of no use without another (FDEP): it
    │                        #   stops, fails or runs on (a supply's loads)
@@ -75,7 +76,8 @@ the questions asked of them, not about estimation.
    ├── opportunistic        # renew at a stop if old enough
    ├── restoration          # partial (Kijima), to an age, upgrades
    ├── spares               # stock for a lead time; repairable spares over
-   │                        #   echelons (METRIC, VARI-METRIC)
+   │                        #   echelons (METRIC, VARI-METRIC) and the
+   │                        #   modules in them; emergency orders
    └── crews                # how many, their priorities and costs, how soon
                             #   they start and when they work
 
@@ -91,7 +93,8 @@ the questions asked of them, not about estimation.
    │                        #   what is delivered against a demand that varies
    ├── importance           # Birnbaum, criticality, FV, RAW, RRW, DIM, joint, ...
    ├── allocation / optimisation # reliability, redundancy, availability,
-   │                        #   intervals, spares stock, policies
+   │                        #   intervals, spares stock, where each part is
+   │                        #   repaired, policies
    ├── uncertainty          # from fitted parameters
    └── sensitivity          # levers, tornado, rates of change
 
@@ -211,7 +214,7 @@ are the calendar side.
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
 | Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `ReliabilityAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
 | Uncertainty | `UncertaintyResult`, `UncertaintyImportance` |
-| Spares | `SparesDemand`, `SparesStock`, `SimulatedSparesStock`, `SparesAllocation` |
+| Spares | `SparesDemand`, `SparesStock`, `SimulatedSparesStock`, `SparesAllocation`, `RepairLevels` |
 | Stress-strength | `StressStrengthResult`, `StressStrengthCurve` |
 | Calendar: the frame and duty plans (`repyability.schedule`) | `CalendarContext`, `DutyPlan`, `Continuous`, `Shifts`, `Roster`, `Runs`, `Rate`, `UsageForecast`, `Stretch`, `DutySchedule`, `Readings`, `Crossing`, `Usage`, `UsageDue`, `PeriodUsage` |
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
@@ -340,6 +343,8 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 6 | A structure that is not a series follows the lives and repairs that are not exponential as phases, and the chain of components … would have more than the n states it is followed over |
 | 6 | Component … has tests that take time, and its achieved availability, with those tests but each failure found as it happens, is not worked out |
 | 6 | The replace cost of component … is charged at events the simulated histories do not record |
+| 6 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
+| 6 | … takes each part waited for as a system down, at the diagram's downtime_cost_rate, and this diagram can do without some of its parts |
 | 5 | Antithetic and common random numbers need every component's draws to be replayable |
 | 5 | Component … is a standby group |
 | 5 | Component … is in a common-cause group, whose values from a current state are not worked out |
@@ -352,6 +357,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 4 | The achieved availability is this diagram's with nothing to wait for, which is not worked out |
 | 4 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
 | 4 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
+| 4 | The life of component … may never end, or has no mean, so its demand has no long run |
 | 4 | The runs of this plan cannot be matched with the other plan's |
 | 4 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
 | 3 | Component … is a standby pair whose lives or repairs are not exponential |
@@ -525,7 +531,10 @@ left out here.
   interval optimisers, capacity over time, spares and uncertainty methods.
 - **Upgrades**: replacements are not counted across an upgrade; the long
   run is the diagram after it.
-- **Spares over echelons** do not weigh a sub-system's parts.
+- **Spares over echelons** do not weigh a sub-system's parts, and a part
+  with modules takes no emergency orders and is not sent between bases. The
+  levels of repair are weighed with neither, nor with a price on downtime
+  where a system can do without a part.
 - **Simulated costs** charged at events the histories do not record
   (standby units' failures, planned replacements in no time, a call-out
   crew's fee) refuse in the cost methods that read histories.
@@ -596,7 +605,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
 | Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Built**: `agree_allocation` and `feasibility_allocation`, beside the other named methods |
 | Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Built** event trees, read and written: forks of two complementary paths, branches, linked event trees; the instructions that change a fault tree along a path are refused by name. **Drop** the rest |
-| Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply | BlockSim spare pools; AWB; MIL-HDBK-338 | low to medium | small; large; large; large | **Build** emergency orders. **Drop** the other three until a user asks (the spares guide already says "not yet") |
+| Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply; where each part is best repaired (LORA) | BlockSim spare pools; AWB; MIL-HDBK-338; MIL-STD-1390 | low to medium | small; large; large; large; large | **Built** (UC-140 to UC-144): `spares_stock`'s and a part's `emergency_time`, a part's `"modules"`, `cannibalise=`, `pools=` and `repair_levels` |
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
 | Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |
 | Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Drop** the exact route. Bounds and simulation exist and are documented |

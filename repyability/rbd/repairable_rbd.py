@@ -34,6 +34,7 @@ from repyability.rbd import (
     _covariate_schedule,
     _echelons,
     _importance_time,
+    _repair_levels,
     _sensitivity,
     _spares,
 )
@@ -80,6 +81,7 @@ from repyability.rbd.results import (
     PFDBreakdown,
     PlanVsActual,
     RateBreakdown,
+    RepairLevels,
     ReplacementCycle,
     SimulatedSparesStock,
     SimulatedSwitchTime,
@@ -2176,6 +2178,8 @@ class RepairableRBD(RBD):
         horizon: Optional[float] = None,
         no_stockout: Optional[float] = None,
         repairs: bool = False,
+        emergency_time: Optional[float] = None,
+        emergency_cost: Optional[float] = None,
         confidence: float = 0.95,
         mc_samples: Optional[int] = None,
         seed: Optional[int] = None,
@@ -2306,6 +2310,18 @@ class RepairableRBD(RBD):
         others' as at a random time (see the spares
         [guide](../guide/spares.md#one-shelf-for-interchangeable-parts)).
 
+        **Emergency orders.** With an ``emergency_time``, a demand that
+        would wait longer than that for a spare (none is on the shelf, and
+        none on order is due so soon) places an emergency order in place
+        of its ordinary one, and has its spare that much later. The result
+        gives the chance that an order is an emergency, how many to expect
+        per unit of time and what they cost (``emergency_probability``,
+        ``emergency_rate``, ``emergency_cost_rate``; at another stock,
+        ``emergency_rate_for``). In the long run that is exact, and for
+        units with one constant failure rate, replaced in no time and on
+        no schedule; for others, ``method="simulate"`` runs the shelf (see
+        the [guide](../guide/spares.md#emergency-orders)).
+
         Parameters
         ----------
         lead_time : float
@@ -2343,6 +2359,12 @@ class RepairableRBD(RBD):
             With ``method="simulate"``, whether a failure repaired
             imperfectly takes a spare too; by default False (only
             replacements do).
+        emergency_time : float, optional
+            The time an emergency order takes to arrive, less than the
+            lead time: a demand that would wait longer places one. By
+            default none is ever placed.
+        emergency_cost : float, optional
+            What each emergency order costs, for its cost in the result.
         confidence : float, optional
             With ``method="simulate"``, the level of the lower bound on
             the chance of no stock-out, by default 0.95.
@@ -2378,7 +2400,15 @@ class RepairableRBD(RBD):
             may end at 0, with hidden failures whose tests can last
             as long as their interval, a standby group or a life that may
             never end, or while a component can wait for a repair crew, or
-            if more than 2,000 replacements are likely in a lead time.
+            if more than 2,000 replacements are likely in a lead time. With
+            an ``emergency_time``, for units without one constant failure
+            rate or whose replacement takes time: ``method="simulate"``
+            runs their shelf.
+
+        References
+        ----------
+        K. Moinzadeh and C. P. Schmidt, "An (S-1, S) inventory system with
+        emergency orders", *Operations Research* 39(2), 1991, 308-321.
 
         Examples
         --------
@@ -2420,6 +2450,8 @@ class RepairableRBD(RBD):
                 mc_samples=mc_samples,
                 seed=seed,
                 confidence=confidence,
+                emergency_time=emergency_time,
+                emergency_cost=emergency_cost,
             )
         _spares.require_exact_stock(
             horizon, no_stockout, repairs, mc_samples, seed
@@ -2435,6 +2467,8 @@ class RepairableRBD(RBD):
             parts=parts,
             mc_samples=mc_samples,
             seed=seed,
+            emergency_time=emergency_time,
+            emergency_cost=emergency_cost,
         )
 
     def spares_front(
@@ -2446,6 +2480,8 @@ class RepairableRBD(RBD):
         target_availability: Optional[float] = None,
         method: str = "vari-metric",
         objective: str = "auto",
+        cannibalise: bool = False,
+        pools: Optional[Sequence[Sequence[Hashable]]] = None,
     ) -> List[SparesAllocation]:
         """The spend on repairable spares against a fleet's availability,
         over two echelons: the bases the systems run from, and a depot
@@ -2489,6 +2525,27 @@ class RepairableRBD(RBD):
               needed by every system.
             - ``"quantity"``: how many a system has (by default the
               number of its nodes).
+            - ``"emergency_time"`` and ``"emergency_cost"``: with them, a
+              base with none on its shelf is sent one from outside, in
+              that mean time and at that cost (by default 0), in place of
+              its ordinary order. ``"depot_emergency_time"`` and
+              ``"depot_emergency_cost"``: the depot sends it by a faster
+              way when it has one (see the
+              [guide](../guide/spares.md#emergency-orders-over-echelons)).
+            - ``"transfer_time"`` and ``"transfer_cost"``: with ``pools``,
+              the mean time a spare takes from one base of a pool to
+              another, and what each costs to send (by default 0). A part
+              without them is not sent between bases.
+            - ``"modules"``: the parts inside it, ``{module: {...}}``, one
+              of which a repair of it may change. Each has a ``"price"``,
+              the ``"share"`` of the part's repairs that change it (at
+              most 1 over them all), and its own
+              ``"base_repair_fraction"``, ``"base_repair_time"``,
+              ``"depot_repair_time"`` and ``"ship_time"``. The modules
+              are stocked too, each as ``(part, module)`` in the results,
+              and the part's own repair times are then the work alone,
+              without the wait for a module (see the
+              [guide](../guide/spares.md#parts-within-parts)).
 
             ``"base_repair_fraction"``, ``"base_repair_time"`` and
             ``"ship_time"`` each take one number, or a base's own as
@@ -2508,14 +2565,32 @@ class RepairableRBD(RBD):
             What a step of the front removes per unit of spend.
             ``"backorders"``: the bases' expected backorders, so that
             each point has the fewest of any stock at its spend or
-            less. ``"availability"``: the fleet availability lost to
+            less (with ``"modules"``, the fewest found: see the guide).
+            ``"availability"``: the fleet availability lost to
             holes, each step the best from the stock reached (with one
             part, the most available stock at its spend or less; with
             several it is not guaranteed to be). ``"auto"`` (the
             default) is ``"backorders"`` where every part is needed (a
             series system) and ``"availability"`` otherwise, where a
             backorder of a part with a stand-in costs less than one
-            that grounds a system.
+            that grounds a system, and with ``cannibalise=True``.
+        cannibalise : bool, optional
+            Whether a base takes parts from its systems that are down to
+            fill the holes of others, so that they are gathered into as
+            few of them as can be: ``availability`` is then that, and
+            ``availability_in_place`` what leaving each hole where it
+            opened would give. By default False (see the
+            [guide](../guide/spares.md#parts-taken-from-systems-already-down)).
+        pools : list of lists, optional
+            The groups of bases that send each other spares, such as
+            ``[["north", "south"]]``, of the parts with a
+            ``"transfer_time"``. A base with none on its shelf is sent one
+            by the next base of its pool that has one, asked in turn from
+            the one after it; with none on any of them, the next to come
+            back to the pool goes to its system that has waited longest
+            (or an emergency order is placed). A base in no pool is on its
+            own (see the
+            [guide](../guide/spares.md#spares-sent-from-base-to-base)).
 
         Returns
         -------
@@ -2534,12 +2609,34 @@ class RepairableRBD(RBD):
             If the diagram has a sub-system, or is too meshed to work
             out and not a series system, or a part's demand cannot be
             taken from its components (as ``spares_stock`` refuses
-            them): give its ``"demand_rate"``.
+            them): give its ``"demand_rate"``. For a part with
+            ``"modules"`` and emergency orders or a ``"transfer_time"``.
+            With ``cannibalise=True``,
+            for a system that can run on more of one part and fewer of
+            another, or fewer and more.
 
         References
         ----------
         C. C. Sherbrooke, *Optimal Inventory Modeling of Systems:
-        Multi-Echelon Techniques*, 2nd ed., Kluwer, 2004, ch. 2 and 3.
+        Multi-Echelon Techniques*, 2nd ed., Kluwer, 2004, ch. 2, 3 and 5.
+
+        J. A. Muckstadt, "A model for a multi-item, multi-echelon,
+        multi-indenture inventory system", *Management Science* 20(4),
+        1973, 472-481.
+
+        E. Özkan, G. J. van Houtum and Y. Serin, "A new approximate
+        evaluation method for two-echelon inventory systems with emergency
+        shipments", *Annals of Operations Research* 224, 2015, 147-169.
+
+        S. Axsäter, "Modelling emergency lateral transshipments in
+        inventory systems", *Management Science* 36(11), 1990, 1329-1338,
+        as adapted in A. A. Kranenburg, *Spare Parts Inventory Control
+        under System Availability Constraints*, PhD thesis, Eindhoven
+        University of Technology, 2006, ch. 6 (how often each base of a
+        pool has a spare of its own).
+
+        C. C. Sherbrooke, "Multiechelon inventory systems with lateral
+        supply", *Naval Research Logistics* 39(1), 1992, 29-40.
 
         Examples
         --------
@@ -2584,6 +2681,8 @@ class RepairableRBD(RBD):
             target_availability=target_availability,
             method=method,
             objective=objective,
+            cannibalise=cannibalise,
+            pools=pools,
         )
 
     def spares_allocation(
@@ -2593,13 +2692,19 @@ class RepairableRBD(RBD):
         *,
         target_availability: Optional[float] = None,
         budget: Optional[float] = None,
+        depot_stock: Optional[Mapping[Hashable, int]] = None,
+        base_stock: Optional[Mapping[Hashable, Mapping[Hashable, int]]] = None,
         method: str = "vari-metric",
         objective: str = "auto",
+        cannibalise: bool = False,
+        pools: Optional[Sequence[Sequence[Hashable]]] = None,
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
         a fleet availability target at the least spend, or the best
         within a budget: a point of
-        [`spares_front`][repyability.RepairableRBD.spares_front].
+        [`spares_front`][repyability.RepairableRBD.spares_front]. Or,
+        for a stock already held (``depot_stock`` and ``base_stock``),
+        what it gives.
 
         Parameters
         ----------
@@ -2614,6 +2719,13 @@ class RepairableRBD(RBD):
             The most to spend. Alone, the front's last point within it
             is returned; with a target, the target must be reached
             within it.
+        depot_stock : dict, optional
+            The depot's stock of each part, ``{part: spares}``, to be
+            valued rather than chosen (a part left out: none; a module is
+            ``(part, module)``). It and ``base_stock`` are a result's own
+            fields, so that one fleet's stock can be valued for another.
+        base_stock : dict, optional
+            Each base's, ``{base: {part: spares}}``.
         method : str, optional
             ``"vari-metric"`` (the default) or ``"metric"``, as for
             ``spares_front``.
@@ -2621,18 +2733,28 @@ class RepairableRBD(RBD):
             ``"auto"`` (the default), ``"backorders"`` or
             ``"availability"``: what the front removes per unit of
             spend, as for ``spares_front``.
+        cannibalise : bool, optional
+            Whether a base's holes are gathered into as few of its
+            systems as can be, by taking parts from those already down,
+            as for ``spares_front``; the target is then for the
+            availability that gives. By default False.
+        pools : list of lists, optional
+            The groups of bases that send each other spares, as for
+            ``spares_front``.
 
         Returns
         -------
         SparesAllocation
             Every site's stock of every part, with its spend, expected
-            backorders and availability.
+            backorders and availability (its ``objective`` is ``"given"``
+            for a stock given).
 
         Raises
         ------
         ValueError
-            On invalid input, or if no point of the front within the
-            budget reaches the target.
+            On invalid input, if no point of the front within the budget
+            reaches the target, or for a stock given with a target or a
+            budget.
         NotImplementedError
             As for ``spares_front``.
 
@@ -2662,6 +2784,14 @@ class RepairableRBD(RBD):
         (60000.0, {'pump': 3}, {'north': {'pump': 1}, 'south': {'pump': 1}})
         >>> round(held.availability, 4)
         0.9525
+
+        All five at the bases instead, three and two:
+
+        >>> ours = rbd.spares_allocation(
+        ...     {"north": 12, "south": 8}, {"pump": pump},
+        ...     base_stock={"north": {"pump": 3}, "south": {"pump": 2}})
+        >>> ours.spend, round(ours.availability, 4)
+        (60000.0, 0.9437)
         """
         _shutdowns.refuse(self, "spares_allocation")
         return _echelons.spares_allocation(
@@ -2672,6 +2802,173 @@ class RepairableRBD(RBD):
             target_availability=target_availability,
             method=method,
             objective=objective,
+            depot_stock=depot_stock,
+            base_stock=base_stock,
+            cannibalise=cannibalise,
+            pools=pools,
+        )
+
+    def repair_levels(
+        self,
+        bases: Mapping[Hashable, int],
+        parts: Mapping[Hashable, Mapping[str, Any]],
+        horizon: float,
+        *,
+        equipment: Optional[Mapping[Hashable, Mapping[str, float]]] = None,
+        discount_rate: float = 0.0,
+        method: str = "vari-metric",
+    ) -> RepairLevels:
+        """Whether each part of a fleet is best repaired at the base,
+        repaired at the depot or thrown away.
+
+        A repair-level analysis (*level of repair analysis*, LORA).
+        Repairing a part at the bases saves its trips to the depot and
+        the spares that cover them, and takes equipment at every base; one
+        set does at the depot; a part thrown away needs none, and a new one
+        each time. Parts share equipment, so their levels are chosen
+        together: the cheapest choice of all of them is found, and what the
+        fleet would cost with each part at each of its other levels.
+
+        A level costs its equipment (one piece for each site where the work
+        is done, whatever number of parts it is for), the work, the
+        transport, the new parts bought, the spares, and the systems that
+        wait for a part. A spare is held where it saves more waiting than
+        it costs, by the backorders of
+        [`spares_front`][repyability.RepairableRBD.spares_front], so a part
+        that is away for longer has more. The equipment and the spares are
+        bought at the start; the rest is a steady rate over the
+        ``horizon``.
+
+        Each part has one level for the whole fleet, and each module in it:
+        where the part is repaired or beyond, and thrown away with it.
+
+        Parameters
+        ----------
+        bases : dict
+            How many systems each base runs, ``{base: systems}``, each
+            system this diagram.
+        parts : dict
+            Each part's spec, as for ``spares_front`` (its ``"price"``,
+            ``"nodes"`` or ``"demand_rate"``, ``"quantity"``,
+            ``"base_repair_fraction"``, ``"ship_time"``, ``"modules"``),
+            with the time of each level it can be at and what one costs
+            there. A level whose time is left out is not weighed.
+
+            - At the base: ``"base_repair_time"`` and
+              ``"base_repair_cost"``. With a ``"base_repair_fraction"``
+              below 1, the rest go on to the depot.
+            - At the depot: ``"depot_repair_time"`` and
+              ``"depot_repair_cost"``.
+            - Thrown away: ``"lead_time"``, how long the depot waits for a
+              new one (at the part's ``"price"``), and ``"discard_cost"``
+              (by default 0).
+            - ``"ship_cost"`` (by default 0) is one trip between a base
+              and the depot: a part repaired at the depot takes two, a new
+              one sent out one.
+            - ``"base_needs"``, ``"depot_needs"`` and ``"discard_needs"``
+              are lists of the ``equipment`` it takes to repair one at a
+              base, at the depot, and to throw one away.
+
+            A module's spec (``"modules"``) takes the same. The base's
+            costs and times may be given by base, ``{base: value}``.
+        horizon : float
+            How long the fleet is kept, in the time unit of the component
+            models.
+        equipment : dict, optional
+            What one of each piece costs: its ``"price"`` to buy and its
+            ``"cost_rate"`` to keep, per unit of time, ``{name: {"price":
+            ..., "cost_rate": ...}}``.
+        discount_rate : float, optional
+            The continuous discount rate per unit time, by default 0, as
+            for [`total_cost`][repyability.RepairableRBD.total_cost].
+        method : str, optional
+            ``"vari-metric"`` (the default) or ``"metric"``, as for
+            ``spares_front``.
+
+        Returns
+        -------
+        RepairLevels
+            The ``levels``, their ``total_cost``, the ``alternatives`` of
+            each part, and the costs, the equipment and the spares they
+            come to (see [`RepairLevels`][repyability.RepairLevels]).
+
+        Raises
+        ------
+        ValueError
+            On invalid input: a part with no level open to it, a repair
+            with no cost, equipment that is not priced.
+        NotImplementedError
+            For a part with emergency orders or transfers; for a diagram
+            with a ``downtime_cost_rate`` that can do without some of its
+            parts, as what one waited for costs would then depend on the
+            others (give the components a ``"downtime_cost"`` instead); as
+            for ``spares_front``; and for a search too large to finish.
+
+        Notes
+        -----
+        A part waited for costs the diagram's ``downtime_cost_rate`` and
+        its component's own ``"downtime_cost"`` per unit of time, so a
+        system that waits for two parts at once is counted twice. With
+        neither price no spares are held, and the levels are weighed on
+        the other costs alone.
+
+        The choice of levels is exact given what each costs. The
+        backorders are an approximation (METRIC's, see ``spares_front``),
+        and the spares are those that cost the least by it, but for a part
+        with modules, whose spares are marginal analysis's as
+        ``spares_front`` finds them: near the least, and not proven it. A
+        part is costed at every way its level and its modules' go
+        together: 6 with one module, 14 with two and 36 with three.
+
+        References
+        ----------
+        R. J. I. Basten, J. M. J. Schutten and M. C. van der Heijden, "An
+        efficient model formulation for level of repair analysis", *Annals
+        of Operations Research* 172, 2009, 119-142 (the choice of levels
+        with equipment that parts share).
+
+        Examples
+        --------
+        Pumps that the bases or the depot can repair on a test bench, for
+        ten years of 8,760 hours:
+
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> rbd = RepairableRBD(
+        ...     [("s", "pump"), ("pump", "t")],
+        ...     {
+        ...         "pump": {
+        ...             "reliability": surv.Exponential.from_params([5e-4]),
+        ...             "repairability": "instant",
+        ...         }
+        ...     },
+        ...     downtime_cost_rate=200.0,
+        ... )
+        >>> pump = {"price": 12000.0, "ship_time": 72.0, "ship_cost": 150.0,
+        ...         "base_repair_time": 48.0, "base_repair_cost": 900.0,
+        ...         "base_needs": ["bench"],
+        ...         "depot_repair_time": 600.0, "depot_repair_cost": 700.0,
+        ...         "depot_needs": ["bench"], "lead_time": 1000.0}
+        >>> found = rbd.repair_levels(
+        ...     {"north": 12, "south": 8}, {"pump": pump}, 87600.0,
+        ...     equipment={"bench": {"price": 150000.0}})
+        >>> found.levels, round(found.total_cost)
+        ({'pump': 'base'}, 1165517)
+        >>> {level: round(cost)
+        ...  for level, cost in found.alternatives["pump"].items()}
+        {'base': 1165517, 'depot': 1251012, 'discard': 10937384}
+        >>> found.base_equipment, found.stock.base_stock["north"]
+        ({'north': ['bench'], 'south': ['bench']}, {'pump': 3})
+        """
+        _shutdowns.refuse(self, "repair_levels")
+        return _repair_levels.repair_levels(
+            self,
+            bases,
+            parts,
+            horizon,
+            equipment=equipment,
+            discount_rate=discount_rate,
+            method=method,
         )
 
     def allocate_redundancy(
