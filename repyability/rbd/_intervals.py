@@ -618,7 +618,7 @@ def optimal_replacement_intervals(
         if not assume_unlimited_crews:
             _require_interval_crews(rbd)
         salaries = _crew_salaries(rbd)
-        plan = _unlimited_crews(rbd).optimal_replacement_intervals(
+        plan = _crews._unlimited(rbd).optimal_replacement_intervals(
             chosen,
             allowed=allowed,
             min_availability=min_availability,
@@ -1449,7 +1449,7 @@ def optimal_inspection_intervals(
         if not assume_unlimited_crews:
             _require_interval_crews(rbd)
         salaries = _crew_salaries(rbd)
-        plan = _unlimited_crews(rbd).optimal_inspection_intervals(
+        plan = _crews._unlimited(rbd).optimal_inspection_intervals(
             chosen,
             allowed=allowed,
             min_availability=min_availability,
@@ -1550,25 +1550,9 @@ def _require_interval_crews(rbd) -> None:
     _crews._require_unlimited_crews(rbd, *_INTERVAL_CREWS)
 
 
-def _unlimited_crews(rbd) -> "RepairableRBD":
-    """This RBD with as many repair crews as jobs, built as it was, but
-    with no crews' salaries (as many crews as are needed are not paid:
-    see ``_with_salaries``)."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
-
-    return RepairableRBD(
-        **{
-            **rbd._init_args,
-            "repair_crews": None,
-            "crew_cost_rate": 0.0,
-            "call_out": None,
-        }
-    )
-
-
 def _less_salaries(max_cost_rate, salaries: float):
     """A ``max_cost_rate`` for the plan without the crews' ``salaries``
-    (see ``_unlimited_crews``), which every plan pays."""
+    (see ``_crews._unlimited``), which every plan pays."""
     if max_cost_rate is None or not salaries:
         return max_cost_rate
     if max_cost_rate <= salaries:

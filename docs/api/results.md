@@ -96,6 +96,12 @@
 
 ::: repyability.MaintenanceEffect
 
+::: repyability.AvailabilityKinds
+
+::: repyability.ItemAvailability
+
+::: repyability.UpAndDownTimes
+
 ::: repyability.PlanVsActual
 
 ::: repyability.ConfidenceInterval

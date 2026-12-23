@@ -103,6 +103,7 @@ def test_the_results_of_the_exact_methods_go_through_json(repairable):
             1000.0, method="simulate", mc_samples=50
         ),
         repairable.expected_events_by_window(width=500.0, count=2),
+        repairable.availability_kinds(),
     ]
     for result in results:
         assert isinstance(result, _ResultMapping)

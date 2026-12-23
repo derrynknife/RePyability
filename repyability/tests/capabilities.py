@@ -108,6 +108,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ),
             ),
             ("Long-run availability", ("mean_availability",)),
+            (
+                "Inherent, achieved and operational availability",
+                ("availability_kinds",),
+            ),
             ("Each node's availability", ("node_availability",)),
             (
                 "Availability over time",
@@ -683,6 +687,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "A standby or load-sharing life, simulated",
             "simulated standby life",
         ),
+        ("A delay before the repair", "a delay before the repair"),
         ("k-out-of-n", "koon"),
         ("A nested RBD", "nested_one_level"),
         ("A junction", "junction, bought"),
@@ -733,6 +738,10 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "minimal repair, repairs that take time",
         ),
         ("Limited repair crews", "one repair crew"),
+        (
+            "Limited repair crews, asked for after a delay",
+            "a delay before a limited crew",
+        ),
         ("A standby group", "standby group"),
         ("A Markov component (states and rates)", "Markov component"),
         (

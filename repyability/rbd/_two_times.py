@@ -25,12 +25,12 @@ from scipy.special import expit
 
 from ._block_replacement import _values
 
-#: The log-odds of either time that end a piece, from a chance of 1e-13 to
-#: one less it, and its shares of the total; and the log-odds at which both
-#: are taken for the table's first points.
-_PIECES = np.linspace(-30.0, 30.0, 25)
+#: The log-odds of either time that end a piece, from a chance of 5e-17 (what
+#: is before it is left out) to one less 1e-13, and its shares of the total;
+#: and the log-odds at which both are taken for the table's first points.
+_PIECES = 2.5 * np.arange(-15, 13)
 _DECADES = 10.0 ** -np.arange(1.0, 10.0)
-_POINTS = np.linspace(-30.0, 30.0, 121)
+_POINTS = 0.5 * np.arange(-75, 61)
 _GAUSS = np.polynomial.legendre.leggauss(8)
 #: How close the table comes to what is worked out between its points,
 #: relative to the chance (its log-odds'), but for a chance's rounding; and
@@ -41,8 +41,9 @@ _MOST_POINTS = 10_000
 
 
 class TwoTimes:
-    """``first`` and then ``second`` (surpyval models): the chances that they
-    are over by a time since the first started (``cdf``), and not (``sf``)."""
+    """``first`` and then ``second`` (surpyval models), with a model's
+    functions: the chances that they are over by a time since the first
+    started (``ff``), and not (``sf``), and their density (``df``)."""
 
     def __init__(self, first, second):
         p = expit(_POINTS)
@@ -67,11 +68,18 @@ class TwoTimes:
         self._odds = CubicSpline(x, odds)
         self._first, self._last = float(x[0]), float(x[-1])
 
-    def cdf(self, x) -> np.ndarray:
+    def ff(self, x) -> np.ndarray:
         return self._read(x, 1.0)
 
     def sf(self, x) -> np.ndarray:
         return self._read(x, -1.0)
+
+    def df(self, x) -> np.ndarray:
+        """The slope of the log-odds, times the chance on each side."""
+        x = np.asarray(x, dtype=float)
+        inside = (x >= self._first) & (x <= self._last)
+        slope = self._odds(np.where(inside, x, self._first), 1)
+        return np.where(inside, self.ff(x) * self.sf(x) * slope, 0.0)
 
     def _read(self, x, side: float) -> np.ndarray:
         """The chance of the ``side`` of ``x``: 1 for over by it."""

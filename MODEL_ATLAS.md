@@ -192,7 +192,7 @@ are the calendar side.
 | RCM per failure mode, visits, operating schedules | `RunToFailure`, `ScheduledReplacement`, `FailureFinding`, `FailureFindingWindow`, `OnCondition`, `LayeredVisits`, `RatioChoice`, `ScheduleValue`, `SwitchTime`, `SlowSolverWarning` (a warning a policy's solver gives) |
 | How each analysis is worked out | `AnalysisRoute`, `AnalysisRoutes` |
 | Structure | `StructureSummary`, `CoreStructure`, `RankedCutSet`, `PrimeImplicant`, `ConditionalProbabilities` |
-| Availability and outages | `AvailabilityResult`, `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
+| Availability and outages | `AvailabilityResult`, `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes` (inherent, achieved and operational), `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
 | Capacity | `CapacityDistribution` |
@@ -471,7 +471,8 @@ left out here.
   `restore_to` and fitted G1, ARA and ARI processes are simulated only:
   their failures are not a renewal process, and the long run, values over
   time and spares counts refuse. Minimal repair is exact.
-- **Repair crews with lives or repairs that are not exponential.** The
+- **Repair crews with lives or repairs that are not exponential**, or with
+  a delay of a component's own before it asks for one (`repair_delay`). The
   crews' Markov chain needs exponential lives and repairs; otherwise the
   long-run values, the allocations with crews and the spares counts
   refuse (the first failure is followed as phases while the chain is
@@ -555,7 +556,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | Campaigns (#628's later list): resupply and stock at several places, kit targets, k of the members needed, robbing parts between members, clocks other than operating time (landings, starts), phases on repairable diagrams, covariates or a life that change by leg | BlockSim phase diagrams; MIL-HDBK-338 mission profiles | low to medium | medium each | **Drop** for 1.0 (struck): each is a use case of its own, none asked for; a campaign started from a leg's `hand_off` state covers a change of covariates or kit between legs (the ages rescaled where the covariates rescale time, as the refusal says) |
 | A fleet on a programme of missions. Built: the parts used by period when every mission is flown, the missions flown and completed with the turnaround, repairs, tasks, checks, crews and spares on order, and the spares to hold for a target (UC-152 to UC-155). Not built: taking parts from one grounded member for another, a mission put off or flown again, several kinds of mission, supply times that vary, how sure each value is from the fits | Sortie generation models (the US Air Force's LCOM) | medium | large | **Built** |
 | Event trees: uncertainty, sensitivity, tornado, `compare`, the importance measures and consequences (the risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Built**, on the fault tree's machinery |
-| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
+| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Built**: `RepairableRBD.availability_kinds` and a component's `"repair_delay"` (UC-130, UC-131) |
 | Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Built**: `architectural_sil` beside `sil_band`, and `SafetyFunction.architectural_constraints` for each vote and the SIL claimed |
 | 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Built**: `SafetyFunction(..., switching_efficiency=K)`, drawn in the two diagrams as the other votes are |

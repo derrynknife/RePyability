@@ -108,6 +108,8 @@ Not yet single:
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
 | UC-125 | A hidden failure's test at given times that sees only some failures, and takes the device off line for a while: what each test finds, how long the device cannot act, and the plan's cost, over a window from its age | **Built**: `failure_finding_window(coverage=, test_duration=)` |
 | UC-126 | The same test in the long run, where a demand shows the failures it misses: how often the device is failed, the longest interval for a target (or what no interval can beat), and the cheapest | **Built**: `failure_finding(coverage=, demands_reveal=)`, `optimal_failure_finding_interval(coverage=, demands_reveal=)`; exact for an exponential life, numerical otherwise |
+| UC-130 | The availability on the maker's sheet, on the engineer's and on the plant's own report: inherent, achieved and operational, for each component and the system, with the up and down times each is made of | **Built**: `RepairableRBD.availability_kinds`; exact or numerical, as the long run is |
+| UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
 | UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 | UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
 | UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact but for blocks on standby and hidden failures that wait for a check |
@@ -6130,6 +6132,151 @@ coarsest grid's refusal.
   - *What takes time* is a very wide life (a Weibull shape of 0.5)
     demanded 50 times a life with a target: half a minute, as the search
     tries hundreds of intervals, each followed over thousands of tests.
+
+### UC-130: "The maker's sheet says 99% available. Our own report says 70%. Who is right, and what would we have to change to get there?"
+
+- **Status:** built: `RepairableRBD.availability_kinds()`. The result has
+  the `system`'s and each of its `nodes`' three availabilities, each with
+  its unavailability, mean up time and mean down time, and the kinds'
+  `definitions` with their sources.
+- **Who asks, and why:** a fleet's maintenance manager, holding a maker to
+  a contract, and the reliability engineer who has to say which
+  availability the contract means. The three differ only in the downtime
+  they count, and each has a name: *inherent* (repairs alone), *achieved*
+  (repairs and planned work) and *operational* (with what the work waits
+  for).
+- **What they know:** the plan as it is: each component's life, its repairs
+  and what they wait for (UC-131), its planned work, the crews.
+- **What they want back:** the three side by side, for the system and for
+  each component, so that they see where the difference comes from: the
+  work, the plan or the waiting.
+- **The answer, by hand:** a published case (the US Department of Defense's
+  primer DoD 3235.1-H, 3rd edition, March 1982, Case Study 4-2, pages 4-10
+  and 4-11). In 5,000 hours of operation a vehicle that fails every 50
+  hours has 100 failures: 50 hours of repair at half an hour each, and
+  2,000 of waiting at 20. Ten hours of planned work in every 1,000 hours of
+  operation make 50 more. So the inherent availability is 5000 / 5050 =
+  **0.990**, the achieved 5000 / 5100 = **0.980** and the operational 5000 /
+  7100 = **0.704**: the maker and the plant are both right, and 2,000 of
+  the 2,100 hours down are the waiting. As a component: an exponential life
+  of 50 hours, `"repairability"` fixed at 0.5 and `"repair_delay"` at 20,
+  replaced at age `50 ln 21` in 10 hours, which 1 unit in 21 reaches, so
+  that a unit's mean time in service is 50 * 20 / 21 and planned work comes
+  once in 1,000 hours of operation.
+- **Today:** three diagrams built by hand, one for each kind, and their
+  long-run values set side by side; with no input for the delay, which had
+  to be worked into the repair time first.
+- **How it is solved:** each kind is the long run of a diagram, by the
+  methods that already work it out: the diagram as it is (operational), and
+  built again with what the kind leaves out taking no time. For *achieved*
+  every wait goes: the components' `"repair_delay"`, the limits on the
+  crews, and the tests of hidden failures (a failure found as it happens
+  waits for no test). For *inherent* the planned tasks and the shutdowns
+  are then also given no time. A system's three follow from its structure
+  over its components' of the same kind, nested diagrams in turn. So
+  nothing is worked out in a new way: `mean_availability`,
+  `mean_unavailability`, `mean_up_time` and `mean_down_time` for the
+  system, and each component's long-run unavailability over its outages per
+  unit time.
+- **Decisions (defaults):**
+  - *The definitions are the primer's and MIL-HDBK-338B's* (section
+    10.4), as every tool's results page has them. The guide says where the
+    handbook's section 5.7.1, ISO 14224 and IEC 60050-192 differ.
+  - *Planned work is done in the inherent kind too, in no time*: its
+    failures are then those of the plan as it runs, and only the time
+    counted changes from one kind to the next. With no planned work at all
+    the failures would be others: `maintenance_effect` answers that.
+  - *A hidden failure's wait for its test is waiting*, so it is in the
+    operational kind alone.
+  - *The long run only.* The names are the names of long-run ratios. Over a
+    window the same three come from `mission_availability` on the diagrams
+    the kinds stand for.
+  - *Refused with the long run*, and for a component whose tests take time
+    of their own: it would be off line for tests that, in the achieved
+    kind, find nothing.
+  - *Planned work's own delay* has no input of its own: a planned task's
+    parts and people are there when it starts, or the time lost is in its
+    `"duration"`.
+- **Checks** (`test_availability_kinds.py`, and
+  `tests/accuracy/availability_kinds.py`): the primer's case; a Weibull
+  unit's cycle by quadrature; series and parallel systems by their
+  products; two units and one crew by their birth and death chain; hidden
+  failures by their closed form; units that wait, are replaced on dates and
+  are tested against three chains, one a kind, with every value of every
+  component; every diagram of the catalogue: the operational kind is
+  `mean_availability` to the last digit, no kind is above the one before
+  it, and `analysis_routes` says what the method does.
+- **Learned / open questions:**
+  - *Two handbooks, and one of them twice.* MIL-HDBK-338B's section 5.7.1
+    calls "achieved" what its section 10.4 calls operational. A name alone
+    does not say what is counted, so each result carries its definition.
+  - *Ready time.* The primer and the handbook count the time an item stands
+    ready but unused as time up in the operational kind. A diagram has no
+    such time; a component used part of the time has a `"duty"`.
+
+### UC-131: "When a pump fails, nothing happens for two days: the fitter has to come over from the mainland. How do I put that in, without calling it repair time?"
+
+- **Status:** built: a component's `"repair_delay"` beside its
+  `"repairability"`, and `UnitPlan(repair_delay=)`: a fixed time or a model
+  of a time.
+- **Who asks, and why:** the plant's planner, whose records keep the time a
+  job waited apart from the time spent on it. The two are cut down in
+  different ways (a spare in the store, a fitter on site; a better tool, a
+  simpler part), so they must stay apart in the plan too.
+- **What they know:** the pump's life (here 2,000 hours on average, at
+  random), the hours of work a repair takes (a lognormal of mean 8.37), and
+  what it waits for: always 48 hours; or a part that is in the store 4
+  times in 5 and takes three days to come otherwise.
+- **What they want back:** every answer the diagram gives, with the pump
+  down for the delay and then for the repair; and what a shorter delay is
+  worth against a shorter repair.
+- **The answer, by hand:** the pump is down 48 + 8.37 = 56.37 hours a
+  failure, so its availability is 2000 / 2056.37 = **0.9726**; with the
+  part, 0.2 * 72 + 8.37 = 22.77 hours, and **0.9887**.
+- **Today:** the delay worked into the repair time by hand: an offset for a
+  fixed one (`gamma=`), and nothing for any other, since the sum of two
+  times is no distribution surpyval has. And with a limited crew the repair
+  time holds the crew while it waits: three pumps of which two must run,
+  each failing every 200 hours, waiting 24 hours and repaired in 8 by one
+  crew (all at random), would be up **0.906** of the time if the crew
+  waited too, and are up **0.945** as it does not (by the chain of how many
+  wait and how many ask for the crew, 10 states).
+- **How it is solved:** the delay and the repair are one time down, a model
+  of their sum (`_repair_delay.DelayedRepair`) that every exact and
+  numerical method takes as it takes any repair time.
+  - *Its functions.* Each of the two is taken as shares of fixed times and
+    of a time with a density. A fixed time only shifts the other, and two
+    exponential times have a closed form; any other two are added by
+    quadrature (`_two_times`). No share is worked out as one less another,
+    so a small chance keeps its digits on both sides.
+  - *Its draws.* A simulation draws the delay and the repair from streams
+    of their own, so that a delay changes no other draw.
+  - *With limited crews* the job falls due, and asks for its crew, once the
+    delay is over, by the event a job that waited for its spare already
+    had. The crews' chain has no place for it, so such a diagram is
+    simulated.
+- **Decisions (defaults):**
+  - *An input of the component's*, not of the crew's: it is what this
+    component's repairs wait for, whoever does them.
+  - *Repairs alone wait.* A planned task is planned, so what it needs is
+    there; time it does lose is part of its `"duration"`.
+  - *The spare first, then the delay, then the crew*, for a component with
+    a shelf of spares too.
+  - *Refused:* a delay that may never end or that is a probability, and one
+    with no density that is not a fixed time (a non-parametric estimate).
+- **Checks** (`test_repair_delay.py`, and
+  `tests/accuracy/availability_kinds.py`): the sum's distribution against
+  closed forms (two exponentials to 1 in 10^9, two gammas, shares with no
+  delay), and of any other shapes against an integral over the delay; a
+  fixed delay against a repair with surpyval's own offset, under each kind
+  of maintenance; delays in stages against chains with states more, over
+  time and in the long run; one crew against the 10-state chain; and that a
+  delay changes no other draw.
+- **Learned / open questions:**
+  - *A repair that is a mixture of fixed times* could not be simulated
+    before; it now can.
+  - *The chain of the crews* could take exponential delays, a state more
+    for each component. No one has asked for it yet.
 
 ### UC-150: "On watch one cooling pump runs and a second stands by, and the engineer repairs whichever fails. What is the chance that we have cooling for the whole 500 hours?"
 

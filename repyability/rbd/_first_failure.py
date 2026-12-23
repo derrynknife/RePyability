@@ -511,6 +511,13 @@ def _require_exact(rbd) -> str:
     _components_are_plain(rbd)
     if _is_series(rbd):
         return AS_SERIES
+    for node in rbd.components:
+        if _crews._delays_crews(rbd, node):
+            _refuse(
+                "The exact values do not cover a delay before a repair asks "
+                f"for one of the limited crews, which component {node!r} "
+                "has (its repair_delay)"
+            )
     rates = _rates(rbd)
     if rates is not None:
         _chain_fits(rbd, rates)

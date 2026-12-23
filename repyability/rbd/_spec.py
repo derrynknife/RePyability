@@ -24,6 +24,7 @@ from repyability.rbd._degradation import (
     is_degradation,
 )
 from repyability.rbd._model_utils import is_mixture
+from repyability.rbd._repair_delay import fixed_time
 
 if TYPE_CHECKING:
     pass
@@ -54,7 +55,7 @@ PER_FAILURE_COST_KEYS = ("repair_cost", "replace_cost")
 
 #: Every key a component spec dict may carry.
 COMPONENT_SPEC_KEYS = (
-    ("reliability", "repairability")
+    ("reliability", "repairability", "repair_delay")
     + COST_KEYS
     + (
         "preventive",
@@ -950,7 +951,7 @@ def _validate_preventive(
             )
         opportunity = float(opportunity)
     duration = _duration(
-        node, "preventive", "time-to-maintain", spec.get("duration")
+        node, "preventive duration", "time-to-maintain", spec.get("duration")
     )
     costs = []
     for key, name in (
@@ -1213,7 +1214,7 @@ def _validate_units_group(node, spec: dict) -> Optional[Tuple[_Standby, Any]]:
                 f"Component {node!r} is {what}, which takes no {words} "
                 f"({refused!r}) yet."
             )
-    if isinstance(spec["repairability"], str):
+    if _repaired_at_once(node, spec):
         raise ValueError(
             f"Component {node!r} is {what}, whose units need a repair "
             "time: repaired instantly, its units would never be down."
@@ -1304,7 +1305,7 @@ def _validate_standby(node, spec: dict) -> _Standby:
                 f"Component {node!r} is a standby group, which takes no "
                 f"{key!r} schedule."
             )
-    if isinstance(spec["repairability"], str):
+    if _repaired_at_once(node, spec):
         raise ValueError(
             f"Component {node!r} is a standby group, whose units need a "
             "repair time: repaired instantly, a spare would never be "
@@ -1461,7 +1462,7 @@ def _validate_inspection(
             f"positive, finite number, got {spec['interval']!r}. ({why})"
         )
     duration = _duration(
-        node, "inspection", "time-to-test", spec.get("duration")
+        node, "inspection duration", "time-to-test", spec.get("duration")
     )
     cost = spec.get("cost")
     if cost is not None:
@@ -1517,10 +1518,11 @@ def _validate_inspection(
     return schedule, cost
 
 
-def _duration(node, task: str, model: str, duration):
-    """A preventive or inspection task's ``duration``: ``None`` for
-    ``'instant'`` (the default) or 0, a fixed time for a number (a point
-    mass, surpyval's ``ExactEventTime``), else a model of the time."""
+def _duration(node, what: str, model: str, duration):
+    """A time given as ``what`` (a preventive or inspection task's
+    duration, or the delay before a repair): ``None`` for ``'instant'``
+    (the default) or 0, a fixed time for a number (a point mass,
+    surpyval's ``ExactEventTime``), else a model of the time."""
     if duration is None or (
         isinstance(duration, str) and duration == "instant"
     ):
@@ -1531,22 +1533,30 @@ def _duration(node, task: str, model: str, duration):
         value = float(duration)
         if not (math.isfinite(value) and value >= 0.0):
             raise ValueError(
-                f"Component {node!r}: the {task} duration must be a time "
-                f"0 or more (a fixed time in the models' unit), a {model} "
-                f"model, or 'instant'; got {duration!r}."
+                f"Component {node!r}: the {what} must be a time 0 or more "
+                f"(a fixed time in the models' unit), a {model} model, or "
+                f"'instant'; got {duration!r}."
             )
-        if value == 0.0:
-            return None
-        from surpyval import ExactEventTime
-
-        return ExactEventTime.from_params([value])
+        return fixed_time(value) if value else None
     if not hasattr(duration, "random"):
         raise ValueError(
-            f"Component {node!r}: the {task} duration must be a {model} "
-            "model (such as a fitted surpyval distribution), a fixed time "
-            f"(a number), or 'instant', got {duration!r}."
+            f"Component {node!r}: the {what} must be a {model} model (such "
+            "as a fitted surpyval distribution), a fixed time (a number), "
+            f"or 'instant', got {duration!r}."
         )
     return duration
+
+
+def _repair_delay(node, spec: dict):
+    """A component's ``"repair_delay"``, as ``_duration`` gives it."""
+    return _duration(node, "repair_delay", "delay", spec.get("repair_delay"))
+
+
+def _repaired_at_once(node, spec: dict) -> bool:
+    """Whether a component is back as soon as it fails: repaired
+    ``"instant"``ly, and with no delay before."""
+    instant = isinstance(spec["repairability"], str)
+    return instant and _repair_delay(node, spec) is None
 
 
 def _validate_valuation(node, spec: dict) -> Dict[str, Any]:
