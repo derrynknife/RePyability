@@ -431,12 +431,15 @@ class TestedLifeCurve:
         """The renewals at the tests, until they and the curve settle."""
         life, T = self.life, self.interval
         K = len(life.up)
-        # The chance that a renewed unit is found failed at its k-th test.
+        # The chance that a renewed unit is found failed at its k-th test:
+        # at the last, all that are left (a unit lost there would keep the
+        # renewals from settling).
         fails = np.where(
             life.down[:-1] <= 0.5,
             np.diff(life.down),
             life.up[:-1] - life.up[1:],
         )
+        fails = np.append(fails, life.up[-1])
         reversed_fails = np.maximum(fails, 0.0)[::-1].copy()
         steady = 1.0 / life.cycle
         # tail[m]: the long run's terms a curve lacks when only m tests
@@ -470,12 +473,12 @@ class TestedLifeCurve:
                     )
             i = n % block
             n += 1
-            m = min(n - 1, K - 1)
+            m = min(n - 1, K)
             value = found[i]
             if m:
                 value += dot(
                     renewals[n - m : n],  # noqa: E203
-                    reversed_fails[K - 1 - m :],  # noqa: E203
+                    reversed_fails[K - m :],  # noqa: E203
                 )
             renewals[n] = value
             if i == block - 1:

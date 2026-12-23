@@ -449,6 +449,26 @@ def test_a_long_life_against_its_interval():
     )
 
 
+def test_a_life_that_nearly_always_ends_within_a_test_settles():
+    # A Gamma life of shape 6 tested at 1.6 of its mean: a chance of a few
+    # 1e-15 lasts to the last test its life is summed over. Left unrenewed
+    # there, the renewals fell a little at every test, and the values over
+    # time were refused as settling too slowly.
+    model, interval = Gamma.from_params([6.0, 6.0 / 737.7]), 1201.5
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    reference = Units(model, interval, interval, horizon=8 * interval)
+    x = np.array([100.0, 1300.0, 7.5 * interval])
+    np.testing.assert_allclose(
+        rbd.point_availability(x), reference.up(x), rtol=1e-12
+    )
+    late = np.array([5000.0 * interval + 200.0])
+    np.testing.assert_allclose(
+        rbd.point_availability(late),
+        profile(model, interval, np.array([200.0])),
+        rtol=1e-12,
+    )
+
+
 # -- what stays simulated -----------------------------------------------------
 
 
