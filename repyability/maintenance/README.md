@@ -123,6 +123,7 @@ Not yet single:
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-181 | What a supply feeds, wherever it is drawn: how often is the system down when everything on a board stops with it, and what does the loss do to the pumps on it (nothing, a stop, a failure of their own)? | **Built**: `FunctionalDependency` (`dependencies=` of both block diagrams), exact through the structure, or as a chain for exponential components that stop or fail with it, and simulated |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 | UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
 | UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
@@ -6876,6 +6877,57 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-181: "Two switchboards each feed a pump and a fan. When a board is lost, what is on it stops. How often is the station down, and do the pumps have to be repaired too?"
+
+- **Status.** Built: `FunctionalDependency`, given to a block diagram as
+  `dependencies=[...]`.
+- **Who asks, and why.** An engineer whose diagram shows the pumps and the
+  fans, two of each, and looks doubly safe; but pump A and fan A are on one
+  board. The board is in two places of the diagram or in none, and what
+  its loss does is not one thing: some loads coast on, most just stop, and
+  a few (a compressor, a hot furnace) are damaged by it.
+- **What they know.** Which components need which (one supply, or one of
+  two), each one's own life and repair, and what the loss does to those
+  fed: they `"runs"` on (age and are repaired as if nothing had happened),
+  they `"stops"`, or they `"fails"` and need repairs of their own.
+- **What they want back.** Everything a diagram gives: availability in the
+  long run and over time, the first failure, what each component adds, the
+  costs. And each component's own numbers: how often the pump itself fails.
+- **How it is solved.** For the system, what a component needs is in series
+  with it, wherever it is drawn: the supply is a repeated component, and
+  its loss is counted once. That is all of it for a non-repairable diagram,
+  and for loads that run on. Where a load stops or fails with its supply,
+  the two lives are tied together: with exponential lives and repairs the
+  tied components are one Markov chain (the crews' chain, given the rules),
+  and any others are simulated. The rules are written once, in
+  `rbd/dependencies.py`, and both take them from there.
+- **Today (by hand).** *The station.* Each pump is down 50 h in 1,050 and
+  each fan 100 h in 2,100: 1/21 of the time, both. A board fails every
+  4,000 h for 20 h: it is up 200/201 of the time. Loads that run on, both
+  boards up: `(200/201)^2 (1 - 1/21^2)^2 = 0.985589`. One board up, its pump
+  and its fan both needed: `2 (200/201)(1/201)(20/21)^2 = 0.008980`. The
+  station is up 0.994570 of the time; drawn without its boards it would be
+  0.995470, and with both boards in series 0.985589.
+  *One pump on its board*, the board failing at `s` and repaired at `r`, the
+  pump at `l` and `m`. It runs on: `A_s m / (l + m) = 0.947643`, `A_s = r /
+  (s + r)`. It stops: the pump fails only while the board is up, and a
+  board that fails while the pump is being repaired saves it nothing, so
+  both are up `m A_s c / (l + m c)`, `c = 1 + s / (m + r)`: 0.947803, and
+  the pump fails 8.30 times a year. It fails with the board: 0.939839, and
+  10.29 times a year. *A line of machines that all stop when one does*
+  (Barlow and Proschan, 1973): `1 / (1 + the sum of each MTTR / MTTF)`,
+  whatever the lives: for these two, 1 / 1.055 = 0.947867.
+- **Checks.** `test_dependencies.py`: these numbers; Barlow and Proschan's
+  formula with Weibull lives, simulated; crews that take time to come or
+  work in shifts, by hand; the simulation against the exact chain, over time
+  and in the long run; the order of events at one instant, by hand; units
+  dead on arrival, that never fail and that are safe until they have run for
+  a time; saving and loading. `accuracy/chains.py`: NASA's fault tree
+  handbook's memory units reached through interface units, a published
+  system of ten subsystems that stop together, and random diagrams with
+  random dependencies, each state's rules written out there a second time
+  (`accuracy/tied.py`).
 
 ### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
 

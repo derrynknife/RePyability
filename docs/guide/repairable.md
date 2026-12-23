@@ -503,6 +503,13 @@ the simulations draw nothing for it, and the capacity analysis lets it pass
 whatever reaches it, up to a capacity if it is given one. It may take a
 repair model, never used, but no costs or maintenance.
 
+### Components that need others
+
+A pump is of no use without its power supply, or a sensor without its
+network. Say so with `dependencies=[FunctionalDependency("board", ["pump"],
+effect)]`, and whether a pump that loses its board stops with it, fails with
+it or runs on: [Components that need others](dependencies.md).
+
 ## Long-run availability and frequencies (exact)
 
 ```python
@@ -743,7 +750,7 @@ It is worked out without simulating in three cases, the first two exactly
 takes: `"series"`, `"chain"` or `"phases"`):
 
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
-- **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
+- **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A chain of up to 512 states (nine units, with a crew each) takes any rates and any time; a larger one is followed step by step, and refuses a time too long for its fastest rate. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
 
 - **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain, each followed as *phases*. A chain's states hold no clock, so a time that is not exponential is written as a run of exponential steps over a grid of ages, ending from each step with the chance the time ends in that stretch of ages (a mixture of Erlangs). As the grid is refined the phases' time converges to the time itself; the grid is made finer, and the values extrapolated, until they agree to `rtol`: by default 1e-3 of the probability of failing by each time, or of not failing by it, whichever is less (a probability of failing under a thousandth of the largest asked for is held to that thousandth's), and of the mean for `mean_time_to_first_failure`. Times within a factor of 8 of each other share their chains, so a few times near each other cost no more than one. A gamma life of whole shape (an Erlang) has phases of its own, and is exact.
 

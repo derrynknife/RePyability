@@ -230,6 +230,13 @@ The nodes can change a route:
   values over time numerical, the chain followed by uniformization, around
   nested RBDs too (#162); otherwise they refuse. The allocations refuse,
   and the simulations follow the queue, in Python.
+- **Components that need others.** One that stops or fails with what it
+  needs ([`FunctionalDependency`](dependencies.md)) depends on it: with
+  exponential lives, and repairs that are exponential or take no time, the
+  whole set of components so tied is one Markov chain, exact in the long run
+  and numerical over time; otherwise the exact methods refuse, but for the
+  first failure, and the simulations follow the same rules, in Python. One
+  that runs on without what it needs changes no route.
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval (the stock too, #160: with
