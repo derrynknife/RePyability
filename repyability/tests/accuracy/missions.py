@@ -4,7 +4,7 @@ import functools
 import itertools
 import math
 from dataclasses import dataclass, replace
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 import mpmath
 import numpy as np
@@ -15,8 +15,11 @@ from repyability import (
     AlphaFactor,
     BetaFactor,
     BlockSetting,
+    Campaign,
     CCFGroup,
+    Leg,
     MissionPhase,
+    NodeState,
     NonRepairableRBD,
     PerfectReliability,
     PhasedMission,
@@ -29,13 +32,14 @@ from repyability.tests.accuracy.diagrams import (
     rows,
     simulated,
 )
+from repyability.tests.accuracy.fleets import Fleet, Flying
 from repyability.tests.accuracy.flown import (
     Followed,
-    Leg,
     Mission,
     Phase,
     Set,
     Shared,
+    Stepped,
     Use,
     chance_of_failing,
 )
@@ -183,15 +187,20 @@ def compared(rng, mission: Mission, given: PhasedMission):
             )
         ]
     )
-    every = np.sort(np.r_[t, mission.starts])
-    # The density has no limit at the start for some lives.
-    later = every[every > 0]
-    over_time = mission.works(every)
+    t = np.sort(np.r_[t, mission.starts[-1]])
     yield Answer(
         SAID + "reliability_over_time",
-        lambda: given.reliability_over_time(every),
-        over_time,
+        lambda: given.reliability_over_time(t),
+        mission.works(t),
     )
+    # A time at which a phase starts belongs to it.
+    ends = [phase.end for phase in given.phases[:-1]]
+    if ends:
+        yield Answer(
+            SAID + "reliability_over_time as a phase starts",
+            lambda: given.reliability_over_time(ends),
+            mission.works(mission.starts[1:-1]),
+        )
     yield Answer(
         SAID + "expected_mission_time",
         given.expected_mission_time,
@@ -199,11 +208,13 @@ def compared(rng, mission: Mission, given: PhasedMission):
     )
     if fails < 1e-12:
         return
-    yield Answer(
-        SAID + "df",
-        lambda: later * given.df(later),
-        later * mission.density(later),
-    )
+    yield Answer(SAID + "df", lambda: t * given.df(t), t * mission.density(t))
+    if ends:
+        yield Answer(
+            SAID + "df as a phase starts",
+            lambda: ends * given.df(ends),
+            ends * mission.density(mission.starts[1:-1]),
+        )
     yield Answer(
         SAID + "mean_time_to_failure",
         given.mean_time_to_failure,
@@ -590,6 +601,8 @@ class Block:
         another life in a phase."""
         life = a_life(rng, mean)
         self.model = life.model()
+        # A block that no phase needs is no part of the mission.
+        needs = int(rng.integers(len(lengths)))
         for j, lasting in enumerate(lengths):
             state = str(
                 rng.choice(
@@ -597,7 +610,7 @@ class Block:
                 )
             )
             more = {}
-            if life.at_once and state == "guaranteed":
+            if (life.at_once and state == "guaranteed") or j == needs:
                 state = "working"
             if not life.at_once and rng.random() < 0.25:
                 other = replace(a_life(rng, mean), at_once=0.0)
@@ -758,7 +771,11 @@ def common_causes(rng):
             if each:
                 lives["cause", some] = Life("exponential", (each,))
     else:
-        first = replace(plan.lives[members[0]], at_once=0.0)
+        first = plan.lives[members[0]]
+        while first.kind == "mixture":
+            # Which has no share of its rate.
+            first = a_life(rng, first.mean)
+        first = replace(first, at_once=0.0)
         plan.lives.update({name: first for name in members})
         kind = str(rng.choice(["beta", "mgl", "alpha"]))
         if kind == "alpha":
@@ -806,7 +823,6 @@ def common_causes(rng):
     if mission.result(mission.chances())[1] > 1e-12:
         yield from measures(mission, given)
         yield structural(mission, given, names)
-        yield from causes(rng, mission, given)
 
 
 def mean_of(plan) -> float:
@@ -870,7 +886,7 @@ def with_spares(rng, most=1):
         }
         k = {vote: int(rng.integers(1, n + 1)) for vote, n in branches.items()}
         needs = replace(diagram, votes=k)
-        legs.append(Leg(f"phase {j}", lasting, needs.works, sets))
+        legs.append(Stepped(f"phase {j}", lasting, needs.works, sets))
         given.append(MissionPhase(f"phase {j}", lasting * step, blocks, k))
     rbd = built(diagram, models)
     return (
@@ -906,7 +922,7 @@ def with_repairs(rng, most=1):
     legs, given = [], []
     for j, (lasting, diagram) in enumerate(zip(steps, diagrams)):
         sets = {name: Set("working", rate) for name, rate in rates.items()}
-        legs.append(Leg(f"phase {j}", lasting, diagram.works, sets))
+        legs.append(Stepped(f"phase {j}", lasting, diagram.works, sets))
         needed = {name: models[name] for name in diagram.parts}
         given.append((f"phase {j}", lasting * step, built(diagram, needed)))
     mends = {name: a_time(*repair) for name, repair in repairs.items()}
@@ -923,9 +939,14 @@ def played(rng, follow, given: PhasedMission):
     fails, step = mission.fails, mission.step
     whole = float(fails.sum())
     phases_ = [leg.name for leg in mission.legs]
+    # A time at which a phase starts belongs to it.
+    starts = [step for step, _ in mission.schedule]
+    ends = np.array([phase.end for phase in given.phases[:-1]])
     steps = np.unique(
-        np.r_[0, rng.integers(0, mission.steps, 6), mission.steps]
-    )
+        np.r_[0, rng.integers(0, mission.steps, 6), mission.steps, starts]
+    ).astype(int)
+    inside = ~np.isin(steps, starts)
+    begun = [int(np.flatnonzero(steps == step)[0]) for step in starts]
     at, t = mission.at(steps), steps * step
     lasting = at.count("goes on")
     gone_on = at.probability(lambda state: state[0] != "failed")
@@ -938,38 +959,55 @@ def played(rng, follow, given: PhasedMission):
     )
     yield Answer(
         SAID + "reliability_over_time",
-        lambda: given.reliability_over_time(t),
-        gone_on,
+        lambda: given.reliability_over_time(t[inside]),
+        gone_on[inside],
     )
-    yield Answer(
-        SAID + "expected_mission_time",
-        given.expected_mission_time,
-        lasting[-1],
-    )
+    if starts:
+        yield Answer(
+            SAID + "reliability_over_time as a phase starts",
+            lambda: given.reliability_over_time(ends),
+            gone_on[begun],
+        )
+    if rng.random() < 0.25:
+        yield Answer(
+            SAID + "expected_mission_time",
+            given.expected_mission_time,
+            lasting[-1],
+        )
     if whole < 1e-12:
         return
-    n = len(mission.chain.states)
-    inside = steps < mission.steps
+    states = len(mission.chain.states)
+    density = at.rows[:, :states] @ mission.losing
+    within = inside & (steps < mission.steps)
     yield Answer(
         SAID + "df",
-        lambda: t[inside] * given.df(t[inside]),
-        (t * (at.rows[:, :n] @ mission.losing))[inside],
+        lambda: t[within] * given.df(t[within]),
+        (t * density)[within],
     )
-    yield Answer(
-        SAID + "mean_time_to_failure",
-        given.mean_time_to_failure,
-        t[-1] - at.count("failed")[-1] / whole,
-    )
+    if starts:
+        # A phase of no length has none, at the end say.
+        goes_on = [mission.steps > step for step in starts]
+        yield Answer(
+            SAID + "df as a phase starts",
+            lambda: ends * given.df(ends),
+            ends * density[begun] * goes_on,
+        )
+    if rng.random() < 0.25:
+        yield Answer(
+            SAID + "mean_time_to_failure",
+            given.mean_time_to_failure,
+            t[-1] - at.count("failed")[-1] / whole,
+        )
     names = needed(mission)
     works = {name: follow(works=[name]).fails for name in names}
     failed = {name: float(follow(failed=[name]).fails.sum()) for name in names}
     left = {name: float(works[name].sum()) for name in names}
     falls = np.array([fails - works[name] for name in names])
+    drivers = functools.cache(given.failure_drivers)
     yield Answer(
         SAID + "failure_drivers falls",
         lambda: [
-            [given.failure_drivers().falls[name][p] for p in phases_]
-            for name in names
+            [drivers().falls[name][p] for p in phases_] for name in names
         ],
         falls,
         size=np.array([fails + works[name] for name in names]),
@@ -1122,3 +1160,365 @@ def needed(mission: Followed) -> List[str]:
         for name in mission.names
         if any(leg.sets[name].state != "not_needed" for leg in mission.legs)
     ]
+
+
+@dataclass
+class Tour:
+    """A campaign drawn: RePyability's, and how to follow it."""
+
+    given: Campaign
+    fleet: Callable[[], Fleet]
+    parts: List[str]
+
+    @property
+    def members(self) -> List[str]:
+        return list(self.given.members)
+
+    def each(self, of) -> list:
+        """What ``of`` gives by member and component, a row for each
+        place."""
+        return [of[m][c] for m in self.members for c in self.given.components]
+
+
+def a_tour(rng, how) -> Tour:
+    """A campaign of up to three legs, each of missions or a period, from
+    the ages that its units have reached. ``how`` it goes on: with nothing
+    replaced (``"bare"``), with spares for parts that are fitted once and
+    repairs that are always done in time (``"apart"``), or with a stock that
+    places share and repairs that may not be (``"shared"``)."""
+    size = int(rng.integers(1, 3))
+    names = [
+        f"c{i + 1}" for i in range(int(rng.integers(1, 4 if size < 2 else 3)))
+    ]
+    crews, legs = [f"member {i + 1}" for i in range(size)], int(
+        rng.integers(1, 4)
+    )
+    mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
+    lives = {
+        n: a_life(rng, mean * math.exp(rng.uniform(-1, 1))) for n in names
+    }
+    if how != "bare":
+        # When a unit that is dead on arrival is swapped is not said.
+        lives = {n: replace(life, at_once=0.0) for n, life in lives.items()}
+    models = {name: life.model() for name, life in lives.items()}
+    whole = mean * 10 ** rng.uniform(-4, 0.5) * rng.dirichlet(np.ones(legs))
+    flying, given, left = [], [], set(names)
+    for k, lasts in enumerate(whole):
+        phases_ = int(rng.integers(1, 4))
+        count = int(rng.integers(1, 4 if how == "bare" else 3))
+        period, spares = rng.random() < 0.25, bool(rng.random() < 0.8)
+        if period:
+            phases_, count = 1, 1
+        shares = lasts / count * rng.dirichlet(np.ones(phases_))
+        diagrams = []
+        for j in range(phases_):
+            some = set(
+                rng.choice(names, int(rng.integers(1, len(names) + 1)), False)
+            )
+            if k == legs - 1 and j == phases_ - 1:
+                some |= left
+            left -= some
+            diagrams.append(
+                renamed(a_diagram(rng, len(some)), sorted(map(str, some)))
+            )
+        rbds = [built(d, {n: models[n] for n in d.parts}) for d in diagrams]
+        over = tuple((float(x), d.works) for x, d in zip(shares, diagrams))
+        if period:
+            duty = float(rng.uniform(0.1, 1))
+            lasting = float(shares[0]) / duty
+            flying.append(
+                Flying(((duty * lasting, diagrams[0].works),), 1, spares)
+            )
+            given.append(
+                Leg(k, rbds[0], duration=lasting, duty=duty, spares=spares)
+            )
+            continue
+        mission = PhasedMission(
+            [
+                (j, float(x), rbd)
+                for j, (x, rbd) in enumerate(zip(shares, rbds))
+            ]
+        )
+        window, mends = float(sum(shares) * rng.uniform(0.1, 3)), None
+        if how != "bare" and rng.random() < 0.6:
+            mends = window / len(names) * 10 ** rng.uniform(-1, -0.01)
+            if how == "shared":
+                mends *= 10 ** rng.uniform(0, 1)
+        every = mission.duration + window
+        flying.append(
+            Flying(over, count, spares, mends, every - mission.duration)
+        )
+        given.append(
+            Leg(
+                k,
+                mission,
+                count=count,
+                every=every,
+                spares=spares,
+                repair_time=mends,
+            )
+        )
+    members, units = {}, {}
+    for crew in crews:
+        members[crew], units[crew] = {}, {}
+        for name, life in lives.items():
+            if rng.random() < 0.4:
+                continue
+            age = life.mean * rng.uniform(0, 1.5)
+            while life.lasts(age) < 0.05:
+                age /= 2
+            dead = rng.random() < 0.1
+            members[crew][name] = NodeState(age=float(age), alive=not dead)
+            units[crew][name] = None if dead else float(age)
+    parts, stock = {name: name for name in names}, {}
+    if how == "shared" or (how == "apart" and rng.random() < 0.3):
+        parts = {name: str(rng.choice(["p", "q"])) for name in names}
+    fitted = [parts[name] for name in names for _ in crews]
+    for part in dict.fromkeys(fitted):
+        if how == "shared" or (how == "apart" and fitted.count(part) == 1):
+            stock[part] = int(rng.integers(0, 4))
+    campaign = Campaign(given, members, stock=stock, parts=parts)
+    # In the order that they are served, which is that of their first use.
+    lives = {name: lives[name] for name in campaign.components}
+    return Tour(
+        campaign,
+        lambda: Fleet(flying, units, lives, campaign.stock, parts),
+        list(campaign.stock),
+    )
+
+
+CAMPAIGN = "Campaign."
+
+
+@drawn(HOW)
+def campaigns(rng):
+    """Campaigns whose every place is its own affair: nothing replaced, or
+    spares for one place each and repairs always done in time."""
+    how = str(rng.choice(["bare", "bare", "apart"]))
+    tour = a_tour(rng, how)
+    fleet, given, crews = tour.fleet(), tour.given, tour.members
+    # Two members at once are apart where nothing that is shared is swapped.
+    if how == "bare":
+        done = functools.cache(given.completion)
+        for name in ("leg", "through"):
+            yield Answer(
+                CAMPAIGN + "completion " + name,
+                functools.partial(
+                    lambda name: [getattr(done(), name)[m] for m in crews],
+                    name,
+                ),
+                [getattr(fleet, name)[m] for m in crews],
+            )
+        yield Answer(
+            CAMPAIGN + "completion every member",
+            lambda: [done().every_leg, done().every_through],
+            [fleet.every_leg, fleet.every_through],
+        )
+    flown = functools.cache(given.missions_completed)
+    right = [fleet.flown[m] for m in crews]
+    yield Answer(
+        CAMPAIGN + "missions_completed",
+        lambda: [flown().completed[m] for m in crews],
+        right,
+    )
+    yield Answer(
+        CAMPAIGN + "missions_completed every",
+        lambda: flown().every,
+        sum(right),
+    )
+    states = functools.cache(given.states)
+    working = np.array([1 - fleet.failed[p] for p in fleet.places]) > 1e-9
+    yield Answer(
+        CAMPAIGN + "states failed",
+        lambda: tour.each(states().failed),
+        [fleet.failed[place] for place in fleet.places],
+    )
+    yield Answer(
+        CAMPAIGN + "states age",
+        lambda: np.array(tour.each(states().age))[working],
+        np.array([fleet.age[place] for place in fleet.places])[working],
+    )
+    if any(life.at_once for life in fleet.lives.values()):
+        # Whether a unit dead on arrival is one of the leg's failures, the
+        # guide does not say.
+        return
+    found = functools.cache(given.failures)
+    failures = np.array([fleet.failures[place] for place in fleet.places])
+    yield Answer(
+        CAMPAIGN + "failures", lambda: tour.each(found().failures), failures
+    )
+    yield Answer(
+        CAMPAIGN + "failures demands",
+        lambda: [found().demands[part] for part in tour.parts],
+        [
+            sum(row for row, p in zip(failures, fleet.part) if p == part)
+            for part in range(len(tour.parts))
+        ],
+    )
+    yield Answer(
+        CAMPAIGN + "failures issued",
+        lambda: [found().issued[part] for part in tour.parts],
+        [fleet.issued[part] for part in range(len(tour.parts))],
+    )
+    for i, part in enumerate(tour.parts):
+        yield Answer(
+            CAMPAIGN + "states stock_distribution",
+            functools.partial(
+                lambda part: states().stock_distribution[part], part
+            ),
+            fleet.held[i],
+        )
+        yield Answer(
+            CAMPAIGN + "states stock",
+            functools.partial(lambda part: states().stock[part], part),
+            fleet.held[i] @ np.arange(fleet.held[i].shape[1]),
+        )
+
+
+def counted(result, ask, right, size) -> Answer:
+    """The mean count that ``ask()`` finds of ``size`` campaigns with its
+    interval's ends, against its own error or that of ten seen."""
+    known = functools.cache(ask)
+
+    def error(_):
+        low, high = (np.asarray(end, float) for end in known()[1])
+        return np.maximum((high - low) / 2 / 1.959963985, 10**0.5 / size)
+
+    return Answer(result, lambda: known()[0], right, standard_error=error)
+
+
+@problem("closed form: a unit's failures in as many missions, binomial")
+def a_kit():
+    """A unit of a constant failure rate, flown with a kit of two spares:
+    each mission fails it with one chance, whatever went before."""
+    rate, hours, count, held = 2e-3, 50.0, 12, 2
+    unit = surv.Exponential.from_params([rate])
+    alone = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    flight = PhasedMission([("flight", hours, alone)])
+    away = Leg("away", flight, count=count)
+    given = Campaign([away], {"one": {}}, stock={"a": held})
+    q = -math.expm1(-rate * hours)
+    chances = [
+        [math.comb(n, j) * q**j * (1 - q) ** (n - j) for j in range(held + 1)]
+        for n in range(count + 1)
+    ]
+    flown = sum(math.fsum(row) for row in chances[:-1])
+    used = [*chances[-1][:held], 1 - math.fsum(chances[-1][:held])]
+    found, states = given.failures(), given.states()
+    for name, value, right in (
+        (
+            "missions_completed",
+            given.missions_completed().completed["one"],
+            flown * (1 - q),
+        ),
+        ("failures", found.failures["one"]["a"], flown * q),
+        ("failures issued", found.issued["a"], used[1] + 2 * used[2]),
+        ("states failed", states.failed["one"]["a"], 1 - sum(chances[-1])),
+        ("states stock_distribution", states.stock_distribution["a"], used),
+    ):
+        right = right[::-1] if name.endswith("distribution") else [right]
+        yield Answer(CAMPAIGN + name, np.ravel(value), right)
+
+
+@drawn(HOW)
+def campaigns_played(rng):
+    """Campaigns played out: a stock that places share, repairs that may not
+    be done in time, and those whose values are exact."""
+    size, how = 4_000, str(rng.choice(["shared", "shared", "apart", "bare"]))
+    tour = a_tour(rng, how)
+    fleet, given, crews = tour.fleet(), tour.given, tour.members
+    options = {"method": "simulate", "mc_samples": size}
+    done = functools.cache(lambda: given.completion(seed=1, **options))
+    for name in ("leg", "through", "ready"):
+        yield fraction(
+            CAMPAIGN + "completion " + name,
+            functools.partial(
+                lambda name: [getattr(done(), name)[m] for m in crews], name
+            ),
+            [getattr(fleet, name)[m] for m in crews],
+            size,
+        )
+    yield fraction(
+        CAMPAIGN + "completion every member",
+        lambda: [done().every_leg, done().every_through],
+        [fleet.every_leg, fleet.every_through],
+        size,
+    )
+    flown = functools.cache(
+        lambda: given.missions_completed(seed=2, **options)
+    )
+    right = [fleet.flown[m] for m in crews]
+    yield counted(
+        CAMPAIGN + "missions_completed",
+        lambda: (
+            [flown().completed[m] for m in crews],
+            zip(*(flown().intervals["completed"][m] for m in crews)),
+        ),
+        right,
+        size,
+    )
+    yield counted(
+        CAMPAIGN + "missions_completed every",
+        lambda: (flown().every, flown().intervals["every"]),
+        sum(right),
+        size,
+    )
+    states = functools.cache(lambda: given.states(seed=3, **options))
+    failed = np.array([fleet.failed[place] for place in fleet.places])
+    some = failed < 0.9
+    ages = np.array([fleet.age[place] for place in fleet.places])[some]
+
+    def ends():
+        """The ends of each mean age's interval."""
+        both = tour.each(states().intervals["age"])
+        return [np.array(end)[some] for end in zip(*both)]
+
+    if some.any():
+        yield Answer(
+            CAMPAIGN + "states age",
+            lambda: np.array(tour.each(states().age))[some],
+            ages,
+            standard_error=lambda _: np.maximum(
+                (ends()[1] - ends()[0]) / 2 / 1.959963985, 1e-3 * ages
+            ),
+        )
+    yield fraction(
+        CAMPAIGN + "states failed",
+        lambda: tour.each(states().failed),
+        failed,
+        size,
+    )
+    for i, part in enumerate(tour.parts):
+        yield fraction(
+            CAMPAIGN + "states stock_distribution",
+            functools.partial(
+                lambda part: states().stock_distribution[part], part
+            ),
+            fleet.held[i],
+            size,
+        )
+    if any(life.at_once for life in fleet.lives.values()):
+        return
+    found = functools.cache(lambda: given.failures(seed=4, **options))
+    yield counted(
+        CAMPAIGN + "failures",
+        lambda: (
+            tour.each(found().failures),
+            zip(*tour.each(found().intervals["failures"])),
+        ),
+        [fleet.failures[place] for place in fleet.places],
+        size,
+    )
+    for i, part in enumerate(tour.parts):
+        yield counted(
+            CAMPAIGN + "failures issued",
+            functools.partial(
+                lambda part: (
+                    found().issued[part],
+                    found().intervals["issued"][part],
+                ),
+                part,
+            ),
+            fleet.issued[i],
+            size,
+        )

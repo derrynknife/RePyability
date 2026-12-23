@@ -427,7 +427,7 @@ class Set:
 
 
 @dataclass
-class Leg:
+class Stepped:
     """A phase ``steps`` of the clock long. ``sets`` says how it sets each
     block, those on standby in the order that they are called on."""
 
