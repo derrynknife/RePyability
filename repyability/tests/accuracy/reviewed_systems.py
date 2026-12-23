@@ -12,6 +12,7 @@ import math
 from collections import defaultdict
 from fractions import Fraction
 
+import mpmath
 import numpy as np
 import scipy.stats as st
 import surpyval as surv
@@ -45,8 +46,8 @@ from repyability.tests.accuracy import (
     shared,
     system_results,
 )
-from repyability.tests.accuracy.diagrams import a_split, built, models, rows
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.diagrams import a_split, built, models, rows
 from repyability.tests.accuracy.flown import Followed, Set, Stepped
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
@@ -300,16 +301,30 @@ def two_running_or_for_ever(rng):
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)
 
 
-@drawn("every state followed (chain.Chain), its rules from the docstring")
-def two_running_and_sorry_spares(rng):
-    """Two units that wear out running and two or three cold spares, alike
-    or not, any of whose switches may fail and which may not start."""
+SORRY = "every state followed (chain.Chain), its rules from the docstring"
+
+
+@drawn(SORRY)
+def sorry_spares_alike(rng):
+    """Two units that wear out running and two or three cold spares, all
+    alike, any of whose switches may fail and which may not start."""
+    yield from sorry_spares(rng, alike=True)
+
+
+@drawn(SORRY)
+def sorry_spares_of_all_kinds(rng):
+    """The same with spares that differ."""
+    yield from sorry_spares(rng, alike=False)
+
+
+def sorry_spares(rng, alike):
+    """Two running and their spares, beside the chain of their states."""
     spares, mean = int(rng.integers(2, 4)), 1000 * math.exp(rng.uniform(-1, 1))
     count = 2 + spares
     stages = [int(k) for k in rng.integers(1, 3, count)]
     stages[0] = 2
     rates = [k / (mean * math.exp(rng.uniform(-0.5, 0.5))) for k in stages]
-    if rng.random() < 0.5:
+    if alike:
         stages[2:], rates[2:] = [2] * spares, [2 / mean] * spares
     sure, starts = rng.uniform(0.5, 1, (2, spares)).tolist()
     model = StandbyModel(
@@ -499,6 +514,36 @@ def several_groups(rng):
                 rows(one, each.risk_achievement_worth, t),
                 (down & fails) @ chance / (down @ chance) / top,
             )
+
+
+@problem("closed form: a sum of exponential times of different rates")
+def warm_spares_alike():
+    """One of four alike units runs and three wait, failing half as fast or
+    a fifth: each failure leaves one fewer to fail next."""
+    rate, count = 1e-3, 4
+    unit = exponential(rate)
+    t = np.array([10.0, 500.0, 3000.0, 10_000.0])
+    for idle in 0.5, 0.2:
+        model = StandbyModel([unit] * count, dormancy_factor=idle)
+        each = [rate * (1 + idle * waiting) for waiting in range(count)]
+        # In partial fractions, in 40 digits, as they cancel.
+        with mpmath.workdps(40):
+            left = [
+                float(
+                    mpmath.fsum(
+                        mpmath.exp(-mpmath.mpf(a) * x)
+                        * mpmath.fprod(
+                            mpmath.mpf(b) / (mpmath.mpf(b) - a)
+                            for b in each
+                            if b != a
+                        )
+                        for a in each
+                    )
+                )
+                for x in t.tolist()
+            ]
+        yield Answer("StandbyModel.sf", functools.partial(model.sf, t), left)
+        yield Answer("StandbyModel.mean", model.mean, sum(1 / a for a in each))
 
 
 @problem("closed form: integrals of exponentials")
@@ -980,6 +1025,25 @@ def outcomes_over_time(rng):
         )
 
 
+@problem("by hand: nothing changes what always happens")
+def what_always_happens():
+    """An event tree whose one heading nobody asks: every start of it is
+    seen, whatever the alarm does."""
+    tree = EventTree(0.2, [("alarm", 0.1)], {(None,): "seen"})
+    yield Answer(
+        "EventTree.outcome_frequencies",
+        tree.outcome_frequencies().frequencies["seen"],
+        0.2,
+    )
+    for name, right in (
+        ("birnbaum_importance", 0.0),
+        ("risk_achievement_worth", 1.0),
+        ("risk_reduction_worth", 1.0),
+    ):
+        given = getattr(tree, name)("seen")
+        yield Answer(f"EventTree.{name}", [*given.values()], right)
+
+
 # Networks.
 
 
@@ -1164,8 +1228,8 @@ def spares_that_stand_down(rng):
     needed, and it starts again for certain."""
     mean, steps = 1000 * math.exp(rng.uniform(-1, 1)), 64
     step = mean * 10 ** rng.uniform(-1, 0.5) / steps
-    rates = {n: math.exp(rng.uniform(-1, 1)) / mean for n in "abcd"}
-    idle = {n: float(rng.choice([0.0, rng.uniform(0, 1)])) for n in "bcd"}
+    rates = {n: math.exp(rng.uniform(-2, 2)) / mean for n in "abcd"}
+    idle = {n: float(rng.choice([0.0, 1.0])) for n in "bcd"}
     starts = {n: float(rng.uniform(0.5, 1)) for n in "bcd"}
 
     def works(up):
