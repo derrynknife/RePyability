@@ -1445,8 +1445,9 @@ def in_each_loop(rng):
     steps = round(until / diagram.step)
     at = diagram.chain().follow([steps], diagram.step, diagram.schedule(steps))
     rbd, seed = diagram.rbd(), int(rng.integers(2**31))
-    # numba's loop takes no common causes.
-    for loop in ["python"] if kind == "causes" else loops():
+    # numba's loop takes no common causes and no call-out crew.
+    alone = {"ccf_groups", "call_out"} & set(diagram.options)
+    for loop in ["python"] if alone else loops():
         run = rbd.availability(
             float(until),
             mc_samples=20_000 if loop == "numba" else 300,
