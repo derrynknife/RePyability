@@ -525,9 +525,9 @@ Over time, each group's chain is followed from every member up at 0 (by
 uniformization, or through the members' tests, after whose first periods it
 repeats its long run), or from the members' states, and each group is
 conditioned on within its module at each time, as in the long run. `point_availability`,
-`mission_availability`, `expected_failures`, `expected_events`,
-`expected_cost`, `point_capacity` and `mission_capacity` take the groups in,
-and settle into the long-run values. A member's own curve, and so its own
+`mission_availability`, `expected_failures`, `failure_frequency`,
+`expected_events`, `expected_cost`, `point_capacity` and `mission_capacity`
+take the groups in, and settle into the long-run values. A member's own curve, and so its own
 events, are as without its group; the system's failures count each cause
 that takes it down, a shared one several members at once:
 

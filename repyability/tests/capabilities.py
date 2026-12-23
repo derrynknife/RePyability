@@ -77,6 +77,7 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Random lifetimes", ("random", "random_block")),
             ("Top event probability", ("top_event_probability",)),
+            ("Every gate's probability", ("gate_probabilities",)),
             (
                 "Each phase's failure probability",
                 ("phase_failure_probabilities",),
@@ -114,11 +115,12 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Unavailability (precise when small)", ("mean_unavailability",)),
             (
                 "Failure frequency, MTBF",
-                (
-                    "system_failure_frequency",
-                    "failure_frequency",
-                    "mean_time_between_failures",
-                ),
+                ("system_failure_frequency", "mean_time_between_failures"),
+            ),
+            ("Failure frequency at a time", ("failure_frequency",)),
+            (
+                "Vesely rate (conditional failure intensity)",
+                ("vesely_rate",),
             ),
             ("Mean up and down times", ("mean_up_time", "mean_down_time")),
             (
@@ -215,7 +217,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("prime_implicants",),
             ),
             ("Each path set's probability", ("path_set_probabilities",)),
-            ("Cut sets ranked by probability", ("ranked_cut_sets",)),
+            (
+                "Cut sets ranked by probability, with their shares",
+                ("ranked_cut_sets",),
+            ),
             ("Irrelevant components", ("find_irrelevant_components",)),
             (
                 "Structure sizes (counts, depth, core)",
@@ -395,6 +400,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                     "point_availability_uncertainty",
                     "mission_availability_uncertainty",
                 ),
+            ),
+            (
+                "Of the top event probability",
+                ("top_event_probability_uncertainty",),
             ),
             (
                 "Of the MTTF",

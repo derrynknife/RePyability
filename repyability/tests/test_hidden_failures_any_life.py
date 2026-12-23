@@ -633,6 +633,20 @@ def test_what_stays_simulated():
         NotImplementedError, match=r"units \(0.1\) never fails"
     ):
         lasting.mean_availability()
+    route = lasting.analysis_routes()["mean_availability"]
+    assert route.route == routes.REFUSED
+    # Nor one upgraded to such a life.
+    later = {
+        **hidden(model, 50.0),
+        "upgrade": {"at": 75, "reliability": for_ever},
+    }
+    upgraded = RepairableRBD(SINGLE, {"a": later})
+    with pytest.raises(
+        NotImplementedError, match=r"units \(0.1\) never fails"
+    ):
+        upgraded.point_availability(100.0)
+    route = upgraded.analysis_routes()["point_availability"]
+    assert route.route == routes.REFUSED
     # A life that is a fixed time never settles against its tests.
     fixed = RepairableRBD(
         SINGLE, {"a": hidden(ExactEventTime.from_params([20.0]), 50.0)}

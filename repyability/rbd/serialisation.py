@@ -25,6 +25,7 @@ Design notes
 """
 
 import json
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -783,6 +784,78 @@ def _ccf_to_list(ccf_groups):
             model["shocks"] = "independent"
         out.append({"members": list(group.members), "model": model})
     return out
+
+
+def _uncertainty_to_list(uncertainty, events, groups) -> list:
+    """A fault tree's own ``uncertainty`` (see ``FaultTree``): an entry
+    for each key, its ``events`` (or a common-cause group's place among
+    ``groups``) and what they are drawn from."""
+    from repyability.rbd.ccf import CCFGroup
+    from repyability.rbd.uncertainty import names_under
+
+    out = []
+    for key, spec in uncertainty.items():
+        place = next((i for i, g in enumerate(groups) if key is g), None)
+        if place is None:
+            names = list(names_under(key, events))
+            out.append({"events": names, **_drawn_to_dict(spec)})
+        elif isinstance(spec, Mapping):
+            out.append({"ccf_group": place, **_drawn_to_dict(spec)})
+        else:
+            members = groups[place].members
+            models = _ccf_to_list([CCFGroup(members, m) for m in spec])
+            out.append({"ccf_group": place, "ccf_models": models})
+    return out
+
+
+def _drawn_to_dict(spec) -> dict:
+    """What an uncertain input is drawn from, as JSON: its fit,
+    distributions over its parameters, a list of models, or any of these
+    for each of a repaired event's models (its roles)."""
+    if isinstance(spec, str):
+        return {"fit": True}
+    if not isinstance(spec, Mapping):
+        return {"models": [serialise_model(m) for m in spec]}
+    if any(isinstance(s, (str, Mapping, Sequence)) for s in spec.values()):
+        return {"roles": {r: _drawn_to_dict(s) for r, s in spec.items()}}
+    for name, distribution in spec.items():
+        if not callable(getattr(distribution, "to_dict", None)):
+            raise NotImplementedError(
+                f"The distribution of {name!r}, a "
+                f"{type(distribution).__name__}, cannot be saved: give it "
+                "as one of surpyval's, Beta.from_params([2, 18]) for "
+                "example."
+            )
+    return {"parameters": {n: serialise_model(d) for n, d in spec.items()}}
+
+
+def _uncertainty_from_list(entries, groups) -> dict:
+    """The uncertainty ``_uncertainty_to_list`` saved, over the loaded
+    common-cause ``groups``."""
+    out: dict = {}
+    for entry in entries or ():
+        if "ccf_models" in entry:
+            saved = _ccf_from_list(entry["ccf_models"])
+            spec: Any = [group.model for group in saved]
+        else:
+            spec = _drawn_from_dict(entry)
+        if "ccf_group" in entry:
+            out[groups[entry["ccf_group"]]] = spec
+            continue
+        names = tuple(_node_name(name) for name in entry["events"])
+        out[names[0] if len(names) == 1 else names] = spec
+    return out
+
+
+def _drawn_from_dict(d: dict) -> Any:
+    """What ``_drawn_to_dict`` saved."""
+    if "fit" in d:
+        return "fit"
+    if "models" in d:
+        return [deserialise_model(m) for m in d["models"]]
+    if "roles" in d:
+        return {role: _drawn_from_dict(s) for role, s in d["roles"].items()}
+    return {n: deserialise_model(m) for n, m in d["parameters"].items()}
 
 
 def _ccf_from_list(ccf_list):
