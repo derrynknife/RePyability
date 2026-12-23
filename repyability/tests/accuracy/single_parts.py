@@ -55,6 +55,7 @@ from repyability.tests.accuracy.lives import (
 from repyability.tests.accuracy.repairable import SHAPES, a_time, drawn_times
 from repyability.tests.accuracy.standard import (
     RANGE,
+    SMALLEST,
     Answer,
     drawn,
     problem,
@@ -194,6 +195,34 @@ def a_published_replacement_age():
     )
 
 
+@problem("each price written out")
+def a_job_at_a_stop():
+    """A replacement of 1,200 that takes 6 hours, at a weekly stop of 8 or
+    a shift change of 4, on any other day, or after a failure, which costs
+    4,200 and stops the plant for 18 hours; an hour's stop costs 2,500."""
+    stops = Opportunities(
+        [
+            Opportunity("stop", period=168.0, duration=8.0),
+            Opportunity("shift", period=24.0, duration=4.0),
+        ]
+    )
+    ask = functools.cache(
+        lambda: NonRepairable.opportunity_prices(
+            stops,
+            replacement_cost=1200.0,
+            replacement_duration=6.0,
+            failure_cost=4200.0,
+            failure_duration=18.0,
+            downtime_cost=2500.0,
+        )
+    )
+    yield Answer(
+        "NonRepairable.opportunity_prices",
+        lambda: [row.price for row in ask().rows if row.used],
+        [1200.0, 1200.0 + 6 * 2500.0, 4200.0 + 18 * 2500.0],
+    )
+
+
 @problem("closed forms of a constant failure rate")
 def a_part_that_does_not_wear():
     """A part that fails at random, every 1,000 hours on average: replacing
@@ -297,7 +326,8 @@ def steady_units_and_their_spares():
             [unit, unit], switching_probability=sure, dormancy_factor=idle
         )
         yield from lasting(
-            "StandbyModel " + ("warm" if idle else "cold"),
+            StandbyModel,
+            "warm" if idle else "cold",
             functools.partial(lambda pair: pair, pair),
             times,
             1 - lasts,
@@ -309,7 +339,8 @@ def steady_units_and_their_spares():
     worn = DegradingNode(list(zip((100.0, 50.0), stages)))
     lasts = 2 * np.exp(-slow * times) - np.exp(-fast * times)
     yield from lasting(
-        "DegradingNode",
+        DegradingNode,
+        "",
         lambda: worn,
         times,
         np.expm1(-slow * times) ** 2,
@@ -1860,10 +1891,16 @@ def failing_ever_faster(rng):
         lambda: unit.expected_time_to_nth_failure(n),
         times[n - 1],
     )
+    by_count = [(mend * k + overhaul) / time for k, time in enumerate(times)]
     yield Answer(
         "Repairable.optimal_failure_limit_policy",
         lambda: unit.optimal_failure_limit_policy().cost_rate,
-        min((mend * k + overhaul) / time for k, time in enumerate(times)),
+        min(by_count),
+    )
+    yield Answer(
+        "Repairable.find_optimal_replacement_failure_count",
+        lambda: by_count[unit.find_optimal_replacement_failure_count() - 1],
+        min(by_count),
     )
 
 
@@ -2004,12 +2041,24 @@ def mended_or_replaced(rng):
     )
 
 
-def lasting(result: str, model, times, failed, lasts, mean: float):
-    """A model's life: the chances of its having ended by each time and of
-    its not having, and its mean."""
-    yield Answer(result + " ff", lambda: model().ff(times), failed)
-    yield Answer(result + " sf", lambda: model().sf(times), lasts)
-    yield Answer(result + " mean", lambda: model().mean(), mean)
+def lasting(model, kind: str, ask, times, failed, lasts, mean: float):
+    """The life of a ``model`` of some ``kind``, which ``ask`` makes: the
+    chances of its having ended by each time and of its not having, given
+    that it had not by the time before too, and its mean."""
+    for name, asked, right in (
+        ("ff", lambda: ask().ff(times), failed),
+        ("sf", lambda: ask().sf(times), lasts),
+        ("mean", lambda: ask().mean(), mean),
+    ):
+        yield Answer(f"{model.__name__}.{name} {kind}".strip(), asked, right)
+    if hasattr(model, "cs"):
+        lasts = np.asarray(lasts)
+        left = lasts[:-1] > 1e-6  # (where some are left to ask it of)
+        yield Answer(
+            f"{model.__name__}.cs {kind}".strip(),
+            lambda: ask().cs(np.diff(times)[left], times[:-1][left]),
+            (lasts[1:] / np.maximum(lasts[:-1], 1e-300))[left],
+        )
 
 
 def mean_life(chain: Chain) -> float:
@@ -2111,7 +2160,8 @@ def spares_standing_by(rng):
         )
     )
     yield from lasting(
-        f"StandbyModel {kind}",
+        StandbyModel,
+        kind,
         model,
         steps * mean / 100,
         seen.probability(lambda state: state == "over"),
@@ -2135,8 +2185,8 @@ def one_spare(rng):
     pair = functools.cache(
         lambda: StandbyModel([first.model(), second.model()])
     )
-    yield Answer("StandbyModel pair ff", lambda: pair().ff(times), over)
-    yield Answer("StandbyModel pair sf", lambda: pair().sf(times), left)
+    yield Answer("StandbyModel.ff pair", lambda: pair().ff(times), over)
+    yield Answer("StandbyModel.sf pair", lambda: pair().sf(times), left)
     many = [Life(x.modes, x.offset, x.dead) for x in lives]
     switch, begins = rng.uniform(0.5, 1, 2)
     right = 0.0
@@ -2145,7 +2195,7 @@ def one_spare(rng):
         right = switch * (own + right)
     right += (1 - many[0].dead) * many[0].mean
     yield Answer(
-        "StandbyModel mean of any lives",
+        "StandbyModel.mean any lives",
         lambda: StandbyModel(
             [life.model() for life in many],
             switching_probability=switch,
@@ -2198,7 +2248,8 @@ def wearing_through_stages(rng):
         )
     )
     yield from lasting(
-        "DegradingNode",
+        DegradingNode,
+        "",
         node,
         times,
         by_stage[-1],
@@ -2244,6 +2295,8 @@ def known_states(rng):
     unit = 10 ** rng.uniform(-6, 1)
     rates = {way: float(unit * 10 ** rng.uniform(0, 3)) for way in ways}
     start = int(rng.integers(0, works))
+    levels = [float(c) for c in rng.integers(1, 4, works)]
+    levels += [0.0] * (many - works)
 
     def moves(state):
         for (i, j), rate in rates.items():
@@ -2254,7 +2307,7 @@ def known_states(rng):
         lambda: MarkovComponent(
             states,
             {(states[i], states[j]): rate for (i, j), rate in rates.items()},
-            up=states[:works],
+            capacity=dict(zip(states, levels)),
             start=states[start],
         )
     )
@@ -2290,7 +2343,19 @@ def known_states(rng):
         lambda: component().point_unavailability(times),
         down,
     )
+    apart = np.array(sorted(set(levels)))
+    yield Answer(
+        said + "capacity_distribution",
+        lambda: component().capacity_distribution(times).probabilities,
+        [each[np.array(levels) == level].sum(0) for level in apart],
+    )
     long = chain.long_run()
+    working = np.array([long[i] for i in range(works)])
+    yield Answer(
+        said + "stage_fractions",
+        lambda: component().stage_fractions(),
+        working / working.sum(),
+    )
     yield Answer(
         said + "steady_state",
         by_state(lambda: component().steady_state()),
@@ -2324,7 +2389,8 @@ def known_states(rng):
     alive = seen.probability(lambda state: state < works)
     failed = seen.probability(lambda state: state >= works)
     yield from lasting(
-        "MarkovComponent",
+        MarkovComponent,
+        "",
         once,
         times,
         failed,
@@ -2338,9 +2404,21 @@ def known_states(rng):
             leaving = leaving + rate * at
     yield Answer(said + "df", lambda: once().df(times), leaving)
     # (Where some are left to ask it of.)
-    left = alive > 1e-290
+    left = alive > SMALLEST
     yield Answer(
         said + "hf",
         lambda: once().hf(times[left]),
         leaving[left] / alive[left],
+    )
+    yield Answer(
+        said + "Hf", lambda: once().Hf(times[left]), -np.log(alive[left])
+    )
+    asked = (failed > 1e-9) & (alive > 1e-6)
+    yield Answer(said + "qf", lambda: once().qf(failed[asked]), times[asked])
+    draws = functools.cache(lambda: once().random(2000, seed=1))
+    yield Answer(
+        said + "random",
+        lambda: draws().mean(),
+        mean_life(chain),
+        standard_error=lambda _: draws().std() / math.sqrt(2000),
     )

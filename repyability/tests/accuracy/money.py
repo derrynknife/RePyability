@@ -27,9 +27,10 @@ from repyability import (
     best_switch_time,
     operating_schedule_value,
 )
-from repyability.maintenance import AgePolicy, Prices, UnitPlan
+from repyability.maintenance import AgePolicy, Inspection, Prices, UnitPlan
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.lives import (
+    Life,
     a_life,
     few_digits,
     halved,
@@ -37,7 +38,13 @@ from repyability.tests.accuracy.lives import (
     replacements,
 )
 from repyability.tests.accuracy.repairable import SHAPES, a_time
-from repyability.tests.accuracy.single_parts import a_rate, ahead, eac, prices
+from repyability.tests.accuracy.single_parts import (
+    a_rate,
+    ahead,
+    eac,
+    hidden,
+    prices,
+)
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
 
@@ -387,6 +394,68 @@ def when_to_replace_each(rng):
         lambda: np.divide([plan().cost_rate, plan().availability], chosen()),
         1.0,
     )
+
+
+@drawn("its renewal cycle, over all ages, or all times between tests")
+def when_to_replace_or_test_one(rng):
+    """The best age to replace a unit at, or the best time between the
+    tests that find it failed, for the least cost a unit of time."""
+    mean = float(1000 * 10 ** rng.uniform(-1, 2))
+    life, tested = a_life(rng, mean), bool(rng.random() < 0.5)
+    planned, unplanned = prices(rng)
+    lost = unplanned / mean * float(10 ** rng.uniform(-1, 3))
+    off = mean * float(10 ** rng.uniform(-4, -2) * (rng.random() < 0.5))
+    if tested:
+        # (The search takes minutes where a test takes time.)
+        life, off = Life(life.modes, life.offset, life.dead), 0.0
+    task = (Inspection if tested else AgePolicy)(
+        interval=mean,
+        cost=planned,
+        duration=surv.ExactEventTime.from_params(off) if off else "instant",
+    )
+
+    def cost(every):
+        if tested:
+            found, _, down = hidden(life, every, off, False)
+            return planned / every + unplanned * found + lost * down
+        lasts, up = float(life.lasts(every)), life.time_to(every)
+        spent = unplanned * float(life.failed(every))
+        return (spent + (planned + lost * off) * lasts) / (up + off * lasts)
+
+    never = lost  # what leaving it alone costs
+    if not tested:
+        lasted = (1 - life.dead) * life.mean
+        never = 0.0 if life.never else unplanned / lasted
+    tried = [never, least(cost, max(1e-3 * mean, 1.01 * off), life.ends)[1]]
+    if life.offset > off:
+        tried.append(cost(life.offset))
+    kind = "inspection" if tested else "replacement"
+    lone = rng.random() < 0.5  # by its plan, or by a diagram of it
+    alone = UnitPlan(
+        life.model(),
+        "instant",
+        tasks=(task,),
+        prices=Prices(replace=unplanned, downtime=lost if lone else None),
+    )
+    if lone:
+        said = f"UnitPlan.optimal_{kind}_interval"
+        ask = getattr(alone, f"optimal_{kind}_interval")
+    else:
+        said = f"RepairableRBD.optimal_{kind}_intervals one unit"
+        ask = getattr(
+            RepairableRBD(
+                [("s", "unit"), ("unit", "t")],
+                {"unit": alone},
+                downtime_cost_rate=lost,
+            ),
+            f"optimal_{kind}_intervals",
+        )
+
+    def chosen():
+        every = ask().intervals["unit"]
+        return never if math.isinf(every) else cost(min(every, life.ends))
+
+    yield Answer(said, chosen, min(tried))
 
 
 @drawn(HOW)
