@@ -1702,6 +1702,18 @@ def test_the_1oo2d_s_formulas_hold_to_first_order_in_the_rate():
     assert trips == pytest.approx(
         function.spurious_trip_rate(), rel=4 * 6e-5 * MTTR
     )
+    # With every safe failure detected and causes shared, they are the
+    # shared causes and the pairs of the channels' own.
+    unit = channel(dd=3e-5, safe=2e-5, safe_diagnostic_coverage=1.0)
+    function = degrading(unit, 0.9, beta_detected=0.05, beta_safe=0.1)
+    own = 0.95 * 0.9 * 3e-5 + 0.9 * 2e-5
+    trips = 0.05 * 0.9 * 3e-5 + 0.1 * 2e-5 + 2 * own**2 * MTTR
+    assert function.simplified_formulas().spurious_trip_rate == pytest.approx(
+        trips, rel=1e-13
+    )
+    assert function.spurious_trip_rate() == pytest.approx(
+        trips, rel=4 * 5e-5 * MTTR
+    )
     # An undetected failure beside a channel out for repair has waited
     # T1/2 on average, and the annex gives it T1/3: low where such pairs
     # are most of the PFDavg.
