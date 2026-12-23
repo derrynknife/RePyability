@@ -57,11 +57,9 @@ from repyability.tests.accuracy.by_day import (
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.lives import (
     Life,
-    halved,
-    summed,
-    unseen,
 )
 from repyability.tests.accuracy.lives import a_life as any_life
+from repyability.tests.accuracy.lives import halved, summed, unseen
 from repyability.tests.accuracy.repairable import a_life, a_time
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 
