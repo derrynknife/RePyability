@@ -10,9 +10,10 @@ visit near it, or **needs** another (it is only done at its visits).
 
 ``Strategy.visits`` works the packages out biggest first (a package
 after those that cover it, that it joins and that it needs; the links
-may not loop). Each package's due dates come from its own clock, through
-the ``Task`` machinery (``_task._Limit``). For each due date ``d``, with
-a window of ``e`` days early and ``l`` days late:
+may not loop). Each package's due dates come from its own clock, a
+``Task``'s (``_task._Clock``), through its own forecast of its meters. For
+each due date ``d``, with a window of ``e`` days early and ``l`` days late
+(one by use is read on its meter when the other's visit is done):
 
 1. **Needs**: if the package needs another, it is done at that package's
    last held visit on or before ``d + l``, after it was last done; with
@@ -23,6 +24,11 @@ a window of ``e`` days early and ``l`` days late:
 3. **Joined**: else, if a package it joins has a held visit in ``[d - e,
    d + l]``, it moves to the nearest such date, at the same stop.
 4. **Held** on ``d`` otherwise.
+
+No link takes a visit past the most there may be since it was last done
+(``limit=``). A visit **put off** (``deferred=``) is done on the date it was
+put off to, with a visit there that 1 to 3 name; one **left out**
+(``skipped=``) is not done.
 
 Then its clock counts on: a resetting limit (an interval or a limit by
 use, by default) from the date the package was last done, a keeping
