@@ -1178,8 +1178,8 @@ whose shares add up to 1, or by Sobol indices estimated from draws
 
 ```python
 vega = fitted_plant.uncertainty_importance(uncertainty=known)
-vega.first_order["C"]          # -> 0.88
-vega.first_order[("A", "B")]   # -> 0.12
+vega.first_order["C"]          # -> 0.81
+vega.first_order[("A", "B")]   # -> 0.19
 ```
 
 The valve's life is most of it, so more valve failures would narrow the

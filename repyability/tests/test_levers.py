@@ -223,7 +223,8 @@ def test_a_lever_goes_through_json():
 
 def test_with_levers_rebuilds_as_the_sensitivities_do():
     # With one repair crew for two components the system is differenced:
-    # rebuilt at each side of each lever, as with_levers rebuilds it.
+    # rebuilt at each side of each lever, as with_levers rebuilds it (and
+    # its difference taken on to a step of 0, which moves the 10th digit).
     rbd = RepairableRBD(
         PAIR, {"a": constant(), "b": constant()}, repair_crews=1
     )
@@ -233,13 +234,20 @@ def test_with_levers_rebuilds_as_the_sensitivities_do():
         if lever.discrete:
             more = rbd.with_levers({lever: lever.value + 1})
             change = rbd.mean_unavailability() - more.mean_unavailability()
+            assert reported[lever.key][lever.name] == change
         else:
             h = step * abs(lever.value)
             up = rbd.with_levers({lever: lever.value + h})
             down = rbd.with_levers({lever: lever.value - h})
             change = -(up.mean_unavailability() - down.mean_unavailability())
             change /= 2.0 * h
-        assert reported[lever.key][lever.name] == change
+            assert reported[lever.key][lever.name] == pytest.approx(
+                change, rel=1e-9
+            )
+    # From the five states of the two units and the crew's queue.
+    assert reported["a"]["reliability.failure_rate"] == pytest.approx(
+        -0.07532785340431679, rel=1e-9
+    )
 
 
 def test_with_levers_moves_several_and_leaves_the_diagram_as_it_was():
