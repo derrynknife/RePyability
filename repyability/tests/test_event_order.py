@@ -16,6 +16,9 @@ import random
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
+from scipy.linalg import expm
+from surpyval.degradation import GammaProcessModel
 
 from repyability import (
     BetaFactor,
@@ -23,9 +26,15 @@ from repyability import (
     NodeState,
     NonRepairableRBD,
     RepairableRBD,
+    Shocks,
 )
 from repyability.rbd import _events
 from repyability.rbd._events import Event
+from repyability.rbd._point_availability import (
+    block_place,
+    chain_due,
+    since_block,
+)
 
 FIXED = surv.ExactEventTime.from_params
 
@@ -394,6 +403,147 @@ def test_a_window_that_ends_as_a_diagram_s_life_does_leaves_it_out(end, shape):
     np.testing.assert_allclose(up, [wears.sf(end), 0.0], atol=1e-9)
 
 
+#: Intervals of which some dates, less the first and divided by them, come to
+#: a rounding less than a whole number.
+EVERY = [0.1, 0.7, 100.1, 1 / 3]
+
+
+@pytest.mark.parametrize("every", EVERY)
+def test_a_date_starts_its_own_interval(every):
+    # From new and from a state, whatever a difference and a quotient of
+    # floats round to; and a hair before it is in the one before.
+    k = np.arange(1000.0)
+    for first in (every, 0.3 * every, 0.85 * every):
+        dates = chain_due(first, every, k)
+        since = since_block(dates, first, every)
+        np.testing.assert_array_equal(since, k * every)
+        np.testing.assert_array_equal(block_place(since, every), k)
+        since = since_block(np.nextafter(dates, 0.0), first, every)
+        assert since[0] < 0.0
+        np.testing.assert_array_equal(
+            block_place(since[1:], every), k[1:] - 1.0
+        )
+
+
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("policy", ["block", "age", "level", "tests"])
+def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
+    # It was given that of the date before, for the dates that a division
+    # puts in the interval before theirs, unless a later time was asked for
+    # with it.
+    life = surv.Weibull.from_params([8.0 * every, 3.0])
+    how = {"policy": "condition", "interval": every}
+    repair: object = "instant"
+    if policy in ("block", "tests"):
+        # (Down there only in a repair: replaced, or tested, in no time.)
+        how = {"policy": "block", "interval": every}
+        repair = surv.Exponential.from_params([2.0 / every])
+    else:
+        how["duration"] = surv.Exponential.from_params([5.0 / every])
+    if policy == "age":
+        how["threshold"] = 0.05
+    elif policy == "level":
+        how["level"] = 25.0
+        life = GammaProcessModel(alpha=20.0 / every, beta=1.0, threshold=70.0)
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": life,
+                "repairability": repair,
+                **(
+                    {"inspection": {"interval": every}}
+                    if policy == "tests"
+                    else {"preventive": how}
+                ),
+            }
+        },
+    )
+    before = [k for k in range(1, 31) if (k * every - every) / every < k - 1]
+    dates = every * np.array([2, *before[:3]])
+    after = rbd.point_unavailability(np.nextafter(dates, np.inf))
+    for date, right in zip(dates, after):
+        assert rbd.point_unavailability(date) == pytest.approx(right, rel=1e-9)
+
+
+def test_a_unit_due_at_the_last_date_asked_for_is_replaced_there():
+    # Inspected every 0.7, and replaced once its chance of failing by the next
+    # inspection is 5%: from an age that its cumulative hazard, (t / 6)^3,
+    # gives. At 2.1 that is a unit that has not failed yet, or has once, soon
+    # enough.
+    every, scale = 0.7, 6.0
+    life = surv.Weibull.from_params([scale, 3.0])
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": life,
+                "repairability": "instant",
+                "preventive": {
+                    "policy": "condition",
+                    "threshold": 0.05,
+                    "interval": every,
+                    "duration": surv.Exponential.from_params([1 / 0.14]),
+                },
+            }
+        },
+    )
+    rise = -np.log(0.95) * scale**3 / every
+    age = np.sqrt((rise - every**2) / 3.0 + (every / 2.0) ** 2) - every / 2.0
+    date = 3 * every
+    due = (
+        life.sf(date)
+        + quad(
+            lambda u: float(life.df(u)) * float(life.sf(date - u)),
+            0.0,
+            date - age,
+        )[0]
+    )
+    assert due == pytest.approx(0.95805, abs=1e-5)
+    assert rbd.point_unavailability(date) == pytest.approx(due, rel=1e-7)
+
+
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("state", ["new", "since the last", "long run"])
+@pytest.mark.parametrize("shape", [1.0, 3.0])
+def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
+    # Repaired in no time by the test that finds it failed: at the test's own
+    # time, whatever the interval's multiples round to. A test that misses
+    # some leaves them down, but for the third, a full one.
+    life = surv.Weibull.from_params([4.0 * every, shape])
+    if shape == 1.0:
+        life = surv.Exponential.from_params([0.25 / every])
+    first = every
+    at_first: object = None
+    if state == "since the last":
+        first = every - 0.3 * every
+        at_first = {"c": NodeState(age=2 * every, since_scheduled=0.3 * every)}
+    elif state == "long run":
+        at_first = "stationary"
+    dates = chain_due(first, every, np.arange(30.0))
+    specs = [{"interval": every}]
+    if state == "new":
+        specs.append(
+            {"interval": every, "coverage": 0.6, "full_test": 3 * every}
+        )
+    for spec in specs:
+        rbd = RepairableRBD(
+            [("s", "c"), ("c", "t")],
+            {
+                "c": {
+                    "reliability": life,
+                    "repairability": "instant",
+                    "inspection": spec,
+                }
+            },
+        )
+        full = dates if len(spec) == 1 else dates[2::3]
+        before = np.nextafter(full, 0.0)
+        down = rbd.point_unavailability(full, state=at_first)
+        np.testing.assert_allclose(down, 0.0, atol=1e-12)
+        assert rbd.point_unavailability(before, state=at_first).min() > 1e-3
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_the_system_counts_each_of_its_parts_events_once(nested):
     # Two parts in series, replaced at different phases, that all but never
@@ -517,6 +667,112 @@ def test_parts_renewed_at_one_test_come_back_one_at_a_time(arranged):
     assert shares["a"] == pytest.approx(by_a / failures, rel=1e-9)
     run = rbd.availability(35.0, mc_samples=20_000, seed=1, engine="python")
     assert run.system_failures / 20_000 == pytest.approx(failures, rel=0.02)
+
+
+@pytest.mark.parametrize("crews, shock", [(None, 0.01), (1, 0.0), (1, 0.01)])
+def test_units_dead_on_arrival_that_share_a_crew_or_shocks(crews, shock):
+    # Two units in parallel, 0.6 and 0.1 of them dead on arrival, that one
+    # crew repairs, or that shocks fail each with a chance of 1/2, or both.
+    # The chain's states are those down, in the order they failed: the
+    # crews take the first of them. One that ends a repair takes the next,
+    # and then the unit is put in, which if dead waits its turn, and has
+    # failed the system if the other is down.
+    fails, mends = {"a": 1 / 100, "b": 1 / 150}, {"a": 1 / 20, "b": 1 / 30}
+    dead, t = {"a": 0.6, "b": 0.1}, 400.0
+    states = [(), ("a",), ("b",), ("a", "b"), ("b", "a")]
+    chain = np.zeros((8, 8))  # and hours down, failures, the system's
+
+    def move(rate, before, after, failures, system):
+        i = states.index(before)
+        chain[i, states.index(after)] += rate
+        chain[i, i] -= rate
+        chain[i, 6:] += rate * failures, rate * system
+
+    causes = [(fails["a"], "a"), (fails["b"], "b")]
+    causes += [(shock / 4, struck) for struck in ("a", "b", "ab")]
+    for down in states:
+        chain[states.index(down), 5] = len(down) == 2
+        for rate, struck in causes:
+            struck = [unit for unit in struck if unit not in down]
+            if struck:
+                after = (*down, *struck)
+                move(rate, down, after, len(struck), len(after) == 2)
+        for unit in down[:crews]:
+            others = tuple(each for each in down if each != unit)
+            move(mends[unit] * (1 - dead[unit]), down, others, 0, 0)
+            again = (*others, unit)
+            move(mends[unit] * dead[unit], down, again, 1, len(again) == 2)
+    start = np.zeros(8)
+    for lost in states[:4]:
+        chance = np.prod([dead[u] if u in lost else 1 - dead[u] for u in "ab"])
+        start[states.index(lost)] = chance
+        start[6:] += chance * len(lost), chance * (len(lost) == 2)
+    right = (start @ expm(chain * t))[5:]
+
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            unit: {
+                "reliability": surv.Exponential.from_params(
+                    [fails[unit]], f0=dead[unit]
+                ),
+                "repairability": surv.Exponential.from_params([mends[unit]]),
+            }
+            for unit in "ab"
+        },
+        repair_crews=crews,
+        ccf_groups=(
+            [CCFGroup(["a", "b"], Shocks(shock, 0.5))] if shock else []
+        ),
+    )
+    runs = rbd.simulate_timelines(t, mc_samples=1000, seed=1)
+    given = [
+        t - runs.system.uptime,
+        sum(each.failures for each in runs.components.values()),
+        runs.system.failures,
+    ]
+    for counted, expected in zip(given, right):
+        error = np.std(counted) / np.sqrt(1000)
+        assert np.mean(counted) == pytest.approx(expected, abs=4 * error)
+
+
+def test_units_put_in_at_a_stop_are_maintained_at_it():
+    # Two units maintained together, each replaced at any failure of the
+    # other, however new. Half are dead on arrival: at 0 each fails with
+    # chance 1/2, which is one stop if either does (3/4), and one that works
+    # is replaced if the other failed (1/2 of one).
+    unit = {
+        "reliability": surv.Exponential.from_params([1e-9], f0=0.5),
+        "repairability": surv.Exponential.from_params([1e-3]),
+        "repair_cost": 1.0,
+        "preventive": {
+            "policy": "age",
+            "interval": 1e9,
+            "opportunity": 0.0,
+            "duration": surv.Exponential.from_params([1e-3]),
+            "cost": 1.0,
+        },
+        "group": "together",
+    }
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+        maintenance_groups={"together": {"setup_cost": 1.0}},
+    )
+    run = rbd.availability(1e-3, mc_samples=4000, seed=1)
+    spent = run.cost.by_category
+    for what, expected in (
+        ("repair", 1),
+        ("preventive", 0.5),
+        ("setup", 0.75),
+    ):
+        assert spent[what] == pytest.approx(
+            expected, abs=4 * 0.5**0.5 / 4000**0.5
+        )
+    # The system is down at 0 where both failed, by a failure (1/4), and
+    # where the one that worked is replaced, by planned work (1/2).
+    assert run.system_failures / 4000 == pytest.approx(0.25, abs=0.03)
+    assert run.system_planned_outages / 4000 == pytest.approx(0.5, abs=0.03)
 
 
 @pytest.mark.parametrize("arranged", ["in parallel", "in series"])

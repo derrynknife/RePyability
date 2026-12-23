@@ -156,6 +156,43 @@ def test_a_rare_first_failure_in_any_unit_of_time(hour):
     assert 1.0 - rbd.first_failure_sf(t) == pytest.approx(failed, abs=2e-16)
 
 
+@pytest.mark.parametrize("alone", [0.0, 1e-9])
+def test_rates_far_apart_over_a_long_time(alone):
+    """A pair with a repair an hour and a failure in 10,000 years, over up
+    to 100 of those: by the two rates its chain settles at. And with a unit
+    in line that fails alone, repaired in four months."""
+    lam, mu = 1.14e-8, 1.0
+    unit_of = {"a": unit(E([lam]), E([mu])), "b": unit(E([lam]), E([mu]))}
+    edges = PAIR
+    if alone:
+        edges = [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")]
+        unit_of["c"] = unit(E([alone]), E([1 / 2900]))
+    rbd = RepairableRBD(edges, unit_of, repair_crews=1)
+    fast = (3 * lam + mu + math.sqrt((3 * lam + mu) ** 2 - 8 * lam**2)) / 2
+    slow = 2 * lam**2 / fast
+    times = np.array([0.0, 1.0, 8766.0, 8766e4, 8766e6])
+    failed = slow * np.expm1(-fast * times) - fast * np.expm1(-slow * times)
+    failed /= fast - slow
+    lasts = (1 - failed) * np.exp(-alone * times)
+    found = rbd.first_failure_sf(times)
+    np.testing.assert_allclose(found, lasts, rtol=1e-9)
+    route = rbd.analysis_routes()["first_failure_sf"]
+    assert (route.solver, route.may_refuse) == ("chain", "")
+
+
+def test_a_large_chain_says_that_a_time_may_be_too_long():
+    names = [f"u{i}" for i in range(10)]
+    many = RepairableRBD(
+        [("s", n) for n in names] + [(n, "t") for n in names],
+        {n: unit(E([1e-7]), E([1.0])) for n in names},
+    )
+    route = many.analysis_routes()["first_failure_sf"]
+    assert "more than 512 states" in route.may_refuse
+    with pytest.raises(NotImplementedError, match="too far apart"):
+        many.first_failure_sf(1e9)
+    assert many.first_failure_sf(1e3) == pytest.approx(1.0, abs=1e-15)
+
+
 def test_the_mean_of_pairs_in_line_with_each_other_and_a_unit():
     # Each pair, a unit of a two-stage life (left at 0.02) beside one of an
     # exponential life, is worked out on its own and the system's survival

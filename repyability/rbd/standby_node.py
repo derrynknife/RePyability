@@ -13,6 +13,7 @@ from ._dependent_lifetimes import (
     KOutOfNSurvival,
     node_density,
 )
+from ._life_routes import LifeRoutes
 from ._markov_standby import MarkovStandbySurvival, TooManyStates
 from ._model_utils import is_exponential
 from ._sampling import RowSampler, column, inverse_sampler
@@ -192,7 +193,7 @@ class _ExponentialStandbySurvival:
 
 
 @refuse_removed_names
-class StandbyModel:
+class StandbyModel(LifeRoutes):
     """A k-out-of-n standby arrangement, from cold through warm to hot.
 
     ``n = len(reliabilities)`` units with ``k`` operating at a time: the

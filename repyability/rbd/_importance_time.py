@@ -192,7 +192,7 @@ def _at(rbd, spec, times, working, broken, states, state) -> dict:
         return _chain_measure(rbd, spec, working, broken, states, times=times)
     horizon = float(times.max()) if times.size else 0.0
     forced = working | broken
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working, broken, "p", states
         )
@@ -290,7 +290,7 @@ def _over(rbd, spec, end, working, broken, states, state) -> dict:
             return _held(rbd, spec, working, broken, state, window=end)
         return _chain_measure(rbd, spec, working, broken, states, end=end)
     forced = working | broken
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, end, working, broken, "p", states
         )
@@ -389,7 +389,7 @@ def _chain_measure(rbd, spec, working, broken, states, times=None, end=None):
 
     forced = frozenset(working | broken)
     nested = _curves._require_crew_over_time(rbd, forced)
-    chain = _crews._crew_chain(rbd, forced)
+    chain = _crews._crew_chain(rbd, working, broken)
     size = len(chain.probabilities)
     nodes: List = list(rbd.nodes)
     columns = []

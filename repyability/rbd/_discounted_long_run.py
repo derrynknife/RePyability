@@ -19,7 +19,8 @@ which at rate 0 is the long-run cost rate (renewal reward).
 A component with hidden failures, tested and repaired in no time by tests
 that find every failure, starts afresh at the test that finds it failed:
 its cycle is the tests up to that one (``_tested_eac``), the first cycle
-from new with its tests from their offset. The system's
+from new with its tests from their offset. A Markov component's costs are
+those of its discounted time in each state (``_chain_eac``). The system's
 own terms (the cost of its downtime, a value earned while it works) are
 taken at its long-run availability: an approximation, as a system new at
 0 is up more often at first, which ``basis`` says.
@@ -30,7 +31,7 @@ from typing import Hashable
 
 import numpy as np
 
-from repyability.rbd import _requirements
+from repyability.rbd import _crews, _requirements
 from repyability.rbd._common import _crew_salaries
 from repyability.rbd._mean_lifetime import _integrate, model_knots
 from repyability.rbd._model_utils import MODEL_ERRORS, model_mean
@@ -104,6 +105,8 @@ def require_discounted(rbd) -> None:
         refuse("a component that can wait for a repair crew")
     if rbd.ccf_groups:
         refuse("a member of a common-cause group")
+    if rbd._tied_groups:
+        refuse("a component tied to others by dependencies")
     if rbd._shutdowns:
         refuse("a diagram with shutdowns")
     if any(group.setup_cost for group in rbd._maintenance.values()):
@@ -113,8 +116,8 @@ def require_discounted(rbd) -> None:
         schedule = rbd._preventive.get(node)
         if isinstance(component, RepairableRBD):
             refuse(f"the nested RBD {node!r}")
-        if node in rbd._standby and rbd._standby[node].key == "markov":
-            refuse(f"the Markov component {node!r}")
+        if _crews._markov(rbd, node):
+            continue  # its chain's (see _chain_eac)
         if node in rbd._standby:
             refuse(f"the standby group {node!r}")
         if node in rbd._inspection and not _tested_cycle(rbd, node):
@@ -169,11 +172,7 @@ def _tested_eac(rbd, node: Hashable, rate: float) -> float:
     reach = _reach(component, rate)
     # A new unit's failure, discounted: 1 - r M, M its discounted life.
     failure = 1.0 - rate * _discounted_length(component, 0.0, reach, rate)
-    per_failure = sum(
-        _mean_cost(costs[key])
-        for key in rbd.PER_FAILURE_COST_KEYS
-        if key in costs
-    )
+    per_failure = _failure_cost(rbd, node)
     per_test = _mean_cost(costs.get("inspection_cost", 0.0))
     down = costs.get("downtime_cost", 0.0)
     if math.isinf(interval):
@@ -214,12 +213,37 @@ def _tested_eac(rbd, node: Hashable, rate: float) -> float:
     return rate * (first_cost + first_discount * cost / less)
 
 
+def _failure_cost(rbd, node: Hashable) -> float:
+    """What a component's failure costs, on average."""
+    costs = rbd.costs.get(node, {})
+    return sum(
+        _mean_cost(costs[key])
+        for key in rbd.PER_FAILURE_COST_KEYS
+        if key in costs
+    )
+
+
+def _chain_eac(rbd, node: Hashable, rate: float) -> float:
+    """The equivalent annual cost at ``rate`` of a Markov component:
+    ``rate`` times the present value for ever, from its start, of its
+    failures' cost and its downtime's, by the share of its discounted time
+    in each state."""
+    component = rbd.components[node]
+    down = rbd.costs.get(node, {}).get("downtime_cost", 0.0)
+    each = _failure_cost(rbd, node) * component._failures
+    return float(
+        component._discounted_shares(rate) @ (each + down * component._down)
+    )
+
+
 def node_eac(rbd, node: Hashable, rate: float) -> float:
     """A component's own equivalent annual cost at ``rate`` (see the
     module docstring): its failures', its replacements' at an age, its
     tests' and its own downtime's."""
     from repyability.maintenance._options import cycle_eac
 
+    if _crews._markov(rbd, node):
+        return _chain_eac(rbd, node, rate)
     if node in rbd._inspection:
         return _tested_eac(rbd, node, rate)
     costs = rbd.costs.get(node, {})
@@ -230,11 +254,7 @@ def node_eac(rbd, node: Hashable, rate: float) -> float:
         component,
         age,
         rate,
-        failure_cost=sum(
-            _mean_cost(costs[key])
-            for key in rbd.PER_FAILURE_COST_KEYS
-            if key in costs
-        ),
+        failure_cost=_failure_cost(rbd, node),
         planned_cost=_mean_cost(costs.get("preventive_cost", 0.0)),
         downtime=costs.get("downtime_cost", 0.0),
         repair=_discounted_time(component.time_to_replace, rate),

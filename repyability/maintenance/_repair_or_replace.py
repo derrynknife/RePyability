@@ -31,8 +31,10 @@ from scipy import stats
 from scipy.optimize import brentq, minimize_scalar
 from scipy.special import roots_hermitenorm, roots_legendre
 
+from repyability.rbd import routes
 from repyability.rbd._streams import shared_seed
 from repyability.rbd.results import _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
 
@@ -736,6 +738,59 @@ class RepairOrReplace:
         self._fleet: Dict[int, Tuple[Any, ...]] = {}
         self._draws: Dict[Tuple[Any, ...], Tuple[Any, str]] = {}
 
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this fleet is worked out, found without
+        running it: numerically, or not at all (the units named by a model
+        that holds none of their frailties).
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        >>> from surpyval import JointFrailty
+        >>> from repyability import RepairOrReplace
+        >>> model = JointFrailty.from_params(
+        ...     (100.0, 2.0), (400.0, 2.0), 0.5, 1.0
+        ... )
+        >>> fleet = RepairOrReplace(
+        ...     model, repair_cost=1.0, replacement_cost=10.0
+        ... )
+        >>> routes = fleet.analysis_routes()
+        >>> routes["fleet_policy"].route, routes["unit_decisions"].route
+        ('numerical', 'refused')
+        """
+        priced = (
+            "The model's intensity and write-off hazard at each frailty, "
+            "integrated over the cycle{}, and the best age and count of "
+            "failures searched for."
+        )
+        bands = (
+            " The bands of a fitted model's cost rates (uncertainty=True) are "
+            "from draws of its parameters."
+        )
+        one = routes.AnalysisRoute(routes.NUMERICAL, priced.format("") + bands)
+        return routes.AnalysisRoutes(
+            {
+                "fleet_policy": routes.AnalysisRoute(
+                    routes.NUMERICAL,
+                    priced.format(" and over the fleet's frailties") + bands,
+                ),
+                "break_even_frailty": routes.AnalysisRoute(
+                    routes.NUMERICAL,
+                    "The frailty at which the best way to keep the unit "
+                    "saves nothing, by a search.",
+                ),
+                "unit_decision": one,
+                "unit_decisions": routes.checked(
+                    one.route, one.reason, self._known_frailties
+                ),
+            }
+        )
+
     # -- the fleet ----------------------------------------------------------
     def _best(self, max_failures: int):
         """The best of each rule for a new unit: memoised by the largest
@@ -1013,19 +1068,24 @@ class RepairOrReplace:
                     f"{frailty!r}."
                 )
             return value
-        known = self.model.frailties
-        if not known:
-            raise ValueError(
-                "the model has no fitted units' frailties (it was built "
-                "from parameters, or restored from a file): give the "
-                "unit's frailty as frailty=."
-            )
+        known = self._known_frailties()
         if unit not in known:
             raise ValueError(
                 f"the model has no unit {unit!r}: its units are named as "
                 "in the data it was fitted to (i)."
             )
         return float(known[unit])
+
+    def _known_frailties(self) -> Mapping:
+        """The model's estimate of each unit's frailty, by its name."""
+        known = self.model.frailties
+        if not known:
+            raise Refused(
+                "the model has no fitted units' frailties (it was built "
+                "from parameters, or restored from a file): give the "
+                "unit's frailty as frailty=."
+            )
+        return known
 
     @staticmethod
     def _unit_rules(engine: _Engine, a: float, u: float, g: float, kmax: int):

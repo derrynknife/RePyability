@@ -10,6 +10,8 @@ with a compatibility test) and gives the call sites intention-revealing names.
 """
 
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -21,6 +23,8 @@ from typing import (
 )
 
 import numpy as np
+
+from .routes import Refused
 
 if TYPE_CHECKING:
     from repyability.rbd.results import ModelParameters
@@ -50,6 +54,43 @@ SAVE_ERRORS = (AttributeError, NotImplementedError, TypeError, ValueError)
 FIXED_PROBABILITY_DIST_NAMES = frozenset(
     {"FixedEventProbability", "Bernoulli"}
 )
+
+
+#: Whether levers are being moved a little for a slope, and each model that
+#: one has made then, with the model it was.
+_NUDGING: ContextVar[bool] = ContextVar("nudging", default=False)
+_WAS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+
+@contextmanager
+def nudging():
+    """While a slope is taken: what a model with a lever moved was is kept,
+    for ``before_nudge``."""
+    token = _NUDGING.set(True)
+    try:
+        yield
+    finally:
+        _NUDGING.reset(token)
+
+
+def nudged(moved, model):
+    """``moved``, which is the ``model`` with a lever moved."""
+    if _NUDGING.get():
+        try:
+            _WAS[moved] = model
+        except TypeError:  # not weakly referenced
+            pass
+    return moved
+
+
+def before_nudge(model):
+    """What a grid that follows the ``model`` is sized by: the model itself,
+    or what it was before a slope moved it a little. A slope is taken on one
+    grid, or the grid's own error would move with it."""
+    try:
+        return _WAS.get(model, model)
+    except TypeError:
+        return model
 
 
 def is_mixture(model) -> bool:
@@ -348,6 +389,15 @@ def model_mean(model) -> float:
     """The model's mean lifetime as a plain float: infinite for a
     limited-failure-population model, some of whose units never fail."""
     return float(np.ravel(model.mean())[0])
+
+
+def model_ff(model, x) -> Any:
+    """A model's probability of failing by ``x``: its own ``ff``, which
+    keeps a small one's precision where one less its reliability would
+    not; that, for a model without one."""
+    if hasattr(model, "ff"):
+        return model.ff(x)
+    return 1.0 - np.asarray(model.sf(x))
 
 
 def failure_time_scale(model) -> float:
@@ -690,7 +740,7 @@ def refuse_nonparametric(models) -> None:
     non-parametric fit."""
     nodes = nonparametric_nodes(models)
     if nodes:
-        raise ValueError(
+        raise Refused(
             f"Node(s) {nodes} use a non-parametric fit (Kaplan-Meier or "
             "similar) as a lifetime or repair time, which a diagram does "
             "not take: its curve ends at the data, so the MTTF, B-lives and "

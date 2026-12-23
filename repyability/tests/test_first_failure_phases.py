@@ -577,3 +577,27 @@ def test_the_phases_of_a_time_converge_to_it(model, life):
     ]
     assert errors[0] > errors[1] > errors[2]
     assert errors[2] < 0.02
+
+
+@pytest.mark.parametrize(
+    "time, reference, error",
+    [(1.0, 3.0420e-4, 1.6e-7), (5.0, 5.6463e-3, 2.6e-6)],
+)
+def test_a_voted_system_is_given_at_any_short_time(time, reference, error):
+    # Three wearing units, two needed, in series with the vote's own. Its
+    # chain is small enough at 2 and at 10, and so it is between: at 1 and
+    # at 5 it was refused, as their grids were sized for ages far shorter
+    # than asked (``_phase_type.BAND``). The references are simulations
+    # written apart from the package (24 million histories each, of the
+    # units alone, with the vote's own exact), and their standard errors.
+    lives = {"a": 60.0, "b": 70.0, "c": 80.0, "v": 90.0}
+    rbd = RepairableRBD(
+        [("s", n) for n in "abc"] + [(n, "v") for n in "abc"] + [("v", "t")],
+        {
+            node: {"reliability": W([life, 1.8]), "repairability": E([0.3])}
+            for node, life in lives.items()
+        },
+        k={"v": 2},
+    )
+    allowed = 4.0 * error + RTOL * reference
+    assert abs(failing(rbd, time) - reference) <= allowed

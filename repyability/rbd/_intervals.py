@@ -1047,7 +1047,7 @@ class _Search:
         diagram with the node always up and of what is done to it, and of
         the most availability. None where they are not known."""
         acts = self.acts(node)
-        shared = any(node in group.members for group in self.rbd.ccf_groups)
+        shared = any(node in group.members for group in self.rbd._joint_groups)
         if acts is None or shared:
             return None
         action, lasting, at_least = acts

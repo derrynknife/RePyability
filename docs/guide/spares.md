@@ -221,8 +221,8 @@ found = rbd.least_spend_for_downtime(
     spares={"pump": {"price": 1500.0, "lead_time": 2016.0},
             "seal": {"price": 50.0, "lead_time": 2016.0}},
     mc_samples=2000, seed=1)
-found.design.spares["pump"], found.design.spares["seal"]   # (3, 4)
-found.design.spend    # -> 4700.0
+found.design.spares["pump"], found.design.spares["seal"]   # (3, 3)
+found.design.spend    # -> 4650.0
 ```
 
 ## A shelf in the diagram
@@ -611,6 +611,14 @@ from the first's. From a random time, its next test at each place as
 often, the next replacement ends the cycle then in progress; before a
 replacement, the cycles back are those of the process reversed, from each
 place in proportion to its share of the replacements.
+
+A [Markov component](repairable.md#markov-components)'s replacements are its
+chain's moves from a working state to a failed one. The chance of each number
+of them is followed along the chain, beside the state it is in, over a span
+twice as long at each step, with no grid (to about 1e-13): from its start for
+the demand, from its long-run distribution for a random time, and from the
+states that a failure leaves it in for a demand. Its rates take in any wait
+for a part, so it draws on no simulated shelf: write the wait as a state.
 
 Some components' replacements are not counted this way, and the counts
 refuse, with the reason:

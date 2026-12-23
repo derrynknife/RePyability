@@ -73,8 +73,10 @@ LEAST = LEVELS[FEWEST - 1]
 #: The probability of a time's tail that the phases leave out, and that of
 #: passing the last of them within the ages that matter.
 _TAIL = 1e-13
-#: The factor within which ages asked for share a grid (see ``Grid``).
-BAND = 8.0
+#: The factor within which ages asked for share a grid (see ``Grid``). The
+#: last of them take phases enough for the first, so a wide one makes chains
+#: too large for ages that a grid of their own would do for.
+BAND = 2.0
 #: The most phases an Erlang is written out in.
 _ERLANG = 64
 
@@ -160,7 +162,8 @@ def scale(model) -> float:
     if not (math.isfinite(size) and size > 0.0):
         raise NotImplementedError(
             "A time with neither a mean nor a median has no scale to "
-            "size its phases by."
+            "size its phases by: estimate the first failure by simulation "
+            "(method='simulate')."
         )
     return size
 
@@ -286,7 +289,7 @@ def approximate(
         if ended.any() and never > 0.0:
             # The rest never end: a phase of their own.
             lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)
-            reached += 1
+            reached = len(lasts)
         if reached is not None:
             return Phases(
                 tuple(1.0 / lasts[:reached]),

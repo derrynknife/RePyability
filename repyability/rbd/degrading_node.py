@@ -8,6 +8,7 @@ from scipy.stats import poisson
 
 from repyability.utils.deprecation import refuse_removed_names
 
+from . import routes
 from ._dependent_lifetimes import InTurnSurvival
 from ._markov_standby import MarkovStandbySurvival
 from ._model_utils import model_mean, never_fails
@@ -268,6 +269,31 @@ class DegradingNode(StandbyModel):
         return CapacityDistribution(
             levels, probabilities[:, 0] if scalar else probabilities
         )
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this component is worked out, found without
+        running it (as
+        [`StandbyModel.analysis_routes`][repyability.StandbyModel.analysis_routes]),
+        its stages' included.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+        """
+        out = super().analysis_routes()
+        out["stage_probabilities"] = out["capacity_distribution"] = out["sf"]
+        out["stage_fractions"] = routes.with_nodes(
+            routes.EXACT,
+            "Each stage's mean time over the mean lifetime.",
+            {
+                i: routes.mean_route(m)
+                for i, m in enumerate(self.reliabilities)
+            },
+            "mean times",
+        )
+        return out
 
     def stage_fractions(self) -> np.ndarray:
         """The long-run fraction of its working time the component spends

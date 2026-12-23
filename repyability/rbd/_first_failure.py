@@ -17,7 +17,8 @@ keeps the system up. Two exact routes cover what they can:
   system is down absorbing, ``R(t)`` is the chain's probability of not
   having been absorbed by ``t``, followed by uniformization
   (``p(t) 1 = E[s_N]``, ``s_k = p(0) P^k 1`` and ``N`` Poisson with mean
-  ``L t``, as in ``_chain_transient``), and the mean time to absorption is
+  ``L t``, as in ``_chain_transient``) or, for a small chain that would
+  take many steps, by doubling, and the mean time to absorption is
   one linear solve over the states where the system is up. A component
   repaired in no time can take the system down for an instant alone, which
   is a failure of it and no state of the chain: the chain ends at such a
@@ -29,6 +30,13 @@ common-cause, maintenance or shutdown groups in it) is the same, to its
 first failure, as its components drawn into the diagram in its place,
 each as ``(node, component)``: ``_flat`` draws it so for these two
 methods, and the routes above take the drawn diagram.
+
+A component that stops or fails for want of others (the diagram's
+``dependencies``) does so in the chain (``dependencies.Ties``). In a
+series structure, and for a component that fails the system alone, none
+does before the first failure: what it needs is in series with it. A
+series factor that is not one component holds what its own need, or has
+it in series beside it, so the factors stay independent.
 
 Everything else (a life or repair that is not exponential in a redundant
 structure, scheduled maintenance, tests, standby groups, common-cause
@@ -67,6 +75,7 @@ from repyability.rbd import (
 from repyability.rbd._chain_transient import (
     _MARGIN,
     _SPREAD,
+    Doubled,
     _past,
     _poisson,
 )
@@ -81,6 +90,7 @@ from repyability.rbd._mean_lifetime import (
     mean_lifetime,
     model_knots,
 )
+from repyability.rbd.dependencies import Ties, within
 from repyability.rbd.modular import NODE, SERIES, GraphStructure
 from repyability.rbd.results import ConfidenceInterval, FirstFailureBounds
 from repyability.utils.checks import (
@@ -95,6 +105,11 @@ from repyability.utils.vectors import dot
 #: chain's transitions) it does before the chain is given up on.
 MAX_STEPS = 2_000_000
 MAX_WORK = 1e10
+#: The most states of a chain that is followed by doubling, which works on
+#: whole matrices; and what a step of uniformization costs beside the
+#: chain's transitions, counted in them.
+MAX_DOUBLED = 512
+_A_STEP = 10_000
 #: The most states of a chain whose lives or repairs are followed as
 #: phases.
 MAX_PHASE_STATES = 400_000
@@ -158,6 +173,15 @@ def _flat(rbd, state=None):
             "which its components' repairs, drawn into the diagram, would "
             "wait for too"
         )
+    for dependency in rbd.dependencies:
+        named = [node for node in nested if node in dependency.names()]
+        if named:
+            _refuse(
+                "The exact values do not cover a nested diagram "
+                f"(component {named[0]!r}) that needs other components or "
+                "supplies them, whose own would be drawn into this one"
+            )
+    dependencies = list(rbd.dependencies)
     if isinstance(state, dict) and any(node in state for node in nested):
         given = next(node for node in nested if node in state)
         _refuse(
@@ -185,10 +209,12 @@ def _flat(rbd, state=None):
         given = inner._init_args
         ports[node] = ((node, inner.input_node), (node, inner.output_node))
         edges += [((node, u), (node, v)) for u, v in given["edges"]]
-        for name in inner.G.nodes:
+        drawn = [name for edge in given["edges"] for name in edge]
+        for name in dict.fromkeys([*drawn, *given["components"]]):
             components[(node, name)] = given["components"].get(
                 name, PerfectReliability
             )
+        dependencies += within(node, inner.dependencies)
         k.update(
             {(node, name): value for name, value in (given["k"] or {}).items()}
         )
@@ -210,6 +236,7 @@ def _flat(rbd, state=None):
             components=components,
             k=k or None,
             **_crews.UNLIMITED,
+            dependencies=dependencies,
         )
     )
 
@@ -321,16 +348,17 @@ def _causes(rbd, nodes: list) -> Tuple[Dict[Any, float], List[tuple]]:
     return _crews._crew_causes(rbd, nodes, _member_rates(rbd))
 
 
-def _group(rbd, node) -> tuple:
+def _group(rbd, node, start=None) -> tuple:
     """A standby group's Markov chain (or a Markov component's own; see
     ``_long_run._group_chain``) and its states' probabilities at the
-    start, as its curve over time takes them
+    start (a Markov component's from its ``start``, a ``NodeState``), as
+    its curve over time takes them
     (``_curves._standby_curve``)."""
     from repyability.rbd import _long_run
 
     chain = _long_run._group_chain(rbd, node)
     if rbd._standby[node].key == "markov":
-        return chain, np.asarray(rbd.components[node]._start, dtype=float)
+        return chain, rbd.components[node]._starting(start)
     first = np.zeros(len(chain.states))
     first[0] = 1.0
     return chain, first
@@ -395,8 +423,8 @@ def _with_delays(rbd, repairs: list) -> Optional[tuple]:
     )
 
 
-def _chain_fits(rbd, rates: dict) -> None:
-    """Raise if the chain of exponential components is too large."""
+def _chain_states(rbd, rates: dict) -> int:
+    """The most states the chain of exponential components has."""
     plain = list(rates)
     count = crew_chain.state_count(
         [rbd._priority.get(node, 0.0) for node in plain],
@@ -407,7 +435,12 @@ def _chain_fits(rbd, rates: dict) -> None:
     )
     for node in rbd._standby:
         count *= len(_group(rbd, node)[0].states)
-    if count > crew_chain.MAX_STATES:
+    return count
+
+
+def _chain_fits(rbd, rates: dict) -> None:
+    """Raise if the chain of exponential components is too large."""
+    if _chain_states(rbd, rates) > crew_chain.MAX_STATES:
         # (With a call-out crew or a delay, they are counted only that far.)
         _refuse(
             "Its Markov chain has more than the "
@@ -561,6 +594,10 @@ _GROUPS = (
     "crews' chain, and a standby group's own chain of its units goes "
     "beside it."
 )
+_TIED = (
+    " A component that stops or fails for want of others does so in the "
+    "chain, which holds them together."
+)
 _ROUTES = {
     AS_SERIES: "A series structure: the product of each component's "
     "survival from its state at 0, as no repair can come before the first "
@@ -568,8 +605,8 @@ _ROUTES = {
     AS_CHAIN: "The Markov chain of the components' states (with the repair "
     "crews' queue), the states the system is down in made absorbing (as "
     "is a failure that a repair taking no time mends at once): "
-    "the survival probability by uniformization (to about 1e-13) and "
-    "the mean time to absorption from one linear solve.",
+    "the survival probability by uniformization, or by doubling (to about "
+    "1e-13), and the mean time to absorption from one linear solve.",
     AS_PHASES: "The Markov chain of the components' states (with the "
     "repair crews' queue), the states the system is down in made "
     "absorbing, each life and repair that is not exponential followed as "
@@ -583,10 +620,10 @@ _ROUTES = {
 
 
 _MAY_REFUSE = {
-    AS_CHAIN: "the chain is followed by uniformization, in steps that "
-    "grow with the times asked and with its fastest rate, and is refused "
-    "when they are too many (or the chain too large) for the times "
-    "asked.",
+    AS_CHAIN: f"a chain of more than {MAX_DOUBLED} states is followed by "
+    "uniformization, in steps that grow with the times asked and with its "
+    "fastest rate, and is refused when they are too many (or the chain too "
+    "large) for the times asked.",
     AS_PHASES: "the values are refused (NotSettled, a NotImplementedError) "
     "when they do not settle to rtol within the chain's size and the "
     "steps it can take, which grow with the times asked: a looser rtol "
@@ -597,15 +634,25 @@ _MAY_REFUSE = {
 
 def may_refuse(rbd) -> str:
     """When the exact values can still be refused once asked for (the
-    route's ``may_refuse``): "" for a series structure."""
-    return _MAY_REFUSE.get(_require_exact(rbd), "")
+    route's ``may_refuse``): "" for a series structure and a small
+    chain."""
+    way = _require_exact(rbd)
+    if way == AS_CHAIN:
+        flat = _flat(rbd)
+        if _chain_states(flat, _rates(flat) or {}) <= MAX_DOUBLED:
+            return ""
+    return _MAY_REFUSE.get(way, "")
 
 
 def exact_route(rbd) -> str:
     """How the exact values are worked out, for ``analysis_routes``."""
-    how = _ROUTES[_require_exact(rbd)]
+    way = _require_exact(rbd)
     flat = _flat(rbd)
-    return how + (_GROUPS if flat.ccf_groups or flat._standby else "")
+    return (
+        _ROUTES[way]
+        + (_GROUPS if flat.ccf_groups or flat._standby else "")
+        + (_TIED if flat._ties is not None and way != AS_SERIES else "")
+    )
 
 
 # -- a series structure ------------------------------------------------------
@@ -741,12 +788,14 @@ class _Absorbing:
             starts = None
         else:
             _starts.require_crews(
-                named.values(), rbd.repair_crews or len(every)
+                [named[node] for node in nodes if node in named],
+                rbd.repair_crews or len(every),
             )
             chances, down = zip(
                 *_starts.joint([named.get(node) for node in nodes])
             )
             starts = [(places, ()) for places in down]
+        tied = rbd._ties is not None
         repairs = [repair for _, repair in times]
         chain = crew_chain.solve(
             nodes,
@@ -758,6 +807,7 @@ class _Absorbing:
             shared,
             starts=starts,
             limit=MAX_PHASE_STATES + 1,
+            ties=Ties(nodes, rbd.dependencies) if tied else None,
         )
         size = len(chain.states)
         if starts is None:
@@ -773,7 +823,7 @@ class _Absorbing:
         for node in groups:
             # A standby group's own chain beside the rest: independent of
             # it, so the states are pairs and the generators add.
-            group, first = _group(rbd, node)
+            group, first = _group(rbd, node, named.get(node))
             count = len(group.states)
             if size * count > MAX_PHASE_STATES:
                 size *= count
@@ -827,6 +877,7 @@ class _Absorbing:
         self._vector = self.start.copy()
         self._lasts, self._failed = [self.at_start], [0.0]
         self._over = False
+        self._doubled: Optional[Doubled] = None
 
     def _followed(self, rate: float, needed: int, to_end: bool) -> tuple:
         """``s_k = p(0) P^k 1`` for the first ``needed`` steps of the
@@ -871,13 +922,18 @@ class _Absorbing:
 
     def chances(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         """The chance of no failure by each time, ``p(0) exp(T t) 1``, and
-        that of one, each added up as itself, by uniformization."""
+        that of one, each added up as itself: by uniformization, or by
+        doubling where that is less work."""
         if self.at_start == 0.0 or not self.fails.any():
             up = np.full(x.shape, self.at_start)
             return np.stack([up, 1.0 - up])
         rate = 1.02 * float(np.max(-self.generator.diagonal()))
         mean = rate * float(x.max())
         needed = int(mean + _SPREAD * math.sqrt(mean) + _MARGIN) + 1
+        size, moves = self.generator.shape[0], self.generator.nnz
+        products = size**3 * math.log2(needed)
+        if size <= MAX_DOUBLED and products < needed * (_A_STEP + moves):
+            return self._by_doubling(x)
         lasts, failed = self._followed(rate, needed, to_end)
         # From here on every step is past the last followed.
         most = _past(len(lasts))
@@ -892,6 +948,24 @@ class _Absorbing:
                 gone = self.at_start - left
             out[:, i] = left, 1.0 - self.at_start + gone
         return out.reshape(2, *x.shape)
+
+    def _by_doubling(self, x: np.ndarray) -> np.ndarray:
+        """``chances``, with the system's failure one state more, which
+        the chain does not leave."""
+        if self._doubled is None:
+            size = len(self.start)
+            whole = np.zeros((size + 1, size + 1))
+            whole[:size, :size] = self.generator.toarray()
+            whole[:size, size] = self.fails
+            start = np.append(self.start, 1.0 - self.at_start)
+            self._doubled = Doubled(whole, start, np.empty((size + 1, 0)))
+        there = self._doubled.states(x)[0]
+        left, gone = there[:, :-1].sum(axis=1), there[:, -1]
+        few = gone < left
+        left, gone = np.where(few, 1 - gone, left), np.where(
+            few, gone, 1 - left
+        )
+        return np.stack([left, gone]).reshape(2, *x.shape)
 
     def _ends(self) -> bool:
         """Whether the system is sure to fail: whether it can from every
@@ -1093,7 +1167,7 @@ def _sf_by_phases(
     probability of failing by any other. The levels' chance of no failure by
     a time is extrapolated, or their chance of one: the lesser, whose
     digits the other would lose."""
-    fails: Optional[np.ndarray] = None
+    fails: Any = None
 
     def lesser(factored: _Factored, which: np.ndarray) -> np.ndarray:
         nonlocal fails

@@ -14,7 +14,7 @@ from repyability import NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import averages, exponential
 from repyability.tests.accuracy.parts import Alone, Diagram
-from repyability.tests.accuracy.repairable import a_time, drawn_times
+from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import (
     SHAPES,
     a_component,
@@ -22,9 +22,16 @@ from repyability.tests.accuracy.shared import (
     a_plain_unit,
     a_shape,
     estimated,
+    of_other_lives,
     steady,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    often,
+    problem,
+)
 from repyability.tests.accuracy.systems import Unit
 
 HOW = repairable.HOW
@@ -58,19 +65,6 @@ def of_independent_units(rng, most=5) -> Diagram:
     return Diagram(parts, edges, votes, 1 / 64, state=state)
 
 
-def of_other_lives(rng, most=3, stages=3) -> Diagram:
-    """A diagram of independent units, each of a life and a repair of a
-    shape of its own."""
-    names, edges, votes = a_shape(rng, 1, most)
-    parts = []
-    for name in names:
-        mean = a_mean(rng)
-        repair = mean * 10 ** rng.uniform(-3, -0.3)
-        unit = Unit(a_time(rng, mean, stages), a_time(rng, repair, 2))
-        parts.append(Alone(name, unit))
-    return Diagram(parts, edges, votes, 1 / 64)
-
-
 # The first failure.
 
 
@@ -85,7 +79,8 @@ def mean_time_to_failure(chain) -> float:
         return 0.0
     again = chain.rates[np.ix_(left, left)]
     again = again + np.outer(fails, start / start.sum())
-    return start.sum() / averages(again, fails[:, None])[0]
+    with np.errstate(divide="ignore"):  # one that may never fail
+        return start.sum() / averages(again, fails[:, None])[0]
 
 
 def area_over_failures(diagram) -> float:
@@ -107,11 +102,19 @@ def area_over_failures(diagram) -> float:
     rates[:n, n] = chain.rates[:n, n + chain.names["failures"]]
     rates[n, n + 1] = 1.0
     row, passed = np.r_[chain.start[:n], 0.0, 0.0], 0.0
+
+    def whole(matrix, time):
+        """``matrix`` over ``time`` with its shares adding up to 1, and W
+        kept as it is: what rounding took would double with the steps."""
+        matrix[:n] /= matrix[:n, :n].sum(axis=1, keepdims=True)
+        matrix[n:, n:] = [[1.0, time], [0.0, 1.0]]
+        return matrix
+
     # Steps that double until W is past ``up``, then every one that is not.
     step = 1.0
-    steps = [exponential(rates, step)]
+    steps = [whole(exponential(rates, step), step)]
     while (row @ steps[-1])[n] < up:
-        steps.append(steps[-1] @ steps[-1])
+        steps.append(whole(steps[-1] @ steps[-1], 2.0 ** len(steps)))
     for _ in range(30 - len(steps)):
         step /= 2
         steps.insert(0, exponential(rates, step))
@@ -983,6 +986,8 @@ def whose_failures(diagram, times):
         return rbd.barlow_proschan_importance(window=t, state=state)
 
     in_the_long_run = functools.cache(rbd.barlow_proschan_importance)
+    # (Units that may never fail come to a system that fails no more.)
+    lasting = ever["failures"] * max(t) > SMALLEST
     for by in whose(diagram):
         cause = (by, "fails the system")
         yield Answer(
@@ -990,6 +995,8 @@ def whose_failures(diagram, times):
             lambda by=by: over()[by],
             at.count(cause) / at.count("failures"),
         )
+        if not lasting:
+            continue
         yield Answer(
             said,
             lambda by=by: in_the_long_run()[by],
@@ -1143,12 +1150,6 @@ def carried(name, given, diagram, part):
 RUNS = 300
 
 
-def often(count) -> bool:
-    """Whether so many events of a kind, expected over a run's simulations,
-    are enough for its standard error to say how far off it may be."""
-    return count >= 100
-
-
 @drawn(HOW + "; each estimate held to its own standard error")
 def simulated(rng):
     """A system simulated over 5,000 hours: how long it is up, and at what
@@ -1156,10 +1157,8 @@ def simulated(rng):
     for a run as it is or made more precise, with exact values in place of
     its own where there are any; and its first failure, or another system
     beside it."""
-    if rng.random() < 0.3:
-        diagram = shared.with_a_pair(rng)
-    else:
-        diagram = of_any_kind(rng)
+    kinds = shared.with_a_pair, shared.with_other_lives, of_any_kind
+    diagram = kinds[rng.choice(3, p=[0.25, 0.25, 0.5])](rng)
     if diagram.steady:
         diagram.state, diagram.steady = None, False
     carries = {name: a_capacity(rng) for name in diagram.units}

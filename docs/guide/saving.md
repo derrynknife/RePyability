@@ -170,10 +170,9 @@ maintenance or hidden failures):
 | Quantity | Route | How it is computed |
 |---|---|---|
 | `sf`, `ff`, `Hf`, `cs`, `birnbaum_importance` and the other importance measures (`differential_importance` and `joint_importance` among them), `sf_given_state`, `structural_importance` | exact | From the node reliabilities. |
-| `df`, `hf` | numerical | The exact reliability, differentiated numerically. |
+| `df`, `hf`, `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density, added up; `reliability_rate` gives each node's part. |
 | `time_to_reliability`, `bx_life`, `remaining_life` | numerical | The exact reliability, inverted by root-finding. |
-| `parameter_sensitivity` | numerical | The exact Birnbaum importance times a numerical parameter derivative; a repairable diagram's, central differences of its long-run values in each lever. |
-| `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density: the system's density, split by node. |
+| `parameter_sensitivity` | numerical | The exact Birnbaum importance times the slope of the node's own probability in each parameter, by differences; a repairable diagram's likewise where a component stands apart from the others, else of the whole diagram's value, rebuilt with the lever moved. |
 | `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's Birnbaum importance, integrated against its own failures over time. |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature (to about `1e-10`). |
 | `random`, `mean_time_to_failure_interval` | simulated | Monte Carlo. |
@@ -231,6 +230,13 @@ The nodes can change a route:
   values over time numerical, the chain followed by uniformization, around
   nested RBDs too (#162); otherwise they refuse. The allocations refuse,
   and the simulations follow the queue, in Python.
+- **Components that need others.** One that stops or fails with what it
+  needs ([`FunctionalDependency`](dependencies.md)) depends on it: with
+  exponential lives, and repairs that are exponential or take no time, the
+  whole set of components so tied is one Markov chain, exact in the long run
+  and numerical over time; otherwise the exact methods refuse, but for the
+  first failure, and the simulations follow the same rules, in Python. One
+  that runs on without what it needs changes no route.
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval (the stock too, #160: with
@@ -239,7 +245,8 @@ The nodes can change a route:
   they may take none, whose replacements can come several at one instant),
   and with hidden failures on the tests that find them, whatever the tests
   and repairs take (with tests that can miss a failure, over where each
-  cycle starts between the full tests). Standby groups, renewals at a
+  cycle starts between the full tests). A Markov component's failures are
+  counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
 - **Imperfect repair.** `Repairable` policies are analytic for a power-law
@@ -272,6 +279,24 @@ routes["mean_availability"].route  # 'refused': a test can outlast its interval
 routes["mean_availability"].nodes  # ('pump',)
 routes["availability"].route       # 'simulated'
 routes["availability"].engine      # with numba installed 'numba', else 'python'
+```
+
+**A single part, a repaired unit and a life say so too.** A
+[`NonRepairable`](maintenance.md), a `Repairable`, a `RepairOrReplace` and
+every life RePyability works out itself (a `StandbyModel`, `DegradingNode`,
+`LoadSharingModel`, `MarkovComponent` and the others) have the same
+`analysis_routes()`. What it says follows from the part's life, its time to
+replace and the costs you gave it:
+
+```python
+from repyability import NonRepairable, StandbyModel
+
+bearing = surv.Weibull.from_params([1000, 2.5])
+pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned_cost=5)
+routes = pair.analysis_routes()
+routes["optimal_replacement_policy"].route   # -> 'numerical'
+routes["cost_distribution"].route            # -> 'refused'
+StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 
 ## Performance

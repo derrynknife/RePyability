@@ -63,6 +63,7 @@ import numpy as np
 
 from ._model_utils import (
     MODEL_ERRORS,
+    before_nudge,
     distribution_name,
     model_mean,
     never_fails,
@@ -76,6 +77,7 @@ from ._point_availability import (
     _cell_integrals,
     _cell_means,
     _survival_weights,
+    block_place,
     failed_at,
     knots,
     on_grid,
@@ -234,6 +236,7 @@ def _steps(
     (``replace``) ends at one of the grid's points, where the units put into
     service then start, if it and the interval are whole multiples of a time
     that long (``on_grid``)."""
+    life = before_nudge(life)
     p = 1.0 - never_fails(life)
     quartiles = np.ravel(life.qf(np.array([0.25 * p, 0.75 * p])))
     spread = float(quartiles[1] - quartiles[0])
@@ -943,13 +946,14 @@ def _over_a_cycle(following, repeats: Callable, why: str) -> BlockCycle:
 def _until(
     following, repeats: Callable, horizon: float, g: _Grid, why: str
 ) -> Tuple[List[_Interval], bool]:
-    """A unit's intervals on the grid ``g`` over ``[0, horizon]``, which
-    ``following`` yields with what was carried into each (see ``_followed``);
-    or until they repeat, and whether they do: once one starts as the last did
-    (``repeats``, of what is carried into each), which is all that the rest
-    depends on (``horizon`` ``inf``: until they do)."""
+    """A unit's intervals on the grid ``g``, up to the one that the curve
+    reads ``horizon`` in (``block_place``), which ``following`` yields with
+    what was carried into each (see ``_followed``); or until they repeat, and
+    whether they do: once one starts as the last did (``repeats``, of what is
+    carried into each), which is all that the rest depends on (``horizon``
+    ``inf``: until they do)."""
     most = max(3, _MAX_VALUES // (g.steps + 1))
-    ends = horizon / g.interval
+    ends = float(block_place(np.array(horizon), g.interval))
     intervals: List[_Interval] = []
     last = None
     for each, carried in following:

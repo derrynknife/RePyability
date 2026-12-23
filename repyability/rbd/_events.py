@@ -3,8 +3,9 @@
 The events on its queue (``Event``, ``_EventQueue``), a component's
 maintenance and inspection schedules (``_Preventive``, ``_Inspection``,
 ``_MaintenanceGroup``), the repair crews' queue (``_Crews``), a standby
-group's units (``_StandbyGroup``) and a common-cause group's causes
-(``_Cause``). The loop itself is ``RepairableRBD._replicate``; the crews'
+group's units (``_StandbyGroup``), a common-cause group's causes
+(``_Cause``) and the lives that depend on other components
+(``_TiedLives``). The loop itself is ``RepairableRBD._replicate``; the crews'
 and standby groups' Markov chains (``_crew_chain``, ``_standby_chain``)
 copy these rules, and the compiled engine (``_kernel``) the loop's.
 """
@@ -28,6 +29,7 @@ from typing import (
 import numpy as np
 
 if TYPE_CHECKING:
+    from repyability.rbd.dependencies import Ties
     from repyability.rbd.repairable_rbd import RepairableRBD
 
 
@@ -633,7 +635,8 @@ class _MarkovUnit:
     """A Markov component during one simulation (``MarkovComponent``;
     see ``RepairableRBD``).
 
-    It starts in a state drawn from its start, stays in each state for
+    It starts in a state drawn from its start (or in the one its
+    ``NodeState`` ``start`` names), stays in each state for
     an exponential time at the state's total rate out, and moves to a
     next state chosen by the rates' shares, each from a uniform of its
     own. It is up in its working states, and a move from a working
@@ -659,7 +662,7 @@ class _MarkovUnit:
         "up",
     )
 
-    def __init__(self, rbd, node, component, draws, t_simulation: float):
+    def __init__(self, rbd, node, component, draws, t_simulation, start=None):
         self._rbd = rbd
         self._node = node
         self._draws = (
@@ -679,11 +682,12 @@ class _MarkovUnit:
             for i in range(size)
         ]
         self._works = [bool(up) for up in component._up]
-        started = [i for i in range(size) if component._start[i] > 0.0]
+        initial = component._starting(start)
+        started = [i for i in range(size) if initial[i] > 0.0]
         if len(started) == 1:
             self.state = started[0]
         else:
-            shares = _shares([float(component._start[i]) for i in started])
+            shares = _shares([float(initial[i]) for i in started])
             self.state = started[_chosen(shares, self._draws.start())]
         self._next = self.state
         self.up = self._works[self.state]
@@ -1062,6 +1066,130 @@ class _Crews:
         return self.calls, self.engaged_time
 
 
+class _TiedLife:
+    """A life in service that depends on other components (see
+    ``_TiedLives``): the ``speed`` it runs at since ``at``, what was then
+    ``left`` of it and ``used``, how fast it ran just before (``ran``), and
+    its failure while it runs to one (``fails``)."""
+
+    __slots__ = ("speed", "at", "left", "used", "ran", "fails")
+
+    def __init__(self, at: float, left: float, used: float):
+        self.speed = self.ran = 0.0
+        self.at, self.left, self.used = at, left, used
+        self.fails: Optional["Event"] = None
+
+    def turn(self, node: Hashable, t: float, speed: float) -> None:
+        """Run at ``speed`` from ``t`` on."""
+        if self.fails is not None:
+            self.left = (self.fails.time - t) * self.speed
+        if t > self.at:
+            self.used += (t - self.at) * self.speed
+            self.ran = self.speed
+        self.at, self.speed = t, speed
+        self.fails = (
+            Event(t + self.left / speed, node, False) if speed else None
+        )
+
+    def was_running(self, t: float) -> bool:
+        """Whether it ran just before ``t``."""
+        return bool(self.ran if self.at == t else self.speed)
+
+
+class _TiedLives:
+    """The lives in service, in one simulation, of the components whose
+    lives depend on others (a diagram's ``dependencies``, whose rules
+    ``ties`` has: see ``dependencies.Ties``).
+
+    Each runs at the speed the others' states give it: its failure is in
+    the queue while it runs, out of it while it stands still, and back at
+    what is then left of it. Which components are out is worked out from
+    what the system sees of them (``view``, where a shutdown holds some off
+    line); which of these lives are in service, from their own failures and
+    repairs, which are as any other component's."""
+
+    __slots__ = ("ties", "view", "watched", "_place", "_lives", "_out", "_run")
+
+    def __init__(self, ties: "Ties", view: Dict[Hashable, bool], run: "_Run"):
+        self.ties, self.view, self._run = ties, view, run
+        #: The components a change of which may change one of these lives.
+        self.watched = frozenset(
+            ties.nodes[i]
+            for place, needs in ties.needs.items()
+            for i in (place, *(t for need in needs for t in need.triggers))
+            if i < len(ties.nodes)
+        )
+        self._place = {ties.nodes[i]: i for i in ties.tied}
+        self._lives: Dict[Hashable, _TiedLife] = {}
+        self._out = self._outs()
+
+    def _outs(self) -> List[bool]:
+        return self.ties.out([not self.view[node] for node in self.ties.nodes])
+
+    def holds(self, node: Hashable) -> bool:
+        """Whether ``node`` is one of these components."""
+        return node in self._place
+
+    def started(
+        self, event: "Event", t: float, used: float = 0.0
+    ) -> Optional["Event"]:
+        """A life put in service at ``t``, ``used`` before, that ``event``
+        would end if it ran on: the failure to queue, None while it stands
+        still."""
+        node = event.component
+        life = self._lives[node] = _TiedLife(t, event.time - t, used)
+        speed = self.ties.speeds(self._out)[self._place[node]]
+        life.turn(node, t, speed)
+        if speed == 1.0:
+            life.fails = event  # (as drawn: not rounded again)
+        return life.fails
+
+    def taken(self, event: "Event") -> List["Event"]:
+        """``event`` has changed its component's state: the failures to
+        queue (see ``changed``)."""
+        if not event.status:
+            self._lives.pop(event.component, None)
+        return self.changed(event.time, tie_class(event) == FAILURE)
+
+    def changed(self, t: float, failure: bool = False) -> List["Event"]:
+        """What the system sees of the components has changed at ``t``, by
+        a ``failure`` or not: the failures to queue, of the lives that now
+        run at another speed and of those that end with a trigger. (One
+        whose own failure is due at ``t`` fails, whatever is lost then.)"""
+        before, self._out = self._out, self._outs()
+        if self._out == before:
+            return []
+        struck = self.ties.failing(before, self._out) if failure else set()
+        speeds = self.ties.speeds(self._out)
+        end = self._run.t_simulation
+        queue = []
+        for node, life in self._lives.items():
+            place, due = self._place[node], life.fails
+            if due is not None and due.time == t:
+                continue
+            if place in struck and life.was_running(t):
+                life.fails = Event(t, node, False)
+            elif speeds[place] != life.speed:
+                life.turn(node, t, speeds[place])
+            else:
+                continue
+            if due is not None and due.time < end:
+                self._run._cancelled[id(due)] = due
+            if life.fails is not None and life.fails.time < end:
+                queue.append(life.fails)
+        return queue
+
+    def keeps(self, node: Hashable) -> bool:
+        """Whether a life of ``node`` is in service here (one held working
+        has none)."""
+        return node in self._lives
+
+    def age(self, node: Hashable, t: float) -> float:
+        """How long the life in service of ``node`` has run by ``t``."""
+        life = self._lives[node]
+        return life.used + (t - life.at) * life.speed
+
+
 class _Fixed:
     """A cost charged at the same amount every time."""
 
@@ -1111,6 +1239,7 @@ class _Run:
         "_paused_pending",
         "_sound",
         "_shelf",
+        "_tied",
     )
 
     #: The events to come, in time order.
@@ -1181,11 +1310,14 @@ class _Run:
     #: The shelves of spares the components draw on (see ``_shelves``),
     #: or None.
     _shelf: Any
+    #: The lives that depend on other components, or None.
+    _tied: Optional["_TiedLives"]
 
     def __init__(self) -> None:
         self._step_sources = None
         self._sound = None
         self._shelf = None
+        self._tied = None
 
 
 @dataclass(order=True, slots=True)

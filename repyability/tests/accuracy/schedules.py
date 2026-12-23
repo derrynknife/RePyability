@@ -628,7 +628,8 @@ def tested_by_month(rng):
         "with_task": costs(monthly(rate, tests), asked),
         "without_task": costs(monthly(rate, []), asked),
         "cost_with": costs(counts, asked),
-        "failures_with": asked["demand_rate"] * counts["failed"],
+        # (The demands that come while a test has it off line too.)
+        "failures_with": asked["demand_rate"] * down,
         "found": counts["found"],
         "unavailability_with": down / np.diff(sorted(starts)),
         "unavailability_without": never / np.diff(sorted(starts)),
@@ -772,6 +773,35 @@ def ever(rng, does, age, cost, spent, settled=None):
 
 def _total(asked, name):
     return asked().total[name]
+
+
+@problem("closed form: so many services and failures a year")
+def first_mondays_for_ever():
+    """A unit of a constant rate, made new on the first Monday of each
+    quarter without end: four services a year, though four quarters most
+    often take 52 weeks and not a year."""
+    mondays = Recurrence.monthly(
+        weekday="Monday", nth=1, every=3, anchor="2027-01-01"
+    )
+    does = Services(
+        UnitPlan(
+            surv.Exponential.from_params([1 / 300]),
+            "instant",
+            prices=Prices(replace=100.0),
+        ),
+        Restoration(0.0),
+    )
+    yield Answer(
+        "task_value eac_for_ever",
+        lambda: task_value(
+            Task("service", every=mondays, cost=1000.0),
+            does,
+            UsageForecast.calendar("2027-01-01", "2028-08-15"),
+            unit="days",
+            for_ever=True,
+        ).eac_for_ever["with_task"],
+        4 * 1000 + 100 * 365.25 / 300,
+    )
 
 
 @drawn(FOLLOWED)

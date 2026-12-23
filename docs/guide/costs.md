@@ -621,6 +621,12 @@ round(sure.design.estimate, 1), round(sure.design.bound, 1)   # -> (80.6, 90.2)
 round(sure.frontier[0].estimate)   # -> 752   one pump's bad year, in hours
 ```
 
+The search first takes, step by step, the move that lowers the bad year
+most per extra dollar, and then tries every design that may be cheaper,
+where there are no more than 200: `sure.cheapest` says whether it did, so
+that none cheaper was missed. A copy is fed as its node is and feeds what it
+feeds: beside one of a 2-out-of-3 vote's it makes the vote 2-out-of-4.
+
 `frontier` lists the designs from the cheapest, each with its spend and
 its bad-year downtime, so you see what each extra dollar buys. The
 target is all system downtime by default; `downtime="unplanned"` counts
@@ -949,7 +955,13 @@ as old as the time since its last restoration (or, down, has been down since
 its last change, for a repair or, flagged planned, for its maintenance); one
 replaced at an age, on a block calendar or on condition by maintenance that
 takes time is the same, and on a calendar is as far past its last scheduled
-time as the clock says. Where the log does not give the state (a nested
+time as the clock says. What falls at `now` itself is the rest's: a replacement
+due on the day of the review is still to be done, and an outage logged as
+starting then, `(now, None)`, has begun, its price in the rest. (A replacement
+done before its date leaves that date still to come: say when the next is due
+in `state=`.) A [Markov component](repairable.md#markov-components)'s log names
+the state it is in at the end, `Timeline(..., end_state="degraded")`, unless it
+has only one that it can be in. Where the log does not give the state (a nested
 diagram, a standby group, an imperfect repair's virtual age, a unit with
 hidden failures, a degradation level or stage, replacements that take no
 time, a calendar policy, a member of a common-cause group, a unit that may
@@ -1114,8 +1126,8 @@ with `compare()`. With crews, whole trains, common-cause groups,
 maintenance groups and shutdowns are refused, and a node whose copies
 cost nothing to buy needs a `max_units`. (The number of crews is not
 chosen: compare the allocations for each. And with at least as many crews
-as components, where no job waits, the copies are taken to have crews
-too, as without `repair_crews`.)
+as components and all the copies `max_units` allows, no job waits, and the
+choice is that without `repair_crews`, for lives and repairs of any kind.)
 
 Otherwise the model and its limits: copies are active and repaired
 independently of each other (as many repair crews as failed copies), and
