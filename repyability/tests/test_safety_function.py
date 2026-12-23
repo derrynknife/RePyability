@@ -28,6 +28,10 @@ from repyability import (
 )
 from repyability.rbd import routes
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.safety_functions import (
+    LEAST_TOLERANCE,
+    ROUTE_1H,
+)
 from repyability.tests.catalogue import safety_function_kinds
 from repyability.tests.test_analysis_routes import behaves_as_reported
 
@@ -202,27 +206,6 @@ def test_a_pfh_is_judged_per_hour():
 
 
 # -- the SIL the architecture allows ----------------------------------------
-
-#: IEC 61508-2 Tables 2 and 3, by the first and the last whole percent of
-#: each row: what a type A and a type B element may claim at a hardware
-#: fault tolerance of 0, 1 and 2 (0: not allowed). As printed in the
-#: first edition (IS/IEC 61508-2:2000, clause 7.4.3.1.4) and, for the
-#: second, in Lundteigen's compendium for TTK4175 (NTNU, chapter 9, rev.
-#: 2.1/2026, Tab. 6).
-ROUTE_1H = {
-    (0, 59): ((1, 2, 3), (0, 1, 2)),
-    (60, 89): ((2, 3, 4), (1, 2, 3)),
-    (90, 98): ((3, 4, 4), (2, 3, 4)),
-    (99, 100): ((3, 4, 4), (3, 4, 4)),
-}
-#: The least hardware fault tolerance of each SIL and demand mode by
-#: IEC 61511-1:2016 Table 6 (corrigendum 1), and by Route 2H (the same
-#: compendium, Tab. 7).
-LEAST_TOLERANCE = {
-    "low_demand": {1: 0, 2: 0, 3: 1, 4: 2},
-    "high_demand": {1: 0, 2: 1, 3: 1, 4: 2},
-    "continuous": {1: 0, 2: 1, 3: 1, 4: 2},
-}
 
 
 def element(percent, element_type="B", rate=1e-9):
