@@ -1332,10 +1332,11 @@ round(worth.npv)  # -> 2883
 worth.npv_precision < 0.001 * worth.npv  # True
 ```
 
-`npv_tolerance` (0.001 by default) sets how small `npv_precision` must
-be, as a share of `npv`. `expected_cost` and its ranges (`cost_low`,
-`cost_high`) stay undiscounted: the present values are `expected_npv`
-and `npv`.
+`npv_tolerance` (0.001 by default) sets how close each period's present
+value is worked out, as a share of itself, and so how small
+`npv_precision` is as a share of `npv`. `expected_cost` and its ranges
+(`cost_low`, `cost_high`) stay undiscounted: the present values are
+`expected_npv` and `npv`.
 
 The present values have ranges of their own:
 `npv_low` and `npv_high` by period, and `total["npv_low"]` and
@@ -1360,14 +1361,18 @@ before 4 December has the rest of the 5%.
 `for_ever=True` adds what the part is worth for ever: the window, then
 the discounted long run past it, where the duty plan keeps a steady pace
 (one part with no end, no season, nothing specific after the window).
-Past the window the part runs at that pace's average, and the precision
-says how far the plan's swing about it can move the answer.
+Past the window each failure is discounted from when the plan's own runs
+bring it: a roster of four weeks on and four off runs sooner than its average
+pace would, or later. A plan's cycles are followed until they come round
+together. Where that takes centuries (a 200-day roster with a shut every
+July), a stretch of them is taken to repeat, the precision says how far that
+can move the answer, and a warning says so if it is over 0.1%.
 
 ```python
 ever = failures_by_period(ring, usage, "month", age=5200.0, discount=0.07,
                           for_ever=True)
-round(ever.total["npv_for_ever"])  # -> 37486
-round(ever.total["npv_precision_for_ever"])  # -> 8
+round(ever.total["npv_for_ever"])  # -> 37487
+round(ever.total["npv_precision_for_ever"], 2)  # -> 0.02
 ```
 
 One part rarely fails in a given month, so the monthly figures become
@@ -1630,7 +1635,7 @@ service leaves 60% of its virtual age, give that restoration:
 ```python
 restored = Services(gearbox, Restoration(q=0.6))
 fitted = task_value(service, restored, year, age=4000.0, discount=0.07)
-round(fitted.total["value"], 2)  # -> 3260.03
+round(fitted.total["value"], 2)  # -> 3260.02
 ```
 
 The gearbox's age at any time says how likely it is to have failed, so the

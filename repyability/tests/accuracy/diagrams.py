@@ -105,8 +105,11 @@ def ever(system, *shares) -> np.ndarray:
 def densities(said, asked, system, t, density):
     """How fast failures come, at ``t`` and as the failures of some parts
     begin, just after which is meant. A density is per unit of time, so it is
-    taken with the time: the same in any unit."""
-    for name, at in (said, t), (said + " as a life begins", system.begins):
+    taken with the time: the same in any unit (and above 0)."""
+    for name, at in (said, t[t > 0]), (
+        said + " as a life begins",
+        system.begins,
+    ):
         if len(at):
             yield Answer(
                 name, lambda at=at: at * asked.df(at), at * density(at)
@@ -152,7 +155,7 @@ def values(rng):
     yield Answer(SAID + "node_ff", rows(parts, rbd.node_ff, t), [*q.values()])
     yield from densities(SAID + "df", rbd, system, t, system.density)
     # The rest are of those that still work.
-    some = works > 1e-200
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(

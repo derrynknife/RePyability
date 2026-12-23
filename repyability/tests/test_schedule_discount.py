@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NonRepairable, RepairableRBD
+from repyability import NonRepairable, Opportunity, RepairableRBD
 from repyability.schedule import (
     DutyPlan,
     Recurrence,
@@ -595,6 +595,86 @@ def test_a_policy_as_a_present_value(pump):
     may = [s.strftime("%Y-%m") for s in months.starts].index("2027-05")
     assert months.expected_planned[may] == pytest.approx(1.0)
     assert months.expected_npv[may] > 900.0 * 1.07**-at
+
+
+def test_each_year_of_a_policy_is_its_replacements():
+    """Thirty years at 20% of a part that hardly fails, replaced every
+    7,000 hours: each year is worth its own replacements, each from its
+    date, however little the late years are of the whole. (They were up to
+    0.65% off, the whole right.)"""
+    part = NonRepairable(
+        surv.Weibull.from_params([1e7, 4.0]),
+        unplanned_cost=4800.0,
+        planned_cost=900.0,
+    )
+    usage = UsageForecast.calendar("2027-01-01", "2057-01-01")
+    years = failures_by_period(
+        part, usage, "year", every=7000.0, resets=False, discount=0.2
+    )
+    _, seconds = _period_edges(usage, "year")
+    due = 7000.0 * np.arange(1, 38) / 8766.0
+    each = np.bincount(
+        np.searchsorted(seconds / (365.25 * 86400.0), due, "right"),
+        900.0 * 1.2**-due,
+    )
+    assert years.expected_npv == pytest.approx(each, rel=1e-3)
+    assert years.npv == pytest.approx(each.sum(), rel=1e-4)
+
+
+def test_the_times_a_policy_s_cost_jumps_at():
+    """Where a part that has not failed is replaced: past the interval at
+    once, and under a calendar policy at its opportunities or on the day
+    its age is reached."""
+    from repyability.maintenance._window_cost import _plan, planned_times
+
+    def times(part, *policy, span=1000.0):
+        return planned_times(_plan(part, *policy), span).tolist()
+
+    life = surv.Weibull.from_params([700.0, 3.0])
+    part = NonRepairable(life, planned_cost=900.0, unplanned_cost=5000.0)
+    assert times(part, None, None, 100.0, None) == []
+    assert times(part, 300.0, True, 100.0, None) == [200.0, 500.0, 800.0]
+    assert times(part, 300.0, True, 400.0, None) == [0.0, 300.0, 600.0, 900.0]
+    # (One due as the span ends is after it.)
+    assert times(part, 300.0, False, 700.0, 100.0, span=800.0) == [200, 500]
+    cheaper = NonRepairable(
+        life, planned_cost=900.0, unplanned_cost=5000.0, opportunity_cost=300.0
+    )
+    shuts = [Opportunity("shut", every=180.0)]
+    policy = cheaper.optimal_opportunity_policy(shuts)._calendar_policy(1200.0)
+    assert times(cheaper, None, None, 100.0, None, policy) == [
+        0.0,
+        180.0,
+        360.0,
+        540.0,
+        720.0,
+        900.0,
+    ]
+
+
+@pytest.mark.parametrize("each_year", [0.7, 3.0, 12.0])
+def test_a_cost_that_jumps_is_right_in_every_window(each_year):
+    """Jumps at known times, any number in a window: each window's value is
+    within the tolerance of what falls in it. (The two rules agree by chance
+    on a wrong value where two jumps' errors cancel: up to 0.7% off.)"""
+    from repyability.rbd._common import _discounted_accrual
+
+    rng = np.random.default_rng(5)
+    ends = np.arange(1.0, 31.0)
+    for _ in range(40):
+        jumps = np.sort(rng.uniform(0.0, 30.0, int(30 * each_year)))
+
+        def cost(times):
+            return np.searchsorted(jumps, times).astype(float)[None, :]
+
+        got, out = _discounted_accrual(cost, ends, 0.18, 1e-3, jumps)
+        right = np.bincount(
+            np.searchsorted(ends, jumps, "right"),
+            np.exp(-0.18 * jumps),
+            minlength=30,
+        )
+        assert got[0] == pytest.approx(right, rel=1e-3)
+        assert abs(got[0].sum() - right.sum()) <= out + 1e-12
 
 
 def test_a_part_with_no_cost_has_no_present_value(pump):
