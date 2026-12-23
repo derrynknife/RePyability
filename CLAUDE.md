@@ -322,9 +322,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   exact methods count what happens at an exact time: over a window, and in
   the long run through `_long_run._exact_terms`); `test_event_order.py`
   checks both heaps against the rule written out plainly, and the exact
-  counts against closed forms. A unit put into service dead on arrival
+  counts against closed forms. A standby group's own queue takes its
+  units' events by the same classes (`_events._unit_tie`,
+  `_kernel._group_next`). A unit put into service dead on arrival
   fails before the next is in, and one put in at a test waits for the next
-  test (`Atoms.arriving`). A change to the rule changes seeded results
+  test (`Atoms.arriving`). So a curve that can fail at an exact time (0,
+  for a unit dead on arrival, or a fixed length) gives that failure in its
+  `atoms`, and its `events(x)` counts what comes before `x` alone: one
+  that says nothing of 0 leaves the dead units out of its system's
+  failures. A change to the rule changes seeded results
   where events tie, and `engines.API`.
 - **The random streams (`repyability/rbd/_streams.py`) define every seeded
   result** (#209): uniform `k` of simulation `r` is numpy's Philox's with
@@ -599,7 +605,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   walk's survival at the tests after stands for the same units
   (`_Survival`'s `spread`): `test_a_weibull_unit_in_its_repair_against_its_series`
   and its neighbours check them against a Weibull unit's series written
-  out.
+  out. How long a test and the repair after it take together is worked out
+  as itself (`_two_times`, right to 2e-5 of itself in both tails), never
+  read off the interval's grid; a test's random time taken as masses on
+  the grid is spread too much, which `_Setup.failed_after` takes off
+  (`_shares`' `bend`); and the grid resolves an early first test
+  (`_STEPS_TO_FIRST`). `test_two_times.py` checks the first against closed
+  forms.
 - **Replacement on condition by level's numerical model
   (`repyability/rbd/_level_replacement.py`, #271) copies the simulation's
   inspections** (`_event_loop._condition_next`): a working unit's level is
