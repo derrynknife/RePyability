@@ -795,6 +795,54 @@ release between minors that only adds (0.19.1).
   demands missed in three years and misses 0.0550.
 - `Strategy` takes its packages from anything that lists them, a generator
   too, which it called empty.
+- `PhasedMission.barlow_proschan_importance` gave a component that fails at a
+  fixed time (`surpyval.ExactEventTime`) no share of the failures: one that
+  fails at 12 h, in series with an Exponential(0.02) through phases of 10 h
+  and 20 h, was given 0 and the other 1, where they are 0.78663 and 0.21337.
+  Each component's part is now integrated against its own failures, as a
+  diagram's is, and needs no density. A life whose density is infinite at its
+  start takes milliseconds: two of Weibull shape 0.11 through two phases took
+  39 s and take 0.01 s.
+- `PhasedMission.reliability_over_time`, `sf`, `ff` and `df`, asked for the
+  time at which a phase starts, gave the value just before it wherever the
+  durations do not add up exactly in binary, for a mission with blocks on
+  standby or repaired (and `df` for one whose blocks have a model of each
+  phase's own). Two units that fail at 1 an hour each and are repaired at 5
+  an hour, either enough for 0.1 h and both needed for the next 0.2 h: at
+  0.1 h the reliability was 0.99222 and the density 0.13721; they are 0.85501
+  and 1.71001.
+- `Campaign`'s exact values left out units dead on arrival (a life with
+  `f0`): the completion, the missions completed, the failures and the states.
+  One unit of Weibull scale 1,000 h and shape 2, 1 in 10 of them dead on
+  arrival, flown twice for 100 h: it completes both with probability 0.86471
+  (given as 0.96079), completes 1.75576 missions on average (1.95084) and is
+  failed at the end with probability 0.13529 (0.03921). The simulation drew
+  them but did not count them in `failures`; it does now, so a seeded
+  simulation gives more failures for such a life (of the unit above in
+  200,000 campaigns with `seed=1`, 0.0353 -> 0.1347). The guide says what
+  such a unit does in a campaign.
+- A phase that guarantees a block which no earlier phase has run now spares it
+  being dead on arrival in the simulation too, as the exact values did, and
+  the guide says so. A Weibull unit of scale 1,000 h and shape 2, 1 in 10 of
+  them dead on arrival (`f0=0.1`), guaranteed for 100 h and then run for
+  100 h, was simulated to succeed with 0.87249 where the exact value is
+  0.97045 (now 0.97019, 200,000 missions). The same mended a guaranteed block
+  whose model is a probability of failing (simulated 0.899, exactly 1), one
+  whose life has a fixed end within the phase, and a spare guaranteed before
+  it is first called on. Seeded simulations of such missions change; all
+  others draw as before.
+- A block whose model changes from phase to phase lost its units dead on
+  arrival, in the exact values and in the simulation: the unit above, on a
+  Weibull of scale 500 h and shape 2 in its second 100 h, gets through both
+  with 0.79029 (given as 0.87810).
+- A block on standby whose model changes from phase to phase is dead on arrival
+  with the share of the model that it first runs on (it was always the first
+  phase's), and one that would never fail on its first model may fail on the
+  next. A unit failing at 0.05 an hour with a cold spare at 0.02 an hour, 4 in
+  10 of which never fail, for 10 h, then 30 h with the spare on a model of
+  0.08 an hour, gets through both with 0.30272 (simulated as 0.50539; now
+  0.30358, 400,000 missions). Seeded simulations change where such shares
+  differ from phase to phase.
 
 ## [0.22] - 2026-12-23
 

@@ -469,6 +469,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   times is written as an exponential life counted in demands
   (`on_demand`). `test_mission_demands.py` checks it against missions
   worked by hand, every outcome enumerated and the simulation.
+- **A block may be dead on arrival until a phase has run it.** The first
+  phase to run it finds that out, on that phase's model, unless the phase
+  guarantees it, which spares it (`PhasedLife`'s base is 0 at that phase
+  alone, `Life.outcomes` says it has not failed before it). The simulation
+  (`_mission_runs.State.fresh`) says the same, and draws one more uniform
+  for a block whose units share an end (`Life.shared`: dead on arrival, a
+  probability, a fixed time, never), which says how much of the hazard each
+  had left there. `test_mission_phase_states.py` holds every way of playing
+  a mission to closed forms.
 - **A phased mission's common-cause groups are written into its
   phases' diagrams (`repyability/rbd/_mission_ccf.py`)**: each shared
   cause a component `("cause", members)` after every place of each
@@ -487,6 +496,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   first mission and after each, the places served in the campaign's
   order, and a leg with a `repair_time` (UC-83) then repairs in the
   window before the next mission, each member's crew one job at a time.
+  A new unit (of age 0 at the start, or fitted since) may be dead on
+  arrival: a failure of the leg that fits it, which gives way at the next
+  swap or repair, not at the one that fitted it.
   `play` takes many campaigns at once, each place's unit as when it was
   new and when it fails; `Campaign.hand_off` is `play` on one campaign
   whose failures are given. Whatever else plays or works out a campaign
@@ -1022,8 +1034,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   own failures** (`_barlow_proschan.shares`), never against a density: a
   life may start with an infinite one, end at a fixed time or go in steps,
   and what is dead on arrival takes no part. A diagram, a fault tree and a
-  network give it their `SystemValues`; `test_rates.py` checks it against
-  closed forms.
+  network give it their `SystemValues`, and a phased mission its phases' in
+  turn (`shares_in_turn`, a `Stretch` each); `test_rates.py` checks it
+  against closed forms.
 
 ## API conventions
 
