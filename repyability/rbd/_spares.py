@@ -171,7 +171,7 @@ import numpy as np
 
 from repyability.rbd import _crews, _markov_chain
 from repyability.rbd import _montecarlo as montecarlo
-from repyability.rbd import _requirements
+from repyability.rbd import _requirements, _tied_chain
 from repyability.rbd._common import (
     _cdf,
     _fleet,
@@ -2038,7 +2038,7 @@ def _spares_parts(
                     f"{part!r}: its spares come from one shelf."
                 )
             owner[node] = part
-        for group in rbd.ccf_groups:
+        for group in rbd._joint_groups:
             shared = [m for m in group.members if m in chosen]
             if len(shared) > 1:
                 raise NotImplementedError(
@@ -2094,6 +2094,11 @@ def _replacements(rbd, node, long_run: bool = False):
         "spares_demand(method='simulate')."
     )
     _requirements._require_reliabilities(rbd, node)
+    if _tied_chain.group_of(rbd, node) is not None:
+        raise NotImplementedError(
+            f"Component {node!r} is tied to others by dependencies, whose "
+            f"states decide when it can fail: {simulate}"
+        )
     rbd = _requirements._own_failures(rbd, node, simulate)
     if node in rbd._standby:
         if rbd._standby[node].key == "markov":

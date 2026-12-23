@@ -400,20 +400,16 @@ def test_a_seeded_run_is_its_streams_and_leaves_the_others_alone():
             assert np.array_equal(one, other)
 
 
-def test_the_compiled_engines_leave_it_to_python():
+def test_numba_s_own_loop_alone_of_the_compiled_engines_takes_it():
     from repyability.rbd import _compiled, _event_loop
 
     rbd = system(three_states())
     specs, complete = _event_loop._stream_specs(rbd, 20.0)
     assert complete
     plan = _streams.Plan(1, False, specs)
-    for numba in (False, True):
-        assert (
-            _compiled.unsupported(rbd, plan, None, numba=numba)
-            == "Markov components"
-        )
-    run = rbd.simulate_timelines(20.0, mc_samples=20, seed=1)
-    assert run.engine == "python"
+    reason = _compiled.unsupported(rbd, plan, None)
+    assert reason == "Markov components"
+    assert _compiled.unsupported(rbd, plan, None, numba=True) is None
 
 
 # -- refusals ---------------------------------------------------------------

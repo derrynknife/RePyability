@@ -4,6 +4,11 @@ run and over time, and the system worked out with them, conditioned on
 module by module (``_ccf_modules.Tabled``) or on every combination of the
 groups' members (``_with_ccf_groups``); with the checks that refuse what
 the chains cannot take. ``RepairableRBD``'s methods call these.
+
+The components that dependencies tie together (``_tied_chain``) are taken
+the same way, as groups of their own beside these
+(``RepairableRBD._joint_groups``): what is particular to one kind is in
+``_ccf_rates``, ``_group_states`` and ``_groups_over_time``.
 """
 
 from functools import partial
@@ -24,6 +29,7 @@ from repyability.rbd import (
     _long_run,
     _requirements,
     _starts,
+    _tied_chain,
 )
 from repyability.rbd._common import (
     _common_period,
@@ -72,8 +78,11 @@ def _ccf_rates(
     rate (None for hidden failures, found by tests), for its chain
     (see ``_ccf_chain``); for a ``Shocks`` group, whose shocks add to
     its members' own lives, each member's own (tuples, in the group's
-    order, see ``_ccf_chain.causes``). Raise if the chain does not cover
-    them."""
+    order, see ``_ccf_chain.causes``), as for components tied together by
+    dependencies (see ``_tied_chain.rates``). Raise if the chain does not
+    cover them."""
+    if _tied_chain.is_tied(group):
+        return _tied_chain.rates(rbd, group)
     where = f"Common-cause group {list(group.members)}"
     shocked = isinstance(group.model, Shocks)
     if rbd._crews_couple():
@@ -232,7 +241,7 @@ def _timings_vary(rbd) -> bool:
     ``_ccf_chain.Timing.varies``)."""
     return any(
         any(timing.varies)
-        for group in rbd.ccf_groups
+        for group in rbd._joint_groups
         for timing in _ccf_timings(rbd, group) or ()
     )
 
@@ -370,18 +379,18 @@ def _require_groups_simulated(rbd, states: Optional[dict] = None):
 
 
 def _own_chains(rbd) -> bool:
-    """Whether the common-cause groups are worked out by chains of their
+    """Whether the joint groups are worked out by chains of their
     own: not with limited repair crews, whose chain takes the groups in
     with the queue (#251, see ``_crews._crew_causes``)."""
-    return bool(rbd.ccf_groups) and not rbd._crews_couple()
+    return bool(rbd._joint_groups) and not rbd._crews_couple()
 
 
 def _require_ccf_long_run(rbd) -> None:
-    """Raise if a common-cause group's chain does not cover it, or a
-    component draws on a shelf of spares (see ``_require_no_shelves``)."""
-    if rbd.ccf_groups:
+    """Raise if a joint group's chain does not cover it, or a component
+    draws on a shelf of spares (see ``_require_no_shelves``)."""
+    if rbd._joint_groups:
         _requirements._require_no_shelves(rbd)
-    for group in rbd.ccf_groups:
+    for group in rbd._joint_groups:
         _ccf_rates(rbd, group)
 
 
@@ -404,6 +413,12 @@ def _group_states(rbd, group, times: np.ndarray, counts=None):
     at any size, see ``_ccf_chain._Counted``), tested with it: the
     states of the members' nodes, each down while all its copies
     are."""
+    if _tied_chain.is_tied(group):
+        assert counts is None  # refused (see _repairable_allocation)
+        found = _tied_chain.states(rbd, group)
+        return found._replace(
+            probabilities=np.repeat(found.probabilities, len(times), axis=0)
+        )
     life, repair = _ccf_rates(rbd, group)
     counts = [1] * len(group.members) if counts is None else list(counts)
     # A member with no copies counted (one made perfect, by the
@@ -545,7 +560,11 @@ def _require_group_states(rbd, states: dict) -> None:
     member down only in a repair that takes time (where its failures
     are hidden: one found is repaired at once otherwise); and none up and
     due now for a test that takes it off line (whose outage at 0 the
-    chain, followed from after what happens then, does not count)."""
+    chain, followed from after what happens then, does not count). And for
+    the components that dependencies tie together, see
+    ``_tied_chain.at_start``."""
+    for tied in rbd._tied_groups:
+        _tied_chain.at_start(rbd, tied, states)
     for group in rbd.ccf_groups:
         where = f"Common-cause group {list(group.members)}"
         starts = {m: states.get(m) for m in group.members}
@@ -602,11 +621,14 @@ def _require_group_states(rbd, states: dict) -> None:
 
 
 def _groups_over_time(rbd, states: Optional[dict] = None) -> list:
-    """Each common-cause group's members' joint states over time from
-    every member up at 0, or from their states in ``states`` (#106, see
+    """Each joint group's members' states over time from every member up
+    at 0, or from their states in ``states`` (#106, see
     ``_ccf_chain.OverTime``)."""
     out = []
-    for group in rbd.ccf_groups:
+    for group in rbd._joint_groups:
+        if _tied_chain.is_tied(group):
+            out.append(_tied_chain.over_time(rbd, group, states or {}))
+            continue
         life, repair = _ccf_rates(rbd, group)
         start = _group_start(rbd, group, states)
         if repair is not None:
@@ -654,7 +676,7 @@ def _groups_system(rbd, working, broken, method: str, states=None):
         _ccf_chain.causes(
             group.model, group.members, _ccf_rates(rbd, group)[0]
         )
-        for group in rbd.ccf_groups
+        for group in rbd._joint_groups
     ]
     return _ccf_chain.GroupsSystem(
         rbd,
@@ -669,7 +691,7 @@ def _groups_system(rbd, working, broken, method: str, states=None):
 def _settled_system(rbd, working, broken) -> "_ccf_chain.GroupsSystem":
     """The system with its common-cause groups at given times on the
     calendars of its long run (see ``_groups_system``)."""
-    members = [m for group in rbd.ccf_groups for m in group.members]
+    members = [m for group in rbd._joint_groups for m in group.members]
     settled = {member: NodeState(stationary=True) for member in members}
     return _groups_system(rbd, working, broken, "p", settled)
 
@@ -692,9 +714,9 @@ def _groups_curve(
     chains, from every member up at 0 or from their states (#106)."""
     states = states or {}
     working, broken = set(working_nodes), set(broken_nodes)
-    _require_free_members(rbd, working, broken)
+    _require_free_groups(rbd, working, broken)
     _require_groups_over_time(rbd, states)
-    members = {m for group in rbd.ccf_groups for m in group.members}
+    members = {m for group in rbd._joint_groups for m in group.members}
     curves = _curves._availability_curves(
         rbd,
         horizon,
@@ -706,6 +728,25 @@ def _groups_curve(
     )
     system = _groups_system(rbd, working, broken, method, states)
     return _ccf_chain.GroupsCurve(rbd, curves, system)
+
+
+def _require_free_groups(rbd, working_nodes, broken_nodes) -> None:
+    """Raise if a joint group's member is held working or broken, for the
+    exact methods: a common-cause group's (see ``_require_free_members``),
+    or a component that dependencies tie to others, whose chain has it
+    fail and be repaired."""
+    _require_free_members(rbd, working_nodes, broken_nodes)
+    held = set(working_nodes or ()) | set(broken_nodes or ())
+    for group in rbd._tied_groups:
+        caught = held & set(group.members)
+        if caught:
+            raise NotImplementedError(
+                f"Node(s) {sorted(caught, key=str)} are tied to others by "
+                "dependencies, and the exact methods take them failing and "
+                "repaired together: they cannot be held working or broken "
+                "here. Simulate with availability(working_nodes=..., "
+                "broken_nodes=...)."
+            )
 
 
 def _require_free_members(rbd, working_nodes, broken_nodes) -> None:
@@ -756,14 +797,14 @@ def _with_ccf_groups(
             if states_by_group is None
             else states_by_group[number]
         )
-        for number, group in enumerate(rbd.ccf_groups)
+        for number, group in enumerate(rbd._joint_groups)
     ]
     _ccf_chain.check_split(
         len(times),
         [len(states.down) for states in tables],
         len(probabilities) * (1 if failures is None else 2),
         what,
-        rbd.ccf_groups,
+        rbd._joint_groups,
     )
     index = np.arange(len(times))
     for states in tables:
@@ -811,7 +852,7 @@ def _ccf_tabled(
         raise NotImplementedError(structure.reason)
     p, q, size = rbd._node_pairs(p, q)
     return _ccf_modules.Tabled(
-        rbd._ccf_plan(structure), rbd.ccf_groups, p, q, size, tables
+        rbd._ccf_plan(structure), rbd._joint_groups, p, q, size, tables
     )
 
 
@@ -823,7 +864,7 @@ def _ccf_long_run(rbd, working_nodes, broken_nodes) -> tuple:
     (see ``_group_states``)."""
     # The groups' chains first, as the routes report them.
     _require_ccf_long_run(rbd)
-    _require_free_members(rbd, working_nodes, broken_nodes)
+    _require_free_groups(rbd, working_nodes, broken_nodes)
     times, weights = _long_run._long_run_grid(rbd)
     p = rbd._probabilities_with_overrides(
         _long_run._availabilities_at(rbd, times), working_nodes, broken_nodes
@@ -837,7 +878,7 @@ def _ccf_long_run(rbd, working_nodes, broken_nodes) -> tuple:
     tables = rbd._cache.ccf_tables
     if tables is None:
         tables = rbd._cache.ccf_tables = [
-            _group_states(rbd, group, times) for group in rbd.ccf_groups
+            _group_states(rbd, group, times) for group in rbd._joint_groups
         ]
     return times, weights, (p, q, tables)
 
@@ -934,13 +975,13 @@ def _ccf_outage_terms(
     members it names that are up (the rise in the system's
     unavailability with them down)."""
     _require_ccf_frequencies(rbd)
-    _require_free_members(rbd, working_nodes, broken_nodes)
+    _require_free_groups(rbd, working_nodes, broken_nodes)
     times, weights, inputs = _ccf_long_run(rbd, working_nodes, broken_nodes)
     availability = inputs[0]
     evaluation = _ccf_tabled(rbd, *inputs)
     R_t, Q_t = evaluation.system()
     forced = set(working_nodes or ()) | set(broken_nodes or ())
-    members = {m for group in rbd.ccf_groups for m in group.members}
+    members = {m for group in rbd._joint_groups for m in group.members}
     terms: List[Tuple[Any, float]] = []
     planned = 0.0
     blocks = set(_long_run._block_nodes(rbd))
@@ -966,7 +1007,7 @@ def _ccf_outage_terms(
             )
         terms.append((node, float(weights @ (importance * node_failures))))
         planned += float(weights @ (importance * node_planned))
-    for group in rbd.ccf_groups:
+    for group in rbd._joint_groups:
         life, _ = _ccf_rates(rbd, group)
         for struck, rate in _ccf_chain.causes(
             group.model, group.members, life

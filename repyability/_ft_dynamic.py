@@ -373,7 +373,7 @@ class Dynamic:
 
     def __init__(self, tree):
         self.tree = tree
-        gates, events = tree._gates, tree.events
+        gates, events = tree._gates, tree._leaves
         role: Dict[Hashable, Hashable] = {}
         owners: Dict[Hashable, List[Hashable]] = {}
         for name, gate in gates.items():
@@ -501,7 +501,7 @@ class Dynamic:
         ValueError if they depend on each other in a loop."""
         order: list = []
         state: Dict[Hashable, int] = {}
-        for start in list(self.tree._gates) + list(self.tree.events):
+        for start in list(self.tree._gates) + list(self.tree._leaves):
             stack = [(start, False)]
             while stack:
                 x, done = stack.pop()
@@ -601,7 +601,7 @@ class Dynamic:
         below it an event (its model there)."""
         from repyability.fault_tree import FaultTree
 
-        gates, events = self.tree._gates, self.tree.events
+        gates, events = self.tree._gates, self.tree._leaves
         kept_gates: Dict[Hashable, tuple] = {}
         kept_events: Dict[Hashable, Any] = {}
         stack = [root]
@@ -620,7 +620,7 @@ class Dynamic:
 
     def _law(self, x: Hashable, parts: Dict[Hashable, Any]) -> Law:
         """When an event or a gate of the tree occurs."""
-        events = self.tree.events
+        events = self.tree._leaves
         if x in events:
             return _event_law(events[x])
         model = parts[x] if x in parts else self._reduced(x, parts)
@@ -717,7 +717,7 @@ class Dynamic:
         event's name, for common random numbers: see ``_paired``)."""
         from repyability.rbd._sampling import stream_sampler
 
-        events = list(self.tree.events)
+        events = list(self.tree._leaves)
         streams = np.random.SeedSequence(entropy).spawn(len(events))
         out: Dict[Hashable, np.ndarray] = {}
         for i, e in enumerate(events):
@@ -728,7 +728,7 @@ class Dynamic:
                 if uniforms is None
                 else uniforms(e)
             )
-            model = self.tree.events[e]
+            model = self.tree._leaves[e]
             if _is_chance(model):
                 p = (
                     model
@@ -782,7 +782,7 @@ class Dynamic:
             if x in self.pool_of:
                 stack.extend(self.pool_of[x])
         lives = self._lives(
-            {x for x in needed if x in self.tree.events},
+            {x for x in needed if x in self.tree._leaves},
             size,
             entropy,
             uniforms,
@@ -822,7 +822,7 @@ class Dynamic:
         the gate's dormancy factor, but for one that is a probability. It
         is down from the start or never, as a hot one that is dead on
         arrival or never fails."""
-        return 1.0 if _is_chance(self.tree.events[x]) else gate.dormancy
+        return 1.0 if _is_chance(self.tree._leaves[x]) else gate.dormancy
 
     def _run(
         self,

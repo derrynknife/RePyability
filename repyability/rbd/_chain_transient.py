@@ -808,17 +808,15 @@ class CrewCurve:
 
 class CrewNodeEvents:
     """A component that waits for repair crews, as the expected events over
-    a window count it: it fails at its constant ``rate`` while it is up, and
-    each failure is a repair, from the integral of the ``column``-th
-    vector of a ``Uniformized`` chain (whether it is down, in each
-    state)."""
+    a window count it: its failures, each a repair, are the integral of the
+    ``column``-th vector of a ``Uniformized`` chain (the rate at which it
+    fails, in each state)."""
 
-    def __init__(self, chain: Uniformized, column: int, rate: float):
+    def __init__(self, chain: Uniformized, column: int):
         self.chain = chain
         self.column = column
-        self.rate = rate
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         x = np.asarray(x, dtype=float)
-        down = self.chain.integrals(x)[:, self.column].reshape(x.shape)
-        return _events(self.rate * np.maximum(x - down, 0.0))
+        failures = self.chain.integrals(x)[:, self.column].reshape(x.shape)
+        return _events(np.maximum(failures, 0.0))

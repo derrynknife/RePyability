@@ -201,6 +201,21 @@ def shock_nodes(
     >>> round(rbd.sf_given_state(2000, {"p1": 6000, "p2": 1000}), 5)
     0.95111
     """
+    return _written(edges, nodes, members, checked(rate, p, lethal_rate), name)
+
+
+def _written(
+    edges: Iterable[Tuple[Hashable, Hashable]],
+    nodes: Dict[Any, Any],
+    members: Collection[Hashable],
+    shocks: Tuple[float, float, float],
+    name: Hashable,
+    unneeded: Collection[Hashable] = (),
+) -> Tuple[List[Tuple[Hashable, Hashable]], Dict[Any, Any]]:
+    """``shock_nodes``, for ``shocks`` as ``checked`` gives them, with no
+    cause after the members ``unneeded`` (what fails them alone is then left
+    out). A cause has one name, whichever members are needed: that of its
+    node after the first member it fails."""
     members = list(members)
     nodes = dict(nodes)
     edges = [(a, b) for a, b in edges]
@@ -225,25 +240,28 @@ def shock_nodes(
                 f"Member {member!r} repeats node {nodes[member]!r}: name "
                 "the node it repeats as the member, once."
             )
-    rate, chance, lethal_rate = checked(rate, p, lethal_rate)
-    struck_by = causes(tuple(members), rate, chance, lethal_rate)
+    given = dict(nodes)
+    causes_drawn: Dict[tuple, Hashable] = {}
     for member in members:
-        for place in places(member, nodes):
+        if member in unneeded:
+            continue
+        for place in places(member, given):
             written = []
-            for struck, strikes in struck_by:
+            for struck, strikes in causes(tuple(members), *shocks):
                 if member not in struck:
                     continue
-                node, first = (name, struck, place), (name, struck, struck[0])
-                if node in nodes:
+                if struck in causes_drawn:
+                    node: Hashable = (name, struck, place)
+                    model = causes_drawn[struck]
+                else:
+                    node = causes_drawn[struck] = (name, struck, struck[0])
+                    model = surv.Exponential.from_params([strikes])
+                if node in given:
                     raise ValueError(
                         f"{node!r} is already a node: give this shock process "
                         "a name of its own (name=...)."
                     )
-                nodes[node] = (
-                    surv.Exponential.from_params([strikes])
-                    if node == first
-                    else first
-                )
+                nodes[node] = model
                 written.append(node)
             edges = after(edges, place, written)
     return edges, nodes
@@ -256,17 +274,20 @@ def shock_name(index: int, count: int) -> Hashable:
     return "shock" if count == 1 else f"shock {index + 1}"
 
 
-def written_shocks(edges, nodes, groups) -> Tuple[list, dict]:
+def written_shocks(
+    edges, nodes, groups, unneeded: Collection[Hashable] = ()
+) -> Tuple[list, dict]:
     """The diagram's edges and nodes with each of ``groups`` (each a
-    ``CCFGroup`` of a ``Shocks`` model) written in by ``shock_nodes``."""
+    ``CCFGroup`` of a ``Shocks`` model) written in as ``shock_nodes`` does,
+    but after the members that are ``unneeded``."""
     for index, group in enumerate(groups):
-        edges, nodes = shock_nodes(
+        model = group.model
+        edges, nodes = _written(
             edges,
             nodes,
             group.members,
-            group.model.rate,
-            group.model.p,
-            group.model.lethal_rate,
-            name=shock_name(index, len(groups)),
+            (model.rate, model.p, model.lethal_rate),
+            shock_name(index, len(groups)),
+            unneeded,
         )
     return list(edges), nodes

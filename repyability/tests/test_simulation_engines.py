@@ -24,7 +24,12 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NodeState, PerfectReliability, RepairableRBD
+from repyability import (
+    MarkovComponent,
+    NodeState,
+    PerfectReliability,
+    RepairableRBD,
+)
 from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _compiled,
@@ -926,11 +931,14 @@ def test_what_numbas_loop_runs_besides_plain_components():
         *crewed_rbds().values(),
         *standby_rbds().values(),
         *nested_rbds().values(),
+        *markov_rbds().values(),
     ]:
         plan, _ = _event_loop._stream_plan(rbd, 100.0, 1, False)
         # Not given to an engine of the interface's version.
         if _crews._crews_limited(rbd):
             reason = "repair crews"
+        elif any(a.key == "markov" for a in rbd._standby.values()):
+            reason = "Markov components"
         elif rbd._standby:
             reason = "standby groups"
         elif rbd._preventive:
@@ -1383,6 +1391,142 @@ def test_the_engines_agree_on_standby_groups(name, options):
     engines_agree(standby_rbds()[name], options)
 
 
+PUMP_RATES = {
+    ("on", "worn"): 0.05,
+    ("worn", "on"): 0.1,
+    ("on", "off"): 0.01,
+    ("worn", "off"): 0.08,
+    ("worn", "stuck"): 0.02,
+    ("off", "on"): 0.4,
+    ("stuck", "off"): 0.2,
+}
+
+
+def markov_pump(**more):
+    """A pump of four states: two working, one worn, and two failed, one
+    after the other."""
+    if "capacity" not in more:
+        more["up"] = ["on", "worn"]
+    return MarkovComponent(["on", "worn", "off", "stuck"], PUMP_RATES, **more)
+
+
+def markov_rbds():
+    """Systems with Markov components, which numba's own loop simulates:
+    beside plain units and priced; starting in one of two states by chance;
+    beside a crew that serves the others; inside a nested RBD, beside
+    maintenance; and beside a standby group and tests."""
+    either = {"on": 0.6, "worn": 0.4}
+    return {
+        "priced": RepairableRBD(
+            BRIDGE,
+            {
+                **{n: unit_spec(60, 1.8) for n in "bcd"},
+                "a": {
+                    "reliability": markov_pump(),
+                    "repair_cost": L([1.0, 0.5]),
+                    "replace_cost": 3.0,
+                    "downtime_cost": 2.0,
+                },
+                "e": markov_pump(),
+            },
+            downtime_cost_rate=4.0,
+        ),
+        "either state": RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {"a": markov_pump(start=either), "b": markov_pump()},
+        ),
+        "beside a crew": RepairableRBD(
+            BRIDGE,
+            {
+                **{n: unit_spec(20, 1.8) for n in "bcd"},
+                "a": markov_pump(),
+                "e": markov_pump(start=either),
+            },
+            repair_crews=1,
+        ),
+        "inside, beside maintenance": RepairableRBD(
+            [("s", "n"), ("s", "b"), ("n", "t"), ("b", "t")],
+            {
+                "n": RepairableRBD(
+                    [("s", "m"), ("m", "x"), ("x", "t")],
+                    {
+                        "m": markov_pump(start=either),
+                        "x": {
+                            **unit_spec(50, 2.0),
+                            "preventive": {
+                                "interval": 20.0,
+                                "duration": X(1.0),
+                            },
+                        },
+                    },
+                ),
+                "b": markov_pump(),
+            },
+        ),
+        "beside a group and tests": RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")],
+            {
+                "a": markov_pump(),
+                "b": {**unit_spec(40, 1.5), "standby": {"units": 2}},
+                "c": {
+                    **unit_spec(90, 1.5),
+                    "inspection": {"interval": 15.0, "duration": X(0.5)},
+                },
+            },
+        ),
+    }
+
+
+@needs_numba
+@UPKEEP_RUNS
+@pytest.mark.parametrize("name", sorted(markov_rbds()))
+def test_the_engines_agree_on_markov_components(name, options):
+    engines_agree(markov_rbds()[name], options)
+
+
+@needs_numba
+def test_a_markov_component_s_histories_are_the_same_on_both_engines():
+    for rbd in markov_rbds().values():
+        python, compiled = (
+            rbd.simulate_timelines(150.0, mc_samples=60, seed=8, engine=engine)
+            for engine in ("python", "numba")
+        )
+        assert compiled.engine == "numba"
+        assert python.system == compiled.system
+        for node in rbd.components:
+            assert python.components[node] == compiled.components[node]
+
+
+@needs_numba
+def test_a_move_is_ordered_at_its_instant_as_the_change_it_makes():
+    from repyability.rbd import _events, _kernel
+
+    order = _kernel._TIE_CLASS
+    assert order[_kernel._MOVE_DOWN] == _events.FAILURE
+    assert order[_kernel._MOVE_UP] == _events.RESTORATION
+
+
+def test_the_markov_components_left_to_the_python_loop():
+    line = [("s", "a"), ("a", "t")]
+    fails = RepairableRBD(
+        line, {"a": markov_pump(start={"on": 0.9, "off": 0.1})}
+    )
+    plan, _ = _event_loop._stream_plan(fails, 100.0, 1, False)
+    reason = _compiled.unsupported(fails, plan, None, numba=True)
+    assert reason == "a Markov component that may start failed"
+    rbd = RepairableRBD(line, {"a": markov_pump()})
+    now = {"a": NodeState(state="worn")}
+    with pytest.raises(NotImplementedError, match="started from a state"):
+        rbd.availability(
+            100.0, mc_samples=5, seed=2, state=now, engine="numba"
+        )
+    # Held working, it draws nothing, and any engine may take it.
+    held = rbd.availability(
+        100.0, mc_samples=5, seed=2, working_nodes=["a"], engine="python"
+    )
+    assert held.system_uptime == 500.0
+
+
 def nested_rbds():
     """Systems with nested RBDs, which numba's own loop simulates (#155),
     each a level of its own stepped to its next change: nested RBDs
@@ -1711,6 +1855,29 @@ def capacity_rbds():
             ),
             {},
         ),
+        "Markov states": (
+            RepairableRBD(
+                three,
+                {
+                    "a": markov_pump(
+                        capacity={"on": 70, "worn": 30, "off": 0, "stuck": 0},
+                        start={"on": 0.6, "worn": 0.4},
+                    ),
+                    # Its states' levels, one unlimited; and its own.
+                    "b": markov_pump(
+                        capacity={
+                            "on": np.inf,
+                            "worn": 20,
+                            "off": 0,
+                            "stuck": 0,
+                        }
+                    ),
+                    "c": markov_pump(),
+                },
+                capacity={"c": {60: 0.5, 30: 0.5}},
+            ),
+            {"demand": 90.0},
+        ),
         "large": (
             RepairableRBD(
                 [tuple(e) for e in big._init_args["edges"]],
@@ -1750,6 +1917,21 @@ def test_capacities_numba_does_not_follow():
     assert "more than 63" in _compiled.unsupported(
         wide, plan, object(), numba=True
     )
+    # A Markov component of 4 states takes 2 bits more.
+    pumps = {
+        f"p{i}": markov_pump(
+            capacity={"on": 7, "worn": 3, "off": 0, "stuck": 0}
+        )
+        for i in range(22)
+    }
+    for count, taken in ((21, True), (22, False)):
+        some = dict(list(pumps.items())[:count])
+        rbd = RepairableRBD(
+            [("s", p) for p in some] + [(p, "t") for p in some], some
+        )
+        plan, _ = _event_loop._stream_plan(rbd, 100.0, 1, False)
+        reason = _compiled.unsupported(rbd, plan, object(), numba=True)
+        assert (reason is None) == taken
 
 
 @needs_numba

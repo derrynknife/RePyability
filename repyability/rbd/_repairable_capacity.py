@@ -194,7 +194,7 @@ def _crew_capacity(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     _curves._require_crew_over_time(rbd, frozenset(forced), "capacity")
-    chain = _crews._crew_chain(rbd, frozenset(forced))
+    chain = _crews._crew_chain(rbd, working, broken)
     size = len(chain.probabilities)
     own = {
         node: chain.up[:, k].astype(float)
@@ -222,7 +222,7 @@ def _crew_capacity_over(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _curves._require_crew_over_time(rbd, frozenset(forced))
-    chain = _crews._crew_chain(rbd, frozenset(forced))
+    chain = _crews._crew_chain(rbd, working, broken)
     curves = {
         node: _curves._beside_crews(
             rbd,
@@ -360,9 +360,9 @@ def _groups_capacity(
     groups' system (see ``_ccf_chain.GroupsSystem``)."""
     working, broken = set(working_nodes), set(broken_nodes)
     states = _curves._states(rbd, state, working | broken)
-    _ccf_groups._require_free_members(rbd, working, broken)
+    _ccf_groups._require_free_groups(rbd, working, broken)
     _ccf_groups._require_groups_over_time(rbd, states)
-    members = {m for group in rbd.ccf_groups for m in group.members}
+    members = {m for group in rbd._joint_groups for m in group.members}
     held = working - set(rbd._capacity_models())
     curves = _curves._availability_curves(
         rbd,
@@ -448,7 +448,7 @@ def point_capacity(
             _curves._states(rbd, state, forced),
         )
         rows = np.clip(chain.values(ends).T, 0.0, 1.0)
-    elif rbd.ccf_groups:
+    elif rbd._joint_groups:
         curves, system = _groups_capacity(
             rbd, horizon, working_nodes, broken_nodes, state
         )
@@ -511,7 +511,7 @@ def mission_capacity(
         return CapacityDistribution(
             levels, rows[:, 0] if np.ndim(t) == 0 else rows
         )
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         grouped, system = _groups_capacity(
             rbd, horizon, working_nodes, broken_nodes, state
         )

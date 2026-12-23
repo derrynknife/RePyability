@@ -152,7 +152,7 @@ def _failure_importance(
         )
     if rbd._crews_couple():
         return _crew_held_importance(rbd, name, working, broken)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         return _ccf_groups._ccf_long_run_measure(rbd, name, working, broken)
     node_probabilities, node_failures, weights, _ = _importance_probabilities(
         rbd, working, broken
@@ -461,7 +461,7 @@ def _crew_rates(
     one's Birnbaum importance over the chain times its own rate, as for
     independent components, and their jumps are split likewise."""
     nested = _curves._require_crew_over_time(rbd, frozenset(working | broken))
-    chain = _crews._crew_chain(rbd, frozenset(working | broken))
+    chain = _crews._crew_chain(rbd, working, broken)
     # (A column for each component, then one for each common-cause
     # group's shared causes: see _crew_chain.CrewChain.split.)
     keys = _curves._cause_keys(rbd, chain)
@@ -548,7 +548,7 @@ def _groups_rates(
     each member the part of its own cause and its repairs, and the
     group, under the tuple of its members, that of its causes that
     strike more than one. The jumps are split by ``_groups_jumps``."""
-    _ccf_groups._require_free_members(rbd, working, broken)
+    _ccf_groups._require_free_groups(rbd, working, broken)
     _ccf_groups._require_groups_over_time(rbd, states)
     curve = _ccf_groups._groups_curve(
         rbd, 1.01 * scale, working, broken, "p", states
@@ -738,7 +738,7 @@ def availability_rate(
         parts, jump_times, split = _crew_rates(
             rbd, flat, horizon, scale, working, broken, states
         )
-    elif rbd.ccf_groups:
+    elif rbd._joint_groups:
         parts, jump_times, split = _groups_rates(
             rbd, flat, horizon, scale, working, broken, states
         )

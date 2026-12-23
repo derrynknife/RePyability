@@ -47,7 +47,7 @@ def life_routes(model) -> r.AnalysisRoutes:
     reliability = _said(route, how)
     given = {
         **dict.fromkeys(("sf", "ff", "cs", "Hf", "hf"), reliability),
-        "df": r.density_route(model),
+        "df": r.life_density_route(model),
         "mean": _said(*r.mean_route(model)),
         "qf": (
             reliability

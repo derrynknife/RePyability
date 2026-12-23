@@ -22,6 +22,7 @@ from repyability import (
     CCFGroup,
     DegradingNode,
     FaultTree,
+    FunctionalDependency,
     JointNode,
     LoadSharingModel,
     MarkovComponent,
@@ -489,6 +490,22 @@ def nonrepairable_kinds():
             },
             capacity={"a": 10.0, "b": 10.0, "c": 10.0},
         ),
+        # a and b on a supply, which needs either of two networks: none of
+        # them drawn.
+        "dependencies": NonRepairableRBD(
+            EDGES,
+            {
+                "a": unit,
+                **rest,
+                "supply": E([0.001]),
+                "net 1": W([300, 1.2]),
+                "net 2": W([300, 1.2]),
+            },
+            dependencies=[
+                FunctionalDependency("supply", ["a", "b"]),
+                FunctionalDependency(["net 1", "net 2"], ["supply"], k=1),
+            ],
+        ),
         "too meshed": too_meshed(
             lambda: NonRepairableRBD(
                 BRIDGE,
@@ -842,8 +859,10 @@ def fault_tree_kinds():
     functional dependency, dynamic gates integrated or shared, and events
     repaired or tested (#809), repeated or under a NOT gate, beside fixed
     probabilities and lives that are not repaired, in common-cause
-    groups (#831), under dynamic gates, waiting for a repair crew, and a
-    Markov component."""
+    groups (#831), under dynamic gates, waiting for a repair crew, a
+    Markov component, and components asked about by level gates, given
+    by the probabilities of their levels, as a life with stages and as
+    repaired ones, under a NOT gate too."""
     unit = W([100, 2])
     gates = {"top": ("or", ["pair", "c"]), "pair": ("and", ["a", "b"])}
     rest = {"b": W([80, 1.5]), "c": E([0.002])}
@@ -863,6 +882,11 @@ def fault_tree_kinds():
         "top": ("or", ["order", "spare"]),
         "order": ("pand", ["a", "b"]),
         "spare": ("spare", 0.2, ["c", "d"]),
+    }
+    worn_or_failed = {
+        "top": ("or", ["worn", "a", "c"]),
+        "worn": ("and", ["a worn", "b"]),
+        "a worn": ("level", 1, ["a"]),
     }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
@@ -1038,6 +1062,53 @@ def fault_tree_kinds():
                 ),
             },
         ),
+        # Components at one of several levels, which level gates ask
+        # about: by the probability of each level.
+        "levels": FaultTree(
+            worn_or_failed,
+            {"a": {2: 0.8, 1: 0.15, 0: 0.05}, "b": 0.1, "c": 0.01},
+        ),
+        # A life that runs through stages, beside lives that do not.
+        "levels, lifetimes": FaultTree(
+            worn_or_failed,
+            {"a": DegradingNode([(2, unit), (1, E([0.05]))]), **rest},
+        ),
+        # Repaired: a life with stages, and a Markov component.
+        "levels, repaired": FaultTree(
+            {
+                **worn_or_failed,
+                "top": ("or", ["worn", "a", "c", "low"]),
+                "low": ("level", 5, ["d"]),
+            },
+            {
+                **repaired,
+                "a": {
+                    "reliability": DegradingNode([(2, unit), (1, E([0.05]))]),
+                    "repairability": E([0.5]),
+                },
+                "d": MarkovComponent(
+                    ["new", "worn", "failed"],
+                    {
+                        ("new", "worn"): 0.002,
+                        ("worn", "new"): 0.05,
+                        ("worn", "failed"): 0.01,
+                        ("failed", "new"): 0.2,
+                    },
+                    capacity={"new": 10, "worn": 5, "failed": 0},
+                ),
+            },
+        ),
+        # With a NOT gate: the top event while the component is worn and
+        # has not failed.
+        "levels, not gate": FaultTree(
+            {
+                "top": ("or", ["worn", "c"]),
+                "worn": ("and", ["a worn", "not failed", "b"]),
+                "a worn": ("level", 1, ["a"]),
+                "not failed": ("not", ["a"]),
+            },
+            {"a": {2: 0.8, 1: 0.15, 0: 0.05}, "b": 0.1, "c": 0.01},
+        ),
     }
 
 
@@ -1085,6 +1156,34 @@ def calendar_policy(life):
     shuts = Opportunities([Opportunity("shut", period=60.0)], any_day=False)
     part = NonRepairable(life, unplanned_cost=10.0, opportunity_cost=2.0)
     return part.optimal_opportunity_policy(shuts)
+
+
+def fed(effect, life, **options):
+    """a and b, each of lives ``life``, on a supply that is not drawn and is
+    slower to repair, whose loss has this ``effect`` on them; and c."""
+    return RepairableRBD(
+        EDGES,
+        {
+            **{
+                node: {
+                    "reliability": life,
+                    "repairability": E([0.1]),
+                    "repair_cost": 4.0,
+                    "downtime_cost": 1.0,
+                }
+                for node in "ab"
+            },
+            "supply": {
+                "reliability": E([0.004]),
+                "repairability": E([0.05]),
+                "repair_cost": 10.0,
+            },
+            "c": {"reliability": E([0.002]), "repairability": E([0.2])},
+        },
+        downtime_cost_rate=5.0,
+        dependencies=[FunctionalDependency("supply", ["a", "b"], effect)],
+        **options,
+    )
 
 
 def repairable_kinds():
@@ -2514,6 +2613,14 @@ def repairable_kinds():
                 downtime_cost_rate=5.0,
                 capacity={"a": 5.0, "b": 5.0, "c": 10.0},
             ),
+            # Components that need others: exact where they run on, or are
+            # exponential, and simulated where they are not.
+            "dependents that stop": fed("stops", E([0.01])),
+            "dependents that fail, one repair crew": fed(
+                "fails", E([0.01]), repair_crews=1
+            ),
+            "dependents that fail, Weibull": fed("fails", W([100, 1.5])),
+            "dependents that run on": fed("runs", W([100, 1.5])),
             # One crew, and a call-out crew once two jobs wait.
             "a call-out crew": RepairableRBD(
                 EDGES,
