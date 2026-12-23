@@ -1246,10 +1246,11 @@ round(worth.npv)  # -> 2883
 worth.npv_precision < 0.001 * worth.npv  # True
 ```
 
-`npv_tolerance` (0.001 by default) sets how small `npv_precision` must
-be, as a share of `npv`. `expected_cost` and its ranges (`cost_low`,
-`cost_high`) stay undiscounted: the present values are `expected_npv`
-and `npv`.
+`npv_tolerance` (0.001 by default) sets how close each period's present
+value is worked out, as a share of itself, and so how small
+`npv_precision` is as a share of `npv`. `expected_cost` and its ranges
+(`cost_low`, `cost_high`) stay undiscounted: the present values are
+`expected_npv` and `npv`.
 
 The present values have ranges of their own:
 `npv_low` and `npv_high` by period, and `total["npv_low"]` and

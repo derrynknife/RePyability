@@ -39,7 +39,6 @@ from repyability.rbd import (
 from repyability.rbd._common import (
     _crew_salaries,
     _crew_salaries_to,
-    _discount_pieces,
     _discount_rate,
     _discounted_accrual,
     _horizons,
@@ -850,15 +849,13 @@ def _discounted_cost(
     *,
     undiscounted: Optional[dict] = None,
 ) -> ExpectedCost:
-    """``expected_cost`` at ``t`` discounted at ``rate`` (#231): each
-    window's ``exp(-r T) C(T) + r * integral_0^T exp(-r s) C(s) ds``,
-    ``C`` the expected cost from new, the integral by the Gauss-Kronrod
-    (7, 15) rule on pieces from 0, with the windows among their ends.
-    The pieces whose two rules differ most are halved until the
-    differences add up to ``_DISCOUNT_TOLERANCE`` of the integral:
-    ``C`` jumps at scheduled events (tests, block replacements), where
-    a piece's error only halves with it. The crews' salaries, paid at a
-    steady rate, are discounted in closed form, outside the integral.
+    """``expected_cost`` at ``t`` discounted at ``rate`` (#231): of ``C``,
+    the expected cost from new, by ``_common._discounted_accrual``, what each
+    stretch from one window's end to the next adds to within
+    ``_DISCOUNT_TOLERANCE`` of itself. ``C`` jumps at scheduled events
+    (tests, block replacements), which its pieces close in on by halves. The
+    crews' salaries, paid at a steady rate, are discounted in closed form,
+    outside the integral.
     ``undiscounted`` keeps ``C`` at each set of times worked out, by the
     times alone, for the other rates the same costs are discounted at,
     which ask for the same times (the first pieces' points, and the
@@ -917,10 +914,11 @@ def _discounted_cost(
             ]
         return np.vstack([np.ravel(row)[:-1] for row in rows])
 
+    order = np.argsort(ends, kind="stable")
     with rbd._sharing_curves():
-        present, _ = _discounted_accrual(
-            values, ends, rate, _discount_pieces(ends, horizon)
-        )
+        each, _ = _discounted_accrual(values, ends[order], rate)
+    present = np.empty_like(each)
+    present[:, order] = np.cumsum(each, axis=1)
     rows = iter(present)
     mean = next(rows)
     categories = {category: next(rows) for category in _CATEGORIES}
