@@ -4829,7 +4829,8 @@ class TimeChangedCurve:
         if not x.size:
             return own
         last = float(np.max(own)) * (1.0 + 2.0 * ROUNDED)
-        events = np.unique(self.curve.atoms(last).times)
+        # (One at 0 too: the plan may stand still from there.)
+        events = np.unique(self.curve.atoms(np.nextafter(last, np.inf)).times)
         if not events.size:
             return own
         k = np.searchsorted(events, own * (1.0 - ROUNDED))
