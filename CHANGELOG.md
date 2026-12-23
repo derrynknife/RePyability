@@ -171,6 +171,29 @@ release between minors that only adds (0.19.1).
   differs from a hazard rate, and gives the standard's names for the rates.
   It gives the values that Vesely and Narum's KITT printed for its sample
   problem (1970).
+- Repair during a mission that has blocks on standby (UC-150), which was
+  refused: `PhasedMission.from_diagram(..., repairability=)` takes both, so
+  that a pump can stand by for another while the crew repairs whichever
+  fails. A repaired block waits, the first to be called on, until the spare
+  in use fails or the phase ends; a spare that fails idle is found, and its
+  repair starts, when it is called on. Exact, from one Markov chain, where
+  every life and repair has a constant rate, and simulated otherwise. The
+  phased missions guide states the rules ("Repair with blocks on standby").
+- How sure a mission's answer is, from the fits of its lives and repairs
+  (UC-151): `PhasedMission.sf_uncertainty` (for the mission or at times
+  within it), `phase_failure_probabilities_uncertainty`,
+  `bx_life_uncertainty`, `mean_time_to_failure_uncertainty` and
+  `expected_mission_time_uncertainty`, each an `UncertaintyResult`. The
+  parameters are drawn exactly as a diagram's `*_uncertainty` methods draw
+  them, and each draw's mission is worked out exactly; a mission that is
+  simulated is refused, with the way round.
+- `PhasedMission.uncertainty_importance`: whose record to add to first, each
+  input's share of the variance of the mission's reliability, B-life or mean
+  times, by the delta method or by Sobol indices.
+- How sure a campaign's answer is (UC-151): `Campaign.completion_uncertainty`,
+  `missions_completed_uncertainty` and `failures_uncertainty` give the results
+  `completion`, `missions_completed` and `failures` give, with the ranges in
+  their new `uncertainty` field, laid out as the values are.
 
 ### Changed
 
@@ -188,6 +211,21 @@ release between minors that only adds (0.19.1).
   repaired events are refused naming the diagram's methods that answer
   (`to_repairable_rbd().point_availability_uncertainty(t, uncertainty)` and
   `mean_availability_uncertainty(uncertainty)`).
+- The simulation of a mission with blocks on standby or repaired during its
+  phases is one loop for both. Seeded results are as they were, but in one
+  corner: a repaired block that is dead on arrival and used by demands now
+  fails in a phase of no duration that does not name it, as an unrepaired one
+  does. It is slower for a mission with repairs (200,000 missions of a pair in
+  0.27 s, where they took 0.14 s) and a little for one with a block on standby
+  (0.30 s, where they took 0.23 s).
+- A mission's `expected_mission_time`, where its reliability comes from its
+  Markov chain, comes from the chain too, rather than from an integral of the
+  reliability over time (the two agree to 1e-14).
+- A mission's values over time, its B-life, its sensitivities and its tornado
+  are quicker: the chain is followed once and kept, and a mission rebuilt with
+  a lever moved keeps its decision diagrams. The values are the same.
+- With nothing fitted to draw from, a diagram's `*_uncertainty` methods give
+  `uncertainty={node: {parameter: distribution}}` as their example.
 
 ### Fixed
 
@@ -441,6 +479,11 @@ release between minors that only adds (0.19.1).
   optimiser, say) and exactly twice it were, while 730 and 1,460 were not. It
   is now their ratio that counts, so the answer no longer depends on the unit
   of time either. The same goes for block replacements and shutdowns.
+- The uncertainty methods of a `RepairableRBD` with a common-cause group of
+  `Shocks`, whose members keep a life each: members with fits of their own
+  were refused as if they had to share one, and so were a shock's rates above
+  1. Each member's life is now drawn on its own, and a shock's rate within
+  its range.
 
 ## [0.22] - 2026-12-23
 
