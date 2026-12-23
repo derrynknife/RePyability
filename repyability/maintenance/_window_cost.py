@@ -443,15 +443,17 @@ def _plan(
 
 
 def _check_part(part, priced: bool = True) -> None:
-    """The part's life must have a survival function in closed form, and
-    it must be replaced in no time; ``priced`` where its failures are to be
-    priced."""
+    """The part's life must have a survival function, in closed form or, a
+    standby arrangement's, worked out, and it must be replaced in no time;
+    ``priced`` where its failures are to be priced."""
     if priced and not hasattr(part, "cu"):
         raise Refused(
             "The cost over a window needs the part's unplanned_cost: give "
             "NonRepairable(..., unplanned_cost=...)."
         )
-    require_life(part, "The counts over a window need")
+    arrangement = part.model_parameterization == "standby"
+    if not arrangement or part.reliability.is_simulated:
+        require_life(part, "The counts over a window need")
     replace = float(np.ravel(part.time_to_replace.mean())[0])
     if replace != 0.0:
         raise Refused(
