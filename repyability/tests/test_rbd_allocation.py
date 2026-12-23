@@ -429,6 +429,7 @@ def test_agree_asks_nothing_of_a_subsystem_the_system_can_lose():
     assert need.reliability == {"a": 1.0, "b": 0.0, "c": 1.0}
     assert need.mttf == {"a": math.inf, "b": 0.0, "c": math.inf}
     assert need.failure_rate == {"a": 0.0, "b": math.inf, "c": 0.0}
+    assert str(need.failure_rate["a"]) == "0.0"  # and not -0.0
     need = rbd.agree_allocation(0.0, modules, 5.0, importance={"b": 0.5})
     assert set(need.reliability.values()) == {0.0}
 
