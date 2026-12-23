@@ -1086,13 +1086,15 @@ def a_fleet_and_a_machine(rng):
         yield Answer(
             f"NonRepairable.counts_by_window fleet {name}", given, right[seen]
         )
+        expected = float((table * at).sum())
         yield Answer(
             f"NonRepairable.counts_by_window fleet expected_{which}",
             functools.partial(
                 lambda name: getattr(fleet().windows[1], name),
                 "expected_" + which,
             ),
-            float((table * at).sum()),
+            expected,
+            size=max(expected, SEEN),
         )
 
     # A machine of three parts, each on a policy of its own.

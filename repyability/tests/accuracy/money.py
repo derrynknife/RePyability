@@ -12,7 +12,7 @@ discount rate, which weighs whatever is counted at a time ``t`` by
 import copy
 import functools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict
 
 import numpy as np
@@ -160,6 +160,14 @@ def a_priced_system(rng, most: int = 3) -> Priced:
     return Priced(System(units, edges, votes, step), prices, lost)
 
 
+def a_cycle(rbd: RepairableRBD, name: str) -> list:
+    """The share of the time a component replaced on dates is up, its
+    failures a unit of time, and the chance that it is up at a date."""
+    cycle = rbd.replacement_cycle(name)
+    length = cycle.length
+    return [cycle.up / length, cycle.failures / length, cycle.before]
+
+
 @drawn(HOW)
 def what_a_system_costs(rng):
     """What a system costs a unit of time in the long run and over a time
@@ -174,6 +182,27 @@ def what_a_system_costs(rng):
     yield Answer(
         "RepairableRBD.expected_cost_rate", rbd.expected_cost_rate, right
     )
+    actions = functools.cache(rbd.node_action_rates)
+    for name, unit in system.units.items():
+        for kind in ("corrective", "preventive"):
+            yield Answer(
+                f"RepairableRBD.node_action_rates {kind}",
+                functools.partial(
+                    lambda name, kind: getattr(actions()[name], kind),
+                    name,
+                    kind,
+                ),
+                ever.get((name, kind), 0.0),
+            )
+        if unit.replaced:
+            # Replaced at each date at which it is up.
+            up = 1 - ever.get((name, "downtime"), 0.0)
+            due = ever[name, "preventive"] * unit.replaced[0] * step
+            yield Answer(
+                "RepairableRBD.replacement_cycle",
+                functools.partial(a_cycle, rbd, name),
+                [up, ever[name, "failures"], due],
+            )
     rate = a_rate(rng)
     steps = np.unique((32 * 10 ** rng.uniform(-1, 1.2, 2)).astype(int) + 1)
     times, plan = steps * step, system.schedule(int(steps[-1]))
@@ -203,6 +232,68 @@ def what_a_system_costs(rng):
             said + "by_component",
             functools.partial(lambda name: ask().by_component[name], name),
             sum(a for (_, unit), a in bill.items() if unit == name),
+        )
+
+
+@drawn(HOW)
+def what_a_plan_saves(rng):
+    """How much of a system's downtime its planned work brings, and what
+    replacing its units on dates saves on running them to failure, over a
+    time or in the long run."""
+    priced = a_priced_system(rng, most=2)
+    system, lost = priced.system, priced.lost
+    steps = int(32 * 10 ** rng.uniform(-1, 1.2)) + 1
+    over = steps if rng.random() < 0.5 else None
+
+    def counted(system: System):
+        """What is counted by the end of the time, or a unit of time."""
+        chain, step = system.chain(), system.step
+        if over is None:
+            period = system.period
+            ever = chain.long_run(step, period, system.schedule(period or 0))
+            return lambda name: ever.get(name, 0.0)
+        seen = chain.follow([0, over], step, system.schedule(over))
+        return lambda name: float(seen.count(name)[-1])
+
+    none = {
+        name: replace(unit, replaced=None)
+        for name, unit in system.units.items()
+    }
+    to_failure = counted(replace(system, units=none))
+    planned = counted(system)
+    down, less = planned("downtime"), planned("planned downtime")
+    spent, without = (
+        math.fsum(priced.bill(lambda *_, count=count: count).values())
+        for count in (planned, to_failure)
+    )
+    fails, more = planned("failures"), to_failure("failures")
+    ask = functools.cache(
+        lambda: priced.rbd().maintenance_effect(
+            None if over is None else over * system.step, method="exact"
+        )
+    )
+    long = to_failure("downtime")
+    right = {
+        "system_downtime": (down, down),
+        "system_planned_downtime": (less, down),
+        "system_unplanned_downtime": (down - less, down),
+        "lost_production_planned": (lost * less, lost * down),
+        "lost_production_unplanned": (lost * (down - less), lost * down),
+        "system_failures": (fails, fails),
+        "system_failures_without": (more, more),
+        "system_failures_avoided": (more - fails, more + fails),
+        "system_downtime_without": (long, long),
+        "downtime_saved": (long - down, long + down),
+        "cost": (spent, spent),
+        "cost_without": (without, without),
+        "cost_saved": (without - spent, without + spent),
+    }
+    for field, (value, size) in right.items():
+        yield Answer(
+            f"RepairableRBD.maintenance_effect {field}",
+            functools.partial(lambda field: getattr(ask(), field), field),
+            value,
+            size,
         )
 
 
