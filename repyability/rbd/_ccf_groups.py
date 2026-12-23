@@ -58,6 +58,13 @@ def _has_ccf(rbd) -> bool:
     )
 
 
+#: What to give in place of a model that splits its members' failure rate.
+_AS_SHOCKS = (
+    " A Shocks model, whose causes come at rates of their own, is simulated "
+    "with members of any life and maintenance, with availability() or cost()."
+)
+
+
 def _ccf_rates(
     rbd, group
 ) -> Tuple["_ccf_chain.Rates", Optional["_ccf_chain.Rates"]]:
@@ -92,7 +99,7 @@ def _ccf_rates(
                         " Estimate the values by simulation, with "
                         "availability() or cost()."
                         if shocked
-                        else ""
+                        else _AS_SHOCKS
                     )
                 )
         life = _constant_rate(rbd.components[member].reliability)
@@ -109,14 +116,15 @@ def _ccf_rates(
                 f"{where}: its chain needs exponential lives (a constant "
                 f"failure rate), and the life of member {member!r} is "
                 "not. The simulations need one too, as the rate is "
-                "split between the causes."
+                "split between the causes." + _AS_SHOCKS
             )
         rates.append(life)
     tested = [member in rbd._inspection for member in group.members]
     if any(tested) and not all(tested):
         raise NotImplementedError(
             f"{where}: some members' failures are hidden and others' "
-            "revealed; the group's chain takes one kind."
+            "revealed; the group's chain takes one kind. Estimate the "
+            "values by simulation, with availability() or cost()."
         )
     # A group that splits its members' rate has alike members (checked
     # where it is given), so one rate.
@@ -131,7 +139,8 @@ def _ccf_rates(
             raise NotImplementedError(
                 f"{where}: its members' tests have different coverages; "
                 "the group's chain takes one, which a cause's failures "
-                "are found by alike."
+                "are found by alike. Estimate the values by simulation, "
+                "with availability() or cost()."
             )
         return lives, None
     repairs = []
@@ -327,7 +336,7 @@ def _require_groups_simulated(rbd, states: Optional[dict] = None):
                 raise NotImplementedError(
                     f"{where}: its members' failure rate is split "
                     "between the causes, which needs exponential lives, "
-                    f"and the life of member {member!r} is not."
+                    f"and the life of member {member!r} is not." + _AS_SHOCKS
                 )
             start = (states or {}).get(member)
             if shocked:
@@ -346,7 +355,7 @@ def _require_groups_simulated(rbd, states: Optional[dict] = None):
                     raise NotImplementedError(
                         f"{where}: member {member!r} has {what}, which "
                         "the simulation of its group does not take in, "
-                        "as yet."
+                        "as yet." + _AS_SHOCKS
                     )
             if start is not None and start.own_life:
                 raise NotImplementedError(
@@ -710,7 +719,8 @@ def _require_free_members(rbd, working_nodes, broken_nodes) -> None:
                 f"Node(s) {sorted(caught, key=str)} are in a "
                 "common-cause group, whose shared causes would still "
                 "strike the others: they cannot be held working or "
-                "broken."
+                "broken. birnbaum_importance() conditions on each through "
+                "its group, for the long run."
             )
 
 

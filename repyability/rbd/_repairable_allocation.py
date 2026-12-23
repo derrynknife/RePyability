@@ -224,7 +224,8 @@ def allocate_redundancy(
                 raise ValueError(
                     f"Node {node!r} is a nested RepairableRBD, which "
                     "cannot be given copies here: its costs are not "
-                    "this RBD's."
+                    "this RBD's. Leave it out of nodes, or ask the nested "
+                    "RBD for its own allocation."
                 )
     drawn = _allocation_trains(rbd, trains, chosen)
     items = chosen + [train.name for train in drawn]
@@ -626,7 +627,8 @@ def _allocation_trains(rbd, trains, chosen) -> List[_Train]:
                 raise ValueError(
                     f"Node {node!r} of train {name!r} is a nested "
                     "RepairableRBD, which cannot be given copies here: "
-                    "its costs are not this RBD's."
+                    "its costs are not this RBD's. Leave it out of the "
+                    "train, or ask the nested RBD for its own allocation."
                 )
             if node in seen:
                 raise ValueError(

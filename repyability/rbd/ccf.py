@@ -1053,9 +1053,9 @@ class Shocks(_Model):
         gets: it has none."""
         return NotImplementedError(
             f"{self!r} adds shocks at a rate of their own to its members' "
-            "own lives and splits nothing: its causes are its shocks' "
-            "(Shocks.causes), which a repairable diagram's chains take "
-            "with each member's own rate."
+            "own lives and splits nothing: ask for its shocks' causes, "
+            "Shocks.causes, which a repairable diagram's chains take with "
+            "each member's own rate."
         )
 
     def _causes(self, members) -> Tuple[float, list]:

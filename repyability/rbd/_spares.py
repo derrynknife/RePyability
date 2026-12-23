@@ -2177,7 +2177,8 @@ def _replacements(rbd, node, long_run: bool = False):
         raise NotImplementedError(
             f"The life of component {node!r} may never end, or has no "
             "mean, "
-            "so its demand has no long run: it has no stock level."
+            "so its demand has no long run: it has no stock level. "
+            "spares_demand(horizon) counts its spares over a window."
         )
     return Replacements(
         _cdf(life),
