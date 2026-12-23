@@ -201,6 +201,15 @@ class Money:
             else any(self.schedule.rates)
         )
 
+    @classmethod
+    def net(cls, rbd, rate: float, escalation=None) -> "Money":
+        """Costs alone (nothing earned), at the net rate per unit time of a
+        discount and an escalation of every cost: below 0 where the costs
+        grow faster than they are discounted."""
+        money = cls(rbd, max(rate, 0.0), 0.0, escalation)
+        money.rate = rate
+        return money
+
     def growth(self, *keys) -> float:
         """The growth of a stream, by the first of ``keys`` named."""
         return _money.growth(self.escalation, self.lift, *keys)

@@ -767,7 +767,8 @@ financial year is Reliafy's.)
   since_renewal=, calendar=)` and `WindowCosts`, numerical by default
   (`method="simulate"` as the check). A system's windows are simulated:
   `RepairableRBD.cost_by_window` and `CostByWindow` (#375) give each
-  window's exact mean and its simulated spread, outcomes and chance of
+  window's exact mean (the simulations' own where `expected_cost` refuses
+  the diagram) and its simulated spread, outcomes and chance of
   exceeding a budget from one run. The answer by hand below (the best
   policy, simulated) is the check of the calendar policy's.
 - **Who asks, and why:** the planner of UC-8, passing a budget on: each
@@ -3104,8 +3105,9 @@ own end next (`test_npv_runs_own_end.py`).
     first-order error (2.2e-7 at 2,000 steps a stretch, halving as the
     steps double). One tested at them is simulated: its recursion is on
     a period.
-  - `cost_by_window` and `expected_npv` could take the simulated mean
-    where the exact one refuses, as `cost_by_window` does for its spread.
+  - `expected_npv` could take the simulated mean where the exact one
+    refuses, as `cost_by_window` does now (with the schedule README's
+    UC-106).
 
 ### UC-51: "The pump is replaced at 8,000, 14,000 and 26,000 hours, not on one interval. What will that plan cost over four years, what is it worth at 8%, and how available is the line?"
 

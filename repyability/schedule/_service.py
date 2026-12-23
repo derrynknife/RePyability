@@ -604,10 +604,13 @@ def simulated(
         ("without", without_d, state_without),
     ):
         _npv_runs._require_priceable(diagram)
-        priced = _npv.Money(diagram, rate, 0.0)
-        # The plan's own retirement ends its runs there, and its own
-        # salvage is credited then (as npv_distribution's runs), in the
-        # period it falls in; the periods after hold nothing.
+        # The plan's own terms, as npv_distribution's runs take them: its
+        # escalation grows its prices, its retirement ends its runs there,
+        # and its salvage is credited then, in the period it falls in; the
+        # periods after hold nothing.
+        priced = _npv.Money.net(
+            diagram, rate, _npv.own_escalation(diagram, None)
+        )
         stop, salvage, nominal_salvage, _ = _npv.own_end(
             diagram, horizon, priced
         )

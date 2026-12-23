@@ -2833,15 +2833,16 @@ def _end_ages(rbd, index, status, new_at, sources, t_end: float) -> list:
     return out
 
 
-def _change_tally(event: Event, hidden: bool) -> int:
+def _change_tally(event: Event, apart: bool) -> int:
     """What a change down counts as (``_events.TALLY_*``): a task's
     outage, a test off line, or a failure, a corrective action at once
-    unless its failures are ``hidden`` (found by a test)."""
+    unless that is counted ``apart`` (a hidden failure's, at the test that
+    finds it; a standby group's, at each unit's failure)."""
     if event.preventive:
         return TALLY_PREVENTIVE
     if event.inspection:
         return TALLY_TEST
-    return TALLY_FAILURE if hidden else TALLY_FAILURE | TALLY_CORRECTIVE
+    return TALLY_FAILURE if apart else TALLY_FAILURE | TALLY_CORRECTIVE
 
 
 def _condition_next(
@@ -3699,6 +3700,11 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 trace.moved(event.time, node, before, group.state)
             if broken:
                 replaced[index[node]] += 1
+                if history:
+                    # Its corrective action, whether the group fails or not.
+                    counted_of[index[node]].append(
+                        (event.time, TALLY_CORRECTIVE)
+                    )
                 for category, charges in failure_charges.get(node, ()):
                     rep_cost += pay(node, category, charges)
             if now == status[node]:
@@ -3808,7 +3814,9 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 (t, bool(event.preventive or event.inspection))
             )
         if history and not event.status:
-            counted_of[c].append((t, _change_tally(event, node in inspected)))
+            counted_of[c].append(
+                (t, _change_tally(event, grouped or node in inspected))
+            )
             if event.inspection and node in inspected:
                 off_at[c] = t  # a working unit off line for its test
         # When a spare is ready for the repair this failure starts.

@@ -1266,14 +1266,16 @@ class EventsByPeriod(_Plain):
         since the forecast's start, in ``unit``.
     events : EventsByWindow
         [`RepairableRBD.expected_events_by_window`][repyability.RepairableRBD.expected_events_by_window]'s
-        answer over those windows (exact): failures, repairs,
-        replacements, tests, outages and downtime, by period.
+        answer over those windows (exact; where it refuses the diagram,
+        the means of the simulations' histories, as a note says):
+        failures, repairs, replacements, tests, outages and downtime, by
+        period.
     cost : CostByWindow or None
         [`RepairableRBD.cost_by_window`][repyability.RepairableRBD.cost_by_window]'s
-        answer, with ``cost=True``: each period's exact mean, and its range
-        (5th to 95th percentile) simulated. Both are the costs as they
-        fall, not discounted, with a discount too: the present values are
-        ``expected_npv``.
+        answer, with ``cost=True``: each period's mean (exact where the
+        events are), and its range (5th to 95th percentile) simulated.
+        Both are the costs as they fall, not discounted, with a discount
+        too: the present values are ``expected_npv``.
     range : str or None
         What the cost range is, in words (None with no cost).
     notes : tuple of str
@@ -1283,7 +1285,8 @@ class EventsByPeriod(_Plain):
         With a discount: what each period's expected cost is worth at the
         forecast's start, each cost discounted from when it falls
         ([`expected_cost`][repyability.RepairableRBD.expected_cost] with
-        its ``discount_rate``, exact). The range is not discounted.
+        its ``discount_rate``, exact, or in the simulations, whose costs
+        the mean then is). The range is not discounted.
     npv : float or None
         The periods' ``expected_npv`` summed.
     eac : float or None
@@ -1336,10 +1339,13 @@ def events_by_period(
     diagram is asked about those windows
     ([`expected_events_by_window`][repyability.RepairableRBD.expected_events_by_window],
     exact) and the answers come back labelled with the periods' dates.
-    With ``cost=True``,
+    Events the exact methods refuse (a service that restores a unit only
+    partly, repair crews with other lives than exponential, ...) are
+    counted in the simulations' histories instead, as a note says. With
+    ``cost=True``,
     [`cost_by_window`][repyability.RepairableRBD.cost_by_window] adds
-    each period's cost: its mean exact, its range (the 5th to 95th
-    percentile, 90% of outcomes, two-sided) simulated.
+    each period's cost: its mean, exact where the events are, and its range
+    (the 5th to 95th percentile, 90% of outcomes, two-sided), simulated.
 
     Parameters
     ----------
@@ -1370,17 +1376,20 @@ def events_by_period(
     cost : bool, optional
         Also the cost by period (simulated range), by default False.
     mc_samples, seed : optional
-        With ``cost=True``, or a duty plan that changes over time, the
-        simulations, as for ``cost_by_window`` (1,000 by default).
+        The simulations, where there are any: with ``cost=True``, as for
+        ``cost_by_window`` (10,000 by default), and for events with no
+        exact value (1,000 by default).
     discount : float, optional
         With ``cost=True``, a yearly discount rate (0.07 for 7% a year):
         the result then has each period's ``expected_npv``, its expected
         cost as a present value at the forecast's start, with ``npv`` and
-        ``eac``. Exact: the diagram's clock is calendar time, so the
-        yearly rate is one continuous rate per unit of it, ``ln(1 +
-        discount)`` over the units in a year of 365.25 days, which
+        ``eac``. Exact where the mean cost is: the diagram's clock is
+        calendar time, so the yearly rate is one continuous rate per unit
+        of it, ``ln(1 + discount)`` over the units in a year of 365.25
+        days, which
         [`expected_cost`][repyability.RepairableRBD.expected_cost] takes
-        as its ``discount_rate``. By default None: no present values.
+        as its ``discount_rate``; the simulations' costs are discounted
+        from when each falls. By default None: no present values.
     escalation : float, optional
         With ``discount``, the effective yearly rate every cost
         escalates at from its price today (0.03 for 3% a year): the
@@ -1443,24 +1452,29 @@ def events_by_period(
     found, seconds = _period_edges(usage, period, year_start)
     ends = seconds / 3600.0 / UNITS[unit]
     from repyability.rbd._covariate_schedule import on_clock
+    from repyability.rbd._streams import shared_seed
 
-    simulated = on_clock(rbd)
+    try:
+        events = rbd.expected_events_by_window(ends, state=state)
+    except NotImplementedError:
+        events = None
+    simulated = events is None
     if simulated or cost:
-        from repyability.rbd._streams import shared_seed
-
         # The histories, the costs and the present values are cut from
         # one set of simulations, seeded once.
         seed = shared_seed(seed)
-    if simulated:
+    if events is None:
         events = _history_events(rbd, ends, state, mc_samples, seed)
         notes.append(
-            "A unit's duty plan changes over time, so its life on the "
-            "calendar depends on when each unit is put into service: the "
-            "events are counted in the simulations' histories (means of "
-            f"{_runs_of(rbd, mc_samples)} runs), not exact."
+            (
+                "A unit's duty plan changes over time, so its life on the "
+                "calendar depends on when each unit is put into service"
+                if on_clock(rbd)
+                else "expected_events refuses the diagram, and says why"
+            )
+            + ": the events are counted in the simulations' histories (means "
+            f"of {_runs_of(rbd, mc_samples)} runs), not exact."
         )
-    else:
-        events = rbd.expected_events_by_window(ends, state=state)
     costs = None
     if cost:
         costs = rbd.cost_by_window(
@@ -1644,20 +1658,35 @@ def _history_events(rbd, ends, state, mc_samples, seed):
 
 def _simulated_present(rbd, ends, rate, state, mc_samples, seed):
     """The expected cost from the start to each end as a present value,
-    each cost discounted from when it falls in the simulations
-    (``npv_distribution``, one seeded set of histories cut at each
-    end)."""
-    out = []
-    for end in np.asarray(ends, dtype=float):
-        run = rbd.npv_distribution(
-            float(end),
-            discount_rate=rate,
-            mc_samples=mc_samples,
-            seed=seed,
-            state=state,
+    each cost discounted from when it falls in the simulations (the
+    histories ``npv_distribution`` prices, by seed). The costs are those
+    ``expected_cost`` has: what values a unit over its whole life (its
+    purchase, its salvage, an escalation or a retirement of its own) is no
+    period's."""
+    from repyability.rbd import _npv, _npv_runs, _runs
+
+    _npv_runs._require_priceable(rbd)
+    # As many runs as the costs beside them are the means of.
+    n = _runs.cost_samples(mc_samples)
+    money = _npv.Money.net(rbd, rate)
+    each = np.zeros(ends.size)
+    for first in range(0, n, _npv_runs._CHUNK):
+        ledger, _ = _npv_runs.priced_chunk(
+            rbd,
+            float(ends[-1]),
+            ends,
+            money,
+            min(_npv_runs._CHUNK, n - first),
+            seed,
+            "auto",
+            first,
+            state,
+            run=n,
         )
-        out.append(-float(run.mean))
-    return np.asarray(out)
+        for (k, category, _), (present, _) in ledger.cells.items():
+            if category != "salvage":
+                each[k] += float(np.sum(present))
+    return np.cumsum(each / n)
 
 
 # ---------------------------------------------------------- shuts on dates

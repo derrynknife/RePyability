@@ -52,6 +52,12 @@ release between minors that only adds (0.19.1).
   `discount=`, the present values. In model time, `cost_distribution`,
   `cost_by_window` and `counts_by_window` take `replace_at=[...]`: block
   replacement at times that need not be evenly apart.
+- `events_by_period` and `RepairableRBD.cost_by_window` answer by
+  simulation for a diagram whose events or costs have no exact value (a
+  service that restores a unit only partly, repair crews with lives that are
+  not exponential, a shelf of spares, ...). They refused it, the second
+  naming itself as the way out. The means are then the simulations' own, and
+  the notes and `analysis_routes()` say so.
 - `failures_by_period` gives the range of the planned replacements and of
   the parts each period takes, planned or not, on every policy:
   `planned_low`, `planned_high`, `replacements_low`, `replacements_high`,
@@ -88,6 +94,24 @@ release between minors that only adds (0.19.1).
 - With `escalation` above `discount`, the precision `task_value` with
   `Inspects` gives was too small: a net rate below 0 weighs late costs by
   more than 1. The values were right.
+- **`events_by_period(cost=True, discount=)` on a duty plan that changes
+  over time, with repairs or tasks that take time, gave wrong present
+  values** for a unit whose plan has terms of its own. Its purchase price
+  was in the first period, its salvage was credited at every period's end, a
+  retirement stopped the costs, and its own escalation was applied. A
+  period's present value is of its costs alone, as the exact ones are and as
+  the result's note says. A plan with none of these is unchanged.
+- **`task_value` ignored the `escalation` of a serviced unit's own plan.**
+  The unit's costs now grow at it, with the service and without; giving
+  `escalation=` as well is refused, as there would then be two.
+- A standby or load-sharing group's repairs (`node_corrective`) were counted
+  only when the group itself failed, in `events_by_period` of a diagram with
+  a unit on a duty plan that changes over time: a standby pair of units that
+  fail every 500 hours showed 0.7 repairs a year where it has 17.5. Each
+  unit's is now counted, as in the exact events. Its costs were right.
+- `events_by_period(discount=, escalation=)` and `task_value` with `Services`
+  raised an error for costs that grow faster than they are discounted, where
+  they are simulated.
 
 ## [0.22] - 2026-12-23
 

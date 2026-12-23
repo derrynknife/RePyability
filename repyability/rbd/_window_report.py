@@ -166,7 +166,6 @@ def cost_by_window(
         raise ValueError(
             f"levels must be percentiles, 0 to 100; got {levels!r}."
         )
-    from ._covariate_schedule import on_clock
     from ._streams import shared_seed
 
     # Every run below must draw the same histories, so that a window's
@@ -175,19 +174,18 @@ def cost_by_window(
     # be below 0.
     seed = shared_seed(seed)
 
-    # A life on the diagram's clock has no exact values: the means are
-    # then the simulations' own.
-    exact = (
-        None
-        if on_clock(rbd)
-        else rbd.expected_cost(
+    # Where the exact methods refuse the diagram, the means are the
+    # simulations' own.
+    try:
+        exact = rbd.expected_cost(
             stops,
             working_nodes=working_nodes,
             broken_nodes=broken_nodes,
             method=method,
             state=state,
         ).mean
-    )
+    except NotImplementedError:
+        exact = None
     if engine == "auto":
         engine = _whole_engine(
             rbd, stops, mc_samples, working_nodes, broken_nodes, state

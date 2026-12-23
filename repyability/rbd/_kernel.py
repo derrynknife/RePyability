@@ -1464,7 +1464,19 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
             if L == 0:
                 # The system's own component: its tallies.
                 if broken:
-                    # A standby unit's failure, charged as a repair.
+                    # A standby unit's failure, charged as a repair, and
+                    # recording, counted as one, whether its group fails or
+                    # not.
+                    if recording:
+                        if recorded_n == recorded_room:
+                            code = -2
+                            break
+                        rec_times[row, recorded_n] = t
+                        rec_which[row, recorded_n] = c
+                        rec_planned[row, recorded_n] = (
+                            TALLY_KEPT | TALLY_CORRECTIVE
+                        )
+                        recorded_n += 1
                     for q in range(slot_start[c], slot_end[c]):
                         s = slot_stream[q]
                         if s >= 0:
@@ -1595,14 +1607,15 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         # A change down is counted (``_events.TALLY_*``):
                         # maintenance or a test off line, planned, or a
                         # failure, a corrective action at once unless a
-                        # test is to find it.
+                        # test is to find it, or it was a standby unit's
+                        # (above).
                         if state_now:
                             change_as = 0
                         elif kind_now == _PM_START:
                             change_as = TALLY_PLANNED | TALLY_PREVENTIVE
                         elif kind_now == _TEST_DOWN:
                             change_as = TALLY_PLANNED | TALLY_TEST
-                        elif tested[c] > 0.0:
+                        elif grouped or tested[c] > 0.0:
                             change_as = TALLY_FAILURE
                         else:
                             change_as = TALLY_FAILURE | TALLY_CORRECTIVE

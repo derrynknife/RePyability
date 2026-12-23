@@ -1239,9 +1239,14 @@ round(float(by_month.events.system_failures[0]), 3)  # -> 0.372
 its range is simulated. With `cost=True, discount=0.07` each period also
 has `expected_npv`, its expected cost as a present value, with `npv` and
 `eac`; `cost` (its mean and range) stays the cost as it falls, not
-discounted, as `failures_by_period`'s `expected_cost` does. This is exact: the diagram's clock is calendar time, so the
-yearly rate is one continuous rate on it, which
-`RepairableRBD.expected_cost(discount_rate=)` takes.
+discounted, as `failures_by_period`'s `expected_cost` does. This is exact
+too: the diagram's clock is calendar time, so the yearly rate is one
+continuous rate on it, which `RepairableRBD.expected_cost(discount_rate=)`
+takes.
+
+A diagram the exact methods refuse, such as one with a unit whose services
+restore it only partly, has its events, mean costs and present values from
+the simulations instead, and `notes` says so.
 
 ### Shuts on dates
 

@@ -340,7 +340,8 @@ class CostByWindow(_ResultMapping):
     now, and how much that can vary: returned by
     [`RepairableRBD.cost_by_window`][repyability.RepairableRBD.cost_by_window].
 
-    The windows are ``[starts[i], ends[i])``. ``mean`` is exact. The spread
+    The windows are ``[starts[i], ends[i])``. ``mean`` is exact, or the
+    simulations' own where the exact methods refuse the diagram. The spread
     comes from one set of simulated histories cut at each window's end, so
     every window's costs are of the same histories (a window's cost is
     the cost to its end less the cost to its start). A cost that comes
@@ -357,10 +358,12 @@ class CostByWindow(_ResultMapping):
     ends : numpy.ndarray
         Each window's end.
     mean : numpy.ndarray
-        The exact expected cost of each window.
+        The exact expected cost of each window; where
+        [`expected_cost`][repyability.RepairableRBD.expected_cost] refuses
+        the diagram, ``simulated_mean``.
     simulated_mean : numpy.ndarray
         The simulations' own mean of each window's cost (it agrees with
-        ``mean`` to within ``standard_error``).
+        an exact ``mean`` to within ``standard_error``).
     standard_error : numpy.ndarray
         The standard error of ``simulated_mean``.
     samples : numpy.ndarray

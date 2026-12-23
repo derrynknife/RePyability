@@ -39,7 +39,6 @@ from repyability.rbd import (
     _unplanned,
 )
 from repyability.rbd._bayesian_life import PosteriorPredictive
-from repyability.rbd._covariate_schedule import on_clock
 from repyability.rbd._importances import with_importances
 from repyability.rbd._runs import (  # noqa: E402,F401
     _UNSTREAMED,
@@ -900,28 +899,26 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # A run of windows: the exact values over time (the window's own
     # route), and for the cost its spread simulated from one seeded run.
     out["expected_events_by_window"] = out["expected_events"]
-    if on_clock(rbd) and out["cost"].route == r.SIMULATED:
+    out["cost_by_window"] = out["cost"]
+    if out["cost"].route != r.REFUSED:
+        exact = meshed is None and out["expected_cost"].route in (
+            r.EXACT,
+            r.NUMERICAL,
+        )
         out["cost_by_window"] = dataclasses.replace(
             out["cost"],
-            reason="A life on the diagram's clock has no exact values: each "
-            "window's mean and spread come from the simulations cost runs, "
-            "one seeded set of histories cut at every window's end.",
+            reason=(
+                "Each window's mean is the difference of expected_cost "
+                "(exact); its spread comes"
+                if exact
+                else "expected_cost refuses the diagram, so each window's "
+                "mean and spread come"
+            )
+            + " from the simulations cost runs, one seeded set of histories "
+            "cut at every window's end.",
             twin="",
         )
-    elif out["expected_cost"].route not in (r.EXACT, r.NUMERICAL):
-        out["cost_by_window"] = out["expected_cost"]
-    elif out["cost"].route == r.REFUSED:
-        out["cost_by_window"] = out["cost"]
-    else:
-        out["cost_by_window"] = dataclasses.replace(
-            out["cost"],
-            reason="Each window's mean is the difference of expected_cost "
-            "(exact); its spread comes from the simulations cost runs, "
-            "one seeded set of histories cut at every window's end.",
-            twin="",
-        )
-    drawn = {"cost_by_window"} if rbd.has_costs else set()
-    out = rbd._meshed_routes(out, free, drawn)
+    out = rbd._meshed_routes(out, free)
     # Parameter uncertainty (#200): each draw's diagram rebuilt and its
     # value worked out as the diagram's own, so refused where that is
     # (a structure too meshed included).

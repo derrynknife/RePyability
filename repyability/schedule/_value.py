@@ -119,7 +119,8 @@ class TaskValue(_Plain):
     task_cost : numpy.ndarray
         The task's own cost in each period (in ``with_task``).
     cost_with, cost_without : numpy.ndarray
-        The same two costs undiscounted.
+        The same two costs undiscounted (at today's prices, or grown at the
+        ``escalation`` of a serviced unit's plan).
     failures_with, failures_without : numpy.ndarray
         The expected failures in each period with and without the task.
     failures_avoided : numpy.ndarray
@@ -719,7 +720,8 @@ def task_value(
         escalates at from its price today (0.03 for 3% a year): the
         present values (and ``eac``) take each cost grown to when it
         falls, at the net yearly rate ``(1 + discount) / (1 + escalation)
-        - 1``. By default None: today's prices.
+        - 1``. By default None: today's prices, but for a serviced unit
+        whose plan has an ``escalation`` of its own (one or the other).
     period : str, optional
         ``"day"``, ``"week"``, ``"month"`` (the default), ``"quarter"`` or
         ``"year"``.
@@ -857,6 +859,18 @@ def task_value(
                 "what one service costs (0.0 if it is free)."
             )
         price = float(task.cost)
+        grows = getattr(does.plan, "escalation", None)
+        if grows is not None and not does.no_effect:
+            if escalation is not None:
+                raise ValueError(
+                    "The plan has an escalation of its own, and escalation= "
+                    "gives one to every cost: give one of the two."
+                )
+            notes.append(
+                "The unit's prices grow at its plan's own escalation "
+                f"({grows:g} per unit of time): its costs, undiscounted "
+                "too, are at the prices of when they fall."
+            )
     elif isinstance(does, Replaces):
         failure_cost = getattr(part, "cu", None)
         if failure_cost is None:

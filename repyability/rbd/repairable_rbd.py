@@ -4970,7 +4970,8 @@ class RepairableRBD(RBD):
         own spend, not the running total, and what could happen in it. The
         mean of each window is exact (the difference of
         [`expected_cost`][repyability.RepairableRBD.expected_cost] at its
-        ends). The spread is simulated, as a spread must be, from one
+        ends), or the simulations' own where ``expected_cost`` refuses the
+        diagram. The spread is simulated, as a spread must be, from one
         seeded set of histories cut at every window's end, so the windows
         are of the same histories: a simulation's cost in a window is its
         cost to the window's end less its cost to the window's start. Give
@@ -5013,8 +5014,9 @@ class RepairableRBD(RBD):
         Returns
         -------
         CostByWindow
-            The exact mean, the simulations' own mean and standard error,
-            every simulation's cost in each window, and the percentiles.
+            The mean, exact where it can be, the simulations' own mean and
+            standard error, every simulation's cost in each window, and the
+            percentiles.
 
         Examples
         --------

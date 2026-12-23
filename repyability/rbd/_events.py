@@ -52,8 +52,9 @@ _NODES_FROM = 1 << 31
 
 #: What a component's event counts as, as bits, where the loops record a
 #: run's histories (see ``_timeline_runs.Block.events``): a failure, a
-#: corrective action (a failure's, or a hidden failure's when a test finds
-#: it), a preventive task (a renewal in place or an outage) and a test.
+#: corrective action (a failure's, a hidden failure's when a test finds it,
+#: or each unit's of a standby group, whether the group fails or not), a
+#: preventive task (a renewal in place or an outage) and a test.
 #: Each loop records every event of these at the system's level as it
 #: takes it, whether or not it changes the component's state (a task or
 #: test in zero time changes none), so a history counts each one.

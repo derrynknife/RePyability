@@ -1084,14 +1084,23 @@ in `test_schedule_forecast.py`.
   is the real time from the forecast's start, in the diagram's unit;
   `expected_events_by_window` answers (exact), and `cost=True` adds
   `cost_by_window` (each period's mean exact, its range simulated, said
-  in the notes).
+  in the notes). A diagram whose events have no exact value (a service that
+  restores a unit only partly, say) was refused; its events, its mean cost
+  and its present values are now the simulations', as those of a unit on a
+  duty plan that changes are (UC-64), and a note says so (found with
+  UC-106).
 - **Decisions (defaults):** the diagram's unit is read from its models'
   label where the diagram carries one, else `unit=`, else hours with a
   note; cost is off by default (its range is simulated).
 - **Checks:** `test_uc39_constant_rate_by_calendar_month`,
   `test_calendar_months_in_a_zone_are_real_hours`,
   `test_cost_by_month_is_exact_on_average`,
-  `test_uc1_diagram_by_calendar_month_sums_to_the_year`.
+  `test_uc1_diagram_by_calendar_month_sums_to_the_year`. Simulated
+  (`test_schedule_events_simulated.py`):
+  `test_a_unit_restored_partly_round_the_clock` (against its hazard, by
+  hand), `test_a_period_s_present_value_is_its_costs_alone`,
+  `test_a_standby_pair_beside_a_unit_on_shifts` (against its exact counts
+  round the clock).
 
 ### UC-48: "What are the wear ring's expected failure costs worth today, month by month?"
 
