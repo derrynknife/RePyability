@@ -50,15 +50,14 @@ from . import capacity as _capacity
 from . import redundancy_allocation
 from ._bayesian_life import PosteriorPredictive, as_life
 from ._degradation import check_life, is_degradation
+from ._from_now import FromNow, LifeLeft
 from ._importances import with_importances
-from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
 from ._measures import (
     SystemValues,
     cumulative_hazard,
     density,
     density_by_differences,
     difference_steps,
-    invert_reliability,
     model_scale,
     rate_parts,
 )
@@ -68,11 +67,10 @@ from ._model_utils import (
     is_fixed_probability,
     is_mixture,
     lfp_p,
-    model_mean,
-    parametric_spec,
-    refuse_nonparametric,
 )
-from ._overrides import life_now, unit_life
+from ._model_utils import model_ff as _model_ff
+from ._model_utils import model_mean, parametric_spec, refuse_nonparametric
+from ._overrides import unit_life
 from ._sampling import RowSampler, column, inverse_sampler, row_sampler
 from .ccf import (
     VALIDITY,
@@ -208,15 +206,6 @@ class NodeFailure:
 
     time: float
     node: Hashable = field(compare=False)
-
-
-def _model_ff(model, x) -> Any:
-    """A model's probability of failing by ``x``: its own ``ff``, which
-    keeps a small one's precision where one less its reliability would
-    not; that, for a model without one."""
-    if hasattr(model, "ff"):
-        return model.ff(x)
-    return 1.0 - np.asarray(model.sf(x))
 
 
 def check_x(func):
@@ -1986,6 +1975,7 @@ class NonRepairableRBD(RBD):
         drawn_groups: list,
         n: int,
         upper_bound: Optional[float] = None,
+        given: Optional[dict] = None,
     ) -> np.ndarray:
         """A quantity for each of ``n`` draws of the uncertain models
         (``drawn`` by node, and ``drawn_groups``, as ``_uncertain_draws``
@@ -1994,7 +1984,8 @@ class NonRepairableRBD(RBD):
         ``"ff"``, its unreliability; ``"mean"``, the MTTF;
         ``"time_to_reliability"``, the time the reliability falls to
         ``value``; ``"bx_life"``, the time by which ``value`` percent have
-        failed."""
+        failed. ``given``, for all but the first two, is what is known of
+        the components now, as ``_from_now`` takes it."""
         if of in ("sf", "ff"):
             times = np.atleast_1d(np.asarray(value, dtype=float))
 
@@ -2038,23 +2029,18 @@ class NonRepairableRBD(RBD):
         if of == "mean":
             samples = np.empty(n)
             for i in range(n):
-                sf, models = self._drawn_sf(drawn, i, drawn_groups)
-                samples[i] = mean_lifetime(
-                    sf,
-                    [model_knots(model) for model in models.values()],
-                    [model_kinks(model) for model in models.values()],
-                )
+                samples[i] = self._drawn_from_now(
+                    drawn, i, drawn_groups, given
+                ).mean()
             return samples
         value = np.asarray(value, dtype=float)
         targets = value if of == "time_to_reliability" else 1.0 - value / 100.0
         flat = np.atleast_1d(targets).ravel()
         out = np.empty((n, len(flat)))
         for i in range(n):
-            sf = self._drawn_sf(drawn, i, drawn_groups)[0]
+            now = self._drawn_from_now(drawn, i, drawn_groups, given)
             for j, target in enumerate(flat):
-                out[i, j] = self._invert_reliability(
-                    sf, float(target), upper_bound
-                )
+                out[i, j] = now.time_to(float(target), upper_bound)
         # A row of draws for each target, in its shape (#226).
         return (
             out[:, 0]
@@ -2115,6 +2101,9 @@ class NonRepairableRBD(RBD):
         n_draws: int = 1000,
         seed=None,
         sampling: str = "random",
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> UncertaintyResult:
         """The system's MTTF over plausible node models (parameter
         uncertainty).
@@ -2147,6 +2136,16 @@ class NonRepairableRBD(RBD):
             ``"sobol"`` from the points of a scrambled Sobol sequence,
             which cover the parameters more evenly and shrink the error of
             the summaries for the same number of draws.
+        state : dict[Hashable, NodeState], optional
+            ``{node: NodeState}`` (or ``{node: age}``), the current state
+            of some or all of the nodes, as for
+            ``sf_given_state``: each draw's value is then from now. By
+            default None: every node new.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working for good, as for ``sf``, by default
+            none: a draw of one changes nothing.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that have failed, likewise, by default none.
 
         Returns
         -------
@@ -2187,19 +2186,41 @@ class NonRepairableRBD(RBD):
         >>> round(lower), round(upper)
         (515, 1352)
         """
-        self._require_lifetimes()
+        given = self._given_to_draws(state, working_nodes, broken_nodes)
+        nominal = self._exact_mean(**given)
         drawn, drawn_groups, kind = self._uncertain_run(
             uncertainty, n_draws, seed, sampling
         )
         samples = self._quantity_samples(
-            "mean", None, drawn, drawn_groups, n_draws
+            "mean", None, drawn, drawn_groups, n_draws, given=given
         )
         return UncertaintyResult(
             samples=samples,
-            nominal=self._exact_mean(),
+            nominal=nominal,
             n_draws=n_draws,
             band=kind,
         )
+
+    @staticmethod
+    def _given_to_draws(state, working_nodes, broken_nodes) -> dict:
+        """What is known of the components now, for ``_from_now`` with each
+        draw's models: refused where a state has a model of its own, whose
+        uncertainty no draw would carry."""
+        if isinstance(state, dict):
+            for node, one in state.items():
+                if getattr(one, "model", None) is not None:
+                    raise ValueError(
+                        f"The state of node {node!r} gives its unit a model "
+                        "of its own, which the draws would take as certain. "
+                        "Give that model as the node's own (in a diagram "
+                        "built with it), and the state its age alone: the "
+                        "draws are then of it."
+                    )
+        return {
+            "state": state,
+            "working_nodes": working_nodes,
+            "broken_nodes": broken_nodes,
+        }
 
     def time_to_reliability_uncertainty(
         self,
@@ -2210,6 +2231,9 @@ class NonRepairableRBD(RBD):
         seed=None,
         sampling: str = "random",
         upper_bound: Optional[float] = None,
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> UncertaintyResult:
         """The time at which the system reliability falls to ``target``,
         over plausible node models (parameter uncertainty).
@@ -2241,6 +2265,16 @@ class NonRepairableRBD(RBD):
         upper_bound : float, optional
             An upper bound for each draw's search, at which its reliability
             is below ``target``; found by doubling if None.
+        state : dict[Hashable, NodeState], optional
+            ``{node: NodeState}`` (or ``{node: age}``), the current state
+            of some or all of the nodes, as for
+            ``sf_given_state``: each draw's value is then from now. By
+            default None: every node new.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working for good, as for ``sf``, by default
+            none: a draw of one changes nothing.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that have failed, likewise, by default none.
 
         Returns
         -------
@@ -2286,6 +2320,8 @@ class NonRepairableRBD(RBD):
                 "target reliability must be in (0, 1) (or an array of "
                 f"such), got {target!r}."
             )
+        given = self._given_to_draws(state, working_nodes, broken_nodes)
+        nominal = self._from_now(**given).time_to(target, upper_bound)
         drawn, drawn_groups, kind = self._uncertain_run(
             uncertainty, n_draws, seed, sampling
         )
@@ -2296,8 +2332,8 @@ class NonRepairableRBD(RBD):
             drawn_groups,
             n_draws,
             upper_bound,
+            given,
         )
-        nominal = self.time_to_reliability(target, upper_bound=upper_bound)
         return UncertaintyResult(
             samples=samples, nominal=nominal, n_draws=n_draws, band=kind
         )
@@ -2311,6 +2347,9 @@ class NonRepairableRBD(RBD):
         seed=None,
         sampling: str = "random",
         upper_bound: Optional[float] = None,
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> UncertaintyResult:
         """The Bx life, the time by which ``x`` percent of systems have
         failed (the B10 life for ``x = 10``), over plausible node models
@@ -2340,6 +2379,16 @@ class NonRepairableRBD(RBD):
         upper_bound : float, optional
             An upper bound for each draw's search, found by doubling if
             None.
+        state : dict[Hashable, NodeState], optional
+            ``{node: NodeState}`` (or ``{node: age}``), the current state
+            of some or all of the nodes, as for
+            ``sf_given_state``: each draw's value is then from now. By
+            default None: every node new.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working for good, as for ``sf``, by default
+            none: a draw of one changes nothing.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that have failed, likewise, by default none.
 
         Returns
         -------
@@ -2386,6 +2435,9 @@ class NonRepairableRBD(RBD):
             seed=seed,
             sampling=sampling,
             upper_bound=upper_bound,
+            state=state,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
         )
 
     def uncertainty_importance(
@@ -2928,39 +2980,22 @@ class NonRepairableRBD(RBD):
             for group, models in zip(self.ccf_groups, drawn_groups)
         ]
 
-    def _drawn_sf(
-        self, drawn: Dict[Hashable, list], i: int, drawn_groups: list
-    ):
-        """The system reliability as a function of time with draw ``i``'s
-        models for the uncertain nodes and common-cause groups (see
-        ``_uncertain_draws``), and the node models it uses."""
+    def _drawn_from_now(
+        self,
+        drawn: Dict[Hashable, list],
+        i: int,
+        drawn_groups: list,
+        given: Optional[dict],
+    ) -> FromNow:
+        """The system from now with draw ``i``'s models for the uncertain
+        nodes and common-cause groups (see ``_uncertain_draws``), and what
+        is ``given`` of its components (see ``_from_now``)."""
         models = {
             node: drawn[node][i] if node in drawn else self.reliabilities[node]
             for node in self.nodes
         }
         groups = self._drawn_groups(drawn_groups, i)
-
-        def sf(t):
-            times = np.atleast_1d(np.asarray(t, dtype=float))
-            probabilities = {
-                node: np.broadcast_to(
-                    np.asarray(model.sf(times), dtype=float), times.shape
-                )
-                for node, model in models.items()
-            }
-            values = np.asarray(
-                (
-                    self.system_probability(probabilities)
-                    if groups is None
-                    else self._ccf_system_probability(
-                        probabilities, set(), set(), "p", groups
-                    )
-                ),
-                dtype=float,
-            )
-            return values if np.ndim(t) else float(values.reshape(-1)[0])
-
-        return sf, models
+        return self._from_now(**(given or {}), models=models, groups=groups)
 
     def _with_lives(self, lives: Mapping[Hashable, Any]) -> "NonRepairableRBD":
         """This diagram built again with ``lives`` in place of the models
@@ -6181,6 +6216,8 @@ class NonRepairableRBD(RBD):
         max_samples: Optional[int] = None,
         antithetic: bool = False,
         n_jobs: Optional[int] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> float:
         """Mean time to failure (MTTF) of the system.
 
@@ -6240,6 +6277,13 @@ class NonRepairableRBD(RBD):
         n_jobs : int, optional
             With ``method="simulate"``: draw in parallel over ``n_jobs``
             processes (see ``random``), by default None.
+        working_nodes : Collection[Hashable], optional
+            For the exact MTTF: nodes to treat as working for good, as for
+            ``sf``, by default none. (A node that works now and goes on
+            ageing is given by its state: see ``mean_residual_life``.)
+        broken_nodes : Collection[Hashable], optional
+            For the exact MTTF: nodes to treat as failed, as for ``sf``, by
+            default none.
 
         Returns
         -------
@@ -6254,7 +6298,8 @@ class NonRepairableRBD(RBD):
             exact MTTF, if every node is fixed-probability, so the system has
             no lifetimes; or if a simulation option is invalid (see
             ``random``; ``max_samples`` without a ``tolerance``, or smaller
-            than ``mc_samples``).
+            than ``mc_samples``); or if a working/broken node is not one
+            ``sf`` takes, or is given with ``method="simulate"``.
         NotImplementedError
             For the exact MTTF, if the RBD (or an RBD nested in it) has
             common-cause groups that split a failure probability: they
@@ -6291,6 +6336,11 @@ class NonRepairableRBD(RBD):
         ... )
         >>> round(pair.mean(), 9)
         150.0
+
+        With one of them failed, only the other's 100 are left:
+
+        >>> round(pair.mean(broken_nodes=["a"]), 9)
+        100.0
         """
         if method == "exact":
             simulation_options(
@@ -6305,10 +6355,20 @@ class NonRepairableRBD(RBD):
                     "n_jobs": n_jobs,
                 },
             )
-            return self._exact_mean()
+            return self._exact_mean(
+                working_nodes=working_nodes, broken_nodes=broken_nodes
+            )
         if method != "simulate":
             raise ValueError(
                 f"method must be 'exact' or 'simulate', got {method!r}."
+            )
+        if working_nodes is not None or broken_nodes is not None:
+            raise ValueError(
+                "working_nodes and broken_nodes are not taken with "
+                "method='simulate', whose lifetimes start with every node "
+                "as its model says: leave out method for the exact mean, or "
+                "give the nodes held PerfectReliability or "
+                "PerfectUnreliability as their models."
             )
         samples = self._mttf_samples(
             100_000 if mc_samples is None else mc_samples,
@@ -6321,15 +6381,13 @@ class NonRepairableRBD(RBD):
         )
         return samples.mean().item()
 
-    def _exact_mean(self) -> float:
-        """The exact MTTF: the area under the system reliability."""
+    def _exact_mean(self, **given) -> float:
+        """The exact mean life from now, the area under the system
+        reliability, with what is ``given`` of its components (see
+        ``_from_now``): the MTTF with nothing given."""
+        now = self._from_now(**given)
         self._require_lifetimes()
-        models = self.reliabilities.values()
-        return mean_lifetime(
-            lambda t: self.sf(t),
-            [model_knots(m) for m in models],
-            [model_kinks(m) for m in models],
-        )
+        return now.mean()
 
     def _require_varying_lifetimes(
         self, what: str = "lifetimes to average"
@@ -6389,6 +6447,8 @@ class NonRepairableRBD(RBD):
         max_samples: Optional[int] = None,
         antithetic: bool = False,
         n_jobs: Optional[int] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> float:
         """Mean time to failure (MTTF) of the system; the same as ``mean``.
 
@@ -6422,6 +6482,13 @@ class NonRepairableRBD(RBD):
         n_jobs : int, optional
             With ``method="simulate"``: draw in parallel over ``n_jobs``
             processes (see ``random``), by default None.
+        working_nodes : Collection[Hashable], optional
+            For the exact MTTF: nodes to treat as working for good, as for
+            ``sf``, by default none. (A node that works now and goes on
+            ageing is given by its state: see ``mean_residual_life``.)
+        broken_nodes : Collection[Hashable], optional
+            For the exact MTTF: nodes to treat as failed, as for ``sf``, by
+            default none.
 
         Returns
         -------
@@ -6446,7 +6513,9 @@ class NonRepairableRBD(RBD):
                     "n_jobs": n_jobs,
                 },
             )
-            return self._exact_mean()
+            return self._exact_mean(
+                working_nodes=working_nodes, broken_nodes=broken_nodes
+            )
         return self.mean(
             mc_samples,
             seed=seed,
@@ -6456,6 +6525,8 @@ class NonRepairableRBD(RBD):
             max_samples=max_samples,
             antithetic=antithetic,
             n_jobs=n_jobs,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
         )
 
     def unreliability_interval(
@@ -6998,7 +7069,11 @@ class NonRepairableRBD(RBD):
         self,
         target,
         upper_bound: Optional[float] = None,
-        **kwargs,
+        *,
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+        method: str = "p",
     ):
         """Time at which the system reliability falls to ``target``.
 
@@ -7016,9 +7091,16 @@ class NonRepairableRBD(RBD):
         upper_bound : float, optional
             An upper bound for the search, at which the reliability must be
             below ``target``; found automatically (by doubling) if None.
-        **kwargs
-            Keyword arguments of ``sf`` (``working_nodes``,
-            ``broken_nodes``, ``method``).
+        state : dict[Hashable, NodeState], optional
+            ``{node: NodeState}`` (or ``{node: age}``), the current state
+            of some or all of the nodes: the time is then from now, as
+            ``remaining_life`` gives it. By default None: every node new.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working, as for ``sf``, by default none.
+        broken_nodes : Collection[Hashable], optional
+            Nodes to treat as failed, as for ``sf``, by default none.
+        method : str, optional
+            As for ``sf``.
 
         Returns
         -------
@@ -7034,9 +7116,9 @@ class NonRepairableRBD(RBD):
             system reliability at ``t = 0`` (so it is never reached); if no
             upper bound is found (after 1000 doublings); or if the
             reliability at ``upper_bound`` is still above ``target``. Also
-            as for ``sf``.
+            as for ``sf``, or ``sf_given_state`` with a ``state``.
         NotImplementedError
-            As for ``sf``.
+            As for ``sf``, or ``sf_given_state`` with a ``state``.
 
         Examples
         --------
@@ -7049,11 +7131,19 @@ class NonRepairableRBD(RBD):
         >>> round(rbd.time_to_reliability(0.9), 2)
         32.46
         """
-        return self._invert_reliability(
-            lambda t: float(self.sf(t, **kwargs)), target, upper_bound
-        )
+        self._require_time_varying()
+        now = self._from_now(state, working_nodes, broken_nodes, method)
+        return now.time_to(target, upper_bound)
 
-    def qf(self, p, **kwargs):
+    def qf(
+        self,
+        p,
+        *,
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+        method: str = "p",
+    ):
         """The time by which a share ``p`` of systems have failed: the
         inverse of [`ff`][repyability.NonRepairableRBD.ff], for each ``p``
         in [0, 1], so a diagram can be a unit's life.
@@ -7065,18 +7155,39 @@ class NonRepairableRBD(RBD):
         doubled out from the median. A share no more than the chance of
         having failed at 0 gives 0, and 1 gives ``inf``.
 
+        With a ``state`` it is the time from now, given each component's
+        state: ``remaining_life(1 - p, state)``, a small share keeping its
+        precision.
+
         Parameters
         ----------
         p : float or array_like
             The shares failed, each in [0, 1].
-        **kwargs
-            Keyword arguments of ``sf`` (``working_nodes``,
-            ``broken_nodes``, ``method``).
+        state : dict[Hashable, NodeState], optional
+            ``{node: NodeState}`` (or ``{node: age}``), the current state
+            of some or all of the component nodes (see
+            ``sf_given_state``). By default None: every node new.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working, as for ``sf``, by default none.
+        broken_nodes : Collection[Hashable], optional
+            Nodes to treat as failed, as for ``sf``, by default none.
+        method : str, optional
+            As for ``sf``.
 
         Returns
         -------
         float or numpy.ndarray
             A time for each share (a float for a single one).
+
+        Raises
+        ------
+        ValueError
+            If ``p`` is not in [0, 1]; if the RBD is fixed-probability; if
+            a share asked for never fails (a part of the system never
+            does); or as for ``sf``, or ``sf_given_state`` with a
+            ``state``.
+        NotImplementedError
+            As for ``sf``, or ``sf_given_state`` with a ``state``.
 
         Examples
         --------
@@ -7090,6 +7201,12 @@ class NonRepairableRBD(RBD):
         >>> t = pair.qf(0.25)  # (1 - exp(-0.01 t))**2 = 0.25
         >>> round(t, 6), round(-100 * math.log(1 - 0.5), 6)
         (69.314718, 69.314718)
+
+        From now, with one of them failed, only the other is left:
+
+        >>> from repyability import NodeState
+        >>> round(pair.qf(0.25, state={"a": NodeState(alive=False)}), 6)
+        28.768207
         """
         self._require_time_varying()
         given = np.asarray(p, dtype=float)
@@ -7099,32 +7216,10 @@ class NonRepairableRBD(RBD):
                 "qf takes shares failed in [0, 1] (a probability of "
                 f"failing by the time); got {p!r}."
             )
-        out = np.empty_like(shares)
-        at_start = float(self.ff(0.0, **kwargs))
-        out[shares <= at_start] = 0.0
-        out[shares == 1.0] = np.inf
-        todo = (shares > at_start) & (shares < 1.0)
-        if np.any(todo):
-            out[todo] = _invert_life(self, shares[todo], kwargs)
+        out = self._from_now(state, working_nodes, broken_nodes, method).qf(
+            shares
+        )
         return float(out[0]) if given.ndim == 0 else out.reshape(given.shape)
-
-    def _invert_reliability(
-        self,
-        sf_func,
-        target,
-        upper_bound: Optional[float] = None,
-    ):
-        """Solve ``sf_func(t) == target`` for ``t >= 0``; for each target,
-        as an array, if ``target`` is one (#179).
-
-        ``sf_func`` maps a scalar time to a scalar system reliability and is
-        monotonically non-increasing, so the solution is unique. Shared by
-        :meth:`time_to_reliability` and :meth:`remaining_life`; the target is
-        bracketed automatically (by doubling) unless ``upper_bound`` is given
-        (see ``_measures.invert_reliability``).
-        """
-        self._require_time_varying()
-        return invert_reliability(sf_func, target, upper_bound)
 
     def bx_life(self, x, **kwargs):
         """Bx life: the time by which ``x`` percent of systems have failed.
@@ -7139,8 +7234,8 @@ class NonRepairableRBD(RBD):
             The percentage failed (10 for the B10 life, not a fraction), in
             (0, 100), or several.
         **kwargs
-            Keyword arguments of ``time_to_reliability`` (``upper_bound``)
-            and ``sf`` (``working_nodes``, ``broken_nodes``, ``method``).
+            Keyword arguments of ``time_to_reliability`` (``upper_bound``,
+            ``state``, ``working_nodes``, ``broken_nodes``, ``method``).
 
         Returns
         -------
@@ -7241,73 +7336,47 @@ class NonRepairableRBD(RBD):
             _check_joint_state(node, life, node_state)
         return state
 
-    def _state_node_probabilities(self, x, state) -> Dict[Any, ArrayLike]:
-        """Per-node forward reliability at ``x`` given each node's ``state``.
+    def _from_now(
+        self,
+        state=None,
+        working_nodes=None,
+        broken_nodes=None,
+        method: str = "p",
+        models: Optional[Dict[Any, Any]] = None,
+        groups: Optional[list] = None,
+    ) -> FromNow:
+        """The system from now, given what is known of its components: its
+        reliability, its probability of failing and its mean life (see
+        ``_from_now.FromNow``).
 
-        ``x`` is a 1-d array. Each node conditions on its own current life: a
-        node absent from ``state`` uses its unconditioned reliability (age 0),
-        a failed node contributes zero, and an alive node of age ``X``
-        contributes ``conditional_survival(model, x, X) = sf(X + x) / sf(X)``,
-        of its own model if its state gives one; one at a measured level, the
-        first passage from it (see ``_overrides.life_now``); and one that may
-        fail to start, its chance of starting times that.
-        """
-        state = self._validate_state(state)
-        self._require_ccf_states(state)
-        node_probabilities: Dict[Any, ArrayLike] = {}
-        for node_name, model in self.reliabilities.items():
-            node_state = state.get(node_name)
-            if node_state is None:
-                node_probabilities[node_name] = np.atleast_1d(model.sf(x))
-            elif not node_state.alive:
-                node_probabilities[node_name] = np.atleast_1d(
-                    PerfectUnreliability.sf(x)
-                )
-            else:
-                # The unit's own life (from its level, or its own model),
-                # or the node's, at its age; a joint model's unit and a
-                # life from a level are from now already (at the age the
-                # state repeats, _check_joint_state).
-                life, age = life_now(node_name, model, node_state)
-                node_probabilities[node_name] = (
-                    node_state.start_probability
-                    * np.atleast_1d(
-                        life.sf(x)
-                        if age is None
-                        else conditional_survival(life, x, age)
+        Each component has what is left of its life in its ``state``
+        (``_from_now.LifeLeft``; new if the state leaves it out, or is
+        None), or is held working or failed for good (``working_nodes``,
+        ``broken_nodes``). ``models`` and ``groups`` stand in for the
+        diagram's own (as a draw of uncertain ones does)."""
+        working, broken = self._held_nodes(working_nodes, broken_nodes)
+        self._require_ccf_free(working, broken, self.ccf_groups)
+        models = self.reliabilities if models is None else models
+        lives = dict(models)
+        if state is not None:
+            state = self._validate_state(state)
+            self._require_ccf_states(state)
+            for node, node_state in state.items():
+                if node in working or node in broken:
+                    raise ValueError(
+                        f"Node {node!r} is given both a state and in "
+                        "working_nodes or broken_nodes: give the one that "
+                        "is known (a state is where it is now, and it goes "
+                        "on ageing; a node held working never fails)."
                     )
+                lives[node] = (
+                    LifeLeft(node, models[node], node_state)
+                    if node_state.alive
+                    else PerfectUnreliability
                 )
-        return node_probabilities
-
-    def _state_node_failures(self, x, state, works) -> Dict[Any, ArrayLike]:
-        """Each node's probability of having failed by ``x`` given its
-        ``state``: one less ``works`` (``_state_node_probabilities``') where
-        that is a half or more, and worked out as itself where it is less,
-        so that a small one keeps its digits (see
-        ``_base_node_failures``)."""
-        from repyability.rbd._common import _cdf_from
-
-        node_failures: Dict[Any, ArrayLike] = {}
-        for node, model in self.reliabilities.items():
-            fails = 1.0 - np.asarray(works[node], dtype=float)
-            node_state = state.get(node)
-            if node_state is None:
-                own = np.atleast_1d(_model_ff(model, x))
-            elif not node_state.alive:
-                own = fails
-            else:
-                life, age = life_now(node, model, node_state)
-                left = (
-                    _model_ff(life, x)
-                    if age is None
-                    else _cdf_from(life, age)(x)
-                )
-                starts = node_state.start_probability
-                own = (1.0 - starts) + starts * np.atleast_1d(left)
-            # (nan at an age that the life's CDF rounds to 1 at.)
-            itself = (fails < 0.5) & np.isfinite(own)
-            node_failures[node] = np.where(itself, own, fails)
-        return node_failures
+        lives.update(dict.fromkeys(working, PerfectReliability))
+        lives.update(dict.fromkeys(broken, PerfectUnreliability))
+        return FromNow(self, models, lives, groups, method)
 
     @check_x
     def sf_given_state(
@@ -7315,6 +7384,8 @@ class NonRepairableRBD(RBD):
         x: Optional[ArrayLike] = None,
         state: Optional[Dict[Hashable, NodeState]] = None,
         method: str = "p",
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> Union[float, np.ndarray]:
         """System reliability over the next ``x``, given each node's state.
 
@@ -7351,6 +7422,12 @@ class NonRepairableRBD(RBD):
             ``"p"`` or ``"paths"`` (the default) works out the probability
             that the system works, ``"c"`` or ``"cuts"`` that it fails (and
             returns its complement); both are exact.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working for good, as for ``sf``, by default
+            none: any node, a standby, load-sharing, repeated or nested one
+            included, but not one given a state.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that have failed, likewise, by default none.
 
         Returns
         -------
@@ -7366,8 +7443,8 @@ class NonRepairableRBD(RBD):
         ValueError
             If ``x`` is omitted for a time-varying RBD, or ``state`` names
             the input or output node, an unknown node (including a repeated
-            node), or a node whose model is a standby, load-sharing or
-            repeated node or a nested RBD.
+            node), a node held working or failed too, or a node whose model
+            is a standby, load-sharing or repeated node or a nested RBD.
         NotImplementedError
             If the RBD has a common-cause (CCF) group that splits a
             probability, or one whose members are not given one state
@@ -7383,7 +7460,7 @@ class NonRepairableRBD(RBD):
         Composite / dynamic nodes (standby, load-sharing, repeated, nested
         RBD) are not supported here in this release: they may be left out
         of ``state`` (and are then unconditioned) but raise if given a
-        state.
+        state. One that has failed is given in ``broken_nodes``.
 
         Examples
         --------
@@ -7401,20 +7478,16 @@ class NonRepairableRBD(RBD):
         """
         if state is None:
             state = {}
-        node_probabilities = self._state_node_probabilities(x, state)
-        if self.ccf_groups:
-            # Each cause's share of the members' cumulative hazard from
-            # their age on: the split at the conditional probabilities.
-            return self._ccf_system_probability(
-                node_probabilities, set(), set(), method
-            )
-        return self.system_probability(node_probabilities, method=method)
+        now = self._from_now(state, working_nodes, broken_nodes, method)
+        return now.sf(x)
 
     def remaining_life(
         self,
         target,
         state: Optional[Dict[Hashable, NodeState]] = None,
         upper_bound: Optional[float] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ):
         """Remaining useful life: the time until reliability falls to target.
 
@@ -7439,6 +7512,12 @@ class NonRepairableRBD(RBD):
         upper_bound : float, optional
             An upper bound for the search, at which the reliability must be
             below ``target``; found automatically (by doubling) if None.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working for good, as for ``sf``, by default
+            none: any node, a standby, load-sharing, repeated or nested one
+            included, but not one given a state.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that have failed, likewise, by default none.
 
         Returns
         -------
@@ -7459,7 +7538,8 @@ class NonRepairableRBD(RBD):
             If ``state`` is not a dict of ``NodeState`` values (or numbers,
             the nodes' ages).
         NotImplementedError
-            If the RBD has common-cause (CCF) groups.
+            As for ``sf_given_state`` (common-cause groups it cannot
+            take).
 
         Examples
         --------
@@ -7492,14 +7572,15 @@ class NonRepairableRBD(RBD):
             )
         if state is None:
             state = {}
-        return self._invert_reliability(
-            lambda t: float(self.sf_given_state(t, state)),
-            target,
-            upper_bound,
-        )
+        now = self._from_now(state, working_nodes, broken_nodes)
+        self._require_time_varying()
+        return now.time_to(target, upper_bound)
 
     def mean_residual_life(
-        self, state: Optional[Dict[Hashable, NodeState]] = None
+        self,
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> float:
         """The mean remaining life: the expected time from now until the
         system fails, given its components' current states.
@@ -7517,6 +7598,12 @@ class NonRepairableRBD(RBD):
             ``{node: NodeState}``, the current state of some or all of the
             component nodes (see ``sf_given_state``). By default empty (all
             nodes new).
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working for good, as for ``sf``, by default
+            none: any node, a standby, load-sharing, repeated or nested one
+            included, but not one given a state.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that have failed, likewise, by default none.
 
         Returns
         -------
@@ -7553,35 +7640,10 @@ class NonRepairableRBD(RBD):
         """
         if state is None:
             state = {}
-        self._require_ccf_states()
-        self._require_lifetimes()
-        # Each model's knots, moved back by its age where it has one.
-        knots, kinks = [np.empty(0)], [np.empty(0)]
-        for node, model in self.reliabilities.items():
-            own = np.asarray(model_knots(model), dtype=float)
-            bends = np.asarray(model_kinks(model), dtype=float)
-            knots.append(own)
-            kinks.append(bends)
-            node_state = state.get(node)
-            age = getattr(node_state, "age", None)
-            if (
-                isinstance(node_state, NodeState)
-                and node_state.alive
-                and node_state.own_life
-            ):
-                # The unit's own life, from now or at its age.
-                life, age = life_now(node, model, node_state)
-                own = np.asarray(model_knots(life), dtype=float)
-                bends = np.asarray(model_kinks(life), dtype=float)
-                knots.append(own)
-                kinks.append(bends)
-            if age:
-                knots.append(own - float(age))
-                kinks.append(bends - float(age))
-        return mean_lifetime(
-            lambda t: np.asarray(self.sf_given_state(t, state), dtype=float),
-            knots,
-            kinks,
+        return self._exact_mean(
+            state=state,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
         )
 
     @leaves_out_junctions
@@ -7673,8 +7735,9 @@ class NonRepairableRBD(RBD):
                 )
         scalar_in = np.ndim(x) == 0
         x_arr = np.atleast_1d(np.asarray(x, dtype=float))
-        node_probabilities = self._state_node_probabilities(x_arr, state)
-        failures = self._state_node_failures(x_arr, state, node_probabilities)
+        now = self._from_now(state)
+        node_probabilities = now.probabilities(x_arr)
+        failures = now.failures(x_arr)
         if self.ccf_groups:
             one_of("kind", kind, ("failure", "success"))
             birnbaum: Dict[Any, Any]
@@ -9292,76 +9355,3 @@ class NonRepairableRBD(RBD):
             importances,
             tuple(tuple(group.members) for group in self.ccf_groups),
         )
-
-
-def _invert_life(rbd, shares: np.ndarray, kwargs: dict) -> np.ndarray:
-    """The times at which ``rbd`` has failed with probability ``shares``
-    (each strictly between its chance at 0 and 1), for ``qf``: on the
-    lower half ``log ff(t) = log p`` and on the upper ``log sf(t) =
-    log(1 - p)``, in ``log t``, by false position with the Illinois rule
-    from a bracket doubled out from the median life."""
-    lower = shares <= 0.5
-    target = np.where(lower, np.log(shares), np.log1p(-shares))
-
-    def gap(log_t: np.ndarray) -> np.ndarray:
-        """Increasing in ``log t``, 0 at the time sought."""
-        t = np.exp(log_t)
-        with np.errstate(divide="ignore"):
-            low = np.log(np.asarray(rbd.ff(t, **kwargs), dtype=float))
-            high = np.log(np.asarray(rbd.sf(t, **kwargs), dtype=float))
-        return np.where(lower, low - target, target - high)
-
-    median = float(rbd.time_to_reliability(0.5, **kwargs))
-    lo = np.full(shares.shape, math.log(median))
-    hi = lo.copy()
-    g_lo, g_hi = gap(lo), gap(hi)
-    for _ in range(2000):
-        down = g_lo > 0.0
-        up = g_hi < 0.0
-        if not (np.any(down) or np.any(up)):
-            break
-        lo[down] -= math.log(2.0)
-        hi[up] += math.log(2.0)
-        g_lo = np.where(down, gap(lo), g_lo)
-        g_hi = np.where(up, gap(hi), g_hi)
-    else:
-        raise ValueError(
-            "qf found no time with the share failed asked for (the "
-            "diagram's reliability does not fall that far)."
-        )
-    # The lower end may still have g_lo == 0 or the upper g_hi == 0.
-    side = np.zeros(shares.shape, dtype=int)
-    tiny = 4.0 * np.finfo(float).eps
-    for _ in range(200):
-        open_ = (
-            (hi - lo > tiny * np.maximum(1.0, np.abs(hi)))
-            & (g_lo != 0.0)
-            & (g_hi != 0.0)
-        )
-        if not np.any(open_):
-            break
-        with np.errstate(invalid="ignore", divide="ignore"):
-            x = hi - g_hi * (hi - lo) / (g_hi - g_lo)
-        x = np.where(np.isfinite(x) & (x > lo) & (x < hi), x, 0.5 * (lo + hi))
-        x = np.where(open_, x, lo)
-        g = gap(x)
-        above = open_ & (g > 0.0)
-        below = open_ & (g < 0.0)
-        hit = open_ & (g == 0.0)
-        hi = np.where(above, x, hi)
-        lo = np.where(below, x, lo)
-        # Illinois: halve the end kept twice running.
-        g_lo = np.where(
-            below, g, np.where(above & (side == 1), g_lo / 2, g_lo)
-        )
-        g_hi = np.where(
-            above, g, np.where(below & (side == -1), g_hi / 2, g_hi)
-        )
-        side = np.where(above, 1, np.where(below, -1, side))
-        lo = np.where(hit, x, lo)
-        hi = np.where(hit, x, hi)
-        g_lo = np.where(hit, 0.0, g_lo)
-    found = np.where(
-        g_lo == 0.0, lo, np.where(g_hi == 0.0, hi, 0.5 * (lo + hi))
-    )
-    return np.exp(found)

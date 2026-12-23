@@ -21,18 +21,6 @@ from repyability.utils.wrappers import numpy_seed
 from ._markov_chain import MarkovChain, names, reached, stays
 
 
-class _Life:
-    """A lifetime's ``ff`` and ``sf`` and its median, as the inversion
-    of a diagram's life takes them (``qf``)."""
-
-    def __init__(self, component, invert):
-        self.ff, self.sf = component.ff, component.sf
-        self._invert = invert
-
-    def time_to_reliability(self, reliability: float) -> float:
-        return float(self._invert(lambda t: float(self.sf(t)), reliability))
-
-
 @refuse_removed_names
 class MarkovComponent(MarkovChain):
     """A component whose states and the rates between them are known: a
@@ -476,8 +464,7 @@ class MarkovComponent(MarkovChain):
         p : float or array_like
             The shares failed, each in [0, 1].
         """
-        from ._measures import invert_reliability
-        from .non_repairable_rbd import _invert_life
+        from ._measures import invert_life
 
         self._require_lifetime("quantiles (qf)")
         given = np.asarray(p, dtype=float)
@@ -493,9 +480,7 @@ class MarkovComponent(MarkovChain):
         out[shares == 1.0] = np.inf
         todo = (shares > at_start) & (shares < 1.0)
         if np.any(todo):
-            out[todo] = _invert_life(
-                _Life(self, invert_reliability), shares[todo], {}
-            )
+            out[todo] = invert_life(self.sf, self.ff, shares[todo])
         return float(out[0]) if given.ndim == 0 else out.reshape(given.shape)
 
     def random(self, size, seed=None) -> np.ndarray:
