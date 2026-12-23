@@ -9306,10 +9306,15 @@ def _invert_life(rbd, shares: np.ndarray, kwargs: dict) -> np.ndarray:
     def gap(log_t: np.ndarray) -> np.ndarray:
         """Increasing in ``log t``, 0 at the time sought."""
         t = np.exp(log_t)
-        with np.errstate(divide="ignore"):
-            low = np.log(np.asarray(rbd.ff(t, **kwargs), dtype=float))
-            high = np.log(np.asarray(rbd.sf(t, **kwargs), dtype=float))
-        return np.where(lower, low - target, target - high)
+        out = np.empty(t.shape)
+        for half, chance, sign in (lower, rbd.ff, 1.0), (~lower, rbd.sf, -1.0):
+            if half.any():
+                with np.errstate(divide="ignore"):
+                    found = np.log(
+                        np.asarray(chance(t[half], **kwargs), dtype=float)
+                    )
+                out[half] = sign * (found - target[half])
+        return out
 
     median = float(rbd.time_to_reliability(0.5, **kwargs))
     lo = np.full(shares.shape, math.log(median))
