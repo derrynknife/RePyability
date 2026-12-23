@@ -12,8 +12,14 @@ from typing import Any, Dict, Hashable, NamedTuple, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
+from scipy.linalg import expm
 
-from repyability import DemandSchedule, NodeState, RepairableRBD
+from repyability import (
+    DemandSchedule,
+    NodeState,
+    PerfectReliability,
+    RepairableRBD,
+)
 from repyability.tests.accuracy import repairable
 from repyability.tests.accuracy.parts import (
     Change,
@@ -708,3 +714,368 @@ def said_of_a_delivery(given, right, errors=None):
             None,
             error,
         )
+
+
+@dataclass(frozen=True)
+class Line:
+    """Two stages with a tank between them. ``units`` says each unit's stage
+    (0 before the tank, 1 after it) and what it can carry: a stage's units
+    side by side carry the sum of those that are up, or ``in_line`` the
+    least of all, while all are up."""
+
+    units: Dict[str, Tuple[int, int]]
+    in_line: Tuple[bool, bool]
+
+    def of(self, stage):
+        return [name for name, (at, _) in self.units.items() if at == stage]
+
+    def carries(self, stage, up):
+        names = self.of(stage)
+        sizes = [self.units[name][1] for name in names if name in up]
+        if not self.in_line[stage]:
+            return sum(sizes)
+        return min(sizes) if len(sizes) == len(names) else 0
+
+    def runs(self, up, ask, empty=False, full=False):
+        """While ``up`` are up and ``ask`` is asked for: what flows into the
+        tank and out of it, and the share of what it can carry that each
+        stage does."""
+        makes, takes = self.carries(0, up), self.carries(1, up)
+        into, out = makes, min(takes, ask)
+        if empty and makes < out:
+            out = makes
+        elif full and makes > out:
+            into = out
+        shares = [
+            Fraction(flows, able) if able else 0
+            for flows, able in ((into, makes), (out, takes))
+        ]
+        return into, out, shares
+
+    def rbd(self, models):
+        """The line as RePyability is given it, of each unit's life and
+        repair ``models``."""
+        edges = []
+        for stage, (start, end) in enumerate((("s", "tank"), ("tank", "t"))):
+            names = self.of(stage)
+            if self.in_line[stage]:
+                edges += itertools.pairwise([start, *names, end])
+            else:
+                edges += [e for n in names for e in ((start, n), (n, end))]
+        components: Dict[str, Any] = {
+            name: {"reliability": life, "repairability": repair}
+            for name, (life, repair) in models.items()
+        }
+        return RepairableRBD(
+            edges,
+            {**components, "tank": PerfectReliability},
+            capacity={name: size for name, (_, size) in self.units.items()},
+        )
+
+
+def in_balance(line, rates, ask, size, ageing):
+    """What a line delivers a unit of time in the long run, and how it leaves
+    its tank of ``size``, its units failing and mended at constant ``rates``.
+
+    From Gershwin's transition equations. In a state of the units in which
+    the level moves at ``r`` it has a density ``f``, whose flux ``f r``
+    changes along the tank by the units' rates; where it does not move, what
+    comes into the state leaves it. The flux at either end goes into, or
+    comes out of, the states in which the level stays there. It is all one
+    set of linear equations, the flux followed along the tank in short
+    lengths."""
+    names = list(line.units)
+    states = [
+        frozenset(up)
+        for count in range(len(names) + 1)
+        for up in itertools.combinations(names, count)
+    ]
+    n = len(states)
+
+    def rates_with(**where):
+        q = np.zeros((n, n))
+        for i, up in enumerate(states):
+            _, _, shares = line.runs(up, ask, **where)
+            for name in names:
+                fails, mends = rates[name]
+                waits = 1 if ageing else shares[line.units[name][0]]
+                q[i, states.index(up ^ {name})] = (
+                    fails * float(waits) if name in up else mends
+                )
+        return q - np.diag(q.sum(axis=1))
+
+    q = rates_with()
+    rises = np.array([i - o for i, o, _ in runs_of(line, states, ask)])
+    moves, stays = np.flatnonzero(rises), np.flatnonzero(rises == 0)
+    low, high = np.flatnonzero(rises <= 0), np.flatnonzero(rises >= 0)
+    # What there is in each state where the level stays, for what there is
+    # in those where it moves; and the change of the flux along the tank.
+    beside = -q[np.ix_(moves, stays)] @ np.linalg.inv(q[np.ix_(stays, stays)])
+    inwards = q[np.ix_(moves, moves)] + beside @ q[np.ix_(stays, moves)]
+    along = inwards / rises[moves][:, None]
+    m = len(moves)
+    lengths = int(np.ceil(np.abs(along).sum(axis=1).max() * size / 4))
+    length = size / lengths
+    one, none = np.eye(m), np.zeros((m, m))
+    grown = expm(
+        length * np.block([[along, one, none], [none, none, one], [none] * 3])
+    )
+    over, held, rest = grown[:m, :m], grown[:m, m : 2 * m], grown[:m, 2 * m :]
+    by = held / rises[moves]
+
+    # The unknowns: the flux at the start of each length and at the top, and
+    # the chance of each state at the bottom and at the top.
+    fluxes = (lengths + 1) * m
+    count = fluxes + len(low) + len(high)
+    rows = [
+        np.zeros((lengths * m, count)),
+        np.zeros((n, count)),
+        np.zeros((n, count)),
+        np.zeros((1, count)),
+    ]
+    for k in range(lengths):
+        here = slice(k * m, (k + 1) * m)
+        rows[0][here, here] = over.T
+        rows[0][here, (k + 1) * m : (k + 2) * m] = -one
+        rows[3][0, here] = by.sum(axis=1) + (by @ beside).sum(axis=1)
+    rows[1][moves, np.arange(m)] = -1.0
+    rows[1][:, fluxes : fluxes + len(low)] = rates_with(empty=True)[low].T
+    rows[2][moves, np.arange(fluxes - m, fluxes)] = 1.0
+    rows[2][:, fluxes + len(low) :] = rates_with(full=True)[high].T
+    rows[3][0, fluxes:] = 1.0
+    right = np.zeros(sum(len(row) for row in rows))
+    right[-1] = 1.0
+    found = np.linalg.lstsq(np.vstack(rows), right, rcond=None)[0]
+    flux = found[:fluxes].reshape(lengths + 1, m)
+
+    def between(integral):
+        """Over the states, from the flux at the start of each length."""
+        out = np.zeros(n)
+        out[moves] = integral / rises[moves]
+        out[stays] = out[moves] @ beside
+        return out
+
+    starts = length * np.arange(lengths)
+    where = {
+        "empty": np.zeros(n),
+        "between": between((flux[:-1] @ held).sum(axis=0)),
+        "full": np.zeros(n),
+    }
+    where["empty"][low] = found[fluxes : fluxes + len(low)]
+    where["full"][high] = found[fluxes + len(low) :]
+    level = between(
+        starts @ (flux[:-1] @ held)
+        + (flux[:-1] @ (length * held - rest)).sum(axis=0)
+    )
+    delivered = met = 0.0
+    for at, chances in where.items():
+        flows = runs_of(line, states, ask, at == "empty", at == "full")
+        out = np.array([out for _, out, _ in flows])
+        delivered += chances @ out
+        met += chances @ (out == ask)
+    return {
+        "delivered_fraction": delivered / ask,
+        "met": met,
+        "empty": where["empty"].sum(),
+        "full": where["full"].sum(),
+        "mean_level": level.sum() + size * where["full"].sum(),
+    }, (-flux[0].clip(max=0.0).sum(), flux[-1].clip(min=0.0).sum())
+
+
+def runs_of(line, states, *how):
+    return [line.runs(up, *how) for up in states]
+
+
+def through_a_tank(rbd, ask, t, **more):
+    """What is delivered through a tank, once for all of a problem's
+    answers."""
+    spec = {key: more.pop(key) for key in ("size", "level", "idle_ageing")}
+    return functools.cache(
+        lambda: rbd.delivery(ask, t, storage={"tank": spec}, **more)
+    )
+
+
+@problem(
+    "published: M. C. Fu and X. Xie, Gradient Estimation of Two-Stage "
+    "Continuous Transfer Lines Subject to Operation-Dependent Failures, "
+    "Institute for Systems Research, University of Maryland, T.R. 98-57, "
+    "1998, example 1 and table 1 (the formula from Y. Dallery and S. B. "
+    "Gershwin, Queueing Systems 12, 1992)"
+)
+def two_machines_with_a_buffer():
+    """Two machines of the same speed that fail and are mended at a rate of 1
+    while they have something to do, with a buffer of half, one and two
+    times what one makes in a mean life."""
+    machine = surv.Exponential.from_params([1.0])
+    line = Line({"a": (0, 1), "b": (1, 1)}, (False, False))
+    rbd = line.rbd({"a": (machine, machine), "b": (machine, machine)})
+    for size, makes in ((0.5, 0.375), (1.0, 0.4), (2.0, 3 / 7)):
+        given = through_a_tank(
+            rbd,
+            1.0,
+            1_000.0,
+            size=size,
+            level=size / 2,
+            idle_ageing=False,
+            mc_samples=40,
+            seed=1998,
+        )
+        yield Answer(
+            "RepairableRBD.delivery delivered_fraction",
+            lambda given=given: given().delivered_fraction,
+            makes,
+            None,
+            lambda _, given=given: given().standard_errors[
+                "delivered_fraction"
+            ],
+        )
+
+
+def a_line(rng) -> Line:
+    """Two stages of one or two units each, side by side or in line."""
+    units = {}
+    for stage, name in enumerate("ab"):
+        for k in range(int(rng.integers(1, 3))):
+            units[f"{name}{k}"] = (stage, int(rng.integers(2, 13)) * 10)
+    return Line(units, (bool(rng.random() < 0.3), bool(rng.random() < 0.3)))
+
+
+@drawn(
+    "the long run of the level and the units' states together, from "
+    "Gershwin's transition equations, solved apart; each estimate held to "
+    "its own standard error"
+)
+def a_tank_between_two_stages(rng):
+    """Two stages of units that fail and are mended at constant rates, with a
+    tank between them that holds from a fraction of what is asked for in a
+    repair to several times that: simulated over a long window, against the
+    long run."""
+    line = a_line(rng)
+    rates = {
+        name: (1 / rng.uniform(50, 150), 1 / rng.uniform(2, 40))
+        for name in line.units
+    }
+    ask = int(rng.integers(2, 16)) * 10
+    size = float(ask * rng.uniform(1, 100))
+    ageing = bool(rng.random() < 0.5)
+    right, reached = in_balance(line, rates, ask, size, ageing)
+    t, runs = 20_000.0, 50
+    given = through_a_tank(
+        line.rbd(
+            {
+                name: tuple(surv.Exponential.from_params([r]) for r in both)
+                for name, both in rates.items()
+            }
+        ),
+        ask,
+        t,
+        size=size,
+        level=right["mean_level"],
+        idle_ageing=ageing,
+        mc_samples=runs,
+        seed=int(rng.integers(2**31)),
+    )
+    # (An end that the level seldom reaches says little of its error.)
+    for name, rate in zip(("empty", "full"), reached):
+        if not often(rate * t * runs):
+            del right[name]
+    yield from said_of_a_delivery(given, right, given().standard_errors)
+
+
+@drawn("the line followed from event to event in exact fractions")
+def a_tank_followed_by_hand(rng):
+    """Two stages of units of fixed lives and repairs, with a tank between
+    them, against a demand in steps: one history, whole."""
+    line = a_line(rng)
+    lasts = {
+        name: (int(rng.integers(5, 100)), int(rng.integers(1, 40)))
+        for name in line.units
+    }
+    starts, asked, period = a_demand(rng, 1)
+    size = int(rng.integers(0, 40)) * 50
+    level = int(rng.integers(0, size + 1))
+    ageing = bool(rng.random() < 0.5)
+    until = int(rng.integers(20, 1_000 if ageing else 200))
+    demand = in_steps(starts, asked, period, until)
+    right, path = by_hand(line, lasts, demand, size, level, ageing, until)
+    step = 10.0 ** rng.integers(-2, 3)
+    given = through_a_tank(
+        line.rbd(
+            {
+                name: tuple(
+                    surv.ExactEventTime.from_params([step * time])
+                    for time in both
+                )
+                for name, both in lasts.items()
+            }
+        ),
+        DemandSchedule(
+            [step * at for at in starts], asked, period and step * period
+        ),
+        until * step,
+        size=size * step,
+        level=level * step,
+        idle_ageing=ageing,
+        mc_samples=1,
+    )
+    if not any(asked[: len(demand[0])]):
+        return
+    for name in ("delivered", "shortfall", "time_short", "mean_level"):
+        right[name] *= step
+    yield from said_of_a_delivery(given, right)
+    yield Answer(
+        "RepairableRBD.delivery level",
+        lambda: given().level,
+        step * np.interp(np.linspace(0.0, until, 101), *path),
+        step * max(size, 1),
+    )
+
+
+def by_hand(line, lasts, demand, size, level, ageing, until):
+    """A line whose units run for ``lasts[name][0]`` and are mended in
+    ``lasts[name][1]``, followed from event to event in exact fractions: what
+    it comes to, and the level's path, its times and its values."""
+    now, level = Fraction(0), Fraction(level)
+    up = set(line.units)
+    left = {name: Fraction(life) for name, (life, _) in lasts.items()}
+    total: Dict[str, Any] = dict.fromkeys(
+        ("delivered", "shortfall", "time_short", "met")
+        + ("empty", "full", "mean_level"),
+        Fraction(0),
+    )
+    path = [(now, level)]
+    steps = iter(zip(*demand))
+    ends, ask = next(steps)
+    while now < until:
+        into, out, shares = line.runs(up, ask, level == 0, level == size)
+        rises = into - out
+        waits = {
+            name: 1 if ageing or name not in up else shares[stage]
+            for name, (stage, _) in line.units.items()
+        }
+        spans = [left[name] / wait for name, wait in waits.items() if wait]
+        spans.append(ends - now)
+        if rises:
+            spans.append(((size if rises > 0 else 0) - level) / rises)
+        span = min(spans)
+        total["delivered"] += out * span
+        total["shortfall"] += (ask - out) * span
+        total["met" if out == ask else "time_short"] += span
+        total["empty"] += span if level == rises == 0 else 0
+        total["full"] += span if level == size and not rises else 0
+        total["mean_level"] += (level + rises * span / 2) * span
+        now, level = now + span, level + rises * span
+        path.append((now, level))
+        for name, wait in waits.items():
+            left[name] -= wait * span
+            if not left[name]:
+                up ^= {name}
+                left[name] = Fraction(lasts[name][name not in up])
+        if now == ends < until:
+            ends, ask = next(steps)
+    for name in ("met", "empty", "full", "mean_level"):
+        total[name] /= until
+    asked = total["delivered"] + total["shortfall"]
+    total["delivered_fraction"] = total["delivered"] / asked if asked else 0
+    right = {name: float(value) for name, value in total.items()}
+    return right, np.array(path, dtype=float).T
