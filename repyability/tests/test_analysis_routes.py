@@ -2176,15 +2176,15 @@ def test_a_fault_tree_s_routes_follow_its_events_and_groups():
     assert timed["mean"].route == routes.NUMERICAL
     assert timed["bx_life"].route == routes.NUMERICAL
     assert timed["df"].route == routes.EXACT  # the lives' own densities
-    assert "its model's failure density" in timed["df"].reason
+    assert "its failure density, its model's own" in timed["df"].reason
     assert timed["structural_importance"].route == routes.EXACT
     assert timed["barlow_proschan_importance"].route == routes.NUMERICAL
     assert timed["mean_uncertainty"].route == routes.SIMULATED
     grouped = kinds["common cause"].analysis_routes()
     assert grouped["sf"].route == routes.EXACT
     assert "common-cause" in grouped["sf"].reason
-    assert grouped["df"].route == routes.NUMERICAL
-    assert "central differences" in grouped["df"].reason
+    assert grouped["df"].route == routes.EXACT  # through each cause
+    assert "a common-cause group's part" in grouped["df"].reason
     assert grouped["mean"].route == routes.REFUSED
     assert "split a failure probability" in grouped["mean"].reason
     assert grouped["mean_uncertainty"].route == routes.REFUSED
