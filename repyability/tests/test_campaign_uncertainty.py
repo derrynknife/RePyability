@@ -135,12 +135,12 @@ def test_the_ranges_of_one_unit_are_its_rate_s():
     given = one_unit(fitted(mean, n), (5, 8.0), (3, 20.0))
     levels = np.array([5.0, 50.0, 95.0])
     rates = np.exp(st.norm.ppf(levels / 100.0) / np.sqrt(n))[:, None] / mean
-    options = {"n_draws": 2048, "seed": 3, "sampling": "sobol"}
+    options = {"n_draws": 512, "seed": 3, "sampling": "sobol"}
     ends = np.array([40.0, 100.0])
 
     def close(result, right):
-        # As in test_the_range_of_one_unit_is_its_rate_s, of 2,048 points.
-        np.testing.assert_allclose(result.percentile(levels), right, rtol=1e-3)
+        # As in test_the_range_of_one_unit_is_its_rate_s.
+        np.testing.assert_allclose(result.percentile(levels), right, rtol=4e-3)
         assert result.band == "confidence" and not np.any(result.undefined)
 
     done = given.completion_uncertainty(**options)

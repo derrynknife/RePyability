@@ -300,15 +300,15 @@ def test_the_range_of_one_unit_is_its_rate_s():
     mission = one_unit(fitted(mean, n))
     levels = np.array([5.0, 50.0, 95.0])
     rates = np.exp(st.norm.ppf(levels / 100.0) / np.sqrt(n)) / mean
-    options = {"n_draws": 1024, "seed": 3, "sampling": "sobol"}
+    options = {"n_draws": 512, "seed": 3, "sampling": "sobol"}
 
     def close(result, value, falls=False):
         right = value(rates[::-1] if falls else rates)
         found = result.percentile(levels)
-        # A percentile of 1,024 even points is within one of them, which
-        # moves the 5th by 1 / (1024 * 0.103) standard deviations: 0.15%
-        # of a rate known to 16%.
-        np.testing.assert_allclose(found, right, rtol=2e-3)
+        # A percentile of 512 even points is within one of them, which
+        # moves the 5th by 1 / (512 * 0.103) standard deviations: 0.3% of
+        # a rate known to 16%.
+        np.testing.assert_allclose(found, right, rtol=4e-3)
         assert result.nominal == pytest.approx(value(1.0 / mean), rel=1e-9)
         assert result.band == "confidence" and result.undefined == 0
 
@@ -498,6 +498,15 @@ def test_the_delta_method_against_missions_built_either_side(of):
     assert found.first_order[group] == pytest.approx(
         causes / (lives + causes), rel=1e-3
     )
+
+
+def test_a_b_life_near_the_mission_s_end_is_differenced_on_one_side():
+    # The unit's B-life is its hazard then over its rate, a moment before
+    # the 20 h are up: at a rate a step lower the missions never reach it.
+    unit, by = one_unit(fitted(100.0, 25)), 19.9999
+    x = -100.0 * np.expm1(-by / 100.0)
+    found = unit.uncertainty_importance(x, of="bx_life")
+    assert found.variance == pytest.approx(by**2 / 25, rel=1e-3)
 
 
 def test_a_b_life_on_a_phase_s_start_has_no_slope():

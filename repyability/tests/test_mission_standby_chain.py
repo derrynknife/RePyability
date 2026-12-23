@@ -191,9 +191,9 @@ def test_the_chain_agrees_with_the_decision_diagram(edges, phases, k):
         rel=1e-9,
         abs=1e-15,
     )
-    assert chain.at(times).curve == pytest.approx(
-        mission.reliability_over_time(times), rel=1e-10
-    )
+    works, fails = mission._over_time(times)
+    assert chain.at(times).curve == pytest.approx(works, rel=1e-10)
+    assert chain.at(times).failed == pytest.approx(fails, rel=1e-9, abs=1e-15)
     for node in mission.components:
         assert _mission_chain.run(mission, held={node: True}).failing == (
             pytest.approx(mission._phase_failures(node), rel=1e-9, abs=1e-15)
