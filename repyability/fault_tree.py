@@ -2553,16 +2553,17 @@ class FaultTree:
             )
         if method != "simulate":
             try:
-                exact = float(self.mean() - other.mean())
+                exact = _paired.between_means(self.mean(), other.mean())
             except (NotImplementedError, ValueError):
                 if method == "exact":
                     raise
             else:
                 return _paired.exact(exact, confidence)
         key = _paired.key(seed)
-        differences = self._keyed_lifetimes(
-            mc_samples, key
-        ) - other._keyed_lifetimes(mc_samples, key)
+        with np.errstate(invalid="ignore"):  # (both may last for ever)
+            differences = self._keyed_lifetimes(
+                mc_samples, key
+            ) - other._keyed_lifetimes(mc_samples, key)
         return _paired.simulated(differences, confidence)
 
     def _compare_quantity(self, t, quantity: Optional[str]) -> str:

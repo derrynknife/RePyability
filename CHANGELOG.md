@@ -517,6 +517,10 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `compare` of two diagrams, networks or fault trees that may both never fail
+  warns that the difference of their means is no number, and says what to
+  compare instead; it gave nan and said nothing. Simulated, where only one of
+  the two may never fail, the interval's limits are infinite too, not nan.
 - `RegressionNode.mean()` and `random()` of a zero-inflated regression give
   its mean life and its lifetimes, the units dead on arrival at 0. They were
   refused as if the model were a semiparametric one, though a diagram of the
