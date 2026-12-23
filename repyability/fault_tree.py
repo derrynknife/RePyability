@@ -2692,16 +2692,17 @@ class FaultTree:
             )
         if method != "simulate":
             try:
-                exact = float(self.mean() - other.mean())
+                exact = _paired.between_means(self.mean(), other.mean())
             except (NotImplementedError, ValueError):
                 if method == "exact":
                     raise
             else:
                 return _paired.exact(exact, confidence)
         key = _paired.key(seed)
-        differences = self._keyed_lifetimes(
-            mc_samples, key
-        ) - other._keyed_lifetimes(mc_samples, key)
+        with np.errstate(invalid="ignore"):  # (both may last for ever)
+            differences = self._keyed_lifetimes(
+                mc_samples, key
+            ) - other._keyed_lifetimes(mc_samples, key)
         return _paired.simulated(differences, confidence)
 
     def _compare_quantity(self, t, quantity: Optional[str]) -> str:
@@ -3068,6 +3069,11 @@ class FaultTree:
         ``system_failure_frequency``. A failure at an exact time (a unit
         dead on arrival, a life known exactly) has no rate: it is counted
         by ``expected_failures``, not here.
+
+        Where an event's own rate starts infinite as it starts to be
+        critical (two alike Weibull lives of shape under 1 side by side,
+        at 0), it is the limit just after, and ``nan`` where that cannot
+        be told.
 
         Parameters
         ----------
@@ -5976,20 +5982,21 @@ class FaultTree:
             models[node] = PerfectReliability
             return node
 
-        def join(ends: Tuple[set, set], label) -> Hashable:
+        def join(exits: list, label) -> Hashable:
             # One node for a block's exits, so that a vote counts blocks.
-            entries, exits = ends
             if len(exits) == 1:
-                return next(iter(exits))
+                return exits[0]
             node = junction(label)
             edges.extend((x, node) for x in exits)
             return node
 
-        def block(x) -> Tuple[set, set]:
-            # The block's entry and exit nodes (drawn afresh at each use).
+        def block(x) -> Tuple[list, list]:
+            # The block's entry and exit nodes (drawn afresh at each use), in
+            # the inputs' order: the diagram's nodes, and so its draws, are
+            # in it.
             if x in self.events:
                 node = place(x)
-                return {node}, {node}
+                return [node], [node]
             gate = self._gates[x]
             parts = [block(c) for c in gate.inputs]
             n = len(parts)
@@ -5998,14 +6005,14 @@ class FaultTree:
                 for (_, before), (after, _) in zip(parts[:-1], parts[1:]):
                     edges.extend((u, v) for u in before for v in after)
                 return parts[0][0], parts[-1][1]
-            entries = set().union(*(e for e, _ in parts))
+            entries = [node for starts, _ in parts for node in starts]
             if working == 1:  # in parallel
-                return entries, set().union(*(x for _, x in parts))
+                return entries, [node for _, ends in parts for node in ends]
             vote = junction(f"{x} (vote)")
             k[vote] = working
-            for i, part in enumerate(parts):
-                edges.append((join(part, f"{x} ({i + 1})"), vote))
-            return entries, {vote}
+            for i, (_, ends) in enumerate(parts):
+                edges.append((join(ends, f"{x} ({i + 1})"), vote))
+            return entries, [vote]
 
         entries, exits = block(self.top)
         source, sink = fresh("input"), fresh("output")

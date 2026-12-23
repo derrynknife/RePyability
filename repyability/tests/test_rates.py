@@ -10,6 +10,7 @@ ended each), and against the simulated failure criticality index."""
 
 import warnings
 
+import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -1090,3 +1091,34 @@ def test_window_shares_with_crews_against_the_simulation():
         p = simulated.per_system_failure[node]
         sd = np.sqrt(p * (1 - p) / failures)
         assert abs(share - p) < 4 * sd + 1e-3, (node, share, p)
+
+
+def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
+    # A unit and a cold spare with a crew each: the availability falls by
+    # 1e-11 an hour in the end, which rounding hides in values near 1.
+    fails, mended = 1e-3, 4.0
+    rbd = RepairableRBD(
+        [("s", "pair"), ("pair", "t")],
+        {
+            "pair": {
+                "reliability": E([fails]),
+                "repairability": E([mended]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    t = np.array([0.5, 1.5, 2.5])
+    with mpmath.workdps(40):
+        rates = mpmath.matrix(
+            [
+                [-fails, fails, 0],
+                [mended, -mended - fails, fails],
+                [0, 2 * mended, -2 * mended],
+            ]
+        )
+        falls = [
+            float((mpmath.expm(rates * float(x)) * rates)[0, 2]) for x in t
+        ]
+    assert rbd.availability_rate(t).rate == pytest.approx(
+        -np.array(falls), rel=1e-6, abs=0.0
+    )

@@ -953,7 +953,9 @@ time as the clock says. What falls at `now` itself is the rest's: a replacement
 due on the day of the review is still to be done, and an outage logged as
 starting then, `(now, None)`, has begun, its price in the rest. (A replacement
 done before its date leaves that date still to come: say when the next is due
-in `state=`.) Where the log does not give the state (a nested
+in `state=`.) A [Markov component](repairable.md#markov-components)'s log names
+the state it is in at the end, `Timeline(..., end_state="degraded")`, unless it
+has only one that it can be in. Where the log does not give the state (a nested
 diagram, a standby group, an imperfect repair's virtual age, a unit with
 hidden failures, a degradation level or stage, replacements that take no
 time, a calendar policy, a member of a common-cause group, a unit that may

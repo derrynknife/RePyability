@@ -374,10 +374,12 @@ class Replaced:
         fails, end = at @ w, at @ (w * (1 + x) / 2)
         # The step in which the density starts, where it may have no bound,
         # is summed from the chance of having failed (and the one before,
-        # which a rounding may take it for).
+        # which a rounding may take it for). Far past it the density says
+        # more: hardly any may fail of a part so old.
         kink, failed = self.life.offset, self.life.failed
         begins = round((kink - age) / h)
-        for k in {0, begins - 1, begins} & set(range(n)):
+        near = {begins - 1, begins, *([0] if age < kink + 8 * h else [])}
+        for k in near & set(range(n)):
             a, b = ages[k], ages[k + 1]
             by = failed(b)
             fails[k] = by - failed(a)

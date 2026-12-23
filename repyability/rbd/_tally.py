@@ -1629,8 +1629,10 @@ class _CapacityRecorder:
     state (an ``_InState`` in the key), at that state's level. It is
     worked out once per state and kept."""
 
-    def __init__(self, rbd: "RepairableRBD", demand: Optional[float]):
-        _requirements._require_capacities_given(rbd)
+    def __init__(
+        self, rbd: "RepairableRBD", demand: Optional[float], working=()
+    ):
+        _requirements._require_capacities_given(rbd, working)
         self._rbd = rbd
         self._nodes = list(rbd.nodes)
         self._states: Dict[frozenset, _CapacityState] = {}
@@ -1673,7 +1675,7 @@ class _CapacityRecorder:
             for key in down
             if key.__class__ is _InState
         }
-        levels, rows = self._rbd._capacity_arrays(arrays, 1, own)
+        levels, rows = self._rbd._capacity_in_states(arrays, 1, own)
         return levels, rows[:, 0]
 
     def __call__(self, down: frozenset) -> _CapacityState:
@@ -1720,7 +1722,7 @@ class _CapacityRecorder:
         if self._single and len(up) > 1:
             ones = np.ones(len(up))
             given = dict(zip(components, np.asarray(up, dtype=float).T))
-            levels, rows = self._rbd._capacity_arrays(
+            levels, rows = self._rbd._capacity_in_states(
                 {node: given.get(node, ones) for node in self._nodes},
                 len(up),
             )
@@ -1782,9 +1784,10 @@ class _CapacityTrace:
         self.down = {
             node
             for node, up in status.items()
-            if not up and node not in markov
+            if not up and not (node in markov and node in states)
         }
-        # The state of each of those, as part of the key.
+        # The state of each Markov component that has a capacity in each, as
+        # part of the key (but of one held broken, which is just down).
         self.down.update(
             _InState(node, k) for node, k in states.items() if node in markov
         )

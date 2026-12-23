@@ -194,6 +194,12 @@ def random_exclusions(rng, origin):
 
 
 def moved_off(day, excluded, how):
+    if how == "nearest":
+        away = 0
+        while excluded(day - away * DAY) and excluded(day + away * DAY):
+            away += 1
+        near = day - away * DAY  # the day before, of two as near
+        return day + away * DAY if excluded(near) else near
     while excluded(day):
         day += DAY if how == "after" else -DAY
     return day
@@ -208,7 +214,7 @@ def test_moves_off_weekends_and_holidays_walked_a_day_at_a_time():
         given, excluded = random_exclusions(rng, origin)
         if not given:
             continue
-        how = str(rng.choice(["skip", "before", "after"]))
+        how = str(rng.choice(["skip", "before", "after", "nearest"]))
         data = {**plain.to_dict(), "excluding": given, "moved": how}
         try:
             rule = Recurrence.from_dict(data)

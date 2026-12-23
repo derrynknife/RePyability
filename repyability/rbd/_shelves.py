@@ -138,6 +138,14 @@ def shelf(stock, lead_time, repairs=False, what: str = "the shelf") -> Shelf:
     return Shelf(int(stock), float(lead), bool(repairs))
 
 
+#: Why a Markov component draws on no shelf.
+_MARKOV = (
+    "it is a MarkovComponent, restored by its own transitions, whose rates "
+    "take in any wait: write the wait for a spare as a state, or give it no "
+    "shelf"
+)
+
+
 def _inner_why_not(inner, node) -> Optional[str]:
     """Why component ``node`` of a sub-system ``inner`` cannot draw on a
     shelf in the sub-system's own loop, or None: it takes the plain
@@ -150,6 +158,8 @@ def _inner_why_not(inner, node) -> Optional[str]:
             "it is a nested RBD within a sub-system, two levels down, "
             "which a shelf is not simulated for: give it no shelf"
         )
+    if _crews._markov(inner, node):
+        return _MARKOV
     if node in inner._preventive or node in inner._inspection:
         return (
             "it has a preventive task or tests, which a sub-system's own "
@@ -204,6 +214,8 @@ def _why_not(rbd, node) -> Optional[str]:
             "it is a nested RBD, whose components' spares are its own: "
             "give its components' shelves as (node, component)"
         )
+    if _crews._markov(rbd, node):
+        return _MARKOV
     schedule = rbd._preventive.get(node)
     if schedule is not None and schedule.policy == "condition":
         return (

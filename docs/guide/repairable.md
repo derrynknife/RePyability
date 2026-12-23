@@ -970,6 +970,9 @@ availability, failures, cost and capacity over the next month?* Pass
   start_probability=0.97)`: with that chance it starts, and is as the rest
   of the state says; otherwise it is down from now, its repair just begun
   (see [below](#a-window-that-begins-with-a-call));
+- **a [Markov component](#markov-components), in one of its states:**
+  `NodeState(state="degraded")`, by the state's name. How long it has been in
+  it does not matter, as its moves are at constant rates;
 - **a nested RBD:** a dict of its own components' states;
 - **long in service, state unknown:** `state="stationary"` puts every
   component in its long-run state (one on a calendar at its
@@ -1676,9 +1679,15 @@ the pair is up 0.9910.)
   the pair above is up 0.97116 of its first 2,500 h and has failed 0.3365
   times by then (20,000 runs: 0.97092, -0.6 standard errors, and 0.3388,
   +0.6).
+  With a crew each it is followed over time as well, with a switch that can
+  fail or not: from one start of a unit to the next, by how long the other
+  has left of its repair (within 0.1% of each value; it warns where it
+  cannot). The pair above, with a sure switch, is then up 0.99434 of its
+  first 2,500 h and has failed 0.1261 times by then (100,000 runs: 0.99441,
+  +1.1 standard errors, and 0.1263, +0.2). A life or a repair of a fixed
+  length is not taken over time.
   More units, a warm pair with both units repaired at once and a switch
-  that can fail, and over time any warm spare or both units repaired at
-  once, are simulated, for now.
+  that can fail, and over time any warm spare, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 
@@ -1812,13 +1821,26 @@ Its long-run values come from the chain's long-run distribution
 (exact), and its values over time from the chain followed from its start,
 as the standby groups' and repair crews' chains are; the unavailability is
 summed over the failed states, so a small one keeps its digits. The
-simulations (in Python) draw its time in each state and its next state from
+simulations draw its time in each state and its next state from
 streams of its own, so adding one to a diagram changes no other component's
 draws.
 
 It starts in its first state; `start=` gives another, or the probability
 of each (`start={"degraded": 0.5, "failed": 0.5}`), for the values over
-time and the simulations. Costs go in a spec around it, per failure (a
+time and the simulations. To ask from the state it is in today, name the
+state in [`state=`](#from-the-plant-as-it-is-now), as for any component:
+
+```python
+from repyability import NodeState
+
+today = {"pump": NodeState(state="degraded")}
+line.expected_failures(24.0, state=today)            # -> 0.2762
+line.expected_failures(24.0)                         # -> 0.0862   from new
+line.mean_time_to_first_failure(state=today)         # -> 207.0
+line.mean_time_to_first_failure()                    # -> 255.9
+```
+
+Costs go in a spec around it, per failure (a
 move from a working state to a failed one) and per unit of its down
 time: `{"reliability": pump, "repair_cost": 5.0, "downtime_cost": 2.0}`.
 Each rate is a lever, named `reliability.rate:<from>-><to>`, for
@@ -1850,15 +1872,32 @@ state's level: the capacity's time at each level, its mean and the
 demand delivered.
 
 A Markov component is restored by its own transitions, so it takes no
-`"repairability"`, maintenance, tests, spares or maintenance group (write
-them as states and rates), and is no member of a common-cause group. It
+`"repairability"`, maintenance, tests, shelf of `"spares"` or maintenance
+group (write them as states and rates), and is no member of a common-cause
+group. It
 takes no repair crew either: a diagram's `repair_crews` serve its other
 components, whose chain goes beside the component's own (as a nested
 `RepairableRBD` with crews of its own does), exactly, in the long run,
 over time and to the first failure. The first failure takes its chain
-in, its failed states absorbing; the spares analyses refuse a diagram
-with one, and `analysis_routes()` says how everything else is worked
-out.
+in, its failed states absorbing, and `analysis_routes()` says how
+everything else is worked out.
+
+Each of its failures takes a part, so
+[`spares_demand` and `spares_stock`](spares.md#how-it-is-computed) count its
+moves from a working state to a failed one, along its chain:
+
+```python
+used = line.spares_demand(8760.0, nodes=["pump"])["pump"]
+used.mean, used.std                      # -> (16.77, 4.05)
+used.stock(0.95)                         # -> 24
+line.spares_stock(500.0, nodes=["pump"], fill_rate=0.95)["pump"].stock  # -> 4
+```
+
+In [`plan_vs_actual`](costs.md#a-plan-against-what-happened), a log says
+when it was up and down, not which of its states it is in now: name that in
+the log, `Timeline([310.0, 312.0], end=720.0, end_state="degraded")` (or in
+`state=`). Where it has one state it is failed in, a log that leaves it down
+says enough.
 
 A chain with no way back from its failed states has a lifetime instead:
 `sf`, `ff`, `df`, `mean`, `qf` and `random`, as any life has. It is then
@@ -1874,6 +1913,26 @@ wear = MarkovComponent(
 wear.mean()                              # -> 4.0   an Erlang life of two stages
 float(wear.sf(4.0))                      # -> 0.406   3 exp(-2)
 ```
+
+With a capacity in each state, the capacity analyses follow such a life's
+states through its repairs, each of which starts it again, as they follow a
+[`DegradingNode`](../api/nodes.md#repyability.DegradingNode)'s stages:
+
+```python
+wear = MarkovComponent(
+    wear.states, wear.rates, capacity={"new": 100, "worn": 40, "failed": 0}
+)
+worn = RepairableRBD(
+    [("s", "wear"), ("wear", "t")],
+    {"wear": {"reliability": wear, "repairability": surv.Weibull.from_params([1.0, 2.0])}},
+)
+worn.capacity_distribution().probabilities   # -> array([0.1814, 0.4093, 0.4093])   at 0, 40 and 100
+worn.point_capacity(1.0).probabilities       # -> array([0.0762, 0.3046, 0.6192])
+```
+
+They are not followed under planned maintenance or tests, an imperfect
+repair, limited repair crews, in a standby or common-cause group, or by the
+simulations: give the node a capacity of its own there.
 
 ## Imperfect repair
 

@@ -9,6 +9,7 @@ its probabilities over time are ``_markov_chain``'s, as a whole system's
 are (``MarkovModel``); here is what a component of a diagram is besides.
 """
 
+from dataclasses import replace
 from typing import Any, Dict, Hashable, List, Tuple
 
 import numpy as np
@@ -17,19 +18,7 @@ from repyability.utils.checks import seed as check_seed
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import numpy_seed
 
-from ._markov_chain import MarkovChain, names, reached
-
-
-class _Life:
-    """A lifetime's ``ff`` and ``sf`` and its median, as the inversion
-    of a diagram's life takes them (``qf``)."""
-
-    def __init__(self, component, invert):
-        self.ff, self.sf = component.ff, component.sf
-        self._invert = invert
-
-    def time_to_reliability(self, reliability: float) -> float:
-        return float(self._invert(lambda t: float(self.sf(t)), reliability))
+from ._markov_chain import MarkovChain, names, reached, stays
 
 
 @refuse_removed_names
@@ -199,11 +188,25 @@ class MarkovComponent(MarkovChain):
         return tuple(float(levels[i]) for i in np.flatnonzero(self._up))
 
     def stage_fractions(self) -> np.ndarray:
-        """The share of a repairable component's long-run working time
-        in each state it works in."""
-        self._require_repairable("long-run time in each state")
-        working = self._steady[self._up > 0.0]
+        """The share of its working time that the component spends in each
+        state it works in: in the long run, and for a lifetime, which a
+        repair starts again, from its start to its failure."""
+        spent = self._steady if self.repairable else self._run.spent
+        working = spent[self._up > 0.0]
         return working / working.sum()
+
+    def stage_probabilities(self, x) -> np.ndarray:
+        """The probability of each state it works in at the time(s) ``x``
+        (0 for one before 0): one row for each, in the states' order (as a
+        ``DegradingNode``'s stages; one value each for a scalar ``x``).
+
+        Parameters
+        ----------
+        x : float or array_like
+            The time(s).
+        """
+        rows = self._probabilities(np.maximum(x, 0.0))[:, self._up > 0.0].T
+        return rows[:, 0] if np.ndim(x) == 0 else rows
 
     def capacity_distribution(self, x):
         """The distribution of the component's capacity at the times
@@ -332,6 +335,57 @@ class MarkovComponent(MarkovChain):
         self._require_repairable("long-run failure frequency")
         return float(self._steady @ self._failures)
 
+    # From a state it is in now (a ``NodeState``'s ``state``).
+
+    def _placed(self, node, now) -> Any:
+        """The ``NodeState`` ``now`` of this component, node ``node`` of a
+        diagram, checked: its ``alive`` as the state it names is, or as it
+        is given if it names none (its own start, or its long run)."""
+        if now.state is None:
+            if now.new or now.stationary:
+                return now
+            raise NotImplementedError(
+                f"Component {node!r} is a Markov component, whose condition "
+                "is the state it is in, not an age or a repair under way: "
+                "give NodeState(state=...), one of "
+                f"{names(self.states)}, or leave it out (its own start)."
+            )
+        self._known(now.state, f"The state of component {node!r}")
+        works = now.state in self.up
+        if works and not now.alive:
+            raise ValueError(
+                f"Component {node!r} works in its state {now.state!r}: "
+                "leave alive out, or name the state it is failed in (one of "
+                f"{names(s for s in self.states if s not in self.up)})."
+            )
+        return replace(now, alive=works)
+
+    def _starting(self, now) -> np.ndarray:
+        """The probability of each state at 0: its own ``start``'s, its long
+        run's, or for sure the one that the ``NodeState`` ``now`` names."""
+        if now is not None and now.stationary:
+            return self._steady
+        if now is None or now.state is None:
+            return self._start
+        return np.array([float(s == now.state) for s in self.states])
+
+    # What a diagram asks of it besides (repairable components only).
+
+    @property
+    def _failing(self) -> np.ndarray:
+        """The rate of each move that is a failure, 0 for the others."""
+        return self._between * np.outer(self._up, self._down)
+
+    def _discounted_shares(self, rate: float) -> np.ndarray:
+        """The share of time in each state for ever from its start, each
+        moment ``s`` of it counted for ``exp(-rate * s)``: the long run at
+        a rate of 0, else ``rate`` times the time in it before the chain is
+        ended, at ``rate``, wherever it is (one linear system)."""
+        if rate == 0.0:
+            return self._steady
+        ending = np.full(len(self.states), rate)
+        return rate * (self._start @ stays(self._between, ending))
+
     # A lifetime, as a model of a life.
 
     def sf(self, x, *args, **kwargs):
@@ -410,8 +464,7 @@ class MarkovComponent(MarkovChain):
         p : float or array_like
             The shares failed, each in [0, 1].
         """
-        from ._measures import invert_reliability
-        from .non_repairable_rbd import _invert_life
+        from ._measures import invert_life
 
         self._require_lifetime("quantiles (qf)")
         given = np.asarray(p, dtype=float)
@@ -427,9 +480,7 @@ class MarkovComponent(MarkovChain):
         out[shares == 1.0] = np.inf
         todo = (shares > at_start) & (shares < 1.0)
         if np.any(todo):
-            out[todo] = _invert_life(
-                _Life(self, invert_reliability), shares[todo], {}
-            )
+            out[todo] = invert_life(self.sf, self.ff, shares[todo])
         return float(out[0]) if given.ndim == 0 else out.reshape(given.shape)
 
     def random(self, size, seed=None) -> np.ndarray:

@@ -91,6 +91,10 @@ def _state(value):
             f"a state has unknown field(s) {unknown}; NodeState takes "
             f"{sorted(names)}."
         )
+    from repyability.rbd.serialisation import _node_name
+
+    if "state" in value:
+        value = {**value, "state": _node_name(value["state"])}
     return NodeState(**value)
 
 
@@ -102,12 +106,15 @@ def _timeline(value):
             "a timeline must be an object with end, changes, up and "
             f"planned (Timeline.to_dict()), got {value!r}."
         )
+    from repyability.rbd.serialisation import _node_name
+
     return Timeline(
         value.get("changes", []),
         value["end"],
         value.get("up", True),
         planned=value.get("planned"),
         name=value.get("name"),
+        end_state=_node_name(value.get("end_state")),
     )
 
 
