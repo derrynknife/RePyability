@@ -1,7 +1,8 @@
 """A salvage by age in the simulated runs for units whose age is more than
 the time since they were put in as new: a unit that keeps a virtual age,
 one with hidden failures, a group of units, a nested diagram's
-components and a life on a duty plan that changes. Each is checked
+components and a life on a duty, a share of the time or a plan that
+changes. Each is checked
 against its age worked out by hand, run by run, from the run's own
 histories, and against a closed form where there is one."""
 
@@ -424,6 +425,88 @@ def test_operating_age_by_hand_from_each_run():
         since = float(times[-1]) if times.size else 0.0
         hand = float(clock.operating(3600.0)) - float(clock.operating(since))
         assert ages[s, 0] == pytest.approx(hand, rel=1e-9, abs=1e-9)
+
+
+# -- 6. a duty of one share ---------------------------------------------------
+
+SHARE = 0.4
+#: The same share on a plan that changes, by next to nothing, whose units'
+#: ages are kept in operating time.
+NEARLY = DutySchedule("hours", (0.0, 1800.0), (SHARE, SHARE * (1.0 + 1e-12)))
+
+
+def test_a_share_of_the_time_ages_in_operating_time():
+    # As on a plan that changes: min(Exp(LAM), 0.4 x 3600) operating hours,
+    # worked out and simulated.
+    rbd = one(reliability=E([LAM]), repairability="instant", duty=SHARE)
+    hours = SHARE * 3600.0
+    hand = 1000.0 - 0.2 * (1.0 - math.exp(-LAM * hours)) / LAM
+    found = rbd.expected_npv(3600.0, value_rate=1.0)
+    assert found.salvage == pytest.approx(hand, rel=1e-7)
+    within(npv(rbd, horizon=3600.0), hand, 0.2 * hours)
+
+
+@pytest.mark.parametrize(
+    "spec, alike",
+    [
+        ({"reliability": W([400.0, 2.0])}, True),
+        (
+            {
+                "reliability": W([2000.0, 2.0]),
+                "inspection": {"interval": 200.0, "duration": E([0.2])},
+            },
+            True,
+        ),
+        (
+            {
+                "reliability": E([LAM]),
+                "standby": {"units": 2, "dormancy_factor": 0.5},
+            },
+            True,
+        ),
+        # (A unit that keeps a virtual age draws other lives on a plan.)
+        (
+            {
+                "reliability": W([400.0, 2.0]),
+                "repair": {"model": "kijima1", "q": 0.5},
+            },
+            False,
+        ),
+        (
+            {
+                "reliability": W([400.0, 2.0]),
+                "preventive": {
+                    "interval": 500.0,
+                    "policy": "block",
+                    "restore_to": 100.0,
+                },
+            },
+            False,
+        ),
+    ],
+    ids=["plain", "tested", "standby", "virtual age", "restored to an age"],
+)
+def test_every_unit_s_age_is_as_on_a_plan_that_changes(spec, alike):
+    share, plan = (
+        npv(one(repairability=E([0.05]), duty=duty, **spec), horizon=3600.0)
+        for duty in (SHARE, NEARLY)
+    )
+    if alike:
+        np.testing.assert_allclose(share.samples, plan.samples, rtol=1e-9)
+        assert share.salvage == pytest.approx(plan.salvage, rel=1e-9)
+        return
+    error = math.sqrt(
+        (np.var(share.samples) + np.var(plan.samples)) / share.samples.size
+    )
+    assert abs(share.salvage - plan.salvage) < 4.0 * error
+
+
+def test_a_nested_unit_on_a_share_of_the_time():
+    inner = one(reliability=E([LAM]), repairability="instant", duty=SHARE)
+    system = RepairableRBD([("s", "in"), ("in", "t")], {"in": inner})
+    hours = SHARE * 3600.0
+    hand = 1000.0 - 0.2 * (1.0 - math.exp(-LAM * hours)) / LAM
+    within(npv(system, horizon=3600.0), hand, 0.2 * hours)
 
 
 # -- the engines --------------------------------------------------------------

@@ -15,7 +15,7 @@ from typing import Any, Union
 
 import numpy as np
 
-from repyability.utils.checks import is_number
+from repyability.utils.checks import is_number, number_or_nan
 
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
@@ -24,8 +24,6 @@ from ._model_utils import distribution_name, is_fixed_probability
 def duty_fraction(node, value) -> float:
     """A node's duty, checked: the fraction of the time it operates, in
     ``(0, 1]``."""
-    from repyability.utils.checks import number_or_nan
-
     d = number_or_nan(value)
     if not 0.0 < d <= 1.0:
         raise ValueError(
@@ -335,16 +333,23 @@ def tasks_on_calendar(node, spec: dict, d):
     changes over time (``d`` a ``PlannedLife``) a preventive task keeps
     its times in operating time, for its ``_Preventive``'s ``clock`` to
     place, and an inspection for its ``_Inspection``'s; with no duty,
-    the diagram's clock is the block's operating time. Return the spec
-    and whether a task was counted in operating time; refuse a basis
-    other than ``BASES``, and one in operating time at a shutdown or
+    the diagram's clock is the block's operating time. The age a task
+    leaves the unit at (``"restore_to"``) is the life's own, so it goes
+    onto the calendar with the life, whatever the task is counted in. Return
+    the spec and whether a task was counted in operating time; refuse a
+    basis other than ``BASES``, and one in operating time at a shutdown or
     under a ``"calendar"`` policy."""
     from repyability.utils.checks import one_of
 
     out = spec
+    task = spec.get("preventive")
+    if isinstance(d, float) and isinstance(task, dict):
+        age = number_or_nan(task.get("restore_to"))
+        if age > 0.0:  # (its own check says what else it cannot be)
+            out = {**spec, "preventive": {**task, "restore_to": age / d}}
     operating = False
     for key, times in _TASK_TIMES.items():
-        task = spec.get(key)
+        task = out.get(key)
         if not isinstance(task, dict) or "basis" not in task:
             continue
         basis = task["basis"]
@@ -406,6 +411,21 @@ def planned_life(rbd, node) -> Any:
     plan that changes over time, or None."""
     life = getattr(rbd.components.get(node), "reliability", None)
     return life if isinstance(life, PlannedLife) else None
+
+
+def share_of(rbd, node) -> float:
+    """What takes an age of ``node``'s unit on the diagram's clock to its
+    life's own: its duty's share of the time (or its rate of a unit of use),
+    1 with no duty. On a plan that changes over time it is 1 too, as the
+    unit's ages are kept in operating time there (``PlannedLife``)."""
+    from repyability.rbd._spec import on_demand
+
+    spec = rbd._init_args["components"].get(node)
+    if not isinstance(spec, dict):
+        return 1.0
+    duty = on_demand({node: spec})[node].get("duty")
+    d = None if duty is None else duty_value(node, duty)
+    return d if isinstance(d, float) else 1.0
 
 
 def time_change_blocker(rbd, node) -> Any:

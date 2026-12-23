@@ -107,6 +107,20 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **An age that a task restores a unit to was read on the calendar for a
+  unit that runs a fixed share of the time.** With `"duty": 0.5`,
+  `"restore_to": 1000` (`Restoration(to_age=1000)`) left the unit 1,000
+  calendar hours old, 500 running hours, and the same in `task_value` on a
+  usage of 12 hours a day; on a duty plan that changes over time it was
+  1,000 running hours. It is the life's own age on both. A `restore_to`
+  given as `X / duty` for that reason is now to be given as `X`.
+- **A salvage by age was given calendar ages for a unit that runs a fixed
+  share of the time.** With `"duty": 0.5`, or on a duty plan of a constant
+  rate (12 hours a day), the function took a unit in for 960 hours as 960
+  hours old in `expected_npv`, `npv_distribution` and the others, where one
+  on day shifts was 480. It is the operating age on both, as documented for a
+  duty plan. A function written for calendar ages with a `"duty"` of a share
+  `d` is now to divide the age it is given by `d`.
 - **A service with limits on two meters could be given the wrong first
   date.** `Task` and `Package` took the one `last_done_reading` as the
   reading of whichever meter a limit goes by: every 250 hours or 30

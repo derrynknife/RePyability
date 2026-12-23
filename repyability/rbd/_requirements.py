@@ -344,7 +344,9 @@ def _restoration_phrase(rbd, node) -> str:
     """How a component's preventive maintenance restores it, in words."""
     restoration = rbd._restoring[node]
     if restoration.kijima == "to_age":
-        phrase = f"to a virtual age of {restoration.q:g}"
+        # (As given: a duty of one share puts its own on the clock.)
+        spec = rbd._init_args["components"][node]["preventive"]
+        phrase = f"to a virtual age of {float(spec['restore_to']):g}"
     else:
         kind = "I" if restoration.kijima == "kijima1" else "II"
         phrase = f"Kijima {kind}, q = {restoration.q:g}"

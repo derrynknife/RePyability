@@ -13,6 +13,7 @@ import numpy as np
 
 from repyability.rbd import (
     _curves,
+    _duty,
     _nested_costs,
     _requirements,
     _shutdowns,
@@ -335,7 +336,8 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
     the time since it was put in, at 0 (never failed since: ``R(at)``) or
     at the end of a repair (the expected units put in over each cell of
     the time, from the component's expected failures and its repair
-    time, each still up with probability ``R(age)``).
+    time, each still up with probability ``R(age)``), and in operating time
+    if it has a duty (``_duty.share_of``).
 
     That is a plain unit's, from new: one with a schedule, tests,
     imperfect repair, a group, crews to wait for or a state at 0 has no
@@ -377,7 +379,7 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
     alive = np.clip(
         np.asarray(component.reliability.sf(ages), float), 0.0, 1.0
     )
-    values = np.asarray(worth(ages), dtype=float)
+    values = np.asarray(worth(ages * _duty.share_of(rbd, node)), dtype=float)
     if values.shape != ages.shape or not np.all(np.isfinite(values)):
         raise ValueError(
             f"The salvage of {node!r} by age must take an array of ages "

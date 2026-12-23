@@ -124,7 +124,8 @@ the diagram, which runs on the calendar, stretches the life to match. A
 task counted in running hours (an overhaul every 4,000 hours on the hour
 meter) says so with `"basis": "operating"`, and is stretched the same
 way. Everything else stays on the calendar: repairs and their times, tasks
-given without a basis, and shutdowns.
+given without a basis, and shutdowns. (An age that a task restores the block
+to, `"restore_to"`, is one of its life's: in running hours.)
 
 `"duty"`, the fraction `d` of the time the block operates (in `(0, 1]`),
 puts its life on the calendar: its life there is its operating life over

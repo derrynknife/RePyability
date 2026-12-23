@@ -257,7 +257,8 @@ class RepairableRBD(RBD):
           leave the unit as if that old, whatever its age before (an
           overhaul that leaves a pump as if 3,000 hours old; 0 renews it),
           its next life drawn given that age from the end of the task;
-          simulated, as a ``"restoration"`` is, and not given with one.
+          simulated, as a ``"restoration"`` is, and not given with one. The
+          age is the life's own: with a ``"duty"``, operating time.
           A ``"restoration"`` makes each task restore the unit only
           partly, by Kijima's virtual-age models, under the ``"age"``,
           ``"block"`` and ``"condition"`` policies: a dict of a
@@ -5363,9 +5364,10 @@ class RepairableRBD(RBD):
             for the system, or a dict of a number for each component (and
             for None, the system); negative for a cost of disposal. A
             component's may be a function of the age of its unit in
-            service (taking an array of ages), for a plain component from
-            new: its expected value over that age, a unit down then
-            credited nothing. By default None.
+            service (taking an array of ages; in operating time, for one
+            with a ``"duty"``), for a plain component from new: its
+            expected value over that age, a unit down then credited
+            nothing. By default None.
         rate_sensitivity : bool, optional
             Also work out how the NPV moves with the discount rate,
             ``d npv / d r`` (the result's ``rate_sensitivity``), with an

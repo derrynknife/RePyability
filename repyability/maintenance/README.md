@@ -2357,8 +2357,9 @@ answers back into dates is Reliafy's too.)
   3000"), naming `availability()` and `cost()`; numba's loop leaves it to
   Python (`_compiled.unsupported`: a restoration, and a dated shut).
   `"restore_to"` and `"restoration"` are one or the other. The age is a
-  number; an age that depends on the age before is a Kijima factor
-  already.
+  number, the life's own: with a `"duty"`, operating time, whatever the task
+  is counted in (a duty of one share puts it on the diagram's clock with the
+  life). An age that depends on the age before is a Kijima factor already.
 - **Today:** a Kijima factor only, whose age left depends on the age
   before.
 - **Checks:** `test_restore_to.py`: `restore_to=0` the renewal's run to
@@ -2366,7 +2367,8 @@ answers back into dates is Reliafy's too.)
   age (against the renewal's exact availability, within the run's
   error); a Weibull part whose repair outlasts the window (so it fails at
   most once) against its survival from the age given, `R(TAU) R(a + t -
-  TAU - D) / R(a)`, integrated, at two ages, and far from the renewal's;
+  TAU - D) / R(a)`, integrated, at two ages, and far from the renewal's; one
+  that runs half the time, against its survival in running hours;
   the refusals; saving. The catalogue's "outages restoring to an age"
   runs every analysis against its route.
 - **Learned / open questions:** an age that is a function of the age at
@@ -2557,9 +2559,9 @@ task that restores it partly) at its virtual age; one tested for hidden
 failures credited nothing if failed unseen, else at its age since it
 was put in, less its tests off line; a group's units each at its own
 age, a spare's the life it used up waiting; a nested diagram's
-components each by their own salvage; a life on a duty plan that
-changes at its operating age; only a fitted ARI process, which keeps no
-virtual age, is refused),
+components each by their own salvage; a unit with a duty, a share of the
+time or a plan that changes, at its operating age; only a fitted ARI
+process, which keeps no virtual age, is refused),
 as `expected_npv` does, and so do `best_switch_time` (every
 candidate credited alike, the candidates up to the retirement) and a
 service's `task_value` (each side's runs to the plan's retirement, its

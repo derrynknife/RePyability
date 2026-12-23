@@ -78,7 +78,8 @@ class Restoration:
         (to the age gained since the last action).
     to_age : float, optional
         A virtual age, 0 or more and in the plan's unit of time, that
-        each task leaves the unit at, whatever its age before.
+        each task leaves the unit at, whatever its age before: an age of
+        its life's, so in operating time where the plan has a ``duty``.
     process : surpyval GeneralizedRenewal, optional
         A fitted renewal process whose Kijima model and factor each task
         takes.
@@ -867,7 +868,7 @@ class UnitPlan:
         ages); negative for a cost of disposal. In the simulated runs a
         unit down at the end (in its repair, or failed unseen by its
         tests) is worth nothing; the age is its virtual age where it
-        keeps one, and its operating time on a duty plan; a group's
+        keeps one, and in operating time where it has a ``duty``; a group's
         units are each worth the function at its own age (a spare's the
         life it has used up waiting); and inside a nested diagram each
         unit is credited by its own salvage.

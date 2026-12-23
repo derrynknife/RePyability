@@ -781,7 +781,8 @@ A component's salvage may depend on the age of its unit in service: give
 a function of the age (taking an array of ages). Its expected value is
 worked out from the age of the unit in service at the end, for a plain
 component from new (one with maintenance, tests, an upgrade or a state at
-0 takes a number, and says so); a unit down then is credited nothing.
+0 takes a number, and says so); a unit down then is credited nothing. The
+age of a component with a `"duty"` is in operating time.
 
 ```python
 by_age = worn_pump().expected_npv(

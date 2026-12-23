@@ -37,6 +37,7 @@ import numpy as np
 from repyability.rbd import (
     _crews,
     _curves,
+    _duty,
 )
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import (
@@ -331,8 +332,10 @@ def _credit_by_age(
     each such unit up then (none for one down: in its repair, or failed
     unseen by its tests), and a group's the sum over its units up, as a
     credit (a negative cost of category ``"salvage"``) in the last
-    period. ``ages`` are laid out by ``_timeline_runs.age_slots``; a
-    nested diagram's are labelled by its place, ``where``."""
+    period. ``ages`` are laid out by ``_timeline_runs.age_slots``, on the
+    diagram's clock; ``worth`` takes them in the life's own time
+    (``_duty.share_of``). A nested diagram's are labelled by its place,
+    ``where``."""
     from repyability.rbd import _timeline_runs
 
     growth = money.growth("salvage")
@@ -349,7 +352,7 @@ def _credit_by_age(
         rows = np.nonzero(up)[0]
         if not rows.size:
             continue
-        found = age[up]
+        found = age[up] * _duty.share_of(rbd, node)
         values = np.asarray(worth(found), dtype=float)
         if values.shape != found.shape or not np.all(np.isfinite(values)):
             raise ValueError(
