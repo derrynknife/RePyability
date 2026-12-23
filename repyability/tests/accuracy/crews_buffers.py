@@ -30,8 +30,8 @@ from repyability.tests.accuracy.shared import (
     compared,
     estimated,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
-from repyability.tests.accuracy.system_results import first_failure, often
+from repyability.tests.accuracy.standard import Answer, drawn, often, problem
+from repyability.tests.accuracy.system_results import first_failure
 from repyability.tests.accuracy.systems import Stages
 
 HOW = repairable.HOW
