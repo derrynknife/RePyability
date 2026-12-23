@@ -366,24 +366,33 @@ def _discounted_accrual(
     return present, abs(rate) * float(error.sum())
 
 
+#: The most intervals of one schedule that a period common to several may
+#: hold, for the long-run values to be averaged over it.
+MOST_INTERVALS = 100_000
+
+
 def _common_period(intervals: Iterable[float]) -> float:
-    """The least common multiple of the inspection intervals: the period
-    after which the schedules repeat together."""
+    """The period after which schedules at these ``intervals`` repeat
+    together, their least common multiple: from each one's ratio to the
+    longest, so that it is the same in any unit of time."""
     intervals = sorted(set(intervals))
-    if len(intervals) == 1:
-        return intervals[0]
-    fractions = [Fraction(x).limit_denominator(10**6) for x in intervals]
+    longest = intervals[-1]
+    ratios = [
+        Fraction(x / longest).limit_denominator(MOST_INTERVALS)
+        for x in intervals
+    ]
     if any(
-        abs(float(f) - x) > 1e-12 * x for f, x in zip(fractions, intervals)
+        abs(float(ratio) * longest - x) > 1e-12 * x
+        for ratio, x in zip(ratios, intervals)
     ):
         raise NotImplementedError(
-            f"The inspection intervals {intervals} have no common period, "
-            "so the long-run values cannot be averaged over one: estimate "
-            "them by simulation, with availability() or cost()."
+            f"The intervals {intervals} have no common period within "
+            f"{MOST_INTERVALS:,} of the shortest, so the long-run values "
+            "cannot be averaged over one: give intervals that are simple "
+            "multiples of each other, or estimate the values by "
+            "simulation, with availability() or cost()."
         )
-    numerator = math.lcm(*(f.numerator for f in fractions))
-    denominator = math.gcd(*(f.denominator for f in fractions))
-    return numerator / denominator
+    return longest * math.lcm(*(ratio.numerator for ratio in ratios))
 
 
 def _sf_values(sf, x: np.ndarray) -> np.ndarray:

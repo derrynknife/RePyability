@@ -436,6 +436,11 @@ release between minors that only adds (0.19.1).
   not repaired, at an exact time beside repaired events, has no rate in
   `failure_frequency`, as a repaired event's has none (`expected_failures`
   counts it).
+- Test intervals of which one is a whole number of times another could be
+  refused as having no period in common: 112.45083324655198 hours (from an
+  optimiser, say) and exactly twice it were, while 730 and 1,460 were not. It
+  is now their ratio that counts, so the answer no longer depends on the unit
+  of time either. The same goes for block replacements and shutdowns.
 
 ## [0.22] - 2026-12-23
 

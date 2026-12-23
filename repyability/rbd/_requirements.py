@@ -24,6 +24,7 @@ from repyability.rbd._block_replacement import (
     _Duration,
 )
 from repyability.rbd._common import (
+    MOST_INTERVALS,
     _common_period,
     _constant_rate,
     _sf_values,
@@ -872,7 +873,9 @@ def _require_calendars(rbd) -> None:
     if not intervals:
         return
     period = _common_period(intervals)
-    if any(round(period / interval) > 100_000 for interval in intervals):
+    if any(
+        round(period / interval) > MOST_INTERVALS for interval in intervals
+    ):
         if blocks:
             raise NotImplementedError(
                 f"The block-replacement and inspection intervals "
