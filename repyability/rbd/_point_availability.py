@@ -436,22 +436,19 @@ def _cell_integrals(f: Callable, t: np.ndarray, splits) -> np.ndarray:
 def _integral_to(sf: Callable, splits, y: np.ndarray) -> np.ndarray:
     """The integral of ``sf`` from 0 to each ``y`` (0 for one up to 0): a
     dip's, whose value is exact at any time, by the Gauss-Kronrod rule on
-    pieces between ``splits``, halved until the integral is accurate to
-    ``_mean_lifetime.RTOL`` (``_mean_lifetime._integrate``)."""
-    from repyability.rbd._mean_lifetime import _integrate
+    pieces between ``splits`` and the times asked for, halved until the
+    integral is accurate to ``_mean_lifetime.RTOL``
+    (``_mean_lifetime._integrals``), and added up."""
+    from repyability.rbd._mean_lifetime import _integrals
 
-    y = np.asarray(y, dtype=float)
+    y = np.maximum(np.asarray(y, dtype=float), 0.0)
     splits = np.asarray(splits, dtype=float)
-    out = np.zeros(len(y))
-    for index in np.flatnonzero(y > 0.0):
-        end = float(y[index])
-        inside = splits[(splits > 0.0) & (splits < end)]
-        out[index] = _integrate(
-            sf,
-            np.unique(np.concatenate([[0.0, end], inside])),
-            what="the downtime",
-        )
-    return out
+    inside = splits[(splits > 0.0) & (splits < y.max(initial=0.0))]
+    edges = np.unique(np.concatenate([[0.0], y, inside]))
+    if len(edges) < 2:
+        return np.zeros(len(y))
+    pieces = _integrals(sf, edges, what="the downtime")
+    return np.append(0.0, np.cumsum(pieces))[np.searchsorted(edges, y)]
 
 
 def _sf_moments(
@@ -4852,7 +4849,8 @@ class TimeChangedCurve:
         if not x.size:
             return own
         last = float(np.max(own)) * (1.0 + 2.0 * ROUNDED)
-        events = np.unique(self.curve.atoms(last).times)
+        # (One at 0 too: the plan may stand still from there.)
+        events = np.unique(self.curve.atoms(np.nextafter(last, np.inf)).times)
         if not events.size:
             return own
         k = np.searchsorted(events, own * (1.0 - ROUNDED))

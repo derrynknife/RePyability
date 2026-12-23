@@ -1,7 +1,8 @@
 """The compiled event loop of ``RepairableRBD`` simulations (numba).
 
 ``_simulate`` is ``RepairableRBD._replicate`` for components that are
-plain ``NonRepairable`` units, standby groups of them or nested RBDs,
+plain ``NonRepairable`` units, standby groups of them, Markov components or
+nested RBDs,
 under age or block replacement, inspected for hidden failures or neither,
 and with as many repair crews as needed or fewer (#155), operation for
 operation, over arrays: the same heap (``heapq``'s algorithm, ordered by
@@ -21,6 +22,7 @@ Importing this module imports numba, which compiles the loop on first use
 (or loads it from numba's cache).
 """
 
+import math
 import os
 
 import numba
@@ -54,6 +56,9 @@ _TEST_UP, _TEST_DOWN, _TEST_MISSED = 5, 6, 7
 # unit failing or, ``_GROUP_UP``, a unit's repair done; and a unit's repair
 # waiting for a repair crew.
 _GROUP, _UNIT_JOB, _GROUP_UP = 8, 9, 10
+# A Markov component's move, to a state it is failed in or works in (from
+# one or the other).
+_MOVE_DOWN, _MOVE_UP = 11, 12
 # A standby group's units' own events (``_StandbyGroup``): a unit failing
 # in operation, a spare failing in standby, a repair done.
 _UNIT_FAILS, _SPARE_FAILS, _UNIT_REPAIRED = 0, 1, 2
@@ -62,7 +67,7 @@ _UNIT_FAILS, _SPARE_FAILS, _UNIT_REPAIRED = 0, 1, 2
 # Each kind's class at one instant (``_events.tie_class``): 0 a failure, 1
 # a planned stop, 2 a restoration (a nested RBD's side heap's states, 1 for
 # sound and 0 for failed, are a restoration's and a failure's).
-_TIE_CLASS = np.array([0, 2, 1, 2, 2, 2, 1, 1, 0, 2, 2], dtype=np.int64)
+_TIE_CLASS = np.array([0, 2, 1, 2, 2, 2, 1, 1, 0, 2, 2, 0, 2], dtype=np.int64)
 
 
 @njit(cache=True, inline="always")
@@ -310,6 +315,8 @@ def _take_trail(split, child, L, c):
 # a unit of its clock.
 _PLAN_OF, _CLOCKED, _PLAN_FIRST, _PLAN_SIZE = 36, 37, 38, 39
 _PLAN_TIMES, _PLAN_SHARES, _PLAN_HOURS, _PLAN_UNIT = 40, 41, 42, 43
+# The Markov components (``_compiled._chains``).
+_CHAINS = 44
 
 
 @njit(cache=True, inline="always")
@@ -690,6 +697,39 @@ def _draw(s, counter, i, limit, flat, base):
 
 
 @njit(cache=True, inline="always")
+def _choice(begin, stop, shares, u):
+    """``_events._chosen``: which of the moves ``begin`` to ``stop`` the
+    uniform ``u`` takes, by their ``shares`` summed up."""
+    chosen = begin
+    while chosen < stop - 1 and shares[chosen] <= u:
+        chosen += 1
+    return chosen
+
+
+@njit(cache=True, inline="always")
+def _next_move(c, t, chains, at, counters, limit, flat, base):
+    """``_events._MarkovUnit._arm``: Markov component ``c`` is in state
+    ``at[0, c]`` from ``t``. Its next state is put in ``at[1, c]``; 0 and
+    when it moves there, and the kind of event that is, or a stream's code
+    (see ``_draw``). (Its times' and moves' draws are counted as a unit's
+    lives and repairs are; ``chains`` is ``_compiled._chains``'.)"""
+    rows, states, out, targets, shares = chains
+    here = at[0, c]
+    if out[here] == 0.0:
+        return 0, np.inf, _MOVE_DOWN  # a state it never leaves
+    code, u = _draw(rows[c, 1], counters[0], c, limit, flat, base)
+    if code != 0:
+        return code, 0.0, _MOVE_DOWN
+    code, v = _draw(rows[c, 2], counters[1], c, limit, flat, base)
+    if code != 0:
+        return code, 0.0, _MOVE_DOWN
+    there = targets[_choice(states[here, 0], states[here, 1], shares, v)]
+    at[1, c] = there
+    kind = _MOVE_UP if states[there, 2] else _MOVE_DOWN
+    return 0, t + -math.log1p(-u) / out[here], kind
+
+
+@njit(cache=True, inline="always")
 def _unit_event(u, g, time, kind, units, groups):
     """``_StandbyGroup._queue``: unit ``u``'s next event (a unit has one at
     a time; a new one supersedes it), ordered after those of its group
@@ -902,6 +942,11 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
         unit_repair,
         unit_group,
     ) = upkeep[16:27]
+    # The Markov components (see ``_next_move``), and each one's state and
+    # next state.
+    chains = upkeep[_CHAINS]
+    chain = chains[0]
+    at = np.empty((2, n_all), np.int64)
     # The nested RBDs: each nested node's level, each level's components,
     # and the nested levels, innermost first.
     level_start, level_stop = upkeep[29], upkeep[30]
@@ -1244,8 +1289,22 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         stack[depth] = child
                         depth += 1
                         break
-                    # Its failure, maintenance or test.
-                    if policy[c]:
+                    # Its failure, maintenance or test, or its first move.
+                    if chain[c, 0] >= 0:
+                        begin = chain[c, 4]
+                        if chain[c, 3] >= 0:
+                            # Its one draw of a state at 0.
+                            begin = _choice(
+                                begin,
+                                chain[c, 5],
+                                chains[4],
+                                flat[base[chain[c, 3]]],
+                            )
+                        at[0, c] = chains[3][begin]
+                        code, t, kind = _next_move(
+                            c, 0.0, chains, at, counters, limit, flat, base
+                        )
+                    elif policy[c]:
                         code, t, kind = _renewal(
                             c, 0.0, upkeep, fail, lives, limit, flat, base
                         )
@@ -1320,6 +1379,10 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         for c in range(n):
                             if status[c]:
                                 traced |= 1 << c
+                            if chain[c, 6] >= 0:
+                                traced |= (at[0, c] - chain[c, 0]) << chain[
+                                    c, 6
+                                ]
                         cap_start[row] = traced
                     if recording:
                         for c in range(n):
@@ -1354,9 +1417,39 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                 if _catch_up(split, sound, level_ud, status, L, t) < 0:
                     code = -1
                     break
-            grouped = kind_now == _GROUP or kind_now == _GROUP_UP
+            grouped = kind_now >= _GROUP
             broken = False
-            if grouped:
+            if not grouped:
+                up_now = _up_kind(kind_now)
+            elif kind_now >= _MOVE_DOWN:
+                # A Markov component's move (_events._MarkovUnit.advance),
+                # charged as a repair if it fails; its next move queued.
+                if tracing and L == 0 and chain[c, 6] >= 0:
+                    # The capacity trace's record (_CapacityTrace.moved).
+                    traced ^= (
+                        (at[0, c] - chain[c, 0]) ^ (at[1, c] - chain[c, 0])
+                    ) << chain[c, 6]
+                    if traced_n == traced_room:
+                        code = -1
+                        break
+                    cap_times[row, traced_n] = t
+                    cap_masks[row, traced_n] = traced
+                    traced_n += 1
+                at[0, c] = at[1, c]
+                code, t_next, kind_next = _next_move(
+                    c, t, chains, at, counters, limit, flat, base
+                )
+                if code != 0:
+                    break
+                if t_next < t_end:
+                    if size == heap[0].size:
+                        code = -1
+                        break
+                    size = _push(heap, size, t_next, c, kind_next, 0)
+                    sizes[L] = size
+                up_now = kind_now == _MOVE_UP
+                broken = status[c] == 1 and not up_now
+            else:
                 # A standby group's own event (RepairableRBD._StandbyGroup.
                 # advance): a unit failure, charged as a repair, or a repair's
                 # end; its next event queued.
@@ -1492,8 +1585,6 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     code = -1
                     break
                 up_now = groups[1][g] == group_k[g]
-            else:
-                up_now = _up_kind(kind_now)
             state_now = 1 if up_now else 0
             changed = False
             new = 0
@@ -1623,7 +1714,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     down_at[c] = system_down_t
                     status[c] = state_now
                     _keep(kept, value, count, down, working, c, state_now)
-                    if tracing:
+                    if tracing and chain[c, 6] < 0:
                         # The capacity trace's record (_CapacityTrace.change).
                         if state_now:
                             traced |= 1 << c

@@ -62,6 +62,15 @@ def _check_density(jumps) -> None:
         )
 
 
+def jumps(model, at) -> bool:
+    """Whether a model has a chance of ending at one of the instants ``at``
+    after 0."""
+    at = np.asarray(at, dtype=float)
+    at = at[at > 0.0]
+    before = at * (1.0 - 4.0 * INSTANT)
+    return bool(np.any(_cdf(model, at) - _cdf(model, before) > _JUMP))
+
+
 class KOutOfNSurvival:
     """Exact lifetime distribution of an active k-out-of-n group: it works
     while at least ``k`` of its independent units do (hot standby).

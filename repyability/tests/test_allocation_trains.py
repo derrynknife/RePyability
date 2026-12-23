@@ -328,3 +328,29 @@ def test_without_trains_nothing_changes():
     assert best.trains is None
     assert set(best) >= {"units", "total_cost", "trains"}
     assert math.isfinite(best.total_cost)
+
+
+def test_copies_of_adjoining_trains_feed_each_other():
+    # Two pumps in line, each a train of its own, and a third of two: a
+    # copy of the first feeds the second and its copy alike.
+    fails, off = unit(1000.0, 100.0, 10.0), 1 / 11
+    line = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "c"), ("c", "d"), ("d", "t")],
+        dict.fromkeys("abcd", fails),
+        downtime_cost_rate=1e6,
+    )
+    trains = {"A": ["a"], "B": ["b"], "CD": ["c", "d"]}
+    most = {"A": 2, "B": 3, "CD": 2}
+    found = line.allocate_redundancy(1e4, trains=trains, max_units=most)
+    assert found.units == most
+    pair = 1 - (1 - off) ** 2
+    up = (1 - off**2) * (1 - off**3) * (1 - pair**2)
+    assert found.availability == pytest.approx(up, rel=1e-12)
+    # As copies of the nodes one by one, where a train is one node.
+    alone = line.allocate_redundancy(
+        1e4,
+        nodes=["a", "b"],
+        trains={"CD": ["c", "d"]},
+        max_units={"a": 2, "b": 3, "CD": 2},
+    )
+    assert alone.availability == pytest.approx(up, rel=1e-12)

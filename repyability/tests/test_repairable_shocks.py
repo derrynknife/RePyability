@@ -533,6 +533,35 @@ def test_members_that_wear_out_are_simulated_and_the_exact_methods_refuse():
             call()
 
 
+@pytest.mark.parametrize(
+    "life",
+    [W([300.0, 2.0]), E([1e-3], f0=0.1), E([1e-3], lfp_p=0.7)],
+    ids=["wears out", "dead on arrival", "may never fail"],
+)
+def test_a_group_that_splits_a_rate_names_shocks_for_other_lives(life):
+    """A failure rate is split between the causes of members of exponential
+    lives alone: the exact methods and the simulations refuse the others,
+    naming the group that takes them."""
+    unit = {"reliability": life, "repairability": E([0.1])}
+
+    def grouped(model):
+        group = CCFGroup(["a", "b"], model)
+        return RepairableRBD(
+            PARALLEL, dict(a=unit, b=unit), ccf_groups=[group]
+        )
+
+    split = grouped(BetaFactor(0.1))
+    for call in (
+        split.mean_availability,
+        lambda: split.point_availability(100.0),
+        lambda: split.availability(100.0, mc_samples=5),
+    ):
+        with pytest.raises(NotImplementedError, match="A Shocks model"):
+            call()
+    run = grouped(Shocks(1e-3, 0.5)).availability(100.0, mc_samples=5, seed=0)
+    assert run.n_simulations == 5
+
+
 @pytest.mark.parametrize("crews", [None, 1])
 def test_a_member_that_wears_out_refuses_its_own_values(crews):
     """A member's own long-run availability and spares, for a life that is
