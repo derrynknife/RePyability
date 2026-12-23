@@ -23,6 +23,7 @@ from repyability import (
     Campaign,
     EventTree,
     FaultTree,
+    MissionProgramme,
     Network,
     NonRepairableRBD,
     PhasedMission,
@@ -49,6 +50,7 @@ MODELS = {
 BUILDERS = {
     "SafetyFunction": (SafetyFunction, "RepairableRBD"),
     "Campaign": (Campaign, "PhasedMission"),
+    "MissionProgramme": (MissionProgramme, "PhasedMission"),
 }
 
 #: Each capability, by section: for each model type, the methods that give
@@ -355,6 +357,28 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("Campaign.states", "Campaign.hand_off"),
             ),
             ("How each result is computed", ("Campaign.analysis_routes",)),
+        ],
+    ),
+    (
+        "Mission programmes (a fleet's missions over time, its ground work "
+        "and spares)",
+        [
+            (
+                "Missions flown, completed and lost, and time fit to fly",
+                ("MissionProgramme.simulate",),
+            ),
+            (
+                "Parts used by period, every mission flown",
+                ("MissionProgramme.spares_demand",),
+            ),
+            (
+                "Spares to hold for a share flown, completed or fit",
+                ("MissionProgramme.spares_stock",),
+            ),
+            (
+                "How each result is computed",
+                ("MissionProgramme.analysis_routes",),
+            ),
         ],
     ),
     (

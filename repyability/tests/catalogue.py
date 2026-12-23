@@ -10,6 +10,7 @@ fails until it is.
 
 import copy
 import functools
+import math
 
 import numpy as np
 import surpyval as surv
@@ -749,6 +750,59 @@ def campaign_kinds():
             ],
             {"line": {"a": 50.0}},
         ),
+    }
+
+
+def programme_kinds():
+    """The mission programmes whose analyses are checked on: a fleet that
+    lacks for nothing, with work on the calendar and by what has been
+    flown, and with a hidden failure looked for after every mission (the
+    parts used exact); with crews and a shelf (the stock found by
+    simulation); and with a failure that can lie hidden and a block on
+    standby (the parts used simulated)."""
+    from repyability import MissionPhase, MissionProgramme, PhasedMission
+    from repyability import ProgrammeTask as Task
+
+    vote = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": W([40, 1.6]), "b": W([40, 1.6]), "c": E([1 / 90.0])},
+    )
+    sortie = PhasedMission([("out", 0.5, vote), ("back", 1.5, vote)])
+    spare = PhasedMission.from_diagram(
+        vote, [MissionPhase("run", 2.0, blocks={"b": "standby"})]
+    )
+    ages = {"one": {"a": 15.0}, "two": {}, "three": {"c": 20.0}}
+    alike = {"a": "unit", "b": "unit"}
+
+    def programme(mission=sortie, **given):
+        return MissionProgramme(mission, ages, 4, per=24.0, **given)
+
+    return {
+        "nothing lacking": programme(),
+        "scheduled work": programme(
+            repair_time=E([0.5]),
+            tasks=[
+                Task("units", 30.0, "operating", replaces=["a", "b"]),
+                Task("joint", 336.0, "calendar", replaces=["c"], duration=4.0),
+                Task("service", 10, "missions", duration=6.0),
+            ],
+        ),
+        "crews and a shelf": programme(
+            repair_time=5.0,
+            repair_crews=1,
+            lead_time={"unit": 100.0, "c": math.inf},
+            stock={"unit": 1, "c": 1},
+            parts=alike,
+        ),
+        "hidden, checked each time": programme(
+            hidden=["b"], tasks=[Task("look", 1, "missions", checks=["b"])]
+        ),
+        "hidden, checked now and then": programme(
+            hidden=["b"],
+            tasks=[Task("look", 100.0, "calendar", checks=["b"])],
+            lead_time=48.0,
+        ),
+        "standby": programme(spare, lead_time={"a": 48.0}, stock={"a": 1}),
     }
 
 

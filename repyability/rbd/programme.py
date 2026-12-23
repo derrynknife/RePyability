@@ -32,17 +32,16 @@ import numpy as np
 
 from repyability.rbd import (
     _fleet_inputs,
-)
-from repyability.rbd import _montecarlo as montecarlo
-from repyability.rbd import (
     _programme_exact,
     _programme_play,
     _programme_results,
     _programme_stock,
+    routes,
 )
 from repyability.rbd._campaign_runs import _age_at
 from repyability.rbd._mission_settings import Life, _carried, _probability
 from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
+from repyability.rbd._montecarlo import check_count
 from repyability.rbd._programme_play import SAME, Plan, Visit, instant
 from repyability.rbd._sampling import lifetime_sampler
 from repyability.rbd._streams import entropy_of
@@ -55,7 +54,6 @@ from repyability.rbd.results import (
     ProgrammeSpares,
     ProgrammeStock,
 )
-from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
 
@@ -313,11 +311,11 @@ class MissionProgramme:
     and shelf, for the missions flown and completed and the time members
     are fit to fly; ``spares_stock`` finds the spares to hold for a target.
     Times are the programme's own, from 0, in the unit of the components'
-    lives: dates belong to ``repyability.schedule``. A
-    [`Campaign`][repyability.Campaign] is legs flown one after another
-    whatever has failed, exact but for the simplest swaps. See the
-    [programmes guide](../guide/programmes.md), which says when to use
-    which, and every rule.
+    lives: dates belong to ``repyability.schedule``. For legs flown one
+    after another whatever has failed, take a
+    [`Campaign`][repyability.Campaign]. See the
+    [programmes guide](../guide/programmes.md) for which to use when, and
+    for every rule.
 
     Parameters
     ----------
@@ -969,7 +967,7 @@ class MissionProgramme:
         """
         plan, levels, alone = self._periods(ends, width, count, levels)
         size = SAMPLES if mc_samples is None else mc_samples
-        montecarlo.check_count(size, False, "mc_samples", least=2)
+        check_count(size, False, "mc_samples", least=2)
         self._require_draws()
         tally = _programme_play.simulate(
             self, plan, self.stock, int(size), entropy_of(seed)
@@ -1070,6 +1068,7 @@ class MissionProgramme:
         >>> round(held.share, 3), round(held.at_hand.flown_share, 3)
         (0.999, 0.999)
         """
+        self._require_lead_time()
         of, target = self._target(flown=flown, completed=completed, fit=fit)
         priced = self._priced(prices)
         checks.whole_number(tries, "tries", minimum=0)
@@ -1082,7 +1081,7 @@ class MissionProgramme:
                 "a longer one."
             )
         size = SAMPLES if mc_samples is None else mc_samples
-        montecarlo.check_count(size, False, "mc_samples", least=2)
+        check_count(size, False, "mc_samples", least=2)
         self._require_draws()
         found = _programme_stock.Search(
             self, plan, of, target, priced, int(size), entropy_of(seed)
@@ -1112,14 +1111,18 @@ class MissionProgramme:
             ],
         )
 
-    def _target(self, **given: Optional[float]) -> Tuple[str, float]:
-        """The one target ``given`` for a stock, checked."""
+    def _require_lead_time(self) -> None:
+        """Refuse to look for a stock where none is drawn on."""
         if not self.lead_time:
-            raise Refused(
+            raise routes.Refused(
                 "No part has a lead time, so a spare is always at hand and "
                 "there is no stock to find: give lead_time, how long a "
                 "spare ordered takes to come (inf for none)."
             )
+
+    @staticmethod
+    def _target(**given: Optional[float]) -> Tuple[str, float]:
+        """The one target ``given`` for a stock, checked."""
         asked = {name: v for name, v in given.items() if v is not None}
         if len(asked) != 1:
             raise ValueError(
@@ -1181,6 +1184,68 @@ class MissionProgramme:
             )
         stamp_unit(found.spares, self.unit)
         return stamp_unit(found, self.unit)
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of the programme is computed, found without
+        running it: exactly, simulated, or not at all.
+
+        Returns
+        -------
+        AnalysisRoutes
+            For each public analysis, by method name: its ``route``
+            (``"exact"``, ``"simulated"`` or ``"refused"``) and the
+            ``reason`` (a refusal's is the message the method raises; see
+            [`AnalysisRoute`][repyability.AnalysisRoute]).
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import (
+        ...     MissionProgramme, NonRepairableRBD, PhasedMission
+        ... )
+        >>> pump = surv.Exponential.from_params([0.01])
+        >>> ship = NonRepairableRBD([("s", "p"), ("p", "t")], {"p": pump})
+        >>> programme = MissionProgramme(
+        ...     PhasedMission([("patrol", 100.0, ship)]),
+        ...     fleet=2,
+        ...     demand=3,
+        ...     per=720.0,
+        ... )
+        >>> report = programme.analysis_routes()
+        >>> report["spares_demand"].route, report["simulate"].route
+        ('exact', 'simulated')
+        """
+        undrawn = routes.refusal(self._require_draws)
+
+        def route(refused, how: str, reason: str, may_refuse: str = ""):
+            if refused:
+                return routes.AnalysisRoute(routes.REFUSED, refused)
+            return routes.AnalysisRoute(how, reason, may_refuse=may_refuse)
+
+        out = routes.AnalysisRoutes()
+        out["spares_demand"] = route(
+            routes.refusal(lambda: _programme_exact.require(self)),
+            routes.EXACT,
+            "A place at a time: the chances of when its unit was fitted and "
+            "of how many it has used, carried from mission to mission, the "
+            "members taking turns; the places independent.",
+            "With too few members for each to be back and turned round by "
+            "its next mission, not every mission can be flown: simulate().",
+        )
+        out["simulate"] = route(
+            undrawn,
+            routes.SIMULATED,
+            "Programmes played out mission by mission from the seed's "
+            "lives and times: who is ready to fly turns on every member's "
+            "failures, crews and spares together.",
+        )
+        out["spares_stock"] = route(
+            routes.refusal(self._require_lead_time) or undrawn,
+            routes.SIMULATED,
+            "Stock after stock played out on the same seeded programmes, "
+            "until the cheapest that meets the target.",
+        )
+        return out
 
     def __repr__(self) -> str:
         due = f"{len(self.demand)} missions" + (
