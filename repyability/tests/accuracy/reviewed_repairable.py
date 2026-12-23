@@ -797,7 +797,7 @@ def failures_given_a_pair_s_history():
             until, mc_samples=200, seed=n, conditional=True
         ).system_failures
         / 200
-        for n in range(60)
+        for n in range(120)
     ]
     yield Answer(
         SAID + "availability system_failures conditional",
