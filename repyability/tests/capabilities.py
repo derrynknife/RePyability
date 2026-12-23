@@ -701,6 +701,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A beta-factor common-cause group", "common cause"),
         ("An MGL common-cause group", "common cause, MGL"),
         ("An alpha-factor common-cause group", "common cause, alpha factor"),
+        ("Components that need others", "dependencies"),
         ("Capacities", "capacities"),
         ("A structure too meshed to work out", "too meshed"),
     ],
@@ -791,6 +792,19 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ),
         ("Repair crews that work shifts", "repair crews on shifts"),
         ("A standby group", "standby group"),
+        ("Components that stop for want of others", "dependents that stop"),
+        (
+            "Components that fail with others, limited repair crews",
+            "dependents that fail, one repair crew",
+        ),
+        (
+            "Components that fail with others, not exponential",
+            "dependents that fail, Weibull",
+        ),
+        (
+            "Components that run on without what they need",
+            "dependents that run on",
+        ),
         ("A Markov component (states and rates)", "Markov component"),
         (
             "A Markov component with a capacity in each state",

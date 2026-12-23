@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import numpy as np
+from scipy.integrate import IntegrationWarning
+from scipy.optimize import OptimizeWarning
 
 VERSION = 1
 
@@ -77,13 +79,18 @@ class Answer:
         return self.result.partition(" ")[0]
 
     def check(self) -> "Check":
-        """Asks for the result and sets it against the right answer."""
+        """Asks for the result and sets it against the right answer. (What
+        numpy and SciPy say of their own arithmetic, an overflow, say, is no
+        warning that a result may be off.)"""
         given, refused = self.given, ""
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter("always")
+            warnings.simplefilter("ignore", IntegrationWarning)
+            warnings.simplefilter("ignore", OptimizeWarning)
             if callable(given):
                 try:
-                    given = given()
+                    with np.errstate(all="ignore"):
+                        given = given()
                 except NotImplementedError as refusal:
                     given, refused = None, str(refusal)
         error = self.standard_error

@@ -193,9 +193,11 @@ def uncertain(rbd):
 
 
 def held_back(rbd):
-    """A component that may be given copies: of no common-cause group, and
-    not a nested diagram, whose costs are its own."""
+    """A component that may be given copies: of no common-cause group, not
+    a nested diagram, whose costs are its own, and not tied to others by
+    dependencies."""
     free = outside_groups(rbd)
+    free -= {m for group in rbd._tied_groups for m in group.members}
     return next(
         node
         for node, component in rbd.components.items()
@@ -1676,6 +1678,50 @@ def test_the_readme_says_what_is_simulated():
                 ("point_availability", "numerical"),
                 ("first_failure_sf", "numerical"),
                 ("availability", "simulated"),
+            )
+        ],
+        "Components that stop or fail for want of others "
+        "(`FunctionalDependency`)": [
+            (repairable[kind], name, route)
+            for kind in (
+                "dependents that stop",
+                "dependents that fail, one repair crew",
+            )
+            for name, route in (
+                ("mean_availability", "exact"),
+                ("birnbaum_importance", "exact"),
+                ("system_failure_frequency", "exact"),
+                ("point_availability", "numerical"),
+                ("expected_events", "numerical"),
+                ("expected_cost", "numerical"),
+                ("first_failure_sf", "numerical"),
+                ("availability", "simulated"),
+            )
+        ]
+        + [
+            (repairable["dependents that fail, Weibull"], name, route)
+            for name, route in (
+                ("mean_availability", "refused"),
+                ("point_availability", "refused"),
+                ("first_failure_sf", "numerical"),
+                ("availability", "simulated"),
+                ("cost", "simulated"),
+            )
+        ]
+        + [
+            (repairable["dependents that run on"], name, route)
+            for name, route in (
+                ("mean_availability", "exact"),
+                ("point_availability", "numerical"),
+                ("availability", "simulated"),
+            )
+        ]
+        + [
+            (nonrepairable["dependencies"], name, route)
+            for name, route in (
+                ("sf", "exact"),
+                ("mean", "numerical"),
+                ("birnbaum_importance", "exact"),
             )
         ],
         "Opportunistic maintenance (renewals at a group's stops)": [

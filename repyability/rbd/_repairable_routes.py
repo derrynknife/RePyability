@@ -75,7 +75,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     give(("mean_availability", "mean_unavailability"), long_run)
     out["node_availability"] = (
         _long_run._long_run_route(rbd, groups=False)
-        if rbd.ccf_groups
+        if rbd._joint_groups
         else long_run
     )
     frequencies = (
@@ -163,13 +163,19 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     ) or r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
     conditioned = long_run
-    if rbd.ccf_groups and long_run.route != r.REFUSED:
+    if rbd._joint_groups and long_run.route != r.REFUSED:
         conditioned = dataclasses.replace(
             long_run,
             reason=long_run.reason
-            + " A common-cause group's member is conditioned on its "
-            "state at each time, as the shared causes tie the other "
-            "members' to it.",
+            + (
+                " A common-cause group's member is conditioned on its "
+                "state at each time, as the shared causes tie the other "
+                "members' to it."
+                if rbd.ccf_groups
+                else " A component tied to others by dependencies is "
+                "conditioned on its state at each time, which says "
+                "something of theirs."
+            ),
         )
     if rbd._crews_couple() and long_run.route != r.REFUSED:
         conditioned = dataclasses.replace(
@@ -200,8 +206,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 conditioned,
                 reason=(
                     "The system's availability given each of the pair up "
-                    "and down, a common-cause group's members conditioned "
-                    "on their states through the groups' chains. "
+                    "and down, the members of a group conditioned on "
+                    "their states through the groups' chains. "
                     if _ccf_groups._own_chains(rbd)
                     else "Each component's Birnbaum importance with the "
                     "other held up, less with it held down. "
@@ -355,12 +361,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "at scheduled events split along the path between the "
                 "values either side."
                 + (
-                    " A common-cause group's part is its chain's moves, "
+                    " A joint group's part is its chain's moves, "
                     "split by cause and by member repair, at the "
                     "system's availability with the group in each of "
                     "its states (exact); the jumps at a hidden group's "
                     "tests are split by the Shapley value of what jumps."
-                    if rbd.ccf_groups
+                    if rbd._joint_groups
                     else ""
                 ),
             )
@@ -457,6 +463,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "their MTTF and MTTR are their group's."
         if rbd.ccf_groups
         else ""
+    ) + (
+        " Components tied together by dependencies keep their availability."
+        if rbd._tied_groups
+        else ""
     )
     out["allocate_redundancy"] = (
         r.refused(redundancy)
@@ -476,6 +486,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "whose chain takes them in: a BetaFactor group's (an MGL "
                 "or AlphaFactor group's member refuses)."
                 if rbd.ccf_groups
+                else ""
+            )
+            + (
+                " A component tied to others by dependencies is given no "
+                "copies (it refuses)."
+                if rbd._tied_groups
                 else ""
             ),
         )

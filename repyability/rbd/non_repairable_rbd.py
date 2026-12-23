@@ -83,6 +83,12 @@ from .ccf import (
 )
 from .ccf import with_parameters as with_ccf_parameters
 from .degrading_node import DegradingNode
+from .dependencies import (
+    FunctionalDependency,
+    as_dependencies,
+    check_capacities,
+    written_out,
+)
 from .helper_classes import (
     PerfectReliability,
     PerfectUnreliability,
@@ -116,7 +122,6 @@ from .results import (
     UncertaintyResult,
 )
 from .routes import EXACT, NUMERICAL, AnalysisRoute, Refused, model_route
-from .shocks import written_shocks
 from .standby_node import StandbyModel
 from .uncertainty import (
     GIVEN,
@@ -479,7 +484,12 @@ class NonRepairableRBD(RBD):
         ``NonRepairableRBD`` with capacities, whose distribution it then
         has. A repeated node has the capacity of the node it repeats,
         wherever it is drawn: give that node's.
-
+    dependencies : Iterable[FunctionalDependency], optional
+        Components that need others to work, such as a power supply's loads
+        ([`FunctionalDependency`][repyability.FunctionalDependency]), by
+        default none. What a component needs is in series with it wherever
+        it is drawn, as one component however many need it. A component that
+        only supplies others is given a model, and need not be in an edge.
 
     Attributes
     ----------
@@ -488,9 +498,12 @@ class NonRepairableRBD(RBD):
         (as [`PerfectReliability`][repyability.PerfectReliability]) and
         leaves out the repeated nodes.
     repeated : dict
-        ``{repeated_node: node_it_repeats}``.
+        ``{repeated_node: node_it_repeats}``, with the nodes that
+        ``dependencies`` add to the structure.
     ccf_groups : list[CCFGroup]
         The validated common-cause groups.
+    dependencies : list[FunctionalDependency]
+        The dependencies given.
     capacity : dict
         The capacities given, keyed by node name, as floats.
     nodes : list
@@ -511,9 +524,10 @@ class NonRepairableRBD(RBD):
         If ``on_infeasible_rbd`` is not an allowed value, a node's model is
         its own name, ``input_node`` or ``output_node`` is not in the
         diagram, the diagram is invalid (with ``on_infeasible_rbd="raise"``),
-        ``ccf_groups`` is invalid, or a capacity is not a positive number or
+        ``ccf_groups`` is invalid, a capacity is not a positive number or
         is for a node that cannot take one (the input or output node, a
-        repeated node, or one not in the diagram).
+        repeated node, or one not in the diagram), or ``dependencies`` name
+        what is not a component, or a trigger with a capacity.
 
     Examples
     --------
@@ -581,6 +595,7 @@ class NonRepairableRBD(RBD):
         on_infeasible_rbd: str = "raise",
         ccf_groups: Optional[Iterable[CCFGroup]] = None,
         capacity: Optional[dict[Any, float]] = None,
+        dependencies: Optional[Iterable[FunctionalDependency]] = None,
     ):
         _check_on_infeasible_rbd(on_infeasible_rbd)
         # Capture the constructor inputs verbatim (before any mutation) so the
@@ -602,29 +617,25 @@ class NonRepairableRBD(RBD):
             "on_infeasible_rbd": on_infeasible_rbd,
             "ccf_groups": ccf_groups,
             "capacity": dict(capacity) if capacity else None,
+            "dependencies": as_dependencies(dependencies),
         }
-        # Shocks at a rate of their own are written into the structure,
+        # What a component needs is written into the structure, after it
+        # wherever it is drawn, and so are shocks at a rate of their own,
         # each cause an exponential component after every member it fails
         # (``shock_nodes``): from here on the diagram is the one written
         # out, as if given so, and it is saved as it was given
         # (``_given_args``).
+        self.dependencies = self._init_args["dependencies"]
         self.shock_groups = [
             g for g in ccf_groups if isinstance(g.model, Shocks)
         ]
-        if self.shock_groups:
-            self._given_args = dict(self._init_args)
-            ccf_groups = [
-                g for g in ccf_groups if not isinstance(g.model, Shocks)
-            ]
-            edges, reliabilities = written_shocks(
-                edges, reliabilities, self.shock_groups
-            )
-            self._init_args = {
-                **self._init_args,
-                "edges": [tuple(e) for e in edges],
-                "reliabilities": dict(reliabilities),
-                "ccf_groups": ccf_groups,
-            }
+        if self.dependencies or self.shock_groups:
+            self._given_args = self._init_args
+            self._init_args = written_out(self._given_args)
+            edges = self._init_args["edges"]
+            reliabilities = self._init_args["reliabilities"]
+            k = self._init_args["k"]
+            ccf_groups = self._init_args["ccf_groups"]
         reliabilities = copy(reliabilities)
         for key, value in reliabilities.items():
             if key == value:
@@ -717,6 +728,9 @@ class NonRepairableRBD(RBD):
 
         self.reliabilities = reliabilities
         refuse_nonparametric(reliabilities)
+        check_capacities(
+            self.dependencies, self.capacity, self._capacity_models()
+        )
         self.repeated = repeated
         self.ccf_groups = self._validate_ccf_groups(ccf_groups)
         # The groups warned of splitting a probability beyond VALIDITY.
@@ -758,6 +772,10 @@ class NonRepairableRBD(RBD):
         groups = getattr(self, "ccf_groups", [])
         if groups:
             out.append(f"{len(groups)} common-cause group(s)")
+        needs = getattr(self, "dependencies", [])
+        if needs:
+            plural = "y" if len(needs) == 1 else "ies"
+            out.append(f"{len(needs)} functional dependenc{plural}")
         return out
 
     def _junctions(self) -> frozenset:
