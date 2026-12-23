@@ -22,9 +22,13 @@ every ``k T``::
 
 For each ratio ``k`` the interval ``T`` is found on a grid of intervals up
 to a few lives of the longer-lived part, refined between the best one's
-neighbours. If no interval beats never visiting (the cost rate keeps
-falling as the interval grows, as for a part that does not wear out), the
-interval is ``inf``.
+neighbours. Its cost rate is compared with never visiting, each part run
+to failure: where no interval costs less than that, by more than one part
+in a million (as for a part that does not wear out, or one whose planned
+renewal costs nearly what a failure does), the interval is ``inf``. A
+part some of whose units never fail costs nothing in the long run left
+alone (such a unit is in sooner or later); renewed for another part's
+sake, it costs what its count of failures gives.
 """
 
 import math
@@ -38,11 +42,11 @@ from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
 #: The grid of intervals, and the longest interval tried, in lives of the
-#: longer-lived part.
-_GRID = 600
+#: longer-lived part (of its units that fail).
+_GRID = 700
 _LIVES = 4.0
 #: The shortest interval tried, as a share of the shorter life.
-_SHORTEST = 1e-3
+_SHORTEST = 1e-4
 
 
 def _part_rate(part, period) -> np.ndarray:
@@ -53,12 +57,6 @@ def _part_rate(part, period) -> np.ndarray:
         part.failures(period.ravel()).expected_failures, dtype=float
     ).reshape(period.shape)
     return (part.cp + part.cu * failures) / period
-
-
-def _mean(part) -> float:
-    from repyability.rbd._model_utils import model_mean
-
-    return float(model_mean(part.reliability))
 
 
 def _check_part(part, name: str) -> None:
@@ -270,7 +268,9 @@ def optimal_layered_visits(
     ratios = checks.whole_number(max_ratio, "max_ratio")
     if deep is None or light is None:
         ratios = 1  # one layer: its depth is the visit's
-    lives = [_mean(p) for p in (light, deep) if p is not None]
+    from repyability.maintenance._options import _scale
+
+    lives = [_scale(p) for p in (light, deep) if p is not None]
     longest, shortest = max(lives), min(lives)
     top = _LIVES * longest
     choices = []
@@ -287,8 +287,8 @@ def optimal_layered_visits(
             math.inf,
             best.cost_rate,
             0.0,
-            0.0 if light is None else light.cu / _mean(light),
-            0.0 if deep is None else deep.cu / _mean(deep),
+            0.0 if light is None else light._run_to_failure_rate(),
+            0.0 if deep is None else deep._run_to_failure_rate(),
             choices,
         )
     visits, light_rate, deep_rate = _split(
@@ -308,7 +308,9 @@ def optimal_layered_visits(
 
 def _run_to_failure(light, deep) -> float:
     """The cost a unit of time with no visits: each layer's failures."""
-    return float(sum(p.cu / _mean(p) for p in (light, deep) if p is not None))
+    return float(
+        sum(p._run_to_failure_rate() for p in (light, deep) if p is not None)
+    )
 
 
 def _best_interval(light, deep, ratio, visit_cost, top, bottom):
@@ -321,9 +323,7 @@ def _best_interval(light, deep, ratio, visit_cost, top, bottom):
     if deep is not None:
         rate = rate + _part_rate(deep, ratio * grid)
     i = int(np.nanargmin(rate))
-    if i == len(grid) - 1:
-        return math.inf, _run_to_failure(light, deep)
-    low, high = grid[max(i - 1, 0)], grid[i + 1]
+    low, high = grid[max(i - 1, 0)], grid[min(i + 1, _GRID - 1)]
 
     def total(interval: float) -> float:
         return sum(_split(light, deep, interval, ratio, visit_cost))
@@ -334,6 +334,8 @@ def _best_interval(light, deep, ratio, visit_cost, top, bottom):
         method="bounded",
         options={"xatol": 1e-10 * high},
     )
-    if refined.fun <= rate[i]:
-        return float(refined.x), float(refined.fun)
-    return float(grid[i]), float(rate[i])
+    least, best = min((rate[i], grid[i]), (refined.fun, refined.x))
+    never = _run_to_failure(light, deep)
+    if not least < never * (1.0 - 1e-6):
+        return math.inf, never
+    return float(best), float(least)
