@@ -1452,7 +1452,7 @@ def for_ever_from_a_day(rng):
     )
     done = math.exp(-rate * first) / -math.expm1(-rate * gap)
     ask = functools.cache(lambda: task.long_run_value(start, discount))
-    said = "Task.long_run_value, days apart, "
+    said = "Task.long_run_value days apart, "
     yield Answer(said + "npv", lambda: ask().npv, price * done)
     yield Answer(said + "eac", lambda: ask().eac, price * done * rate * 365.25)
     dead = float(rng.uniform(0.01, 0.1))
