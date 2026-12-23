@@ -74,7 +74,7 @@ from repyability.schedule._task import (
     _describe_limits,
     _done_at,
     _Due,
-    _forecast_ends,
+    _forecast_covers,
     _limit_from_dict,
     _limits_to_dict,
     _midnight,
@@ -1715,7 +1715,7 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
         "is assumed done on the date these rules put it.",
     ]
     every = [k for p in strategy.packages for k in p._clock()._limits()]
-    out += _forecast_ends(every, end, usage)
+    out += _forecast_covers(every, start, end, usage)
     for p in strategy.packages:
         kinds = p._clock()._limits()
         resets = [k.resets for k in kinds]

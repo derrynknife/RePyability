@@ -482,6 +482,9 @@ class _BoundUsage:
 
     def after(self, done, due):
         f = self.forecast
+        # (Done before the forecast starts, on the day it starts partway
+        # through for one: the meter is known from there.)
+        done = max(done, f.start.replace(tzinfo=None))
         try:
             reading = f.at(done)[self.meter]
         except ValueError:

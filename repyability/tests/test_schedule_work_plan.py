@@ -1,18 +1,25 @@
 """The work plan of several assets, each on its own duty (UC-101 of
-``repyability/schedule/README.md``), and what is said where a usage
-forecast ends before the dates asked for."""
+``repyability/schedule/README.md``), a usage forecast from partway through
+a day, and what is said where one starts after the dates asked for or ends
+before them."""
+
+from datetime import date
 
 import pytest
+from surpyval import Weibull
 
+from repyability import NonRepairable
 from repyability.schedule import (
     Continuous,
     DutyPlan,
     Package,
     Recurrence,
+    Replaces,
     Shifts,
     Strategy,
     Task,
     Usage,
+    failures_by_period,
     work_by_period,
 )
 
@@ -161,6 +168,93 @@ def test_a_forecast_that_ends_before_the_dates_do_is_said(tasks, usage):
     for end, said in (("2027-06-30", False), ("2027-09-30", True)):
         plan = Strategy([package]).visits(START, end, usage[pump.name])
         assert (SAID in plan.notes) is said
+
+
+# ------------------------------------ a forecast that starts mid-day, or late
+
+DAYTIME = DutyPlan(Shifts("Mon-Fri", "07:00", "17:00"))
+
+
+def test_a_forecast_from_partway_through_a_day():
+    # 1,000 h at 08:00 on Monday 4 January, and a service overdue since
+    # 950: done that day, the next is at 1,250 h. Nine hours are left of
+    # that Monday, so 1,249 h is five weeks' end, Friday 5 February, and
+    # 1,250 h the Monday after, at 08:00; then every fifth Monday.
+    usage = DAYTIME.forecast(
+        "2027-01-04 08:00", "2027-07-01", readings={"hours": 1_000.0}
+    )
+    dates = ["02-08", "03-15", "04-19", "05-24", "06-28"]
+    service = Task("Service", every=Usage(250), last_done_reading=700.0)
+    due = service.due("2027-01-04", "2027-06-30", usage=usage)
+    assert due.overdue and due.done[0] == date(2027, 1, 4)
+    assert [f"{d:%m-%d}" for d in due.dates[1:]] == dates
+    assert due.readings[1:] == (1_250.0, 1_500.0, 1_750.0, 2_000.0, 2_250.0)
+    assert len(due.notes) == 1 and "Overdue" in due.notes[0]
+    # The same where the calendar sets the first day's.
+    service = Task(
+        "Service",
+        every=Usage(250),
+        also=Recurrence.every(3, "months", "2026-10-04"),
+        last_done_reading=900.0,
+    )
+    due = service.due("2027-01-04", "2027-06-30", usage=usage)
+    assert not due.overdue and due.limits[:2] == ("also", "every")
+    assert [f"{d:%m-%d}" for d in due.dates] == ["01-04", *dates]
+    # And in a strategy.
+    package = Package("Service", every=Usage(250), last_done_reading=700.0)
+    plan = Strategy([package]).visits("2027-01-04", "2027-06-30", usage)
+    assert [f"{v.due:%m-%d}" for v in plan.visits["Service"][1:]] == dates
+
+
+def test_a_part_replaced_when_a_service_overdue_at_08_00_is_done():
+    # The part's clock runs the same hours from the forecast's start,
+    # whatever the time of day: read at 08:00 an hour into the shift, or at
+    # 07:00 with an hour less to come.
+    part = NonRepairable(
+        Weibull.from_params([400.0, 3.0]), planned_cost=100, unplanned_cost=900
+    )
+    service = Task("Service", every=Usage(250), last_done_reading=700.0)
+    totals = []
+    for start, end in (
+        ("2027-01-04 08:00", "2027-07-01"),
+        ("2027-01-04 07:00", "2027-06-30 16:00"),
+    ):
+        usage = DAYTIME.forecast(start, end, readings={"hours": 1_000.0})
+        result = failures_by_period(
+            Replaces(part), usage, "month", task=service, age=300.0
+        )
+        assert result.expected_planned.sum() == pytest.approx(6.0)
+        totals.append(result.expected_failures.sum())
+    assert totals[0] == pytest.approx(totals[1], rel=1e-9)
+
+
+def test_a_forecast_that_starts_after_the_dates_do_is_said():
+    usage = DAYTIME.forecast(
+        "2027-02-01", "2027-07-01", readings={"hours": 1_000.0}
+    )
+    said = (
+        "The usage forecast starts at 2027-02-01 00:00, after 2027-01-04: "
+        "what the meters read before that is not known, and what is done "
+        "before it counts on from the readings there. Forecast from "
+        "2027-01-04 to know them."
+    )
+    service = Task("Service", every=Usage(250), last_done_reading=700.0)
+    due = service.due("2027-01-04", "2027-06-30", usage=usage)
+    assert [str(d) for d in due.done] == [
+        "2027-01-04",
+        "2027-03-05",
+        "2027-04-09",
+        "2027-05-14",
+        "2027-06-18",
+    ]
+    assert due.notes[1:] == (said,)
+    work = work_by_period(
+        [service], "month", "2027-01-04", "2027-06-30", usage=usage
+    )
+    assert f"Service: {said}" in work.notes
+    package = Package("Service", every=Usage(250), last_done_reading=700.0)
+    plan = Strategy([package]).visits("2027-01-04", "2027-06-30", usage)
+    assert said in plan.notes
 
 
 def test_a_forecast_to_the_last_date_ends_as_that_day_starts():

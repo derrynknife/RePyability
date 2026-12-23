@@ -93,11 +93,12 @@ def days_of(rng, ends):
         rule = Recurrence.every(n, "days", date(k), **ends)
         return rule, lambda day: day >= k and (day - k) % n == 0
     if kind == "worked":
-        n, k = rng.randint(4, 20), rng.randint(-20, 20)
+        n, k = rng.randint(4, 20), working_days_on(rng.randint(-20, 16), 1)
         rule = Recurrence.every(n, "working days", date(k), **ends)
-        days = set(range(k, k + 1) if worked(k) else ())
-        while (k := working_days_on(k, n)) < DAYS:
+        days = set()
+        while k < DAYS:
             days.add(k)
+            k = working_days_on(k, n)
         return rule, lambda day: day in days
     w, n = rng.randrange(7), rng.randint(1, 4)
     if kind == "nth":
@@ -239,12 +240,16 @@ class Duty:
             season=season if len(season) < 12 else None,
             utilisation=self.weight,
         )
+        # The meters are read at midnight, or partway through the first day.
+        self.read = rng.choice([0, 0, rng.randrange(DAY)])
         self.forecast = self.plan.forecast(
-            START,
+            moment(self.read),
             moment(END),
             readings={m: READINGS[m] for m in self.plan.meters()},
         )
-        self.starts[0] = 0.0  # one as the meters are read is in the reading
+        self.hours[: self.read] = 0.0
+        # (A start just as they are read is in the reading.)
+        self.starts[: self.read + 1] = 0.0
 
     def part(self, rng, mine, season):
         """A part over the minutes that are ``mine``."""
@@ -303,6 +308,8 @@ class Meter:
         k = int(np.searchsorted(self.reading, x - 1e-7))
         if k > END:
             return None
+        if k == 0:
+            return -1  # before the first day: overdue
         if self.jumps:
             return k - 1
         a, b = self.reading[k - 1 : k + 1]
@@ -364,7 +371,8 @@ def walk(limits, visits):
     """Each time the task falls due: the day, the day it is done, the limit
     that set it and when. The first limit reached does (at one moment, the
     first given). It is done then, or at the start of the day of the first
-    visit after that day; with no visit left it is not done."""
+    visit after that day; with no visit left it is not done. One due before
+    the first day is done at its start."""
     out = []
     while True:
         reached = [(limit.next(), k) for k, limit in enumerate(limits)]
@@ -373,7 +381,9 @@ def walk(limits, visits):
             return out
         t, k = min(reached)
         day = on = int(t // DAY)
-        if visits is not None:
+        if day < 0:
+            on = 0
+        elif visits is not None:
             on = next((v for v in visits if v >= day), DAYS)
         if on >= DAYS:
             return out
@@ -387,12 +397,13 @@ def task(rng, meters):
     resets = rng.choice([None, True, False])
     counts_on = resets is not False
     given, limits = [], []
-    # Last done at a reading of each meter, or never (each limit by use
-    # then has a first reading of its own).
+    # Last done at a reading of each meter, some overdue since, or never
+    # (each limit by use then has a first reading of its own).
     never = rng.random() < 0.35
+    late = rng.choice([1, 1, 8, 8])
     since = {
-        "hours": round(rng.uniform(0, 90), 2),
-        "starts": rng.randint(0, 6),
+        "hours": round(rng.uniform(0, 90 * late), 2),
+        "starts": rng.randint(0, 6 * late),
     }
     used = {}
     for _ in range(rng.choice([1, 2, 2, 3, 4])):
@@ -414,7 +425,7 @@ def task(rng, meters):
         more = rng.randint(1, 40)
         if name == "hours":
             more = round(rng.uniform(4, 900), 1) + 0.037
-        base, every, first = READINGS[name], since[name] + more, None
+        base, every, first = READINGS[name], since[name] / late + more, None
         if never:
             first, every = base + more, every + rng.randint(0, 200)
         given.append(Usage(every, name, first=first))
@@ -439,14 +450,15 @@ def task(rng, meters):
 @pytest.mark.parametrize("seed", range(4))
 def test_random_tasks_on_random_duties(seed):
     rng = random.Random(seed)
-    count = 0
+    count = late = 0
     for _ in range(60):
         duty = Duty(rng)
         meters = {}
         for name in duty.plan.meters():
             added = getattr(duty, name)
             meters[name] = Meter(READINGS[name], added, name == "starts")
-            for minute in [END, *(rng.randrange(END) for _ in range(12))]:
+            asked = [rng.randrange(duty.read, END) for _ in range(12)]
+            for minute in [duty.read, END, *asked]:
                 got = duty.forecast.at(moment(minute))[name]
                 assert got == pytest.approx(meters[name].at(minute), abs=1e-6)
         if duty.weight < 1.0:
@@ -460,7 +472,10 @@ def test_random_tasks_on_random_duties(seed):
                 (str(day), str(on), key)
                 for day, on, key in zip(due.dates, due.done, due.limits)
             ] == [(date(day), date(on), keys[k]) for day, on, k, _ in want]
+            assert due.overdue == any(t < 0 for *_, t in want)
             for got, (_, _, _, t) in zip(due.moments, want):
-                assert abs(got - moment(float(t))) < timedelta(seconds=1)
+                if t >= 0:
+                    assert abs(got - moment(float(t))) < timedelta(seconds=1)
             count += due.count
-    assert count > 1_000
+            late += due.overdue
+    assert count > 1_000 and late > 10

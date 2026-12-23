@@ -140,6 +140,16 @@ release between minors that only adds (0.19.1).
 - A duty plan whose outage ends exactly as one part hands over to another,
   inside a run of the second, left that start out of `"starts"`: the
   equipment comes back from the outage then. Its hours were right.
+- **A task by use lost its later dates where its usage forecast starts
+  partway through a day.** Whatever is done on the first day before the
+  forecast starts (an overdue task is, and so is what falls due by the
+  calendar that day) had no reading to count on from, and no date by use
+  came after it, with no word: a service overdue by 50 hours on a forecast
+  from 08:00 was done once in six months, not six times. `Task.due`,
+  `work_by_period`, `Strategy.visits`, `failures_by_period` and
+  `task_value` count on from the reading as the forecast starts. A forecast
+  that starts on a later day than the dates asked for does so too, and the
+  `notes` say so.
 - `Task.due` and `work_by_period` left out, with no word, what falls due
   after the last visit of a task done at visits on given dates. Their
   `notes` now say so, and `TaskDue.unvisited` is the first such date.

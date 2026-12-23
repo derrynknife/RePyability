@@ -302,20 +302,32 @@ def _rules(limits: Sequence[Any]) -> List[Recurrence]:
     return [k.rule for k in limits if isinstance(k, _CalendarLimit)]
 
 
-def _forecast_ends(limits: Sequence[Any], end: date, usage) -> List[str]:
-    """The note on a usage forecast that ends before a period through
-    ``end`` does, where a limit goes by it."""
+def _forecast_covers(
+    limits: Sequence[Any], start: date, end: date, usage
+) -> List[str]:
+    """The notes on a usage forecast that starts after the period from
+    ``start`` to ``end`` does, or ends before it, where a limit goes by
+    it."""
     if usage is None or not any(k.meter for k in limits):
         return []
+    out = []
+    first = usage.start.replace(tzinfo=None)
+    if first.date() > start:
+        out.append(
+            f"The usage forecast starts at {first:%Y-%m-%d %H:%M}, after "
+            f"{start}: what the meters read before that is not known, and "
+            "what is done before it counts on from the readings there. "
+            f"Forecast from {start} to know them."
+        )
     over = _midnight(end) + timedelta(days=1)
     last = usage.end.replace(tzinfo=None)
-    if last >= over:
-        return []
-    return [
-        f"The usage forecast ends at {last:%Y-%m-%d %H:%M}, before {end} is "
-        "over: what falls due by use after that is not counted. Forecast to "
-        f"{over.date()} to count it."
-    ]
+    if last < over:
+        out.append(
+            f"The usage forecast ends at {last:%Y-%m-%d %H:%M}, before {end} "
+            "is over: what falls due by use after that is not counted. "
+            f"Forecast to {over.date()} to count it."
+        )
+    return out
 
 
 def _visits_end(visits: Optional[Recurrence], due: Optional[date]):
@@ -870,7 +882,7 @@ class Task:
                 "in the period."
             )
         count = len(dates)
-        notes = _forecast_ends(kinds, end, context.get("usage"))
+        notes = _forecast_covers(kinds, start, end, context.get("usage"))
         notes += _visits_end(self.visits, unvisited)
         notes += self._notes(start, end)
         other = "the other limit" if len(kinds) < 3 else "another limit"
@@ -1376,7 +1388,9 @@ def work_by_period(
     for task in tasks:
         due = task.due(start, end, usage=forecasts[task.name])
         for note in (
-            *_forecast_ends(task._limits(), end, forecasts[task.name]),
+            *_forecast_covers(
+                task._limits(), start, end, forecasts[task.name]
+            ),
             *_visits_end(task.visits, due.unvisited),
         ):
             left_out.setdefault(note, []).append(task.name)
