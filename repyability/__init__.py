@@ -137,6 +137,7 @@ from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.phased_mission import PhasedMission
+from repyability.rbd.programme import MissionProgramme, ProgrammeTask
 from repyability.rbd.rbd import RBD
 from repyability.rbd.redundancy_allocation import ComponentOption
 from repyability.rbd.regression_node import RegressionNode, covariate_count
@@ -186,6 +187,8 @@ from repyability.rbd.results import (
     PlanRobustness,
     PlanVsActual,
     PrimeImplicant,
+    ProgrammeResult,
+    ProgrammeSpares,
     RankedCutSet,
     RateBreakdown,
     RedundancyAllocation,
@@ -258,6 +261,10 @@ __all__ = [
     "CampaignMissions",
     "CampaignFailures",
     "CampaignStates",
+    "MissionProgramme",
+    "ProgrammeTask",
+    "ProgrammeSpares",
+    "ProgrammeResult",
     "Network",
     # Component models
     "NonRepairable",
