@@ -153,3 +153,21 @@ def test_a_solver_that_takes_no_dead_units_refuses_these():
         < blocks(surv.Normal.from_params([100.0, 10.0])).mean_availability()
         < 1.0
     )
+
+
+def test_a_sharded_run_is_the_whole_run():
+    # A shard's system is saved, and must load as the system it is.
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params(
+                    [100.0, 2.0], gamma=-30.0
+                ),
+                "repairability": surv.Normal.from_params([2.0, 1.0]),
+            }
+        },
+    )
+    alone = rbd.availability(500.0, mc_samples=40, seed=3)
+    shared = rbd.availability(500.0, mc_samples=40, seed=3, shard_map=map)
+    np.testing.assert_array_equal(alone.uptimes, shared.uptimes)
