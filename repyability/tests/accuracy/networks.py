@@ -14,7 +14,6 @@ from repyability import Network
 from repyability.tests.accuracy import diagrams, repairable, systems
 from repyability.tests.accuracy.diagrams import (
     drawn_shares,
-    rows,
     simulated,
     times_for,
 )
@@ -418,13 +417,14 @@ def flows(said, ask, chances, demand):
     """What a ``CapacityDistribution`` says, from the chance of each
     amount."""
     found = functools.cache(ask)
-    yield Answer(
-        said + " probabilities",
-        rows(
-            chances, lambda: dict(zip(found().levels, found().probabilities))
-        ),
-        [*chances.values()],
-    )
+
+    def each():
+        """The chance of each level: one that it leaves out has none."""
+        given = dict(zip(found().levels, found().probabilities))
+        none = np.zeros_like(found().probabilities[0])
+        return [given.get(level, none) for level in chances]
+
+    yield Answer(said + " probabilities", each, [*chances.values()])
     yield Answer(
         said + " meets",
         lambda: found().meets(demand),

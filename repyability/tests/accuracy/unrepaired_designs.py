@@ -2,6 +2,7 @@
 be, and how many of each to fit. A design is right when what it is worth,
 worked out here, is that of the best there is."""
 
+import functools
 import itertools
 import math
 
@@ -11,7 +12,7 @@ from surpyval import FixedEventProbability
 
 from repyability import BetaFactor, CCFGroup, ComponentOption
 from repyability.tests.accuracy.diagrams import SAID, built, models
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
     Counted,
     Diagram,
@@ -472,6 +473,65 @@ def how_good_and_many(rng):
         SAID + "allocate_reliability_redundancy reliability",
         lambda: chosen().reliability,
         1 - best,
+    )
+
+
+@problem(
+    "published: W.-C. Yeh, 'Novel General Active Reliability Redundancy "
+    "Allocation Problems and Algorithm', arXiv:2109.13659, 2021: the series "
+    "system of its Table 1, solved in its Example 1"
+)
+def five_in_series():
+    """How reliable the copies of five parts in series are to be, and how
+    many of each to fit, within a volume, a cost and a weight."""
+    given = {
+        "p1": (2.330e-5, 1, 7),
+        "p2": (1.450e-5, 2, 8),
+        "p3": (0.541e-5, 3, 8),
+        "p4": (8.050e-5, 4, 6),
+        "p5": (1.950e-5, 2, 9),
+    }
+
+    def use(part):
+        cost, volume, weight = given[part]
+        return lambda r, n: {
+            "volume": volume * n**2,
+            "cost": cost
+            * (-1000 / math.log(r)) ** 1.5
+            * (n + math.exp(n / 4)),
+            "weight": weight * n * math.exp(n / 4),
+        }
+
+    limits = {"volume": 110.0, "cost": 175.0, "weight": 200.0}
+    half = FixedEventProbability.from_params(0.5)
+    rbd = built(
+        Diagram([*given], [*zip(["s", *given], [*given, "t"])]),
+        dict.fromkeys(given, half),
+    )
+    best = functools.cache(
+        lambda: rbd.allocate_reliability_redundancy(
+            {part: use(part) for part in given},
+            budget=limits,
+            bounds=(0.7, 0.99),
+            max_units=4,
+        )
+    )
+
+    def fails():
+        """What it chose is worth, where that is within the limits."""
+        r, n = best().component_reliability, best().units
+        for limit, most in limits.items():
+            if sum(use(p)(r[p], n[p])[limit] for p in given) > most + 1e-6:
+                return math.nan
+        return 1 - math.prod(1 - (1 - r[p]) ** n[p] for p in given)
+
+    yield Answer(
+        SAID + "allocate_reliability_redundancy", fails, 1 - 0.9316823242437
+    )
+    yield Answer(
+        SAID + "allocate_reliability_redundancy units",
+        lambda: [best().units[part] for part in given],
+        [3, 2, 2, 3, 3],
     )
 
 
