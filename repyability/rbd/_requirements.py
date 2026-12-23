@@ -35,8 +35,8 @@ from repyability.rbd._hidden_life import (
 from repyability.rbd._hidden_tests import TestedUnit
 from repyability.rbd._hidden_tests import check as check_tested
 from repyability.rbd._model_utils import (
+    distribution_name,
     failure_time_scale,
-    has_density,
     is_fixed_probability,
     model_mean,
 )
@@ -868,7 +868,8 @@ def _require_tested_exact(rbd, node) -> None:
     within the interval (#159)."""
     kind = _tested_kind(rbd, node)
     component = rbd.components[node]
-    if kind == "life" and not has_density(component.reliability):
+    fixed = distribution_name(component.reliability) == "ExactEventTime"
+    if kind == "life" and fixed:
         raise NotImplementedError(
             f"Component {node!r} has hidden failures, and its life is a "
             "fixed time: the same test finds it failed every time, so its "

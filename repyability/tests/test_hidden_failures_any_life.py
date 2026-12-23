@@ -19,7 +19,7 @@ from surpyval import (
     Weibull,
 )
 
-from repyability import NodeState, RepairableRBD
+from repyability import NodeState, RepairableRBD, StandbyModel
 from repyability.rbd import _hidden_life, _intervals, routes
 from repyability.rbd._point_availability import InspectionCurve
 
@@ -581,6 +581,21 @@ def test_a_life_that_nearly_always_ends_within_a_test_settles():
         profile(model, interval, np.array([200.0])),
         rtol=1e-12,
     )
+
+
+def test_a_life_with_no_density_of_its_own():
+    # A unit and its cold spare, tested as one: their two exponential lives
+    # end to end, a gamma life of two stages.
+    spare = StandbyModel([E([1 / 200.0])] * 2, k=1)
+    same = Gamma.from_params([2.0, 1 / 200.0])
+    given, right = (
+        RepairableRBD(SINGLE, {"a": hidden(life, 50.0)})
+        for life in (spare, same)
+    )
+    for method in ("mean_unavailability", "system_failure_frequency"):
+        assert getattr(given, method)() == pytest.approx(
+            getattr(right, method)(), rel=1e-9
+        )
 
 
 # -- what stays simulated -----------------------------------------------------

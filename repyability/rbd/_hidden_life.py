@@ -42,6 +42,7 @@ import numpy as np
 
 from repyability.utils.vectors import dot
 
+from ._measures import density
 from ._model_utils import never_fails
 from ._point_availability import Atoms, _events
 from ._point_availability import knots as _model_knots
@@ -321,7 +322,7 @@ class TestedLife:
         for first in range(0, len(self.up), rows):
             m = np.arange(first, min(first + rows, len(self.up)))
             x = self.interval * m[:, None] + flat[None, :]
-            total += np.maximum(_values(self.model.df, x), 0.0).sum(axis=0)
+            total += np.nan_to_num(density(self.model, x)).sum(axis=0)
         return (total / self.cycle).reshape(phase.shape)
 
     def _integrals(self) -> Tuple[float, float]:
