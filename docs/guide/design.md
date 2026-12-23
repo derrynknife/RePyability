@@ -284,10 +284,12 @@ reports is the diagram's once the design is applied. Give one or the other,
 not both. Spares that may not start work with any number of units required.
 
 Cold standby needs lifetime models (not fixed probabilities). Its reliability
-comes from `StandbyModel`: exact for identical Exponential units, a numerical
-convolution (accurate to about 1e-6) for one unit required, and simulated
-(seeded, so reproducible) otherwise; imperfect switching needs one unit
-required (`start_probability` does not). Each cold design is evaluated this way, which is slower than active
+comes from `StandbyModel`: exact for Exponential units and numerical for
+others (see [how the survival function is
+obtained](redundancy-models.md#how-the-survival-function-is-obtained)). A
+design that has neither, three or more units required with spares that
+differ, is refused. Imperfect switching needs one unit required
+(`start_probability` does not). Each cold design is evaluated this way, which is slower than active
 copies, so give cheap cold-standby nodes a `max_units`. A node without spares
 (only the copies it requires) is the same either way, and is reported as
 active.

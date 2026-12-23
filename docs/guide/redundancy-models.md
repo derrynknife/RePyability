@@ -97,11 +97,15 @@ two probabilities).
 | Identical Exponential units, warm or hot, perfect switching and starts | Exact: hypoexponential. |
 | Hot, any units (any `k`), perfect switching and starts | Exact: `k`-out-of-`n` of the units, each working independently. |
 | Any other arrangement of Exponential units: different rates, any `k`, any dormancy, spares that may fail to switch in or start | Exact: a Markov chain of which units are left, operating or waiting, followed by uniformization (each probability, of working or of having failed, to full precision however small). A chain of more than 200 states (many different units, warm) is simulated, saying so. |
-| Cold, `k = 1` (any units) | Numerical convolution of the units' lifetimes: deterministic, and accurate to about 1e-6 (1e-5 for the steepest early-life densities, a gamma with shape 0.5 or less). A spare that may fail to start is one of life 0 with that probability. |
-| Cold, `k ≥ 2`, identical units | Numerical: each operating position runs a renewal process of the units' lives, and the arrangement fails at the `n − k + 1`-th failure in all; the counts come from the same convolution, weighted by the chance that that many spares switch in and start. |
-| Cold, `k = 2`, different units | Numerical: a recursion over the switch-ins on the time and the other operating unit's start (the newcomer starts new), accurate to about 1e-4 (1e-3 for lives with a steep start, such as a Weibull of shape below 1). |
-| Warm or hot, `k = 1` (any units) | Numerical: a recursion over the spares' switch-ins on a time grid (a spare switched in at `τ` has aged `dormancy_factor · τ`), accurate to about 1e-5. |
-| Everything else: warm with `k ≥ 2`, hot with `k ≥ 2` and spares that may fail to switch in or start, cold with `k ≥ 3` different units, each of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
+| `k = 1`, any units, any dormancy | Numerical: when each unit is called on, worked out from when the one before it was. |
+| Cold, `k ≥ 2`, spares all alike | Numerical: each operating position runs one life after another, and the arrangement fails at the `n − k + 1`-th failure in all. |
+| Cold, `k = 2`, spares that differ | Numerical: from the last spare back to the first, the chances after it is called on, given how much longer the other operating unit runs. |
+| Everything else: warm with `k ≥ 2`, hot with `k ≥ 2` and spares that may fail to switch in or start, cold with `k ≥ 3` and spares that differ, each of units not all Exponential | None: the arrangement draws lifetimes for the system's simulations, and `is_simulated` is `True`. Which spare goes where, and how much each operating unit and spare has aged, branch with the order of the failures; the refusal says so. |
+
+A numerical one gives the chance of failing and the chance of working each
+to the [accuracy standard](../accuracy.md), or warns. The first question
+takes from some hundredths of a second to a few seconds (the longest are two
+units operating with spares that differ); it is then read from a table.
 
 An arrangement with no exact or numerical survival function is simulated
 where it is used. Its `sf`, `ff`, `cs` and `mean()` raise
@@ -150,7 +154,7 @@ draws instead. A `RepeatedNode` is *n* distinct copies; for the
 [`RepeatedStandbyNode`][repyability.RepeatedStandbyNode]`(model, repeats,
 switching_probability=1.0)` is `repeats` identical units in cold standby,
 one operating at a time: the same as a `StandbyModel` of `repeats` copies of
-one model with `k = 1`, and computed by the same numerical convolution.
+one model with `k = 1`, and worked out in the same way.
 
 ```python
 RepeatedStandbyNode(pump, 2).sf(150)                            # -> 0.6342
@@ -192,10 +196,11 @@ p = RegressionNode(unit, covariates=[1.0]).sf(50)
 
 - Identical units with an **Exponential** baseline have an exact
   (hypoexponential) group lifetime. Other identical units (one baseline and
-  one load response) have a numerical one: they all age alike, so they fail
-  in the order of their exposures to failure, and a recursion over the
-  failures on a grid of exposure and time gives the lifetime's
-  distribution, to about 1e-4. Either way `is_simulated` is `False`.
+  one load response) have a numerical one, to the
+  [accuracy standard](../accuracy.md) or with a warning: they all age alike,
+  so they fail in the order of their exposures to failure, and the
+  lifetime's distribution is worked out from the last failure back to the
+  first. Either way `is_simulated` is `False`.
 - Different units have no exact or numerical survival function, and
   `is_simulated` is `True`: as for [standby](#how-the-survival-function-is-obtained),
   the group draws lifetimes for the system's simulations, its `sf`, `ff`,
