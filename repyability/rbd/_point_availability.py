@@ -3558,7 +3558,7 @@ class GridCurve:
     def breaks(self, start: float, stop: float) -> np.ndarray:
         """The times in ``[start, stop]`` at which the curve bends other
         than at its grid's points (see ``curve_breaks``): the grid's ends,
-        where it starts, and its dips'."""
+        where it starts, just after that, and its dips'."""
         parts = [np.append(self.times[[0, -1]], self.start)]
         for _, begin, _, splits in self.dips:
             parts.append(begin + np.append(0.0, splits))
@@ -3566,9 +3566,17 @@ class GridCurve:
         if self.early is not None:
             # Its ends are in its breaks.
             begin = self.start
-            parts.append(
-                begin + self.early.breaks(start - begin, stop - begin)
-            )
+            own = self.early.breaks(start - begin, stop - begin)
+            # (No nearer its start than a piece's points are told apart.)
+            apart = own > 8.0 * np.spacing(begin)
+            parts.append(begin + own[(own <= 0.0) | apart])
+        else:
+            # Closing in on where its life starts, as far as a new unit
+            # still likely fails nearer (at a rate with no bound: two such
+            # units started together take their system down there).
+            near = self.times[1] * 2.0 ** -np.arange(48.0, 0.0, -1.0)
+            failed = self.first_failures(np.append(0.0, near))
+            parts.append(near[failed[1:] - failed[0] > 1e-6])
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop)]
 
