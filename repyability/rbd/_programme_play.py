@@ -300,8 +300,7 @@ class Programmes:
         )
         # What draws a unit's life, a repair's time and a task's.
         self.lives = [
-            sampler(self.mission._lives[node].at(0))
-            for node in self.nodes
+            sampler(self.mission._lives[node].at(0)) for node in self.nodes
         ]
         self.repairs = [_time(programme.repair_time[n]) for n in self.nodes]
         self.works = [_time(task.duration) for task in self.tasks]
