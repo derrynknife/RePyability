@@ -548,6 +548,16 @@ release between minors that only adds (0.19.1).
   the work costs is in the rest of the plan. `Timeline.to_dict()` gives it too
   (its time, cause and whether it was planned, after the others), so that a log
   sent as data says the same.
+- **A plan's value kept current (UC-132).** `RepairableRBD.value_now(history,
+  now, horizon)` takes what has happened since a plan began, as a list of
+  `PlanEvent`s (failures, repairs over, planned replacements done, moved or
+  left out, ages read, money paid), and gives what the plan is worth now: what
+  has been spent and earned, and what the rest is expected to be worth from how
+  the components are now. Each event has a line with its effect on the value,
+  and so has the time in between; together they add up to the whole change
+  since the plan (`ValueNow`, `ValueChange`). It is worked out as
+  `expected_npv` is, with no simulation. `UnitPlan.value_now` is one unit's,
+  and `value_plan` takes `"value_now"` with its `"history"`.
 
 ### Changed
 
