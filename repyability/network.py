@@ -186,6 +186,11 @@ _FAIL, _WORK = 0, 1
 # are joined, and that they are parted.
 _JOINED, _PARTED = (0.0, 1.0), (1.0, 0.0)
 
+#: The version of a saved network with a node's capacity, which a reader of
+#: the first form takes a link's alone from. Any other saves as it always
+#: has, with no version.
+NODE_CAPACITY_VERSION = 2
+
 #: The keys a repaired element's spec may have: its life, its repair and,
 #: for a hidden failure found by periodic tests, its tests.
 ELEMENT_SPEC_KEYS = ("reliability", "repairability", "inspection")
@@ -4802,7 +4807,8 @@ class Network:
             (``"Network"``), the terminals, and the links (each its name,
             the two nodes it joins and its model, serialised as a diagram's
             node models are: surpyval's in surpyval's own format, so a
-            fit's covariance round-trips) and the failing nodes.
+            fit's covariance round-trips) and the failing nodes. One with a
+            node's capacity is version 2 of the form.
 
         Raises
         ------
@@ -4831,7 +4837,7 @@ class Network:
                 return {"component": _serialise_component(model)}
             return {"model": serialise_model(model)}
 
-        capacity = (
+        capacity: Dict[str, Any] = (
             {
                 "capacity": [
                     {
@@ -4844,6 +4850,8 @@ class Network:
             if self.capacity
             else {}
         )
+        if any(name not in self.links for name in self.capacity or ()):
+            capacity["version"] = NODE_CAPACITY_VERSION
         return {
             "repyability_version": __version__,
             "type": "Network",
@@ -4887,8 +4895,9 @@ class Network:
         Raises
         ------
         ValueError
-            If ``d`` is not a network's dict, a model kind is unknown, or
-            the constructor rejects the stored inputs.
+            If ``d`` is not a network's dict, or is of a version a later
+            release saves, a model kind is unknown, or the constructor
+            rejects the stored inputs.
 
         Examples
         --------
@@ -4913,6 +4922,12 @@ class Network:
 
         if d.get("type") != "Network":
             raise ValueError(f"Not a network: type {d.get('type')!r}.")
+        version = d.get("version", 1)
+        if not isinstance(version, int) or version > NODE_CAPACITY_VERSION:
+            raise ValueError(
+                "This network was saved by a later version (format "
+                f"{version!r}); upgrade RePyability to read it."
+            )
         links = {
             _node_name(e["link"]): (
                 _node_name(e["nodes"][0]),

@@ -78,7 +78,8 @@ does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under
-`"type": "Network"`. An `EventTree` saves its initiating event, its
+`"type": "Network"` (one with a node's capacity is version 2 of the form,
+which RePyability 0.22 and earlier do not read). An `EventTree` saves its initiating event, its
 headings (each fault tree as a `FaultTree` saves), its paths with their
 outcomes, the outcomes' consequences and the uncertainty it was given (with
 either of these two as version 2 of the form, which RePyability 0.22 and
