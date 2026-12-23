@@ -658,6 +658,28 @@ def a_unit_of_a_life_of_its_own():
 # The ends of the range.
 
 
+@problem(HOW)
+def planned_work_that_takes_minutes():
+    """A unit replaced every 400 hours, in 3 minutes on average, whose
+    repairs take 200 hours: the little of its downtime that is planned,
+    measured by itself."""
+    unit = Unit(
+        Stages(((1.0, 2, 2 / 900),)),
+        steady(1 / 200),
+        replaced=(400, steady(20.0)),
+    )
+    diagram = Diagram([Alone("a", unit)], ONE)
+    times = np.array([401, 1000, 5000])
+    at = diagram.chain().follow(times, schedule=diagram.schedule(5000))
+    yield Answer(
+        SAID + "expected_events system_planned_downtime",
+        lambda: diagram.rbd()
+        .expected_events(times.astype(float))
+        .system_planned_downtime,
+        at.count("planned downtime"),
+    )
+
+
 @problem("closed form: one unit's life, then its repair")
 def soon_after_a_guaranteed_life():
     """Units guaranteed for 900 hours that then fail every 1,000, and are
