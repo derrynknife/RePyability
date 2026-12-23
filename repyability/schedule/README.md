@@ -145,6 +145,9 @@ another site's calendar with other plans.
 | UC-190 | The first overhaul at 5,000 hours, then every 1,000, four in all; a first visit on an agreed date, then the first Monday of each month | **Built**: `Task(first_due=)` and `Package(first_due=)`, `count=` on a rule, `until=` on `Usage` |
 | UC-191 | 500 hours or 6 months, whichever comes last | **Built**: `which="last"` |
 | UC-192 | The 15th, or the nearest working day | **Built**: `Recurrence(moved="nearest")` |
+| UC-193 | Every 100 hours, 10 early to 30 late: what does the next one count from? And by law, whenever it was done? | **Built**: `Task(tolerance=)` by days, use or a share, `resets="window"` and `"due"` |
+| UC-194 | A 250-hour check, 60 hours either side, and the service that covers it | **Built**: `Package(window=Usage(60, "hours"))` |
+| UC-195 | Never more than 600 hours or 13 months since the last | **Built**: `limit=` on `Task` and `Package`, `past_limit` |
 
 ## Use cases
 
@@ -3483,8 +3486,8 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   another date: at that date's start), a keeping one from the due
   reading to the next multiple.
 - **Decisions:**
-  - Windows stay in whole days, on the calendar, for a limit by use too
-    (windows in operating hours are not built).
+  - A window in whole days stays on the calendar, for a limit by use too (one
+    in operating hours is UC-194).
   - The reading is the forecast's at the moment the visit is taken as
     done, so a visit covered on a later day counts from that day's
     start: 1,267 h on 1 July, not the 1,250 h it fell due at.
@@ -3781,6 +3784,106 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   excluded days, the earlier is no further from the run's start.
 - **Checks:** `test_schedule_recurrence.py`'s random rules against a search
   of every day, and the dates above.
+
+### UC-193: "The grease is due every 100 hours, 10 early to 30 late, and doing it early should not cost us hours. The yearly inspection is the law's: late or not, it is due on 1 June."
+
+- **Status:** built: `tolerance=` on `Task` (and `window=` on `Package`)
+  takes whole days, an amount of use (`Usage(30, "hours")`) or a share of the
+  interval (`"10%"`), early and late given apart, and each limit's own;
+  `resets="window"` and `resets="due"`; `last_due=` and `last_due_reading=`.
+- **Who asks:** a planner whose work is allowed a window: a maker's hours, an
+  operator's approved programme, an inspection required by law.
+- **What they know:** the interval, the window, when it was last done and when
+  it had been due then.
+- **The answer, by hand.** Every 100 h, 10 h early to 30 h late, due at 100 h.
+  Inside its window the next counts from where it was due, and outside it from
+  where it was done:
+
+  | Done at | In its window (90 to 130 h)? | `resets="window"` | `resets="due"` |
+  |---|---|---|---|
+  | 80 h | too early | 80 + 100 = **180** | **180** |
+  | 95 h | yes | 100 + 100 = **200** | **200** |
+  | 130 h | yes, just | **200** | **200** |
+  | 135 h | too late | 135 + 100 = **235** | 100 + 100 = **200** |
+
+  *The yearly inspection*, due 1 June 2027, 30 days early to none late, by law
+  (`"due"`): done 15 May (17 days early), next **1 June 2028**; done 1 July,
+  next **1 June 2028** too; done 1 March, 92 days early and so too early, next
+  **1 March 2028**.
+
+  *A share* is worked out and rounded down to a whole unit: 10% of 500 h is
+  **50 h**; 15% of 250 h is 37.5, so **37 h**; 10% of the six months to 1 July
+  2027 (181 days) is **18 days**.
+
+  *Two limits*, 250 h or 6 months, due by the hours at 1,250 h, with windows of
+  25 h and 14 days, done at 1,240 h on 1 June: the hours were in their window,
+  so they are next due at 1,500; the months were due on 1 July, 30 days on, so
+  they count from the day: 1 December.
+- **How it is solved:** each limit has the due point it was coming to, and its
+  own window. When the work is done, a limit whose window holds it goes on to
+  its next point as one that keeps its dates does; any other counts again.
+  Under `"due"` a limit done late keeps its points too: the first of them
+  after the work was done. A window by use is read on the meter, one by the
+  calendar in whole days.
+- **Decisions:**
+  - One value is either side; a pair is early and late. A plain number of days
+    in `tolerance=` was the days late alone, and still gives what it did: a
+    forecast does nothing early.
+  - An amount of use is of the meter its limit goes by, and is refused for
+    any other limit: give each its own, `{"every": Usage(25, "hours"),
+    "also": 14}`, by the names the results use.
+  - A share of a calendar interval is of the days in the interval that ends on
+    the due date. Given dates, given readings and working days have none, and
+    are refused.
+  - The last time has to be judged as well, so with `resets="window"` or
+    `"due"` a task that has been done says what it was due at then
+    (`last_due=` for a calendar's limit, `last_due_reading=` for a meter's):
+    refused without, as counting from when it was done would be a guess. A
+    limit whose own is not given counts from when the work was done.
+- **Checks:** `test_schedule_windows.py`: the table and the dates above; the
+  walked tasks and packages, windows and all.
+
+### UC-194: "The 250-hour check is due at 1,950 hours, 60 either side. The 1,000-hour service at 2,010 does the same work. Does it count?"
+
+- **Status:** built: `Package(window=Usage(60, "hours"))`.
+- **Who asks:** UC-91's planner, with packages that go by one meter, where a
+  window in days is too wide in a busy week and too narrow in a quiet one.
+- **The answer, by hand:** 1,950 + 60 = 2,010: the service at 2,010 h covers
+  it. Counting again from there, the check is next due at **2,260 h**; keeping
+  its own (`resets=False`), at **2,200 h**; and as it was in its window,
+  `resets="window"` gives 2,200 too. The service at 2,040 h is 90 h on, and
+  **does not cover it**: the check is held at 1,950 h.
+- **How it is solved:** UC-91's rules, with the visits of the covering (or
+  joined, or needed) package read on the check's own meter when each is done:
+  a service by use, at its reading; a visit by the calendar, at the start of
+  its day. What follows counts from that reading, exactly.
+- **Checks:** `test_schedule_windows.py`; walked packages, by day and by
+  reading.
+
+### UC-195: "Never more than 600 hours or 13 months since the last one."
+
+- **Status:** built: `limit=` on `Task` and `Package`: days, `(13, "months")`,
+  an amount of use, or a list of them.
+- **Who asks:** a planner with an interval to plan by and a limit that may not
+  be passed: a warranty, a regulator, a lubricant's life.
+- **The answer, by hand:** every 500 h, limit 600 h, last done at 1,000 h: due
+  at 1,500. Waiting for a shutdown that comes at 1,590 h it is **late, not past
+  its limit**; at 1,620 h it is **past it** (620 h since the last). With an
+  overhaul at 1,620 h that would cover it in a window of 150 h, the limit comes
+  first: it is **held at 1,500 h**, not covered.
+- **How it is solved:** each time it is done, what has passed since the time
+  before is compared with the limit, in dates or on the meter. Where several
+  rules meet, they apply in this order: its limit, a shutdown it needs, a visit
+  that covers it, one it joins, its own date, and the move off an excluded day
+  (which is the rule's own, so a visit placed at a stop goes there whatever the
+  day).
+- **Decisions:** the limit never brings a visit forward, as no one asked for
+  that: it stops a link from carrying one past it, and reports one that is
+  (`past_limit`), which `on_time` and `late` do not. One that is past it when
+  the period starts is done at the start, not left for a stop later in its
+  window. Work never done has no last time, and so no limit, but where its last
+  reading is given as 0.
+- **Checks:** `test_schedule_windows.py`; the walked packages.
 
 ## Candidates
 

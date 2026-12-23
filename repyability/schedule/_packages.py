@@ -58,6 +58,7 @@ from typing import (
     Union,
 )
 
+from repyability.schedule import _windows
 from repyability.schedule._meters import year_start_month
 from repyability.schedule._recurrence import (
     LATEST,
@@ -75,14 +76,15 @@ from repyability.schedule._task import (
     _Clock,
     _describe_limits,
     _done_at,
-    _Due,
     _forecast_covers,
+    _later_from_dict,
     _limit_from_dict,
     _limits_to_dict,
     _periods,
     _rules,
     _when_last_done,
 )
+from repyability.schedule._windows import _Done, _Due
 
 #: How the hours out of use of visits at one stop combine.
 DOWNTIME = ("longest", "sum")
@@ -96,6 +98,9 @@ _CLOCK = (
     "resets",
     "last_done",
     "last_done_reading",
+    "last_due",
+    "last_due_reading",
+    "limit",
 )
 
 #: The statuses of a visit that is done (its tasks done at its date).
@@ -159,7 +164,8 @@ def _whole_days(value, name: str, low: int = 0) -> int:
 
 
 def _window(value) -> Tuple[int, int]:
-    """The whole days early and late a visit may move."""
+    """The whole days early and late a task may be done (a ``TaskChoice``'s
+    ``window``)."""
     if (
         not isinstance(value, (list, tuple))
         or len(value) != 2
@@ -399,13 +405,19 @@ class Package:
         The hours the asset is out of use at each visit, at least 0,
         before those of its tasks that have a ``downtime`` of their own
         (to shut it down and make it safe, say); None when not given.
-    window : (int, int), optional
-        How many whole days early and late a visit may move to meet
-        another package's, by default ``(0, 0)``: the same day only.
-    resets : bool, optional
+    window : tuple, int, Usage, str or dict, optional
+        How far early and late a visit may move to meet another package's, by
+        default ``(0, 0)``: the same day only. Whole days, an amount of use
+        (``Usage(60, "hours")``) or a share of the interval (``"10%"``); one
+        value is either side; as a ``Task``'s ``tolerance``.
+    limit : int, tuple, Usage or list, optional
+        The most there may be since it was last done, as a ``Task``'s. No
+        link moves a visit past it, and one that is past it says so.
+    resets : bool or str, optional
         Whether its clock counts again from the date a visit was held or
         covered. By default an interval and a limit by use do, and a
-        pattern keeps its own dates (as ``Task.resets``).
+        pattern keeps its own dates. ``"window"`` or ``"due"``: from its due
+        point, where it is done in its window (as ``Task.resets``).
     last_done : datetime.date or str, optional
         When it was last done. Without it, the first due date is the
         rule's first on or after the period's start.
@@ -449,10 +461,13 @@ class Package:
     tasks: Tuple[PackageTask, ...]
     visit_cost: Optional[float]
     downtime: Optional[float]
-    window: Tuple[int, int]
-    resets: Optional[bool]
+    window: Any = field(hash=False)
+    limit: Tuple[Any, ...]
+    resets: Union[bool, str, None]
     last_done: Optional[date]
     last_done_reading: Any = field(hash=False)
+    last_due: Optional[date]
+    last_due_reading: Any = field(hash=False)
     covers: Tuple[str, ...]
     joins: Tuple[str, ...]
     needs: Tuple[str, ...]
@@ -469,9 +484,12 @@ class Package:
         visit_cost=None,
         downtime=None,
         window=(0, 0),
+        limit=None,
         resets=None,
         last_done=None,
         last_done_reading=None,
+        last_due=None,
+        last_due_reading=None,
         covers=(),
         joins=(),
         needs=(),
@@ -509,23 +527,29 @@ class Package:
             last_done=last_done,
             resets=resets,
             last_done_reading=last_done_reading,
+            last_due=last_due,
+            last_due_reading=last_due_reading,
+            limit=limit,
         )
+        window = _windows.given(window, "window")
+        _windows.of_each(window, clock._limits(), "window")  # checks it
         values = dict(
             {key: getattr(clock, key) for key in _CLOCK},
             name=name,
             tasks=tasks,
             visit_cost=_amount(visit_cost, "visit_cost", "in your currency"),
             downtime=_amount(downtime, "downtime", "hours out of use"),
-            window=_window(window),
+            window=window,
             **links,
         )
         for key, value in values.items():
             object.__setattr__(self, key, value)
 
     def _clock(self) -> Task:
-        """The package's clock, as a ``Task`` (its limits and last
-        done)."""
-        return Task(self.name, **{key: getattr(self, key) for key in _CLOCK})
+        """The package's clock, as a ``Task`` (its limits, its window and
+        last done)."""
+        clock = {key: getattr(self, key) for key in _CLOCK}
+        return Task(self.name, tolerance=self.window, **clock)
 
     def _links(self) -> Iterable[Tuple[str, Tuple[str, ...]]]:
         """Each kind of link and the packages it names."""
@@ -541,11 +565,7 @@ class Package:
         str
         """
         text = f"{self.name}: {_describe_limits(self._clock())}"
-        early, late = self.window
-        if early or late:
-            text += f"; {early} days early to {late} days late"
-        else:
-            text += "; on the day only"
+        text += f"; {_windows.describe(self.window)}"
         for kind, names in self._links():
             if names:
                 text += f"; {kind} " + ", ".join(names)
@@ -570,7 +590,9 @@ class Package:
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         if self.window != (0, 0):
-            out["window"] = list(self.window)
+            out["window"] = _windows.to_plain(self.window)
+            if _windows.days(self.window) is None:
+                out["version"] = LATEST
         if self.last_done is not None:
             out["last_done"] = self.last_done.isoformat()
         for kind, names in self._links():
@@ -596,15 +618,14 @@ class Package:
             data["name"],
             every=_limit_from_dict(data["every"]),
             also=_also_from_dict(data.get("also")),
-            which=data.get("which", "first"),
-            first_due=data.get("first_due"),
             tasks=[PackageTask.from_dict(t) for t in data.get("tasks", ())],
             visit_cost=data.get("visit_cost"),
             downtime=data.get("downtime"),
-            window=tuple(data.get("window", (0, 0))),
+            window=_windows.from_plain(data.get("window", [0, 0])),
             resets=data.get("resets"),
             last_done=data.get("last_done"),
             last_done_reading=data.get("last_done_reading"),
+            **_later_from_dict(data),
             covers=data.get("covers", ()),
             joins=data.get("joins", ()),
             needs=data.get("needs", ()),
@@ -656,6 +677,9 @@ class Visit(_ScheduleResult):
         done). It is then held on the start, unless another package's
         visit there, or later within its window, covers it or is one it
         joins or needs.
+    past_limit : bool
+        Whether it is done past the package's ``limit``, the most there may
+        be since it was last done.
     """
 
     package: str
@@ -670,6 +694,7 @@ class Visit(_ScheduleResult):
     limit: str = "every"
     reading: Optional[float] = None
     overdue: bool = False
+    past_limit: bool = False
 
 
 @dataclass(frozen=True)
@@ -771,6 +796,8 @@ class PackageSummary(_ScheduleResult):
         The most days between consecutive attended dates (held, joined,
         done at a needed visit or covered; ``last_done`` too, when
         given); None with fewer than two.
+    past_limit : int
+        How many were done past its ``limit``.
     """
 
     package: str
@@ -783,6 +810,7 @@ class PackageSummary(_ScheduleResult):
     most_early: int
     most_late: int
     longest_gap: Optional[int]
+    past_limit: int = 0
 
 
 @dataclass(frozen=True)
@@ -1146,10 +1174,10 @@ class Strategy:
                 )
                 pairs.append(
                     _pair(
-                        longer.name,
-                        shorter,
-                        [d for d in dates[longer.name] if start <= d <= end],
-                        dates[shorter.name],
+                        alone.resolver(longer.name),
+                        alone.resolver(shorter.name),
+                        start,
+                        end,
                     )
                 )
         return Alignment(
@@ -1199,26 +1227,29 @@ class Strategy:
 
 
 def _pair(
-    longer: str, shorter: Package, mine: List[date], theirs: List[date]
+    longer: "_Resolver", shorter: "_Resolver", start: date, end: date
 ) -> PairAlignment:
-    """``longer``'s dates ``mine`` against ``shorter``'s due dates."""
-    early, late = shorter.window
+    """The visits of ``longer`` from ``start`` to ``end`` against
+    ``shorter``'s due dates."""
+    theirs = [due.moment.date() for due in shorter.dues]
+    visits = [at for at in longer.held if start <= at.moment.date() <= end]
+    mine = [at.moment.date() for at in visits]
     offsets: List[Optional[int]] = []
     within = 0
-    for t in mine:
+    for at, t in zip(visits, mine):
         if theirs:
             nearest = min(theirs, key=lambda d: (abs((d - t).days), d))
             offsets.append((nearest - t).days)
         else:
             offsets.append(None)
         within += any(
-            d - timedelta(days=early) <= t <= d + timedelta(days=late)
-            for d in theirs
+            shorter.clock.limit_of(due).place(due, at) == 0
+            for due in shorter.dues
         )
     misses = [abs(o) for o in offsets if o]
     return PairAlignment(
-        longer=longer,
-        shorter=shorter.name,
+        longer=longer.package.name,
+        shorter=shorter.package.name,
         dates=tuple(mine),
         offsets=tuple(offsets),
         same_day=sum(o == 0 for o in offsets),
@@ -1336,7 +1367,8 @@ class _Resolver:
             f" of package {package.name!r}",
         )
         self.visits: List[Visit] = []
-        self.held: List[date] = []
+        self.dues: List[_Due] = []
+        self.held: List[_Done] = []
 
     def _last_done(self) -> Optional[date]:
         last = self.clock.last
@@ -1361,7 +1393,7 @@ class _Resolver:
         if p.needs:
             last = self._last_done()
             return due.moment.date() > day and last is not None and last >= day
-        return due.moment.date() - timedelta(days=p.window[0]) > day
+        return self.clock.limit_of(due).span(due)[0] > day
 
     def known_to(self, day: date) -> None:
         for _ in range(_MAX_DUES):
@@ -1373,10 +1405,10 @@ class _Resolver:
             f"{_MAX_DUES} times in the period."
         )
 
-    def held_in(self, first: date, last: date) -> List[date]:
-        """The dates its visits are held from ``first`` to ``last``."""
+    def held_in(self, first: date, last: date) -> List[_Done]:
+        """When its visits are held from ``first`` to ``last``."""
         self.known_to(last)
-        return [d for d in self.held if first <= d <= last]
+        return [at for at in self.held if first <= at.moment.date() <= last]
 
     def _step(self) -> None:
         p, run = self.package, self.run
@@ -1385,31 +1417,50 @@ class _Resolver:
         d = due.moment.date()
         overdue = d < run.start
         status, on, by = "held", d, None
-        first = d - timedelta(days=p.window[0])
-        last = d + timedelta(days=p.window[1])
+        limit = self.clock.limit_of(due)
+        first, last = limit.span(due)
         if overdue:
             # It is done from the start on: there, unless its window runs on.
             on = first = run.start
             last = max(last, run.start)
+        own, by_use = on, limit.window.by_use
+
+        def may(at: _Done) -> bool:
+            """Whether a visit of another in those dates may take this one:
+            by use, in its window (a visit by need, however early), and not
+            past the most there may be since it was last done."""
+            there = at.moment.date() == own
+            if by_use and not (overdue and there):
+                place = limit.place(due, at)
+                if place > 0 or (place < 0 and not p.needs):
+                    return False
+            return there or not self.clock.past(at)
+
+        found: Optional[Tuple[_Done, str]] = None
         done_last = self._last_done()
         if run.linked and p.needs:
             # Done at the needed package's last held visit in its window,
             # however early, after it was last done.
-            found = run.latest(p.needs, last, done_last)
-            if found is None:
-                status = "unplaced"
-            else:
-                status, (on, by) = "needs", found
+            found = run.latest(p.needs, last, done_last, may)
+            status = "unplaced" if found is None else "needs"
         elif run.linked:
             if done_last is not None and self._restarts(due):
                 first = max(first, min(done_last + timedelta(days=1), d))
-            near = run.nearest(_covering(p, run.strategy), d, first, last)
-            if near is not None:
-                status, (on, by) = "covered", near
+            for status, names in (
+                ("covered", _covering(p, run.strategy)),
+                ("joined", p.joins),
+            ):
+                found = run.nearest(names, d, first, last, may)
+                if found is not None:
+                    break
             else:
-                near = run.nearest(p.joins, d, first, last)
-                if near is not None:
-                    status, (on, by) = "joined", near
+                status = "held"
+        if found is not None:
+            on, by = found[0].moment.date(), found[1]
+        done = _Done(_done_at(on, due.moment))
+        if found is not None and by_use:
+            done = found[0]
+        self.dues.append(due)
         self.visits.append(
             Visit(
                 package=p.name,
@@ -1424,13 +1475,20 @@ class _Resolver:
                 limit=due.limit,
                 reading=due.reading,
                 overdue=overdue,
+                past_limit=self.clock.past(done),
             )
         )
         if status in _DONE:
-            self.held.append(on)
+            # (Done as it fell due, its meter read just that.)
+            read = done.moment == due.moment and due.reading is not None
+            self.held.append(
+                _Done(done.moment, due.reading, due.meter, self.clock.forecast)
+                if read
+                else done
+            )
         # (One overdue keeps on from the start, as a Task does.)
         kept = _done_at(run.start, due.moment) if overdue else due.moment
-        self.clock.done(due, _done_at(on, due.moment), kept)
+        self.clock.done(due, done, kept)
 
 
 def _tasked(p: Package, visits: Iterable[Visit]) -> Tuple[Visit, ...]:
@@ -1468,31 +1526,32 @@ class _Run:
         return self.resolvers[name]
 
     def nearest(
-        self, names: Sequence[str], d: date, first: date, last: date
-    ) -> Optional[Tuple[date, str]]:
+        self, names: Sequence[str], d: date, first: date, last: date, may
+    ) -> Optional[Tuple[_Done, str]]:
         """The held visit of any of ``names`` nearest ``d`` from ``first``
-        to ``last`` (the earlier on a tie, then the first package named),
-        with its package; None when there is none."""
-        best: Optional[Tuple[Tuple[int, date], date, str]] = None
+        to ``last``, of those that ``may`` (the earlier on a tie, then the
+        first package named), with its package; None when there is none."""
+        best: Optional[Tuple[Tuple[int, date], _Done, str]] = None
         for name in names:
-            for day in self.resolver(name).held_in(first, last):
+            for at in filter(may, self.resolver(name).held_in(first, last)):
+                day = at.moment.date()
                 key = (abs((day - d).days), day)
                 if best is None or key < best[0]:
-                    best = (key, day, name)
+                    best = (key, at, name)
         return None if best is None else (best[1], best[2])
 
     def latest(
-        self, names: Sequence[str], last: date, after: Optional[date]
-    ) -> Optional[Tuple[date, str]]:
+        self, names: Sequence[str], last: date, after: Optional[date], may
+    ) -> Optional[Tuple[_Done, str]]:
         """The latest held visit of any of ``names`` on or before ``last``
-        and after ``after`` (None: any), with its package (the first named
-        on a tie); None when there is none."""
-        best: Optional[Tuple[date, str]] = None
+        and after ``after`` (None: any), of those that ``may``, with its
+        package (the first named on a tie); None when there is none."""
+        best: Optional[Tuple[_Done, str]] = None
         first = self.start if after is None else after + timedelta(days=1)
         for name in names:
-            days = self.resolver(name).held_in(first, last)
-            if days and (best is None or max(days) > best[0]):
-                best = (max(days), name)
+            for at in filter(may, self.resolver(name).held_in(first, last)):
+                if best is None or at.moment.date() > best[0].moment.date():
+                    best = (at, name)
         return best
 
     def resolve(self, name: str) -> Tuple[Tuple[Visit, ...], Optional[date]]:
@@ -1702,6 +1761,7 @@ def _summary(p: Package, visits: Sequence[Visit]) -> PackageSummary:
         most_early=max([-v.moved for v in visits] + [0]),
         most_late=max([v.moved for v in visits] + [0]),
         longest_gap=max(gaps) if gaps else None,
+        past_limit=sum(v.past_limit for v in visits),
     )
 
 
@@ -1732,6 +1792,19 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
         "Windows are whole days; (0, 0) is the same day only. Each visit "
         "is assumed done on the date these rules put it.",
     ]
+    clocks = {p.name: p._clock() for p in strategy.packages}
+    if any(w.by_use for c in clocks.values() for w in c._windows().values()):
+        out.append(
+            "A window by use is read on the package's meter when the other's "
+            "visit is done: one by use at its reading, one by the calendar "
+            "at the start of its day."
+        )
+    if any(p.limit for p in strategy.packages):
+        out.append(
+            "No visit is covered, joined or done at a needed visit past the "
+            "most there may be since it was last done (limit=): one that "
+            "would be is done on its own date."
+        )
     if any(t.downtime is not None for p in strategy.packages for t in p.tasks):
         out.append(
             "A visit's hours out of use are its package's own and then "
@@ -1743,7 +1816,14 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
     for p in strategy.packages:
         kinds = p._clock()._limits()
         resets = [k.resets for k in kinds]
-        if all(resets):
+        if isinstance(p.resets, str):
+            how = (
+                "counts on from each due point where the visit is in its "
+                "window"
+                + (" or late" if p.resets == "due" else "")
+                + ", and else again from the date it happens"
+            )
+        elif all(resets):
             how = (
                 "counts again from the date each visit is held, covered, "
                 "joined or done at a needed visit"
@@ -1779,6 +1859,12 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
                 out.append(
                     f"{p.name!r} was overdue at {start}: due on {v.due}, "
                     f"{_when_last_done(p._clock())}; {how} on {v.date}."
+                )
+            if v.past_limit:
+                out.append(
+                    f"{p.name!r} due on {v.due} is past its limit (at most "
+                    f"{_windows.describe_most(p.limit)} since it was last "
+                    f"done) on {v.date}."
                 )
             if v.status == "unplaced":
                 out.append(

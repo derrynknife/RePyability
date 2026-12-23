@@ -269,6 +269,61 @@ A task already due before the period starts (after `last_done`) is
 **overdue**: it comes first, with its missed date, done at the period's
 start (`due.overdue` is `True`).
 
+### A window, and what the next one counts from
+
+`tolerance=` is how far from its due point the work may be done and still be
+on time: whole days, an amount of use (`Usage(10, "hours")`) or a share of the
+interval (`"10%"`, rounded down), either side; or two of them, early and late.
+With `resets="window"`, the next one then counts from where this one was
+**due** if it was done inside its window, and from where it was **done**
+outside it. Grease due every 100 hours, 10 early to 30 late, was done at 95:
+
+```python
+from repyability.schedule import Continuous, DutyPlan, Usage
+
+def next_grease(done, resets):
+    usage = DutyPlan(Continuous()).forecast(
+        "2027-01-01", "2027-02-01", readings={"hours": done}
+    )
+    grease = Task(
+        "Grease",
+        every=Usage(100, "hours"),
+        tolerance=(Usage(10, "hours"), Usage(30, "hours")),
+        resets=resets,
+        last_done_reading=done,
+        last_due_reading=100,
+    )
+    return grease.due("2027-01-01", "2027-01-31", usage=usage).readings[0]
+
+[next_grease(done, "window") for done in (80, 95, 130, 135)]
+# [180.0, 200.0, 200.0, 235.0]
+[next_grease(done, "due") for done in (80, 95, 130, 135)]
+# [180.0, 200.0, 200.0, 200.0]
+```
+
+`resets="due"` is for work the law requires: done late, however late, the next
+still counts from where it was due; only work done too early counts from when
+it was done. Either way, say what the last one was due at: `last_due=` for a
+limit by the calendar, `last_due_reading=` for one by use. A yearly inspection
+due on 1 June, 30 days early to none late, and done on 1 July:
+
+```python
+inspection = Task(
+    "Inspection",
+    every=Recurrence.every(1, "years", "2027-06-01"),
+    tolerance=(30, 0),
+    resets="due",
+    last_done="2027-07-01",
+    last_due="2027-06-01",
+)
+[str(d) for d in inspection.due("2027-07-01", "2028-12-31").dates]
+# ['2028-06-01']
+```
+
+`limit=` is the most there may be since it was last done (`400` days, `(13,
+"months")`, `Usage(600, "hours")`, or a list of them). It moves nothing;
+`due.past_limit` says which are done past it, late or not.
+
 ### Two limits or more
 
 ```python
@@ -286,7 +341,9 @@ due.limits  # ('also', 'also', 'every', 'also')
 
 Give `also=` a list for three limits or more; `limits` calls the further
 ones `"also 2"`, `"also 3"` and so on. `which="last"` makes the task due by
-whichever comes **last**: 500 hours and 6 months, once both are past.
+whichever comes **last**: 500 hours and 6 months, once both are past. Each
+may have a window of its own, by the names in `limits`:
+`tolerance={"every": Usage(25, "hours"), "also": 14}`.
 
 Limits by use (every so many operating hours, `Usage`) take the same
 `every=` and `also=`, with a duty plan's forecast: see
@@ -517,7 +574,30 @@ The service due at 1,250 hours on 28 June is covered by the overhaul
 on 1 July, and counted again from the meter's reading then (1,267 h,
 at the start of 1 July): next due at 1,517 h, on 5 August. With
 `resets=False` it keeps to multiples of 250 h: 1,500 h, 3 August.
-Windows stay in whole calendar days.
+
+A window may be by use too, as a task's `tolerance=`, and is then read on the
+package's own meter when the other's visit is done. A 250-hour check, 60 hours
+either side, is covered by a service at 2,010 hours, and counts on from there:
+
+```python
+usage = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2027-07-01", readings={"hours": 1_800}
+)
+check = Package("Check", every=Usage(250, "hours"), last_done_reading=1_700,
+                window=Usage(60, "hours"))
+service = Package("Service", every=Usage(1_000, "hours", first=2_010),
+                  covers="Check")
+plan = Strategy([check, service]).visits("2027-01-01", "2027-03-01", usage)
+[(v.reading, v.status) for v in plan.visits["Check"]]
+# [(1950.0, 'covered'), (2260.0, 'held'), (2510.0, 'held'), (2760.0, 'held')]
+```
+
+At 2,040 hours it would be 90 past the check's 1,950, and would not cover it.
+
+A package takes a `limit=` as a task does, and no link carries a visit past
+it. Where several rules meet, the first of these decides: its limit, a
+shutdown it needs, a visit that covers it, one it joins, its own date, and
+last, the move of that date off an excluded day.
 
 ### By period, and each package counted
 

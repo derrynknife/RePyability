@@ -1,8 +1,8 @@
 """Random tasks on random duty plans against the duty walked a minute at a
 time, by the guide's words and not the code's: which minutes the equipment
 runs, what its meters read, and when each task falls due and is done
-(UC-31, UC-32, UC-100, UC-102, UC-103, UC-107 to UC-110, UC-190 and UC-191
-of ``repyability/schedule/README.md``)."""
+(UC-31, UC-32, UC-100, UC-102, UC-103, UC-107 to UC-110, UC-190, UC-191,
+UC-193 and UC-195 of ``repyability/schedule/README.md``)."""
 
 import json
 import math
@@ -309,7 +309,7 @@ class Meter:
 
     def at(self, t):
         if self.jumps:
-            return self.reading[int(t) + 1]
+            return self.reading[min(int(t) + 1, self.added.size)]
         t = min(max(t, 0), self.added.size)
         k = min(int(t), self.added.size - 1)
         return self.reading[k] + (t - k) * self.added[k]
@@ -345,7 +345,40 @@ class Meter:
 NEAR = 2e-5  # hours
 
 
-class ByUse:
+class Window:
+    """How early and how late work may be done, each in days or of a meter."""
+
+    def __init__(self, early=("days", 0), late=("days", 0)):
+        self.sides = early, late
+
+    def lies(self, days, use):
+        """Where work so many days and so much use past its due point is: -1
+        too early, 0 inside, 1 too late."""
+        past = {"days": days, "use": use}
+        (early, e), (late, l) = self.sides
+        if -past[early] > e + NEAR:
+            return -1
+        return int(past[late] > l + NEAR)
+
+
+class Limit:
+    """What every limit does as its task is done (``resets=``)."""
+
+    window = Window()
+    first = None  # when its task is first due, where that is not its own
+
+    def begin(self, t, reading, meter):
+        self.first = t
+
+    def keeps(self, lies):
+        """Whether it goes on from its own due point: always, never, or by
+        whether the work was in its window (or late, where the law has it)."""
+        if self.resets == "window":
+            return lies == 0
+        return lies >= 0 if self.resets == "due" else not self.resets
+
+
+class ByUse(Limit):
     """Due at a reading, then every so much of the meter, until a last day or
     so many times: on from what it reads when the task is done, or keeping to
     its own readings."""
@@ -354,32 +387,51 @@ class ByUse:
         self.meter, self.every, self.resets = meter, every, resets
         self.due, self.last, self.left = due, last, left
 
+    def lies(self, t):
+        due = self.meter.reaches(self.due)
+        due = due if self.first is None else self.first
+        if due is None:
+            return -1
+        if t > END and any(unit == "use" for unit, _ in self.window.sides):
+            return 1  # after what is known of its use
+        days = t // DAY - due // DAY
+        return self.window.lies(days, self.meter.at(t) - self.due)
+
     def next(self):
         t = self.meter.reaches(self.due) if self.left > 0 else None
         return None if t is None or t // DAY > self.last else t
 
     def begin(self, t, reading, meter):
+        super().begin(t, reading, meter)
         self.due = reading if meter is self.meter else self.meter.at(t)
 
     def done(self, t):
-        now = self.meter.at(t)
-        if self.resets:
+        self.go_on(self.meter.at(t), self.lies(t))
+        self.first = None
+
+    def go_on(self, now, lies):
+        if not self.keeps(lies):
             self.left -= self.due <= now + NEAR
             self.due = now + self.every
+        elif self.resets:  # in its window: this one is done, early or not
+            now = max(now, self.due)
         while self.due <= now + NEAR:
             self.due += self.every
             self.left -= 1
 
 
-class AtReadings:
+class AtReadings(Limit):
     """Due once at each of a few readings, or on its own day where the meter
     is not there by then."""
+
+    resets = False
 
     def __init__(self, meter, jobs):
         self.meter, self.jobs = meter, jobs
 
-    def begin(self, t, reading, meter):
-        pass
+    def lies(self, t):
+        due = self.next() if self.first is None else self.first
+        return self.window.lies(t // DAY - due // DAY, 0.0)
 
     def next(self):
         if not self.jobs:
@@ -389,7 +441,7 @@ class AtReadings:
         return min(t for t in times if t is not None)
 
     def done(self, t):
-        now = self.meter.at(t)
+        now, self.first = self.meter.at(t), None
         while self.jobs:
             reading, day = self.jobs[0]
             if reading > now + NEAR and day > t // DAY:
@@ -397,7 +449,7 @@ class AtReadings:
             self.jobs.pop(0)
 
 
-class ByDays:
+class ByDays(Limit):
     """Due on a day, then every so many days until a last one, or so many
     times: on from the day the task is done, or keeping to its own days."""
 
@@ -415,11 +467,16 @@ class ByDays:
     def after(self, day):
         return day + self.every
 
+    def lies(self, t):
+        return self.window.lies(t // DAY - self.day, 0.0)
+
     def done(self, t):
         day = int(t // DAY)
-        if self.resets:
+        if not self.keeps(self.lies(t)):
             self.left -= self.day <= day
             self.day = self.after(day)
+        elif self.resets:
+            day = max(day, self.day)
         while self.day <= day:
             self.day = self.after(self.day)
             self.left -= 1
@@ -445,14 +502,31 @@ class First:
         return self.day * DAY
 
 
-def walk(limits, visits, last=False, first=None):
+class Most:
+    """The most there may be between two times: days, or of a meter, which
+    read ``since`` when the task was last done (None: not known)."""
+
+    def __init__(self, days, meter=None, since=None):
+        self.most, self.meter, self.since = days, meter, since
+
+    def now(self, t):
+        return t // DAY if self.meter is None else self.meter.at(t)
+
+    def past(self, t):
+        known = self.since is not None
+        return known and self.now(t) - self.since > self.most + NEAR
+
+
+def walk(limits, visits, last=False, first=None, most=()):
     """Each time the task falls due: the day, the day it is done, the limit
     that set it and when. The first limit reached does (at one moment, the
     first given), or with ``last`` the last of them, once all are. Where it
     is ``first`` due on a day before the first one, that and what falls due
     from it until then were done when due. It is done then, or at the start
     of the day of the first visit after that day; with no visit left it is
-    not done. One due before the first day is done at its start."""
+    not done. One due before the first day is done at its start. With each,
+    whether that is in the window of the limit that set it, and whether it is
+    past the ``most`` there may be since it was last done."""
     out = []
     taken = first is not None and first.day is not None
     if first is not None:
@@ -480,6 +554,8 @@ def walk(limits, visits, last=False, first=None):
         if t < 0 and taken:
             for limit in limits:
                 limit.done(t)
+            for one in most:
+                one.since = one.now(t) if one.meter is None else None
             continue
         day = on = int(t // DAY)
         if day < 0:
@@ -488,17 +564,45 @@ def walk(limits, visits, last=False, first=None):
             on = next((v for v in visits if v >= day), DAYS)
         if on >= DAYS:
             return out
-        out.append((day, on, k, t))
+        done = t if on == day else on * DAY
+        past = any(one.past(done) for one in most)
+        out.append((day, on, k, t, limits[k].lies(done) == 0, past))
         for limit in limits:
-            limit.done(t if on == day else on * DAY)
+            limit.done(done)
+        for one in most:
+            one.since = one.now(done)
+
+
+def around(rng, rule, limit, never):
+    """A random window for a limit, as given and as it is walked."""
+
+    def side():
+        some = rng.randint(0, 40)
+        by_use = isinstance(rule, Usage) and not rule.readings
+        kind = rng.choice(["days", "use", "share"])
+        if kind == "days" or not (by_use or isinstance(limit, ByDays)):
+            # (Days are not judged on readings alone.)
+            some = some if never or not by_use else 0
+            return some, ("days", some)
+        if kind == "use" and by_use:
+            return Usage(some + 0.0123, rule.meter), ("use", some + 0.0123)
+        if isinstance(limit, ByWorkingDays):
+            return some, ("days", some)
+        part = limit.every * some / 100
+        return f"{some}%", ("use" if by_use else "days", int(part + 1e-9))
+
+    early, late = side(), side()
+    if rng.random() < 0.3:
+        return early[0], Window(early[1], early[1])
+    return (early[0], late[0]), Window(early[1], late[1])
 
 
 def task(rng, meters, at_stops):
     """A random task of one to four limits, and its limits for ``walk``;
     ``at_stops``, one by the hours first falls due just as a run stops."""
-    resets = rng.choice([None, True, False])
-    counts_on = resets is not False
-    given, limits, kw = [], [], {}
+    resets = rng.choice([None, True, False, "window", "due"])
+    counts_on = True if resets is None else resets
+    given, limits, kw, tolerance = [], [], {}, {}
     # Last done at a reading of each meter, some overdue since, or never
     # (each limit by use then has a first reading of its own).
     never = rng.random() < 0.35
@@ -571,6 +675,41 @@ def task(rng, meters, at_stops):
             at = READINGS[name] + rng.randint(-20, 200)
             first = First(reading=at, meter=meters[name])
             kw["first_due"] = {name: at}
+    keys = ["every", "also", "also 2", "also 3"]
+    for key, rule, limit in zip(keys, given, limits):
+        if rng.random() < 0.7:
+            tolerance[key], limit.window = around(rng, rule, limit, never)
+    judged = [limit for limit in limits if isinstance(limit, ByUse)]
+    if isinstance(resets, str) and used and not never:
+        if judged:
+            # What each was due at when it was last done, near then or not.
+            near = {m: rng.choice([-40, -5, 0, 5, 40]) for m in used}
+            kw["last_due_reading"] = {m: used[m] + near[m] for m in used}
+            for limit in judged:
+                m = "starts" if limit.meter.jumps else "hours"
+                limit.due = used[m] + near[m]
+                day = (near[m] < 0) - (near[m] > 0)  # that day, or another
+                limit.go_on(used[m], limit.window.lies(day, -near[m]))
+        else:
+            resets = False
+            for limit in limits:
+                limit.resets = resets
+    some = 0 if "last_due_reading" in kw else rng.choice([0, 3])
+    kw["tolerance"] = tolerance if tolerance else some
+    if not tolerance:
+        for limit in limits:
+            limit.window = Window(*2 * [("days", kw["tolerance"])])
+    most = []
+    if rng.random() < 0.5:
+        most.append((Most(rng.randint(5, 60)), None))
+        if meters:
+            m = rng.choice([*meters])
+            some = rng.randint(1, 20 if m == "starts" else 400)
+            since = used[m] if m in used and not never else None
+            most.append((Most(some + 0.0123, meters[m], since), m))
+        kw["limit"] = [
+            one.most if m is None else Usage(one.most, m) for one, m in most
+        ]
     if used and not never:
         one = len(used) == 1 and rng.random() < 0.5
         kw["last_done_reading"] = next(iter(used.values())) if one else used
@@ -583,7 +722,8 @@ def task(rng, meters, at_stops):
         visits = range(day, min(DAYS + gap, last + 1), gap)
     made = Task("t", every=given[0], also=given[1:], resets=resets, **kw)
     assert Task.from_dict(json.loads(json.dumps(made.to_dict()))) == made
-    return made, (limits, visits, "which" in kw, first)
+    most = [one for one, _ in most]
+    return made, (limits, visits, "which" in kw, first, most)
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -630,10 +770,14 @@ def test_random_tasks_on_random_duties(seed):
             assert [
                 (str(day), str(on), key)
                 for day, on, key in zip(due.dates, due.done, due.limits)
-            ] == [(date(day), date(on), keys[k]) for day, on, k, _ in want]
-            assert due.overdue == any(t < 0 for *_, t in want)
+            ] == [(date(day), date(on), keys[k]) for day, on, k, *_ in want]
+            assert due.on_time == tuple(inside for *_, inside, _ in want)
+            assert due.past_limit == tuple(past for *_, past in want)
+            assert due.overdue == any(t < 0 for _, _, _, t, *_ in want)
             # (Each time walked is rounded, and the next may count from it.)
-            for n, (got, (_, _, _, t)) in enumerate(zip(due.moments, want)):
+            for n, (got, (_, _, _, t, *_)) in enumerate(
+                zip(due.moments, want)
+            ):
                 if t >= 0:
                     off = abs(got - moment(float(t)))
                     assert off < timedelta(seconds=1 + 0.1 * n)

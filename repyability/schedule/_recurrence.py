@@ -24,6 +24,7 @@ from itertools import islice, takewhile
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
+from dateutil.relativedelta import relativedelta
 from dateutil.rrule import (
     DAILY,
     FR,
@@ -1576,6 +1577,18 @@ class Recurrence:
         """
         day = _date(day, "day")
         return self.on_or_after(day) == day
+
+    @property
+    def _has_length(self) -> bool:
+        """Whether it has an interval of so many days, weeks, months or
+        years (given dates have none, nor do working days)."""
+        return self.rule != "on" and self.unit != WORKING_DAYS
+
+    def _days_to(self, day: date) -> int:
+        """The days in the interval that ends on ``day``."""
+        unit = {"weekly": "weeks", "monthly": "months", "yearly": "years"}
+        n = {self.unit or unit[self.rule]: self.every_n}
+        return (day - (day - relativedelta(**n))).days
 
     def number(self, day) -> int:
         """How many of the rule's dates there are up to ``day``
