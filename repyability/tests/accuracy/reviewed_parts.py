@@ -45,13 +45,17 @@ from repyability.maintenance import (
 from repyability.schedule import (
     Condition,
     DutyPlan,
+    Package,
+    PackageTask,
     Rate,
     Recurrence,
     Replaces,
+    Roster,
     Runs,
     Season,
     Services,
     Shifts,
+    Strategy,
     Task,
     Usage,
     UsageForecast,
@@ -1677,3 +1681,72 @@ def overhauled_as_failures_quicken(rng):
     said = "Repairable.optimal_overhaul_policy, quickening, "
     yield Answer(said + "cost_rate", lambda: policy().cost_rate, right)
     yield Answer(said + "interval", lambda: rate(policy().interval), right)
+
+
+@drawn("a round of the roster discounted hour by hour, as a geometric sum")
+def for_ever_on_a_roster(rng):
+    """What a part's failures, at a constant rate, come to for ever in today's
+    money on a machine that runs so many days and stands as many."""
+    start = datetime.date(2027, 1, 1)
+    on, off = int(rng.integers(1, 29)), int(rng.integers(1, 29))
+    hours = int(rng.integers(4, 21))
+    discount = float(rng.uniform(0.01, 0.2))
+    rate = math.log1p(discount) / 8766
+    mean, harm = many(rng, 50, 5e3), many(rng, 1, 1e5)
+    days = int(rng.integers(100, 800))
+    usage = DutyPlan(
+        Roster((on, off), start, "01:00", f"{1 + hours:02d}:00")
+    ).forecast(start, start + datetime.timedelta(days))
+    begun = 1 + 24 * np.arange(on)
+    a_round = np.exp(-rate * begun).sum() * -math.expm1(-rate * hours) / rate
+    worth = harm / mean * a_round / -math.expm1(-rate * 24 * (on + off))
+    part = NonRepairable(
+        surv.Exponential.from_params([1 / mean]), unplanned_cost=harm
+    )
+    yield Answer(
+        "failures_by_period total.npv_for_ever, on a roster",
+        lambda: failures_by_period(
+            part,
+            usage,
+            "year",
+            unit="hours",
+            discount=discount,
+            for_ever=True,
+            mc_samples=20,
+            seed=1,
+        ).total["npv_for_ever"],
+        worth,
+    )
+
+
+@problem("by hand, from the rule the package states: the earlier on a tie")
+def as_near_one_stop_as_another():
+    """A job that joins a list of stops, due as many days after one of them
+    as before the next: twice, and once with no stop in reach."""
+    stops = ["2027-03-05", "2027-03-15", "2027-06-08", "2027-06-20"]
+    strategy = Strategy(
+        [
+            Package("Stops", every=Recurrence.on(stops)),
+            Package(
+                "Job",
+                every=Recurrence.on(
+                    ["2027-03-10", "2027-06-14", "2027-09-01"]
+                ),
+                tasks=[PackageTask("a task", cost=10.0)],
+                window=(6, 6),
+                joins="Stops",
+            ),
+        ]
+    )
+
+    def dates():
+        visits = strategy.visits("2027-01-01", "2027-12-31").visits["Job"]
+        return [visit.date.toordinal() for visit in visits]
+
+    right = ("2027-03-05", "2027-06-08", "2027-09-01")
+    yield Answer(
+        "Strategy.visits dates, joined on a tie",
+        dates,
+        [datetime.date.fromisoformat(day).toordinal() for day in right],
+        size=1e-3,
+    )
