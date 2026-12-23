@@ -19,7 +19,7 @@ import mpmath
 import numpy as np
 import surpyval as surv
 
-from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
+from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD, Shocks
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.crews_buffers import Called, Hours
@@ -656,6 +656,33 @@ def a_unit_of_a_life_of_its_own():
 
 
 # The ends of the range.
+
+
+@problem("closed form: one unit's life, then its repair")
+def soon_after_a_guaranteed_life():
+    """Units guaranteed for 900 hours that then fail every 1,000, and are
+    back in half an hour: how likely one is to be down from minutes after
+    its guarantee on, before another can have run out."""
+    safe, life, repair = 900.0, 1000.0, 0.5
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": exponential_life(life, gamma=safe),
+                "repairability": exponential_life(repair),
+            }
+        },
+    )
+    s = np.array([0.05, 0.2, 1.0, 3.0, 50.0, 800.0])
+    fast, slow = 1 / repair, 1 / life
+    yield Answer(
+        SAID + "point_unavailability",
+        lambda: rbd.point_unavailability(safe + s),
+        slow
+        / (fast - slow)
+        * np.exp(-slow * s)
+        * -np.expm1(-(fast - slow) * s),
+    )
 
 
 @drawn(HOW)
@@ -1373,6 +1400,32 @@ def one_rule_each():
     called = Called(fails, takes, 2, hours=Hours(24, ((8, 16),)))
     shifts = Diagram([called], line, options=called.options(1.0))
     yield "two crews on shifts", shifts, False
+
+
+@problem(HOW)
+def the_queue_for_a_crew():
+    """A crew called out as soon as one waits; and a crew to whom a shock
+    that fails two units at once leaves the diagram's first to be mended
+    first, which is the sooner done."""
+    called = {what: each for what, each, _ in one_rule_each()}
+    lives: Any = {"a": 1 / 5000, "b": 1 / 5000}
+    causes = (
+        *((rate, (n,)) for n, rate in lives.items()),
+        (0.002, ("a", "b")),
+    )
+    units = Crewed(
+        ("a", "b"), causes, {"a": 1 / 5, "b": 1 / 80}, 1, rates=lives
+    )
+    shocked = Diagram(
+        [units],
+        repairable.SHAPES["parallel"][1],
+        options={
+            "repair_crews": 1,
+            "ccf_groups": [CCFGroup(["a", "b"], Shocks(0.002, 1.0))],
+        },
+    )
+    for diagram in (called["a crew called out"], shocked):
+        yield from shared.compared(diagram, [10, 100, 1000])
 
 
 @problem(HOW + "; each loop of the simulation by its own standard error")
