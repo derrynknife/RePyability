@@ -839,8 +839,10 @@ def fault_tree_kinds():
     functional dependency, dynamic gates integrated or shared, and events
     repaired or tested (#809), repeated or under a NOT gate, beside fixed
     probabilities and lives that are not repaired, in common-cause
-    groups (#831), under dynamic gates, waiting for a repair crew, and a
-    Markov component."""
+    groups (#831), under dynamic gates, waiting for a repair crew, a
+    Markov component, and components asked about by level gates, given
+    by the probabilities of their levels, as a life with stages and as
+    repaired ones, under a NOT gate too."""
     unit = W([100, 2])
     gates = {"top": ("or", ["pair", "c"]), "pair": ("and", ["a", "b"])}
     rest = {"b": W([80, 1.5]), "c": E([0.002])}
@@ -860,6 +862,11 @@ def fault_tree_kinds():
         "top": ("or", ["order", "spare"]),
         "order": ("pand", ["a", "b"]),
         "spare": ("spare", 0.2, ["c", "d"]),
+    }
+    worn_or_failed = {
+        "top": ("or", ["worn", "a", "c"]),
+        "worn": ("and", ["a worn", "b"]),
+        "a worn": ("level", 1, ["a"]),
     }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
@@ -1034,6 +1041,53 @@ def fault_tree_kinds():
                     up=["new", "worn"],
                 ),
             },
+        ),
+        # Components at one of several levels, which level gates ask
+        # about: by the probability of each level.
+        "levels": FaultTree(
+            worn_or_failed,
+            {"a": {2: 0.8, 1: 0.15, 0: 0.05}, "b": 0.1, "c": 0.01},
+        ),
+        # A life that runs through stages, beside lives that do not.
+        "levels, lifetimes": FaultTree(
+            worn_or_failed,
+            {"a": DegradingNode([(2, unit), (1, E([0.05]))]), **rest},
+        ),
+        # Repaired: a life with stages, and a Markov component.
+        "levels, repaired": FaultTree(
+            {
+                **worn_or_failed,
+                "top": ("or", ["worn", "a", "c", "low"]),
+                "low": ("level", 5, ["d"]),
+            },
+            {
+                **repaired,
+                "a": {
+                    "reliability": DegradingNode([(2, unit), (1, E([0.05]))]),
+                    "repairability": E([0.5]),
+                },
+                "d": MarkovComponent(
+                    ["new", "worn", "failed"],
+                    {
+                        ("new", "worn"): 0.002,
+                        ("worn", "new"): 0.05,
+                        ("worn", "failed"): 0.01,
+                        ("failed", "new"): 0.2,
+                    },
+                    capacity={"new": 10, "worn": 5, "failed": 0},
+                ),
+            },
+        ),
+        # With a NOT gate: the top event while the component is worn and
+        # has not failed.
+        "levels, not gate": FaultTree(
+            {
+                "top": ("or", ["worn", "c"]),
+                "worn": ("and", ["a worn", "not failed", "b"]),
+                "a worn": ("level", 1, ["a"]),
+                "not failed": ("not", ["a"]),
+            },
+            {"a": {2: 0.8, 1: 0.15, 0: 0.05}, "b": 0.1, "c": 0.01},
         ),
     }
 
