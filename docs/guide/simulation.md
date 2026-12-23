@@ -366,8 +366,8 @@ instead, see [Conditional runs](#conditional-runs).)
 
 ## Conditional runs
 
-A system needs simulating when some of it does: a standby group of other
-lives, a nested RBD sharing a repair crew, a unit repaired imperfectly. The
+A system needs simulating when some of it does: a warm standby group of
+lives that wear out, a nested RBD sharing a repair crew, a unit repaired imperfectly. The
 rest is usually independent components, whose point availabilities and
 expected events are exact, and whose randomness is most of a plain run's
 error. `conditional=True` simulates only the *modules*, the nodes the exact
@@ -375,8 +375,8 @@ methods over time do not take, and takes every other node exactly given
 their states: given the modules' states at `t`, the system is up with the
 probability its availability with them held so gives, and each simulation
 contributes its expected values given its modules' histories
-(Rao-Blackwell). Twelve units in a line and a cold-standby pair of Weibull
-pumps:
+(Rao-Blackwell). Twelve units in a line and a pair of Weibull pumps, one on
+standby, where it ages at a tenth of the pace of a pump running:
 
 ```python
 line = {
@@ -389,7 +389,7 @@ line = {
 pumps = {
     "reliability": surv.Weibull.from_params([800, 2.0]),
     "repairability": surv.Weibull.from_params([40, 1.5]),
-    "standby": {"units": 2},
+    "standby": {"units": 2, "dormancy_factor": 0.1},
 }
 names = list(line) + ["pumps"]
 line_plant = RepairableRBD(
@@ -401,13 +401,13 @@ line_plain = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed
 line_run = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1,
                                      conditional=True)
 line_run.conditional.modules                               # ('pumps',)
-line_plain.mean_availability_interval().standard_error    # -> 9.71e-05
-line_run.mean_availability_interval().standard_error      # -> 1.41e-05
-line_run.mean_availability_interval().estimate            # -> 0.98864
+line_plain.mean_availability_interval().standard_error    # -> 9.95e-05
+line_run.mean_availability_interval().standard_error      # -> 2.60e-05
+line_run.mean_availability_interval().estimate            # -> 0.98848
 ```
 
-The conditional run is worth 48 times as many plain simulations, in about
-the same time: it simulates the pumps alone, and the line's part of the
+The conditional run is worth 15 times as many plain simulations, for two
+fifths more time: it simulates the pumps alone, and the line's part of the
 error is gone (by the law of total variance, what is left is the pumps').
 `analysis_routes()["availability"]` names the modules a conditional run
 would simulate.
@@ -423,12 +423,12 @@ own:
 
 ```python
 line_default = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1)
-line_default.mean_availability_interval().standard_error   # -> 1.41e-05   the conditional run's
+line_default.mean_availability_interval().standard_error   # -> 2.60e-05   the conditional run's
 line_default.conditional.whole                             # True
 ```
 
-It costs a plain run, the modules' simulations and the exact part: here a
-quarter more time than a plain run, for a standard error 6.9 times smaller.
+It costs a plain run, the modules' simulations and the exact part: here 2.4
+times a plain run's time, for a standard error 3.8 times smaller.
 `conditional=False` keeps the simulations' own means; `conditional=True`
 leaves the rest of the simulation out, for the same means in less time,
 without the spread.
