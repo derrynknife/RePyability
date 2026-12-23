@@ -73,8 +73,10 @@ LEAST = LEVELS[FEWEST - 1]
 #: The probability of a time's tail that the phases leave out, and that of
 #: passing the last of them within the ages that matter.
 _TAIL = 1e-13
-#: The factor within which ages asked for share a grid (see ``Grid``).
-BAND = 8.0
+#: The factor within which ages asked for share a grid (see ``Grid``). The
+#: last of them take phases enough for the first, so a wide one makes chains
+#: too large for ages that a grid of their own would do for.
+BAND = 2.0
 #: The most phases an Erlang is written out in.
 _ERLANG = 64
 

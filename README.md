@@ -107,7 +107,8 @@ taking already-fitted lifetime models (from
 - **Capacity**: how much a system delivers, from its components'
   capacities (with several levels, or degrading through stages): the exact
   distribution of its capacity at a time or in the long run, the
-  probability of meeting a demand, and the production availability.
+  probability of meeting a demand, the production availability, and what
+  is delivered against a demand that varies over time.
 - **Spares**: how many spares each component uses over a horizon, for a
   system or a fleet, and the stock that meets a fill rate or a stock-out
   target for a replenishment lead time, with interchangeable components'
@@ -268,6 +269,7 @@ Which analyses each model type has (the method; — where it has none):
 | Convert to and from an RBD | — | — | `to_rbd` | `to_rbd` | `from_diagram` | — | — |
 | Capacity distribution | `capacity_distribution` | `capacity_distribution` | — | `capacity_distribution` | — | — | `capacity_distribution` |
 | Capacity over time | — | `point_capacity` | — | `point_capacity` | — | — | `point_capacity` |
+| Delivered against a demand that varies over time | — | `delivery` | — | — | — | — | — |
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
 | Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — | — |
 | Save and load (dict, JSON) | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` |
@@ -369,6 +371,7 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | A beta-factor common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
 | An MGL common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
 | An alpha-factor common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
+| Components that need others | E | N | N | E N | E N | E N | S | E N | – | S |
 | Capacities | E | N | N | E N | E N | E N | S | E N | E | S |
 | A structure too meshed to work out | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | S |
 
@@ -423,8 +426,12 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | Limited repair crews | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Limited repair crews, asked for after a delay | ✗ | ✗ | ✗ | ✗ `expected_npv` | ✗ | ✗ | ✗ `mean_availability_uncertainty`, `expected_npv_uncertainty` | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
 | Repair crews with a delay before they start | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
-| Repair crews that work shifts | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ `optimal_replacement_intervals` | ✗ | ✗ `capacity_distribution` | S |
+| Repair crews that work shifts | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ `optimal_replacement_intervals` | ✗ | ✗ | S |
 | A standby group | E | E | N | E N | E N | E N | S | E | – | ✗ | – | S |
+| Components that stop for want of others | E | E | N | E N | E N | E N | S | E | – | ✗ | – | S |
+| Components that fail with others, limited repair crews | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
+| Components that fail with others, not exponential | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
+| Components that run on without what they need | E | E | N | E N | E N | E N | S | E | – | N | – | S |
 | A Markov component (states and rates) | E | E | N | E N | E N | E N | S | E | – | N | – | S |
 | A Markov component with a capacity in each state | E | E | N | N | E N | E N | S | E | – | N | E N | S |
 | A beta-factor group, revealed failures | E | E | N | N | E N | E N | S | E | – | N | – | S |
@@ -528,6 +535,7 @@ places, nested diagrams):
 | Sampled lifetimes or histories, and distributions or percentiles of an outcome over a window | Simulated (from new, or from the components' current states); each simulation's histories, the system's and its components', kept whole as timelines by `simulate_timelines` (from new) | Yes: the answer is a sample. Its mean over a window (failures, outages, downtime, cost, the capacity delivered) is exact, from new or from a state: `expected_events`, `expected_cost`, `mission_capacity`. |
 | The reliability and mean time to the first failure of a repairable system with maintenance or tests, with common-cause or standby groups of units that are not exponential, or with too many lives and repairs that are not exponential in one redundant part | Simulated on request (`first_failure_sf(method="simulate")`); bracketed without simulating, wherever the expected events are worked out, by `first_failure_bounds` (between one less the expected system failures and one less the unavailability; the upper bound is 1 where the system takes planned outages), and the mean bounded below by `mean_time_to_first_failure_bound`. A redundant part of Weibull, gamma, lognormal or other units is worked out without simulating while its chain is small enough (two such units with repairs, as a rule; a few more over a short time): each life and repair followed as phases, to `rtol`. Common-cause and standby groups of exponential units are in the chain, exactly | Tests and maintenance at fixed intervals: yes, without another method (a fixed interval is no time a chain's phases follow). The phases' chain grows as the product of its units' phases, so larger redundant parts, and groups of units that wear, need another method too. The bracket is tight while the expected failures are well under 1. |
 | Comparing two designs (`compare`) | Exact where both designs' expected values are (their MTTFs; a repairable system's mission availability and expected cost), with no simulation (#236); otherwise, or on request (`method="simulate"`, `control_variate=False`), simulated with common random numbers | Only where a design's own values are simulated. |
+| What is delivered against a demand that varies over time (`delivery`) | Over a window, numerical wherever the capacity over time is: the time spent at each capacity in each of the demand's steps. In the long run, exact as the capacity's distribution there is; a demand that repeats beside components tested or replaced on a calendar is refused, naming a window. Where the capacity over time is refused, simulated over a window, each simulation's capacity against the demand | Only where the capacity over time is. Beside a calendar the long run could be averaged over a period common to both. |
 | The uncertainty from fitted component parameters (`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, `time_to_reliability_uncertainty`; for a repairable system `mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty`, `expected_cost_rate_uncertainty`; for a mission `sf_uncertainty`, `phase_failure_probabilities_uncertainty`, `bx_life_uncertainty`, `mean_time_to_failure_uncertainty`, `expected_mission_time_uncertainty`; for a campaign `completion_uncertainty`, `missions_completed_uncertainty`, `failures_uncertainty`) | Sampled over the parameters, randomly or quasi-randomly (`sampling="sobol"`), each draw exact or numerical as the diagram's own value is; refused for a mission or a campaign whose own value is simulated | Sampling is the method. |
 | Small failure probabilities, with a node only simulations take | Rare-event simulation (`unreliability_interval`); `ff` refused | Only while the node has no reliability of its own: an exact diagram gives `ff` directly, to full precision however small, and one with a numerical node, such as a cold-standby group of non-exponential units, to the [accuracy standard](docs/accuracy.md) however small. |
 | **Components** | | |

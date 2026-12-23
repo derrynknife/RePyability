@@ -2187,12 +2187,16 @@ in `test_schedule_forecast.py`.
   cell's own failures from its middle on, solved for). Taking a cell's
   new bearings at its middle is right to the square of the step, so the
   whole is worked out on a grid and on one twice as fine, each number
-  taken from the two by Richardson's step (the failures at the coarse
-  grid's edges, its correction carried linearly between them onto the
-  finer grid's line: a count may fall between edges, and a period's
-  failures are not clipped at 0), and the grid halved until the two
-  agree to 1e-6 of the window's failures and of its finds, or as close
-  as the work limit allows. Their difference, in money, is in
+  taken from the two by Richardson's step, and the grid halved until the
+  two agree to 1e-6 of the window's failures and of its finds, or as
+  close as the work limit allows. A period may end inside a cell: the
+  failures by then are worked out as those by a cell's end are, the cell
+  cut short there, not read off a line across it, which gave one period
+  some of the next one's (so before the first round they are run to
+  failure's, and the round is worth nothing). Where many new bearings fail
+  soon after they are put in (a Weibull shape well under 1), the grid is
+  cut soon after each round too, at times that grow from it. The two
+  grids' difference, in money, is in
   `precision`, for the window's totals. Inside the window the two may be
   further apart than at its end (the grids' errors largely cancel by
   then), so a period has its own, `period_precision`: the range of their
@@ -2859,7 +2863,7 @@ in `test_schedule_forecast.py`.
   |---|---|---|---|---|---|---|---|
   | month | 11 | 0.18524 | $2,764.91 | $2,628.52 | 0.19570 | $24,796.07 | $23,569.29 |
   | 2 months | 5 | 0.45006 | **$4,387.14** | **$4,195.94** | 0.53393 | **$25,537.26** | **$24,287.35** |
-  | 3 months | 3 | 0.66486 | $3,409.45 | $3,260.03 | 0.90286 | $22,710.08 | $21,581.50 |
+  | 3 months | 3 | 0.66486 | $3,409.45 | $3,260.02 | 0.90286 | $22,710.08 | $21,581.50 |
   | 4 months | 2 | 0.81298 | $2,432.04 | $2,324.40 | 1.24822 | $19,365.75 | $18,388.89 |
   | 6 months | 1 | 0.98333 | $1,187.86 | $1,133.71 | 1.82676 | $13,223.39 | $12,540.05 |
 

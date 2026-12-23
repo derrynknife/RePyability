@@ -36,7 +36,8 @@ end so many dates in a row cost the same a year wherever they are taken.
 ``repeated`` takes the forecast further, the duty plan and the task going
 on as they are, values it as the window is valued, and goes on for ever at
 what its last dates cost a year. How many dates repeat, and how far is far
-enough, are shown and not assumed: see ``_steady`` and ``_settling``.
+enough, are shown and not assumed: see ``_steady`` and ``_settling``. The
+dates themselves are known however far on (``_Coming``).
 """
 
 from __future__ import annotations
@@ -66,6 +67,11 @@ GRID = 2048
 SETTLED = 1e-4
 #: The most it may be out where the forecast can be taken no further.
 CLOSE = 1e-3
+#: The years after which weekdays fall on the same dates again.
+CYCLE = 28.0
+#: Stretches of dates no further apart than this, a tenth of a day in years,
+#: are as long as each other: the clocks may change in one of them.
+_SAME = 0.1 / _discount.DAYS_A_YEAR
 #: The fewest of a task's dates past the forecast that say anything of its
 #: long run.
 FEWEST = 8
@@ -125,19 +131,83 @@ def longer(usage, years: float):
     )
 
 
+class _Coming(NamedTuple):
+    """When a task's dates fall, in years: those a forecast is taken to
+    (``since``), and from the last of them on (``ahead``), of which the
+    first ``many`` are what repeats, ``CYCLE`` years of them."""
+
+    since: np.ndarray
+    ahead: np.ndarray
+    many: int
+    rate: float
+
+    @classmethod
+    def of(cls, since: np.ndarray, dates: np.ndarray, rate: float):
+        ahead = np.append(since[-1], dates[dates > since[-1]])
+        many = int(np.searchsorted(ahead, since[-1] + CYCLE - _SAME))
+        return cls(since, ahead, many, rate)
+
+    def a_year(self, a_year: np.ndarray, n: int) -> Tuple[float, float]:
+        """What the dates ahead cost a year (a discounted year with a
+        discount), and how far ``apart`` that is from sure: from
+        ``a_year``, of each stretch of ``n`` dates so far.
+
+        Its later half says what a stretch costs by how long it is, on a
+        line: the first Mondays of four quarters take in 52 weeks or 53. The
+        stretches ahead then cost what theirs do, the last one's distance
+        from the line kept. One longer or shorter than any seen may cost
+        anything in proportion."""
+        if self.ahead.size < self.many + n:
+            return 0.0, math.inf
+        late = slice(a_year.size // 2, None)
+        spans = (self.since[n:] - self.since[:-n])[late]
+        rates = a_year[late]
+        level, slope = float(rates[-1]), 0.0
+        middle = float(spans.mean())
+        if np.ptp(spans) > _SAME:
+            costs, off = rates * spans, spans - middle
+            slope = float(off @ costs / (off @ off))
+            level = float(costs.mean())
+
+            def line(x):
+                return (level + slope * (x - middle)) / x
+
+        else:
+
+            def line(x):
+                return np.full(np.shape(x), level)
+
+        off_line = rates - line(spans)
+        ahead = self.ahead[n:] - self.ahead[:-n]
+        cycle = ahead[: self.many]
+        beyond = np.maximum(cycle - spans.max(), spans.min() - cycle)
+        beyond = np.where(beyond > _SAME, beyond, 0.0).sum() / cycle.sum()
+        costs_ahead = line(ahead) + off_line[-1]
+        long_run = float(costs_ahead[: self.many] @ cycle / cycle.sum())
+        apart = float(np.ptp(off_line)) + abs(long_run) * float(beyond)
+        if not self.rate:
+            return long_run, apart
+        # Each stretch in its turn, and then the average.
+        left = np.exp(-self.rate * (self.ahead[::n] - self.ahead[0]))
+        each = -np.diff(left)
+        found = costs_ahead[::n][: each.size] @ each + long_run * left[-1]
+        return float(found), apart
+
+
 def _steady(
-    by: np.ndarray, years: np.ndarray, off: np.ndarray
+    by: np.ndarray, years: np.ndarray, off: np.ndarray, coming: _Coming
 ) -> Tuple[float, float, float]:
     """What a side comes to cost a year, ``by`` having been spent by each of
     the task's dates, ``years`` from the start (discounted years with a
     discount): ``(a year, apart, error)``.
 
     Where the dates and the duty repeat every ``n`` dates, any ``n`` of them
-    in a row cost the same a year once the unit has forgotten its start.
-    Which ``n``, and whether there are dates enough to see it, is found from
-    what they cost: each ``n`` up to a quarter of the dates is tried, by how
-    far ``apart`` the later half of the stretches of ``n`` dates are, and
-    the one for which they are the least so is taken, at its last stretch.
+    in a row cost the same a year once the unit has forgotten its start, but
+    for how long they take, and as many of the dates ahead cost as they do
+    (``_Coming.a_year``). Which ``n``, and whether there are dates enough to
+    see it, is found from what they cost: each ``n`` up to a quarter of the
+    dates is tried, by how far ``apart`` the later half of the stretches of
+    ``n`` dates are, and the one for which they are the least so is taken.
     (A quarter, so that what they are compared over is longer than what is
     left of the dates: a cost that goes on growing is then out by less than
     it has grown.) ``error`` is how far what is spent from its first date
@@ -146,11 +216,12 @@ def _steady(
     """
     best = (0.0, math.inf, 0.0)
     for n in range(1, by.size // 4 + 1):
-        a_year = (by[n:] - by[:-n]) / (years[n:] - years[:-n])
-        apart = float(np.ptp(a_year[a_year.size // 2 :]))
+        a_year, apart = coming.a_year(
+            (by[n:] - by[:-n]) / (years[n:] - years[:-n]), n
+        )
         error = float(off[-1 - n] / (years[-1] - years[-1 - n]))
         if apart + error < best[1] + best[2]:
-            best = float(a_year[-1]), apart, error
+            best = a_year, apart, error
     return best
 
 
@@ -159,6 +230,7 @@ def _settling(
     edges: np.ndarray,
     rate: float,
     window: np.ndarray,
+    dates: np.ndarray,
 ) -> Tuple[np.ndarray, float, float]:
     """What each side costs past the first of ``edges`` for ever (a year, at
     no discount), how far the two may be out, and how far they are from
@@ -166,8 +238,9 @@ def _settling(
 
     ``worth(other)`` is what they cost between ``edges`` (seconds), of a
     unit that starts at another age with ``other``; ``window`` what each
-    cost before them. A side has settled where its last dates cost the same
-    a year as those before them (``_steady``), and as those of a unit that
+    cost before them; and ``dates`` the task's, taken a cycle and more past
+    the last of ``edges``. A side has settled where its last dates cost the
+    same a year as those before them (``_steady``), and as those of a unit that
     started at another age, or as it is known to in the long run.
     """
     since = edges / _YEAR
@@ -175,10 +248,13 @@ def _settling(
     years = -factors / rate if rate else since
     # (All the discounted years left after the last date.)
     left = -float(years[-1]) if rate else 1.0
+    coming = _Coming.of(since, dates / _YEAR, rate)
     spent = worth(False)
     off = spent.off * factors
     by = np.cumsum(spent.costs, axis=1)
-    a_year, apart, errors = np.array([_steady(b, years, off) for b in by]).T
+    a_year, apart, errors = np.array(
+        [_steady(b, years, off, coming) for b in by]
+    ).T
     if spent.known is not None:
         apart[1] = abs(a_year[1] - spent.known)
     if rate:
@@ -197,7 +273,7 @@ def _settling(
     if share() <= SETTLED:
         other = np.cumsum(worth(True).costs, axis=1)
         for i, side in enumerate(other):
-            apart[i] += abs(_steady(side, years, off)[0] - a_year[i])
+            apart[i] += abs(_steady(side, years, off, coming)[0] - a_year[i])
     settled = share()
     if not rate and spent.known is not None:
         apart[1] = 0.0
@@ -232,6 +308,7 @@ def repeated(
     while True:
         try:
             on = longer(usage, years)
+            ahead = longer(usage, 1.25 * years + CYCLE + 2.0)
         except OverflowError:
             why = "the calendar ends"
             break
@@ -246,6 +323,7 @@ def repeated(
                     edges,
                     rate,
                     window,
+                    done_instants(task, ahead, [])[2],
                 )
             except NotImplementedError as refused:
                 why = str(refused)
