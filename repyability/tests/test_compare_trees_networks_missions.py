@@ -3,6 +3,7 @@ difference where both values are worked out, and otherwise paired
 simulations with common random numbers, as on the diagrams."""
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -186,3 +187,35 @@ def test_a_diagram_names_the_tree_conversion():
 def test_the_mean_takes_no_time():
     with pytest.raises(ValueError, match="leave t out"):
         tree().compare(tree(), 10.0, quantity="mean")
+
+
+@pytest.mark.parametrize("kind", ["diagram", "network", "tree"])
+def test_the_means_of_what_may_never_fail(kind):
+    W = surv.Weibull.from_params
+
+    def built(model):
+        if kind == "diagram":
+            return NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+        if kind == "network":
+            return Network({"a": ("s", "t", model)}, "s", "t")
+        return FaultTree({"top": ("or", ["a"])}, {"a": model})
+
+    fails = built(W([100.0, 2.0]))
+    some, others = built(W([100.0, 2.0], lfp_p=0.9)), built(
+        W([200.0, 2.0], lfp_p=0.8)
+    )
+    for options in ({}, {"method": "simulate", "mc_samples": 500, "seed": 1}):
+        # Neither mean is finite: their difference is no number.
+        with pytest.warns(UserWarning, match="may never fail") as said:
+            gain = some.compare(others, **options)
+        assert len(said) == 1
+        assert said[0].filename == __file__
+        assert np.isnan([gain.estimate, gain.lower, gain.upper]).all()
+        # One is: the other lasts longer without limit, and that is said.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            more, less = some.compare(fails, **options), fails.compare(
+                some, **options
+            )
+        assert (more.estimate, more.lower, more.upper) == (np.inf,) * 3
+        assert (less.estimate, less.lower, less.upper) == (-np.inf,) * 3

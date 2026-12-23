@@ -125,6 +125,15 @@ Not yet single:
 | UC-172 | What a supply fails to deliver of a demand that follows the day and the week, and for how many hours | **Built**: `RepairableRBD.delivery(demand, t)` with a `DemandSchedule` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
+| UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
+| UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
+| UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
+| UC-204 | Whether a signal sent out along one-way links reaches every node of a large network | **Built**: `Network(directed=True, terminals="all")`, exact by the network's width, not its number of nodes |
+| UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
+| UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
+| UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
+| UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
+| UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
 
 ## How a use case is added
 
@@ -3020,11 +3029,11 @@ own end next (`test_npv_runs_own_end.py`).
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
   | Availability | 0.98795 | 0.99062 | 0.99303 |
-  | Cost a year | 81,269 | 65,008 | **51,776** |
+  | Cost a year | 81,269 | 65,009 | **51,778** |
   | Failures a year (between shuts) | 0.4004 | 0.4237 | 0.5464 |
 
   At 12 months the unavailability is 0.00938, of which the shut's 72 h a
-  year (0.00822) is 88%; of 65,008 a year, the shut's own cost and its
+  year (0.00822) is 88%; of 65,009 a year, the shut's own cost and its
   lost production (10,000 + 36,000) are 71%. Over 10 years from new
   (`expected_cost(87600)`): 594,093, of which repairs 82,334, PM 48,672,
   lost production 373,087 and the shuts 90,000; 9 shuts, 8.98 planned
@@ -3111,7 +3120,7 @@ own end next (`test_npv_runs_own_end.py`).
   ```python
   value = rbd.expected_npv(4 * YEAR, discount_rate=np.log(1.08) / YEAR,
                            periods=4)
-  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,291.9
+  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,292
   value.cost                              # 193,053.8 at 8% a year
   value.cost_by_category["shutdown"]      # 26,697.2 (10,000 at each)
   rbd.mission_availability(4 * YEAR)      # 0.99238
@@ -4230,9 +4239,9 @@ coarsest grid's refusal.
   | A year | With the plan | Running to failure | The plan's effect |
   |---|---|---|---|
   | Downtime | 82.14 h: 71.94 planned, 10.20 unplanned | 23.52 h | 58.62 h more |
-  | Lost production | 41,070: 35,969 planned, 5,100 unplanned | 11,759 | |
-  | Failures | 0.4237 | 0.9791 | 0.5554 avoided |
-  | Cost | 65,008 | 31,372 | 33,636 more |
+  | Lost production | 41,070: 35,969 planned, 5,101 unplanned | 11,759 | |
+  | Failures | 0.4237 | 0.9791 | 0.5553 avoided |
+  | Cost | 65,009 | 31,372 | 33,636 more |
 
   The shut's 72 h a year are 71.94 h planned: the rest is failures that
   start or carry on in it (the blocks keep ageing through it). Over 10
@@ -6951,3 +6960,261 @@ coarsest grid's refusal.
 - **Learned / open questions.**
   - A draw starts from new: a network's elements have no other state at 0,
     so the diagram's `state` is not taken.
+
+### UC-201: "I am not paid for being connected, I am paid for what gets through. Play me the year."
+
+- **Status.** Built (simulated): `Network.availability(demand=)`.
+- **Who asks, and why.** A pipeline or grid operator with a contract to
+  deliver an amount. The exact distribution says what is met on average; the
+  year's shortfall varies, and a large network has too many states for it.
+- **What they know.** The network, each line's rating, life and repair, and
+  the demand.
+- **What they want back.** The mean amount delivered at each time, the time
+  at each amount, and the share of the demand met in each history.
+- **Today (by hand).** Two lines of 60 each, up 50/51 of the time, for a
+  demand of 100: with one down 60 is met, with both none. In the long run
+  that loses `0.4 x 2 x (50/51)(1/51) + (1/51)^2 = 0.01576` of it, so
+  0.98424 is met; over the first 100 h from new, a little more: 0.98455.
+- **How it is solved.** The simulation of a diagram with capacities asks what
+  is carried in each state it comes to. A network answers with the maximum
+  flow through the elements that are up (`_network_capacity`), so the
+  histories and the exact distribution share one definition of what a state
+  delivers.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against its least cut, every cut listed; the time at each level and the
+  share met against the exact ones; a network that can be drawn against its
+  diagram's own histories. `accuracy/networks.py`: random networks.
+- **Learned / open questions.**
+  - A network that can be drawn is not simulated as its diagram once it has
+    capacities. A diagram works out all that its nodes could pass at once: a
+    5-by-5 grid of one-way lines had not finished after 100 s, where the flow
+    of each state took a second.
+
+### UC-202: "The lines could carry 120. The transformers at the station could not."
+
+- **Status.** Built: a node in a `Network`'s `capacity`.
+- **Who asks, and why.** A planner whose limit is a station, not the lines
+  that meet at it.
+- **What they know.** What each station passes at most, and what each line
+  carries.
+- **What they want back.** The distribution of what is delivered, as with
+  the lines' limits alone, exactly and simulated.
+- **Today (by hand).** Two lines of 60 into a station that passes 80, one
+  line of 100 out, each line working with chance 0.9: with both lines in, 80
+  gets through, and with one, 60. So 80 with chance `0.9^3 = 0.729`, 60 with
+  `2 x 0.9 x 0.1 x 0.9 = 0.162`, and nothing otherwise.
+- **How it is solved.** The node is split into the side that its links reach
+  and the side that they leave, joined by an arc of its capacity, and the
+  maximum flow is found as before. A link that works both ways and meets
+  such a node becomes an arc each way: a flow both ways at once is no more
+  than one of the two less the other.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against the least total of links and nodes whose loss parts the terminals,
+  every set tried, in fractions. `accuracy/networks.py`: the same of random
+  networks.
+- **Learned / open questions.**
+  - A node may share a link's name where it cannot fail. Its capacity is
+    then the link's, as it was before nodes had any.
+
+### UC-203: "Line 4 is out until spring. What gets through without it?"
+
+- **Status.** Built: `working_nodes=` and `broken_nodes=` in the capacity
+  methods.
+- **Who asks, and why.** An operator with a line out for a long time, or one
+  who asks what it would be worth never to lose a line.
+- **What they know.** The network, and which links and nodes are held.
+- **What they want back.** The distribution of what is delivered with them
+  held, at a time, over a window and in the long run.
+- **Today (by hand).** Lines of 60 and 40 side by side, each up 50/51 of the
+  time: with the 60 out, 40 for 50/51 of the time. With it never failing,
+  100 for 50/51 of the time and 60 for the rest.
+- **How it is solved.** A held element's chance of working is 1 or 0 at every
+  time. The states that matter are the ones already found.
+- **Checks.** Every state enumerated with the held elements certain; the
+  closed forms above; `accuracy/networks.py`.
+- **Learned / open questions.**
+  - The arguments have the names a diagram's methods give them, though a
+    network's are links as well as nodes.
+
+### UC-204: "The alarm goes round 150 stations. What is the chance that every one of them hears it?"
+
+- **Status.** Built: `Network(directed=True, terminals="all")`.
+- **Who asks, and why.** Whoever designs a broadcast or a one-way feed to
+  many places. The network was refused for its number of nodes, however
+  simple it was.
+- **What they know.** The links, which way each works, and each one's chance
+  of working or its life and repair.
+- **What they want back.** The chance that every node is reached, exactly.
+- **Today (by hand).** 150 stations, each called by the centre and by the
+  station before it round a ring; a call from the centre fails 2 times in
+  100, one from a neighbour 30. Every station hears where each has one link
+  in that works, but for the ring's own links alone going round and round:
+  `(1 - 0.02 x 0.3)^150 - (0.02 x 0.7)^150 = 0.4055`.
+- **How it is solved.** Two things made the decision diagram follow more
+  nodes than it had to. A terminal not reached yet was followed until it was,
+  though another terminal not reached yet leads to it, and must be reached
+  itself: it is now dropped. And the links were decided in one order: now in
+  the one of a few that follows the fewest nodes, counted before the diagram
+  is built, with that order to fall back on, so no network that was answered
+  is refused.
+- **Checks.** `test_network_directed.py`: every state of small networks
+  enumerated in fractions, for the links in any order; the closed form of
+  the ring and of 300 branches side by side; a long network fed in the middle
+  against the undirected one, whose diagram is another.
+  `accuracy/networks.py`.
+- **Learned / open questions.**
+  - Dropping the terminals mattered more than the order: with a ring of 30
+    nodes and links 3 ahead, 172,659 states became 2,546 in the same order.
+  - What is left grows with the width. A ring of 200 with links 7 ahead is
+    still refused, in every order tried: the links that close the ring are
+    open to the end, and with the seven beside the front they make 13 nodes
+    whose reaching of each other a state must say.
+
+### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
+
+- **Status.** Built: `NodeState(state=)`.
+- **Who asks, and why.** The planner of a line in which one component is a
+  `MarkovComponent`: it works, runs degraded (and is put right, or fails) or
+  is failed. Its state is seen on a round. The other components have a
+  `NodeState`; this one was refused one, and the way out, building it again
+  with another `start=`, cannot start it in a state from which another is
+  never reached, and changes the diagram to say what today is.
+- **What they know.** The state's name. Not how long it has been in it,
+  which says nothing: its moves are at constant rates.
+- **What they want back.** What every analysis from a state gives: the
+  availability, the failures, the costs, the capacity and the first failure
+  from now, exact and simulated.
+- **Today** (by hand). Degraded at 0.05 an hour, put right at 0.2, failing
+  from degraded at 0.1 and repaired at 0.4. The mean time to its failure is
+  `w` from working and `m` from degraded: `w = 20 + m` and `m = 1 / 0.3 +
+  (2 / 3) w`, so `m = 50` and `w = 70` hours.
+- **How it is solved.** The chain from another distribution at 0 (the named
+  state for sure): the exact curves, the first failure's chain and the
+  simulation's `_MarkovUnit` all take it from `MarkovComponent._starting`.
+  Whether the component is up at 0 is worked out once, where the states are
+  checked (`_placed`), so whatever asks a state's `alive` is told right.
+- **Checks.** `test_markov_in_diagrams.py`: each state's values against
+  matrix exponentials and the means above; every analysis to the last bit
+  against the component built with that `start=`; beside a repair crew
+  against the crew's chain written out; the simulation against the chain;
+  a sharded run and plain data with states named by pairs.
+  `accuracy/markov_nodes.py`: random chains from a random state against the
+  matrix exponential in 150 digits.
+- **Learned / open questions.**
+  - Any other field with a state is refused: an age or a time down says
+    nothing of a chain, and a planner who gives one has another model in
+    mind.
+  - A state that is not known for sure is not taken here (a chance of each
+    is what `start=` takes).
+
+### UC-211: "The seal beside that pump is replaced at an age. Which age is cheapest for good, with money at 8% a year?"
+
+- **Status.** Built.
+- **Who asks, and why.** The engineer who chooses a replacement age by the
+  equivalent annual cost in a line with a `MarkovComponent`. The choice was
+  refused: the component has no renewal cycle, which the others' discounted
+  costs are worked out from.
+- **What they know.** The seal's life and prices, the pump's states, rates
+  and prices (a failure's, an hour down's), the discount rate.
+- **What they want back.** The cheapest age and what the whole line costs a
+  year, for ever, discounted.
+- **Today** (by hand). A pump of two states, failing at `lam` and repaired at
+  `mu`, from up, at a rate `r`: its discounted time down is `D = lam / (r (r
+  + lam + mu))` and up `1 / r - D`, so its cost as a steady one is `r (c lam
+  (1 / r - D) + d D)`. With 0.02, 0.5, `r = 0.01`, `c = 40` and `d = 7`: `D =
+  3.7736`, up `96.2264`, and `0.01 (76.981 + 26.415) = 1.03396` an hour.
+- **How it is solved.** The time in each state, each moment counted for
+  `exp(-r t)`, is the time in it before the chain is ended at the rate `r`
+  wherever it is: one linear system, solved by eliminating a state at a time
+  (`_markov_chain.stays`, which `MarkovModel` discounts with too). Each
+  state's time costs its failures' rate times their price, and its hours
+  down.
+- **Checks.** `test_markov_in_diagrams.py`: the closed form above; a rate
+  that all but vanishes against the long-run cost rate; `expected_npv` over
+  a horizon at which the rest is worth `exp(-40)`, from each state.
+  `accuracy/markov_nodes.py`: random chains against linear equations in 150
+  digits, beside a pump replaced at an age in closed form.
+- **Learned / open questions.** `expected_npv` takes a finite horizon for
+  every diagram; a present value for ever is the equivalent annual cost over
+  the rate.
+
+### UC-212: "Every failure of that pump takes a seal kit. How many a year, and how many on the shelf?"
+
+- **Status.** Built.
+- **Who asks, and why.** The stores: one kit for each failure, a lead time to
+  get another.
+- **What they know.** The pump's states and rates, the fleet, the lead time,
+  the share of demands to meet from the shelf.
+- **What they want back.** The distribution of the number used over a
+  horizon, and the stock.
+- **Today** (by hand). A pump that fails at 0.02 an hour from each of two
+  working states, repaired at once, uses a Poisson number: over 100 hours, 2
+  on average, none with a chance of `exp(-2) = 0.1353`.
+- **How it is solved.** The count goes beside the chain's state: a failure
+  adds one. The chances of each number over a span, from each state to each,
+  are followed over a span twice as long at each step
+  (`_markov_chain.counts`), nothing being subtracted, so a chance of 1e-15
+  keeps its digits. The demand is counted from the component's start; a
+  lead time's at a random time from the long run; and before a demand from
+  the states a failure leaves it in, as failures seen from one of them are
+  alike in either direction of time.
+- **Checks.** Matrix exponentials of the chain with its count written out;
+  the Poisson pump to 1e-6 of chances of 1e-10; the simulation's own count;
+  shelves pooled with another component's; `accuracy/markov_nodes.py`.
+- **Learned / open questions.** A shelf in the simulation is refused: the
+  rates take in any wait for a part, which is a state of its own. So where
+  the demand in a lead time is large, the stock stays the approximation, and
+  its `reason` says so.
+
+### UC-213: "We are two years into the plan. The log says when the pump was down. What is the rest worth?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever has UC-21 with a `MarkovComponent` in the
+  line.
+- **What they know.** The log, up and down, and the state it was last seen
+  in.
+- **What they want back.** What UC-21 gives: the variance so far, and the
+  rest from the states now.
+- **Today** (by hand). A failure on the log at 40 and two hours down at 7 an
+  hour: 54 so far.
+- **How it is solved.** The log names the state at its end
+  (`Timeline(end_state=)`), and the rest starts there (UC-210). A log that
+  leaves it down in its only failed state, or up in its only working one,
+  says enough. Any other is refused, naming the two ways out.
+- **Checks.** The log above; the rest against the expected failures and time
+  down from the named state; what is given in `state=` against the same
+  named in the log; a name that contradicts the log refused.
+- **Learned / open questions.** The states in between are not asked for: no
+  price depends on them.
+
+### UC-214: "Degraded, the pump gives 60%. It fails now and then, and the repair takes about a day. How long are we at 100, 60 and nothing?"
+
+- **Status.** Built.
+- **Who asks, and why.** A planner who knows a pump's states up to its
+  failure, and its repairs as a distribution of times: not one rate, as a
+  chain's own way back has.
+- **What they know.** The states, the rates between them, what the pump gives
+  in each, and the repair times.
+- **What they want back.** The share of time at each capacity, at a time,
+  over a window and for good.
+- **Today** (by hand). It degrades at 0.05 an hour, is put right at 0.2 and
+  fails at 0.1. Before a failure it is `w = 20 (1 + 0.2 d)` hours at 100 and
+  `d = 0.05 w / 0.3` at 60: 60 and 10. With repairs of 2.5 hours on average,
+  the shares are 60, 10 and 2.5 in 72.5: 82.76%, 13.79% and 3.45%. A
+  `DegradingNode` had stages in a row alone, never put right.
+- **How it is solved.** As a `DegradingNode`'s stages are: the renewal
+  equation says when units start, and the chain how likely each state is at
+  an age (`stage_probabilities`) and what share of a life it takes
+  (`stage_fractions`).
+- **Checks.** `test_markov_in_diagrams.py`: repaired at a constant rate it is
+  one chain, whose matrix exponential gives the capacity at times, over a
+  window, in the long run and from an age; every kind of component that a
+  repair does not start again refused. `accuracy/markov_nodes.py`: random
+  lives of two to four working states.
+- **Learned / open questions.**
+  - A state left in a thousandth of the life was 2% off in its small share:
+    the later units' chances of a state were taken at the grid's points, and
+    are now integrated over its cells.
+  - A life may fail at one rate from each state it works in. It is then
+    exponential, and takes routes made for lives with no stages (the repair
+    crews' chain): these refuse its capacities by name.
