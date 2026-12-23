@@ -1672,6 +1672,15 @@ class TestedLongRun:
         position, s = self._place(phase)
         return _values_at(self.setup, self.rows, position, s)[1]
 
+    def failed(self, phase, apart) -> np.ndarray:
+        """The failures from a test by each of the times ``apart`` (a row
+        for each) from a ``phase`` in the interval after it."""
+        position, s = self._place(phase)
+        s = np.clip(s[:, None] + apart, 0.0, self.interval)
+        index = np.broadcast_to(position[:, None], s.shape)
+        entered, _ = _entered(self.setup, self.rows, index, s)
+        return _failed_at(self.setup, self.rows, index, s, entered)
+
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``: an exponential life's
         rate while the unit is up, which is as exact as its profile (the
@@ -2194,6 +2203,20 @@ def _lagged(r: np.ndarray, kernel: np.ndarray, count: int) -> np.ndarray:
     return out
 
 
+def _tests_by(
+    x: np.ndarray, base: float, k0: int, T: float, strictly: bool
+) -> np.ndarray:
+    """How many of the tests at ``base + k T``, from the ``k0``-th, fall at or
+    before (or ``strictly`` before) each ``x``, against their times as
+    scheduled."""
+    n = np.floor((x - base) / T)
+    time = base + n * T
+    n = np.where(time >= x if strictly else time > x, n - 1.0, n)
+    later = base + (n + 1.0) * T
+    n = np.where(later < x if strictly else later <= x, n + 1.0, n)
+    return np.maximum(n - k0 + 1.0, 0.0).astype(np.int64)
+
+
 class TestedCurve:
     """A tested unit's point availability and expected events from 0 (see
     ``_point_availability``). Its tests are at ``base + n T`` for ``n >=
@@ -2278,13 +2301,7 @@ class TestedCurve:
     def _count(self, x: np.ndarray, strictly: bool) -> np.ndarray:
         """How many tests fall at or before (or strictly before) each
         ``x``, against their times as scheduled."""
-        T = self.interval
-        n = np.floor((x - self.base) / T)
-        time = self.base + n * T
-        n = np.where(time >= x if strictly else time > x, n - 1.0, n)
-        later = self.base + (n + 1.0) * T
-        n = np.where(later < x if strictly else later <= x, n + 1.0, n)
-        return np.maximum(n - self.k0 + 1.0, 0.0).astype(np.int64)
+        return _tests_by(x, self.base, self.k0, self.interval, strictly)
 
     def _place(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """For times from the first test on: the interval each falls in,
@@ -2793,7 +2810,9 @@ class TestedUnit:
             )
         cap = max(2, _MAX_VALUES // (setup.steps + 1))
         if np.isfinite(horizon):
-            count = int(np.floor(max(horizon - first, 0.0) / T)) + 1
+            # Up to the one that the curve reads the last time asked for in.
+            by_then = _tests_by(np.array([horizon]), base, k0, T, False)
+            count = max(int(by_then[0]), 1)
         else:
             count = cap
         needed = count

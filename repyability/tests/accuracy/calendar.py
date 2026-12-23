@@ -901,7 +901,10 @@ def what_a_task_costs_for_ever(rng):
 def when_tasks_by_use_fall_due(rng):
     """When tasks by running hours, by starts and by the calendar fall due
     and are done, on shifts, rosters, rates, exact runs and shutdowns by a
-    rule, and what a meter reads on such a plan."""
+    rule, and what a meter reads on such a plan: the first limit reached or
+    the last, each with an end, counted from when it was done, when it was
+    due or the edge of its window, with a limit it may not pass, and dates
+    put off, left out and counted again from a restart."""
     chance = random.Random(int(rng.integers(2**32)))
     duty = by_minute.Duty(chance)
     meters = {
@@ -932,12 +935,15 @@ def when_tasks_by_use_fall_due(rng):
 
 
 def _by_use(rng, chance, duty, meters):
-    made, limits, visits = by_minute.task(
+    made, asked = by_minute.task(
         chance, meters, at_stops=chance.random() < 0.5
     )
-    found = by_minute.walk(limits, visits)
-    many = len(found)
-    due, done, which, at = np.array(found, float).reshape(many, 4).T
+    found = by_minute.walk(*asked)
+    many, met = len(found), asked[-1]
+    changes = {} if met is None else met.asked()
+    due, done, which, at, inside, past = (
+        np.array(found, float).reshape(many, 6).T
+    )
     discount, rises, net = of_money(rng)
     price = float(rng.integers(1, 5000))
     task = dataclasses.replace(made, cost=price)
@@ -948,6 +954,7 @@ def _by_use(rng, chance, duty, meters):
             usage=duty.forecast,
             discount=discount,
             escalation=rises,
+            **changes,
         )
     )
     keys = ["every", "also", "also 2", "also 3"]
@@ -973,6 +980,8 @@ def _by_use(rng, chance, duty, meters):
         ("done", done),
         ("limits", which),
         ("moments", overdue(at)),
+        ("on_time", inside),
+        ("past_limit", past),
         ("npv", price * worth.sum()),
     ):
         yield Answer(

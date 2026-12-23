@@ -27,6 +27,7 @@ from typing import Callable, Iterator, List, Optional, Tuple
 import numpy as np
 
 from repyability.maintenance._at_times import AtTimes, in_windows
+from repyability.maintenance._dead_on_arrival import working
 from repyability.maintenance._decisions import _number, _survival_at
 from repyability.maintenance._inspection_window import (
     _Chances,
@@ -34,6 +35,7 @@ from repyability.maintenance._inspection_window import (
     _grid,
     _in_order,
     _solve,
+    _soon,
 )
 from repyability.maintenance._renewal_chain import Chain, counted_chain
 from repyability.maintenance._window_cost import _Counted
@@ -145,7 +147,7 @@ class InspectionRounds(AtTimes):
 
 
 def _chain(
-    survival: Callable,
+    model,
     ages: List[float],
     rounds: np.ndarray,
     pf: float,
@@ -154,7 +156,7 @@ def _chain(
 ) -> Chain:
     """The renewals of a part from ``ages`` old at the start (one of them
     or another: each its own part), on the cells between ``edges``."""
-    chances = _Chances(survival, rounds, pf, p)
+    chances = _Chances(model, rounds, pf, p)
     starts, size = len(ages), rounds.size + edges.size - 1
     links = np.zeros((starts + size, size))
     # Each part's start (put in ``age`` before it), then each event: when a
@@ -163,7 +165,7 @@ def _chain(
     s = np.concatenate([-np.asarray(ages, float), np.empty(size)])
     after = np.zeros(starts + size, dtype=int)
     scale = np.ones(starts + size)
-    scale[:starts] = 1.0 / survival(np.asarray(ages, float))
+    scale[:starts] = 1.0 / _survival_at(model, ages)
     failed = np.zeros(size, dtype=bool)
     for e, (met, j) in enumerate(_in_order(rounds, edges)):
         n = starts + e
@@ -193,14 +195,12 @@ def counted_inspected(
     before = rounds._before(edges)
     times = np.array(rounds.times[: before[-1]], float)
     span = float(edges[-1])
-
-    def survival(x) -> np.ndarray:
-        return _survival_at(part.reliability, x)
-
-    cuts, steps = _grid(survival, ages, times, span, pf, edges)
+    model = working(part.reliability)
+    soon = _soon(model, np.append(-np.unique(ages)[::-1], times), span)
+    cuts, steps = _grid(model, ages, times, span, pf, np.append(edges, soon))
     renewals = 0.0
     for age in ages:
-        once = _solve(survival, age, times, span, pf, p, _edges(cuts, steps))
+        once = _solve(model, age, times, span, pf, p, _edges(cuts, steps))
         renewals = max(renewals, once.failed[-1] + once.found.sum())
 
     def chain(steps: np.ndarray) -> Tuple[Chain, np.ndarray]:
@@ -208,7 +208,7 @@ def counted_inspected(
         # The events before each of the windows' edges: its cells, and its
         # inspections.
         ends = np.searchsorted(cells[1:], edges, side="right") + before
-        return _chain(survival, ages, times, pf, p, cells), ends
+        return _chain(model, ages, times, pf, p, cells), ends
 
     yield from counted_chain(
         chain,
@@ -225,6 +225,7 @@ def simulated_inspected(
     edges: np.ndarray,
     draw: Callable,
     tally: Callable,
+    put_in: Callable,
     mc_samples: int,
     cu: float,
     cp: float,
@@ -244,6 +245,8 @@ def simulated_inspected(
     fails = draw(mc_samples, True)
     meets = np.zeros(mc_samples, dtype=int)
     active = np.arange(mc_samples)
+    if plan.age == 0.0:
+        put_in(failures, active, np.zeros(mc_samples), meets.copy())
     while len(active):
         f = fails[active]
         # The first inspection its warning shows at that it meets, those
@@ -255,6 +258,8 @@ def simulated_inspected(
         tally(failures, active[failed], f[failed], cu)
         at = k[found]
         tally(changes, active[found], times[at], cp, window[at], at)
+        put_in(failures, active[failed], f[failed])
+        put_in(failures, active[found], times[at], window[at], at)
         when = f.copy()
         when[found] = times[at]
         meets[active] = np.searchsorted(times, when, "right")

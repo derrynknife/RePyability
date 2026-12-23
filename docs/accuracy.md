@@ -14,7 +14,11 @@ cannot be, RePyability tells you: it warns, or it refuses and says what to
 use instead.
 
 A *simulated* result is an estimate, and comes with its standard error. The
-right answer is within five of them.
+right answer is within five of them, as long as the simulations have seen what
+they count (the system's failures, say) at least 100 times between them. With
+fewer, the standard error is a guess too, and where they saw none it is 0: run
+more simulations, or use the methods made for
+[small probabilities](guide/simulation.md#small-failure-probabilities).
 
 Three things say what 0.1% is measured against:
 

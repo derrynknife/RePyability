@@ -19,6 +19,7 @@ from repyability import (
     AnalysisRoute,
     Campaign,
     DegradingNode,
+    DemandSchedule,
     FaultTree,
     LoadSharingModel,
     MarkovComponent,
@@ -266,6 +267,20 @@ def echelon_parts(rbd):
     }
 
 
+def levels_of_parts(rbd):
+    """Every component a part that either level can repair, or thrown
+    away."""
+    costs = {
+        "base_repair_cost": 2.0,
+        "depot_repair_cost": 1.0,
+        "lead_time": 60.0,
+        "base_needs": ["bench"],
+    }
+    return {
+        node: {**spec, **costs} for node, spec in echelon_parts(rbd).items()
+    }
+
+
 REPAIRABLE_CALLS = {
     **{
         name: (lambda name: lambda rbd: getattr(rbd, name)())(name)
@@ -307,6 +322,12 @@ REPAIRABLE_CALLS = {
     "spares_allocation": lambda rbd: rbd.spares_allocation(
         {"north": 3, "south": 2}, echelon_parts(rbd), budget=6.0
     ),
+    "repair_levels": lambda rbd: rbd.repair_levels(
+        {"north": 3, "south": 2},
+        levels_of_parts(rbd),
+        1000.0,
+        equipment={"bench": {"price": 100.0}},
+    ),
     "first_failure_sf": (
         lambda rbd: rbd.first_failure_sf([10.0, 200.0], rtol=1e-2)
     ),
@@ -336,6 +357,7 @@ REPAIRABLE_CALLS = {
     "plan_vs_actual": lambda rbd: rbd.plan_vs_actual(
         quiet_logs(rbd), 100.0, 200.0, discount_rate=0.01, value_rate=1.0
     ),
+    "value_now": lambda rbd: rbd.value_now([], 100.0, 200.0, value_rate=1.0),
     "npv_distribution": lambda rbd: rbd.npv_distribution(
         200.0, discount_rate=0.01, value_rate=1.0, mc_samples=20, seed=1
     ),
@@ -356,6 +378,12 @@ REPAIRABLE_CALLS = {
     ),
     "point_capacity": lambda rbd: rbd.point_capacity([10.0, 200.0]),
     "mission_capacity": lambda rbd: rbd.mission_capacity(200.0),
+    "delivery": lambda rbd: rbd.delivery(
+        DemandSchedule([0.0, 10.0], [5.0, 12.0], 24.0),
+        200.0,
+        mc_samples=20,
+        seed=1,
+    ),
     "availability": lambda rbd: rbd.availability(200.0, mc_samples=20, seed=1),
     "simulate_chunk": lambda rbd: rbd.simulate_chunk(200.0, 10, 30, seed=1),
     "shards": lambda rbd: rbd.shards(200.0, 40, seed=1, size=8),
@@ -1241,6 +1269,17 @@ def test_the_guide_s_table_agrees_with_the_report():
         ),
     }
     reports = {cls: rbd.analysis_routes() for cls, rbd in plain.items()}
+    # Refused where downtime is priced and a system can do without a part,
+    # as the table says: the route of a system that needs them all.
+    series = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {"a": {"reliability": life, "repairability": repair}},
+        downtime_cost_rate=1.0,
+    )
+    assert reports[RepairableRBD]["repair_levels"].route == routes.REFUSED
+    reports[RepairableRBD]["repair_levels"] = series.analysis_routes()[
+        "repair_levels"
+    ]
     checked = 0
     for line in table.splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
@@ -1343,6 +1382,12 @@ def test_the_readme_says_what_is_simulated():
             (repairable["costed_pairs"], "compare", "numerical"),
             (nonrepairable["simulated standby"], "compare", "simulated"),
             (repairable["imperfect repair"], "compare", "simulated"),
+        ],
+        "What is delivered against a demand that varies over time "
+        "(`delivery`)": [
+            (repairable["capacities"], "delivery", "numerical"),
+            (repairable["repair crews on shifts"], "delivery", "simulated"),
+            (repairable["maintained"], "delivery", "refused"),
         ],
         "The uncertainty from fitted component parameters "
         "(`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, "
@@ -2176,15 +2221,15 @@ def test_a_fault_tree_s_routes_follow_its_events_and_groups():
     assert timed["mean"].route == routes.NUMERICAL
     assert timed["bx_life"].route == routes.NUMERICAL
     assert timed["df"].route == routes.EXACT  # the lives' own densities
-    assert "its model's failure density" in timed["df"].reason
+    assert "its failure density, its model's own" in timed["df"].reason
     assert timed["structural_importance"].route == routes.EXACT
     assert timed["barlow_proschan_importance"].route == routes.NUMERICAL
     assert timed["mean_uncertainty"].route == routes.SIMULATED
     grouped = kinds["common cause"].analysis_routes()
     assert grouped["sf"].route == routes.EXACT
     assert "common-cause" in grouped["sf"].reason
-    assert grouped["df"].route == routes.NUMERICAL
-    assert "central differences" in grouped["df"].reason
+    assert grouped["df"].route == routes.EXACT  # through each cause
+    assert "a common-cause group's part" in grouped["df"].reason
     assert grouped["mean"].route == routes.REFUSED
     assert "split a failure probability" in grouped["mean"].reason
     assert grouped["mean_uncertainty"].route == routes.REFUSED

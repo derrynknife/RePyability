@@ -4476,7 +4476,11 @@ class FaultTree:
         from repyability.rbd import _barlow_proschan
 
         self._require_failures()
-        lives = [m for m in self.events.values() if not isinstance(m, float)]
+        lives = {
+            event: model
+            for event, model in self.events.items()
+            if not isinstance(model, float)
+        }
         return _barlow_proschan.shares(self._system_values(), lives, t)
 
     def parameter_sensitivity(
@@ -4578,7 +4582,7 @@ class FaultTree:
                     for leaf, at in self._levels.asked(event).items()
                 ]
                 found[event] = {
-                    name: sum(slopes[name] for slopes in moved)
+                    name: sum((slopes[name] for slopes in moved), np.zeros(()))
                     for name in moved[0]
                 }
                 continue

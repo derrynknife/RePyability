@@ -126,8 +126,12 @@ def test_the_mean_time_to_the_first_failure_from_each_state():
 
 
 def plain(value):
+    """All a result says but the engine that ran it: where the compiled loop
+    is loaded, one from a named state is still Python's."""
     if hasattr(value, "to_dict"):
-        return json.dumps(value.to_dict(), default=str, sort_keys=True)
+        said = value.to_dict()
+        said.pop("engine", None)
+        return json.dumps(said, default=str, sort_keys=True)
     return np.asarray(value).tolist()
 
 

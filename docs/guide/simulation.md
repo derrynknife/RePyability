@@ -269,8 +269,8 @@ antithetic run of `mc_samples` simulations is the first half of the run without
 pairs, each followed by its mirror image.
 
 Every component's draws must be replayable from uniform random numbers:
-surpyval parametric distributions, and the composite nodes built from them.
-Otherwise `antithetic=True` raises `NotImplementedError`.
+surpyval parametric distributions and mixtures, and the composite nodes built
+from the distributions. Otherwise `antithetic=True` raises `NotImplementedError`.
 
 ## An exact twin
 
@@ -317,7 +317,8 @@ of 6 000 for `tolerance=0.0005`.
 - **What the twin leaves out.** What ties the components together: a limit
   on repair crews, and maintenance groups. And, component by component,
   what the exact methods over time do not take: a standby group's switching
-  (unless its units are exponential, when its own chain follows it), whose
+  (unless its units are exponential, when its own chain follows it, or a
+  cold pair, which its renewal equations do), whose
   units then operate together; imperfect repair (but minimal repair,
   which the exact methods take, its repairs taking time or not); and
   inspections they do not take
@@ -351,7 +352,6 @@ comparison):
 | One crew, three pumps (MTTF ~900 h) | 0.996 | 109 | 46 | 189 | 2.0 |
 | Two crews, four pumps | 0.970 | 10.9 | 3.5 | 27.6 | 1.3 |
 | One crew, with age replacement | 0.980 | 3.5 | 1.3 | 5.5 | 1.6 |
-| Cold standby of two units (Weibull) | 0.987 | 4.6 | 1.1 | 4.0 | 2.3 |
 | Cold standby of three units (Weibull) | 0.987 | 81 | 18 | 6.3 | 2.4 |
 | Inspections that take time | 0.958 | 2.8 | 2.5 | 5.0 | 1.8 |
 | Imperfect repair (Kijima I, q = 0.5) | 0.946 | 1.4 | 1.0 | 1.2 | 1.5 |
@@ -366,8 +366,8 @@ instead, see [Conditional runs](#conditional-runs).)
 
 ## Conditional runs
 
-A system needs simulating when some of it does: a standby group of other
-lives, a nested RBD sharing a repair crew, a unit repaired imperfectly. The
+A system needs simulating when some of it does: a warm standby pair of
+units that wear, a nested RBD sharing a repair crew, a unit repaired imperfectly. The
 rest is usually independent components, whose point availabilities and
 expected events are exact, and whose randomness is most of a plain run's
 error. `conditional=True` simulates only the *modules*, the nodes the exact
@@ -375,8 +375,8 @@ methods over time do not take, and takes every other node exactly given
 their states: given the modules' states at `t`, the system is up with the
 probability its availability with them held so gives, and each simulation
 contributes its expected values given its modules' histories
-(Rao-Blackwell). Twelve units in a line and a cold-standby pair of Weibull
-pumps:
+(Rao-Blackwell). Twelve units in a line and a standby pair of Weibull
+pumps, whose spare ages a twentieth as fast while it waits:
 
 ```python
 line = {
@@ -389,7 +389,7 @@ line = {
 pumps = {
     "reliability": surv.Weibull.from_params([800, 2.0]),
     "repairability": surv.Weibull.from_params([40, 1.5]),
-    "standby": {"units": 2},
+    "standby": {"units": 2, "dormancy_factor": 0.05},
 }
 names = list(line) + ["pumps"]
 line_plant = RepairableRBD(
@@ -401,13 +401,13 @@ line_plain = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed
 line_run = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1,
                                      conditional=True)
 line_run.conditional.modules                               # ('pumps',)
-line_plain.mean_availability_interval().standard_error    # -> 9.71e-05
-line_run.mean_availability_interval().standard_error      # -> 1.41e-05
-line_run.mean_availability_interval().estimate            # -> 0.98864
+line_plain.mean_availability_interval().standard_error    # -> 9.70e-05
+line_run.mean_availability_interval().standard_error      # -> 1.71e-05
+line_run.mean_availability_interval().estimate            # -> 0.98858
 ```
 
-The conditional run is worth 48 times as many plain simulations, in about
-the same time: it simulates the pumps alone, and the line's part of the
+The conditional run is worth 32 times as many plain simulations, in half
+as much time again: it simulates the pumps alone, and the line's part of the
 error is gone (by the law of total variance, what is left is the pumps').
 `analysis_routes()["availability"]` names the modules a conditional run
 would simulate.
@@ -423,12 +423,12 @@ own:
 
 ```python
 line_default = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1)
-line_default.mean_availability_interval().standard_error   # -> 1.41e-05   the conditional run's
+line_default.mean_availability_interval().standard_error   # -> 1.71e-05   the conditional run's
 line_default.conditional.whole                             # True
 ```
 
-It costs a plain run, the modules' simulations and the exact part: here a
-quarter more time than a plain run, for a standard error 6.9 times smaller.
+It costs a plain run, the modules' simulations and the exact part: here two
+and a half times a plain run's time, for a standard error 5.7 times smaller.
 `conditional=False` keeps the simulations' own means; `conditional=True`
 leaves the rest of the simulation out, for the same means in less time,
 without the spread.
@@ -487,11 +487,13 @@ without the spread.
   imperfectly, whose stand-in, repaired as new, drifts from it).
 
 What it gains depends on how much of the error the independent part makes.
-On the line above, most: 43 times. On 150 units in a line with a standby
-pair and a nested two-out-of-three group sharing a crew, whose failures
-make most of the error, 2.8 times, worth 4 times the work at 40 000
-simulations against the compiled engine; on a few units, where the exact
-part's fixed cost is not repaid, nothing.
+On the line above, most: 32 times. Where the modules' own failures make
+nearly all of it, next to none: on 150 units in a line (Weibull lives of
+20,000 to 94,500 hours) with the same pair of pumps and a nested
+two-out-of-three group sharing a crew (lives of Weibull(400, 1.4), repairs
+of Weibull(25, 2)), 1.2 times over 5,000 hours, which does not repay the
+exact part's time against the compiled engine, even at 40 000 simulations.
+Nor is that fixed cost repaid on a few units.
 
 ## Parallel runs
 

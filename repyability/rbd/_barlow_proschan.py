@@ -12,7 +12,9 @@ importance is its share of the sum over the elements. The integral is taken
 as it is written, against the failures. No density comes into it: a life
 whose density is infinite where it starts, one that ends at a fixed time and
 one that goes in steps (a non-parametric fit) are lives like any other, and
-what is dead on arrival, failed at 0 already, takes no part.
+what is dead on arrival, failed at 0 already, takes no part: what such a
+life gains is worked out from its later failures alone (``_later``), as few
+of these are lost beside many dead on arrival.
 
 Over a step from one time to another an element's part is what its
 probability of having failed gains, times the mean of its importances at the
@@ -33,10 +35,13 @@ along the straight line from the ones to the others: they fail in step.
 import warnings
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     List,
+    Mapping,
     NamedTuple,
+    Optional,
     Sequence,
     Tuple,
 )
@@ -49,6 +54,7 @@ from repyability.rbd._mean_lifetime import (
     model_knots,
 )
 from repyability.rbd._measures import Stretch, SystemValues, gained
+from repyability.rbd._model_utils import parametric_spec
 from repyability.utils.checks import real_array
 from repyability.utils.wrappers import outside_level
 
@@ -113,21 +119,43 @@ class _Found(NamedTuple):
     most: np.ndarray
 
 
-def shares(values: SystemValues, lives, x=None) -> Dict[Hashable, Any]:
+def shares(
+    values: SystemValues, lives: Mapping, x=None
+) -> Dict[Hashable, Any]:
     """Each element's (and common-cause group's) share of the system's
     failures by each time of ``x``, or over its whole life (``x`` None):
     floats for a number or the whole life, else arrays; nan where the system
     cannot have failed after 0. ``lives`` are the models of the elements
-    that can fail as time goes on."""
-    none = np.empty(0)
-    hints = np.unique(np.concatenate([none, *map(model_knots, lives)]))
-    kinks = np.concatenate([none, *map(model_kinks, lives)])
+    that can fail as time goes on, by name."""
+    none, models = np.empty(0), lives.values()
+    hints = np.unique(np.concatenate([none, *map(model_knots, models)]))
+    kinks = np.concatenate([none, *map(model_kinks, models)])
     if x is None:
         x = _end(values, hints.max(initial=0.0) or 1.0)
     times = real_array(x, "The times")
     if np.any(~np.isfinite(times)) or np.any(times < 0.0):
         raise ValueError(f"Times must be finite and non-negative, got {x!r}.")
-    return shares_in_turn([Stretch(0.0, np.inf, values)], hints, kinks, times)
+    later = {name: _later(model) for name, model in lives.items()}
+    return shares_in_turn(
+        [Stretch(0.0, np.inf, values)],
+        hints,
+        kinks,
+        times,
+        {name: own for name, own in later.items() if own is not None},
+    )
+
+
+def _later(model) -> Optional[Callable]:
+    """The chance that a unit has failed by a time, but not at 0, of a
+    ``model`` some of whose units are dead on arrival; None for any other,
+    whose ``ff`` it is."""
+    spec = parametric_spec(model)
+    if spec is None or not spec.has_shares:
+        return None
+    life, ever, at_once = spec.without_shares()
+    if not at_once:
+        return None
+    return lambda t: (ever - at_once) * np.asarray(life.ff(t), dtype=float)
 
 
 def shares_in_turn(
@@ -135,16 +163,24 @@ def shares_in_turn(
     hints: np.ndarray,
     kinks: np.ndarray,
     times: np.ndarray,
+    later: Mapping[Hashable, Callable] = {},
 ) -> Dict[Hashable, Any]:
     """``shares`` by the ``times`` of a system that is one thing after
     another, the ``stretches`` in turn: of its failures within them, not of
     those as one starts, which no element's failure brings about then. A
     piece of the integral starts at each of the ``kinks`` of the elements'
-    lives, and at some of the ``hints``, their quantiles."""
+    lives, and at some of the ``hints``, their quantiles. ``later`` gives the
+    failures after 0 of the elements of which some are dead on arrival."""
     knots = np.concatenate([_per_decade(np.unique(hints)), kinks])
     names, parts = zip(
         *(
-            _parts(values, start, np.clip(times.ravel(), start, end), knots)
+            _parts(
+                values,
+                start,
+                np.clip(times.ravel(), start, end),
+                knots,
+                later,
+            )
             for start, end, values in stretches
         )
     )
@@ -173,7 +209,11 @@ def _end(values: SystemValues, last: float) -> float:
 
 
 def _parts(
-    values: SystemValues, start: float, ends: np.ndarray, knots: np.ndarray
+    values: SystemValues,
+    start: float,
+    ends: np.ndarray,
+    knots: np.ndarray,
+    later: Mapping[Hashable, Callable],
 ) -> Tuple[List[Hashable], np.ndarray]:
     """The probability that the system has failed after ``start`` and by
     each of ``ends`` through each element and common-cause group: their
@@ -195,8 +235,8 @@ def _parts(
         # Along the line from 0, and where no number lies between.
         line = (a == 0.0) | (np.nextafter(a, np.inf) >= b)
         pieces = pieces._replace(high=np.where(line & (high == 0), 1.0, high))
-        middle, p, q = _points(values, pieces)
-        found = _found(values, p, q)
+        middle, p, q, own = _points(values, pieces, later)
+        found = _found(values, p, q, own)
         if not names:
             names = found.names
             done = np.zeros((len(by), len(names)))
@@ -223,11 +263,12 @@ def _parts(
 
 
 def _points(
-    values: SystemValues, pieces: _Pieces
-) -> Tuple[np.ndarray, Dict, Dict]:
+    values: SystemValues, pieces: _Pieces, later: Mapping[Hashable, Callable]
+) -> Tuple[np.ndarray, Dict, Dict, Dict]:
     """The middle of each piece, its points even in the logarithm of time,
-    and the elements' probabilities of working and of having failed at the
-    points (a row a piece)."""
+    and the elements' probabilities of working, of having failed and of
+    having failed after 0 at the points (a row a piece): the last for those
+    ``later`` gives alone."""
     a, b, low, high = (of[:, None] for of in pieces)
     line = high > 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -245,13 +286,14 @@ def _points(
         return out
 
     p, q = values.elements(times)
-    return t[:, 4], there(p), there(q)
+    own = {name: later[name](times) for name in later if name in q}
+    return t[:, 4], there(p), there(q), there(own)
 
 
-def _found(values: SystemValues, p: Dict, q: Dict) -> _Found:
+def _found(values: SystemValues, p: Dict, q: Dict, own_later: Dict) -> _Found:
     """What the pieces add to the system's probability of having failed,
-    from the elements' probabilities ``p`` of working and ``q`` of having
-    failed at their points."""
+    from the elements' probabilities ``p`` of working, ``q`` of having
+    failed and ``own_later`` of having failed after 0 at their points."""
 
     def steps(pair) -> np.ndarray:
         """What a probability of having failed gains over each step."""
@@ -271,7 +313,7 @@ def _found(values: SystemValues, p: Dict, q: Dict) -> _Found:
     for name, importance in importances.items():
         element = values.element(name)
         ends = np.reshape(importance, shape)
-        gain = steps((p[element], q[element]))
+        gain = steps((p[element], own_later.get(element, q[element])))
         names.append(name)
         columns.append(0.5 * (ends[:, _FROM] + ends[:, _TO]) * gain)
         own.append(gain)

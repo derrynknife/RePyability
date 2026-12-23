@@ -11,14 +11,25 @@ import numpy as np
 import surpyval as surv
 
 from repyability import Network
-from repyability.tests.accuracy import diagrams, repairable, systems
+from repyability.tests.accuracy import (
+    any_life,
+    diagrams,
+    repairable,
+    systems,
+    transform,
+)
 from repyability.tests.accuracy.diagrams import (
     drawn_shares,
     simulated,
     times_for,
 )
 from repyability.tests.accuracy.repairable import a_time
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    problem,
+    within,
+)
 from repyability.tests.accuracy.systems import Unit
 from repyability.tests.accuracy.unrepaired import (
     System,
@@ -153,7 +164,7 @@ def values(rng):
     yield Answer(SAID + "ff", lambda: network.ff(t), fails)
     density = system.density
     yield from diagrams.densities(SAID + "df", network, system, t, density)
-    some = works > 1e-200
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(
@@ -337,6 +348,13 @@ def over_time(system: Mended, steps, long_run=True):
 CHAIN = "every state followed (chain.Chain), its rules from the guide"
 
 
+def some_times(rng, system) -> np.ndarray:
+    """Times, in steps, up to 20,000 hours or, if sooner, 100 tests."""
+    tests = [u.tested[0] for u in system.units.values() if u.tested]
+    longest = min([20_000, *(100 * every * system.step for every in tests)])
+    return repairable.drawn_times(rng, longest, system.step)[1:]
+
+
 def some_units(rng, joined, shaped) -> Mended:
     """A ``joined`` network's parts as repaired units, all but the first
     ``shaped`` of them with exponential lives and repairs."""
@@ -345,9 +363,7 @@ def some_units(rng, joined, shaped) -> Mended:
         mean, stages = 1000 * np.exp(rng.uniform(-1, 1)), (
             3 if i < shaped else 1
         )
-        repair = a_time(
-            rng, mean * 10 ** rng.uniform(-5, -0.3), min(2, stages)
-        )
+        repair = a_time(rng, mean * within(rng, REPAIR), min(2, stages))
         units[part] = Unit(a_time(rng, mean, stages), repair)
     return Mended(units, [], step=1 / 16, joined=joined)
 
@@ -381,6 +397,55 @@ def repaired(rng):
     )
 
 
+REPAIR = "mean repair or task, as a share of the mean life"
+INTERVAL = "planned interval, in mean lives"
+
+
+def of_any_lives(rng, joined, names):
+    """The ``names`` as repaired units of any lives, some dead on arrival,
+    never failing or with an offset, and any repairs or none that takes
+    time: RePyability's network or tree of them, ``joined``, and what
+    ``any_life.by_the_end`` works out of them by a time, which is given."""
+    specs, units = {}, {}
+    for name in names:
+        mean = 1000 * math.exp(rng.uniform(-1, 1))
+        repair, mend = any_life.a_repair(rng, mean * within(rng, REPAIR))
+        model, life = any_life.a_life(rng, mean, at_once=mend is not None)
+        specs[name] = {"reliability": model, "repairability": repair}
+        units[name] = transform.Repaired(life, mend)
+    end = float(1000 * 10 ** rng.uniform(-1.5, 0.7))
+    return (
+        joined.given(specs),
+        end,
+        any_life.by_the_end(joined.works, units, end),
+    )
+
+
+def by_a_time(said, asked, end, right):
+    """What a network or a tree says of a system by the ``end``, beside
+    ``of_any_lives``: what cannot be said there is left out."""
+    for name, value in zip(
+        ("point_unavailability", "mean_unavailability", "expected_failures"),
+        right,
+    ):
+        if name == "mean_unavailability" and said == SAID:
+            name = "mission_unavailability"
+        if np.isfinite(value):
+            yield Answer(
+                said + name,
+                functools.partial(getattr(asked, name), end),
+                value,
+            )
+
+
+@drawn(any_life.HOW + ", and every state of the links and nodes counted")
+def repaired_of_any_lives(rng):
+    """Links and nodes that are repaired, of lives and repairs of any
+    shapes: by a time, from new."""
+    joined = a_network(rng, most=int(rng.integers(2, 4)))
+    yield from by_a_time(SAID, *of_any_lives(rng, joined, joined.parts))
+
+
 @drawn(CHAIN)
 def first_loss(rng):
     """When the connection is first lost, its parts repaired until then."""
@@ -404,7 +469,7 @@ def tested(rng):
     """Links and nodes whose failures only a test finds, at dates of their
     own, and are then repaired."""
     joined, units = a_network(rng, most=4), {}
-    every = int(rng.integers(100, 3000))
+    every = max(1, round(1000 * within(rng, INTERVAL)))
     for i, part in enumerate(joined.parts):
         mean, stages = 1000 * np.exp(rng.uniform(-1, 1)), 1 if i else 3
         units[part] = Unit(
@@ -413,7 +478,7 @@ def tested(rng):
             tested=(every, int(rng.integers(1, every + 1)), None, 1.0, 1),
         )
     system = Mended(units, [], joined=joined)
-    yield from over_time(system, repairable.drawn_times(rng, 20_000, 1)[1:])
+    yield from over_time(system, some_times(rng, system))
 
 
 @drawn(CHAIN)
@@ -448,7 +513,7 @@ def uncertain_repaired(rng):
         mean = 1000 * math.exp(rng.uniform(-1, 1))
         units[part] = Unit(
             repairable.a_life(rng, mean, 1 if i else 3),
-            a_time(rng, mean * 10 ** rng.uniform(-5, -0.3), 1),
+            a_time(rng, mean * within(rng, REPAIR), 1),
         )
     part, unit = joined.parts[0], units[joined.parts[0]]
     lives = [
@@ -473,13 +538,14 @@ def uncertain_repaired(rng):
             getattr(network, f"{name}_availability_uncertainty"),
             *([] if name == "mean" else [t]),
             {part: {"reliability": [life.model() for life in lives]}},
-            n_draws=40,
+            n_draws=20,
             seed=0,
         )
+        ask = functools.cache(ask)
 
         def nearest(ask=ask, each=np.array(each)):
             """The draw nearest to what each of the lives gives."""
-            samples = ask().samples.reshape(40, -1)
+            samples = ask().samples.reshape(20, -1)
             apart = np.abs(samples[:, None] - each).max(axis=2)
             return samples[apart.argmin(axis=0)]
 

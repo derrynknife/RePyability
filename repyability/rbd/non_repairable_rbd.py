@@ -70,7 +70,13 @@ from ._model_utils import (
 from ._model_utils import model_ff as _model_ff
 from ._model_utils import model_mean, refuse_nonparametric
 from ._overrides import unit_life
-from ._sampling import RowSampler, column, inverse_sampler, row_sampler
+from ._sampling import (
+    RowSampler,
+    column,
+    inverse_sampler,
+    replayed_sampler,
+    row_sampler,
+)
 from .ccf import (
     VALIDITY,
     BetaFactor,
@@ -1520,7 +1526,7 @@ class NonRepairableRBD(RBD):
         as common random numbers (``compare``) need."""
         self._require_group_draws()
         for node in self._components():
-            if row_sampler(self.reliabilities[node]) is None:
+            if replayed_sampler(self.reliabilities[node]) is None:
                 raise NotImplementedError(
                     "Common random numbers need every node's draws to be "
                     "replayable from uniforms (surpyval parametric "
@@ -5590,6 +5596,7 @@ class NonRepairableRBD(RBD):
         )
         draws = r.refusal(self._require_group_draws)
         batched = self._row_sampler() is not None
+        paired = self._row_sampler(replayed_sampler) is not None
         out["random"] = (
             r.refused(draws)
             if draws
@@ -5599,8 +5606,8 @@ class NonRepairableRBD(RBD):
                     "Monte-Carlo lifetimes, drawn in batches."
                     if batched
                     else "Monte-Carlo lifetimes, one at a time, as some "
-                    "nodes' draws cannot be batched; antithetic sampling is "
-                    "refused."
+                    "nodes' draws cannot be batched"
+                    + ("." if paired else "; antithetic sampling is refused.")
                 )
                 + independent,
             )
@@ -5923,7 +5930,7 @@ class NonRepairableRBD(RBD):
     def _random_antithetic(self, size) -> np.ndarray:
         """``size`` (even) lifetimes in antithetic pairs: the second of
         each pair drawn from ``1 - u`` for the first's uniforms ``u``."""
-        sampler = self._row_sampler()
+        sampler = self._row_sampler(replayed_sampler)
         if sampler is None:
             raise NotImplementedError(
                 "Antithetic sampling needs every node's draws to be "
@@ -6010,7 +6017,7 @@ class NonRepairableRBD(RBD):
             return None
         return out
 
-    def _row_sampler(self) -> Optional[RowSampler]:
+    def _row_sampler(self, drawn_by=row_sampler) -> Optional[RowSampler]:
         """This RBD's ``random(1)`` as a :class:`RowSampler`, when every
         node's draws can be replayed that way (which also lets an RBD nested
         as a node be batched); otherwise ``None``.
@@ -6023,7 +6030,9 @@ class NonRepairableRBD(RBD):
         parallel one at their last, and a k-out-of-n one at the failure that
         leaves fewer than ``k`` working. A sample in which any node drew NaN
         comes out NaN, so that the caller falls back to the event loop,
-        which orders NaN times its own way.
+        which orders NaN times its own way. ``drawn_by`` gives each node's
+        sampler: with ``replayed_sampler`` the lifetimes need not be those
+        that ``random(1)`` draws.
         """
         draws = self._draw_order()
         samplers: list[RowSampler] = []
@@ -6031,7 +6040,7 @@ class NonRepairableRBD(RBD):
             node_sampler = (
                 self._group_sampler(drawn)
                 if isinstance(drawn, CCFGroup)
-                else row_sampler(self.reliabilities[drawn])
+                else drawn_by(self.reliabilities[drawn])
             )
             if node_sampler is None:
                 return None
@@ -6710,7 +6719,7 @@ class NonRepairableRBD(RBD):
                 "simulated too)."
             )
         self._require_group_draws()
-        sampler = self._row_sampler()
+        sampler = self._row_sampler(replayed_sampler)
         replayable = False
         if sampler is not None:
             # The same uniforms must give the same lifetimes: a model that
@@ -7048,7 +7057,9 @@ class NonRepairableRBD(RBD):
                 for i, member in enumerate(drawn.members):
                     lifetimes[member] = lives[:, i]
                 continue
-            sampler = cast(RowSampler, row_sampler(self.reliabilities[drawn]))
+            sampler = cast(
+                RowSampler, replayed_sampler(self.reliabilities[drawn])
+            )
             u = np.empty((n, sampler.width))
             for j in range(sampler.width):
                 u[:, j] = stream(repr(drawn), j)
@@ -9293,9 +9304,14 @@ class NonRepairableRBD(RBD):
         self._require_failures()
         return _barlow_proschan.shares(
             self._system_values(working_nodes, broken_nodes),
-            self.reliabilities.values(),
+            self._lives_but(working_nodes, broken_nodes),
             x,
         )
+
+    def _lives_but(self, *held) -> Dict[Hashable, Any]:
+        """Every node's model, but for the nodes ``held``."""
+        out = {node for nodes in held for node in nodes or ()}
+        return {n: m for n, m in self.reliabilities.items() if n not in out}
 
     def _system_values(self, working_nodes, broken_nodes) -> SystemValues:
         """What the measures over time need of the diagram, with nodes held
