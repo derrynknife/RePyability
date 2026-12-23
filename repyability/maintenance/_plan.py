@@ -1179,6 +1179,8 @@ class UnitPlan:
         """How each valuation of the plan alone is worked out (exact,
         numerical, simulated or refused, with the reason), without
         running anything: its diagram's routes, by the plan's method.
+        ``events_by_period`` (and ``failures_by_period``) counts what the
+        exact methods refuse in the simulations' histories.
 
         Parameters
         ----------
@@ -1186,11 +1188,20 @@ class UnitPlan:
             The calendar the plan's diagram runs on (its ``duty`` names
             the node ``"unit"``); by default none.
         """
+        from repyability.rbd.routes import REFUSED
+
         routes = self.diagram(calendar).analysis_routes()
+        counted = routes["expected_events_by_window"]
+        if counted.route == REFUSED:
+            counted = routes["simulate_timelines"]
         return {
-            mine: routes[theirs]
-            for mine, theirs in _PLAN_ROUTES.items()
-            if theirs in routes
+            **{
+                mine: routes[theirs]
+                for mine, theirs in _PLAN_ROUTES.items()
+                if theirs in routes
+            },
+            "events_by_period": counted,
+            "failures_by_period": counted,
         }
 
     def expected_npv(self, horizon, *, calendar=None, **kwargs):
@@ -1426,8 +1437,6 @@ _PLAN_ROUTES = {
     "plan_vs_actual": "plan_vs_actual",
     "expected_cost": "expected_cost",
     "expected_cost_rate": "expected_cost_rate",
-    "events_by_period": "expected_events_by_window",
-    "failures_by_period": "expected_events_by_window",
     "optimal_replacement_interval": "optimal_replacement_intervals",
     "optimal_inspection_interval": "optimal_inspection_intervals",
     "least_spend_for_downtime": "least_spend_for_downtime",

@@ -10,6 +10,8 @@ with a compatibility test) and gives the call sites intention-revealing names.
 """
 
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -50,6 +52,43 @@ SAVE_ERRORS = (AttributeError, NotImplementedError, TypeError, ValueError)
 FIXED_PROBABILITY_DIST_NAMES = frozenset(
     {"FixedEventProbability", "Bernoulli"}
 )
+
+
+#: Whether levers are being moved a little for a slope, and each model that
+#: one has made then, with the model it was.
+_NUDGING: ContextVar[bool] = ContextVar("nudging", default=False)
+_WAS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+
+@contextmanager
+def nudging():
+    """While a slope is taken: what a model with a lever moved was is kept,
+    for ``before_nudge``."""
+    token = _NUDGING.set(True)
+    try:
+        yield
+    finally:
+        _NUDGING.reset(token)
+
+
+def nudged(moved, model):
+    """``moved``, which is the ``model`` with a lever moved."""
+    if _NUDGING.get():
+        try:
+            _WAS[moved] = model
+        except TypeError:  # not weakly referenced
+            pass
+    return moved
+
+
+def before_nudge(model):
+    """What a grid that follows the ``model`` is sized by: the model itself,
+    or what it was before a slope moved it a little. A slope is taken on one
+    grid, or the grid's own error would move with it."""
+    try:
+        return _WAS.get(model, model)
+    except TypeError:
+        return model
 
 
 def is_mixture(model) -> bool:
@@ -256,10 +295,10 @@ def has_density(model) -> bool:
 
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
-    limited-failure-population model; for a standby arrangement whose
-    survival function is a convolution (a sum of lifetimes, some of which
-    may never end), the probability that it never fails; for a Bayesian
-    fit's posterior predictive, or a model taken by its functions (see
+    limited-failure-population model; for a life made of others (a standby
+    arrangement, a degrading part), some of which may never end, the
+    probability that it never fails; for a Bayesian fit's posterior
+    predictive, or a model taken by its functions (see
     ``life_functions``), the share its survival function levels off at;
     0 for any other."""
     if distribution_name(model) is None:

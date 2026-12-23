@@ -16,6 +16,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy import stats
+from scipy.interpolate import PchipInterpolator
 
 from repyability import NonRepairable
 from repyability.maintenance import (
@@ -49,7 +50,7 @@ from repyability.tests.accuracy.calendar import (
     the_days,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.lives import a_life, halved
+from repyability.tests.accuracy.lives import Replaced, a_life, halved
 from repyability.tests.accuracy.on_site import (
     BEFORE,
     DAY,
@@ -88,7 +89,9 @@ class Clock:
         self.quarters = np.arange(added.size + 1)
         self.ran = np.r_[0.0, np.cumsum(added)]
         self.rate = rate / (DAY * YEAR)  # a quarter of an hour
-        middle = np.exp(-self.rate * (self.quarters[:-1] + 0.5))
+        # (A start comes as its quarter does, and hours all through it.)
+        self.into = 0.0 if meter == "starts" else 0.5
+        middle = np.exp(-self.rate * (self.quarters[:-1] + self.into))
         self.paid = np.r_[0.0, np.cumsum(added * middle)]
         self.runs = np.flatnonzero(added > 0)
 
@@ -101,6 +104,17 @@ class Clock:
         return np.interp(
             np.asarray(real) - self.plant.begin, self.quarters, self.ran
         )
+
+    def first(self, ran: np.ndarray) -> np.ndarray:
+        """The first real quarter at which it has run so much, whichever
+        side of that its running total rounds to (``inf`` for never)."""
+        ran, near = np.asarray(ran, float), 1e-9 * self.total
+        k = np.searchsorted(self.ran, ran - near)
+        k = np.clip(k, 1, self.quarters.size - 1)
+        into = (ran - self.ran[k - 1]) / (self.ran[k] - self.ran[k - 1])
+        into = np.clip(into, 0.0, 1.0) if self.into else 0.0
+        at = self.plant.begin + k - 1 + into
+        return np.where(ran > self.total + near, np.inf, at)
 
     def worth_at(self, real):
         return np.exp(-self.rate * (np.asarray(real) - self.plant.begin))
@@ -116,7 +130,8 @@ class Clock:
         k = np.searchsorted(self.ran, at, "right") - 1
         k = np.minimum(k, self.quarters.size - 2)
         into = (at - self.ran[k]) / (self.ran[k + 1] - self.ran[k])
-        return np.exp(-self.rate * (k + np.clip(into, 0.0, 1.0)))
+        into = np.clip(into, 0.0, 1.0) if self.into else 0.0
+        return np.exp(-self.rate * (k + into))
 
 
 class Asked:
@@ -165,6 +180,22 @@ def done_by_date(rng, plant: Plant, meter: str):
     return task, real[real < plant.end], ran
 
 
+def as_a_run_stops(rng, plant: Plant, meter: str) -> float:
+    """An amount of a ``meter`` that comes round, one time or time after
+    time, as a run stops: what it runs from the start of the forecast to one
+    of the stops, or a whole part of that."""
+    stops = plant.stops()
+    stops = stops[(stops > plant.begin) & (stops <= plant.end)]
+    gauge = plant.gauges[meter]
+    ran = gauge.at(stops) - gauge.at(plant.begin) if stops.size else 0.0
+    ran = np.r_[ran, gauge.at(plant.end) - gauge.at(plant.begin)]
+    most = float(rng.choice(ran[ran > 0]))
+    parts = np.arange(1, 16)
+    # (Whole parts of a run's hours where there are such.)
+    whole = parts[np.isclose(most / parts, np.round(most / parts, 1))]
+    return most / int(rng.choice(whole if whole.size else parts))
+
+
 def done_by_use(rng, plant: Plant, meter: str):
     """A task every so much of a ``meter``, when it is done, as it gets there
     or at the next visit of a crew, counted on from what it then reads, and
@@ -173,6 +204,10 @@ def done_by_use(rng, plant: Plant, meter: str):
     begun, ended = gauge.at([plant.begin, plant.end])
     every = float(ended - begun) / float(rng.uniform(0.7, 15))
     last = max(float(begun) - every * float(rng.uniform(0, 1.6)), 0.0)
+    if meter == "starts":
+        every = max(math.ceil(every / plant.share) * plant.share, plant.share)
+    elif rng.random() < 0.6:
+        every, last = as_a_run_stops(rng, plant, meter), float(begun)
     visits, first, gap = None, 0, int(rng.integers(1, 15))
     if rng.random() < 0.4:
         first = plant.first - int(rng.integers(0, 15))
@@ -202,28 +237,29 @@ def done_by_use(rng, plant: Plant, meter: str):
 class Tasked:
     """A plant, a part on its clock, what a task does to it on its dates
     (``"replaced"``, ``"inspected"`` for a warning, ``"serviced"``, or
-    ``"run to failure"``, with no task), its prices and what is asked."""
+    ``"run to failure"``, with no task), its prices and what is asked. One
+    ``"changed"`` is replaced every so much that it runs, with no task."""
 
     def __init__(self, rng, kind: str, most: float = 8.0, days=(30, 350)):
-        self.kind = kind
+        self.named, self.kind = kind, "replaced" if kind == "changed" else kind
         while True:
             self.plant = plant = Plant(rng, days=days)
-            units = [
-                unit
-                for unit, (meter, _) in UNITS.items()
-                if meter in plant.gauges and meter != "starts"
-            ]
+            units = [u for u, (m, _) in UNITS.items() if m in plant.gauges]
             self.unit = str(rng.choice(units))
+            if "starts" in units and rng.random() < 0.2:
+                self.unit = "starts"
             self.discount, self.rises, self.net = of_money(rng)
             rate = float(np.log1p(self.net))
             self.clock = clock = Clock(plant, self.unit, rate)
-            if clock.total * clock.scale > 20:
+            if clock.total * clock.scale > (
+                3 if self.unit == "starts" else 20
+            ):
                 break
         self.asked = Asked(rng, plant)
         self.in_place = kind == "serviced" and rng.random() < 0.5
         lives = np.exp(rng.uniform(np.log(0.05), np.log(most)))
         self.life = a_life(rng, clock.total / float(lives))
-        if kind in ("inspected", "serviced"):
+        if kind not in ("run to failure", "replaced"):
             # (Those that may be dead on arrival are refused.)
             self.life = dataclasses.replace(self.life, dead=0.0)
         self.age = 0.0
@@ -237,11 +273,14 @@ class Tasked:
         self.years = (plant.end - plant.begin) / (DAY * YEAR)
         self.usage = functools.cache(plant.forecast)
         self.task: Optional[Task] = None
-        self.done = np.zeros(0)
-        if kind != "run to failure":
+        self.policy: Dict = {}
+        self.done = self.ran = np.zeros(0)
+        if kind == "changed":
+            self.done, self.ran = self.every_so_much(rng)
+        elif kind != "run to failure":
             draw = done_by_date if rng.random() < 0.6 else done_by_use
             self.task, self.done, last = draw(rng, plant, clock.meter)
-        self.ran = clock.at(self.done) if self.done.size else np.zeros(0)
+            self.ran = clock.at(self.done)
         self.warns, self.finds, self.does = 0.0, 1.0, None
         if kind == "inspected":
             low = float(rng.uniform(np.log(0.01), 0.0))
@@ -250,6 +289,27 @@ class Tasked:
         if kind == "serviced":
             self.effect, does = self.an_effect(rng, last)
             self.does = dataclasses.replace(does, in_place=self.in_place)
+
+    def an_interval(self, rng) -> float:
+        """So much that it runs, or one that comes round as a run stops."""
+        clock = self.clock
+        if clock.meter != "starts" and rng.random() < 0.6:
+            return as_a_run_stops(rng, self.plant, clock.meter) / clock.scale
+        every = clock.total / float(rng.uniform(0.7, 15))
+        if clock.meter == "starts":
+            every = max(round(every / self.plant.share), 1) * self.plant.share
+        return every
+
+    def every_so_much(self, rng):
+        """When it is changed, by the calendar and by its clock."""
+        every, since = self.an_interval(rng), 0.0
+        if rng.random() < 0.5:
+            since = every * float(rng.uniform())
+        self.policy = {"every": every, "resets": False, "since_renewal": since}
+        ran = np.arange(1, self.clock.total / every + 2) * every - since
+        when = self.clock.first(ran)
+        inside = when < self.plant.end
+        return when[inside], ran[inside]
 
     def an_effect(self, rng, last: Optional[float]):
         """What a service does, as a user says it and as ``tended`` does; the
@@ -294,7 +354,11 @@ class Tasked:
             )
             return Services(plan, self.effect)
         part = NonRepairable(model, unplanned_cost=self.failure)
-        if self.kind == "replaced":
+        if self.policy:
+            part = NonRepairable(
+                model, planned_cost=self.change, unplanned_cost=self.failure
+            )
+        elif self.kind == "replaced":
             return Replaces(part)
         if self.kind == "inspected":
             return Inspects(
@@ -308,7 +372,7 @@ class Tasked:
     def by_period(self, **more):
         """Its failures by period."""
         task = self.task
-        if self.kind == "replaced":
+        if task and self.kind == "replaced":
             task = dataclasses.replace(task, cost=self.change)
         return failures_by_period(
             self.what(),
@@ -319,7 +383,7 @@ class Tasked:
             age=self.age,
             discount=self.discount,
             escalation=self.rises,
-            **({"task": task} if task else {}),
+            **({"task": task} if task else self.policy),
             **more,
         )
 
@@ -479,6 +543,122 @@ class Tasked:
         return total[:, :periods]
 
 
+class Aged(Tasked):
+    """The part changed at an age, whenever it was put in, and as it fails,
+    with no task: its renewals are summed on a grid that age is on
+    (``lives.Replaced``)."""
+
+    def __init__(self, rng, most: float = 8.0, days=(30, 350)):
+        super().__init__(rng, "run to failure", most, days)
+        self.named = "changed at an age"
+        self.life = dataclasses.replace(self.life, dead=0.0)
+        self.every = every = self.an_interval(rng)
+        self.policy = {"every": every, "resets": True}
+        # The grid's step, of which the age it is changed at is so many.
+        self.steps = max(math.ceil(100 * every / self.clock.total), 1)
+        step = every / self.steps
+        self.cells_ = math.ceil(self.clock.total / step * (1 - 1e-12))
+        if self.age:
+            ago = min(self.age / step, self.steps * float(rng.uniform(0, 1.3)))
+            self.age = max(round(ago), 1) * step
+        self.late = self.age > every * (1 - 1e-9)
+        self.old = 0.0 if self.late else self.age  # once those late are
+
+    def dated(self) -> Tuple[np.ndarray, ...]:
+        """When, and by its clock, it is changed as long as it does not
+        fail: one past its age is at once."""
+        ran = self.every * np.arange(1, self.clock.total / self.every + 2)
+        ran -= self.old
+        when = self.clock.first(ran)
+        if self.late:
+            when, ran = np.r_[self.plant.begin, when], np.r_[0.0, ran]
+        inside = when < self.plant.end
+        return when[inside], ran[inside]
+
+    def lasting(self, t: np.ndarray) -> np.ndarray:
+        """The chance that it has not failed by ``t`` on its clock."""
+        whole, rest = np.divmod(t + self.old, self.every)
+        lasts = self.life.lasts
+        chance = lasts(self.every) ** whole * lasts(rest)
+        return chance / lasts(self.old)
+
+    def expected(self, tasked: bool = True) -> Tuple[np.ndarray, ...]:
+        clock, ends, periods = self.clock, self.ends, self.ends.size
+        when, ran = self.dated()
+        chance = self.lasting(ran)
+        of, worth = self.asked.of(when), clock.worth_at(when)
+        until = self.cells_ * self.every / self.steps
+
+        def work(times: int) -> np.ndarray:
+            cells = self.cells_ * times
+            grid = np.linspace(0.0, until, cells + 1)
+            part = Replaced(self.life, until, cells, self.every, self.old)
+            fails = part.failures()
+            # (Those changed after a failure come at any time.)
+            moved = part.planned(fails, chain=False)
+            marks = np.unique(np.r_[grid, ends])
+            marks = marks[marks <= clock.total * (1 + 1e-12)]
+            here = np.searchsorted(ends, marks[:-1] + 1e-9 * clock.total)
+            money, rows = clock.worth(marks), []
+            for by in fails, moved:
+                each = np.diff(PchipInterpolator(grid, by)(marks))
+                for x in each, each * money:
+                    rows.append(np.bincount(here, x, periods)[:periods])
+            return np.array(rows)
+
+        fails, paid, moved, spent = halved(work, 1, 1e-4, 8, 1e-9)
+        moved += np.bincount(of, chance, periods)
+        spent += np.bincount(of, chance * worth, periods)
+        return fails, paid, moved, spent, self.lasting(ends)
+
+    def played(self, rng, runs: int) -> np.ndarray:
+        clock, life = self.clock, self.life
+        periods, everyone = self.asked.ends.size, np.arange(runs)
+        total = np.zeros((runs, periods + 1))
+        when, ran = self.dated()
+        dates = (
+            np.r_[self.asked.of(when), periods],
+            np.r_[clock.worth_at(when), 0.0],
+        )
+        ages = np.r_[0.0, np.geomspace(1e-9, 1e4, 60_000)] * life.mean
+        ages = np.unique(np.r_[ages, life.offset + ages])
+        with np.errstate(divide="ignore"):
+            adds = -np.log(life.lasts(ages))
+        rises = np.isfinite(adds) & np.r_[True, np.diff(adds) > 0]
+        rises[:-1] |= rises[1:]
+        ages, adds = ages[rises], adds[rises]
+        # How often each has been changed with no failure (-1: one has).
+        at, age = np.zeros(runs), np.full(runs, self.old)
+        times = np.zeros(runs, int)
+        if self.late:
+            total[:, 0] += self.change
+            times += 1
+        who = everyone
+        while who.size:
+            left = np.interp(age[who], ages, adds)
+            left += rng.exponential(size=who.size)
+            fails = np.interp(left, adds, ages)
+            fails[left > adds[-1]] = np.inf
+            first = fails < self.every
+            at[who] += np.minimum(fails, self.every) - age[who]
+            age[who] = 0.0
+            due = ~first & (times[who] >= 0)
+            some, k = who[due], np.minimum(times[who[due]], len(when))
+            np.add.at(total, (some, dates[0][k]), self.change * dates[1][k])
+            times[some] += 1
+            for each, price in (
+                (who[first], self.failure),
+                (who[~first & ~due], self.change),
+            ):
+                then = np.searchsorted(self.ends, at[each])
+                each, then = each[then < periods], then[then < periods]
+                worth = clock.worth_then(at[each])
+                np.add.at(total, (each, then), price * worth)
+            times[who[first]] = -1
+            who = who[at[who] < clock.total * (1 + 1e-9)]
+        return total[:, :periods]
+
+
 def by_fields(asked: Callable, name: str, rows, words: str = ""):
     """An answer for each of ``rows``, ``(field, right, size)``, of what
     ``asked`` gives; a field of its ``total`` after a point."""
@@ -497,11 +677,14 @@ def by_fields(asked: Callable, name: str, rows, words: str = ""):
         )
 
 
-KINDS = ("run to failure", "replaced", "inspected", "serviced")
+KINDS = ("run to failure", "changed", "replaced", "inspected", "serviced")
 
 
-def _a_kind(rng) -> str:
-    return str(rng.choice(KINDS, p=[0.16, 0.24, 0.24, 0.36]))
+def _a_part(rng, **more) -> Tasked:
+    kind = str(
+        rng.choice(("aged", *KINDS), p=[0.1, 0.1, 0.12, 0.2, 0.2, 0.28])
+    )
+    return Aged(rng, **more) if kind == "aged" else Tasked(rng, kind, **more)
 
 
 @drawn(FOLLOWED)
@@ -510,7 +693,7 @@ def failures_in_each_month(rng):
     inspected or serviced on dates, in each month (or week, or quarter) of a
     plant that stands at times, with their cost and what it is worth
     today."""
-    part = Tasked(rng, _a_kind(rng))
+    part = _a_part(rng)
     fails, worth, planned, planned_worth, none = part.expected()
     asked = functools.cache(lambda: part.by_period(mc_samples=20, seed=1))
     cost = part.failure * fails + part.change * planned
@@ -527,9 +710,9 @@ def failures_in_each_month(rng):
         ("total.expected_failures", fails.sum(), None),
         ("total.expected_cost", cost.sum(), None),
     ]
-    if part.kind in ("replaced", "inspected"):
+    if part.policy or part.kind in ("replaced", "inspected"):
         rows.append(("expected_planned", planned, None))
-    yield from by_fields(asked, "failures_by_period", rows, f", {part.kind}")
+    yield from by_fields(asked, "failures_by_period", rows, f", {part.named}")
 
 
 def least_with(values, chances, share: float) -> Optional[float]:
@@ -555,7 +738,7 @@ def how_far_a_month_may_go(rng):
     """How many failures and new parts a month of the same parts may take at
     worst (in 19 cases of 20) and at best, and all the months, what they
     then cost, and what that is worth today."""
-    part = Tasked(rng, _a_kind(rng), most=2.5, days=(30, 250))
+    part = _a_part(rng, most=2.5, days=(30, 250))
     fails, _, planned, *_ = part.expected()
     periods, runs, mine = part.asked.ends.size, 4000, 100_000
     asked = functools.cache(
@@ -565,29 +748,30 @@ def how_far_a_month_may_go(rng):
     one = int(rng.integers(periods))
     dates = np.bincount(part.asked.of(part.done), minlength=periods)
     for first, last in (one, one), (0, periods - 1):
-        here = slice(first, last + 1)
-        chances = _chances(part, first, last, fails[here], planned[here])
-        failed, changed = np.indices(chances.shape)
-        if part.kind == "replaced":
-            changed = np.full_like(failed, dates[here].sum())
-        counts = {
-            "failures": failed,
-            "planned": changed,
-            "replacements": failed + changed,
-            "cost": part.failure * failed + part.change * changed,
-        }
-        if part.kind in ("run to failure", "serviced"):
-            del counts["planned"]
-        if part.in_place:
-            del counts["replacements"]
-        rows = []
+        here, rows = slice(first, last + 1), []
         whole = here != slice(one, one + 1) or periods == 1
+        counts = {}
+        if not isinstance(part, Aged):  # (``single_parts.by_window`` has its)
+            chances = _chances(part, first, last, fails[here], planned[here])
+            failed, changed = np.indices(chances.shape)
+            if part.kind == "replaced":
+                changed = np.full_like(failed, dates[here].sum())
+            counts = {
+                "failures": failed,
+                "planned": changed,
+                "replacements": failed + changed,
+                "cost": part.failure * failed + part.change * changed,
+            }
+            if part.kind in ("run to failure", "serviced"):
+                del counts["planned"]
+            if part.in_place:
+                del counts["replacements"]
         for name, values in counts.items():
             for end, share in ("low", 0.05), ("high", 0.95):
                 right = least_with(values, chances, share)
                 if right is not None:
                     rows.append((f"{name}_{end}", right, None))
-        words = f", {part.kind}"
+        words = f", {part.named}"
         yield from _of(asked, "failures_by_period", rows, one, whole, words)
         money = costs[:, here].sum(axis=1)
         for end, share in ("low", 0.05), ("high", 0.95):
@@ -600,12 +784,12 @@ def how_far_a_month_may_go(rng):
                     share * (1 - share) * (1 / runs + 1 / mine)
                 ),
             )
-    if not part.in_place:
+    if not part.in_place and not isinstance(part, Aged):
         none = float(
             _chances(part, one, one, fails[[one]], planned[[one]])[0].sum()
         )
         yield Answer(
-            f"failures_by_period probability_in_period, {part.kind}",
+            f"failures_by_period probability_in_period, {part.named}",
             lambda: asked().probability_in_period[one],
             1 - none,
         )
@@ -648,7 +832,7 @@ def what_a_task_on_a_part_is_worth(rng):
     """What it is worth to replace a part, inspect it for a warning or
     service it on dates, by month (or week, or quarter) and in all, in
     today's money and not, on a plant that stands at times."""
-    kind = str(rng.choice(KINDS[1:]))
+    kind = str(rng.choice(KINDS[2:]))
     part = Tasked(rng, kind)
     if rng.random() < 0.3:
         part.discount = part.rises = None
@@ -827,12 +1011,14 @@ def what_a_test_on_shifts_is_worth(rng):
         )
     )
     meets = prices["demand_rate"]
+    # (The demands that come while a test has it off line are missed too.)
+    missed = counts["failed"] + counts["testing"]
     rows = [
         ("with_task", pay, None),
         ("without_task", avoided, None),
         ("cost_with", cost, None),
         ("cost_without", without, None),
-        ("failures_with", meets * counts["failed"], None),
+        ("failures_with", meets * missed, None),
         ("failures_without", meets * never["failed"], None),
         ("found", counts["found"], None),
         ("unavailability_with", share(counts, begun), None),
