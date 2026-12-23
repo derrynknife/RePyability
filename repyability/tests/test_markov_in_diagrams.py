@@ -761,3 +761,25 @@ def test_one_with_no_capacities_is_simulated_in_a_diagram_that_has_them():
     run = rbd.availability(200.0, mc_samples=50, seed=4, engine="python")
     assert set(run.capacity_time) == {0.0, 80.0}
     assert run.capacity_time[80.0] == pytest.approx(run.node_uptime["a"])
+
+
+def test_held_broken_it_carries_nothing_and_held_working_is_refused():
+    # Two lines side by side: the component's, and one of 80 that never
+    # fails.
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            "a": pump(capacity=LEVELS),
+            "b": {**unit(), "reliability": E([1e-12])},
+        },
+        capacity={"b": 80.0},
+    )
+    run = dict(mc_samples=4, seed=1, engine="python")
+    held = rbd.availability(50.0, broken_nodes=["a"], **run)
+    assert held.capacity_time == {80.0: 200.0}
+    exact = rbd.mission_capacity(50.0, broken_nodes=["a"])
+    assert exact.levels.tolist() == [80.0]
+    with pytest.raises(NotImplementedError, match="held working"):
+        rbd.availability(50.0, working_nodes=["a"], **run)
+    # Its cost needs no capacity.
+    assert rbd.expected_cost_rate(working_nodes=["a"]) == 0.0

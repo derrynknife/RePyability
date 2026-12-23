@@ -587,7 +587,7 @@ def _chunk(
 
     from . import _event_loop
 
-    capacity = _chunk_capacity(diagram, broken, method, demand)
+    capacity = _chunk_capacity(diagram, working, broken, method, demand)
     tally = _event_loop._run(
         diagram,
         t_simulation,
@@ -622,7 +622,7 @@ def _chunk(
 
 
 def _chunk_capacity(
-    diagram, broken: set, method: str, demand: Optional[float]
+    diagram, working: set, broken: set, method: str, demand: Optional[float]
 ) -> Optional[_CapacityRecorder]:
     """Check a chunk's (or shard's) ``method`` and ``demand``, and give
     the recorder of the capacities it follows, if the system has
@@ -631,7 +631,7 @@ def _chunk_capacity(
         {c: c not in broken for c in diagram.components}, method
     )
     if diagram._has_capacity():
-        return _CapacityRecorder(diagram, demand)
+        return _CapacityRecorder(diagram, demand, working)
     if demand is not None:
         raise ValueError(
             "A demand is measured against capacities, and no node has "
@@ -663,7 +663,7 @@ def shards(
     montecarlo.check_count(N, antithetic, "mc_samples")
     working, broken = diagram._held_nodes(working_nodes, broken_nodes)
     states = _curves._simulation_states(diagram, state, working | broken)
-    capacity = _chunk_capacity(diagram, broken, method, demand)
+    capacity = _chunk_capacity(diagram, working, broken, method, demand)
     _ccf_groups._require_free_members(diagram, working, broken)
     _ccf_groups._require_groups_simulated(diagram, states)
     t_simulation = simulation_window(t_simulation)
@@ -826,7 +826,7 @@ def availability_from_chunks(
     broken = set(settings["broken_nodes"])
     capacity = None
     if diagram._has_capacity():
-        capacity = _CapacityRecorder(diagram, settings["demand"])
+        capacity = _CapacityRecorder(diagram, settings["demand"], working)
     initial_up = bool(
         diagram.is_system_working(
             {c: c not in broken for c in diagram.components},
@@ -1433,7 +1433,7 @@ def _simulated(
     if (
         target == "availability" or shard_map is not None
     ) and diagram._has_capacity():
-        capacity = _CapacityRecorder(diagram, demand)
+        capacity = _CapacityRecorder(diagram, demand, working_nodes)
     elif demand is not None:
         raise ValueError(
             "A demand is measured against capacities, and no node has "

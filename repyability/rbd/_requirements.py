@@ -140,12 +140,13 @@ def _markov_levels(rbd) -> dict:
     }
 
 
-def _require_capacities_given(rbd) -> None:
+def _require_capacities_given(rbd, working=()) -> None:
     """Raise if a node takes its capacity from its model (a
     ``DegradingNode``'s stages, a Markov life's states or a nested RBD's
     capacities), which the availability simulation does not follow. The
     states of a Markov component restored by its own transitions it follows
-    (``_markov_levels``)."""
+    (``_markov_levels``), unless it is held ``working``, which says nothing of
+    the state it is in."""
     own = set(rbd._capacity_models()) - set(_markov_levels(rbd))
     if own:
         raise NotImplementedError(
@@ -155,6 +156,15 @@ def _require_capacities_given(rbd) -> None:
             "which the simulation does not follow. Give "
             "them a capacity, or use capacity_distribution() for the "
             "long run."
+        )
+    held = set(_markov_levels(rbd)) & set(working)
+    if held:
+        raise NotImplementedError(
+            f"Markov component(s) {sorted(held, key=str)} are held working, "
+            "which does not say in which of their states, each with a "
+            "capacity of its own, and the simulation follows the state they "
+            "are in. Give them a capacity in the diagram, or use "
+            "mission_capacity(), which weighs the states they work in."
         )
 
 
