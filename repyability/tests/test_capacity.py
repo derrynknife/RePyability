@@ -742,7 +742,7 @@ def test_degrading_node_stage_probabilities():
         poisson = (rate * t) ** j * np.exp(-rate * t) / math.factorial(j)
         np.testing.assert_allclose(stages[j], poisson, atol=1e-12)
     np.testing.assert_allclose(stages.sum(axis=0), node.sf(t), atol=1e-12)
-    # Distinct rates: the hypoexponential, to the convolution's accuracy.
+    # Distinct rates: the hypoexponential.
     l1, l2 = 1 / 300, 1 / 200
     node = DegradingNode([(100, E([l1])), (50, E([l2]))])
     stages = node.stage_probabilities(t)

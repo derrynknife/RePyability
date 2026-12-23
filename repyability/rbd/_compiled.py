@@ -161,6 +161,11 @@ def _unsupported_level(
     if _crews._call_when(rbd):
         # The Python loop's queue has the call-out crew's rule alone.
         return "a call-out crew"
+    if _crews._crews_limited(rbd) and rbd.crew_delay is not None:
+        # (As it has the crews' delays and hours.)
+        return "repair crews with a delay before they start"
+    if _crews._crews_limited(rbd) and rbd.crew_hours is not None:
+        return "repair crews with working hours"
     if any(a.key == "markov" for a in rbd._standby.values()):
         # The Python loop's alone: its sojourns and moves.
         return "Markov components"

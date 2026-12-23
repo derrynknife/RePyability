@@ -46,21 +46,25 @@ QUANTITIES = ("sf", "bx_life", "mean_time_to_failure", "expected_mission_time")
 
 
 class Models:
-    """The models of a mission or a campaign, as
+    """The models of a mission, a campaign or a network, as
     ``_repairable_uncertainty`` reads a diagram's: each component's spec by
     role (its ``"reliability"``, and its ``"repairability"`` if it has
     one), and the common-cause groups. ``in_phases`` names the components
-    that are a phase's own model of a block."""
+    that are a phase's own model of a block, and ``given_lives`` holds the
+    lives as given of those held as the life and repair a fitted process
+    is (``RepairableRBD._given_lives``)."""
 
     def __init__(
         self,
         components: Dict[Hashable, Dict[str, Any]],
         ccf_groups: Sequence[Any] = (),
         in_phases: Sequence[Hashable] = (),
+        given_lives: Optional[Mapping] = None,
     ):
         self.components = components
         self.ccf_groups = list(ccf_groups)
         self.in_phases = list(in_phases)
+        self._given_lives = dict(given_lives or {})
         self._init_args = {"components": components}
 
     def draws(

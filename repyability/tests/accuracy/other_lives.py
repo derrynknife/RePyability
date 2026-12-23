@@ -33,6 +33,7 @@ from repyability import (
     RepairableRBD,
     RepairOrReplace,
     Shocks,
+    StandbyModel,
 )
 from repyability.tests.accuracy import diagrams, money, networks, unrepaired
 from repyability.tests.accuracy.lives import Fleet, halved, summed
@@ -1023,6 +1024,59 @@ def worn_and_still_going(rng):
             ).cs(more, age),
             lasts(age + more) / before,
         )
+
+
+@drawn("the two lives convolved, each worked out by itself")
+def one_of_them_after_another(rng):
+    """Two of these lives, one after the other: a unit and its cold spare,
+    and a component that wears through two stages."""
+    mean = float(1000 * 10 ** rng.uniform(-1, 1))
+    lives, models = [], []
+    # (A unit given its readings takes the package 20 seconds or more.)
+    for kind in rng.choice(["fit", "load", "states"], 2, replace=False):
+        about = mean * float(10 ** rng.uniform(-0.7, 0.3))
+        if kind == "fit":
+            model, life = a_posterior(rng, about, rows=5)
+            model = PosteriorPredictive(model)
+        elif kind == "load":
+            model, life = at_a_load(rng, about)
+        else:
+            life = some_states(rng, about, False, apart=1.0)
+            model = life.component()
+        lives.append(life)
+        models.append(model)
+    first, second = lives
+    dead = float(np.ravel(first.fails(np.array([0.0])))[0])
+
+    def over(t):
+        """The chance that both have ended by ``t``, and that not."""
+        ends = {0.0, t, *(x for x in first.bends if x < t)}
+        ends |= {t - x for x in second.bends if x < t}
+
+        def after(x):
+            rest = np.maximum(t - x, 0.0)
+            each = second.fails(rest), second.lasts(rest)
+            return (first.density(x) * np.array(each)).T
+
+        found = area(after, sorted(ends), ends=True, tolerance=1e-7)
+        now = np.array([t])
+        ended = found[0] + dead * second.fails(now)[0]
+        left = found[1] + dead * second.lasts(now)[0]
+        return ended, left + first.lasts(now)[0]
+
+    t = some_times(rng, mean, 4, -2.5, 0.7)
+    fails, lasts = np.array([over(x) for x in t]).T
+    never = first.never or second.never
+    whole = math.inf if never else first.mean + second.mean
+    if rng.random() < 0.5:
+        said, make = "StandbyModel", lambda: StandbyModel(models)
+    else:
+        stages = [*zip((2.0, 1.0), models)]
+        said, make = "DegradingNode", lambda: DegradingNode(stages)
+    made = functools.cache(make)
+    yield Answer(said + ".sf", lambda: made().sf(t), lasts)
+    yield Answer(said + ".ff", lambda: made().ff(t), fails)
+    yield Answer(said + ".mean", lambda: made().mean(), whole)
 
 
 # Common causes.

@@ -173,9 +173,8 @@ degrading.capacity_distribution(1000).meets(50)    # -> 0.9278
 degrading.sf(1000)                                 # -> 0.9854   any output at all
 ```
 
-The stage probabilities come from the same convolution of the stages' times
-as the reliability: exact for identical exponential stages, and otherwise
-accurate to about `1e-7`.
+The stage probabilities are worked out with the reliability, from when each
+stage starts, and are held to the same [accuracy standard](../accuracy.md).
 
 **A nested RBD with capacities.** A nested RBD that has capacities of its
 own brings its whole distribution: a pump skid drawn as its own RBD, and
