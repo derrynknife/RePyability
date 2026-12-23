@@ -2699,9 +2699,9 @@ class PhasedMission:
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]),
         from 0 to the duration, ``E[min(T, duration)]``: the duration
         less the time a failed mission loses. Exact, it is integrated by
-        adaptive Gauss-Legendre quadrature (to about ``1e-9``, relative),
-        on pieces split at the phases' boundaries; with blocks on standby
-        or repaired, by the mission's Markov chain, as
+        adaptive Gauss-Legendre quadrature on pieces split at the phases'
+        boundaries; with blocks on standby or repaired, by the mission's
+        Markov chain, as
         [`mean_time_to_failure`][repyability.PhasedMission.mean_time_to_failure].
 
         Parameters
@@ -2988,11 +2988,10 @@ class PhasedMission:
         fail, ``D - (integral of F from 0 to D) / F(D)``, ``F`` the
         unreliability over the mission's time (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]),
-        integrated by adaptive Gauss-Legendre quadrature (to about
-        ``1e-9``, relative) on pieces split at the phases' boundaries;
-        with blocks on standby or repaired, from the mission's Markov
-        chain, each phase's integral by the exponential of its generator
-        bordered by its start.
+        integrated by adaptive Gauss-Legendre quadrature on pieces split
+        at the phases' boundaries; with blocks on standby or repaired,
+        from the mission's Markov chain, each phase's integral by the
+        exponential of its generator bordered by its start.
         [`expected_mission_time`][repyability.PhasedMission.expected_mission_time]
         is the mean time every mission runs, to its failure or its end.
 
@@ -4892,8 +4891,7 @@ class PhasedMission:
             out["expected_mission_time"] = r.with_nodes(
                 r.NUMERICAL,
                 "The reliability over the mission's time integrated by "
-                "adaptive Gauss-Legendre quadrature (to about 1e-9). "
-                + diagram.reason,
+                "adaptive Gauss-Legendre quadrature. " + diagram.reason,
                 nodes,
                 "reliabilities",
             )
@@ -4947,8 +4945,8 @@ class PhasedMission:
                     by_the_chain + "over the unreliability at its end."
                     if self._chained()
                     else "The unreliability over the mission's time "
-                    "integrated by adaptive Gauss-Legendre quadrature (to "
-                    "about 1e-9), over the unreliability at its end."
+                    "integrated by adaptive Gauss-Legendre quadrature, "
+                    "over the unreliability at its end."
                 ),
                 bool(self._chained()),
             ),
