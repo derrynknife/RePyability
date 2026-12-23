@@ -102,6 +102,29 @@ def as_failures_begin():
         yield Answer(said + "hf", functools.partial(asked.hf, t), 2 * rate)
 
 
+@problem("closed form: two Weibull lives' densities, each written out")
+def when_few_are_left_to_fail():
+    """Two parts in series, half of the one and three in ten of the other
+    never failing: how fast the last of the rest still fail."""
+    scale, shape, some = 1000.0, 1.5, np.array([0.5, 0.7])
+    given = {
+        n: surv.Weibull.from_params([scale, shape], lfp_p=float(share))
+        for n, share in zip("ab", some)
+    }
+    t = np.array([1000.0, 5000.0, 7000.0, 8000.0, 9000.0])
+    used = (t / scale) ** shape
+    works = 1 - some[:, None] * -np.expm1(-used)
+    each = some[:, None] * shape * used * np.exp(-used)
+    density = each[0] * works[1] + each[1] * works[0]
+    for said, asked in drawn_three_ways(SERIES, given).items():
+        yield Answer(said + "df", lambda f=asked.df: t * f(t), density)
+        yield Answer(
+            said + "hf",
+            lambda f=asked.hf: t * f(t),
+            density / works.prod(0),
+        )
+
+
 @drawn("closed forms: each part's chance at 0, and its rate then")
 def at_the_start(rng):
     """Two parts of constant rates, some of them dead on arrival, in series
@@ -549,6 +572,38 @@ def a_margin_on_record():
             right,
             standard_error=error * spread * right * (1 - right),
         )
+
+
+@problem("closed form: exponential against exponential, by share")
+def a_strength_that_never_gives():
+    """A strength of which some never give way, whatever the stress, and
+    some have none to begin with, against the largest of three stresses:
+    drawn, and worked out."""
+    never, none, strength, stress, loads = 0.1, 0.05, 200.0, 50.0, 3
+    given = exponential(1 / strength, lfp_p=1 - never, f0=none)
+    ratio, size = stress / strength, 20_000
+    lasts = math.prod(k / (k + ratio) for k in range(1, loads + 1))
+    right = never + (1 - never - none) * lasts
+    ask = functools.partial(
+        stress_strength, given, exponential(1 / stress), n_loads=loads
+    )
+    yield Answer(
+        "stress_strength reliability", lambda: ask().reliability, right
+    )
+
+    def simulated():
+        try:
+            found = ask(method="simulate", mc_samples=size, seed=1)
+        except ValueError:
+            return math.nan
+        return found.reliability
+
+    yield Answer(
+        "stress_strength reliability",
+        simulated,
+        right,
+        standard_error=math.sqrt(right * (1 - right) / size),
+    )
 
 
 # Fault trees and event trees.
