@@ -38,6 +38,7 @@ from repyability.rbd import (
     _programme_exact,
     _programme_play,
     _programme_results,
+    _programme_stock,
 )
 from repyability.rbd._campaign_runs import _age_at
 from repyability.rbd._mission_settings import Life, _carried, _probability
@@ -52,7 +53,9 @@ from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import (
     ProgrammeResult,
     ProgrammeSpares,
+    ProgrammeStock,
 )
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
 
@@ -972,6 +975,181 @@ class MissionProgramme:
             self, plan, self.stock, int(size), entropy_of(seed)
         )
         return self._result(plan, tally, levels, alone)
+
+    def spares_stock(
+        self,
+        horizon: float,
+        *,
+        flown: Optional[float] = None,
+        completed: Optional[float] = None,
+        fit: Optional[float] = None,
+        prices: Optional[Mapping[Hashable, float]] = None,
+        tries: int = 20,
+        mc_samples: Optional[int] = None,
+        seed=None,
+    ) -> ProgrammeStock:
+        """The cheapest spares to hold for enough of the missions to be
+        flown, or for the fleet to be fit to fly enough of the time.
+
+        How many of each part with a lead time to have on the shelf as the
+        programme starts, each one used being reordered at once (the
+        programme's own ``stock`` is left aside). The programme is played
+        out with one stock after another, on the same draws, so that they
+        differ by the spares alone: first with every part at hand, which
+        says whether the target is within reach; then for the fewest of
+        each part with the others at hand, below which none can go; then
+        adding the spare the fleet waits for most for its price until the
+        target is met; and last each cheaper stock that those tried do not
+        rule out. Each stock tried is a simulation, so a long programme
+        takes a while: try it with few ``mc_samples`` first.
+
+        Parameters
+        ----------
+        horizon : float
+            How far ahead: the programme from 0 up to it.
+        flown : float, optional
+            The share of the missions due that are to be flown, up to 1.
+        completed : float, optional
+            Or the share that are to be completed: flown, and not failed.
+        fit : float, optional
+            Or the share of the fleet's time that a member is to be fit to
+            fly. One of the three is given.
+        prices : dict, optional
+            What a spare of each part with a lead time costs, by part, all
+            more than 0. By default each costs the same, and the fewest
+            spares are found.
+        tries : int, optional
+            How many cheaper stocks to try, at most, once one meets the
+            target, by default 20: enough for a few parts. With many, the
+            result's ``cheapest`` may be False, and more can be given.
+        mc_samples : int, optional
+            How many programmes to simulate for each stock, by default
+            1,000.
+        seed : int, optional
+            The seed, for a search that can be repeated.
+
+        Returns
+        -------
+        ProgrammeStock
+            The spares of each part, their price, the programme with them
+            and with every part at hand, and the stocks tried.
+
+        Raises
+        ------
+        NotImplementedError
+            If a component's life cannot be drawn from uniform numbers.
+        ValueError
+            If no part has a lead time, not exactly one target is given,
+            no stock meets it (the message says what every part at hand
+            gives), or an argument is out of its range.
+
+        Examples
+        --------
+        The three aircraft of ``simulate``'s example: two engines on the
+        shelf see 99% of the quarter's sorties flown, and one does not.
+
+        >>> import surpyval as surv
+        >>> from repyability import (
+        ...     MissionProgramme, NonRepairableRBD, PhasedMission
+        ... )
+        >>> engine = surv.Weibull.from_params([225.0, 2.0])
+        >>> aircraft = NonRepairableRBD(
+        ...     [("s", "engine"), ("engine", "t")], {"engine": engine}
+        ... )
+        >>> programme = MissionProgramme(
+        ...     PhasedMission([("flight", 4.0, aircraft)]),
+        ...     fleet=3,
+        ...     demand=[8.0, 8.0, 14.0, 14.0],
+        ...     per=24.0,
+        ...     repair_time=24.0,
+        ...     lead_time=240.0,
+        ... )
+        >>> held = programme.spares_stock(2160.0, flown=0.99, seed=1)
+        >>> held.stock, held.cheapest
+        ({'engine': 2}, True)
+        >>> round(held.share, 3), round(held.at_hand.flown_share, 3)
+        (0.999, 0.999)
+        """
+        of, target = self._target(flown=flown, completed=completed, fit=fit)
+        priced = self._priced(prices)
+        checks.whole_number(tries, "tries", minimum=0)
+        plan, levels, _ = self._periods(
+            checks.positive(horizon, "horizon"), None, None, (5.0, 95.0)
+        )
+        if not len(plan.due):
+            raise ValueError(
+                f"No mission falls due before the horizon, {horizon:g}: give "
+                "a longer one."
+            )
+        size = SAMPLES if mc_samples is None else mc_samples
+        montecarlo.check_count(size, False, "mc_samples", least=2)
+        self._require_draws()
+        found = _programme_stock.Search(
+            self, plan, of, target, priced, int(size), entropy_of(seed)
+        ).cheapest(int(tries))
+
+        def spend(stock: Mapping[Hashable, int]) -> float:
+            return math.fsum(priced[part] * n for part, n in stock.items())
+
+        best = found.best
+        result = self._result(plan, best.tally, levels, True)
+        return ProgrammeStock(
+            stock=best.stock,
+            spend=spend(best.stock),
+            cheapest=found.cheapest,
+            target={of: target},
+            share=best.share,
+            standard_error=result.standard_errors[f"{of}_share"],
+            result=result,
+            at_hand=self._result(plan, found.at_hand.tally, levels, True),
+            tried=[
+                {
+                    "stock": played.stock,
+                    "spend": spend(played.stock),
+                    "share": played.share,
+                }
+                for played in found.tried
+            ],
+        )
+
+    def _target(self, **given: Optional[float]) -> Tuple[str, float]:
+        """The one target ``given`` for a stock, checked."""
+        if not self.lead_time:
+            raise Refused(
+                "No part has a lead time, so a spare is always at hand and "
+                "there is no stock to find: give lead_time, how long a "
+                "spare ordered takes to come (inf for none)."
+            )
+        asked = {name: v for name, v in given.items() if v is not None}
+        if len(asked) != 1:
+            raise ValueError(
+                "Give one target: flown (the share of the missions flown), "
+                "completed (the share completed) or fit (the share of the "
+                f"fleet's time fit to fly); got {asked or 'none'}."
+            )
+        ((of, target),) = asked.items()
+        if not 0.0 < checks.number_or_nan(target) <= 1.0:
+            raise ValueError(
+                f"{of} must be a share, more than 0 and no more than 1, got "
+                f"{target!r}."
+            )
+        return of, float(target)
+
+    def _priced(self, prices) -> Dict[Hashable, float]:
+        """The price of a spare of each part with a lead time, checked."""
+        parts = list(self.lead_time)
+        if prices is None:
+            return dict.fromkeys(parts, 1.0)
+        if not isinstance(prices, Mapping) or set(prices) != set(parts):
+            raise ValueError(
+                "prices must give what a spare of each part with a lead "
+                f"time costs, {{part: price}}: those are {parts!r}; got "
+                f"{prices!r}."
+            )
+        return {
+            part: checks.positive(prices[part], f"The price of part {part!r}")
+            for part in parts
+        }
 
     def _result(
         self,

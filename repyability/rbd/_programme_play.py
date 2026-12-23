@@ -87,7 +87,8 @@ SAME = 1e-12
 #: ``"waiting"``, the members' time not ready to fly, summed over the fleet,
 #: and that spent with a spare still to come. By name and part:
 #: ``"failures"`` and ``"planned"``, the units used after a failure and by a
-#: task, and ``"short"``, those of them that were not on the shelf.
+#: task, ``"short"``, those of them that were not on the shelf, and
+#: ``"backorders"``, the time they were waited for, summed over the units.
 Tally = Dict[Hashable, np.ndarray]
 
 
@@ -152,9 +153,8 @@ class Stream:
     def at(self, k: np.ndarray, i: np.ndarray) -> np.ndarray:
         """Uniform number ``k`` of the batch's programme ``i``, for each of
         the two arrays."""
-        short = int(k.max(initial=-1)) + 1 - len(self._rows)
-        if short > 0:
-            more = max(short, len(self._rows), 4)
+        more = _more(self._rows, k)
+        if more:
             self._rows = np.concatenate(
                 [self._rows, self._rng.random((more, WIDTH))]
             )
@@ -177,33 +177,43 @@ class Stream:
 
 class Shelf:
     """A part's shelf in each of ``size`` programmes: ``stock`` spares,
-    each one taken reordered at once and back ``lead_time`` later. The
-    ``k``-th to be asked for is so in hand once the ``(k - stock)``-th's is
-    back, or its own is with no stock."""
+    each one asked for reordered at once and there ``lead_time`` later. The
+    ``k``-th asked for is so in hand once the order made ``stock`` before
+    it is there, its own with no stock."""
 
     def __init__(self, stock: int, lead_time: float, size: int):
-        self.lead_time = lead_time
-        #: When the next ``stock`` spares are back, the next one to give at
-        #: ``_next``.
-        self._back = np.full((size, stock), -np.inf)
-        self._next = np.zeros(size, dtype=np.intp)
+        self.stock, self.lead_time = stock, lead_time
+        #: How many have been asked for, and when each one's order is there.
+        self._asked = np.zeros(size, dtype=np.intp)
+        self._there = np.empty((0, size))
 
     def take(self, which: np.ndarray, t: float) -> np.ndarray:
         """When a spare asked for at ``t`` is in hand, in each of the
         programmes ``which``."""
-        stock = self._back.shape[1]
-        if not stock:
-            return np.full(which.size, t + self.lead_time)
-        place = self._next[which]
-        back = self._back[which, place]
-        self._back[which, place] = t + self.lead_time
-        self._next[which] = (place + 1) % stock
-        return np.maximum(t, back)
+        k = self._asked[which]
+        more = _more(self._there, k)
+        if more:
+            self._there = np.concatenate(
+                [self._there, np.full((more, self._there.shape[1]), np.inf)]
+            )
+        self._there[k, which] = t + self.lead_time
+        self._asked[which] += 1
+        before = k - self.stock
+        there = self._there[np.maximum(before, 0), which]
+        return np.where(before < 0, t, np.maximum(there, t))
+
+
+def _more(rows: np.ndarray, k: np.ndarray) -> int:
+    """How many rows to add to ``rows`` for it to have those numbered
+    ``k``: none, or as many again at least."""
+    short = int(k.max(initial=-1)) + 1 - len(rows)
+    return max(short, len(rows), 4) if short > 0 else 0
 
 
 class Programmes:
     """A batch of ``WIDTH`` programmes (or the first ``size`` of it) being
-    played, holding ``stock`` spares of each part that has a lead time."""
+    played, holding ``stock`` spares of each part in it (each with a lead
+    time), and any other part always at hand."""
 
     def __init__(
         self,
@@ -262,13 +272,14 @@ class Programmes:
         #: The member whose turn it is.
         self.turn = np.zeros(size, dtype=np.intp)
         self.shelves = {
-            part: Shelf(stock[part], lead_time, size)
-            for part, lead_time in programme.lead_time.items()
+            part: Shelf(count, programme.lead_time[part], size)
+            for part, count in stock.items()
         }
         table = (size, len(plan.ends))
         names: List[Hashable] = ["flown", "completed", "unfit", "waiting"]
         for part in dict.fromkeys(programme.parts.values()):
-            names += [("failures", part), ("planned", part), ("short", part)]
+            names += [("failures", part), ("planned", part)]
+            names += [("short", part), ("backorders", part)]
         self.tally: Tally = {name: np.zeros(table) for name in names}
         # Which components hide their failures, and which are on standby in
         # some phase; the tasks that replace each; what its running clock
@@ -415,15 +426,21 @@ class Programmes:
     def _account(self, i: np.ndarray, m: np.ndarray, until: float) -> None:
         """Count the time the members ``m`` were not ready since ``down``,
         up to ``until``, and start again from there."""
-        start = np.maximum(self.down[i, m, None], self.plan.starts)
         for name, stop in (
             ("unfit", self.ready[i, m]),
             ("waiting", self.supplied[i, m]),
         ):
-            stop = np.minimum(stop, until)[:, None]
-            spent = np.minimum(stop, self.plan.ends) - start
-            self.tally[name][i] += np.maximum(spent, 0.0)
+            self._spent(name, i, self.down[i, m], np.minimum(stop, until))
         self.down[i, m] = until
+
+    def _spent(
+        self, name: Hashable, i: np.ndarray, start: Any, stop: np.ndarray
+    ) -> None:
+        """Add the time from ``start`` to ``stop`` in each of the
+        programmes ``i``, each there once, to ``name``'s, by period."""
+        start = np.maximum(np.reshape(start, (-1, 1)), self.plan.starts)
+        spent = np.minimum(stop[:, None], self.plan.ends) - start
+        self.tally[name][i] += np.maximum(spent, 0.0)
 
     # -- what happens -------------------------------------------------------
 
@@ -485,6 +502,7 @@ class Programmes:
                 ("short", spare > t),
             ):
                 self.tally[name, part][here[0], period] += which
+            self._spent(("backorders", part), here[0], t, spare)
             self.supplied[here] = np.maximum(self.supplied[here], spare)
             repairs = i[found[c]], m[found[c]]
             takes[found[c]] = self._lasts(
@@ -708,8 +726,8 @@ def simulate(
     size: int,
     entropy: int,
 ) -> Tally:
-    """``size`` programmes, with ``stock`` spares of each part that has a
-    lead time."""
+    """``size`` programmes, with ``stock`` spares of each part in it, and
+    any other always at hand."""
     batches = [
         Programmes(
             programme, plan, stock, entropy, batch, min(size - first, WIDTH)

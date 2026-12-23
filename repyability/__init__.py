@@ -189,6 +189,7 @@ from repyability.rbd.results import (
     PrimeImplicant,
     ProgrammeResult,
     ProgrammeSpares,
+    ProgrammeStock,
     RankedCutSet,
     RateBreakdown,
     RedundancyAllocation,
@@ -264,6 +265,7 @@ __all__ = [
     "MissionProgramme",
     "ProgrammeTask",
     "ProgrammeSpares",
+    "ProgrammeStock",
     "ProgrammeResult",
     "Network",
     # Component models

@@ -163,6 +163,7 @@ def played(
     keep("waiting_share", _mean(tally["waiting"] / fleet_time))
     used: Dict[Hashable, Used] = {}
     filled: Dict[Hashable, Tuple[np.ndarray, np.ndarray]] = {}
+    waited: Dict[Hashable, Tuple[np.ndarray, np.ndarray]] = {}
     of_parts: Dict[str, Dict[Hashable, np.ndarray]] = {
         name: {} for name in ("used", "failures", "planned")
     }
@@ -171,6 +172,7 @@ def played(
         both = failures + planned
         if part in programme.lead_time:
             filled[part] = _ratio(both - tally["short", part], both)
+            waited[part] = _mean(tally["backorders", part] / length)
         mean_failures, of_parts["failures"][part] = _mean(failures)
         mean_planned, of_parts["planned"][part] = _mean(planned)
         of_parts["used"][part] = _mean(both)[1]
@@ -180,7 +182,9 @@ def played(
             [_chances(column) for column in both.T],
             _chances(both.sum(axis=1)),
         )
-    errors["fill_rates"] = {p: _shown(f[1], alone) for p, f in filled.items()}
+    for name, by_part in (("fill_rates", filled), ("backorders", waited)):
+        values[name] = {p: _shown(v[0], alone) for p, v in by_part.items()}
+        errors[name] = {p: _shown(v[1], alone) for p, v in by_part.items()}
 
     def percentiles(counts: np.ndarray) -> np.ndarray:
         return _shown(
@@ -193,7 +197,6 @@ def played(
         ends=plan.ends,
         demanded=_shown(demanded, alone),
         spares=spares(programme, plan, used, levels, alone, of_parts),
-        fill_rates={p: _shown(f[0], alone) for p, f in filled.items()},
         levels=levels,
         flown_percentiles=percentiles(flown),
         completed_percentiles=percentiles(completed),

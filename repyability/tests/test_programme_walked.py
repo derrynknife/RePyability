@@ -111,6 +111,7 @@ class Walk:
         self.turned = dict.fromkeys(self.fleet, 0.0)
         self.stays = {m: [] for m in self.fleet}  # Not ready: from, to.
         self.waits = {m: [] for m in self.fleet}  # For a spare: from, to.
+        self.short = {part: [] for part in programme.parts.values()}
         self.count = {}
 
     def tally(self, what, t, by=1):
@@ -203,6 +204,7 @@ class Walk:
             if spare > t:
                 self.tally(("short", part), counted)
             self.waits[m].append((t, spare))
+            self.short[part].append((t, spare))
             check = by_check.get(node)
             self.jobs.append(Job(m, ("unit", node), t, spare, takes, check))
             self.units[m, node] = self.new(m, node, unit.number + 1)
@@ -414,6 +416,12 @@ class Walk:
         out["unfit"], out["waiting"] = self.hours(stays), self.hours(
             self.waits
         )
+        for part, spans in self.short.items():
+            # Each unit's wait counts, whichever others there are.
+            each = [self.hours({part: [span]}) for span in spans]
+            out["backorders", part] = np.sum(each, axis=0)
+            if not each:
+                out["backorders", part] = np.zeros(len(HORIZON))
         return out
 
 

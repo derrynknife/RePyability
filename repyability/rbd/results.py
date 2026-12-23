@@ -6862,6 +6862,9 @@ class ProgrammeResult(_ResultMapping):
     fill_rates : dict
         For each part with a lead time, the share of the units asked for
         that were on the shelf (NaN where none was asked for).
+    backorders : dict
+        For each part with a lead time, how many units of it the fleet is
+        waiting for, on average over the time.
     levels : tuple of float
         The percentiles given, from 0 to 100.
     flown_percentiles : numpy.ndarray
@@ -6870,8 +6873,8 @@ class ProgrammeResult(_ResultMapping):
     completed_percentiles : numpy.ndarray
         The number completed at each of ``levels``.
     standard_errors : dict
-        The standard error of each of the means above, by name (that of
-        ``"fill_rates"`` by part).
+        The standard error of each of the means above, by name (those of
+        ``"fill_rates"`` and ``"backorders"`` by part).
     mc_samples : int
         The programmes simulated.
     total : ProgrammeResult or None
@@ -6892,6 +6895,7 @@ class ProgrammeResult(_ResultMapping):
     waiting_share: Any
     spares: ProgrammeSpares
     fill_rates: Dict[Hashable, Any]
+    backorders: Dict[Hashable, Any]
     levels: Tuple[float, ...]
     flown_percentiles: np.ndarray
     completed_percentiles: np.ndarray
@@ -6909,4 +6913,60 @@ class ProgrammeResult(_ResultMapping):
             f"{whole.completed:.6g} completed; fit to fly "
             f"{whole.fit_share:.4g} of the time; {self.mc_samples} "
             "programmes)"
+        )
+
+
+@dataclass(frozen=True)
+class ProgrammeStock(_ResultMapping):
+    """The cheapest spares for a mission programme to meet a target.
+
+    Returned by
+    [`MissionProgramme.spares_stock`][repyability.MissionProgramme.spares_stock],
+    every stock tried being played out on the same simulated programmes.
+
+    Attributes
+    ----------
+    stock : dict
+        How many of each part with a lead time to hold.
+    spend : float
+        Their price: the number of spares, where no prices were given.
+    cheapest : bool
+        Whether every stock that costs less was tried or ruled out, so that
+        none meets the target on these programmes. False if the ``tries``
+        ran out first: a cheaper one may.
+    target : dict
+        What was asked for: ``{"flown": 0.95}``, say.
+    share : float
+        The share of it the stock gives.
+    standard_error : float
+        Its standard error. Within a few of these of the target, another
+        seed can find one spare more or fewer.
+    result : ProgrammeResult
+        The programme with the stock.
+    at_hand : ProgrammeResult
+        The programme with every part always at hand: what no stock can
+        better.
+    tried : list of dict
+        The stocks played with every part's number set, in turn, each with
+        its ``"stock"``, ``"spend"`` and ``"share"``.
+    """
+
+    stock: Dict[Hashable, int]
+    spend: float
+    cheapest: bool
+    target: Dict[str, float]
+    share: float
+    standard_error: float
+    result: ProgrammeResult
+    at_hand: ProgrammeResult
+    tried: List[Dict[str, Any]]
+
+    def __repr__(self) -> str:
+        ((of, target),) = self.target.items()
+        held = ", ".join(f"{part!r} {n}" for part, n in self.stock.items())
+        which = "the cheapest" if self.cheapest else "not proven the cheapest"
+        return (
+            f"ProgrammeStock({held}; {of} {self.share:.4g} +/- "
+            f"{self.standard_error:.2g} for a target of {target:g}; "
+            f"{which}; {len(self.tried)} stocks tried)"
         )
