@@ -6453,8 +6453,10 @@ class RepairableRBD(RBD):
         the diagram's rules let it (a unit renewed at each repair, or
         replaced at an age or on a block or inspection calendar by
         maintenance that takes time); otherwise refused, naming the
-        component. See the guide's [plan against what
-        happened](../guide/costs.md#a-plan-against-what-happened).
+        component. What falls at ``now`` itself falls in the rest: a
+        replacement due then is still to be done, or has begun where the
+        log has an outage that starts then. See the guide's [plan against
+        what happened](../guide/costs.md#a-plan-against-what-happened).
 
         Parameters
         ----------
@@ -6462,7 +6464,8 @@ class RepairableRBD(RBD):
             ``{component: Timeline}``: every component's outage log, from 0
             (the start of the plan) to ``now``, its planned outages flagged
             (see [`Timeline`][repyability.Timeline] and
-            ``Timeline.from_outages``). A nested RBD's log is its system's.
+            ``Timeline.from_outages``; one that starts at ``now`` is
+            ``(now, None)``). A nested RBD's log is its system's.
         now : float
             The end of the logs, more than 0 and at most ``horizon``.
         horizon : float
@@ -6484,7 +6487,8 @@ class RepairableRBD(RBD):
         state : dict, optional
             ``{component: NodeState}`` for the components whose state now
             is known otherwise, or not given by their logs (a nested RBD
-            takes its components' states). By default every component's
+            takes its components' states): once an outage that its log has
+            start at ``now`` has begun. By default every component's
             state is read off its log.
         start_state : dict, optional
             The components' states at the start of the plan, as for

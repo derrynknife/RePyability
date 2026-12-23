@@ -42,25 +42,32 @@ from repyability.rbd import (
     _requirements,
     _starts,
 )
+from repyability.rbd._common import _constant_rate
 from repyability.rbd._covariate_schedule import scheduled
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import ExpectedNPV, PlanVsActual
 from repyability.value.value_schedule import ValueSchedule
 
+#: What to do about a component whose log does not give its state.
+_ASK = " Give its current state in state=."
 
-def _log_state_refusal(rbd, node) -> Optional[str]:
+
+def _log_state_refusal(
+    rbd, node, ask: str = _ASK, tasks: bool = False
+) -> Optional[str]:
     """Why the log of component ``node`` does not give its state now
     under the diagram's rules, or None if it does: its age since its last
     restoration, how long it has been down and why, and where it is on a
-    block or inspection calendar."""
+    block or inspection calendar. ``ask`` says what to do about it. With
+    ``tasks`` the log tells of planned replacements that take no time too
+    (a history of events, ``_value_now``), which an outage log does not."""
     from repyability.rbd.degrading_node import DegradingNode
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     from . import _crews
 
     component = rbd.components[node]
-    ask = " Give its current state in state=."
     if isinstance(component, RepairableRBD):
         return (
             f"Component {node!r} is a nested RBD: its state is its own "
@@ -107,7 +114,7 @@ def _log_state_refusal(rbd, node) -> Optional[str]:
                 f"Component {node!r} is replaced on a calendar policy, "
                 "whose state its log does not give." + ask
             )
-        if schedule.duration is None:
+        if schedule.duration is None and not tasks:
             return (
                 f"Component {node!r} has planned replacements that take no "
                 "time, which leave no mark in its log: its age is not "
@@ -190,6 +197,20 @@ def _require_no_plans(rbd) -> None:
             )
 
 
+def _require_whole(rbd) -> None:
+    """Raise if the rest of the plan from today would start one of the
+    diagram's clocks again (see ``_require_no_plans``), if a component of
+    several retires at a time of its own, or if one's salvage is by its
+    age, which is worked out from new alone."""
+    _require_no_plans(rbd)
+    for node in _npv.own_salvage_by_age(rbd):
+        raise NotImplementedError(
+            f"Component {node!r} has a salvage by age, which is worked out "
+            "for a unit from new, and not from a state part way through "
+            "the plan: give its salvage as a number."
+        )
+
+
 def route(rbd, npv_route):
     """``plan_vs_actual``'s route: ``expected_npv``'s (it values the plan
     and the rest from today with it), unless a component's state now is
@@ -198,9 +219,9 @@ def route(rbd, npv_route):
 
     if npv_route.route == r.REFUSED:
         return npv_route
-    planned = r.refusal(lambda: _require_no_plans(rbd))
-    if planned:
-        return r.refused(planned)
+    whole = r.refusal(lambda: _require_whole(rbd))
+    if whole:
+        return r.refused(whole)
     for node in rbd.components:
         reason = _log_state_refusal(rbd, node)
         if reason is not None:
@@ -245,7 +266,7 @@ def _check_planned(rbd, node, log) -> None:
     planned that takes it off line."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    if not np.any(log.planned):
+    if not (np.any(log.planned) or log._starting):
         return
     if isinstance(rbd.components[node], RepairableRBD):
         return
@@ -262,6 +283,15 @@ def _check_planned(rbd, node, log) -> None:
     )
 
 
+def _on_calendar(t: float, interval: float) -> float:
+    """How long ``t`` is after the last date before it of a calendar of one
+    every ``interval``: on one of them, to the rounding of a date (as
+    ``_events.moved_dates`` has it), the whole interval, the date itself
+    being due then."""
+    since, near = math.fmod(t, interval), 1e-9 * interval
+    return since if near < since < interval - near else float(interval)
+
+
 def _start_of(start_state, node) -> NodeState:
     if start_state is None:
         return NodeState()
@@ -269,28 +299,87 @@ def _start_of(start_state, node) -> NodeState:
     return value if isinstance(value, NodeState) else NodeState()
 
 
+def _still_in(rbd, node, now: float, start: NodeState) -> NodeState:
+    """The state now of the unit that component ``node`` was started with,
+    in state ``start``, and still has: that much older, with the life of its
+    own it may have; refused where ``start`` does not say how old it is, or
+    gives its level then."""
+    ages = _constant_rate(rbd.components[node].reliability) is None
+    if start.level is not None or (
+        start.stationary and (ages or node in rbd._preventive)
+    ):
+        given = "stationary" if start.stationary else "its level"
+        raise NotImplementedError(
+            f"Component {node!r} is still the unit it was at the start, and "
+            f"its start_state ({given}) does not say how it is after "
+            f"{now:g} in service." + _ASK
+        )
+    return NodeState(age=float(start.age + now), model=start.model)
+
+
+def _still_moved(rbd, node, now: float, start: NodeState, due_now) -> Any:
+    """When the planned replacements of component ``node`` that ``start``
+    has moved are due, from ``now``, as a ``due_in``: those still ahead,
+    and with ``due_now`` one that falls now (to rounding); refused where one
+    at an age is overdue, as its log says nothing of it."""
+    near = 1e-9 * rbd._preventive[node].interval
+    ahead = np.atleast_1d(start.due_in) - now
+    dues = tuple(float(due) for due in ahead if due > near)
+    if due_now and np.any(np.abs(ahead) <= near):
+        dues = (0.0, *dues)
+    if rbd._preventive[node].policy == "age" and not dues:
+        raise NotImplementedError(
+            f"Component {node!r} was due to be replaced at "
+            f"{start.due_in:g} (its start_state's due_in), and its log has "
+            "no planned outage: it does not say whether it still is." + _ASK
+        )
+    return dues[0] if len(dues) == 1 else dues or None
+
+
 def _derived_state(rbd, node, log, now: float, start: NodeState) -> NodeState:
     """The state of component ``node`` now from its log, for a kind
     ``_log_state_refusal`` passes: up, its age since its last restoration
-    (or since the start); down, how long, and whether for maintenance
-    (the last change's planned flag); and, on a block or inspection
-    calendar, the time since its last scheduled time."""
-    changes = log.changes
-    count = changes.size
+    (or since the start, the unit it had then: ``_still_in``); down, how
+    long, and whether for maintenance (the last change's planned flag);
+    and, on a block or inspection calendar, the time since its last
+    scheduled time. One that falls now is due now, but where its log has an
+    outage that starts now: that is it, or a failure, which comes first.
+    Planned replacements moved at the start still are: at an age, that of
+    the unit in service then."""
+    changes, marks = [*log.changes], [*log.planned]
+    if log._starting is not None:
+        changes.append(now)
+        marks.append(log._starting)
+        if not log._starting and not _requirements._repairs_take_time(
+            rbd.components[node]
+        ):
+            changes.append(now)  # back at once
+            marks.append(False)
+    count = len(changes)
     up = log.up if count % 2 == 0 else not log.up
-    since = None
+    since = ahead = None
     schedule = rbd._preventive.get(node)
     if schedule is not None and schedule.policy in ("block", "condition"):
-        interval = schedule.interval
-        since = math.fmod((start.since_scheduled or 0.0) + now, interval)
-        if since >= interval or math.isclose(since, interval, rel_tol=1e-12):
-            since = 0.0
+        since = _on_calendar(
+            (start.since_scheduled or 0.0) + now, schedule.interval
+        )
+        if log._starting is not None:
+            since %= schedule.interval
+    if start.due_in is not None and (schedule.policy == "block" or not count):
+        ahead = _still_moved(rbd, node, now, start, log._starting is None)
+    if up and not count:
+        return dataclasses.replace(
+            _still_in(rbd, node, now, start),
+            since_scheduled=since,
+            due_in=ahead,
+        )
     if up:
-        age = now - changes[-1] if count else start.age + now
-        return NodeState(age=float(age), since_scheduled=since)
+        return NodeState(
+            age=float(now - changes[-1]), since_scheduled=since, due_in=ahead
+        )
     if count:
         down_for = now - changes[-1]
-        maintenance = bool(log.planned[-1])
+        maintenance = bool(marks[-1])
     else:
         down_for = start.down_for + now
         maintenance = start.maintenance
@@ -299,6 +388,7 @@ def _derived_state(rbd, node, log, now: float, start: NodeState) -> NodeState:
         down_for=float(down_for),
         maintenance=maintenance,
         since_scheduled=since,
+        due_in=ahead,
     )
 
 
@@ -325,6 +415,29 @@ def _states_now(rbd, logs, now, given, start_state) -> Tuple[dict, list]:
         states[node] = _derived_state(rbd, node, log, now, start)
         derived.append(node)
     return states, derived
+
+
+def _begun(rbd, logs, skip) -> Dict[tuple, float]:
+    """What the outages that the ``logs`` have start now cost, by component
+    (None: a maintenance group's set-up) and category, but for the cells in
+    ``skip``: what falls now falls in the rest of the plan, whose states are
+    those once they have begun."""
+    started = {
+        node: log._starting
+        for node, log in logs.items()
+        if log._starting is not None
+    }
+    out: Dict[tuple, float] = {
+        (node, category): price
+        for node, planned in started.items()
+        for category, price in _pricing.charges(rbd, node, planned).items()
+        if (category, node) not in skip
+    }
+    for group in rbd._maintenance.values():
+        if group.setup_cost and started.keys() & set(group.members):
+            setup = out.get((None, "setup"), 0.0)
+            out[(None, "setup")] = setup + group.setup_cost
+    return out
 
 
 # -- pricing a log ----------------------------------------------------------
@@ -450,6 +563,79 @@ def _from(value_rate, now: float):
     )
 
 
+def _to_the_end(rbd, now, horizon, strict: bool) -> Tuple[float, float]:
+    """``now`` (more than 0, if ``strict``) and ``horizon``, checked. A
+    plan's own retirement ends it (and the rest from now) there, with its
+    salvage credited at that end, as ``expected_npv`` credits it."""
+    now = _npv._number(now, "now", strict=strict)
+    horizon = _npv._number(horizon, "horizon", strict=True)
+    if math.isclose(now, horizon, rel_tol=1e-12):
+        now = horizon
+    if now > horizon:
+        raise ValueError(
+            f"now ({now:g}) is past the horizon ({horizon:g}): the plan "
+            "ends before today."
+        )
+    retire_at = _npv.own_terms(rbd, horizon, None, None, None)[2]
+    if retire_at is not None:
+        if now > retire_at and not math.isclose(now, retire_at, rel_tol=1e-12):
+            raise ValueError(
+                f"now ({now:g}) is past the retirement on the plan "
+                f"({retire_at:g}): the plan ends before today. Compare the "
+                "log with a plan to a later retire_at, or without one."
+            )
+        horizon = float(retire_at)
+        now = min(now, horizon)
+    return now, horizon
+
+
+def the_rest(
+    rbd,
+    now: float,
+    ends: np.ndarray,
+    states: dict,
+    money,
+    valued: dict,
+    begun: Optional[Dict[tuple, float]] = None,
+) -> Tuple[ExpectedNPV, List[dict]]:
+    """What the plan is worth from ``now`` to ``ends[-1]`` from the
+    components' ``states`` then, what it buys at the start being bought:
+    ``expected_npv``'s result on its own clock, from ``now``, and its cash
+    flows by the periods ``ends`` on the plan's clock, each stream grown to
+    ``now`` and discounted back to the start. ``valued`` holds the terms
+    ``expected_npv`` values it on (its ``value_rate`` on the plan's
+    clock), and ``begun`` what the work that begins ``now`` costs."""
+    periods = ends - now
+    with rbd._sharing_curves():
+        rest = _without_acquisition(
+            _npv.expected_npv(
+                rbd,
+                float(periods[-1]),
+                **{**valued, "value_rate": _from(valued["value_rate"], now)},
+                periods=periods,
+                working_nodes=None,
+                broken_nodes=None,
+                state=states,
+                begun=begun,
+            )
+        )
+    rows = []
+    for r in rest.cash_flows:
+        g = _row_growth(money, r["category"], r["component"], rbd)
+        rows.append(
+            _pricing.row(
+                r["period"],
+                r["start"] + now,
+                r["end"] + now,
+                r["category"],
+                r["component"],
+                r["present_value"] * math.exp(-(money.rate - g) * now),
+                r["undiscounted"] * math.exp(g * now),
+            )
+        )
+    return rest, rows
+
+
 def _row_growth(money, category: str, component, rbd=None) -> float:
     """The growth of a cash-flow row's stream (see ``_npv.Money``): a
     nested diagram's, as its node's."""
@@ -483,31 +669,13 @@ def plan_vs_actual(
     )
     valued = dict(
         discount_rate=money.given_rate,
+        value_rate=value_rate,
         escalation=escalation,
         rates=rates,
         inflation=inflation,
+        method=method,
     )
-    now = _npv._number(now, "now", strict=True)
-    horizon = _npv._number(horizon, "horizon", strict=True)
-    if math.isclose(now, horizon, rel_tol=1e-12):
-        now = horizon
-    if now > horizon:
-        raise ValueError(
-            f"now ({now:g}) is past the horizon ({horizon:g}): the plan "
-            "ends before today."
-        )
-    # A plan's own retirement ends it (and the rest from now) there, with
-    # its salvage credited at that end, as expected_npv credits it.
-    retire_at = _npv.own_terms(rbd, horizon, None, None, None)[2]
-    if retire_at is not None:
-        if now > retire_at and not math.isclose(now, retire_at, rel_tol=1e-12):
-            raise ValueError(
-                f"now ({now:g}) is past the retirement on the plan "
-                f"({retire_at:g}): the plan ends before today. Compare the "
-                "log with a plan to a later retire_at, or without one."
-            )
-        horizon = float(retire_at)
-        now = min(now, horizon)
+    now, horizon = _to_the_end(rbd, now, horizon, strict=True)
     for name, given in (("state", state), ("start_state", start_state)):
         if given is not None and not isinstance(given, Mapping):
             raise TypeError(
@@ -523,41 +691,34 @@ def plan_vs_actual(
         plan = _npv.expected_npv(
             rbd,
             horizon,
-            value_rate=value_rate,
             **valued,
             periods=ends,
             working_nodes=None,
             broken_nodes=None,
-            method=method,
             state=start_state,
         )
-    _require_no_plans(rbd)
+    _require_whole(rbd)
     given = dict(state or {})
     states, derived = _states_now(rbd, logs, now, given, start_state)
-    so_far = int(np.searchsorted(ends, now, side="right"))
-    rest_ends = ends[so_far:] - now
-    rest = None
-    if rest_ends.size:
-        rest_ends[-1] = horizon - now
-        with rbd._sharing_curves():
-            rest = _without_acquisition(
-                _npv.expected_npv(
-                    rbd,
-                    horizon - now,
-                    value_rate=_from(value_rate, now),
-                    **valued,
-                    periods=rest_ends,
-                    working_nodes=None,
-                    broken_nodes=None,
-                    method=method,
-                    state=states,
-                )
-            )
-
     left_out = _pricing.unrecorded(rbd) + _nested_costs.unlogged(
         rbd, plan.cash_flows
     )
     skip = {(category, node) for category, node, _ in left_out}
+    so_far = int(np.searchsorted(ends, now, side="right"))
+    rest, rest_rows = None, []
+    if ends[so_far:].size:
+        rest, rest_rows = the_rest(
+            rbd,
+            now,
+            ends[so_far:],
+            states,
+            money,
+            valued,
+            _begun(rbd, logs, skip),
+        )
+        for r in rest_rows:
+            r["period"] += so_far
+
     before = [r for r in plan.cash_flows if r["period"] <= so_far]
     expected = [
         r for r in before if (r["category"], r["component"]) not in skip
@@ -566,23 +727,6 @@ def plan_vs_actual(
     actual = _priced_log(rbd, logs, ends[:so_far], money, skip)
     variance = _variance(actual, expected)
 
-    rest_rows = []
-    if rest is not None:
-        for r in rest.cash_flows:
-            # The rest's amounts are from now: each stream grown to now
-            # and discounted back to the start.
-            g = _row_growth(money, r["category"], r["component"], rbd)
-            rest_rows.append(
-                _pricing.row(
-                    r["period"] + so_far,
-                    r["start"] + now,
-                    r["end"] + now,
-                    r["category"],
-                    r["component"],
-                    r["present_value"] * math.exp(-(money.rate - g) * now),
-                    r["undiscounted"] * math.exp(g * now),
-                )
-            )
     by_category: Dict[str, float] = {}
     by_component: Dict[Hashable, float] = {}
     for r in variance:
