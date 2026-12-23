@@ -60,6 +60,8 @@ from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd._window_report import window_ends
 from repyability.rbd.helper_classes import PerfectUnreliability
 from repyability.rbd.node_state import NodeState
+from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.results import (
     ProgrammeResult,
     ProgrammeSpares,
@@ -241,6 +243,17 @@ class ProgrammeTask:
         if isinstance(self.since, Mapping):
             return float(self.since.get(member, 0.0))
         return float(self.since)
+
+
+def _has_chances(model: Any) -> bool:
+    """Whether a component's ``model`` is made of others, and one of them is
+    a probability of failing."""
+    parts: Any = ()
+    if isinstance(model, NonRepairableRBD):
+        parts = model.reliabilities.values()
+    elif isinstance(model, RepeatedNode):
+        parts = [model.model]
+    return any(is_fixed_probability(p) or _has_chances(p) for p in parts)
 
 
 class Played:
@@ -538,6 +551,15 @@ class MissionProgramme:
                     "so a programme would replace it after every mission: "
                     "take it out of the diagram, or give it a model of its "
                     "life."
+                )
+        for node, life in mission._lives.items():
+            if any(map(_has_chances, life.models())):
+                raise ValueError(
+                    f"The model of component {node!r} is made of parts, and "
+                    "one or more of them is a probability of failing "
+                    "(surpyval.FixedEventProbability), which a programme "
+                    "takes anew in each mission: draw those parts as "
+                    "components of the mission's diagrams."
                 )
         return mission
 

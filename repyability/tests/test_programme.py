@@ -681,6 +681,12 @@ def test_missions_a_programme_does_not_take():
     )
     with pytest.raises(ValueError, match="common-cause groups"):
         MissionProgramme(grouped, 1, 1, per=24.0)
+    chance = surv.FixedEventProbability.from_params(0.1)
+    inner = in_series({"x": E([0.1]), "y": RepeatedNode(chance, 2, "series")})
+    for made in (inner, RepeatedNode(chance, 2, "parallel")):
+        mission = a_flight(2.0, a=E([0.1]), b=made)
+        with pytest.raises(ValueError, match="component 'b' is made of part"):
+            MissionProgramme(mission, 1, 1, per=24.0)
     never = PhasedMission(
         [("flight", 2.0, in_series({"a": PerfectUnreliability}))]
     )
