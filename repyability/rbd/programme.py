@@ -53,8 +53,8 @@ from repyability.rbd._programme_play import (
     Plan,
     Visit,
     instant,
-    sampler,
 )
+from repyability.rbd._sampling import replayed_sampler
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd._window_report import window_ends
@@ -102,7 +102,7 @@ def _job_time(value: Any, what: str) -> Any:
         value is None
         or is_fixed_probability(value)
         or not callable(getattr(value, "sf", None))
-        or sampler(value) is None
+        or replayed_sampler(value) is None
     ):
         raise TypeError(
             f"{what} must be a time (a number) or a model of the time (a "
@@ -800,7 +800,7 @@ class MissionProgramme:
                 for units in self.fleet.values()
             )
             model = life.at(0)
-            if sampler(model) is None:
+            if replayed_sampler(model) is None:
                 raise NotImplementedError(
                     f"The life of component {node!r} cannot be drawn from "
                     "uniform numbers: give it a surpyval distribution, or a "
