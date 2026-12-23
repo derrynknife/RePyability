@@ -404,6 +404,13 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "Of the B-life",
                 ("bx_life_uncertainty", "time_to_reliability_uncertainty"),
             ),
+            (
+                "Of each sequence's and outcome's frequency",
+                (
+                    "sequence_frequencies_uncertainty",
+                    "outcome_frequencies_uncertainty",
+                ),
+            ),
             ("Of the cost rate", ("expected_cost_rate_uncertainty",)),
             (
                 "Of the net present value",

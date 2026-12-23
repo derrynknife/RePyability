@@ -3290,14 +3290,17 @@ class SequenceFrequencies(_ResultMapping):
     frequency times the sequence's probability.
 
     Returned by
-    [`EventTree.sequence_frequencies`][repyability.EventTree.sequence_frequencies].
+    [`EventTree.sequence_frequencies`][repyability.EventTree.sequence_frequencies],
+    and, with the spread of each frequency,
+    [`sequence_frequencies_uncertainty`][repyability.EventTree.sequence_frequencies_uncertainty].
 
     Attributes
     ----------
     frequencies : dict
         ``{path: frequency}`` (per unit time, as the initiator's): floats
         for a number ``t``, arrays for an array. Exact, they sum to
-        ``initiator_frequency``.
+        ``initiator_frequency``. Asked how sure they are, each is an
+        [`UncertaintyResult`][repyability.UncertaintyResult].
     outcomes : dict
         ``{path: outcome}``.
     initiator_frequency : float
@@ -3317,14 +3320,17 @@ class OutcomeFrequencies(_ResultMapping):
     """Each outcome's frequency: the sum of its sequences'.
 
     Returned by
-    [`EventTree.outcome_frequencies`][repyability.EventTree.outcome_frequencies].
+    [`EventTree.outcome_frequencies`][repyability.EventTree.outcome_frequencies],
+    and, with the spread of each frequency,
+    [`outcome_frequencies_uncertainty`][repyability.EventTree.outcome_frequencies_uncertainty].
 
     Attributes
     ----------
     frequencies : dict
         ``{outcome: frequency}``, in the order the outcomes first appear:
         floats for a number ``t``, arrays for an array. Exact, they sum to
-        ``initiator_frequency``.
+        ``initiator_frequency``. Asked how sure they are, each is an
+        [`UncertaintyResult`][repyability.UncertaintyResult].
     sequences : dict
         ``{outcome: [path, ...]}``: the paths that end in each.
     initiator_frequency : float

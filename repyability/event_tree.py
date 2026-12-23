@@ -44,6 +44,7 @@ from repyability.fault_tree import FaultTree
 from repyability.rbd import _measures
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.utils.checks import is_number, one_of, real_array
+from repyability.utils.deprecation import refuse_removed_names
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.results import (
@@ -72,6 +73,7 @@ class _Gate:
 Path = Tuple[Optional[str], ...]
 
 
+@refuse_removed_names
 class EventTree:
     """An event tree: an initiating event's frequency through the success
     or failure of each heading to the frequency of each outcome, exactly,
@@ -219,7 +221,18 @@ class EventTree:
             holders[heading] = {heading}
             tops[heading] = heading
         self._forced_apart(holders)
+        if None in events:
+            raise ValueError(
+                "An event may not be named None, which names the initiating "
+                "event (its frequency is the lever (None, 'frequency')): "
+                "rename it."
+            )
         self.events = events
+        #: Every event under one gate: a fault tree whose events are the
+        #: event tree's, for what is asked of the events themselves.
+        self._pool = FaultTree(
+            {_Gate(): ("or", list(events))}, events, top=_Gate()
+        )
         self.shared_events = frozenset(
             e for e, held in holders.items() if len(held) > 1
         )
@@ -349,6 +362,24 @@ class EventTree:
                 "sequences lists them."
             )
         return key  # type: ignore[return-value]
+
+    # -- the events ------------------------------------------------------
+
+    def _event_model(self, event: Hashable) -> Any:
+        """An event's model, a probability's as a fault tree draws it (see
+        ``FaultTree._event_model``)."""
+        return self._pool._event_model(event)
+
+    @staticmethod
+    def _alone(
+        event: Hashable, model: Any, times: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The probabilities, at the ``times``, that ``event`` has not
+        occurred and that it has with ``model`` for its model: those of a
+        fault tree of it alone."""
+        tree = FaultTree({_Gate(): ("or", [event])}, {event: model})
+        p, q = tree._event_probabilities(times)
+        return p[event], q[event]
 
     # -- values ----------------------------------------------------------
 
@@ -566,6 +597,199 @@ class EventTree:
             approximation=approximation,
         )
 
+    # -- uncertainty -----------------------------------------------------
+
+    def sequence_frequencies_uncertainty(
+        self,
+        t: Optional[ArrayLike] = None,
+        uncertainty: Optional[Mapping[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> "SequenceFrequencies":
+        """How sure each sequence's frequency is: its spread over plausible
+        models of the events and plausible frequencies of the initiating
+        event (parameter uncertainty).
+
+        As ``outcome_frequencies_uncertainty``, which says how the draws
+        are made, for each path rather than each outcome.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+        uncertainty : dict, optional
+            As for ``outcome_frequencies_uncertainty``.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seeds the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default) or ``"sobol"``, as for
+            ``outcome_frequencies_uncertainty``.
+
+        Returns
+        -------
+        SequenceFrequencies
+            [`SequenceFrequencies`][repyability.SequenceFrequencies], each
+            of its ``frequencies`` an
+            [`UncertaintyResult`][repyability.UncertaintyResult]: the
+            sequence's frequency in every draw (``samples``), with the
+            tree's own models (``nominal``), and their summaries.
+
+        Raises
+        ------
+        ValueError, NotImplementedError
+            As ``outcome_frequencies_uncertainty``.
+
+        Examples
+        --------
+        An operator fails with a probability known only to lie between 0.05
+        and 0.15:
+
+        >>> import scipy.stats as st
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.5, [("alarm", 0.01), ("operator", 0.1)])
+        >>> spread = tree.sequence_frequencies_uncertainty(
+        ...     uncertainty={"operator": {"p": st.uniform(0.05, 0.1)}},
+        ...     n_draws=10_000,
+        ...     seed=1,
+        ... )
+        >>> both = spread.frequencies["failure", "failure"]
+        >>> round(both.nominal, 6)  # 0.5 * 0.01 * 0.1
+        0.0005
+        >>> lower, upper = both.interval(0.9)
+        >>> round(lower, 6), round(upper, 6)
+        (0.000275, 0.000726)
+        """
+        from repyability import _et_uncertainty
+
+        return _et_uncertainty.sequence_frequencies(
+            self, t, uncertainty, n_draws, seed, sampling
+        )
+
+    def outcome_frequencies_uncertainty(
+        self,
+        t: Optional[ArrayLike] = None,
+        uncertainty: Optional[Mapping[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> "OutcomeFrequencies":
+        """How sure each outcome's frequency is: its spread over plausible
+        models of the events and plausible frequencies of the initiating
+        event (parameter uncertainty).
+
+        Each of the ``n_draws`` draws gives every uncertain event one
+        plausible model, the same in every heading that has it, and the
+        initiating event a plausible frequency, and every sequence is
+        worked out exactly for that draw, as ``outcome_frequencies`` works
+        it out. The draws are of one tree at a time, so the outcomes'
+        samples go together, draw by draw.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``. May be left out when
+            no event's probability, drawn or not, depends on time.
+        uncertainty : dict, optional
+            ``{event or tuple of events: uncertainty}``, as a fault tree's
+            [`sf_uncertainty`][repyability.FaultTree.sf_uncertainty] takes
+            it: ``"fit"`` for an event whose model is a surpyval fit (its
+            parameters drawn from what the fit says of them), ``{parameter:
+            distribution}``, or a list of models drawn from with
+            replacement. The parameter of an event (or heading) given as a
+            probability is ``"p"``. Events in a tuple are of one kind and
+            share each draw. A repaired event's uncertainty is by role, as
+            a diagram's component's is (``{"reliability": ...,
+            "repairability": ...}``; see
+            [`mean_availability_uncertainty`][repyability.RepairableRBD.mean_availability_uncertainty]),
+            or its life's alone. The initiating event is ``None``:
+            ``{None: {"frequency": distribution}}``. What is not named
+            keeps its value. By default, every event whose model is a
+            surpyval fit is drawn as ``"fit"``.
+        n_draws : int, optional
+            The number of draws, by default 1000. A repaired event drawn
+            has its probability of being down worked out anew in each.
+        seed : int, optional
+            Seeds the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default), or ``"sobol"`` for the points of a
+            scrambled Sobol sequence, which cover the parameters more
+            evenly.
+
+        Returns
+        -------
+        OutcomeFrequencies
+            [`OutcomeFrequencies`][repyability.OutcomeFrequencies], each of
+            its ``frequencies`` an
+            [`UncertaintyResult`][repyability.UncertaintyResult]: the
+            outcome's frequency in every draw (``samples``), with the
+            tree's own models (``nominal``), and summaries such as
+            ``mean`` and ``interval``.
+
+        Raises
+        ------
+        ValueError
+            If ``uncertainty`` is empty, names an unknown event or one
+            twice, or a tuple's events have different models; if an
+            uncertainty cannot be drawn, or gives a value outside its
+            parameter's range (a frequency below 0); if ``n_draws`` is not
+            a positive integer; or if ``t`` is left out and an event's
+            probability depends on time.
+        NotImplementedError
+            If the initiating event is a fault tree and is given an
+            uncertainty: give its frequency as a number instead.
+
+        Examples
+        --------
+        A loss of cooling, about once in ten years (a gamma distribution
+        with that mean), calls on injection and then on recirculation. Both
+        need the one power supply, so its failure probability, known to
+        within a factor of 3 either way, moves both at once:
+
+        >>> import scipy.stats as st
+        >>> from repyability import EventTree, FaultTree
+        >>> injection = FaultTree(
+        ...     {"no injection": ("or", ["pump A", "power"])},
+        ...     {"pump A": 0.05, "power": 0.01},
+        ... )
+        >>> recirculation = FaultTree(
+        ...     {"no recirculation": ("or", ["pump B", "power"])},
+        ...     {"pump B": 0.1, "power": 0.01},
+        ... )
+        >>> tree = EventTree(
+        ...     0.1,
+        ...     [("injection", injection), ("recirculation", recirculation)],
+        ...     {
+        ...         ("success", "success"): "cooled",
+        ...         ("success", "failure"): "damage",
+        ...         ("failure", None): "damage",
+        ...     },
+        ... )
+        >>> spread = tree.outcome_frequencies_uncertainty(
+        ...     uncertainty={
+        ...         "power": {"p": st.loguniform(0.01 / 3, 0.03)},
+        ...         None: {"frequency": st.gamma(4, scale=0.025)},
+        ...     },
+        ...     n_draws=10_000,
+        ...     seed=1,
+        ... )
+        >>> damage = spread.frequencies["damage"]
+        >>> round(damage.nominal, 5), round(damage.mean, 5)
+        (0.01536, 0.01543)
+        >>> lower, upper = damage.interval(0.9)
+        >>> round(lower, 4), round(upper, 4)
+        (0.0053, 0.0302)
+        """
+        from repyability import _et_uncertainty
+
+        return _et_uncertainty.outcome_frequencies(
+            self, t, uncertainty, n_draws, seed, sampling
+        )
+
     # -- importance ------------------------------------------------------
 
     def _outcome_paths(self, outcome: Hashable) -> List[Path]:
@@ -723,15 +947,15 @@ class EventTree:
         sequences' probabilities their ``top_event_probability``'s, the
         importances their ``conditional_probabilities``', the least exact
         of them; the frequencies take the initiator tree's
-        ``system_failure_frequency`` in too.
+        ``system_failure_frequency`` in too. The spreads over uncertain
+        events are simulated: their draws are, and each draw is worked out
+        as the frequencies are.
 
         Returns
         -------
         AnalysisRoutes
-            An [`AnalysisRoute`][repyability.AnalysisRoute] for each of
-            ``sequence_probabilities``, ``sequence_frequencies``,
-            ``outcome_frequencies``, ``birnbaum_importance`` and
-            ``fussell_vesely``.
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
 
         Examples
         --------
@@ -769,6 +993,16 @@ class EventTree:
             )
         if given.route == routes.REFUSED:
             frequency = given
+        spread = (
+            frequency
+            if frequency.route == routes.REFUSED
+            else AnalysisRoute(
+                routes.SIMULATED,
+                "The events' models and the initiator's frequency drawn from "
+                "their uncertainty, and for each draw: " + frequency.reason,
+                frequency.nodes,
+            )
+        )
         importance = _worst(
             "Each of the outcome's sequences' trees conditioned on the "
             "event, exactly.",
@@ -779,6 +1013,8 @@ class EventTree:
                 "sequence_probabilities": given,
                 "sequence_frequencies": frequency,
                 "outcome_frequencies": frequency,
+                "sequence_frequencies_uncertainty": spread,
+                "outcome_frequencies_uncertainty": spread,
                 "birnbaum_importance": importance,
                 "fussell_vesely": importance,
             }
@@ -954,6 +1190,11 @@ def _headings(headings) -> Dict[Hashable, Any]:
             raise ValueError(
                 f"A heading's name must be hashable, got {name!r}."
             ) from None
+        if name is None:
+            raise ValueError(
+                "A heading may not be named None, which names the "
+                "initiating event: rename it."
+            )
         if name in out:
             raise ValueError(f"Heading {name!r} is given more than once.")
         out[name] = _heading(name, model)

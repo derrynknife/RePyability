@@ -187,6 +187,52 @@ tree.fussell_vesely("core damage")
 #     'detection': 0.05225}
 ```
 
+## How sure the frequencies are
+
+The numbers an event tree is made of are seldom known well.
+`outcome_frequencies_uncertainty` draws plausible values of them and works
+the tree out exactly for each draw, so each outcome's frequency comes with
+a band; `sequence_frequencies_uncertainty` does the same for each path.
+They take the `uncertainty` argument of a fault tree's
+[`sf_uncertainty`][repyability.FaultTree.sf_uncertainty]: distributions of
+an event's parameters (a probability's is `p`), `"fit"` for an event whose
+model was fitted to data, or a list of models. The initiating event is
+`None`, and its parameter `frequency`.
+
+Say the loss of cooling was seen 4 times in 40 years, pump B failed 10
+times in 100 demands, and the power supply's probability of failing is
+known to within a factor of 3 either way:
+
+```python
+import scipy.stats as st
+
+spread = tree.outcome_frequencies_uncertainty(
+    uncertainty={
+        None: {"frequency": st.gamma(4, scale=1 / 40)},
+        "pump B": {"p": st.beta(10, 90)},
+        "power": {"p": st.loguniform(0.01 / 3, 0.03)},
+    },
+    n_draws=10_000,
+    seed=1,
+)
+damage = spread.frequencies["core damage"]
+damage.nominal         # -> 0.01620  the tree's own numbers
+damage.interval(0.9)   # -> (0.0052, 0.0325)
+```
+
+Each result is an [`UncertaintyResult`][repyability.UncertaintyResult],
+its `samples` one frequency a draw. A draw gives an event one value in
+every heading that has it, so here a poor power supply takes out both
+pumping stages at once, as it does in the tree. The samples of different
+outcomes go together, draw by draw, so they can be added up or compared.
+
+Left out, `uncertainty` is `"fit"` for every event fitted by surpyval. A
+repaired event's is given by role (`{"reliability": ..., "repairability":
+...}`), as a
+[diagram's component's](repairable.md#uncertain-component-models) is. An
+initiator that is a fault tree is not drawn: give its frequency as a
+number, with a distribution.
+
 ## What an event tree refuses
 
 - A heading tree with dynamic gates (PAND, SPARE, SEQ), as a NOT over an

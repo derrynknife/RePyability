@@ -11,12 +11,16 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
+import scipy.stats as st
 import surpyval as surv
 
 from repyability import EventTree, FaultTree
 from repyability.rbd import routes
 from repyability.tests.catalogue import event_tree_kinds
-from repyability.tests.test_analysis_routes import behaves_as_reported
+from repyability.tests.test_analysis_routes import (
+    behaves_as_reported,
+    uncertain_event,
+)
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -393,10 +397,29 @@ def test_an_event_tree_goes_through_json(name):
         EventTree.from_dict({"type": "FaultTree"})
 
 
+def uncertain(tree):
+    """An event known to within 5% (a repaired one's life is), and the
+    initiating event where its frequency is a number."""
+    out = uncertain_event(tree._pool)
+    if not isinstance(tree.initiator, FaultTree):
+        out[None] = {"frequency": st.uniform(0.0, 2.0 * tree.frequency)}
+    return out
+
+
 EVENT_TREE_CALLS = {
     "sequence_probabilities": lambda tree: tree.sequence_probabilities(X),
     "sequence_frequencies": lambda tree: tree.sequence_frequencies(X),
     "outcome_frequencies": lambda tree: tree.outcome_frequencies(X),
+    "sequence_frequencies_uncertainty": (
+        lambda tree: tree.sequence_frequencies_uncertainty(
+            X, uncertain(tree), n_draws=3, seed=1
+        )
+    ),
+    "outcome_frequencies_uncertainty": (
+        lambda tree: tree.outcome_frequencies_uncertainty(
+            X, uncertain(tree), n_draws=3, seed=1
+        )
+    ),
     "birnbaum_importance": lambda tree: tree.birnbaum_importance(
         next(iter(tree.sequences.values())), X
     ),
@@ -406,13 +429,21 @@ EVENT_TREE_CALLS = {
 }
 
 
+#: How each analysis of a kind in the catalogue is worked out, where that
+#: is not exactly.
+ROUTES = {
+    "sequence_frequencies_uncertainty": routes.SIMULATED,
+    "outcome_frequencies_uncertainty": routes.SIMULATED,
+}
+
+
 @pytest.mark.parametrize("name", sorted(event_tree_kinds()))
 def test_every_event_tree_method_does_what_the_report_says(name):
     tree = event_tree_kinds()[name]
     report = tree.analysis_routes()
     assert set(report) == set(EVENT_TREE_CALLS)
     for method, call in EVENT_TREE_CALLS.items():
-        assert report[method].route == routes.EXACT
+        assert report[method].route == ROUTES.get(method, routes.EXACT)
         behaves_as_reported(report[method], lambda: call(tree))
 
 
