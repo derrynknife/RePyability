@@ -1191,7 +1191,7 @@ misses, and the device is taken to be working when the forecast starts.
 The task's `cost` is one test's. `precision` includes the error of the
 numerical solution, and `period_precision` is how far any one period's
 value can be out. In model time, with the tests at any list of times,
-`failure_finding_window` gives the same numbers for such a test.
+`failure_finding_window` gives the same numbers.
 
 A test that sees only some failures takes `coverage=` (0.9: the rest are
 of a kind no test finds, and wait for a demand), and one that takes the

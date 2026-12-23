@@ -105,6 +105,8 @@ Not yet single:
 | UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 | UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
+| UC-125 | A hidden failure's test at given times that sees only some failures, and takes the device off line for a while: what each test finds, how long the device cannot act, and the plan's cost, over a window from its age | **Built**: `failure_finding_window(coverage=, test_duration=)` |
+| UC-126 | The same test in the long run, where a demand shows the failures it misses: how often the device is failed, the longest interval for a target (or what no interval can beat), and the cheapest | **Built**: `failure_finding(coverage=, demands_reveal=)`, `optimal_failure_finding_interval(coverage=, demands_reveal=)`; exact for an exponential life, numerical otherwise |
 
 ## How a use case is added
 
@@ -3894,7 +3896,7 @@ a shelf across levels, and the compiled engine's shelf.
     every demand until then costs the consequence.
   - Tests and repairs take no time, a test never misses a failure and a
     working device keeps its age through it, as `failure_finding` has it
-    by default (UC-96's two keywords are the long run's alone).
+    by default (a test that takes time or misses some: UC-125).
   - The device is working at the window's start (a test at time 0 only
     costs). `test_times=()` is "never tested".
   - Demands are a Poisson process at `demand_rate`, independent of the
@@ -3922,10 +3924,10 @@ a shelf across levels, and the compiled engine's shelf.
   which is several times the error of the extrapolated numbers (1e-15
   against 4e-7 of the cost for the trip above); a life with an infinite
   density at 0 (a Weibull shape under 1) converges more slowly and takes
-  the finest grid. A test that can miss a failure, and tests and repairs
-  that take time (which `RepairableRBD`'s inspected blocks have, on a
-  period), are not here. The best times for the tests are not searched
-  for.
+  the finest grid. A test that can miss a failure, and one that takes
+  time, came later (UC-125); a repair that takes longer than its test is
+  a `RepairableRBD`'s, on a period. The best times for the tests are not
+  searched for.
 
 **A unit that fails on demand, in the diagram (added after).** "Our
 standby pump fails to start on 2% of demands, and it is called on about
@@ -5604,10 +5606,9 @@ coarsest grid's refusal.
   - *Renewing at each test is not always for the better.* It lowers the
     unavailability of a device that wears out, changes nothing for an
     exponential life, and raises it for a life of early failures.
-  - *Left:* UC-53's window takes neither (UC-89 of the schedule README
-    takes a test's time on dates); a test that misses failures, and a
-    repair that takes longer than the test, are a diagram's in the long
-    run.
+  - *Left:* renewal at each test is not UC-53's window's; a repair that
+    takes longer than the test is a diagram's in the long run. A test
+    that misses failures came later (UC-126).
 
 ### UC-97: "The best age to replace the pump is 493 hours. How sure is that, with only 20 failures behind it?"
 
@@ -5934,3 +5935,167 @@ coarsest grid's refusal.
   - *Left:* counts are added up over units of one life on one policy;
     those of a machine's different parts, or of a fleet on two policies,
     are not (their costs are).
+
+### UC-125: "The trip's test is a partial one: it sees 9 failures in 10, and takes the trip off line for a day. What do the tests at 6, 12 and 24 months find now, how long can the trip not act, and what does the plan cost?"
+
+- **Status:** built: `failure_finding_window(..., coverage=1.0,
+  test_duration=0.0)`; the result repeats both and gives the tests' own
+  share of the unavailability (`test_unavailability`).
+- **Who asks, and why:** UC-53's engineer. The proof test on the drawing
+  is not the one that is done: it strokes the valve part way, and the
+  trip is bypassed for the day. On dates UC-89 of the schedule README
+  answers it; this engineer has the tests at times on the device's own
+  clock, and no calendar.
+- **What they know:** UC-53's trip (0.1 failures a year, a demand once in
+  2 years that shows a failure, $200 a test, $1,500 a repair, $50,000 a
+  demand not met), the share of its failures the test can see, and how
+  long it takes.
+- **The answer, by hand:** the trip is failed in one of two ways, seen or
+  not. Between tests, with `k = 0.6`, the chance it is failed goes from
+  `U0` to `U(s) = 1/6 + (U0 - 1/6) exp(-k s)`; the part a test can see
+  starts at 0 after each test and is `S = 0.9 (U(s) - exp(-0.5 s) U0)`
+  (what failed since, less what a demand has shown), and the test leaves
+  `U0 = U(s) - S`. In service for 0.5 years, then 0.49726 (the first test
+  took a day of it), 0.99726 and 0.99726 years:
+
+  | Up to | in service | failed before it | found | left failed |
+  |---|---|---|---|---|
+  | test 1 | 0.5 | 0.043197 | 0.038877 | 0.004320 |
+  | test 2 | 0.49726 | 0.046199 | 0.038547 | 0.007652 |
+  | test 3 | 0.99726 | 0.079254 | 0.067146 | 0.012108 |
+  | the end | 0.99726 | 0.081704 | | |
+
+  The time failed is each stretch's `s/6 + (U0 - 1/6) (1 - exp(-k s)) /
+  k`: 0.011338 + 0.013078 + 0.046873 + 0.050218 = **0.121507 years**,
+  and three days under test bring the time it cannot act to 0.129721
+  years: a mean unavailability of **0.0432**, where a perfect test in no
+  time gave 0.0351. Demands that find it so: 0.5 x 0.129721 = 0.064860.
+  Cost: 3 tests $600; repairs $1,500 x (0.144571 found + 0.5 x 0.121507
+  shown) = $307.99; consequences $50,000 x 0.064860 = $3,243.02:
+  **$4,151.00** (against $3,555.15).
+- **Today:** the same numbers come from `task_value` with
+  `Finds(coverage=, duration=)` on dates that fall at those times, which
+  the engineer has to make up.
+- **How it is solved:** UC-89's dated model already takes both, in model
+  time: the devices in the state no test sees are followed as a second
+  kind of failure, and the times are laid on the clock the device ages
+  by, which stops while it is off line. What was the calendar's
+  (`_value._OffLine`) is moved beside the model
+  (`_finding_window._Tested`), and both the calendar and this function
+  read it: one model, one conversion between the clocks.
+- **Decisions (defaults):**
+  - *A demand during a test* costs the consequence, as the device cannot
+    act, and shows nothing: the device may be working, and is being
+    looked at. So it is in `demands_on_failed`, as UC-96 has it, and
+    discounted as it comes.
+  - *A failure found* is found at the test's start and is repaired, as
+    new, when the test is over; its price falls at the start (the rule
+    of a tested component of a diagram).
+  - *A test in another's time* is refused: "Tests closer than a test's
+    duration". A test that runs past the window counts in it as far as it
+    goes.
+- **Checks** (`test_failure_finding_that_misses.py`): the numbers above;
+  a device of one and of three exponential stages (so that it wears out),
+  4 cases of coverage and duration, with demands that show failures and
+  without, its tests at uneven times, one at the start and one running
+  past the end, against the device followed from state to state by a
+  chain that has nothing of the package's in it: what is found, the time
+  failed, the time under test, the cost, and the chance it cannot act at
+  ten times; the money's discounting by hand; the calendar's own numbers
+  for the same tests; even tests against UC-96's long run. Sixty random
+  windows of an exponential device agree with the closed form to 2 parts
+  in 10^12.
+- **Learned / left:** a device that every test leaves as new
+  (`renewed_at_test`) is the long run's alone.
+
+### UC-126: "The trip is called on every five years or so, and that is when we learn of a failure its yearly partial test cannot see. How often is it failed, in the long run? Would testing twice as often help, or a better test?"
+
+- **Status:** built: `failure_finding(..., coverage=1.0,
+  demands_reveal=False)` and `optimal_failure_finding_interval` with the
+  same two keywords. The result repeats both and gives the failures the
+  demands show (`failures_shown_rate`) beside those the tests find.
+- **Who asks, and why:** UC-79's RCM analyst, choosing between a partial
+  test and a full one, and an interval for each. UC-18 and UC-96 take
+  only a test that sees every failure, and take a failure to wait for the
+  next test even when a demand has already shown it.
+- **What they know:** the trip's life (here 1 failure in 20 years, at
+  random), the demands (1 in 5 years), the share of failures the test can
+  see (0.9); and prices ($400 a test, $250,000 for a demand not met) or a
+  target.
+- **What they want back:** UC-18's numbers; the best interval for each
+  test; and what the failures the test cannot see cost, whatever the
+  interval, so that they know when to stop testing more often.
+- **The answer, by hand:** the two-state chain between tests, `k = 0.25`.
+  With `s = 1` between tests, a test finds the share `rho = 0.9 a / (0.1 +
+  0.9 a) = 0.620` of the failures there when it starts, `a = 1 -
+  exp(-0.2)`: the kind it cannot see builds up over the tests, so that by
+  then it is nearly 4 in 10 of them. From `U0 = (1 - rho) U(s)` and
+  `U(s) = 0.2 + (U0 - 0.2) exp(-0.25)`: `U(s) = 0.06284`, `U0 =
+  0.02388`, and the mean over the year is **0.0442**. A test that sees
+  everything gives 0.0230. However often it is tested, 1 failure in 10
+  waits 5 years: 0.5 in every 20.5 years, or **0.0244**. So with this test
+  the trip is failed at least 2.4% of the time, twice as often tested or
+  not. At the prices the cheapest interval is **0.644 years** at $2,496 a
+  year for the partial test, and 0.594 years at $1,380 for the full one:
+  the test, not the interval, is what is worth changing.
+- **Today:** `failure_finding` refuses nothing here, as it does not know:
+  a full test's 0.0246 at one year, with a failure left for the next test
+  whatever the demands do. `failure_finding_window` over a long window
+  gives 0.0442 a year at a time, but no best interval.
+- **How it is solved:** the pattern repeats from test to test, so the
+  chance of being failed satisfies one linear equation over one interval
+  between tests. For an exponential life it is the chain above, in closed
+  form. For any other it is a convolution round the interval, so on a
+  grid a Fourier transform solves it, one wave at a time, with no table
+  or matrix; grids twice as fine until Richardson's value settles
+  (`_finding_cycle.py`, whose notes have the equation).
+  - *The longest interval for a target:* the search of UC-96, on the one
+    fact it rests on: the time worked between two tests never falls as
+    they are put further apart. It holds here too. Lay the lives and the
+    waits for a demand end to end: an interval takes the device on along
+    them by its length, and a test that finds it in a wait takes it to
+    the end of that. The further of two devices stays the further, so
+    the one tested at longer intervals has started at least as many
+    lives after any number of tests.
+  - *What no interval can beat* is the unseen share's alone, `(1 - c) /
+    (d m + 1 - c)` with `d` the demand rate and `m` the mean life. A
+    target at or below it is refused with that number.
+  - *Never testing* now has a finite cost: a failure lasts until a
+    demand, so the device is failed `1 / (1 + d m)` of the time, and an
+    interval of `inf` says so.
+- **Decisions (defaults):**
+  - *Only a test finds a failure by default* (`demands_reveal=False`),
+    unlike `failure_finding_window`, so that no answer of UC-18's or
+    UC-96's changes.
+  - *A coverage below 1 needs something to find the rest*, or the device
+    is failed for good in the long run. It is refused without
+    `demands_reveal=True`, naming that and the other way there is: a full
+    test every so often, which a tested component of a `RepairableRBD`
+    has.
+  - *As new at each test* with demands that show failures is refused:
+    each interval is then the same, so `failure_finding_window` over one
+    is the answer. So is a unit that can be dead on arrival, as elsewhere
+    where a failure is repaired between tests.
+- **Checks** (`test_failure_finding_that_misses.py`): the closed form for
+  an exponential device, with a test that takes a day; devices of one,
+  three and six stages against their chain's own long run, at intervals
+  from a seventh of a life to four, demands from rare to nine a life,
+  with a test's time and without, to 1 in 10^6; a Weibull device's long
+  run against its window's 40th to 80th test; the cheapest interval
+  against a plain search of the closed form; the longest against 60
+  longer ones, for a life with many dips too; the time worked between
+  tests at random pairs of intervals; the least unavailability and its
+  refusal; each draw of an uncertain life its own answer.
+- **Learned / open questions:**
+  - *The failures a test cannot see pile up.* They are 1 in 10 of those
+    that happen and nearly 4 in 10 of those there at a test, since every
+    test clears the others.
+  - *The equation needs no matrix.* It was first solved as a linear
+    system over the grid, whose work grows with the cube of the points;
+    round the interval it is a convolution, and the two agree to the
+    last digit. That made a grid of 65,000 steps cheap enough for a life
+    of infinite density at 0 (a Weibull shape below 1), which converges
+    more slowly.
+  - *What takes time* is a very wide life (a Weibull shape of 0.5)
+    demanded 50 times a life with a target: half a minute, as the search
+    tries hundreds of intervals, each followed over thousands of tests.

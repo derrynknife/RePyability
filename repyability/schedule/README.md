@@ -2956,9 +2956,8 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
   percentiles stay undiscounted, the diagram's discounted spread being
   `npv_distribution`'s. Built only if a use case asks.
-- **`failure_finding_window` with a test's coverage and duration.** The
-  dated model behind `task_value` takes them (UC-89); the model-time
-  function does not, until a use case asks.
+- ~~`failure_finding_window` with a test's coverage and duration~~:
+  built (UC-125 of the maintenance README, and UC-126 for the long run).
 - ~~Exact values on a duty plan that changes, with time taken~~
   (struck for 1.0): a unit on such a plan whose repairs or tasks take
   time, whose task is counted in calendar time, which is tested, or which

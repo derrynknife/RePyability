@@ -1,5 +1,5 @@
 """A hidden failure tested at given times, over a window from the device's
-age (UC-53 of this package's ``README.md``).
+age (UC-53 and UC-125 of this package's ``README.md``).
 
 ``failure_finding`` gives the long run of one even interval. Here the
 tests are at any times, the device starts working at an age, and the
@@ -23,7 +23,9 @@ and of surviving since::
            + sum_{tests t_k < t} q_k R(t - t_k)
            + d integral_0^t U(s) R(t - s) ds,     U = 1 - A,
 
-with ``q_k = U(t_k)`` just before the test (what it finds), and the last
+with ``q_k = U(t_k)`` just before the test (what it finds; with a
+``coverage`` below 1, the chance of a failure a test can see, which is
+followed beside ``U``), and the last
 term only where demands reveal. Without it ``A`` is exact at any time
 (a sum over the tests so far). With it, this is a Volterra equation of
 the second kind, solved on a grid of each stretch between tests by the
@@ -36,6 +38,13 @@ both have it, the coarse grid's points, and read between them from those
 is the precision given, and the grid is halved until that is within the
 tolerance, or as close as the work limit allows (``_two_grids``, the one
 driver of the dated models worked out on a grid).
+
+**A test that takes time** takes the device off line for it: the device
+does not age then, no demand can show a failure, and one the test finds is
+repaired when it is over. So all of the above runs on the clock the device
+ages on, the window's less the tests' own time, and is read on the
+window's (``_OffLine``, ``_Tested``); a test's own time is down time
+besides.
 """
 
 from dataclasses import dataclass
@@ -48,7 +57,13 @@ from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 from repyability.utils.vectors import dot
 
-from ._decisions import _check_protective, _number, _prices, _survival_at
+from ._decisions import (
+    _check_protective,
+    _coverage,
+    _number,
+    _prices,
+    _survival_at,
+)
 from ._two_grids import (
     STEPS,
     TOLERANCE,
@@ -79,6 +94,7 @@ class _Pass:
     nodes: np.ndarray
     weights: np.ndarray
     down: np.ndarray
+    stretch: np.ndarray  # which stretch each node is in, from 0
 
 
 def _solve(
@@ -176,6 +192,7 @@ def _solve(
         nodes=nodes,
         weights=weights,
         down=down,
+        stretch=stretch,
     )
 
 
@@ -277,18 +294,21 @@ class _Solved:
             + (s**3 - s**2) * width * np.clip(end, least, most)
         )
 
-    def discounted_failed_time(self, rate: float) -> float:
+    def discounted_failed_time(
+        self, rate: float, behind: Optional[np.ndarray] = None
+    ) -> float:
         """The integral of the chance of being failed, discounted at
-        ``rate`` a unit of time."""
+        ``rate`` a unit of time. ``behind`` is how far, in each stretch
+        between tests, the clock here is behind the one that money is
+        discounted on."""
         if self.fine is None:
             return 0.0
-        return float(
-            self._both(
-                lambda p: np.array(
-                    dot(p.weights * np.exp(-rate * p.nodes), p.down)
-                )
-            )
-        )
+
+        def discounted(p: _Pass) -> np.ndarray:
+            at = p.nodes if behind is None else p.nodes + behind[p.stretch]
+            return np.array(dot(p.weights * np.exp(-rate * at), p.down))
+
+        return float(self._both(discounted))
 
     @property
     def time_error(self) -> float:
@@ -376,6 +396,129 @@ def _hidden(
     return _Solved(float(window), tests, fine, coarse)
 
 
+class _OffLine:
+    """Tests that take the device off line for ``duration`` of its time,
+    from each of ``tests`` (increasing), over a ``window``: the clock it
+    ages on is the window's less the tests' time before."""
+
+    def __init__(self, tests: np.ndarray, duration: float, window: float):
+        if duration > 0.0 and np.any(np.diff(tests) < duration):
+            raise ValueError(
+                "Two tests are closer than a test's duration "
+                f"({duration:g}): a test must be over before the next."
+            )
+        self.tests, self.duration, self.window = tests, duration, window
+
+    def testing(self, times) -> np.ndarray:
+        """The time spent in tests from 0 to each of ``times``."""
+        times = np.asarray(times, float)
+        if self.duration == 0.0 or not self.tests.size:
+            return np.zeros(times.shape)
+        spent = np.clip(times[..., None] - self.tests, 0.0, self.duration)
+        return spent.sum(axis=-1)
+
+    def each_in_window(self) -> np.ndarray:
+        """Each test's time off line inside the window."""
+        return np.clip(self.window - self.tests, 0.0, self.duration)
+
+    def under(self, times) -> np.ndarray:
+        """Whether a test is under way at each of ``times``: from just
+        after it starts to its end."""
+        since = np.asarray(times, float)[..., None] - self.tests
+        return np.any((since > 0.0) & (since <= self.duration), axis=-1)
+
+    def aged(self, times) -> np.ndarray:
+        """``times`` on the clock the device ages on."""
+        return np.asarray(times, float) - self.testing(times)
+
+    @property
+    def end(self) -> float:
+        """The window's end on the clock the device ages on: the last
+        test's start where that test is not over by then."""
+        last = self.tests[-1:]
+        if not np.any(last + self.duration >= self.window):
+            last = np.array([self.window])
+        return float(self.aged(last)[0])
+
+
+class _Tested:
+    """A device tested over a window: its hidden failures (``_Solved``, on
+    the clock it ages on) and its tests' time off line, read at the
+    window's own times."""
+
+    def __init__(self, hidden: _Solved, off: _OffLine):
+        self.hidden, self.off = hidden, off
+        self.time_error = hidden.time_error
+        self.period_error = hidden.period_error
+        self.found_error = hidden.found_error
+
+    @cached_property
+    def found(self) -> np.ndarray:
+        """The chance each test finds a failure: none at the window's
+        start, when the device is working."""
+        found = np.zeros(self.off.tests.size)
+        found[self.off.tests > 0.0] = self.hidden.found
+        return found
+
+    def failed_time(self, times) -> np.ndarray:
+        """The expected time failed, outside the tests, from 0 to each of
+        ``times``."""
+        return self.hidden.failed_time(self.off.aged(times))
+
+    def down_time(self, times) -> np.ndarray:
+        """The expected time failed or under test, from 0 to each of
+        ``times``."""
+        return self.failed_time(times) + self.off.testing(times)
+
+    def unavailability(self, times) -> np.ndarray:
+        """The chance the device cannot act at each of ``times``: that it
+        is failed (just before a test, at a test's time), or 1 while it is
+        tested."""
+        failed = self.hidden.unavailability(self.off.aged(times))
+        return np.where(self.off.under(times), 1.0, failed)
+
+    def discounted_failed_time(self, rate: float) -> float:
+        """The time failed, outside the tests, discounted at ``rate`` a
+        unit of the window's time as it passes."""
+        tests, duration = self.off.tests, self.off.duration
+        if duration == 0.0:
+            return self.hidden.discounted_failed_time(rate)
+        started = np.arange(tests.size + 1) + np.sum(tests == 0.0)
+        return self.hidden.discounted_failed_time(rate, duration * started)
+
+    def discounted_testing(self, rate: float) -> float:
+        """The tests' time off line, discounted as it passes."""
+        each = self.off.each_in_window()
+        if rate > 0.0:
+            each = -np.expm1(-rate * each) / rate
+        return dot(np.exp(-rate * self.off.tests), each)
+
+
+def _tested(
+    model,
+    age: float,
+    tests: np.ndarray,
+    window: float,
+    reveal: float,
+    *,
+    tolerance: float = TOLERANCE,
+    coverage: float = 1.0,
+    duration: float = 0.0,
+) -> _Tested:
+    """The device over ``window`` from ``age``, as ``_hidden``, with tests
+    that each take it off line for ``duration``: at ``tests`` (distinct,
+    increasing, from 0 to ``window``). One at 0 finds nothing, as the
+    device is working then, and takes it off line all the same."""
+    off = _OffLine(np.asarray(tests, float), duration, window)
+    later = off.tests[off.tests > 0.0]
+    return _Tested(
+        _hidden(
+            model, age, off.aged(later), off.end, reveal, tolerance, coverage
+        ),
+        off,
+    )
+
+
 # -- the public calculation --------------------------------------------------
 
 
@@ -396,32 +539,37 @@ class FailureFindingWindow(_ResultMapping):
         Whether a demand that meets the device failed shows the failure,
         which is then repaired as new.
     found_at_tests : numpy.ndarray
-        The chance each test finds the device failed (the device's
-        unavailability just before it).
+        The chance each test finds the device failed: the device's
+        unavailability just before it or, with a ``coverage`` below 1, the
+        part of that from failures a test can see.
     failures_found : float
         The expected failures the tests find (the sum of
         ``found_at_tests``).
     failed_time : float
-        The expected time the device is failed in the window.
+        The expected time the device is failed in the window, its tests'
+        own time not counted.
     mean_unavailability : float
-        ``failed_time / window``: the average chance the device is
-        failed when a demand comes.
+        The average chance the device cannot act when a demand comes: the
+        share of the window it is failed or, with a ``test_duration``, off
+        line for a test (``test_unavailability``).
     demands_on_failed : float or None
-        The expected demands that meet the device failed (the demand
-        rate times ``failed_time``); None without a demand rate.
+        The expected demands that meet a device that cannot act (the
+        demand rate times the window times ``mean_unavailability``); None
+        without a demand rate.
     times : numpy.ndarray
         The times the unavailability is given at.
     unavailability : numpy.ndarray
-        The chance the device is failed at each of ``times`` (at a
-        test's time, just before the test).
+        The chance the device cannot act at each of ``times``: that it is
+        failed (at a test's time, just before the test), or 1 while a test
+        has it off line.
     tests_cost : float
         The expected cost of the tests, undiscounted.
     repairs_cost : float
         The expected cost of the repairs, of the failures the tests find
         and of those demands show, undiscounted.
     consequence_cost : float
-        The expected cost of the demands that meet the device failed,
-        undiscounted.
+        The expected cost of the demands that meet a device that cannot
+        act, undiscounted.
     cost : float
         The sum of the three.
     discount_rate : float
@@ -433,6 +581,13 @@ class FailureFindingWindow(_ResultMapping):
     precision : float
         How far ``present_value`` (and ``cost``) can be from the true
         one: the difference between the last two grids' answers.
+    coverage : float
+        The share of failures a test can see.
+    test_duration : float
+        How long each test takes the device off line.
+    test_unavailability : float
+        The tests' own share of ``mean_unavailability``: the share of the
+        window the device is off line for one.
     """
 
     window: float
@@ -453,6 +608,9 @@ class FailureFindingWindow(_ResultMapping):
     discount_rate: float
     present_value: float
     precision: float
+    coverage: float = 1.0
+    test_duration: float = 0.0
+    test_unavailability: float = 0.0
 
     def __repr__(self) -> str:
         return (
@@ -499,6 +657,8 @@ def failure_finding_window(
     consequence_cost=0.0,
     discount_rate=0.0,
     demands_reveal=True,
+    coverage=1.0,
+    test_duration=0.0,
     times=None,
     tolerance=TOLERANCE,
 ) -> FailureFindingWindow:
@@ -510,16 +670,20 @@ def failure_finding_window(
     In plain terms: a protective device (a relief valve, a trip) fails
     without anyone knowing. It is working now, at ``age``, and is tested
     at ``test_times`` from now (any times, not one interval; none for
-    "never tested"). A test finds and repairs a failed device as new, in
-    no time; a working one carries on at its age. Demands come at
+    "never tested"). A test finds and repairs a failed device as new; a
+    working one carries on at its age. Demands come at
     ``demand_rate``, and one that meets the device failed costs
     ``consequence_cost``; with ``demands_reveal`` (the default) it also
     shows the failure, which is repaired as new then, at
     ``repair_cost``. Without it, only a test finds a failure, as
-    [`failure_finding`][repyability.failure_finding] has it in the long
-    run. That function's ``test_duration`` and ``renewed_at_test`` are the
-    long run's alone: here tests take no time, and leave a working device
-    at its age.
+    [`failure_finding`][repyability.failure_finding] has it by default in
+    the long run.
+
+    A test sees every failure and takes no time, unless you say otherwise.
+    With a ``coverage`` below 1 some failures are of a kind no test sees,
+    and wait for a demand to show them. With a ``test_duration`` each test
+    takes the device off line for that long, and a demand that comes then
+    costs the consequence.
 
     Exact at the tests where demands do not reveal (or there are none),
     and numerical otherwise, to ``precision``.
@@ -552,6 +716,16 @@ def failure_finding_window(
     demands_reveal : bool, optional
         Whether a demand that meets the device failed shows the failure
         and has it repaired, by default True.
+    coverage : float, optional
+        The share of failures a test can see, more than 0 and at most 1;
+        by default 1. One it cannot see waits for a demand to show it
+        (without ``demands_reveal``, it stays).
+    test_duration : float, optional
+        How long each test takes the device off line; by default 0. As for
+        [`failure_finding`][repyability.failure_finding]: a test starts at
+        its time, the device can neither act nor age while it is tested,
+        and one found failed is back, as new, when the test is over. A
+        test must be over before the next one.
     times : array_like, optional
         The times to give the unavailability at; by default 101 evenly
         over the window.
@@ -569,8 +743,9 @@ def failure_finding_window(
         The device's life has no survival function in closed form, or
         there are more than 2,000 tests in the window.
     ValueError
-        A number out of its range; test times not increasing or outside
-        the window; a consequence with no demand rate.
+        A number out of its range; test times not increasing, outside the
+        window or closer than a test takes; a consequence with no demand
+        rate.
 
     Examples
     --------
@@ -594,6 +769,19 @@ def failure_finding_window(
     ... )
     >>> round(never.mean_unavailability, 4), round(never.cost, 2)
     (0.0894, 6904.57)
+
+    The same tests, seeing 9 failures in 10 and taking the trip off line
+    for a day each:
+
+    >>> real = failure_finding_window(
+    ...     trip, [0.5, 1.0, 2.0], 3.0, demand_rate=0.5,
+    ...     test_cost=200.0, repair_cost=1500.0, consequence_cost=50_000.0,
+    ...     coverage=0.9, test_duration=1 / 365.25,
+    ... )
+    >>> [round(float(q), 4) for q in real.found_at_tests]
+    [0.0389, 0.0385, 0.0671]
+    >>> round(real.mean_unavailability, 4), round(real.cost, 2)
+    (0.0432, 4151.0)
     """
     _check_protective(protective)
     window = _number(window, "window", strict=True)
@@ -606,6 +794,8 @@ def failure_finding_window(
         raise ValueError(
             f"demands_reveal must be True or False; got {demands_reveal!r}."
         )
+    coverage = _coverage(coverage)
+    duration = _number(test_duration, "test_duration")
     if not (checks.is_number(tolerance) and 0.0 < float(tolerance) < 1.0):
         raise ValueError(
             "tolerance must be a share, more than 0 and less than 1 "
@@ -621,37 +811,38 @@ def failure_finding_window(
                 f"times must be from 0 to window={window:g}; got {times!r}."
             )
     reveal = demand if demands_reveal and demand is not None else 0.0
-    solved = _hidden(
+    tested = _tested(
         protective.reliability,
         age,
-        tests[tests > 0.0],
+        tests,
         window,
         reveal,
-        float(tolerance),
+        tolerance=float(tolerance),
+        coverage=coverage,
+        duration=duration,
     )
-    found = np.zeros(tests.size)
-    found[tests > 0.0] = solved.found  # at time 0 the device is working
-    failed = float(solved.failed_time(np.array([window]))[0])
-    discounted = solved.discounted_failed_time(rate)
-    met = None if demand is None else demand * failed
+    found = tested.found
+    end = np.array([window])
+    failed = float(tested.failed_time(end)[0])
+    down = float(tested.down_time(end)[0])
+    met = None if demand is None else demand * down
     each = consequence + (repair if reveal > 0.0 else 0.0)
     factors = np.exp(-rate * tests)
     tests_cost = test * tests.size
     repairs_cost = repair * float(found.sum())
     if reveal > 0.0:
         repairs_cost += repair * reveal * failed
-    consequences = 0.0 if demand is None else consequence * demand * failed
-    present = (
-        test * float(factors.sum())
-        + repair * dot(factors, found)
-        + (0.0 if demand is None else each * demand * discounted)
-    )
+    consequences = 0.0 if met is None else consequence * met
+    present = test * float(factors.sum()) + repair * dot(factors, found)
+    if demand is not None:
+        present += each * demand * tested.discounted_failed_time(rate)
+        present += consequence * demand * tested.discounted_testing(rate)
     cost = tests_cost + repairs_cost + consequences
     if rate == 0.0:
         present = cost  # the same sum, to the last bit
-    precision = repair * solved.found_error
+    precision = repair * tested.found_error
     if demand is not None:
-        precision += each * demand * solved.time_error
+        precision += each * demand * tested.time_error
     return FailureFindingWindow(
         window=window,
         age=age,
@@ -660,10 +851,10 @@ def failure_finding_window(
         found_at_tests=found,
         failures_found=float(found.sum()),
         failed_time=failed,
-        mean_unavailability=failed / window,
+        mean_unavailability=down / window,
         demands_on_failed=met,
         times=at,
-        unavailability=solved.unavailability(at),
+        unavailability=tested.unavailability(at),
         tests_cost=tests_cost,
         repairs_cost=repairs_cost,
         consequence_cost=consequences,
@@ -671,4 +862,7 @@ def failure_finding_window(
         discount_rate=rate,
         present_value=present,
         precision=precision,
+        coverage=coverage,
+        test_duration=duration,
+        test_unavailability=float(tested.off.testing(end)[0]) / window,
     )
