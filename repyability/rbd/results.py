@@ -3454,6 +3454,44 @@ class SILBand(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ArchitecturalConstraints(_ResultMapping):
+    """The SIL a safety function may claim, and what holds it there:
+    returned by
+    [`SafetyFunction.architectural_constraints`][repyability.SafetyFunction.architectural_constraints].
+
+    Its votes are the function's parts in series (sensors, a logic solver,
+    final elements), each named by the tuple of its channels' names.
+
+    Attributes
+    ----------
+    route : str
+        The table read: ``"1H"``, ``"2H"`` (IEC 61508-2) or ``"61511"``
+        (IEC 61511-1).
+    mode : str
+        The demand mode.
+    hardware_fault_tolerance : dict
+        Each vote's hardware fault tolerance: the dangerous channel
+        failures it is sure to survive.
+    sil_allowed : dict
+        The highest SIL each vote's architecture allows, 0 where the table
+        allows none.
+    sil_reached : SILBand
+        The level the function's PFDavg or PFH reaches, as
+        [`SafetyFunction.sil`][repyability.SafetyFunction.sil] gives it.
+    sil_claimed : int
+        The SIL the function may claim: the lowest of ``sil_reached.sil``
+        and of every vote's in ``sil_allowed``.
+    """
+
+    route: str
+    mode: str
+    hardware_fault_tolerance: Dict[Tuple[Hashable, ...], int]
+    sil_allowed: Dict[Tuple[Hashable, ...], int]
+    sil_reached: SILBand
+    sil_claimed: int
+
+
+@dataclass(frozen=True)
 class SafetyFunctionResult(_ResultMapping):
     """A safety function's results: returned by
     [`SafetyFunction.results`][repyability.SafetyFunction.results].
@@ -3853,6 +3891,34 @@ class AvailabilityAllocation(_ResultMapping):
     mttf: Dict[Hashable, float]
     mttr: Dict[Hashable, float]
     system_availability: float
+
+
+@dataclass
+class ReliabilityAllocation(_ResultMapping):
+    """The result of ``RBD.agree_allocation()`` and
+    ``RBD.feasibility_allocation()``.
+
+    What each subsystem of a series system must achieve for the system to
+    reach a target reliability over a mission, said three ways: any one of
+    them will do. Like the other result types it is also a read-only
+    mapping of its fields.
+
+    Attributes
+    ----------
+    reliability : dict
+        Node name -> the least reliability it needs over the time it
+        operates in the mission.
+    failure_rate : dict
+        Node name -> the most its failure rate may be, per unit of the
+        mission's time, if it is constant.
+    mttf : dict
+        Node name -> the least its MTTF may be, at a constant failure
+        rate: one over the ``failure_rate``.
+    """
+
+    reliability: Dict[Hashable, float]
+    failure_rate: Dict[Hashable, float]
+    mttf: Dict[Hashable, float]
 
 
 @dataclass
@@ -6460,6 +6526,14 @@ class CampaignCompletion(_ResultMapping):
         missions after the first then starts whole, and the leg hands
         on every unit working. 1 for a leg that does not repair. Simulated, its
         interval is ``intervals["ready"]``.
+    uncertainty : dict or None
+        From
+        [`completion_uncertainty`][repyability.Campaign.completion_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"leg"``,
+        ``"through"``, ``"every_leg"`` and ``"every_through"``). None
+        otherwise.
     """
 
     legs: tuple
@@ -6472,6 +6546,7 @@ class CampaignCompletion(_ResultMapping):
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
     ready: Optional[Dict[Hashable, np.ndarray]] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     @property
     def campaign(self) -> Dict[Hashable, float]:
@@ -6518,6 +6593,13 @@ class CampaignMissions(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    uncertainty : dict or None
+        From
+        [`missions_completed_uncertainty`][repyability.Campaign.missions_completed_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"completed"``
+        and ``"every"``). None otherwise.
     """
 
     legs: tuple
@@ -6528,6 +6610,7 @@ class CampaignMissions(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         return (
@@ -6571,6 +6654,13 @@ class CampaignFailures(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    uncertainty : dict or None
+        From
+        [`failures_uncertainty`][repyability.Campaign.failures_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"failures"``,
+        ``"demands"`` and ``"issued"``). None otherwise.
     """
 
     legs: tuple
@@ -6581,6 +6671,7 @@ class CampaignFailures(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         total = np.sum(list(self.demands.values()), axis=0)

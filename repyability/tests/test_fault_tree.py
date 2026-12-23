@@ -1212,6 +1212,53 @@ def test_a_small_density_keeps_its_precision():
     assert either.df(3000.0) == pytest.approx(0.04 * np.exp(-120), rel=1e-12)
 
 
+def test_a_small_importance_keeps_its_precision():
+    from repyability import BetaFactor, CCFGroup
+
+    # Any of three events is enough, and at 3,000 h it is all but certain
+    # that one has occurred. What an event has left to do with it is the
+    # chance that no other has: 2e-16, 2e-42 and 8e-53.
+    E, t = surv.Exponential.from_params, 3000.0
+    rates = {"a": 0.03, "b": 0.01, "c": 0.002}
+    events = {e: E([rate]) for e, rate in rates.items()}
+    tree = FaultTree({"top": ("or", [*rates])}, events)
+    others = {e: sum(rates.values()) - rates[e] for e in rates}
+    # Or two of them alike, a fifth of whose rate fails both together: the
+    # other has then not occurred for the rest of its rate alone.
+    alike = {"a": 0.01, "b": 0.01, "c": 0.002}
+    grouped = FaultTree(
+        {"top": ("or", [*alike])},
+        {e: E([rate]) for e, rate in alike.items()},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.2, basis="rate"))],
+    )
+    in_group = {"a": 0.008 + 0.002, "b": 0.008 + 0.002, "c": 0.018}
+    for asked, rate, other in (
+        (tree, rates, others),
+        (grouped, alike, in_group),
+    ):
+        waits = {e: math.exp(-other[e] * t) for e in rate}
+        assert asked.birnbaum_importance(t) == pytest.approx(waits, rel=1e-12)
+        # It works only while each of the three does.
+        shares = asked.criticality_importance(t, kind="success")
+        assert shares == pytest.approx(dict.fromkeys(rate, 1.0), rel=1e-12)
+        assert asked.improvement_potential(t) == pytest.approx(
+            {e: -math.expm1(-rate[e] * t) * waits[e] for e in rate}, rel=1e-12
+        )
+    moved = tree.parameter_sensitivity(t)
+    for e in rates:
+        assert moved[e]["failure_rate"] == pytest.approx(
+            -t * math.exp(-0.042 * t), rel=1e-8
+        )
+    # And with a NOT gate: unless "b" has occurred, "a" makes no difference.
+    needs = FaultTree(
+        {"top": ("or", ["a", "no b"]), "no b": ("not", ["b"])},
+        {"a": 0.3, "b": 1e-14},
+    )
+    assert needs.birnbaum_importance() == pytest.approx(
+        {"a": 1e-14, "b": -0.7}, rel=1e-12
+    )
+
+
 def test_the_density_at_the_start():
     W = surv.Weibull.from_params
     for shape, right in ((0.8, np.inf), (1.0, 1e-3), (2.0, 0.0)):

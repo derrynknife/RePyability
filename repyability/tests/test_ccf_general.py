@@ -283,6 +283,32 @@ def test_a_state_against_the_simulation(repair):
     assert abs(interval.estimate - exact) < 4.0 * interval.standard_error
 
 
+@pytest.mark.parametrize(
+    "repair",
+    [X([8.0]), W([8.0, 2.0]), E([1 / 8.0]), E([1 / 400.0])],
+    ids=["fixed", "Weibull", "exponential", "exponential, four intervals"],
+)
+def test_a_state_is_forgotten_in_the_end(repair):
+    # a just found failed by its test, and b up at its last, 66 ago (its
+    # tests are at 34 and every 100): a thousand intervals on, the values
+    # are the long run's at the same time of the tests' schedule.
+    rbd = timed_pair(repair)
+    state = {
+        "a": NodeState(alive=False, since_scheduled=0.0),
+        "b": NodeState(age=300.0, since_scheduled=66.0),
+    }
+    x = np.array([3.0, 10.0, 37.0, 80.0])
+    long_run = rbd.point_unavailability(x, state="stationary")
+    np.testing.assert_allclose(
+        rbd.point_unavailability(x + 1000 * 100.0, state=state),
+        long_run,
+        rtol=1e-9,
+    )
+    # Not so soon after.
+    soon = rbd.point_unavailability(x, state=state)
+    assert np.all(np.abs(soon / long_run - 1.0) > 0.01)
+
+
 def test_runs_from_a_state_are_reproduced():
     rbd = timed_pair(X([8.0]))
     one = rbd.availability(300.0, mc_samples=200, seed=4, state=STATE)

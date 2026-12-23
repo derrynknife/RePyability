@@ -399,6 +399,48 @@ Each flight's chance is exact (five jobs of 4 hours fit in the 20-hour
 stop), and the whole mission's is simulated, as any completion with
 repairs is: 0.991, where without the stop's repairs it is 0.988.
 
+## How sure the answer is
+
+The lives are fitted to records, or known only to within a range.
+`completion_uncertainty`, `missions_completed_uncertainty` and
+`failures_uncertainty` give each method's own result with, as its
+`uncertainty`, the range of each value over what the lives may be, laid out
+as the values are. The lives are drawn as [a
+mission's](phased-missions.md#how-sure-the-answer-is) are: by default every
+one fitted by surpyval, from its fit, or those given. A draw gives a
+component one life, in every aircraft and every leg, and the campaign is
+worked out exactly with it. The low season, its generators known from 25
+failures in 15,000 running hours:
+
+```python
+import scipy.stats as st
+
+known = {("g1", "g2"): {"failure_rate": st.gamma(25, scale=1 / 15_000)}}
+draws = {"n_draws": 1024, "sampling": "sobol", "seed": 1}
+quiet = Campaign([season], campaign.members, parts=campaign.parts)
+done = quiet.completion_uncertainty(known, **draws)
+done.campaign["A"]                    # -> 0.5395
+lower, upper = done.uncertainty["through"]["A"].interval(0.9)
+lower[0], upper[0]                    # (0.432, 0.64)   the 5th to 95th percentile
+found = quiet.failures_uncertainty(known, **draws)
+found.demands["generator"][0]         # -> 3.392   over the fleet's six
+lower, upper = found.uncertainty["demands"]["generator"].interval(0.9)
+lower[0], upper[0]                    # (2.64, 4.05)
+```
+
+By hand: a generator fails in the season's 500 running hours with
+probability `1 - exp(-500 l)`, whose mean over that gamma distribution of
+the rate `l` is `1 - (1 + 500 / 15000) ** -25`:
+
+```python
+found.uncertainty["failures"]["A"]["g1"].mean[0]    # -> 0.5595
+1 - (1 + 500 / 15_000) ** -25                       # -> 0.5595
+```
+
+A value that is simulated (a kit several places share, the completion with
+swaps or repairs) has no range of this kind and refuses it: draw the lives
+yourself, and simulate a campaign of each to see how far its values move.
+
 ## Not modelled yet
 
 A crew shared by the members, repair times that vary, a sortie delayed until its repairs are done, resupply, stock at several
