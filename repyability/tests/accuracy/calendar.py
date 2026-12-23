@@ -899,7 +899,9 @@ def when_tasks_by_use_fall_due(rng):
 
 
 def _by_use(rng, chance, duty, meters):
-    made, limits, visits = by_minute.task(chance, meters)
+    made, limits, visits = by_minute.task(
+        chance, meters, at_stops=chance.random() < 0.5
+    )
     found = by_minute.walk(limits, visits)
     many = len(found)
     due, done, which, at = np.array(found, float).reshape(many, 4).T
