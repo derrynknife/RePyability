@@ -374,6 +374,12 @@ class CrewSystem:
         members' tests, see ``_ccf_chain.GroupsSystem.jump_times``)."""
         return np.empty(0)
 
+    def staged(self, times, just, back) -> "CrewSystem":
+        """The system partway through what happens at ``times``: the same,
+        as nothing happens in the chain at exact times (see
+        ``_ccf_chain.GroupsSystem.staged``)."""
+        return self
+
     def _patterns_at(
         self, values: dict, failures: Optional[dict], x: np.ndarray
     ) -> Tuple[List[np.ndarray], np.ndarray]:
