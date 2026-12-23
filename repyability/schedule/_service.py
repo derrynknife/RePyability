@@ -18,19 +18,19 @@ a task effect on the plan:
 - a ``HazardRatio``: the service keeps the unit on its life, and while it is
   overdue the hazard is so many times that.
 
-With a restoration or a condition, the plan's one-node diagram
-(``UnitPlan.diagram``) runs twice from one seed, with the service and
-without it; the node draws the
+What the unit does with a restoration or a hazard ratio, by period and with
+ranges (``failures_by_period``, UC-106), and what the service is worth
+(UC-112), are worked out, for a unit put right in no time, as good as new or
+in place: ``serviced`` reads the plan and the effect for both.
+
+With a condition, or a restoration of any other plan (``simulates``), the
+value is simulated: the plan's one-node diagram (``UnitPlan.diagram``) runs
+twice from one seed, with the service and without it; the node draws the
 same random numbers in both (as ``compare_npv`` has it), each run's
 history is priced by ``_npv_runs.priced_chunk`` with the plan's own
 prices (the money module's ``Ledger``) by calendar period, and the value
 is the mean difference with its interval. The service's own cost is the
 exact one, at its instants, in both cases.
-
-What the unit does with the service, by period and with ranges
-(``failures_by_period``, UC-106), needs no runs, nor does the value of a
-service with a ``HazardRatio``: ``serviced`` reads the plan and the effect
-for them.
 """
 
 from __future__ import annotations
@@ -365,8 +365,9 @@ class Services:
     plan : UnitPlan, optional
         The unit's plan: its life, repairs and prices, with no preventive
         task of its own. Needed with an effect, and for its failures by
-        period, which are worked out for repairs in no time, as good as new
-        or in place (``ImperfectRepair(q=1)``, as old as it was).
+        period, which are worked out (as is the service's value) for repairs
+        in no time, as good as new or in place (``ImperfectRepair(q=1)``, as
+        old as it was).
     effect : Restoration, Condition or HazardRatio, optional
         What a service does to the life; by default nothing.
     """
@@ -568,10 +569,22 @@ def _run_since_done(task, usage, meter: str) -> Optional[Tuple[float, str]]:
     return None
 
 
+def _restores(plan, effect) -> Tuple[str, float, Optional[int]]:
+    """What a restoration does to ``plan``'s unit, as its diagram reads it:
+    the rule and its factor (or the age it leaves the unit at), and after how
+    many services the unit is replaced. (One that leaves it as new is no
+    restoration there.)"""
+    from repyability.maintenance import BlockPolicy
+
+    task = BlockPolicy(times=(1.0,), restoration=effect)
+    diagram = replace(plan, tasks=plan.tasks + (task,)).diagram()
+    return diagram._restoring.get(plan.NODE, ("kijima2", 0.0, None))
+
+
 def serviced(does: Services, notes: List[str]) -> Serviced:
     """``does``'s unit, for a forecast of its failures; what its plan or its
     effect holds that only a simulation follows is refused."""
-    from repyability.maintenance import BlockPolicy
+    from repyability.maintenance._window_cost import _check_part
     from repyability.non_repairable import NonRepairable
 
     plan, effect = does.plan, does.effect
@@ -631,9 +644,7 @@ def serviced(does: Services, notes: List[str]) -> Serviced:
             "place is no service."
         )
     else:
-        task = BlockPolicy(times=(1.0,), restoration=effect)
-        diagram = replace(plan, tasks=plan.tasks + (task,)).diagram()
-        rule, q, every = diagram._restoring.get(node, ("kijima2", 0.0, None))
+        rule, q, every = _restores(plan, effect)
         notes.append(
             f"Each time it is done the task {does.describe()}. The unit's "
             "age at the start is its virtual age, as the services so far "
@@ -679,13 +690,33 @@ def serviced(does: Services, notes: List[str]) -> Serviced:
     if not all(is_number(price) for price in given):
         raise refused("A repair's price is drawn afresh each time")
     part = NonRepairable(plan.life, unplanned_cost=float(sum(given)))
+    _check_part(part)
     left = [name for name in _NO_FAILURE_S if name in spec]
     if left:
         notes.append(
-            f"The plan's {' and '.join(left)} are no failure's cost, and are "
-            "in none of these."
+            "No failure's cost, so left out: the plan's "
+            f"{' and '.join(left)}."
         )
     return Serviced(part, in_place, rule, float(q), overdue)
+
+
+def simulates(does: Services, count: int, mc_samples=None, seed=None) -> bool:
+    """Whether ``task_value`` simulates the service, done ``count`` times:
+    one with a fitted condition, or with a restoration whose failures are
+    not worked out (``serviced``; or for so many services), whose unit is
+    sold for what its age says, or whose simulation is asked for, by its
+    runs or their seed."""
+    from repyability.maintenance._serviced_counts import MAX_SERVICES
+
+    if does.no_effect or isinstance(does.effect, HazardRatio):
+        return False
+    if mc_samples is not None or seed is not None or count > MAX_SERVICES:
+        return True
+    try:
+        serviced(does, [])
+    except (NotImplementedError, ValueError):
+        return True  # (which has reasons of its own to refuse it)
+    return does.plan.salvage is not None
 
 
 #: The fields of a restoration an effect's plain data may give.
@@ -882,6 +913,7 @@ def _diagrams(
     calendar, and the start state (``age`` in the life's unit: ``use``,
     a unit of use read from the plan's meter, or ``unit``)."""
     from repyability.maintenance import BlockPolicy, UnitPlan
+    from repyability.rbd._common import _keeps_virtual_age
     from repyability.rbd.node_state import NodeState
 
     from ._calendar import CalendarContext
@@ -890,6 +922,7 @@ def _diagrams(
     effect = does.effect
     later = times[times > 0.0]
     at_start = bool(np.any(times <= 0.0))
+    with_plan = without_plan = plan
     if isinstance(effect, Condition):
         with_plan = replace(
             plan, life=effect.life, covariates=effect.schedule(times)
@@ -899,12 +932,11 @@ def _diagrams(
             life=effect.life,
             covariates=effect.schedule(np.array([])),
         )
-    else:
+    elif later.size:
         task = BlockPolicy(
             times=tuple(float(t) for t in later), restoration=effect
         )
         with_plan = replace(plan, tasks=plan.tasks + (task,))
-        without_plan = plan
     uses = {} if use is None else {plan.NODE: use}
     context = CalendarContext(usage, unit=unit)
     duty = CalendarContext(
@@ -922,31 +954,29 @@ def _diagrams(
 
         duty = duty_value(plan.NODE, duty)
     per = float(duty) if isinstance(duty, float) else 1.0
-    state_with = state_without = None
-    if age:
-        state_without = {plan.NODE: NodeState(age=float(age) / per)}
-        start_age = float(age)
-        if at_start and not isinstance(effect, Condition):
-            # A service at the start: the unit taken to have had no action
-            # since new, so a factor leaves q times its age.
-            if effect.to_age is not None:
-                start_age = float(effect.to_age)
-            elif effect.process is not None:
-                raise NotImplementedError(
-                    "A service due at the forecast's start restores the "
-                    "unit by its fitted process, whose state at the start "
-                    "is not given: start the forecast after it, or state "
-                    "the effect as a Kijima factor."
-                )
-            else:
-                start_age = float(effect.q) * float(age)
-        state_with = {plan.NODE: NodeState(age=start_age / per)}
-    return (
-        with_plan.diagram(context),
-        without_plan.diagram(context),
-        state_with,
-        state_without,
-    )
+    serviced_d = with_plan.diagram(context)
+    state = {plan.NODE: NodeState(age=float(age) / per)} if age else None
+    state_with, state_without = state, state
+    if at_start and not isinstance(effect, Condition):
+        # A service at the start: the unit taken to have had no action
+        # since new, so a factor leaves q times its age.
+        if effect.replace_every is not None:
+            raise NotImplementedError(
+                "A service due at the forecast's start is one of the "
+                f"{effect.replace_every} after which the unit is replaced, "
+                "which a state at the start does not count: start the "
+                "forecast after it."
+            )
+        rule, q, _ = _restores(plan, effect)
+        left = q if rule == "to_age" else q * float(age)
+        state_with = None
+        if left:
+            # (Which the unit's next action counts from, if it has one.)
+            at = left / per
+            keeps = _keeps_virtual_age(serviced_d, plan.NODE)
+            left_at = NodeState(virtual_age=at) if keeps else NodeState(age=at)
+            state_with = {plan.NODE: left_at}
+    return serviced_d, without_plan.diagram(context), state_with, state_without
 
 
 def simulated(

@@ -84,6 +84,7 @@ from ._service import (
     Services,
     serviced,
     simulated,
+    simulates,
 )
 from ._task import _MAX_DUES, Task, _done_at
 from ._usage import _Plain
@@ -174,8 +175,9 @@ class TaskValue(_Plain):
         it does not run, its chance of being failed then); ``total`` has
         each over the whole forecast. None otherwise.
     method : str
-        ``"exact"``, or ``"simulated"`` for a service with a restoration
-        or a condition.
+        ``"exact"``, or ``"simulated"``: a service with a condition, or with
+        a restoration that is not worked out or whose simulation was asked
+        for.
     value_lower, value_upper : numpy.ndarray or None
         Simulated: each period's value's two-sided interval at
         ``confidence`` (``total`` has ``value_lower`` and ``value_upper``
@@ -189,9 +191,8 @@ class TaskValue(_Plain):
     ``with_task`` is the service's cost, ``without_task`` 0, and the
     failures are NaN (not worked out), none avoided. With an effect,
     each side is the unit's own costs, ``with_task`` adding the service's
-    cost: with a ``HazardRatio`` its expected failures' at the plan's
-    price, and with a restoration or a condition those (at all the plan's
-    prices) of the simulated runs.
+    cost: its expected failures' at the plan's price or, simulated, those
+    (at all the plan's prices) of the runs.
 
     With ``Finds``, "the part" is the device and a "failure" above is a
     demand that meets it failed: ``failures_with``, ``failures_without``
@@ -506,7 +507,7 @@ def _inspecting(
     )
 
 
-def _keeping(
+def _serviced_or_not(
     does: Services,
     task: Task,
     price: float,
@@ -518,14 +519,21 @@ def _keeping(
     count: int,
     notes: List[str],
 ) -> _Plan:
-    """``Services`` with a ``HazardRatio``: the unit serviced at ``times``
-    against never serviced again."""
+    """``Services`` of a unit whose failures can be worked out: serviced at
+    ``times`` against never serviced again."""
     from repyability.maintenance._serviced_counts import (
         ServicesAt,
         expected_serviced,
     )
 
     found = serviced(does, notes)
+    if callable(does.plan.salvage):
+        raise NotImplementedError(
+            "The plan's salvage goes by the unit's age, and how old the unit "
+            "is at the end is not worked out with a HazardRatio: give the "
+            "salvage as a number (which is the same with the service and "
+            "without), or leave it out."
+        )
     a_failure = float(found.part.cu)
     each = found.does(task, usage, unit, age, notes)
     kept, left = (
@@ -633,19 +641,28 @@ def _servicing(
     clock = done_s / 3600.0 / hours
     ends = seconds / 3600.0 / hours
     rate = 0.0 if not discount else per_unit(discount, hours)
-    sim = simulated(
-        does,
-        usage,
-        clock_unit,
-        age,
-        clock,
-        ends,
-        rate,
-        mc_samples,
-        seed,
-        confidence,
-        use=use,
+    # (The way back, where the runs were asked for and not needed.)
+    instead = (
+        ""
+        if simulates(does, count)
+        else " Give neither mc_samples nor seed to have it worked out instead."
     )
+    try:
+        sim = simulated(
+            does,
+            usage,
+            clock_unit,
+            age,
+            clock,
+            ends,
+            rate,
+            mc_samples,
+            seed,
+            confidence,
+            use=use,
+        )
+    except NotImplementedError as error:
+        raise NotImplementedError(f"{error}{instead}") from error
     return (
         _Plan(
             with_events=np.zeros_like,
@@ -667,7 +684,7 @@ def _servicing(
                 f"Simulated: {sim.n} runs of each side from seed "
                 f"{sim.seed}, on the same random numbers (the unit draws "
                 "the same failures until a service changes them); the "
-                f"value's interval is two-sided at {confidence:g}.",
+                f"value's interval is two-sided at {confidence:g}.{instead}",
             ),
         ),
         sim,
@@ -741,17 +758,21 @@ def task_value(
     ``Services(plan, effect=)``: the task services the unit without
     replacing it. With no effect (the default) the service is an accepted
     cost: its value is minus its cost's present value, exactly. With a
-    [`HazardRatio`][repyability.schedule.HazardRatio] the service keeps the
-    unit on its life, and without the task it is overdue from its last
-    service on: the expected failures of each side are worked out from the
-    hazard the unit runs through (exact for a unit repaired in place, and
-    numerical, the error in ``precision``, for one its failures renew).
-    With a ``maintenance.Restoration`` or a fitted
-    [`Condition`][repyability.schedule.Condition] the plan's one-node
-    diagram is simulated with the service at its dated times and without
-    it, from one seed (common random numbers), each run priced with the
-    plan's prices by period; the value is the mean difference, with its
-    interval (``value_lower``, ``value_upper``).
+    ``maintenance.Restoration`` each service takes some of the unit's age
+    away; with a [`HazardRatio`][repyability.schedule.HazardRatio] it keeps
+    the unit on its life, and without the task the unit is overdue from its
+    last service on. The expected failures of each side are worked out from
+    the hazard the unit runs through: exact for a unit repaired in place
+    (``ImperfectRepair(q=1)``), and numerical, the error in ``precision``,
+    for one its failures renew.
+    With a fitted [`Condition`][repyability.schedule.Condition], or a
+    restoration of a unit whose repairs take time, restore it partly or have
+    prices drawn at random, or whose plan has a salvage or terms of its own,
+    the plan's one-node diagram is simulated instead, with the service at
+    its dated times and without it, from one seed (common random numbers),
+    each run priced with the plan's prices by period; the value is the mean
+    difference, with its interval (``value_lower``, ``value_upper``). Give
+    ``mc_samples`` or ``seed`` to have a restoration simulated anyway.
 
     Parameters
     ----------
@@ -799,14 +820,15 @@ def task_value(
         How close each side's failure cost is discounted, as for
         ``failures_by_period``; by default 1e-3.
     mc_samples : int, optional
-        For a service with a restoration or a condition: the runs of each
-        side, by default 4,000.
+        For a service with a restoration or a condition: simulate it, with
+        so many runs of each side; by default 4,000 where it is simulated.
     seed : int, optional
-        For a service with a restoration or a condition: seeds the runs;
-        by default one is drawn, and kept in the result.
+        For a service with a restoration or a condition: simulate it, the
+        runs seeded with this; by default one is drawn where it is
+        simulated, and kept in the result.
     confidence : float, optional
-        For a service with a restoration or a condition: the level of the
-        value's two-sided interval, by default 0.9.
+        For a service that is simulated: the level of the value's two-sided
+        interval, by default 0.9.
     for_ever : bool, optional
         With a discount and ``Replaces``: the task's value for ever too,
         the forecast's window then the discounted long run past it where
@@ -897,13 +919,6 @@ def task_value(
         )
     usage = _usage(usage)
     notes: List[str] = []
-    # Whether a service keeps the unit on its life: worked out as what the
-    # other tasks do is. (Else it is its cost alone, or simulated.)
-    keeps = (
-        isinstance(does, Services)
-        and isinstance(does.effect, HazardRatio)
-        and not does.no_effect
-    )
     if isinstance(does, Services):
         life = None if does.plan is None else does.plan.life
         if isinstance(does.effect, Condition):
@@ -1020,7 +1035,12 @@ def task_value(
     eac: Optional[Dict[str, float]] = None
     sim: Optional[Any] = None
     task_cost: np.ndarray = price * by_period(done_s)
-    if isinstance(does, Services) and not keeps:
+    # A service is valued apart from the other tasks where it is its cost
+    # alone, with no effect, or is simulated.
+    apart = isinstance(does, Services) and (
+        does.no_effect or simulates(does, len(dates), mc_samples, seed)
+    )
+    if apart:
         plan, sim = _servicing(
             does,
             price,
@@ -1071,7 +1091,7 @@ def task_value(
                 len(dates),
             )
         elif isinstance(does, Services):
-            plan = _keeping(
+            plan = _serviced_or_not(
                 does,
                 task,
                 price,
@@ -1170,7 +1190,7 @@ def task_value(
             f"{plan.period_error:.3g} in any one period (in "
             "period_precision)."
         )
-    if discount is not None and isinstance(does, Services) and not keeps:
+    if discount is not None and apart:
         notes.append(
             f"{_discount.words(given, usage.start, escalation)} The "
             "service's cost is discounted from when it is done"
@@ -1190,7 +1210,7 @@ def task_value(
             "all); the task's cost from when it is done."
         )
     avoided = fails_without - fails_with
-    if sim is None and isinstance(does, Services) and not keeps:
+    if sim is None and apart:
         avoided = np.zeros(n)  # no effect: none avoided
     total = {
         "with_task": float(np.sum(money_with)),

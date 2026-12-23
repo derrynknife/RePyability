@@ -107,7 +107,7 @@ def test_as_new_with_minimal_repairs_against_the_overhaul_closed_form():
         prices=Prices(repair=12000.0),
         imperfect_repair=ImperfectRepair(model="kijima1", q=1.0),
     )
-    worth = value(Restoration(q=0.0), plan=minimal, age=0.0, discount=None)
+    given = {"plan": minimal, "age": 0.0, "discount": None}
     hours = np.array([0.0, 2160.0, 4344.0, 6552.0, 8760.0])
 
     def H(t):
@@ -115,6 +115,11 @@ def test_as_new_with_minimal_repairs_against_the_overhaul_closed_form():
 
     with_service = float(np.sum(H(np.diff(hours))))
     expected = 12000.0 * (H(8760.0) - with_service) - 2400.0
+    # Worked out (UC-112), and simulated when asked.
+    assert value(Restoration(q=0.0), **given).total["value"] == pytest.approx(
+        expected, rel=1e-12
+    )
+    worth = value(Restoration(q=0.0), seed=12, **given)
     assert abs(worth.total["value"] - expected) < 4 * standard_error(worth)
 
 

@@ -995,7 +995,9 @@ exactly), or `{"kind": "hazard_ratio", "ratio": 2.5, "overdue_after":
 2208.0}`, or `{"kind": "restoration", "q": 0.6}` (with its `"model"`,
 or `"to_age"`), or `{"kind": "condition", "life": ..., "fresh": [...],
 "stale": [...], "lasts": ...}`, the fitted life as a diagram saves a
-node's model.
+node's model. The answer's `route` says whether the value was worked out or
+simulated; giving `"mc_samples"` or `"seed"` asks for the simulation of a
+restoration.
 
 ### Buying redundancy
 

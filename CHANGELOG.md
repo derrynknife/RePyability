@@ -69,6 +69,11 @@ release between minors that only adds (0.19.1).
   the last service at the start comes from the task (`last_done_reading=`,
   or `last_done=` by the duty plan). As JSON the effect is `{"kind":
   "hazard_ratio", ...}`.
+- What a service that restores a unit partly is worth, worked out (UC-112):
+  `task_value` with `Services(plan, Restoration(...))` no longer simulates
+  it where `failures_by_period` can work out the failures (a unit put right
+  in no time, by a new one or in place), so services at two intervals can be
+  compared to the dollar. See Changed.
 - Extra runs and shutdowns by a rule in a duty plan (UC-107): the days of
   `Shifts` may be a `Recurrence` (the first Saturday of the month), and
   each of `outages=` may be days and times as `Shifts` takes them, on days
@@ -105,6 +110,16 @@ release between minors that only adds (0.19.1).
   `planned_low`, `planned_high`, `replacements_low`, `replacements_high`,
   and in `total` the chance of each number.
 
+### Changed
+
+- `task_value` with a `Restoration` and neither `mc_samples=` nor `seed=`
+  works the value out where it can (UC-112), where it drew a seed and ran
+  4,000 simulations: `method` is then `"exact"`, the error is in
+  `precision`, and there is no `value_lower`, `value_upper` or seed. Giving
+  either asks for the simulation, which answers as it did. `value_plan`'s
+  `"task_value"` does the same: its route is then `"numerical"`, and no seed
+  is written into the request.
+
 ### Fixed
 
 - **An age that a task restores a unit to was read on the calendar for a
@@ -121,6 +136,15 @@ release between minors that only adds (0.19.1).
   on day shifts was 480. It is the operating age on both, as documented for a
   duty plan. A function written for calendar ages with a `"duty"` of a share
   `d` is now to divide the age it is given by `d`.
+- **`task_value` with a `Restoration` and a service due on the forecast's
+  first day was wrong in two cases.** Under Kijima I the next service took
+  part of the age that the first had left, as well as of the age gained
+  since; and an age to restore to was ignored for a unit new at the start. A
+  service due on that day alone failed, asking for the times of a
+  replacement. One of those after which the unit is replaced
+  (`replace_every=`) was not counted, and is now refused. For a unit that is
+  not new at the start, seeded runs with a service on the first day draw
+  other lives than they did.
 - **A service with limits on two meters could be given the wrong first
   date.** `Task` and `Package` took the one `last_done_reading` as the
   reading of whichever meter a limit goes by: every 250 hours or 30

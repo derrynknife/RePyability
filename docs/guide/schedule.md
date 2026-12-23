@@ -1308,12 +1308,26 @@ fit of the gearbox's history (surpyval's `GeneralizedRenewal`) says each
 service leaves 60% of its virtual age, give that restoration:
 
 ```python
-fitted = task_value(service, Services(gearbox, Restoration(q=0.6)), year,
-                    age=4000.0, discount=0.07, mc_samples=1000, seed=4)
-fitted.method  # -> 'simulated'
-round(fitted.total["value"], -1)  # -> 3660.0
-round(fitted.total["value_lower"], -1)  # -> 3240.0
-round(fitted.total["value_upper"], -1)  # -> 4080.0
+restored = Services(gearbox, Restoration(q=0.6))
+fitted = task_value(service, restored, year, age=4000.0, discount=0.07)
+round(fitted.total["value"], 2)  # -> 3260.03
+```
+
+The gearbox's age at any time says how likely it is to have failed, so the
+value is worked out, and two plans can be compared to the dollar. A service
+every two months is worth more than one every three, and one every month is
+not:
+
+```python
+def worth(months):
+    every = Recurrence.every(months, "months", "2027-01-01")
+    task = Task("gearbox service", every=every, cost=800.0,
+                last_done="2027-01-01")
+    return task_value(task, restored, year, age=4000.0, discount=0.07)
+
+
+[round(worth(months).total["value"]) for months in (1, 2, 3, 4, 6)]
+# -> [2629, 4196, 3260, 2324, 1134]
 ```
 
 The effect is the plan's own task effect, a `Restoration` (Kijima I or
@@ -1321,15 +1335,27 @@ II: 0 as new under Kijima II, 1 no effect, which is then valued exactly
 as the default, above 1 a service that does harm; or a virtual age to
 restore to, or a fitted process). A `Condition(life, fresh=, stale=,
 lasts=)` instead takes a regression life fitted with a "serviced or
-overdue" covariate, at `fresh` for `lasts` after each service. With an
-effect, the plan's one-node diagram is simulated with the service on its
-dates and without it, from one seed, so both see the same failures until
-a service changes them; each run is priced with the plan's prices, by
-period. `value_lower` and `value_upper` are the value's 90% interval
-(`confidence=`), by period and in `total`. The plan must hold no
-preventive task of its own. On a duty plan that changes over time
-(weekday shifts) the virtual age is counted in operating time, and
-`age=` is the unit's operating age.
+overdue" covariate, at `fresh` for `lasts` after each service. The plan
+must hold no preventive task of its own. The unit's ages are in operating
+time: `age=`, and an age to restore to.
+
+The value is worked out for a unit put right in no time, by a new one or in
+place (`ImperfectRepair(q=1)`). With a `Condition`, or with repairs that take
+time or restore the unit partly, the plan's one-node diagram is simulated
+instead, with the service on its dates and without it, from one seed, so
+both see the same failures until a service changes them; each run is priced
+with the plan's prices, by period. `method` is then `"simulated"`, and
+`value_lower` and `value_upper` are the value's 90% interval
+(`confidence=`), by period and in `total`. Giving `mc_samples=` or `seed=`
+asks for the simulation of any of them:
+
+```python
+runs = task_value(service, restored, year, age=4000.0, discount=0.07,
+                  mc_samples=1000, seed=4)
+runs.method  # -> 'simulated'
+round(runs.total["value_lower"], -1)  # -> 3240.0
+round(runs.total["value_upper"], -1)  # -> 4080.0
+```
 
 The same question can be asked as one JSON document, with the effect as
 plain data: `value_plan`'s `"task_value"` analysis (see
