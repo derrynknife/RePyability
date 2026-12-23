@@ -4573,7 +4573,7 @@ class FaultTree:
                     for leaf, at in self._levels.asked(event).items()
                 ]
                 found[event] = {
-                    name: sum(slopes[name] for slopes in moved)
+                    name: sum((slopes[name] for slopes in moved), np.zeros(()))
                     for name in moved[0]
                 }
                 continue

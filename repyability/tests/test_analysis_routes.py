@@ -19,6 +19,7 @@ from repyability import (
     AnalysisRoute,
     Campaign,
     DegradingNode,
+    DemandSchedule,
     FaultTree,
     LoadSharingModel,
     MarkovComponent,
@@ -356,6 +357,12 @@ REPAIRABLE_CALLS = {
     ),
     "point_capacity": lambda rbd: rbd.point_capacity([10.0, 200.0]),
     "mission_capacity": lambda rbd: rbd.mission_capacity(200.0),
+    "delivery": lambda rbd: rbd.delivery(
+        DemandSchedule([0.0, 10.0], [5.0, 12.0], 24.0),
+        200.0,
+        mc_samples=20,
+        seed=1,
+    ),
     "availability": lambda rbd: rbd.availability(200.0, mc_samples=20, seed=1),
     "simulate_chunk": lambda rbd: rbd.simulate_chunk(200.0, 10, 30, seed=1),
     "shards": lambda rbd: rbd.shards(200.0, 40, seed=1, size=8),
@@ -1379,6 +1386,12 @@ def test_the_readme_says_what_is_simulated():
             (nonrepairable["simulated standby"], "compare", "simulated"),
             (repairable["imperfect repair"], "compare", "simulated"),
         ],
+        "What is delivered against a demand that varies over time "
+        "(`delivery`)": [
+            (repairable["capacities"], "delivery", "numerical"),
+            (repairable["repair crews on shifts"], "delivery", "simulated"),
+            (repairable["maintained"], "delivery", "refused"),
+        ],
         "The uncertainty from fitted component parameters "
         "(`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, "
         "`time_to_reliability_uncertainty`; for a repairable system "
@@ -2211,15 +2224,15 @@ def test_a_fault_tree_s_routes_follow_its_events_and_groups():
     assert timed["mean"].route == routes.NUMERICAL
     assert timed["bx_life"].route == routes.NUMERICAL
     assert timed["df"].route == routes.EXACT  # the lives' own densities
-    assert "its model's failure density" in timed["df"].reason
+    assert "its failure density, its model's own" in timed["df"].reason
     assert timed["structural_importance"].route == routes.EXACT
     assert timed["barlow_proschan_importance"].route == routes.NUMERICAL
     assert timed["mean_uncertainty"].route == routes.SIMULATED
     grouped = kinds["common cause"].analysis_routes()
     assert grouped["sf"].route == routes.EXACT
     assert "common-cause" in grouped["sf"].reason
-    assert grouped["df"].route == routes.NUMERICAL
-    assert "central differences" in grouped["df"].reason
+    assert grouped["df"].route == routes.EXACT  # through each cause
+    assert "a common-cause group's part" in grouped["df"].reason
     assert grouped["mean"].route == routes.REFUSED
     assert "split a failure probability" in grouped["mean"].reason
     assert grouped["mean_uncertainty"].route == routes.REFUSED

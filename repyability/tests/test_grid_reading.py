@@ -392,6 +392,26 @@ def test_a_window_that_ends_as_the_guarantee_does(due):
         assert events.system_downtime[0] < 1e-15
 
 
+@pytest.mark.parametrize("duration", [0.0, 6.0])
+def test_a_part_replaced_before_its_guaranteed_life_ends(duration):
+    # It cannot fail before 270, and is replaced at 100: every replacement
+    # falls on its date, those after 270 too, and it is up but for them.
+    spec = {"interval": 100.0}
+    if duration:
+        spec["duration"] = FIXED([duration])
+    rbd = one(W([250.0, 2.5], gamma=270.0), E([0.5]), preventive=spec)
+    cycle = 100.0 + duration
+    x = np.array([99.0, 101.0, 269.0, 271.0, 280.0, 299.0, 320.0, 555.0])
+    done = np.floor((x + duration) / cycle)
+    events = rbd.expected_events(x)
+    np.testing.assert_allclose(events.node_preventive["u"], done, atol=1e-12)
+    np.testing.assert_allclose(events.node_failures["u"], 0.0, atol=1e-12)
+    replaced = np.floor(x / cycle) * cycle + 100.0 <= x
+    np.testing.assert_allclose(
+        rbd.point_unavailability(x), replaced * (duration > 0.0), atol=1e-12
+    )
+
+
 def test_a_steep_life_is_down_as_its_failures_until_the_first_repair():
     # Repaired in exactly 24 hours, a unit is down until then if it has
     # failed: here as the fifth power of the time. A step's mean is then
