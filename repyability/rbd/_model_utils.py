@@ -408,13 +408,15 @@ def failure_time_scale(model) -> float:
     distribution with its offset and hazard ratio but without ``p`` and
     ``f0``. NaN when neither is finite.
     """
+    from ._from_zero import from_zero
+
     mean = model_mean(model)
     if np.isfinite(mean):
         return mean
     if distribution_name(model) is not None and never_fails(model) > 0.0:
         kept = {k: v for k, v in model.extras.items() if k in ("gamma", "hr")}
         failing = model.dist.from_params(list(np.ravel(model.params)), **kept)
-        mean = model_mean(failing)
+        mean = model_mean(from_zero(failing))
         if np.isfinite(mean):
             return mean
     share = never_fails(model)

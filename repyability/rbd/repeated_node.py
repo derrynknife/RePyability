@@ -4,6 +4,7 @@ from repyability.utils.checks import simulation_options, whole_number
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
+from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
 from ._sampling import RowSampler, inverse_sampler
@@ -73,7 +74,7 @@ class RepeatedNode(LifeRoutes):
         if kind not in REPEATED_NODE_TYPES:
             raise ValueError("'kind' must be either 'parallel' or 'series'")
 
-        self.model = model
+        self.model = from_zero(model)
         if kind == "parallel":
             self.kind = PARALLEL
         else:

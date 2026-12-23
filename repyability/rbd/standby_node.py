@@ -14,6 +14,7 @@ from ._dependent_lifetimes import (
     KOutOfNSurvival,
     node_density,
 )
+from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._markov_standby import MarkovStandbySurvival, TooManyStates
 from ._model_utils import is_exponential
@@ -397,6 +398,7 @@ class StandbyModel(LifeRoutes):
                 "dormancy_factor is the dormant-to-operating aging ratio, in "
                 f"[0, 1] (0 = cold, 1 = hot); got {dormancy_factor!r}."
             )
+        reliabilities = [from_zero(model) for model in reliabilities]
         self.reliabilities = reliabilities
         self.k = k
         self.N = len(reliabilities)
