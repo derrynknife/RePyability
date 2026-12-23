@@ -925,6 +925,14 @@ release between minors that only adds (0.19.1).
     cannot be worked out. A minimally repaired part that is best never
     replaced (its failures no likelier with age) gets the longest interval
     looked at with such a warning; it was refused.
+- **A unit down at the start, as soon as it is back.** How often it has failed
+  again, its rate of failing, and (after a repair of a fixed length) its
+  chance of being down were read too coarsely in the first minutes after the
+  start, or after the fixed repair ended. A unit of a mean life of 1,000 h
+  with 10.3 h gone of a 48-hour repair was given a chance of 2.7e-5 of being
+  down 36 seconds after it is back, where it is 1.0e-5. After a repair of a
+  fixed length it is now a new unit from the time it is back; after one that
+  varies, its first hours are followed as finely as a new unit's.
 
 ## [0.22] - 2026-12-23
 
