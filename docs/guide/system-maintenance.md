@@ -302,7 +302,7 @@ planned.expected_cost(four_years).mean                      # -> 91650.6
 worth = planned.expected_npv(
     four_years, discount_rate=np.log(1.08) / hours, periods=4
 )
-worth.cost                                                  # -> 77679.1
+worth.cost                                                  # -> 77679.2
 ```
 
 The values over a horizon are worked out, not simulated
