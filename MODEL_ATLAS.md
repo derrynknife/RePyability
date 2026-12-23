@@ -139,7 +139,7 @@ question they serve.
 | `NonRepairableRBD` | block diagram, any architecture; nested; a life wherever a life is taken | non-repairable, standby, on demand (a probability), degrading, multi-state, conditioned | independent, common cause, load sharing | — | mission reliability, MTTF, B-life, given a state, capacity, importance, allocation, uncertainty, sensitivity | model time, from new or from ages |
 | `RepairableRBD` | block diagram, any architecture; nested | repairable (perfect, minimal, imperfect), standby, on demand, degrading, multi-state, conditioned | independent, common cause, shared crews, shared spares, load sharing, maintenance groups, shutdowns | every kind in axis 4 | availability, frequency, cost and value, capacity, importance, allocation, intervals, spares, uncertainty, sensitivity, simulated histories | model time from new, a state or the long run; calendar through `CalendarContext` |
 | `FaultTree` | fault tree: static, dynamic (non-repairable only), FDEP; Open-PSA import and export | non-repairable, repaired or tested events, probabilities | independent, common cause, functional dependency | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
-| `EventTree` | event tree, headings as fault trees or probabilities | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, importance | long run |
+| `EventTree` | event tree, headings as fault trees or probabilities; Open-PSA import and export | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, expected consequence, the frequency of N or more, importance, uncertainty, sensitivity | long run |
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg, how sure they are from the fits | model time, from ages |
@@ -195,7 +195,7 @@ are the calendar side.
 | Capacity | `CapacityDistribution` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
-| Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `ArchitecturalConstraints`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies` |
+| Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `ArchitecturalConstraints`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies`, `ExpectedConsequence`, `ExceedanceFrequencies` |
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
 | Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `ReliabilityAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
 | Uncertainty | `UncertaintyResult`, `UncertaintyImportance` |
@@ -205,7 +205,7 @@ are the calendar side.
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
 | Calendar: what a task does, and its value | `Replaces`, `Finds`, `Inspects`, `Services`, `Condition`, `HazardRatio`, `TaskValue` |
 | Calendar: by period | `WorkByPeriod`, `EventsByPeriod`, `FailuresByPeriod` |
-| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals`, `PackageSummary`, `StrategyByPeriod`, `Alignment`, `PairAlignment` |
+| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals`, `PackageSummary`, `StrategyByPeriod`, `Alignment`, `PairAlignment`, `TaskChoice`, `BestPackages` |
 
 The use cases these answer, with who asks and how each is solved, are in
 [`repyability/maintenance/README.md`](repyability/maintenance/README.md)
@@ -238,8 +238,8 @@ counts weigh kinds, not how often they are used.
 | `Network` | 18 | 47 | 846 | 246 | 223 | 54 | 121 | 202 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
-| `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 246 | 274 | 16380 | 3215 | 4824 | 2475 | 3618 | 2248 |
+| `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
+| **All** | 252 | 292 | 16710 | 3350 | 4848 | 2573 | 3675 | 2264 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -511,9 +511,10 @@ left out here.
   for it, and no importance or sensitivity.
 - **Diagrams too meshed for a decision diagram** (`bdd.STEP_LIMIT`) are
   simulated only.
-- **On the calendar:** a test's, an inspection's or a service's value
-  for ever, and a system's discounted ranges (the schedule README's
-  "What is not built yet").
+- **On the calendar:** the value for ever of a service whose failures are
+  simulated, and a system's discounted ranges where a cost falls at no
+  event the runs count (a call-out crew's fee, a set-up, a calendar
+  policy's prices).
 
 ### Kinds no class models
 
@@ -545,7 +546,7 @@ recommendations are proposals: the maintainer decides build or drop.
 |---|---|---|---|---|
 | Phased missions. Built: repair during a mission that has a block on standby (UC-150), how sure each value is from the fits (UC-151), the density, B-life, mean time to failure of the missions that fail, structural importance and `tornado` (UC-80), repair between missions (UC-83), a maintenance stop inside a mission as a campaign's legs of one mission each (the campaigns guide's recipe), the expected missions completed (UC-86), and blocks used by how many times a phase calls on them | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Built** |
 | Campaigns (#628's later list): resupply and stock at several places, kit targets, k of the members needed, robbing parts between members, clocks other than operating time (landings, starts), phases on repairable diagrams, covariates or a life that change by leg | BlockSim phase diagrams; MIL-HDBK-338 mission profiles | low to medium | medium each | **Drop** for 1.0 (struck): each is a use case of its own, none asked for; a campaign started from a leg's `hand_off` state covers a change of covariates or kit between legs (the ages rescaled where the covariates rescale time, as the refusal says) |
-| Event trees: no uncertainty, sensitivity, tornado or `compare`; only Birnbaum and Fussell-Vesely; no consequence weighting (risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Build.** It reuses the fault tree's machinery |
+| Event trees: uncertainty, sensitivity, tornado, `compare`, the importance measures and consequences (the risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Built**, on the fault tree's machinery |
 | Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
 | Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Built**: `architectural_sil` beside `sil_band`, and `SafetyFunction.architectural_constraints` for each vote and the SIL claimed |
@@ -553,10 +554,10 @@ recommendations are proposals: the maintainer decides build or drop.
 | Crews with a delay before work starts, working hours, and more than one kind of crew or tool | BlockSim crews (logistic delay, limits); AWB labour and equipment | medium | medium | **Build** the delay and working hours, simulated. **Drop** skills matrices until asked |
 | Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
 | A nested `RepairableRBD`'s costs counted in the diagram it is a node of | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Built** (0.21), exact and simulated, each cost labelled with where it falls (the costs guide's "A subsystem's costs") |
-| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Built.** `error_factor`, a tree's `uncertainty` and `top_event_probability_uncertainty`; the Open-PSA reader and writer take the deviates, but for a histogram and one inside arithmetic |
+| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Built.** `error_factor`, a fault or event tree's `uncertainty` and `top_event_probability_uncertainty`; the Open-PSA reader and writer take the deviates, but for a histogram and one inside arithmetic |
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
 | Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Built**: `agree_allocation` and `feasibility_allocation`, beside the other named methods |
-| Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Build** event trees once the event-tree row is done. **Drop** the rest |
+| Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Built** event trees, read and written: forks of two complementary paths, branches, linked event trees; the instructions that change a fault tree along a path are refused by name. **Drop** the rest |
 | Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply | BlockSim spare pools; AWB; MIL-HDBK-338 | low to medium | small; large; large; large | **Build** emergency orders. **Drop** the other three until a user asks (the spares guide already says "not yet") |
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
 | Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |

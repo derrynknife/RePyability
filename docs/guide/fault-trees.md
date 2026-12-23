@@ -267,7 +267,7 @@ array), with `Q` the top event probability and `q_e` the event's:
 | `structural_importance()` | The fraction of the other events' states in which `e` is pivotal: the Birnbaum importance with every event at 1/2, from the gates alone. |
 | `differential_importance(t)` | Each event's share of a change in `Q` when every event's probability moves ([DIM](importance.md#shares-of-a-change-differential-importance)). |
 | `joint_importance(t)` | Whether preventing two events together is worth more than preventing each ([second order](importance.md#pairs-joint-importance)). |
-| `barlow_proschan_importance(t)` | The probability that the event's occurring is what brings the top event about, by `t` or ever: `I_B(e)` times the event's density, integrated, over the sum. |
+| `barlow_proschan_importance(t)` | The probability that the event's occurring is what brings the top event about, by `t` or ever: `I_B(e)` integrated over the rise of the event's own probability, as a share of the sum. |
 
 ```python
 cooling.criticality_importance()
@@ -284,8 +284,8 @@ timed.barlow_proschan_importance()          # which event brings cooling down, o
 They are the same measures, with the same definitions, as the
 [importance measures](importance.md) of a `NonRepairableRBD`: a tree and the
 diagram of the same system give the same values. The Barlow–Proschan
-importance needs the events' models (an event given as a probability has
-no density, so no share), and is integrated numerically, to about `1e-9`.
+importance needs the events' models: an event given as a probability occurs
+at the start or never, so it has no share.
 
 ## Error factors: how sure the numbers are
 
@@ -1047,7 +1047,9 @@ type or an entity is refused before it is parsed (an entity can expand
 without bound or read a file). What the reader does not take is refused by
 its element name, saying what to do: a `GLM`, a `periodic-test` or a random
 deviate inside another expression, the `iff`, `imply` and `cardinality`
-formulas, a `histogram`, and event trees.
+formulas, a `histogram`, and event trees, which
+[`EventTree.from_open_psa`](event-trees.md#saving-and-other-tools-files)
+reads.
 
 ## The model and its limits
 

@@ -183,21 +183,30 @@ class Mission:
         return out
 
     def back(self, phase: Phase, doing: dict, b: str):
-        """Rule 2: a block as good as new after its repair."""
+        """Rule 2: a block as good as new after its repair. One dead on
+        arrival fails as it runs again, or waits, seen by nobody."""
         out = []
-        for chance, stage in self.lives[b].begins():
-            now: tuple = ("runs", stage)
-            if b in phase.standby:
-                now = ("idle", stage, phase.standby[b][1] == 1)
-            elif any(
-                doing[s][0] == "runs"
-                and not self.works(phase, {**doing, s: FAILED})
-                and self.works(phase, {**doing, s: FAILED, b: now})
-                for s in phase.standby
-            ):
-                now = ("idle", stage, True)
-            out.append((chance, {**doing, b: now}))
+        waits = b in phase.standby or any(
+            doing[s][0] == "runs"
+            and not self.works(phase, {**doing, s: FAILED})
+            and self.works(phase, {**doing, s: FAILED, b: ("runs",)})
+            for s in phase.standby
+        )
+        sure = b not in phase.standby or phase.standby[b][1] == 1
+        for chance, stage in self.begins(b):
+            now = [(1.0, ("runs", stage))]
+            if stage is None:
+                now = [(1.0, ("unseen",))] if waits else self.failed(b)
+            elif waits:
+                now = [(1.0, ("idle", stage, sure))]
+            out += [(chance * c, {**doing, b: then}) for c, then in now]
         return out
+
+    def begins(self, b: str):
+        """A new block's chance of each stage: None is dead on arrival."""
+        dead = self.lives[b].at_once
+        alive = [(c * (1 - dead), s) for c, s in self.lives[b].begins()]
+        return alive + ([(dead, None)] if dead else [])
 
     def enters(self, phase: Phase, doing: dict):
         """Rule 4 (and 3): a phase starts. A block held failed is so from
@@ -260,11 +269,19 @@ class Mission:
         its start."""
         steps = np.asarray(steps)
         doing: List[Tuple[float, dict]] = [(1.0, {})]
-        for b, life in self.lives.items():
+        for b in self.lives:
+            # One dead on arrival is found so as the first phase starts, or
+            # once it is called on.
             doing = [
-                (chance * share, {**d, b: ("runs", stage)})
+                (
+                    chance * share,
+                    {
+                        **d,
+                        b: ("unseen",) if stage is None else ("runs", stage),
+                    },
+                )
                 for chance, d in doing
-                for share, stage in life.begins()
+                for share, stage in self.begins(b)
             ]
         lost, works, density = np.zeros((3, len(steps)))
         found = Followed(lost, works, density, [], 0.0)
@@ -453,12 +470,18 @@ def standby_and_repair(rng):
 
 @drawn(HOW)
 def simulated(rng):
-    """Three blocks whose lives wear and whose repairs have shapes of
-    their own, one on standby, through two phases: simulated."""
+    """Three blocks whose lives wear, some dead on arrival and some that
+    never fail, and whose repairs have shapes of their own, one on standby,
+    through two phases: simulated."""
     lives, repairs = {}, {}
     for b in "abc":
         k, mean = int(rng.integers(1, 4)), 1000 * np.exp(rng.uniform(-1, 0))
-        lives[b] = Stages(((1.0, k, k / mean),))
+        dead, never = rng.uniform(0.01, 0.5, 2) * (rng.random(2) < 0.4)
+        lives[b] = Stages(
+            ((1.0, k, k / mean),),
+            at_once=float(dead),
+            never=float(never * (1 - dead)),
+        )
         k, mean = int(rng.integers(1, 3)), 100 * np.exp(rng.uniform(-1, 1))
         repairs[b] = Stages(((1.0, k, k / mean),))
     spare = (float(rng.uniform(0, 1)), float(rng.uniform(0.7, 1)))

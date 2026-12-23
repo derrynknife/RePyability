@@ -404,6 +404,28 @@ class ParametricSpec(NamedTuple):
         }
         return self.cls.from_params(own, **{**self.extras, **given})
 
+    @property
+    def has_shares(self) -> bool:
+        """Whether some of the units are dead on arrival or never fail
+        (and no hazard ratio is on the whole of it, which would no longer
+        be a sum over the shares; see ``without_shares``)."""
+        return self.extras.get("hr", 1.0) == 1.0 and any(
+            share in self.names for _, share, _ in _SHARES
+        )
+
+    def without_shares(self) -> Tuple[Any, float, float]:
+        """The life of the units that are neither dead on arrival nor never
+        fail, and the shares ``p`` that ever fail and ``f0`` dead on
+        arrival: the model's ``F(t)`` is ``f0 (1 - F0(t)) + p F0(t)``, with
+        ``F0`` that life's."""
+        shares = {share: none for _, share, none in _SHARES}
+        life = self.cls.from_params(
+            [v for n, v in zip(self.names, self.params) if n not in shares],
+            **{k: v for k, v in self.extras.items() if k not in shares},
+        )
+        p, f0 = (float(self.extras.get(k, none)) for k, none in shares.items())
+        return life, p, f0
+
 
 def parametric_spec(model) -> Optional[ParametricSpec]:
     """The parameters of a parametric node model, or ``None`` when it has no

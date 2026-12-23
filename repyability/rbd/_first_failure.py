@@ -18,7 +18,10 @@ keeps the system up. Two exact routes cover what they can:
   having been absorbed by ``t``, followed by uniformization
   (``p(t) 1 = E[s_N]``, ``s_k = p(0) P^k 1`` and ``N`` Poisson with mean
   ``L t``, as in ``_chain_transient``), and the mean time to absorption is
-  one linear solve over the states where the system is up.
+  one linear solve over the states where the system is up. A component
+  repaired in no time can take the system down for an instant alone, which
+  is a failure of it and no state of the chain: the chain ends at such a
+  failure too (``_failures_mended``).
 
 A sub-system (a nested ``RepairableRBD``) with nothing coupling it to
 the rest (no repair crews or call-out of its own or around it, no
@@ -526,7 +529,8 @@ _ROUTES = {
     "survival from its state at 0, as no repair can come before the first "
     "failure.",
     AS_CHAIN: "The Markov chain of the components' states (with the repair "
-    "crews' queue), the states the system is down in made absorbing: "
+    "crews' queue), the states the system is down in made absorbing (as "
+    "is a failure that a repair taking no time mends at once): "
     "the survival probability by uniformization (to about 1e-13) and "
     "the mean time to absorption from one linear solve.",
     AS_PHASES: "The Markov chain of the components' states (with the "
@@ -752,8 +756,17 @@ class _Absorbing:
         node_up.update(
             {node: up for node, up in ups.items() if node in node_up}
         )
-        works, _ = structure.probabilities(node_up, shape=(size,))
-        self.up = np.asarray(works, dtype=float) > 0.5
+
+        def works(up: dict, count: int) -> np.ndarray:
+            return structure.probabilities(up, shape=(count,))[0] > 0.5
+
+        self.up = works(node_up, size)
+        if any(repair == math.inf for _, repair in times):
+            # A repair that takes no time brings the system back at the
+            # instant it fails, which no state shows: that failure too
+            # ends the chain.
+            lost = _failures_mended(chain, node_up, size, works)
+            generator = generator - sparse.csr_matrix(lost, (size, size))
         self.start = begin[self.up]
         self.generator = generator[self.up][:, self.up].tocsr()
         # The system down at the start has failed already.
@@ -853,6 +866,32 @@ class _Absorbing:
             (-self.generator).tocsc(), np.ones(self.generator.shape[0])
         )
         return float(self.start @ np.atleast_1d(time))
+
+
+def _failures_mended(chain, node_up: dict, size: int, works) -> tuple:
+    """The rates ``(rate, (source, target))`` of the failures of the
+    crews' chain's components that the system is down at the instant of,
+    whatever is repaired at once: among the ``size`` states of the chain
+    beside the standby groups' (the groups' states the last), each saying
+    which nodes are up (``node_up``), ``works`` whether the system is."""
+    beside = np.arange(size // len(chain.states))
+    sources, targets, rates, _ = chain.transitions
+    found: list = []
+    for cause, struck in enumerate(chain.causes):
+        at = np.flatnonzero(chain.strikes == cause)
+        source, target = (
+            (state[at, np.newaxis] * beside.size + beside).ravel()
+            for state in (sources, targets)
+        )
+        up = {node: values[source] for node, values in node_up.items()}
+        for i in struck:
+            if chain.nodes[i] in up:
+                up[chain.nodes[i]] = np.zeros(source.size)
+        down = ~works(up, source.size)
+        rate = np.repeat(rates[at], beside.size)
+        found.append((rate[down], source[down], target[down]))
+    rate, source, target = map(np.concatenate, zip(*found))
+    return rate, (source, target)
 
 
 class _Factored:

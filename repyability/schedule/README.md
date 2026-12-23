@@ -93,7 +93,10 @@ another site's calendar with other plans.
 | UC-84 | The 5th and 95th percentiles of the wear ring's costs as present values | **Built**: `failures_by_period(discount=)`'s `npv_low` and `npv_high` (simulated runs, weighted by the exact chances of each number of failures; any policy) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-87 | What is the wear ring worth for ever? | **Built**: `failures_by_period(discount=, for_ever=True)`: the dated window, then the discounted long run where the duty keeps a steady pace |
-| UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace |
+| UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace; with no discount, a year's cost in the long run (`eac_for_ever`) |
+| UC-121 | And the half-yearly trip test, for ever, and a year? | **Built**: `task_value(Finds(...), for_ever=True)`: the forecast taken further until its dates repeat |
+| UC-122 | And the round that looks for a warning? | **Built**: `task_value(Inspects(...), for_ever=True)` |
+| UC-123 | And an overhaul that takes back half the pump's age? | **Built**: `task_value(Services(...), for_ever=True)`, where the failures are worked out |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
 | UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
@@ -129,6 +132,8 @@ another site's calendar with other plans.
 | UC-93 | The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar: when do they meet? | **Built**: `Package(every=Usage(...), also=Recurrence...)`, `Strategy.visits(usage=)` |
 | UC-94 | What does the strategy cost, and how long is the asset out of use, against each package on its own, month by month? | **Built**: `StrategyVisits.totals`, `separate`, `packages`, `by_period` |
 | UC-95 | Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss? | **Built**: `Strategy.alignment` |
+| UC-124 | What present value will the line's costs stay under in 95 years of 100, quarter by quarter and over the year? | **Built**: `events_by_period(cost=True, discount=)`'s `npv_low`, `npv_high` and `present` |
+| UC-120 | We grease every 6 weeks at most, check the belt every 2 months at most and change the oil every quarter at most, and each visit costs a call-out: which should we do together, and how often? | **Built**: `best_packages(tasks, packages, start, end)`, a `TaskChoice` for each task; `PackageTask(downtime=)` |
 
 ## Use cases
 
@@ -1390,6 +1395,69 @@ in `test_schedule_forecast.py`.
   `test_a_part_with_no_cost_has_no_present_value`,
   `test_a_forecast_short_of_the_tolerance_says_so`.
 
+### UC-124: "What present value will the line's costs stay under, 95 times in 100?"
+
+- **Status:** built: `events_by_period(..., cost=True, discount=,
+  mc_samples=, seed=)` gives `npv_low` and `npv_high` by period, and
+  `present`, the runs' present values (a `CostByWindow`:
+  `present.total_percentile(95)` for the whole forecast).
+- **Who asks:** the planner of UC-39 and UC-84, whose budget is for a
+  line and not for one part. The expected present value of each period
+  is exact, but the range beside it was only of the costs on the day
+  they fall.
+- **What they know:** the line's diagram, each unit's life, repairs,
+  tasks and prices, the calendar the forecast covers, and the yearly
+  rate.
+- **What they want back:** for each period and for the whole forecast,
+  the present value that 5% of outcomes stay under and that 5% go over.
+- **The answer, by hand:** two pumps in series, each failing once in ten
+  years on average (exponential), $12,000 a failure, put right at once;
+  2027 (365 days, 0.99932 years) at 7%. The line has no failure with
+  chance `exp(-0.2 × 0.99932)` = **81.884%**, one with **16.366%** and
+  two or more with **1.750%**. Two failures are worth at least
+  $24,000 × 1.07^(-0.99932) = $22,430.95, more than any one, so the 95th
+  percentile is one failure at the time `t` before which a single failure
+  has the chance 5% − 1.750% = **3.250%**: a failure is as likely at any
+  time of the year, so `t` = 0.0325 / (0.2 × 0.81884) = **0.19845
+  years**, day 72.48: $12,000 × 1.07^(-0.19845) = **$11,839.96**. The 5th
+  is $0, the mean $2,319.07, and the undiscounted 95th percentile
+  $12,000. A quarter has a failure with a chance of 4.9%, so each
+  quarter's range is $0 to $0.
+- **How it is solved:** simulated, in the runs behind `cost`'s ranges
+  (`mc_samples`, `seed`): the same histories, priced by
+  `npv_distribution`'s pricing (`_npv_runs.priced_chunk`), each cost
+  discounted from when it falls in its run and put into its period. The
+  mean of each period (`expected_npv`) stays the exact one.
+- **Decisions (defaults):**
+  - **The events the loop counted price what a history does not show.** A
+    unit's failure in a standby group, a task or a test in no time, the
+    test that finds a hidden failure: none changes a history of up and
+    down, so `npv_distribution` refuses them. The loop counts each with
+    its time (`Counted`), and they are charged there
+    (`_npv_runs.at_events`). `npv_distribution` itself is as it was.
+  - **No range rather than a wrong one.** Where the runs do not have the
+    costs' whole spread, `npv_low`, `npv_high` and `present` are None and
+    a note says why: a cost drawn from a distribution (the runs take its
+    mean), a call-out crew's fee, a set-up cost, a calendar policy's
+    prices, a replacement at every so many failures or tasks.
+  - **A percentile has a standard error** (`CostByWindow.percentile_error`,
+    `total_percentile_error`), from the runs beside it.
+  - What an owner's salvage or retirement brings in stays out of the
+    periods, as it is out of `cost` and `expected_npv`.
+- **Checks** (`test_schedule_system_ranges.py`): the hand example within
+  four standard errors ($11,827.62 with seed 1, $9.20 the standard
+  error); a line of three units against the exact distribution of a
+  discounted sum of random failures (its transform inverted), the 5th,
+  50th and 95th percentiles, by year and over two; on eight of the
+  catalogue's diagrams, run by run, the present values at no discount are
+  the costs, and at 60% a year lie between the costs discounted from the
+  period's start and from its end; tasks on dates with no failures, the
+  range at the sum itself.
+- **Learned:** every diagram of the catalogue whose range is given has
+  its runs' present values at no discount equal to its runs' costs, to
+  rounding. That comparison is the one to repeat when a new kind of cost
+  is added.
+
 ### UC-84: "What are the 5th and 95th percentiles of the wear ring's costs as present values?"
 
 - **Status:** built: `failures_by_period(..., discount=, mc_samples=,
@@ -1628,12 +1696,20 @@ in `test_schedule_forecast.py`.
   diagram), within `failures`' own error. Without the task it is UC-87's
   long run.
 - **Decisions (defaults):**
-  - **Replaces only, of a part replaced in no time** (as UC-87): a
-    test's (`Finds`) or a service's (`Services`)
-    value for ever is refused, saying to value the window.
+  - **A part replaced in no time** (as UC-87). A test's, an
+    inspection's or a service's value for ever is UC-121's to UC-123's.
+  - **With no discount the costs for ever add up without end, so what is
+    given is a year's cost in the long run** (`eac_for_ever`, added with
+    UC-121; with a discount it is the steady amount a year worth the
+    present value). Each stretch starts with a new part, so its cost is
+    that of its length alone, and a year's the mean over as many dates as
+    repeat (found as UC-121's are). Run to
+    failure, it is `run_to_failure`'s cost rate at the duty's pace. The
+    ring: $1,446.03 a year replaced every 6 months, $1,263.24 every 12,
+    $2,509.16 run to failure.
   - The task must go on for ever: a task on given dates that end, or by
     use, is refused before any work, as `Task.long_run_value` refuses
-    it; a discount above 0 is needed, and the duty must keep a steady
+    it; and the duty must keep a steady
     pace, as UC-87. A task with no cost takes the part's
     `planned_cost`, as over the window (`Task.long_run_value`, which
     has no part, still asks for the task's `cost=`).
@@ -1657,6 +1733,130 @@ in `test_schedule_forecast.py`.
   `planned_cost` (the totals of one at `cost=` that price, to the bit;
   refused where neither is given); the refusals (a daily task at 1%, at
   once, starting in the forecast or after it).
+
+### UC-121: "And is the half-yearly trip test worth it, for ever? What does it cost a year?"
+
+- **Status:** built: `task_value(task, Finds(...), usage, discount=,
+  for_ever=True)` adds what UC-88 adds for a replacement, and `eac_for_ever`,
+  the steady amounts a year; with no discount, `eac_for_ever` is what each
+  side costs a year in the long run.
+- **Who asks:** UC-54's engineer, who tests the trip for as long as the plant
+  runs, not for the forecast's three years, and who sets the interval by what
+  it costs a year.
+- **What they know:** UC-54's trip (fails hidden at 0.1 a year; the event it
+  protects against comes at 0.5 a year, $250,000 when the trip is failed; a
+  repair $3,000, a test $400, every 1 January and 1 July); 7% a year.
+- **The answer, by hand:** just after a test the trip works, whatever went
+  before, so each stretch is worked out alone. A time `s` after a test it is
+  failed with chance `U(s) = λ/(λ+d) (1 - e^(-(λ+d) s))` (a demand shows the
+  failure, repaired then), so a stretch of `T` costs, discounted to its start
+  at `ρ = ln 1.07`, `d (C + r) ∫ e^(-ρs) U(s) ds`, and at its end the test and
+  `r U(T)`. Summed over the half years from 16 November 2026 (181 and 184
+  days; the first 46): **$57,603.28**. Never tested, `d (C + r) λ / (ρ (ρ + λ
+  + d))` = **$280,035.27**. The test is worth **$222,431.99** for ever. A
+  year: over the four years that repeat, `d (C + r) λ/(λ+d) [T - (1 -
+  e^(-(λ+d) T))/(λ+d)] + 400 + r U(T)` a stretch, **$3,927.93**, against
+  `d (C + r) λ/(λ+d)` = **$21,083.33**; every quarter **$3,383.74**.
+- **How it is solved:** the state does not start afresh at a date in general
+  (the device ages; a test misses failures), so no stretch stands alone. But
+  the dates repeat, and a device forgets its start: in the end the same
+  number of dates in a row costs the same a year, wherever they are taken.
+  `_beyond.repeated` takes the forecast further, the duty plan and the task
+  going on as they are (by the dates `Task.due` gives them), and works out
+  each side as the window is (`_finding_window._tested`): no second pricing.
+  What the last dates cost a year is then paid for ever: with a discount
+  their present value over the discounted years they take, times those left.
+- **How many dates, and how far is far enough,** are shown, not assumed. Every
+  number of dates in a row is tried, to a quarter of those there are, and set
+  against the same number started at each date before (the later half of
+  them); the one that differs least is taken. That finds the cycle, whatever
+  the rule (a week, 210 days for one every 30 days on weekday shifts, 4 years,
+  28 years for a first Monday), and says how far from settled the cost is. So
+  does a device that started at another age (that half of those of `age`
+  reach), and one never tested, whose long run is known: what a failure costs
+  over the time from new to found. Where these are all within 1e-4 of what a
+  side costs in all, that is the answer, and they are in its precision.
+  Otherwise twice as far. First tried: eight times what half the units live,
+  or where the discount leaves 1e-5. At most 2,000 dates are followed (what
+  the models of dates take): settled to 0.1% by then, or refused.
+- **Decisions (defaults):**
+  - **No discount gives a year's cost**, and no `*_for_ever` present values.
+  - What UC-88 refuses is refused: dates that end, a limit by use, a duty with
+    no steady pace.
+- **Checks** (`test_schedule_dates_that_repeat.py`): the trip above; a test
+  that sees 8 failures in 10, whose unseen ones wait for a demand, one that
+  takes the device off line, and one that puts in 2 devices in 10 dead on
+  arrival, which lie failed until the next, each by closed forms between the
+  dates; a device that wears out against a forecast at 60% a year so long that
+  nothing is left past it, from two ends of the forecast, and its year against
+  a late year of a long forecast, from two ages.
+- **Learned:** with coverage 1 and an exponential life one stretch is all, so
+  a check on the trip alone would have shown nothing. A wearing device's first
+  years are far from its long run (a new one costs nothing), and the interval
+  that costs least a year is not the one a three-year window favours. The
+  stretch was first a whole number of years, set against one before it: a
+  monthly round on weekday shifts then looked settled 6e-4 out, both
+  stretches being a week shorter than most. Set against every stretch, it
+  does not.
+
+### UC-122: "And the round that looks for a warning, for ever?"
+
+- **Status:** built: `task_value(task, Inspects(...), usage, for_ever=True)`,
+  with a discount or without.
+- **Who asks:** UC-90's planner, once the round is part of the site's year.
+- **What they know:** a bearing that fails at random once in 3 years, $12,000;
+  its vibration rises 61 days before; a round every 30 days ($150) finds any
+  rise that is there, and a planned change costs $2,000; it runs round the
+  clock; 7% a year.
+- **The answer, by hand:** the interval `T` (30 days) is within the P-F
+  interval `X` (61), so a round never leaves a bearing that fails before the
+  next: at a round a bearing is **new** (changed then), or **clear** (it will
+  not fail for `X`). From new it fails at `λ` until the next round, which finds
+  a warning with chance `p = 1 - e^(-λX)` = 0.05415; from clear it cannot fail,
+  and the next round finds one with chance `q = 1 - e^(-λT)` = 0.02701. With
+  `v = 1.07^(-T)`: `N = cu λ (1 - v)/ρ + v [150 + p (2,000 + N) + (1 - p) K]`
+  and `K = v [150 + q (2,000 + N) + (1 - q) K]`, so for ever from new
+  **$38,902.86**, against `cu λ/ρ` = **$59,120.31**: worth **$20,217.44**. A
+  year: the share of rounds that leave a new bearing is `q / (q + 1 - p)` =
+  0.0278, so **$2,613.26** against **$4,000.00**. The first year alone is worth
+  $997.32.
+- **How it is solved:** as UC-121, each longer forecast by UC-90's model
+  (`_inspection_window._inspected`).
+- **Checks:** the round above with the P-F interval longer than the rounds'
+  and shorter (then a clear bearing can fail before the next); a bearing that
+  wears out and a round that can miss, as UC-121's device.
+
+### UC-123: "And an overhaul that takes back half the pump's age, for ever?"
+
+- **Status:** built: `task_value(task, Services(plan, effect), usage,
+  for_ever=True)` for a `Restoration` or a `HazardRatio` whose failures are
+  worked out, and for a service with no effect (its cost for ever).
+- **Who asks:** the planner of a pump repaired in place, whose first year says
+  the overhaul loses money.
+- **What they know:** the pump fails as a Weibull of shape 2 and scale 4
+  years, and a repair ($5,000) leaves it as old as it was; an overhaul every 91
+  days ($300) leaves it half its age; 7% a year; it is new.
+- **The answer, by hand:** just after the overhauls the pump is 45.5, 68.2,
+  79.6, 85.3 ... days old, which settles at 91. From an age `w` its hazard is
+  `2 (w + s)/16` a year, so a stretch costs `5,000/8 [w (1-v)/ρ + ((1-v)/ρ -
+  T v)/ρ]`. The ages less 91 days halve each time, so the sum is two geometric
+  ones: repairs $3,373.32 and overhauls $17,647.42, **$21,020.74** for ever.
+  Never overhauled its hazard rises for ever: `5,000/8 / ρ²` =
+  **$136,531.66**. The overhaul is worth **$115,510.93**, though in the first
+  year alone it loses $1,006.34. A year with no discount: the overhauled pump
+  settles, the other fails more and more often and has no cost a year in the
+  long run, so it is refused, saying so.
+- **How it is solved:** as UC-121, by UC-112's model
+  (`_serviced_counts.expected_serviced`). A unit repaired in place is a sum
+  with no grid, so with a discount up to 20,000 of its dates are followed.
+- **Decisions (defaults):**
+  - A service whose failures are simulated (a `Condition`, a restoration of a
+    unit whose repairs take time or restore it partly, a plan with a salvage,
+    or runs asked for) is refused for ever, before any run.
+- **Checks:** the pump above from an age, summed service by service; a constant
+  hazard that is higher while the service is overdue, by hand, for ever and a
+  year; a service with no effect against its geometric sum; a unit its failures
+  renew, as UC-121's device.
 
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 
@@ -1856,9 +2056,9 @@ in `test_schedule_forecast.py`.
   test's duration is taken off the device's clock (it does not age
   then): the tests are laid on that clock, the failed time is read
   through it, and the time in tests is added to the unavailability,
-  each demand then costing the consequence (at the test's start; in
-  the costs and the unavailability, not in the demands that meet it
-  failed). A test at the start finds nothing but is off line all the
+  each demand then costing the consequence (as it comes; in the costs
+  and the unavailability, not in the demands that meet it failed). A
+  test at the start finds nothing but is off line all the
   same; one that runs past the window counts its time inside it.
 - **Decisions (defaults):**
   - **Coverage as a diagram's inspection has it:** the share of
@@ -2946,19 +3146,12 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
 - ~~An on-condition inspection on dates~~: built (UC-90,
   `task_value` with `Inspects(part, pf_interval=,
   detection_probability=)`).
-- **A test's, an inspection's or a service's value for ever.**
-  `task_value(for_ever=True)` values a replacement for ever (UC-88); a
-  test (`Finds`), an inspection (`Inspects`) or a service (`Services`)
-  is valued over the forecast's window only, and refused for ever,
-  saying so. Built only if a use case asks: a test's long run
-  on one even interval is `failure_finding`'s.
-- **Discounted ranges of a system.** A part has its present values'
-  ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
-  percentiles stay undiscounted, the diagram's discounted spread being
-  `npv_distribution`'s. Built only if a use case asks.
-- **`failure_finding_window` with a test's coverage and duration.** The
-  dated model behind `task_value` takes them (UC-89); the model-time
-  function does not, until a use case asks.
+- ~~A test's, an inspection's or a service's value for ever~~: built
+  (UC-121 to UC-123).
+- ~~Discounted ranges of a system~~: built (UC-124).
+- ~~A search for the best packages of a strategy~~: built (UC-120).
+- ~~`failure_finding_window` with a test's coverage and duration~~:
+  built (UC-125 of the maintenance README, and UC-126 for the long run).
 - ~~Exact values on a duty plan that changes, with time taken~~
   (struck for 1.0): a unit on such a plan whose repairs or tasks take
   time, whose task is counted in calendar time, which is tested, or which
@@ -3344,6 +3537,111 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   periods add up to the whole for every value, strategy and each on its
   own, on random strategies; financial years (`year_start=7`); each
   package's counts and gaps, both clocks.
+
+### UC-120: "We grease the conveyor at least every 6 weeks, check its belt at least every 2 months and change its oil at least every quarter, and each visit costs a $400 call-out. Which should we do together, and how often?"
+
+- **Status:** built: `best_packages(tasks, packages, start, end,
+  usage=None, fixed=, least=, downtime_limit=, together=, apart=, most=,
+  downtime=, tries=)`, which returns a `BestPackages`; a
+  `TaskChoice(task, packages=, window=, needs=, does=, age=, unit=,
+  failure_downtime=)` for what is known of a task; and the hours out of
+  use of a task itself, `PackageTask(downtime=)`.
+- **Who asks:** UC-91's planner, one step earlier: there is a list of
+  tasks from a maintenance review, each with how often it has to be done,
+  and no packages yet. The same planner asks it with a shorter outage in
+  mind (the least hours out of use, or no more than so many), and for a
+  task whose interval was never settled, where the life it acts on is
+  known.
+- **What they know:** each task's cost and hours, how often it is wanted
+  (so which of the rounds it may go in), how far it may move, whether it
+  waits for the shutdown, and which tasks go together or never at once;
+  the rounds they would run, with what a visit costs and takes.
+- **What they want back:** which round each task goes in; the strategy, to
+  keep; what it costs and how long it takes; and whether another could be
+  better.
+- **The answer, by hand:** in 2027, all from Monday 4 January, there are 9
+  visits 6 weeks apart (4 Jan, 15 Feb, 29 Mar, 10 May, 21 Jun, 2 Aug, 13
+  Sep, 25 Oct, 6 Dec), 6 two months apart (the 4th of Jan, Mar, May, Jul,
+  Sep and Nov) and 4 a quarter apart (the 4th of Jan, Apr, Jul and Oct).
+  They meet on 4 January, and the last two on 4 July. Greasing costs $60
+  and goes in the 6-weekly round; the belt check costs $90 and may go in
+  that or the 2-monthly; the oil change costs $250 and may go in any:
+
+  | The belt | The oil | Stops | Cost |
+  |---|---|---|---|
+  | 6-weekly | 6-weekly | 9 | 9 x (400 + 60 + 90 + 250) = $7,200 |
+  | 6-weekly | 2-monthly | 14 | 9 x 550 + 6 x 250 + 5 x 400 = $8,450 |
+  | 6-weekly | quarterly | 12 | 9 x 550 + 4 x 250 + 3 x 400 = **$7,150** |
+  | 2-monthly | 6-weekly | 14 | 9 x 710 + 6 x 90 + 5 x 400 = $8,930 |
+  | 2-monthly | 2-monthly | 14 | 9 x 460 + 6 x 340 + 5 x 400 = $8,180 |
+  | 2-monthly | quarterly | 16 | 9 x 460 + 6 x 90 + 4 x 250 + 7 x 400 = $8,480 |
+
+  With two weeks either way to join the greasing, the oil is changed on 4
+  January, 29 March, 21 June, 13 September and 6 December: 5 changes at no
+  visit of their own, 9 x 550 + 5 x 250 = **$6,200**.
+  - *An interval that was never settled.* A gearbox repaired where it
+    stands, at $3,600, fails `(t / 360)^2` times in the `t` days after an
+    oil change ($100). Over 360 days, `n` changes evenly spaced leave `1 /
+    (n + 1)` failures. On $300 visits of their own they cost `400 n + 3600
+    / (n + 1)`: $2,200, **$2,000**, $2,100 and $2,600 for 1, 2, 3 and 5,
+    so every 120 days. Where a greasing round goes out every 60 days
+    already, the oil done with it adds 5 x 100 + 600 = **$1,100**, and
+    every 120 days (at two of its stops) 2 x 100 + 1,200 = $1,400: every
+    60 days, then. What is best alone is not what is best together.
+- **How it is solved:** a strategy is each task in one of the packages
+  offered. `Strategy.visits`' rules price it (its stops, their costs and
+  their hours), and `task_value` what the failures cost that a task leaves
+  on the dates it is done: neither is written a second time. No visit's
+  date depends on the tasks, only on which packages are held. So with the
+  same packages held, a task adds to the costs what it adds to its own
+  package alone, wherever the others are, and the least the packages can
+  come to is their bare visits and each task where it adds the least.
+  - *A small problem* (no more strategies than `tries=`, 2,000): each is
+    priced.
+  - *A bigger one*: the sets of packages in the order of that least, until
+    it is more than the best strategy found; in each, the tasks one at a
+    time where the strategy is then the best, then one moved, or two
+    changing places, while that improves it. The least of the first set is
+    the `bound` that none can beat, and a strategy that comes to it is
+    `proven`. By cost alone, with no limit, no tasks kept apart and no
+    package that joins another, the first set's always does.
+- **Decisions (defaults):**
+  - *The packages are offered, not made up*: when a round may start and
+    how often it may go out are the site's to say. A rule that suits no
+    task is not held, and links to it fall away.
+  - *A task goes in one package.* `together` puts tasks in one, `apart`
+    keeps them from ever being done at one stop (two packages that meet
+    count), `most` limits the packages held.
+  - *`fixed` packages are held whatever is chosen*, with their own tasks;
+    only they may be needed or cover (what covers an offered visit does
+    the work of whatever tasks end up in it). A task that needs one goes
+    in it, or in an offered package that needs it.
+  - *A covered date is a date done*: the failures are worked out as if the
+    task had been.
+  - *What it costs* is the period's, undiscounted, as a strategy's visits
+    are; the part starts at the age given. The least is by cost, or by the
+    hours out of use at the stops and at the failures
+    (`failure_downtime=`); of two as good, the better by the other.
+  - *What the search adds up has to be given*: a price or hours left out
+    are refused, naming the task or the package (0.0 if none). A service
+    whose failures `task_value` simulates is refused: two strategies could
+    not be told apart by their noise.
+- **Checks:** `test_schedule_package_search.py`: the numbers above, by both
+  searches; random assets (two or three packages that move and join, tasks
+  that service, test or only cost, with limits, tasks tied and kept apart)
+  against every strategy there is, each walked a day at a time by the
+  guide's words (`accuracy/by_day.py`): the best in full, and by sets never
+  below the bound nor called the best when it is not; covered visits,
+  shutdowns, refusals. The accuracy standard's `packages_of_tasks` and
+  `a_year_of_packages`.
+- **Learned / left:** where the hours are the longest task's, the bound is
+  loose: the search by sets may find the best and not be able to say so.
+  Of 97 random assets like those above, searched by sets with only one
+  strategy allowed (`tries=1`), 80 came to the best (70 of them proven), 6
+  to one that was not, each within its bound, and 11 found none that kept
+  to a limit where there was one. Not built: intervals searched for between
+  those offered (`optimal_layered_visits` has two layers in model time),
+  and work levelled between stops.
 
 ### UC-95: "Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss?"
 

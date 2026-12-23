@@ -618,12 +618,13 @@ def test_a_state_is_in_operating_time(more, state):
         assert math.isclose(got, want, rel_tol=1e-12)
 
 
-def test_a_stops_opportunity_is_an_age_in_operating_time():
+@pytest.mark.parametrize("interval", [350.0, math.inf])
+def test_a_stops_opportunity_is_an_age_in_operating_time(interval):
     more = {
         "group": "g",
         "preventive": {
             "policy": "age",
-            "interval": 350.0,
+            "interval": interval,
             "opportunity": 150.0,
             "basis": "operating",
             "cost": 0.5,

@@ -2481,10 +2481,11 @@ def event_tree_kinds():
     """The event trees of every kind their analyses are checked on:
     protection layers alone (LOPA), with paths that do not ask a heading;
     independent heading trees; trees sharing a support event; a heading
-    tree with a NOT gate; lifetime models; and repaired events with an
+    tree with a NOT gate; lifetime models; repaired events with an
     initiator tree of repaired events, and a repaired heading beside a
-    protection layer."""
-    from repyability import EventTree
+    protection layer; outcomes with a consequence, or several by name; and
+    trees that carry how uncertain their numbers are."""
+    from repyability import EventTree, error_factor
 
     def tree(top, inputs, events, kind="or"):
         return FaultTree({top: (kind, inputs)}, events)
@@ -2626,7 +2627,64 @@ def event_tree_kinds():
             ),
         ],
     )
+    # A gas release that may ignite, at once or later, with people near.
+    release = EventTree(
+        0.01,
+        [
+            ("no jet fire", 0.1),
+            ("no explosion", 0.3),
+            (
+                "area clear",
+                tree(
+                    "people near",
+                    ["shift", "visit"],
+                    {"shift": 0.2, "visit": 0.05},
+                ),
+            ),
+        ],
+        {
+            ("success", "success", None): "dispersed",
+            ("success", "failure", "success"): "explosion",
+            ("success", "failure", "failure"): "explosion among people",
+            ("failure", None, None): "jet fire",
+        },
+        {"jet fire": 1, "explosion among people": 8},
+    )
+    priced = EventTree(
+        lifetimes.initiator,
+        lifetimes.headings,
+        {
+            ("success", "success"): "none",
+            ("success", "failure"): "minor",
+            ("failure", "success"): "minor",
+            ("failure", "failure"): "major",
+        },
+        {
+            "minor": {"cost": 2e4},
+            "major": {"cost": 5e6, "tonnes": 3.5},
+        },
+    )
+    # The loss of cooling, its power supply's number and its operator's each
+    # known to an error factor, and how often it is to a gamma.
+    supply = {"power": {"p": error_factor(3, mean=0.01)}}
+    injection = shared.headings["injection"]
+    known = EventTree(
+        0.1,
+        {
+            **shared.headings,
+            "injection": FaultTree(
+                injection.gates, dict(injection.events), uncertainty=supply
+            ),
+        },
+        uncertainty={
+            "detection": {"p": error_factor(5, mean=0.01)},
+            None: {"frequency": surv.Gamma.from_params([4.0, 40.0])},
+        },
+    )
     return {
+        "a consequence for each outcome": release,
+        "error factors carried by the trees": known,
+        "several consequences by name": priced,
         "protection layers (LOPA)": lopa,
         "a repaired heading beside a protection layer": layered,
         "independent headings": independent,

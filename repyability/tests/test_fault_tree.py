@@ -1286,8 +1286,7 @@ def test_the_density_where_a_model_gives_none():
 
 def test_an_event_of_a_non_parametric_fit():
     # Its failures are all at the times in its data: a difference as wide
-    # as is asked for gives its slope between them, and there is no density
-    # to share out.
+    # as is asked for gives its slope between them.
     times = np.arange(1.0, 101.0)
     tree = FaultTree(
         {"top": ("or", ["seen", "b"])},
@@ -1295,11 +1294,9 @@ def test_an_event_of_a_non_parametric_fit():
     )
     assert tree.df(50.5, dx=10.0 / 50.5) == pytest.approx(0.5 * 0.01)
     assert tree.df(50.5) == 0.0
-    with pytest.raises(NotImplementedError, match="Fit a parametric"):
-        tree.barlow_proschan_importance()
+    assert tree.barlow_proschan_importance(2.0) == {"seen": 1.0, "b": 0.0}
     routes = tree.analysis_routes()
-    assert routes["barlow_proschan_importance"].route == "refused"
-    assert "'seen'" in routes["barlow_proschan_importance"].reason
+    assert routes["barlow_proschan_importance"].route == "numerical"
     assert routes["df"].route == "numerical"
     assert "differences" in routes["df"].reason
 

@@ -195,7 +195,7 @@ class AgePolicy(_Task):
     ----------
     interval : float
         The age at which the unit is replaced, in the plan's unit of time,
-        more than 0 (``inf``: never).
+        more than 0 (``inf``: never, but at an ``opportunity``).
     cost : float or distribution, optional
         The price of each task, in money: a number, or a distribution of it
         (anything with ``qf`` and ``mean``, such as a fitted surpyval
