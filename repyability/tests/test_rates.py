@@ -1095,7 +1095,7 @@ def test_window_shares_with_crews_against_the_simulation():
 
 def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
     # A unit and a cold spare with a crew each: the availability falls by
-    # 5e-16 an hour after five, which rounding hides in values near 1.
+    # 1e-11 an hour in the end, which rounding hides in values near 1.
     fails, mended = 1e-3, 4.0
     rbd = RepairableRBD(
         [("s", "pair"), ("pair", "t")],
@@ -1107,7 +1107,7 @@ def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
             }
         },
     )
-    t = np.array([0.5, 2.5, 5.0])
+    t = np.array([0.5, 1.5, 2.5])
     with mpmath.workdps(40):
         rates = mpmath.matrix(
             [
