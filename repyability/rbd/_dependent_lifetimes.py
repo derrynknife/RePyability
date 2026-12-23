@@ -124,13 +124,14 @@ class TabulatedLife:
         life = self._ends()
         if not life.settled:
             warnings.warn(
-                "The reliability of units that take over from one another, "
-                "or share a load, did not settle as it was worked out: a "
-                "life among them is not smooth (it has steps or noise or, "
-                "with two units running and spares that differ, it starts "
-                "later than 0). It may be off by more than docs/accuracy.md "
-                "allows: give the units smooth lives, such as a surpyval "
-                "distribution's, or check it against draws (`random`).",
+                "A life made of several (units that take over from one "
+                "another or share a load, a repair after its delay) did not "
+                "settle as it was worked out: one of them is not smooth (it "
+                "has steps or noise or, with two units running and spares "
+                "that differ, it starts later than 0). It may be off by "
+                "more than docs/accuracy.md allows: give smooth ones, such "
+                "as a surpyval distribution's, or check it against draws "
+                "(`random`).",
                 RuntimeWarning,
                 stacklevel=outside_level(),
             )
