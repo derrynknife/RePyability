@@ -1206,6 +1206,27 @@ class FaultTree:
                 f"event is a fixed probability): the system has no {what}."
             )
 
+    def _require_densities(self) -> None:
+        """Raise unless the events give a failure density over time to share
+        out: some event's probability must vary with time, and none be a
+        non-parametric fit, whose failures are all at the times in its
+        data."""
+        from repyability.rbd._model_utils import nonparametric_nodes
+
+        self._require_varying_lifetimes(
+            "lifetimes, so no failure density over time to share out"
+        )
+        in_steps = nonparametric_nodes(self.events)
+        if in_steps:
+            raise NotImplementedError(
+                "barlow_proschan_importance() shares out the events' failure "
+                f"densities, and event(s) {in_steps} have none: a "
+                "non-parametric fit (Kaplan-Meier or similar) puts every "
+                "failure at a time in its data. Fit a parametric "
+                "distribution in surpyval (e.g. surpyval.Weibull.fit(times)) "
+                "and use that."
+            )
+
     def _require_lifetimes(self) -> None:
         """Raise unless the exact mean time to the top event is defined:
         its probability must vary with time, and hold over whole
@@ -1976,32 +1997,44 @@ class FaultTree:
         return self._out(cumulative_hazard(*self._sf_and_ff(times)), shape)
 
     def _density(self, times: np.ndarray, dx: float) -> np.ndarray:
-        """The density of the time to the top event at ``times``, by
-        central differences of the exact probabilities (see ``df``)."""
+        """The density of the time to the top event at ``times``: the sum
+        of the events' parts in it, or by central differences of the exact
+        probabilities (see ``df``)."""
         from repyability.rbd._measures import (
             density_by_differences,
             difference_steps,
         )
+        from repyability.rbd._model_utils import nonparametric_nodes
 
-        return density_by_differences(
-            self._sf_and_ff,
-            times,
-            difference_steps(times, dx, self._time_scale),
-        )
+        if self.ccf_groups or nonparametric_nodes(self.events):
+            return density_by_differences(
+                self._sf_and_ff,
+                times,
+                difference_steps(times, dx, self._time_scale),
+            )
+        total = np.zeros(len(times))
+        for part in self._rate_parts(times, dx).values():
+            total -= part
+        return total
 
     def df(self, t: Optional[ArrayLike] = None, dx: float = 1e-6):
         """The density of the time to the top event, ``f(t) = -dR/dt``.
 
-        By a central finite difference of the exact
-        [`sf`][repyability.FaultTree.sf] (so it honours the common-cause
-        groups), with step ``dx * |t|``, relative to ``t`` (at 0, ``dx``
-        of the shortest of the events' typical failure times), as
-        ``NonRepairableRBD.df`` takes the diagram's: the difference is of
-        the top event probability while it is the smaller, which keeps
-        its precision, the lower point is clipped at 0, and a negative
-        result (rounding) is clipped to 0. It assumes the probability is
-        smooth near ``t``, which does not hold where an event's model has a
-        kink or a step; a tree of probabilities alone has a density of 0.
+        Each event's failure density, its model's own, times the
+        probability that the top event waits for that event alone at ``t``
+        (its
+        [`birnbaum_importance`][repyability.FaultTree.birnbaum_importance]),
+        added up over the events. A small density so keeps its precision,
+        beside events that occur at the start or never do, too. A tree of
+        probabilities alone has a density of 0.
+
+        Some of it is a central finite difference of step ``dx * |t|`` (at
+        0, ``dx`` of the shortest typical failure time) where there is no
+        such form: of an event's own probability, where its model gives no
+        density (a standby arrangement, say), and of the whole top event
+        probability with common-cause groups, or with an event that is a
+        non-parametric fit. A difference assumes that the probability is
+        smooth near ``t``, which a fit that goes in steps is not.
 
         Parameters
         ----------
@@ -2009,7 +2042,8 @@ class FaultTree:
             Time/s, a number or an array. May be left out when no event's
             probability depends on time.
         dx : float, optional
-            The relative step of the difference, by default 1e-6.
+            The relative step of a difference, where one is taken, by
+            default 1e-6.
 
         Returns
         -------
@@ -2042,9 +2076,9 @@ class FaultTree:
 
     def hf(self, t: Optional[ArrayLike] = None, dx: float = 1e-6):
         """The hazard rate of the top event, ``h(t) = f(t) / R(t)``: the
-        numerical density of [`df`][repyability.FaultTree.df] over the
-        exact [`sf`][repyability.FaultTree.sf] (both honour the
-        common-cause groups), ``+inf`` where the top event is certain.
+        density of [`df`][repyability.FaultTree.df] over the exact
+        [`sf`][repyability.FaultTree.sf] (both honour the common-cause
+        groups), ``+inf`` where the top event is certain.
 
         Parameters
         ----------
@@ -2052,7 +2086,7 @@ class FaultTree:
             Time/s, a number or an array. May be left out when no event's
             probability depends on time.
         dx : float, optional
-            The relative step of the difference, passed to ``df``, by
+            The relative step of a difference, where ``df`` takes one, by
             default 1e-6.
 
         Returns
@@ -3374,10 +3408,24 @@ class FaultTree:
         {'pump 1': 0.095, 'pump 2': 0.095, 'valve': 0.99}
         """
         self._refuse("birnbaum_importance")
-        _, _, occurred, not_occurred, _, _, shape = self._conditioned(t)
-        return self._out(
-            {e: occurred[e] - not_occurred[e] for e in self.events}, shape
+        times, shape = self._times(t)
+        return self._out(self._birnbaum(times), shape)
+
+    def _birnbaum(self, times: np.ndarray) -> Dict[Hashable, np.ndarray]:
+        """Each event's Birnbaum importance at ``times``, as the diagram's:
+        from the structure's own derivatives, so that a small one keeps its
+        precision where the top event is all but certain. With common-cause
+        groups or NOT gates, from the top event probability given the event
+        and without it."""
+        if self.ccf_groups or not self.is_coherent:
+            _, _, occurred, not_occurred, _, _, _ = self._conditioned(times)
+            return {e: occurred[e] - not_occurred[e] for e in self.events}
+        p, q = self._event_probabilities(times)
+        _, _, waits = self._decomposition.value_and_gradient(
+            p, q, shape=len(times)
         )
+        none = np.zeros(len(times))
+        return {e: none + waits.get(e, none) for e in self.events}
 
     def criticality_importance(
         self, t: Optional[ArrayLike] = None, kind: str = "failure"
@@ -3872,26 +3920,28 @@ class FaultTree:
             shape,
         )
 
-    def _rate_parts(self, t: np.ndarray) -> Dict[Any, np.ndarray]:
+    def _rate_parts(
+        self, t: np.ndarray, dx: float = 1e-6
+    ) -> Dict[Any, np.ndarray]:
         """Each event's part in the rate of change of the probability that
         the top event has not occurred, at the times ``t``, and each
         common-cause group's under the tuple of its members (see
         ``NonRepairableRBD.reliability_rate`` and ``rate_parts``): a
-        probability has no density, so no part."""
+        probability has no density, so no part. ``dx`` is the relative step
+        of the density of an event whose model gives none."""
         from repyability.rbd._measures import density as model_density
         from repyability.rbd._measures import rate_parts
 
-        _, _, occurred, not_occurred, _, _, _ = self._conditioned(t)
         size = len(t)
 
         def density(event, x: np.ndarray) -> np.ndarray:
             model = self.events[event]
             if isinstance(model, float):
                 return np.zeros(x.shape)
-            return model_density(model, x)
+            return model_density(model, x, dx)
 
         return rate_parts(
-            {e: occurred[e] - not_occurred[e] for e in self.events},
+            self._birnbaum(t),
             density,
             t,
             self.ccf_groups,
@@ -3942,6 +3992,9 @@ class FaultTree:
         ValueError
             For a negative time, or if every event is a probability (the
             system then has no lifetimes).
+        NotImplementedError
+            If an event's life is a non-parametric fit, which has no
+            density.
 
         Examples
         --------
@@ -3961,9 +4014,7 @@ class FaultTree:
         self._refuse("barlow_proschan_importance")
         from repyability.rbd._measures import barlow_proschan, life_end
 
-        self._require_varying_lifetimes(
-            "lifetimes, so no failure density over time to share out"
-        )
+        self._require_densities()
 
         def sf(x: np.ndarray) -> np.ndarray:
             return np.asarray(self.sf(np.atleast_1d(x)), dtype=float).ravel()
@@ -4792,7 +4843,10 @@ class FaultTree:
         'simulated'
         """
         from repyability.rbd import routes as r
-        from repyability.rbd._model_utils import parametric_spec
+        from repyability.rbd._model_utils import (
+            nonparametric_nodes,
+            parametric_spec,
+        )
 
         if self._repaired is not None:
             from repyability.rbd._event_curves import down_routes
@@ -4843,12 +4897,30 @@ class FaultTree:
                 "it, over the events' probabilities, exactly" + summed,
             ),
         )
+        differenced = sorted(
+            str(e)
+            for e, m in self.events.items()
+            if not isinstance(m, (float, dict)) and parametric_spec(m) is None
+        )
+        by_differences = (
+            f" (differences of the probability for {differenced})"
+            if differenced
+            else ""
+        )
         give(
             ("df", "hf"),
-            built(
-                r.NUMERICAL,
-                "The exact top event probability, differentiated by central "
-                "differences.",
+            (
+                built(
+                    r.NUMERICAL,
+                    "The exact top event probability, differentiated by "
+                    "central differences.",
+                )
+                if grouped or nonparametric_nodes(self.events)
+                else built(
+                    r.NUMERICAL if differenced else r.EXACT,
+                    "Each event's Birnbaum importance times its model's "
+                    f"failure density{by_differences}, added up.",
+                )
             ),
         )
         fixed = r.refusal(self._require_time_varying)
@@ -4918,28 +4990,14 @@ class FaultTree:
         out["structural_importance"] = AnalysisRoute(
             r.EXACT, "From the gates alone."
         )
-        differenced = sorted(
-            str(e)
-            for e, m in self.events.items()
-            if not isinstance(m, (float, dict)) and parametric_spec(m) is None
-        )
-        densities = r.refusal(
-            lambda: self._require_varying_lifetimes(
-                "lifetimes, so no failure density over time to share out"
-            )
-        )
+        densities = r.refusal(self._require_densities)
         out["barlow_proschan_importance"] = (
             r.refused(densities)
             if densities
             else built(
                 r.NUMERICAL,
                 "Each event's Birnbaum importance times its model's failure "
-                "density"
-                + (
-                    f" (differences of the probability for {differenced})"
-                    if differenced
-                    else ""
-                )
+                f"density{by_differences}"
                 + (
                     ", a common-cause group's part by differences of the "
                     "top event probability with its members' lives moved on"

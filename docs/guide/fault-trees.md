@@ -364,7 +364,10 @@ system](reliability.md)), worked out on the tree's own evaluation: the mean
 time to the top event, the area under `sf` (to about `1e-10`); the time at
 which `sf` falls to a reliability, or by which the top event has occurred
 in `x` percent of systems, by root-finding; and the density, hazard and
-cumulative hazard, the first two by differences of the exact probability.
+cumulative hazard. The density is each event's own, times the probability
+that the top event waits for that event alone, so a small one keeps its
+precision (with a common-cause group it is by differences of the exact
+probability).
 
 ```python
 timed.mean()                        # -> 8014.98   the mean time to loss of cooling
