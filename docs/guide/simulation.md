@@ -702,9 +702,9 @@ lifetimes, some 4e10 for `p = 1e-8`. Where the unreliability is exact,
 `ff(x)` gives it at once, to full precision however small it is (it is
 worked out from the components' own failure probabilities, not as one less
 the reliability); through a numerical node, such as a cold-standby group of
-non-exponential units, only to that node's accuracy, about 1e-6. Where a
-node has no exact or numerical reliability (warm standby with two Weibull
-pumps operating, say), `ff` refuses, and
+non-exponential units, to the [accuracy standard](../accuracy.md), however
+small too. Where a node has no exact or numerical reliability (warm standby
+with two Weibull pumps operating, say), `ff` refuses, and
 `unreliability_interval(x)` estimates `P(T <= x)` by simulation, to a
 relative precision, with methods that find rare failures:
 
