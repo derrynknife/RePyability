@@ -524,6 +524,23 @@ release between minors that only adds (0.19.1).
   were refused as if they had to share one, and so were a shock's rates above
   1. Each member's life is now drawn on its own, and a shock's rate within
   its range.
+- The exact end of a life that is itself a diagram (a part of it lasting
+  exactly so long) is found at its own time, and not within some roundings of
+  it: `RepairableRBD.expected_failures` to a window that ends exactly then
+  counted the failure as in the window. And the failure of an event that is
+  not repaired, at an exact time beside repaired events, has no rate in
+  `failure_frequency`, as a repaired event's has none (`expected_failures`
+  counts it).
+- `FaultTree.criticality_importance(kind="success")`, `improvement_potential`
+  and `parameter_sensitivity` where the top event is all but certain, and
+  `birnbaum_importance` there with common-cause groups: an event's importance
+  was the difference of two probabilities near 1, which has none of its
+  digits. Of three events of failure rates 0.03, 0.01 and 0.002 an hour, any
+  of which brings the top event about, the third's success-oriented
+  criticality at 1,000 hours was 0; it is 1. So were the proportional shares
+  of `differential_importance(kind="success")`, which are made of it. They now
+  take the structure's own derivative, as a diagram's do, which is quicker
+  too.
 
 ## [0.22] - 2026-12-23
 
