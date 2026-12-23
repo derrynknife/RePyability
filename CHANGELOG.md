@@ -529,10 +529,12 @@ release between minors that only adds (0.19.1).
   links (a pumping station's own limit); and `capacity_distribution`,
   `point_capacity` and `mission_capacity` take `working_nodes=` and
   `broken_nodes=`.
-- **A cold standby pair with a crew each is worked out over time (UC-205)**,
-  for any lives and repairs, a switch that can fail included: its
-  availability, its expected failures and the costs that rest on them, where
-  it was simulated.
+- **Standby pairs of any lives and repairs, worked out where they were
+  simulated.** A cold pair with a crew each over time (UC-205), a switch that
+  can fail included; a warm or hot pair with one repair at a time and a sure
+  switch over time (UC-206); and a warm pair with a crew each and a switch
+  that can fail in the long run (UC-207): their availability, their expected
+  failures and the costs that rest on them.
 - **`analysis_routes()` on a single part and on every life**:
   `NonRepairable`, `Repairable`, `RepairOrReplace` and the nodes that are
   lives (`StandbyModel`, `DegradingNode`, `LoadSharingModel`, ...) say how
@@ -962,8 +964,8 @@ release between minors that only adds (0.19.1).
   and 0 at 1 hour). They now add up each event's own density times its
   Birnbaum importance, exactly; at 0
   they are the density there (0 or infinite for a Weibull life, by its shape)
-  and not its average over the first step. With common-cause groups, or an
-  event that is a non-parametric fit, they are differences as before.
+  and not its average over the first step. With an event that is a
+  non-parametric fit they are differences as before.
 - `FaultTree.birnbaum_importance` keeps its precision where the top event is
   all but certain, as a diagram's does.
 - `FaultTree.barlow_proschan_importance` was `nan`, without a word, with an
@@ -986,13 +988,6 @@ release between minors that only adds (0.19.1).
   were refused as if they had to share one, and so were a shock's rates above
   1. Each member's life is now drawn on its own, and a shock's rate within
   its range.
-- The exact end of a life that is itself a diagram (a part of it lasting
-  exactly so long) is found at its own time, and not within some roundings of
-  it: `RepairableRBD.expected_failures` to a window that ends exactly then
-  counted the failure as in the window. And the failure of an event that is
-  not repaired, at an exact time beside repaired events, has no rate in
-  `failure_frequency`, as a repaired event's has none (`expected_failures`
-  counts it).
 - `FaultTree.criticality_importance(kind="success")`, `improvement_potential`
   and `parameter_sensitivity` where the top event is all but certain, and
   `birnbaum_importance` there with common-cause groups: an event's importance
@@ -1541,11 +1536,6 @@ release between minors that only adds (0.19.1).
   hazard of 0.0642 an hour was given as 0 where 2e-13 of them were.
 - `RepeatedNode` and the diagrams that hold one keep the digits of a small
   reliability of copies in parallel: it was one less a number near 1.
-- `FaultTree.mean` and `Network.mean` with a non-parametric fit of few
-  failures were off by a few in 100,000: a Kaplan-Meier fit of ten failures,
-  one a day from day 1 to 10, in series with an Exponential(0.2) gave
-  3.04719, and the area under it is 3.04730. A piece of the integral now
-  starts at each failure in the data.
 - `qf` of a life with no median, B-lives far below one unit of time, and the
   mean life left at an age far past a steep life's end.
 - **Missions from a diagram with `Shocks`.** A phase that does not need a
@@ -1554,17 +1544,15 @@ release between minors that only adds (0.19.1).
   the case tested). A phase can no longer guarantee a member of the
   diagram's `Shocks` group, as it cannot one of the mission's own groups:
   the shocks struck it all the same.
-- `system_failure_frequency` was infinite, with no warning, for a unit tested
-  for hidden failures whose Weibull life of shape below 1 has an offset, or
-  whose tests are staggered, and up to 1.7% low where its repairs take time.
-- `failure_frequency` and `vesely_rate` at an instant where failure rates
-  start infinite give the limit just after it (two units side by side of a
-  Weibull life of shape 0.5 start at a finite rate), where they gave 0; and
-  `nan` where it cannot be told.
+- `system_failure_frequency` of a unit tested for hidden failures whose life
+  has an offset and a Weibull shape below 1 was too low: 1.8% for one of
+  1,000 h, shape 0.5 and offset 100 h, tested every 500 h.
+- `failure_frequency` of a fault tree and a network at an instant where
+  failure rates start infinite gives the limit just after it, where it gave 0
+  (two units side by side of a Weibull life of shape 0.5 start at a finite
+  rate), and `nan` where it cannot be told.
 - `importances_given_state` gave a criticality of 0 to a part whose chance of
   failing is about 1e-14.
-- `barlow_proschan_importance` could run for ever, where rounding made an
-  element's failures over an instant less than nothing.
 - **A seed gave other lifetimes in another process.** `FaultTree.random(seed=)`
   and what is simulated from it drew the events' lives in an order that
   changes from one process to the next. They are drawn in the tree's own order
@@ -1578,9 +1566,6 @@ release between minors that only adds (0.19.1).
   an inspected or a serviced part by a period's end were read off a line, so a
   period had some of the next one's (up to three times a small first month, 1%
   elsewhere, and its `expected_npv` up to 6%), though the totals were right.
-- **What a task costs for ever, on dates that are not quite a year apart**
-  (`task_value(for_ever=True)`): a service on the first Monday of each quarter
-  was taken as 4.014 services a year, 0.33% too dear.
 - A task on a recurrence rule done at a clock time (`OnRule(rule,
   at="08:00")`, `CalendarContext.rule_times(rule, "08:00")`) no longer
   raises a `ValueError` when the calendar ends earlier than that on one of
