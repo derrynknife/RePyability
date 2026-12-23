@@ -944,6 +944,15 @@ availability, failures, cost and capacity over the next month?* Pass
   hidden failures is known to have been up only at its last test (or when
   put into service, if that was since): it may have failed since, unseen,
   and the next test finds it;
+- **its next planned replacement moved:** `due_in`, the time from now to it,
+  where that is not when its policy has it. `NodeState(age=700.0,
+  due_in=300.0)` is a pump replaced at 800 hours whose replacement has been
+  put off by 200, and `due_in=math.inf` one that is to run until it fails.
+  The policy goes on after it: at an age, the next unit is due at its own; on
+  block dates, those before the time given are left out and the rest stay
+  where they are. There `due_in` may also be the times of the next few, in
+  order: `(50.0, 900.0)` brings the date in 100 hours forward to 50, and keeps
+  the one after it, on a calendar of 800;
 - **repaired imperfectly, at a virtual age:** `NodeState(age=a,
   virtual_age=v)`, its virtual age `v` at its last repair and its operating
   time `a` since (#269); its life left is drawn from virtual age `v + a`,
@@ -987,6 +996,13 @@ pumps.mission_availability(720.0, state=now)           # -> 0.9996
 pumps.mission_availability(720.0)                      # -> 0.9942   from new
 pumps.expected_events(720.0).system_planned_outages    # -> 0.7304   both reach 500 h together
 pumps.mission_availability(720.0, state="stationary")  # -> 0.9996   = mean_availability()
+
+# The replacement of a put off, from 80 hours from now to 300:
+later = {**now, "a": NodeState(age=420.0, due_in=300.0)}
+put_off = pumps.expected_events(720.0, state=later)
+month.node_failures["a"]              # -> 0.2345
+put_off.node_failures["a"]            # -> 0.3961
+put_off.node_preventive["a"]          # -> 0.8641   was 1.781
 ```
 
 From new, both pumps reach their replacement age at once, and most of

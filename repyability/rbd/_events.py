@@ -917,6 +917,7 @@ class _Run:
         "_groups",
         "_step_sources",
         "_phases",
+        "_moved",
         "_ccf_members",
         "_ccf_pending",
         "_ccf_coins",
@@ -967,6 +968,9 @@ class _Run:
     #: Each calendar a state shifts: by node, the time since its
     #: last scheduled replacement or test.
     _phases: dict
+    #: The planned replacements a state has moved: by node, when they are
+    #: due.
+    _moved: dict
     #: Common-cause groups: their members, each member's next event,
     #: and the uniform a strike has decided its tests by.
     _ccf_members: frozenset
@@ -1168,6 +1172,31 @@ class _Preventive(NamedTuple):
             if shut.due(before) == t:
                 return model
         return self.duration
+
+
+def due_on(schedule, t: float, phase: float) -> float:
+    """The next action of ``schedule`` (a ``_Preventive`` or an
+    ``_Inspection``) after ``t`` on a calendar whose last action before 0
+    fell ``phase`` before it: one of its dates less ``phase``, so that a
+    date is one number however it is come to, and is not due again just
+    after itself."""
+    due = schedule.due(t + phase)
+    if not due - phase > t:
+        due = schedule.due(due)
+    return due - phase
+
+
+def moved_dates(schedule, start) -> np.ndarray:
+    """When the planned replacements that the state ``start`` has moved are
+    due (its ``due_in``). One moved onto a date that the block calendar has
+    anyway, to the rounding of a date worked out another way, is that date,
+    or it would be due twice."""
+    dues = np.atleast_1d(np.asarray(start.due_in, dtype=float))
+    if schedule.policy != "block":
+        return dues
+    T, since = float(schedule.interval), start.since_scheduled or 0.0
+    own = T * np.round((dues + since) / T) - since
+    return np.where(np.isclose(dues, own, rtol=0.0, atol=1e-9 * T), own, dues)
 
 
 class _Upgrade(NamedTuple):
