@@ -17,6 +17,7 @@ repyability.tests.accuracy`` runs them all.
 """
 
 import inspect
+import math
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -51,6 +52,20 @@ RANGE = {
     "discount rate, a year": (0.0, 0.2),
     "planned cost, as a share of a failure's": (1e-4, 0.99),
 }
+
+
+def within(rng, name: str) -> float:
+    """A number drawn from the whole of the ``RANGE`` of ``name``: one time
+    in ten one of its two ends, and otherwise evenly over the range or, as
+    often, over its logarithm (of a range from 0, over the last three
+    decades)."""
+    low, high = RANGE[name]
+    if rng.random() < 0.1:
+        return float(rng.choice([low, high]))
+    if rng.random() < 0.5:
+        return float(rng.uniform(low, high))
+    least = math.log(low or high / 1000)
+    return min(high, math.exp(rng.uniform(least, math.log(high))))
 
 
 @dataclass(frozen=True)

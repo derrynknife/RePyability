@@ -269,8 +269,8 @@ antithetic run of `mc_samples` simulations is the first half of the run without
 pairs, each followed by its mirror image.
 
 Every component's draws must be replayable from uniform random numbers:
-surpyval parametric distributions, and the composite nodes built from them.
-Otherwise `antithetic=True` raises `NotImplementedError`.
+surpyval parametric distributions and mixtures, and the composite nodes built
+from the distributions. Otherwise `antithetic=True` raises `NotImplementedError`.
 
 ## An exact twin
 
