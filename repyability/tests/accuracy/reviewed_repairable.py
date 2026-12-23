@@ -366,6 +366,18 @@ def a_pump_that_may_not_start():
             starts * shared.failures_by(800.0, fails, mended)
             + (1 - starts) * shared.failures_by(800.0, fails, mended, True),
         )
+    # Until both are down, of two alike: from both up, from one, or at once.
+    fails, mended = 1 / 1000, 1 / 100
+    alike = RepairableRBD(
+        repairable.SHAPES["parallel"][1],
+        dict.fromkeys("ab", a_component(fails, mended)),
+    )
+    both = (3 * fails + mended) / (2 * fails**2)
+    yield Answer(
+        SAID + "mean_time_to_first_failure",
+        lambda: alike.mean_time_to_first_failure(state=state),
+        0.9 * 0.7 * both + (0.9 * 0.3 + 0.1 * 0.7) * (both - 1 / (2 * fails)),
+    )
 
 
 @problem("closed form: each unit up or down, but for the days it is shut")
@@ -1448,6 +1460,32 @@ def the_queue_for_a_crew():
     )
     for diagram in (called["a crew called out"], shocked):
         yield from shared.compared(diagram, [10, 100, 1000])
+    # Three failed by one shock are one call, at its fee, and so are the
+    # last two of them: a crew for the first, the other for the second.
+    fails, mended, shock, fee = 1 / 3000, 1 / 60, 0.002, 100.0
+    rbd = RepairableRBD(
+        list(itertools.pairwise(["s", *"abc", "t"])),
+        dict.fromkeys("abc", a_component(fails, mended)),
+        repair_crews=1,
+        call_out={"when_waiting": 1, "fee": fee},
+        ccf_groups=[CCFGroup(list("abc"), Shocks(shock, 1.0))],
+    )
+
+    def moves(down):
+        """By how many are down: the crew called out is there while two
+        are, or three."""
+        if down < 3:
+            calls = float(down == 1)
+            yield (3 - down) * fails, down + 1, {"calls": calls}
+            yield shock, 3, {"calls": float(down < 2)}
+        if down:
+            yield min(down, 2) * mended, down - 1, {}
+
+    yield Answer(
+        SAID + "expected_cost_rate",
+        rbd.expected_cost_rate,
+        fee * Chain({0: 1.0}, moves).long_run()["calls"],
+    )
 
 
 @problem(HOW + "; each loop of the simulation by its own standard error")
