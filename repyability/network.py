@@ -1257,7 +1257,9 @@ class Network:
         if self.is_fixed:
             raise Refused(
                 "The reliability does not vary with time (every model is a "
-                "fixed probability): the time to a reliability is undefined."
+                "fixed probability): the time to a reliability is "
+                "undefined. Give the elements that fail with time a "
+                "lifetime model."
             )
 
     def _require_lifetimes(self, what: str) -> None:
@@ -1272,7 +1274,8 @@ class Network:
             raise Refused(
                 "The reliability does not vary with time (every model is a "
                 f"fixed probability): the network has no lifetimes, so no "
-                f"{what}."
+                f"{what}. Give the elements that fail with time a lifetime "
+                "model."
             )
 
     def _require_failures(self) -> None:
@@ -3327,7 +3330,9 @@ class Network:
                     "Common random numbers need every element's draws to be "
                     "replayable from uniforms (surpyval parametric "
                     "distributions and the composite models built from "
-                    f"them); those of {name!r} are not."
+                    f"them); those of {name!r} are not. Give it such a "
+                    "model, or compare the networks exactly "
+                    "(method='exact')."
                 )
 
     def _lifetimes(

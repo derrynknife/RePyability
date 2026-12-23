@@ -682,7 +682,9 @@ class FaultTree:
             raise NotImplementedError(
                 "NOT gates and dynamic gates (PAND, SPARE, SEQ) in one tree "
                 "are not supported: a NOT gate over an order of failures has "
-                "no agreed meaning over time."
+                "no agreed meaning over time. RePyability has no other way "
+                "to such a tree yet; parts of it that share no event can "
+                "each be a tree of its own."
             )
         self._dynamic: Optional[Any] = None
         self._structures: Dict[Hashable, Any] = {}
@@ -699,7 +701,15 @@ class FaultTree:
             raise NotImplementedError(
                 "Common-cause groups are supported in static trees of OR, "
                 "AND and VOTE gates only, not with "
-                + ("dynamic gates." if self.is_dynamic else "NOT gates.")
+                + ("dynamic" if self.is_dynamic else "NOT")
+                + " gates. Write each shared cause as a basic event of its "
+                "own, in an OR gate with each member it fails"
+                + (
+                    " (method='simulate' takes a PAND gate over such "
+                    "gates)."
+                    if self.is_dynamic
+                    else "."
+                )
             )
         self._ccf_warned: set = set()
         self._repaired: Any = None
@@ -1064,17 +1074,22 @@ class FaultTree:
             raise NotImplementedError(
                 f"{name}() needs a time to the top event, which a tree with "
                 "NOT gates (non-coherent) does not have: the top event can "
-                "stop occurring once an event below a NOT gate occurs."
+                "stop occurring once an event below a NOT gate occurs. "
+                "top_event_probability(t) gives the probability that it is "
+                "in effect at t."
             )
         if name in _NEEDS_A_DIAGRAM:
             raise NotImplementedError(
                 f"{name}() works through the tree's block diagram "
-                "(to_rbd), which cannot hold a NOT gate."
+                "(to_rbd), which cannot hold a NOT gate. "
+                "top_event_probability(t), birnbaum_importance(t) and "
+                "tornado(t) work from the tree itself."
             )
         if name == "parameter_sensitivity":
             raise NotImplementedError(
                 "parameter_sensitivity() is not available for a tree with "
-                "NOT gates yet."
+                "NOT gates yet: tornado(t) moves each parameter in turn, "
+                "and birnbaum_importance(t) gives each event's part."
             )
         raise NotImplementedError(
             f"{name}() assumes a coherent tree, where an event occurring "
@@ -1112,8 +1127,8 @@ class FaultTree:
                 f"{name}() is not available for a tree with NOT gates: the "
                 "top event of a non-coherent tree can also occur when an "
                 "event is repaired, which needs each event's repair "
-                "intensity too. point_unavailability and "
-                "mean_unavailability are exact for it."
+                "intensity too. Ask for point_unavailability or "
+                "mean_unavailability, which are exact for it."
             )
         self._refuse_unrepaired(name)
         if name == "availability":
@@ -1313,7 +1328,8 @@ class FaultTree:
             raise Refused(
                 "The top event probability does not vary with time (every "
                 "event is a fixed probability); the time to a reliability "
-                "is undefined."
+                "is undefined. Give the events that fail with time a "
+                "lifetime model."
             )
 
     def _require_varying_lifetimes(
@@ -1325,7 +1341,8 @@ class FaultTree:
         if self.is_fixed:
             raise Refused(
                 "The top event probability does not vary with time (every "
-                f"event is a fixed probability): the system has no {what}."
+                f"event is a fixed probability): the system has no {what}. "
+                "Give the events that fail with time a lifetime model."
             )
 
     def _require_failures(self) -> None:
@@ -6413,7 +6430,9 @@ def _without_fdep(given: Dict[Hashable, _Gate], events) -> dict:
                 f"{gate.kind.upper()} gate {name!r}: an event an FDEP gate "
                 f"forces ({sorted(map(str, set(held) & set(triggers)))}) as a "
                 + ("spare" if gate.kind == "spare" else "member of a sequence")
-                + " is not supported."
+                + " is not supported, and RePyability has no other way to it "
+                "yet. A trigger that fails every unit of the gate can go "
+                "above it instead: an OR gate of the trigger and the gate."
             )
 
     def place(x):

@@ -515,7 +515,8 @@ def _ccf_model(group) -> Tuple[str, List[Tuple[int, float]]]:
     raise NotImplementedError(
         f"{where}: its model {model!r} has no common-cause model in the "
         "format, which has the beta-factor, MGL and alpha-factor models "
-        "splitting a probability (BetaFactor, MGL and AlphaFactor here)."
+        "splitting a probability (BetaFactor, MGL and AlphaFactor here): "
+        "give the group one of those, or export the tree without it."
     )
 
 
@@ -573,7 +574,8 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
         raise NotImplementedError(
             "The Open-PSA Model Exchange Format has no dynamic gates, and "
             f"this tree has {', '.join(kinds)} gate(s): it cannot be "
-            "exported. (An FDEP gate alone is, as its static equivalent.)"
+            "exported. (An FDEP gate alone is, as its static equivalent.) "
+            "to_json() saves it for RePyability to read."
         )
     if tree.is_repairable and tree.ccf_groups:
         raise NotImplementedError(
