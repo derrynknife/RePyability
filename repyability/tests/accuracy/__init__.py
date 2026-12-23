@@ -33,6 +33,7 @@ FAMILIES = (
     "plan_choices",
     "programmes",
     "repairable",
+    "reviewed_parts",
     "repairable_designs",
     "reviewed_systems",
     "safety_functions",
