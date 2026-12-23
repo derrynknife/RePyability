@@ -47,12 +47,14 @@ from typing import (
     Collection,
     Dict,
     Hashable,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 import numpy as np
@@ -126,8 +128,17 @@ MAX_NODES = 1_000_000
 #: (``METHOD = "paths"``) solves before it refuses.
 MAX_STATES = 200_000
 
+#: About how many values the decision diagram's replay for several times at
+#: once keeps: the times are taken as many at a time as its steps leave room
+#: for, which no value depends on.
+_REPLAYED = 1_000_000
+
 if TYPE_CHECKING:
     from repyability.rbd.results import Lever, TornadoResult
+
+# A value at the end of each phase: numbers, the last of a list an array
+# where it is for several times within its phase (``_cut_short``).
+_AtEnds = Union[np.ndarray, List[Any]]
 
 # The settings a member of a common-cause group may have in a phase.
 _PLAIN = (BlockSetting(), BlockSetting(state="not_needed"))
@@ -271,18 +282,17 @@ def _phase_diagram(
     return slots[root]
 
 
-def _outcomes(
-    plan: tuple, p: Dict[int, float], q: Dict[int, float]
-) -> Tuple[float, float]:
+def _replayed(plan: tuple, p: Dict[int, Any], q: Dict[int, Any]) -> list:
     """The probabilities that the mission of ``plan`` succeeds and that it
     fails, for the segments' survival probabilities ``p`` and their
-    complements ``q`` (by element number), each to its own relative
-    precision: the plan replayed with the terminals of failing and
-    succeeding at 0 and 1, and again with them swapped."""
+    complements ``q`` (by element number; numbers, or arrays of a value
+    for each of several times), each to its own relative precision: the
+    plan replayed with the terminals of failing and succeeding at 0 and 1,
+    and again with them swapped."""
     pivots, actives, inactives, names = _plan_rows(plan)
     works = [p[name] for name in names]
     fails = [q[name] for name in names]
-    success, failure = (
+    return [
         replay(
             pivots,
             actives,
@@ -293,7 +303,14 @@ def _outcomes(
             room(len(pivots), fail, work),
         )
         for fail, work in ((0.0, 1.0), (1.0, 0.0))
-    )
+    ]
+
+
+def _outcomes(
+    plan: tuple, p: Dict[int, float], q: Dict[int, float]
+) -> Tuple[float, float]:
+    """``_replayed`` for one time, as two numbers."""
+    success, failure = _replayed(plan, p, q)
     return float(success), float(failure)
 
 
@@ -947,24 +964,26 @@ class PhasedMission:
 
     @staticmethod
     def _chain(
-        sf: np.ndarray, ff: np.ndarray, guaranteed: Sequence[bool]
-    ) -> Tuple[List[float], List[float]]:
+        sf: _AtEnds, ff: _AtEnds, guaranteed: Sequence[bool]
+    ) -> Tuple[List[Any], List[Any]]:
         """A component's segments' survival probabilities and their
-        complements, from its life's at the phases' ends: the ``k``-th
+        complements, from its life's at the phases' ends (the last may be
+        an array, of times within its phase, ``_cut_short``): the ``k``-th
         survived with ``R(T_k) / R(T_{k-1})``, the first from the mission's
         start (so a unit dead on arrival fails in it), and surely in a
         phase in which it is guaranteed (where it ages but cannot fail) or
         not called on."""
-        p: List[float] = []
-        q: List[float] = []
+        p: List[Any] = []
+        q: List[Any] = []
         before_sf, before_ff = 1.0, 0.0
         for k in range(len(sf)):
             if guaranteed[k]:
                 p.append(1.0)
                 q.append(0.0)
             elif before_sf > 0.0:
-                p.append(min(sf[k] / before_sf, 1.0))
-                q.append(min(max(ff[k] - before_ff, 0.0) / before_sf, 1.0))
+                p.append(np.minimum(sf[k] / before_sf, 1.0))
+                lost = np.maximum(ff[k] - before_ff, 0.0)
+                q.append(np.minimum(lost / before_sf, 1.0))
             else:
                 p.append(0.0)
                 q.append(1.0)
@@ -1001,15 +1020,15 @@ class PhasedMission:
 
     def _segments_of(
         self,
-        raw: Dict[Hashable, Tuple[np.ndarray, np.ndarray]],
+        raw: Mapping[Hashable, Tuple[_AtEnds, _AtEnds]],
         held: Optional[Dict[Hashable, float]] = None,
-    ) -> Tuple[Dict[int, float], Dict[int, float]]:
+    ) -> Tuple[Dict[int, Any], Dict[int, Any]]:
         """``_segments`` from each component's life's probabilities of
         working and of having failed at the ends, ``raw`` (see
-        ``_raw_ends``)."""
+        ``_raw_ends``, and ``_cut_short`` for many times at once)."""
         count = len(self.phases)
-        p: Dict[int, float] = {}
-        q: Dict[int, float] = {}
+        p: Dict[int, Any] = {}
+        q: Dict[int, Any] = {}
         held = held or {}
         for index, (node, (sf, ff)) in enumerate(raw.items()):
             chain = (
@@ -2280,7 +2299,7 @@ class PhasedMission:
             # of the mission's reliability per unit of component i's
             # density, 0 where it cannot fail then.
             out = {node: np.zeros(t.shape) for node in components}
-            for k, (j, raw) in enumerate(self._cut_short(t)):
+            for j, inside, raw in self._cut_short(t):
                 p, q = self._segments_of(raw)
                 pivots, actives, inactives, names = rows[j]
                 _, gradient, reached = value_and_gradient(
@@ -2304,7 +2323,7 @@ class PhasedMission:
                     if guaranteed[node][j] or start <= 0.0:
                         continue
                     # dR/dp_ij, as -dF/dp_ij (the replay is of failing).
-                    out[node][k] = -found.get(i * count + j, 0.0) / start
+                    out[node][inside] = -found.get(i * count + j, 0.0) / start
             return out
 
         t = np.ravel(np.asarray(t, dtype=float))
@@ -2521,34 +2540,35 @@ class PhasedMission:
                 np.asarray(chain.failed, dtype=float),
             )
         works, fails = np.empty(times.size), np.empty(times.size)
-        for k, (j, raw) in enumerate(self._cut_short(np.ravel(times))):
-            works[k], fails[k] = _outcomes(
+        for j, inside, raw in self._cut_short(np.ravel(times)):
+            works[inside], fails[inside] = _replayed(
                 self._plan(j + 1), *self._segments_of(raw)
             )
         return works.reshape(times.shape), fails.reshape(times.shape)
 
-    def _cut_short(self, times: np.ndarray):
-        """For each of ``times`` (a flat array), the phase under way then
-        (the latest to start by then) and each component's life's
-        probabilities of working and of having failed at the ends of the
-        phases before it and at the time (see ``_raw_ends``): each model
-        asked once for every time."""
-        starts, ends = self._starts(), [phase.end for phase in self.phases]
-        whole = self._raw_ends()
-        at = self._raw_ends(times)
-        phases = np.searchsorted(starts, times, side="right") - 1
-        for k, j in enumerate(phases):
-            j = int(j)
-            if times[k] == ends[j]:
-                yield j, {
-                    node: (sf[: j + 1], ff[: j + 1])
-                    for node, (sf, ff) in whole.items()
-                }
-            else:
-                yield j, {
+    def _cut_short(
+        self, times: np.ndarray
+    ) -> Iterator[Tuple[int, np.ndarray, Dict[Hashable, Tuple[list, list]]]]:
+        """``times`` (a flat array) by the phase under way at each (the
+        latest to start by then): the phase, which of the times are in it,
+        and each component's life's probabilities of working and of having
+        failed (see ``_raw_ends``) at the ends of the phases before it (a
+        number each), then at those times (an array). Each model is asked
+        once for every time; a phase with many times and a large decision
+        diagram comes in parts (see ``_REPLAYED``)."""
+        whole, at = self._raw_ends(), self._raw_ends(times)
+        phases = self._phase_of(times)
+        for j in map(int, np.unique(phases)):
+            in_phase = np.flatnonzero(phases == j)
+            most = max(_REPLAYED // (len(self._plan(j + 1)[0]) + 1), 1)
+            for first in range(0, len(in_phase), most):
+                inside = in_phase[first : first + most]
+                # At its end, the phase is whole.
+                ended = times[inside] == self.phases[j].end
+                yield j, inside, {
                     node: (
-                        np.append(sf[:j], at[node][0][k]),
-                        np.append(ff[:j], at[node][1][k]),
+                        [*sf[:j], np.where(ended, sf[j], at[node][0][inside])],
+                        [*ff[:j], np.where(ended, ff[j], at[node][1][inside])],
                     )
                     for node, (sf, ff) in whole.items()
                 }
@@ -3667,7 +3687,7 @@ class PhasedMission:
 
             def at(value, lever=lever):
                 try:
-                    changed = PhasedMission._from_args(lever.build(value))
+                    changed = self._from_args(lever.build(value))
                 except (ValueError, TypeError):
                     return None
                 found = changed._exact(len(changed.phases))

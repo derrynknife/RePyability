@@ -18,6 +18,7 @@ from repyability import (
     PerfectReliability,
     PhasedMission,
 )
+from repyability.rbd import phased_mission
 
 RATE = 1 / 200.0
 ENGINE = surv.Exponential.from_params([RATE])
@@ -67,6 +68,24 @@ def test_the_reliability_over_time_is_the_use_case_s():
     mission = twin()
     got = mission.reliability_over_time([0.5, 20.5, 21.0])
     np.testing.assert_allclose(got, [0.995012, 0.814647, 0.810584], atol=5e-7)
+
+
+def test_many_times_at_once_are_each_time_alone(monkeypatch):
+    # The decision diagram is replayed for a phase's times together, in
+    # parts where it is large, and neither changes a value: the phases'
+    # starts and ends, which belong to the phase starting then, included.
+    mission = twin(surv.Weibull.from_params([40.0, 1.7]))
+    times = np.array([21.0, 0.0, 0.5, 3.25, 20.5, 20.499, 0.25, 11.0])
+    over, density = mission.reliability_over_time(times), mission.df(times)
+    alone = [mission.reliability_over_time(float(t)) for t in times]
+    np.testing.assert_allclose(over, alone, rtol=1e-14)
+    np.testing.assert_allclose(
+        density, [mission.df(float(t)) for t in times], rtol=1e-14
+    )
+    assert over[0] == mission.reliability()
+    monkeypatch.setattr(phased_mission, "_REPLAYED", 1)
+    np.testing.assert_array_equal(mission.reliability_over_time(times), over)
+    np.testing.assert_array_equal(mission.df(times), density)
 
 
 @pytest.mark.parametrize("t", [0.0, 0.25, 0.5, 10.0, 20.0, 20.5, 20.75, 21.0])
