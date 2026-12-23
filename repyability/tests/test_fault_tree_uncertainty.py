@@ -26,6 +26,7 @@ from repyability import (
     NonRepairableRBD,
     error_factor,
 )
+from repyability.fault_tree import LEVELS_VERSION
 
 Z95 = st.norm.ppf(0.95)
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
@@ -534,7 +535,7 @@ def test_a_tree_without_uncertainty_saves_as_it_did():
 
 def test_a_later_version_is_refused():
     saved = FaultTree(TWO, PUMPS, uncertainty=SHARED).to_dict()
-    for version in (3, "2"):
+    for version in (LEVELS_VERSION + 1, "2"):
         with pytest.raises(ValueError, match="saved by a later version"):
             FaultTree.from_dict({**saved, "version": version})
 
