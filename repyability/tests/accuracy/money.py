@@ -11,6 +11,7 @@ discount rate, which weighs whatever is counted at a time ``t`` by
 
 import copy
 import functools
+import itertools
 import math
 from dataclasses import dataclass, replace
 from typing import Dict
@@ -32,9 +33,10 @@ from repyability.tests.accuracy.lives import (
     a_life,
     few_digits,
     halved,
+    least,
     replacements,
 )
-from repyability.tests.accuracy.parts import a_rate, eac, prices
+from repyability.tests.accuracy.parts import a_rate, ahead, eac, prices
 from repyability.tests.accuracy.repairable import SHAPES, a_time
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
@@ -295,6 +297,96 @@ def what_a_plan_saves(rng):
             value,
             size,
         )
+
+
+@drawn(
+    "each unit's renewal cycle, over all ages, and every state of the system"
+)
+def when_to_replace_each(rng):
+    """The ages to replace a system's units at, chosen together: for the
+    least cost a unit of time, the system's time down among it."""
+    fits = [name for name, shape in SHAPES.items() if len(shape[0]) < 3]
+    names, wired, votes = SHAPES[str(rng.choice(fits))]
+    system = System(dict.fromkeys(names), wired, votes)
+    mean, nodes, units = float(1000 * 10 ** rng.uniform(-1, 2)), {}, []
+    for name in names:
+        wears = bool(rng.random() < 0.7)
+        own = mean * float(10 ** rng.uniform(-0.3, 0.3))
+        life = a_life(rng, own, wears, shares=False)
+        mends, swaps = own * 10 ** rng.uniform(-4, -1, 2)
+        planned, unplanned = prices(rng)
+        units.append((life, mends, swaps, planned, unplanned))
+        nodes[name] = {
+            "reliability": life.model(),
+            "repairability": surv.Exponential.from_params([1 / mends]),
+            "replace_cost": unplanned,
+            "preventive": {
+                "interval": own,
+                "duration": surv.Exponential.from_params([1 / swaps]),
+                "cost": planned,
+            },
+        }
+    dearest = max(unit[-1] for unit in units)
+    lost = dearest / mean * float(10 ** rng.uniform(-1, 3))
+    rbd = RepairableRBD(wired, nodes, k=votes, downtime_cost_rate=lost)
+
+    def shares(unit, lasting, served) -> tuple:
+        """Its cost a unit of time and the share of the time it is up."""
+        _, mends, swaps, planned, unplanned = unit
+        length = served + mends * (1 - lasting) + swaps * lasting
+        cost = planned * lasting + unplanned * (1 - lasting)
+        return cost / length, served / length
+
+    def at(unit, age) -> tuple:
+        age = min(age, unit[0].ends)
+        return shares(unit, unit[0].lasts(age), unit[0].time_to(age))
+
+    def whole(each) -> tuple:
+        """The system's cost a unit of time, and its share of time up."""
+        up = 0.0
+        for state in itertools.product((True, False), repeat=len(names)):
+            if system.works({n for n, works in zip(names, state) if works}):
+                chances = (u if s else 1 - u for s, (_, u) in zip(state, each))
+                up = up + math.prod(chances)
+        return sum(cost for cost, _ in each) + lost * (1 - up), up
+
+    # Every pair of ages closely spaced, then each closed in on in turn.
+    tried = [ahead(unit[0], 0.0) for unit in units]
+    grids = np.ix_(*(times for times, *_ in tried))
+    each = [
+        shares(
+            unit,
+            np.interp(grid, times, lasting),
+            np.interp(grid, times, served),
+        )
+        for unit, grid, (times, lasting, _, served) in zip(units, grids, tried)
+    ]
+    costs = whole(each)[0]
+    places = np.unravel_index(np.argmin(costs), costs.shape)
+    best = [float(times[i]) for i, (times, *_) in zip(places, tried)]
+    for i in 2 * list(range(len(units))):
+        others = [at(unit, age) for unit, age in zip(units, best)]
+
+        def cost(age, i=i, others=others):
+            return whole([*others[:i], at(units[i], age), *others[i + 1 :]])[0]
+
+        best[i], fewest = least(
+            cost, best[i] / 1.1, best[i] * 1.1, points=5, thirds=30
+        )
+    plan = functools.cache(rbd.optimal_replacement_intervals)
+
+    def chosen() -> tuple:
+        ages = plan().intervals
+        return whole([at(u, ages[n]) for n, u in zip(names, units)])
+
+    said = "RepairableRBD.optimal_replacement_intervals "
+    yield Answer(said + "cost", lambda: chosen()[0], fewest)
+    # What it says of its own choice (which is worked out on being asked).
+    yield Answer(
+        said + "cost_rate and availability",
+        lambda: np.divide([plan().cost_rate, plan().availability], chosen()),
+        1.0,
+    )
 
 
 @drawn(HOW)
