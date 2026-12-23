@@ -14,6 +14,8 @@ FAMILIES = (
     "by_age",
     "nonrepairable",
     "repairable",
+    "shared",
+    "system_results",
 )
 
 
