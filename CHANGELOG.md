@@ -340,7 +340,10 @@ release between minors that only adds (0.19.1).
   - `spares_demand(720.0)`: the units of each part used by period if every
     mission is flown, after failures and by scheduled replacements, with a
     90% range and the chance of each number (`ProgrammeSpares`). Worked out
-    exactly, from each component's age and its own running time.
+    exactly, from each component's age and its own running time. It is
+    refused, naming `simulate`, where the parts used turn on more than that:
+    a block on standby, a hidden failure that waits for a check, or a check
+    between two missions that may find a new unit dead on arrival.
   - `simulate(720.0, seed=1)`: the missions flown, completed, aborted and
     lost by period, the share of the time a member is fit to fly or waits
     for a spare, and the parts used, each with its standard error
@@ -369,6 +372,39 @@ release between minors that only adds (0.19.1).
   side, each with its mean up and down times and the definition it follows
   (MIL-HDBK-338B, section 10.4, and DoD 3235.1-H). The results are
   `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes`.
+- **Dynamic gates over repaired events (UC-160, UC-161).** A `FaultTree`'s
+  `"pand"`, `"spare"` and `"seq"` gates take repaired events, which were
+  refused: a standby pump that keeps the water flowing while the duty pump is
+  repaired, one standby shared by two pumps, a protection that only helps if
+  it was working when the hazard came. The guide states what a repair does to
+  each gate, beside the published rules. With exponential lives and repairs
+  (or instant ones) and fixed probabilities, `point_unavailability`,
+  `failure_frequency`, `vesely_rate`, `expected_failures`,
+  `mean_unavailability`, `system_failure_frequency` and `gate_probabilities`
+  are exact: the events under the smallest independent part of the tree are
+  followed as a Markov chain, one event of the static tree above. Two pumps of
+  1,000 hours' mean life and 50 hours' repair, the standby cold, are both down
+  0.1189% of the time. A chain of more than 15,000 states is refused.
+- **Repair crews in a fault tree (UC-162).** `FaultTree(repair_crews=1)` limits
+  how many events are under repair at once, in a static tree or a dynamic one;
+  a failed event waits by its spec's `"priority"`, the highest first, then in
+  the order they failed, as a `RepairableRBD`'s components do. Exact for
+  exponential lives and repairs. The measures that take the events as
+  independent (importance, cut sets' probabilities) refuse once events wait.
+  Such a tree is saved as version 3 of the form, which an earlier release
+  refuses.
+- **`FaultTree.availability(t)` (UC-163)**: a tree of repaired events, static
+  or dynamic, played out over a window for lives and repairs of any shape,
+  with a diagram's `AvailabilityResult`. Where dynamic gates or repair crews
+  make the events depend on each other, `top_event_probability` and
+  `gate_probabilities` take `method="simulate"` too.
+- A repairable `MarkovComponent` can be an event of a static `FaultTree`, down
+  in its failed states and restored by its own transitions.
+- **A planned replacement that has been moved, in a component's state.**
+  `NodeState(due_in=)` is the time from now to a component's next planned
+  replacement, at an age or on block dates, where that is not when its policy
+  has it (`inf` for never; on block dates also the times of the next few).
+  Every method that takes a state takes it.
 
 ### Changed
 
@@ -1019,6 +1055,46 @@ release between minors that only adds (0.19.1).
   half the parts dead on arrival and one changed every Saturday on a plant that
   runs from Monday to Friday, the failures by month were 3, 4, 5 and 4 where 4
   parts are put in each month, and the year's present value was 1.9% low.
+- **A dynamic gate's probability of not having occurred, late on.** `sf` of a
+  tree with a SPARE, SEQ or PAND gate that is worked out (not simulated) was
+  one less the probability of having occurred, which rounds: for two pumps of
+  1,000 hours' mean life, the second a cold spare, it gave 8.9e-16 at 40,000
+  hours, where it is 1.7e-16, and still 8.9e-16 at 50,000, where it is
+  9.8e-21; three such units in sequence gave 4.6e-15 at 40,000 hours, where it
+  is 3.6e-15. It is now worked out beside `ff`, to about 1 in 10^8 of itself.
+  Values above about 1e-11 were right.
+- **A cold spare that is dead on arrival, in a tree of which nothing is
+  repaired** (where gates share the spare, so that the tree is simulated). It
+  counted as failed from the start, not from when it is switched in. For a
+  duty pump and a cold standby of 1,000 hours' mean life, one standby in ten
+  dead on arrival, a PAND gate over the pump and then the standby, which
+  occurs whenever both have failed, had a chance of 0.2385 by 1,000 hours; it
+  is 0.3010, that of the SPARE gate. And where the units of several gates fail
+  at one instant, the first gate had a second spare, its first being dead,
+  before the others had one: two lines whose pumps stop with their power
+  supply, with two such standbys between them, had chances of 0.156 and 0.190
+  of no pump by 500 hours; both are 0.172. Trees whose spares cannot be dead
+  on arrival draw the same times as before.
+- **A simulation from a state part way through a calendar** (`NodeState`'s
+  `since_scheduled`) could do one planned replacement on block dates, or one
+  test, twice: its date, worked out in two ways, differed in the last digit.
+  Of 300 calendars drawn, 11 had one replacement too many in five and a half
+  intervals (every 505.8 hours, 434.3 hours since the last: 7 replacements by
+  2,781.9 hours, where there are 6). The exact methods were right.
+- **What replacements done late cost in the long run**
+  (`NonRepairable.slack_effect(...).mean_cost_rate_late`) is the mean cost
+  of a cycle over its mean length, each replacement late by a time of its
+  own, any up to the slack as likely. It was the mean of the cost rates at
+  each lateness, which counts a short cycle as much as a long one, so it
+  was too high, by more the longer the slack is against the interval: a
+  bearing (Weibull 365 days, shape 2; 150 planned, 400 at a failure) due at
+  100 days and up to 200 days late costs 1.2172 a day, not 1.2524 (2.9%
+  too much).
+- A phased mission's simulation took a spare that was started in a phase that
+  calls on it 0 times (`demands`) to have run there, so that one dead on
+  arrival (`f0`) failed in a later phase that was the first to use it even
+  where that phase guarantees it. A phase that does not use a block leaves it
+  as new as it was, on standby or not.
 
 ## [0.22] - 2026-12-23
 
