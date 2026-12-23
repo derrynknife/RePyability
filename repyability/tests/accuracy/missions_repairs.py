@@ -339,8 +339,9 @@ class Followed:
     lost_time: float
 
 
-def compared(mission: Mission, steps, blocks=()):
-    """What RePyability says of a mission, beside every state followed."""
+def compared(mission: Mission, steps, b: str):
+    """What RePyability says of a mission, and of the block ``b`` in it,
+    beside every state followed."""
     package = mission.package()
     names = [f"phase {j}" for j in range(len(mission.phases))]
     length = sum(phase.steps for phase in mission.phases)
@@ -375,31 +376,26 @@ def compared(mission: Mission, steps, blocks=()):
         package.mean_time_to_failure,
         length * mission.step - right.lost_time / lost,
     )
-    for b in blocks:
-        never = mission.holding(b, works=True).follow([length])
-        gone = mission.holding(b, works=False).follow([length])
-        yield Answer(
-            "PhasedMission.birnbaum_importance",
-            lambda: package.birnbaum_importance()[b],
-            gone.lost[-1] - never.lost[-1],
-        )
-        # A fall from one probability to another is measured by the first.
-        yield Answer(
-            "PhasedMission.failure_drivers",
-            lambda: in_phases(package.failure_drivers().falls[b]),
-            np.subtract(right.in_phase, never.in_phase),
-            size=right.in_phase,
-        )
+    never = mission.holding(b, works=True).follow([length])
+    gone = mission.holding(b, works=False).follow([length])
+    yield Answer(
+        "PhasedMission.birnbaum_importance",
+        lambda: package.birnbaum_importance()[b],
+        gone.lost[-1] - never.lost[-1],
+    )
+    # A fall from one probability to another is measured by the first.
+    yield Answer(
+        "PhasedMission.failure_drivers",
+        lambda: in_phases(package.failure_drivers().falls[b]),
+        np.subtract(right.in_phase, never.in_phase),
+        size=right.in_phase,
+    )
 
 
-@drawn(HOW)
-def standby_and_repair(rng):
-    """Up to four blocks of steady lives through up to three phases, each
-    setting which stand by, how (warm, or that may not start), which
-    cannot fail and which are not needed; most of the blocks repaired, in
-    times from a hundred-thousandth of their mean life up to all of it,
-    over missions of up to a hundred mean lives, a mission long for its
-    repairs left out (it is as well settled as a shorter one)."""
+def steady(rng) -> Tuple[Mission, np.ndarray]:
+    """A mission of blocks of steady lives, any of them standing by or
+    repaired, drawn from the range, and steps to see it at: what
+    ``standby_and_repair`` says."""
     shape = rng.choice(list(SHAPES))
     blocks = SHAPES[shape][0]
     share = np.exp(rng.uniform(np.log(1e-5), 0))
@@ -440,8 +436,19 @@ def standby_and_repair(rng):
     longest = min(100.0, 400 * share)
     lasts = 1000 * np.exp(rng.uniform(np.log(1e-3 * longest), np.log(longest)))
     mission = Mission(shape, lives, repairs, phases, lasts / length)
-    steps = np.unique(rng.integers(0, length, 6))
-    yield from compared(mission, steps, [str(rng.choice(list(blocks)))])
+    return mission, np.unique(rng.integers(0, length, 6))
+
+
+@drawn(HOW)
+def standby_and_repair(rng):
+    """Up to four blocks of steady lives through up to three phases, each
+    setting which stand by, how (warm, or that may not start), which
+    cannot fail and which are not needed; most of the blocks repaired, in
+    times from a hundred-thousandth of their mean life up to all of it,
+    over missions of up to a hundred mean lives, a mission long for its
+    repairs left out (it is as well settled as a shorter one)."""
+    mission, steps = steady(rng)
+    yield from compared(mission, steps, str(rng.choice(list(mission.blocks))))
 
 
 @drawn(HOW)

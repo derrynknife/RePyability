@@ -13,6 +13,7 @@ FAMILIES = (
     "nonrepairable",
     "repairable",
     "missions_repairs",
+    "missions_ranges",
 )
 
 
