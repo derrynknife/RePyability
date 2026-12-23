@@ -1321,7 +1321,15 @@ def hidden(
     time, one copy of each, its tests and repairs taking them (see
     ``_Timed``)."""
     group = OverTime.hidden(
-        model, members, rate, coverage, tests, period, timings, counts=counts
+        model,
+        members,
+        rate,
+        coverage,
+        tests,
+        period,
+        timings,
+        Start(stationary=True),
+        counts,
     )
     return GroupStates(group.members, group.down, group.long_run(times))
 
