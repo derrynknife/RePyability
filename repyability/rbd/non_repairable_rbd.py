@@ -45,7 +45,7 @@ from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from . import _ccf_modules
 from . import _montecarlo as montecarlo
-from . import _paired, _sensitivity
+from . import _paired, _sensitivity, _slopes
 from . import capacity as _capacity
 from . import redundancy_allocation
 from ._bayesian_life import PosteriorPredictive, as_life
@@ -64,12 +64,10 @@ from ._measures import (
     rate_parts,
 )
 from ._model_utils import (
-    MODEL_ERRORS,
     always_works,
     hazard_ratio,
     is_fixed_probability,
     is_mixture,
-    lever_spec,
     lfp_p,
     model_mean,
     parametric_spec,
@@ -84,9 +82,9 @@ from .ccf import (
     Shocks,
     as_groups,
     checked_groups,
+    shock_outcomes,
+    validity_warning,
 )
-from .ccf import parameters as ccf_parameters
-from .ccf import shock_outcomes, validity_warning
 from .ccf import with_parameters as with_ccf_parameters
 from .degrading_node import DegradingNode
 from .helper_classes import (
@@ -284,115 +282,6 @@ def _times(obj, x) -> tuple:
             )
     scalar_in = np.ndim(x) == 0
     return np.atleast_1d(real_array(x, "x")), scalar_in
-
-
-def _dsf_dparam(spec, j, x_arr, rel_step) -> np.ndarray:
-    """Partial derivative of a model's ``sf`` at ``x_arr`` with respect to
-    its ``j``-th parameter (``spec``, a ``parametric_spec``), by finite
-    difference.
-
-    ``spec.build`` rebuilds the model with a perturbed parameter (its
-    offset kept as it is), so this works for any surpyval parametric
-    distribution without hard-coding per-distribution derivative formulae.
-    A central difference is used where both perturbations are valid; if one
-    perturbation falls outside a parameter's admissible range (e.g. a
-    probability leaving ``[0, 1]``) it falls back to a one-sided difference
-    about the unperturbed value.
-    """
-    theta = spec.params[j]
-    h = rel_step * abs(theta) if theta != 0.0 else rel_step
-
-    def perturbed(delta):
-        trial = list(spec.params)
-        trial[j] = theta + delta
-        try:
-            return np.asarray(spec.build(trial).sf(x_arr), dtype=float)
-        except MODEL_ERRORS:
-            return None
-
-    up = perturbed(h)
-    down = perturbed(-h)
-    if up is not None and down is not None:
-        return (up - down) / (2.0 * h)
-    # A perturbation hit a parameter bound; fall back to a one-sided
-    # difference about the unperturbed value.
-    base = np.asarray(spec.build(spec.params).sf(x_arr), dtype=float)
-    if up is not None:
-        return (up - base) / h
-    if down is not None:
-        return (base - down) / h
-    return np.full(x_arr.shape, np.nan)
-
-
-def _system_difference(at, theta, rel_step, base) -> np.ndarray:
-    """The derivative of the system reliability in a parameter at
-    ``theta``, by a central difference: ``at(value)`` gives the system's
-    probabilities of working and of failing with the parameter at
-    ``value`` (None where that is not a valid value), and ``base`` at
-    ``theta``. The difference is of the probability of failing where it is
-    the smaller (it keeps its precision), negated, else of working; it is
-    one-sided where one side is not valid, and nan where neither is."""
-    h = rel_step * abs(theta) if theta != 0.0 else rel_step
-    up, down = at(theta + h), at(theta - h)
-    works, fails = base
-    if up is not None and down is not None:
-        d_works = (up[0] - down[0]) / (2.0 * h)
-        d_fails = (up[1] - down[1]) / (2.0 * h)
-    elif up is not None:
-        d_works, d_fails = (up[0] - works) / h, (up[1] - fails) / h
-    elif down is not None:
-        d_works, d_fails = (works - down[0]) / h, (fails - down[1]) / h
-    else:
-        return np.full(np.shape(works), np.nan)
-    return np.where(fails <= works, -d_fails, d_works)
-
-
-def ccf_group_sensitivity(
-    system, group, spec, x: np.ndarray, rel_step: float
-) -> Dict[str, np.ndarray]:
-    """The sensitivities of a system's reliability at ``x`` to a
-    common-cause group's parameters (see
-    ``NonRepairableRBD.parameter_sensitivity``): its members' model's
-    (``spec``, their one model's ``lever_spec``; None for none), each
-    moved for every member at once, and its common-cause model's, named
-    ``ccf_beta``, ``ccf_gamma``, ..., each by a central difference of the
-    system's probabilities with the groups (see ``_system_difference``).
-    ``system(members=None, model=None)`` gives the probabilities that the
-    system works and that it fails, with the members' probabilities of
-    working and of failing at ``members``, or the group's model replaced by
-    ``model``."""
-    base = system()
-    out: Dict[str, np.ndarray] = {}
-    if spec is not None:
-        for j, name in enumerate(spec.names):
-
-            def at_param(value, j=j):
-                trial = list(spec.params)
-                trial[j] = value
-                try:
-                    model = spec.build(trial)
-                    works = np.asarray(model.sf(x), dtype=float)
-                    fails = np.asarray(model.ff(x), dtype=float)
-                except MODEL_ERRORS:
-                    return None
-                return system(members=(works, fails))
-
-            out[name] = _system_difference(
-                at_param, spec.params[j], rel_step, base
-            )
-    for name, value in ccf_parameters(group.model).items():
-
-        def at_letter(value, name=name):
-            try:
-                model = with_ccf_parameters(group.model, {name: value})
-            except ValueError:
-                return None
-            return system(model=model)
-
-        out[f"ccf_{name}"] = _system_difference(
-            at_letter, value, rel_step, base
-        )
-    return out
 
 
 def _check_joint_state(node, model, state: NodeState) -> None:
@@ -1073,14 +962,12 @@ class NonRepairableRBD(RBD):
         return np.atleast_1d(up), np.atleast_1d(down)
 
     def _ccf_group_sensitivity(
-        self, group, x, working_nodes, broken_nodes, rel_step
+        self, group, x, working_nodes, broken_nodes, first
     ) -> Dict[str, np.ndarray]:
         """The sensitivities of the system reliability at ``x`` to a
-        common-cause group's parameters (see ``parameter_sensitivity``):
-        its members' model's, each moved for every member at once (they
-        carry one model), and its common-cause model's, named ``ccf_beta``,
-        ``ccf_gamma``, ..., each by a central difference of the system's
-        probabilities with the groups (see ``ccf_group_sensitivity``)."""
+        common-cause group's parameters, its members' one model's and its
+        own (see ``parameter_sensitivity``), by ``_sensitivity``'s
+        ``_group_slopes``."""
         p, q = self._importance_inputs(x, working_nodes, broken_nodes)
         groups = list(self.ccf_groups)
         index = next(i for i, g in enumerate(groups) if g is group)
@@ -1099,12 +986,12 @@ class NonRepairableRBD(RBD):
                 given, failing, working_nodes, broken_nodes, trial
             )
 
-        return ccf_group_sensitivity(
+        return _sensitivity._group_slopes(
             system,
             group,
-            lever_spec(self.reliabilities[group.members[0]]),
-            x,
-            rel_step,
+            self.reliabilities[group.members[0]],
+            lambda model: _sensitivity._outcomes(group.members, model, x),
+            first,
         )
 
     def _ccf_measure(
@@ -8494,7 +8381,7 @@ class NonRepairableRBD(RBD):
         x: Optional[ArrayLike] = None,
         working_nodes: Optional[Collection[Hashable]] = None,
         broken_nodes: Optional[Collection[Hashable]] = None,
-        rel_step: float = 1e-5,
+        rel_step: Optional[float] = None,
     ) -> Dict[Any, Dict[str, Union[float, np.ndarray]]]:
         """Sensitivity of system reliability to each node's parameters.
 
@@ -8510,15 +8397,16 @@ class NonRepairableRBD(RBD):
         system reliability moves per unit change in that node's reliability)
         and ``d sf_i / d theta`` is how much the node's reliability moves per
         unit change in the parameter. The parameter derivative is taken
-        numerically by a central finite difference with step
-        ``rel_step * |theta|`` (``rel_step`` if ``theta`` is 0), rebuilding
-        the distribution with ``from_params``, so it applies to any
-        parametric surpyval model without per-distribution formulae. If one
-        perturbation is not a valid parameter value (e.g. a probability
-        leaving [0, 1]) a one-sided difference is used; if neither is, the
-        result is nan. It answers "which fitted parameter, if it were a
-        little different, would move system reliability the most" -- e.g.
-        to target data collection or to gauge the impact of estimation
+        numerically, rebuilding the distribution with ``from_params``, so it
+        applies to any parametric surpyval model without per-distribution
+        formulae: differences of the node's probability of failing, or of
+        working where that is the smaller, over smaller and smaller changes
+        of the parameter, to no change, until they agree to 0.1% or better
+        (one-sided at the end of the parameter's range, such as a probability
+        of 1). Where they do not it is nan, with a warning that names the
+        parameter and the time. It answers "which fitted parameter, if it
+        were a little different, would move system reliability the most" --
+        e.g. to target data collection or to gauge the impact of estimation
         uncertainty.
 
         Only nodes with reconstructable surpyval distribution parameters
@@ -8541,11 +8429,9 @@ class NonRepairableRBD(RBD):
         the group's common-cause model, named ``"ccf_beta"`` (and for an
         [`MGL`][repyability.MGL] model ``"ccf_gamma"``, ``"ccf_delta"``,
         ..., and for an [`AlphaFactor`][repyability.AlphaFactor] model
-        ``"ccf_alpha_2"``, ..., ``alpha_1`` being the remainder), by a
-        central difference in each; a parameter at the edge of
-        ``[0, 1]`` is differenced on its one side. Each difference is of
-        the system's probability of failing where that is the smaller, so
-        a small one keeps its precision.
+        ``"ccf_alpha_2"``, ..., ``alpha_1`` being the remainder), each
+        differenced in the same way, on the system's own probability of
+        failing, or of working where that is the smaller.
 
         Parameters
         ----------
@@ -8557,7 +8443,9 @@ class NonRepairableRBD(RBD):
         broken_nodes : Collection[Hashable], optional
             Nodes to treat as failed (reliability 0), by default none.
         rel_step : float, optional
-            Relative step used for the finite difference, by default ``1e-5``.
+            The first and largest change of each parameter, as a share of
+            its size (its value; 1 for the log of a time, or for one at
+            0), by default 0.01. The slopes do not turn on it.
 
         Returns
         -------
@@ -8572,8 +8460,9 @@ class NonRepairableRBD(RBD):
         Raises
         ------
         ValueError
-            If ``x`` is omitted for a time-varying RBD, or a working/broken
-            node is invalid (as for ``sf``).
+            If ``x`` is omitted for a time-varying RBD, a working/broken
+            node is invalid (as for ``sf``), or ``rel_step`` is not in
+            ``(0, 0.5)``.
         NotImplementedError
             If a common-cause group's member is held working or broken.
 
@@ -8611,59 +8500,43 @@ class NonRepairableRBD(RBD):
         >>> {name: round(v, 4) for name, v in sens[("a", "b")].items()}
         {'p': -0.1804, 'ccf_beta': -0.0454}
         """
-        if x is None:
-            if self.is_fixed:
-                x = 1.0
-            else:
-                raise ValueError(
-                    "x is required: this RBD is time-varying (at least one "
-                    "node model's probability depends on time)."
-                )
-        scalar_in = np.ndim(x) == 0
-        x_arr = np.atleast_1d(np.asarray(x, dtype=float))
-
+        first = _slopes.first_step(rel_step)
+        x_arr, scalar_in = _times(self, x)
         # Birnbaum importance validates the override sets and honours them.
         birnbaum = self.birnbaum_importance(x_arr, working_nodes, broken_nodes)
         forced_working = set(working_nodes or ())
         forced_broken = set(broken_nodes or ())
-        forced = forced_working | forced_broken
-
-        def _out(value) -> Union[float, np.ndarray]:
-            arr = np.asarray(value, dtype=float)
-            return float(arr.reshape(-1)[0]) if scalar_in else arr
-
-        sensitivities: Dict[Any, Dict[str, Union[float, np.ndarray]]] = {}
         group_of = {m: g for g in self.ccf_groups for m in g.members}
+        found: Dict[Any, Dict[str, np.ndarray]] = {}
         for node_name, model in self.reliabilities.items():
             if node_name in group_of:
                 # A group's parameters, under its members together.
                 group = group_of[node_name]
                 if node_name == group.members[0]:
-                    values = self._ccf_group_sensitivity(
-                        group, x_arr, forced_working, forced_broken, rel_step
+                    found[tuple(group.members)] = self._ccf_group_sensitivity(
+                        group, x_arr, forced_working, forced_broken, first
                     )
-                    sensitivities[tuple(group.members)] = {
-                        name: _out(value) for name, value in values.items()
-                    }
                 continue
-            spec = lever_spec(model)
-            if spec is None:
-                # A composite node: no parameters to perturb.
-                continue
-            node_out: Dict[str, Union[float, np.ndarray]] = {}
-            if node_name in forced:
-                # Pinned regardless of its parameters -> zero sensitivity.
-                zero = np.zeros_like(x_arr)
-                for name in spec.names:
-                    node_out[name] = _out(zero)
-                sensitivities[node_name] = node_out
-                continue
-            b_i = np.asarray(birnbaum[node_name], dtype=float)
-            for j, name in enumerate(spec.names):
-                dsf = _dsf_dparam(spec, j, x_arr, rel_step)
-                node_out[name] = _out(b_i * dsf)
-            sensitivities[node_name] = node_out
-        return sensitivities
+            worth = birnbaum.get(node_name, 0.0)
+            if node_name in forced_working | forced_broken:
+                # Held whatever its parameters: they move nothing.
+                worth = 0.0
+
+            def alone(model, node_name=node_name):
+                return _sensitivity._outcomes(node_name, model, x_arr)
+
+            found[node_name] = _sensitivity._element_slopes(
+                worth, model, alone, first
+            )
+        _slopes.warn_undefined(found, x_arr, "x")
+        return {
+            key: {
+                name: float(slope.reshape(-1)[0]) if scalar_in else slope
+                for name, slope in slopes.items()
+            }
+            for key, slopes in found.items()
+            if slopes
+        }
 
     def levers(self) -> List[Lever]:
         """The parameters that ``parameter_sensitivity`` moves, in the order

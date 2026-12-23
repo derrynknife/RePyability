@@ -1138,16 +1138,16 @@ def importance(
 class LeverDerivatives:
     """The derivatives of ``quantity(diagram)`` in the levers of ``rbd``,
     as ``parameter_sensitivity`` gives its own (``get(key)``, a mapping of
-    lever names to derivatives), each worked out when it is asked for, by
-    the central difference ``parameter_sensitivity`` takes on its
-    lever (``_sensitivity._difference``)."""
+    lever names to derivatives), each worked out when it is asked for, as
+    ``parameter_sensitivity`` takes a slope (``_sensitivity._change``), from
+    ``rel_step``, its first step."""
 
-    def __init__(self, rbd, quantity, rel_step: float):
-        from . import _sensitivity
+    def __init__(self, rbd, quantity, rel_step: Optional[float] = None):
+        from . import _sensitivity, _slopes
 
         self._rbd = rbd
         self._quantity = quantity
-        self._rel_step = rel_step
+        self._first = _slopes.first_step(rel_step)
         self._levers: Dict[Any, Dict[str, Any]] = {}
         for lever in _sensitivity._levers_of(rbd):
             self._levers.setdefault(lever.key, {})[lever.name] = lever
@@ -1159,7 +1159,7 @@ class LeverDerivatives:
         return _OneKey(self, self._levers[key])
 
     def derivative(self, lever) -> np.ndarray:
-        from . import _sensitivity
+        from . import _sensitivity, _slopes
 
         def at(value):
             changed = _sensitivity._rebuilt(self._rbd, lever, value)
@@ -1170,7 +1170,9 @@ class LeverDerivatives:
             except (ValueError, NotImplementedError):
                 return None
 
-        return _sensitivity._difference(at, lever, self._rel_step, self._base)
+        slope = _sensitivity._change(at, lever, self._base, self._first)
+        _slopes.warn_undefined({lever.key: {lever.name: slope}})
+        return slope
 
 
 class _OneKey(Mapping):
