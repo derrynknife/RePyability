@@ -528,7 +528,8 @@ def _after_standby(
     end and duration), its clock and the phase's number ``at``: idle, it ages
     at its dormancy until it is started or the phase ends, and has failed
     unseen if that brings its running time to its end; idle throughout and
-    not ageing, it is as new as it was."""
+    not ageing, or in a phase that does not use it, it is as new as it
+    was."""
     start, stop, duration = span
     clock, j = at
     rate = idle.how.dormancy_factor
@@ -545,7 +546,8 @@ def _after_standby(
     if rate > 0.0:
         unseen |= quiet & (idle.since + idle.left / rate <= stop)
     state.unseen[node][:] = unseen
-    state.fresh[node] &= quiet & (rate == 0.0 or not clock.used(j))
+    if clock.used(j):
+        state.fresh[node] &= quiet & (rate == 0.0)
 
 
 def _take_over(
