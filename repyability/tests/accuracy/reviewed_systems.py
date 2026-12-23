@@ -1351,6 +1351,33 @@ def a_queue_for_the_crews(rng):
         )
 
 
+@problem("by hand: one more mission is flown for each spare that is held")
+def as_many_spares_as_it_takes():
+    """A part that every mission uses up and that cannot be ordered: the
+    least number of them on which just so many of 100 missions are flown."""
+    used_up = surv.ExactEventTime.from_params(1.0)
+    flight = PhasedMission(
+        [
+            (
+                "flight",
+                2.0,
+                NonRepairableRBD([("s", "a"), ("a", "t")], {"a": used_up}),
+            )
+        ]
+    )
+    programme = MissionProgramme(
+        flight, 1, [10.0 * n for n in range(100)], lead_time=math.inf
+    )
+    for target, spares in (0.9, 89), (0.505, 50), (0.03, 2):
+        yield Answer(
+            "MissionProgramme.spares_stock stock",
+            lambda target=target: programme.spares_stock(
+                1000.0, flown=target, mc_samples=10, seed=1
+            ).stock["a"],
+            spares,
+        )
+
+
 # Safety functions.
 
 
