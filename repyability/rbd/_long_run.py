@@ -1017,6 +1017,7 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     # renewed there may not age smoothly from it (a Weibull life's
     # survival, say), so the pieces after it close in on it.
     graded: set = set()
+    cells = []
     for node, schedule in rbd._inspection.items():
         life = _requirements._tested_life(rbd, node)
         if life is None:
@@ -1027,26 +1028,19 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
         graded.update(round(float(s) / period, 12) for s in starts)
         # Where its life bends within an interval (a threshold, say).
         bends = (starts[:, None] + life.bends[None, :]).ravel()
-        breaks.update(float(b) for b in np.mod(bends, period))
+        cells.append(np.mod(bends, period))
     edges = np.array(sorted(breaks))
-    points, weights = np.polynomial.legendre.leggauss(16)
-    times, masses = [], []
     for a, b in zip(edges[:-1], edges[1:]):
         pieces = np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
+        cells.append(pieces)
         if round(float(a) / period, 12) in graded:
             width = pieces[1] - pieces[0]
-            pieces = np.concatenate(
-                [
-                    pieces[:1],
-                    a + width * 2.0 ** -np.arange(48.0, 0.0, -1.0),
-                    pieces[1:],
-                ]
-            )
-        for lo, hi in zip(pieces[:-1], pieces[1:]):
-            half = 0.5 * (hi - lo)
-            times.append(lo + half * (points + 1.0))
-            masses.append(half * weights)
-    return np.concatenate(times), np.concatenate(masses) / period
+            cells.append(a + width * 2.0 ** -np.arange(48.0, 0.0, -1.0))
+    points, weights = np.polynomial.legendre.leggauss(16)
+    all_edges = np.unique(np.concatenate(cells))
+    half = 0.5 * np.diff(all_edges)[:, None]
+    times = all_edges[:-1, None] + half * (points + 1.0)
+    return times.ravel(), (half * weights).ravel() / period
 
 
 def _tested_profile(

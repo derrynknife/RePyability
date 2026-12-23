@@ -10,7 +10,14 @@ import math
 import numpy as np
 import pytest
 from scipy import integrate
-from surpyval import Exponential, Gamma, LogNormal, Weibull
+from surpyval import (
+    ExactEventTime,
+    Exponential,
+    Gamma,
+    LogNormal,
+    Uniform,
+    Weibull,
+)
 
 from repyability import NodeState, RepairableRBD
 from repyability.rbd import _hidden_life, _intervals, routes
@@ -200,6 +207,37 @@ def test_a_threshold_is_summed_directly():
     assert list(rough) == [1]
     assert not table[0].any()
     assert not list(_hidden_life.TestedLife(W([200.0, 2.5]), 50.0).smooth()[1])
+
+
+@pytest.mark.parametrize(
+    "model, interval, mean, tests",
+    [
+        # Half the lives end between 20 and the test at 25, half between it
+        # and 30, found at 50: 1.5 tests to a cycle.
+        (Uniform.from_params([20.0, 30.0]), 25.0, 25.0, 1.5),
+        (Uniform.from_params([20.0, 30.0]), 100.0, 25.0, 1.0),
+        # A life that nearly always ends in the last tenth of the interval.
+        (
+            W([5.0, 2.0], gamma=90.0),
+            100.0,
+            90.0 + 5.0 * math.gamma(1.5),
+            1.0 + math.exp(-4.0) + math.exp(-(22.0**2)),
+        ),
+        (E([0.5], gamma=33.0), 100.0, 35.0, 1.0 + math.exp(-33.5)),
+    ],
+)
+def test_lives_within_hard_limits_by_hand(model, interval, mean, tests):
+    """A cycle is so many tests, in which the unit fails once and is up for
+    its mean life: the times its life starts and ends at fall between the
+    tests, and every long-run value is averaged from them."""
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    cycle = tests * interval
+    assert rbd.system_failure_frequency() == pytest.approx(
+        1.0 / cycle, rel=1e-12
+    )
+    assert rbd.mean_unavailability() == pytest.approx(
+        1.0 - mean / cycle, rel=1e-12
+    )
 
 
 def test_the_exponential_case_is_the_closed_form():
@@ -580,6 +618,16 @@ def test_what_stays_simulated():
         NotImplementedError, match=r"units \(0.1\) never fails"
     ):
         lasting.mean_availability()
+    # A life that is a fixed time never settles against its tests.
+    fixed = RepairableRBD(
+        SINGLE, {"a": hidden(ExactEventTime.from_params([20.0]), 50.0)}
+    )
+    for method in ("mean_unavailability", "system_failure_frequency"):
+        with pytest.raises(NotImplementedError, match="is a fixed time"):
+            getattr(fixed, method)()
+        assert fixed.analysis_routes()[method].route == routes.REFUSED
+    with pytest.raises(NotImplementedError, match="is a fixed time"):
+        fixed.point_availability(10.0)
 
 
 def test_the_routes():

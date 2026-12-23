@@ -36,6 +36,7 @@ from repyability.rbd._hidden_tests import TestedUnit
 from repyability.rbd._hidden_tests import check as check_tested
 from repyability.rbd._model_utils import (
     failure_time_scale,
+    has_density,
     is_fixed_probability,
     model_mean,
 )
@@ -861,13 +862,21 @@ def _tested_kind(rbd, node) -> str:
 def _require_tested_exact(rbd, node) -> None:
     """Raise unless a component with hidden failures has exact or
     numerical values (long-run, or over time): with tests and repair in
-    no time, any life (#144); with tests or repairs that take time, or
-    tests that can miss a failure, a surpyval parametric life with a
-    density and repair and test times that end, the tests within the
-    interval (#159)."""
-    if _tested_kind(rbd, node) != "unit":
-        return
+    no time, any life (#144) but a fixed time; with tests or repairs that
+    take time, or tests that can miss a failure, a surpyval parametric
+    life with a density and repair and test times that end, the tests
+    within the interval (#159)."""
+    kind = _tested_kind(rbd, node)
     component = rbd.components[node]
+    if kind == "life" and not has_density(component.reliability):
+        raise NotImplementedError(
+            f"Component {node!r} has hidden failures, and its life is a "
+            "fixed time: the same test finds it failed every time, so its "
+            "values never settle, which their exact values need. Estimate "
+            "them by simulation, with availability() or cost()."
+        )
+    if kind != "unit":
+        return
     inspection = rbd._inspection[node]
     check_tested(
         component.reliability,

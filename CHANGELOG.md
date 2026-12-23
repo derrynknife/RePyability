@@ -139,6 +139,13 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **The long-run failure frequency of a tested part whose life has hard
+  limits**, or nearly always ends in one part of the test interval, was up to
+  4% off: a life spread evenly between 20 and 30 hours, tested every 25 hours,
+  failed 0.02557 times an hour, where 0.02667 is right (1 / 37.5). A part
+  whose life is a fixed time (`ExactEventTime`) is now refused by name for
+  every exact value: its long-run unavailability was given, up to 0.06% off,
+  and its failure frequency refused with surpyval's words on densities.
 - **The values over time of some ordinary tested parts were refused** ("The
   renewals at the tests settle too slowly to add up"): 3 to 4 in 100 of parts
   drawn at random, those whose life nearly always ends before the next test.

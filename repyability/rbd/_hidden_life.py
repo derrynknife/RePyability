@@ -262,13 +262,14 @@ class TestedLife:
 
     @property
     def bends(self) -> np.ndarray:
-        """Where across an interval the terms summed directly (see
-        ``smooth``) may bend, for quadrature to split at: a life with a
-        threshold, say."""
+        """Where across an interval the profile may bend, for quadrature to
+        split at: the unit renewed at the last test, and the terms summed
+        directly (see ``smooth``), of a life with a threshold, say, or one
+        that ends within an interval."""
         _, rough = self.smooth()
-        if not len(rough):
-            return np.empty(0)
-        return np.unique(np.concatenate([self._bends(int(k)) for k in rough]))
+        return np.unique(
+            np.concatenate([self._bends(int(k)) for k in (0, *rough)])
+        )
 
     def _rough_cells(self, k: int) -> np.ndarray:
         """The cells across an interval on which the drop of the unit
