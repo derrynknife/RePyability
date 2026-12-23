@@ -105,10 +105,12 @@ class NodeState:
         put into service since, and has not been tested, so may have been
         dead on arrival), by default None: on
         its calendar as from new (a test's first at its ``"offset"``,
-        known up at 0; with no offset, as 0). 0 is tested at 0: next
-        tested after an interval, whatever its offset. A block
-        replacement brought forward, put off or left out moves neither the
-        calendar nor this: see ``due_in``.
+        known up at 0; with no offset, as 0). 0 is done at 0: the next
+        falls after an interval, whatever a test's offset. The whole
+        interval is due now and not done yet: the next falls at 0 (which a
+        component down at 0 misses). A block replacement brought forward,
+        put off or left out moves neither the calendar nor this: see
+        ``due_in``.
     stationary : bool, optional
         For a repairable component: start it in its long-run state, by
         default ``False``. Its ``since_scheduled`` still places it on its
@@ -155,12 +157,13 @@ class NodeState:
         perhaps failed since, unseen: that chance is on top of this one.
     due_in : float or sequence of float, optional
         For a repairable component replaced at an age or on block dates:
-        the time from now to its next planned replacement, more than 0,
-        where that is not when its policy has it, by default None (when its
-        policy has it). It says that the replacement has been moved: brought
-        forward, put off, or left out, the next one being the one after it
-        (``inf``: no planned replacement of this unit, or on block dates
-        none at all). After it the policy goes on: an age replacement's
+        the time from now to its next planned replacement, where that is
+        not when its policy has it, by default None (when its policy has
+        it). It says that the replacement has been moved: brought forward
+        (0: it is due now, and not done yet), put off, or left out, the
+        next one being the one after it (``inf``: no planned replacement
+        of this unit, or on block dates none at all). After it the policy
+        goes on: an age replacement's
         next unit is due at its age, and a calendar's dates stay where they
         are, those before ``due_in`` left out. On block dates it may be the
         times of the next few, in order: a date brought forward from 100 to
@@ -176,7 +179,7 @@ class NodeState:
         number, another field is given with ``stationary``,
         ``start_probability`` is not a number from 0 to 1 or is given for
         a component that is down or in its long-run state, or ``due_in`` is
-        not a number more than 0 (or several, each more than the one
+        not a number of at least 0 (or several, each more than the one
         before) or is given with either of those two.
 
     Notes
@@ -387,15 +390,13 @@ class NodeState:
         if self.due_in is not None:
             dues = np.atleast_1d(checks.real_array(self.due_in, "due_in"))
             if dues.ndim != 1 or not (
-                dues.size and dues[0] > 0.0 and np.all(np.diff(dues) > 0.0)
+                dues.size and dues[0] >= 0.0 and np.all(np.diff(dues) > 0.0)
             ):
                 raise ValueError(
                     "NodeState.due_in is the time from now to a planned "
-                    "replacement that has been moved, more than 0 (inf for "
-                    "never), or the times of the next few in order, got "
-                    f"{self.due_in!r}. One done now is in the rest of the "
-                    "state: the age of the new unit, or down for "
-                    "maintenance."
+                    "replacement that has been moved (0 where it is due now "
+                    "and not done yet, inf for never), or the times of the "
+                    f"next few in order, got {self.due_in!r}."
                 )
             moved: Any = tuple(float(due) for due in dues)
             if np.ndim(self.due_in) == 0:
