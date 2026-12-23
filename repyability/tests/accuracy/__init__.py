@@ -19,6 +19,7 @@ FAMILIES = (
     "design",
     "diagrams",
     "dynamic",
+    "engines",
     "event_trees",
     "fault_trees",
     "forecasts",
