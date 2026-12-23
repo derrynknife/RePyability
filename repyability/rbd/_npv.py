@@ -512,13 +512,6 @@ def expected_npv(
                     )
             return out
 
-        if earns:
-            up_present = earned(rate - value_growth)
-            up_nominal = (
-                earned(-value_growth) if rate or value_growth else up_present
-            )
-        else:
-            up_present = up_nominal = np.zeros(len(ends))
         if rbd.has_costs:
             # The costs, cumulative at each period's end, by component
             # and category; discounted at their exact times, and not:
@@ -606,7 +599,14 @@ def expected_npv(
                 rate,
                 partial(_requirements._mean_lives, rbd),
             )
-
+        # (After the costs, whose curves count events too, and serve it.)
+        if earns:
+            up_present = earned(rate - value_growth)
+            up_nominal = (
+                earned(-value_growth) if rate or value_growth else up_present
+            )
+        else:
+            up_present = up_nominal = np.zeros(len(ends))
     for (node, category), price in (begun or {}).items():
         if node is None:
             present, nominal = systems.get(category, (0.0, 0.0))
