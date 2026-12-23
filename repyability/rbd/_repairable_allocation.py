@@ -6,6 +6,7 @@ times, that meet a system availability target (``availability_allocation``,
 call these.
 """
 
+import itertools
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -691,20 +692,51 @@ def _allocation_trains(rbd, trains, chosen) -> List[_Train]:
     return out
 
 
+def copied_edges(edges, trains) -> list:
+    """The ``edges`` of a diagram with copies of its trains drawn alongside
+    them, ``trains`` a list of ``(members, [the names of each copy's
+    members])``. A copy stands wherever its train stands: it is fed by all
+    that feeds the train, and feeds all that the train feeds, the copies of
+    adjoining trains among them (within a copy, each member feeds its
+    own next)."""
+    stands = {node: [node] for edge in edges for node in edge}
+    within = set()
+    found = list(edges)
+    for members, copies in trains:
+        steps = list(zip(members, members[1:]))
+        within.update(steps)
+        for names in copies:
+            own = dict(zip(members, names))
+            found += [(own[a], own[b]) for a, b in steps]
+            for node, name in own.items():
+                stands[node].append(name)
+    known = set(found)
+    for a, b in edges:
+        if (a, b) not in within:
+            found += [
+                pair
+                for pair in itertools.product(stands[a], stands[b])
+                if pair not in known
+            ]
+    return found
+
+
 def _with_train_copies(rbd, trains: List[_Train], extra: tuple):
-    """The diagram's graph with ``extra[i]`` copies of ``trains[i]``
-    drawn alongside it: each fed as its first node is, feeding the node
-    its last feeds, whose ``k`` is kept (see ``allocate_redundancy``)."""
+    """The diagram's graph with ``extra[i]`` copies of ``trains[i]`` drawn
+    alongside it (``copied_edges``), the ``k`` of the node each train feeds
+    kept (see ``allocate_redundancy``)."""
     graph = rbd.G.copy()
+    drawn = []
     for train, copies in zip(trains, extra):
-        first = list(rbd.G.predecessors(train.members[0]))
-        for index in range(1, copies + 1):
-            names = [_TrainCopy(train.name, index, n) for n in train.members]
-            for name, node in zip(names, train.members):
-                graph.add_node(name, **rbd.G.nodes[node])
-            graph.add_edges_from((u, names[0]) for u in first)
-            graph.add_edges_from(zip(names, names[1:]))
-            graph.add_edge(names[-1], train.exit)
+        names = [
+            [_TrainCopy(train.name, index, n) for n in train.members]
+            for index in range(1, copies + 1)
+        ]
+        for copy in names:
+            for name in copy:
+                graph.add_node(name, **rbd.G.nodes[name.node])
+        drawn.append((train.members, names))
+    graph.add_edges_from(copied_edges(list(rbd.G.edges), drawn))
     return graph
 
 

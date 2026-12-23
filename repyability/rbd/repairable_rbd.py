@@ -2696,6 +2696,8 @@ class RepairableRBD(RBD):
             with an ``"acquisition_cost"``. The others stay as they are, and
             their costs are counted once. Nested ``RepairableRBD`` nodes
             cannot be given copies. Given ``trains``, by default none.
+            A node's copies stand in for it: beside a node that feeds a
+            vote, they share its one vote, up while any of them is.
         trains : dict, optional
             Trains of components that may be given copies, ``{name:
             [nodes]}``: each a chain in series, its first node fed by any
@@ -2705,7 +2707,8 @@ class RepairableRBD(RBD):
             alongside it, fed as its first node is and feeding the node its
             last feeds, which keeps its ``k``: copies of a train of a
             2-out-of-3 vote make it 2-out-of-4, where copies of its nodes,
-            each in parallel with its own, would not. Name one of identical
+            each in parallel with its own, would not. Copies of trains that
+            adjoin feed each other's as the trains do. Name one of identical
             trains, as its copies stand in for any of them. A copy costs its
             nodes' acquisition and running costs, and ``units`` counts a
             train and its copies under its name, which is not a node's. A
@@ -6091,7 +6094,11 @@ class RepairableRBD(RBD):
         (standby, load-sharing or identical) is one node: its copy is a second
         group in parallel. The search takes, step by step, the move that lowers
         the bad run's downtime most per extra spend, every design on the same
-        seed, until one meets the limit; its designs are the frontier. If the
+        seed, until one meets the limit. Then it tries every design that may
+        be cheaper, where there are no more than 200: the answer is the
+        cheapest there is, and the result's ``cheapest`` is True. With more,
+        ``cheapest`` is False, and a cheaper design may have been missed: cap
+        the levers (``max_units``), or give fewer. If the
         levers stop short, ``stopped`` says what stopped them (the budget,
         their caps, or planned task downtime no lever lowers). Every design
         reports both its planned and its unplanned downtime, the mean and the
@@ -6114,7 +6121,10 @@ class RepairableRBD(RBD):
             ``"all"`` (the default) or ``"unplanned"``.
         redundancy : dict, optional
             ``{node: price of a copy}``: the nodes that may be given
-            copies in parallel.
+            copies in parallel. A copy is fed as its node is and feeds what
+            it feeds, so beside a node that feeds a vote it has a vote of
+            its own (a copy of one of a 2-out-of-3 vote's makes it
+            2-out-of-4, as a train's does in ``allocate_redundancy``).
         intervals : dict, optional
             ``{node: intervals to try, in order}`` for nodes with a
             preventive task.

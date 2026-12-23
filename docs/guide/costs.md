@@ -621,6 +621,12 @@ round(sure.design.estimate, 1), round(sure.design.bound, 1)   # -> (80.6, 90.2)
 round(sure.frontier[0].estimate)   # -> 752   one pump's bad year, in hours
 ```
 
+The search first takes, step by step, the move that lowers the bad year
+most per extra dollar, and then tries every design that may be cheaper,
+where there are no more than 200: `sure.cheapest` says whether it did, so
+that none cheaper was missed. A copy is fed as its node is and feeds what it
+feeds: beside one of a 2-out-of-3 vote's it makes the vote 2-out-of-4.
+
 `frontier` lists the designs from the cheapest, each with its spend and
 its bad-year downtime, so you see what each extra dollar buys. The
 target is all system downtime by default; `downtime="unplanned"` counts

@@ -3435,7 +3435,10 @@ node (drawn as `allocate_redundancy` draws a train of one node), or a
 node's interval moved to a later candidate (any later one, as a
 quantile can stay put over one step); its spend is the copies' prices
 plus the change in the expected preventive cost. It stops at the first
-design that meets `x`, or when no move lowers the downtime. The
+design that meets `x`, or when no move lowers the downtime. (Its moves are
+ranked by the bound, which is what meets `x`.) Every design that may be
+cheaper than the cheapest found is then tried, up to 200 of them, and the
+result's `cheapest` says whether they all were. The
 frontier is the designs evaluated that no other beats on both spend and
 downtime. Floors: the budget, the levers' caps, or planned task downtime
 at or over the limit alone (shorter intervals add to it, and copies with

@@ -2540,6 +2540,56 @@ def a_pump_and_a_valve_copied():
     )
 
 
+@problem("closed form: so many of alike units up, by the binomial")
+def a_copy_beside_a_vote():
+    """Three alike pumps, two needed, and a copy of one. As a node's copy
+    it stands in for that pump, one vote between them; as a train's, or in
+    the least spend for a time down, it has a vote of its own."""
+    fails, mended, t = 1 / 1000, 1 / 100, 1e5
+    unit = a_component(fails, mended, acquisition_cost=1.0)
+    _, edges, _ = SHAPES["two of three"]
+    rbd = RepairableRBD(
+        edges,
+        dict.fromkeys("abc", unit) | {"v": PerfectReliability},
+        k={"v": 2},
+        downtime_cost_rate=1.0,
+    )
+    q = fails / (fails + mended)
+    shared = (1 - q**2) * q**2 + q**2 * (1 - (1 - q) ** 2)
+    own = q**4 + 4 * q**3 * (1 - q)
+    said = f"{SAID}allocate_redundancy availability, "
+    yield Answer(
+        said + "a node beside a vote",
+        lambda: 1
+        - rbd.allocate_redundancy(1e9, nodes=["a"], max_units=2).availability,
+        shared,
+    )
+    yield Answer(
+        said + "a train beside a vote",
+        lambda: 1
+        - rbd.allocate_redundancy(
+            1e9, trains={"one": ["a"]}, max_units=2
+        ).availability,
+        own,
+    )
+    exact = TimeDown([(fails, mended)] * 4, lambda up: sum(up) >= 2, t / 10)
+    found = rbd.least_spend_for_downtime(
+        t,
+        1.0,
+        redundancy={"a": 1.0},
+        max_units={"a": 1},
+        mc_samples=1_000,
+        seed=1,
+    )
+    # (From new to the long run takes a time of 1 / (l + m) at most.)
+    yield Answer(
+        f"{SAID}least_spend_for_downtime mean_hours, a copy beside a vote",
+        found.frontier[-1].unplanned["mean_hours"],
+        t * own,
+        standard_error=exact.moments[1] * math.sqrt(10 / 1_000),
+    )
+
+
 @problem("the time down's distribution, every state followed")
 def the_cheapest_that_will_do():
     """A copy of a unit at 917, or a better unit at 263 (each copy its own
@@ -2580,11 +2630,7 @@ def the_cheapest_that_will_do():
 def sure_of_the_time_down(rng):
     """The least to spend on copies of up to three units, and on better
     ones, to be so sure that the system is down no longer than a limit."""
-    # (Whether a copy beside a unit that votes has a vote of its own, two
-    # methods read differently, and it is not asked here.)
-    votes: Any = True
-    while votes:
-        names, edges, votes = a_shape(rng, 1, 3)
+    names, edges, votes = a_shape(rng, 1, 3)
     mean = a_mean(rng)
     rates = {}
     for name in names:
@@ -2610,6 +2656,8 @@ def sure_of_the_time_down(rng):
             whose += [name] * (copies + 1)
 
         def works(state):
+            if votes:  # Two of all there are, each copy with its own vote.
+                return sum(state) >= 2
             return places.works({n for n, up in zip(whose, state) if up})
 
         return TimeDown(units, works, horizon)

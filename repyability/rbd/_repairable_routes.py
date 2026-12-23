@@ -784,8 +784,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             r.SIMULATED,
             "Each design's availability runs on one seed, its downtime per "
             "run (planned and unplanned) taken against the limit by an "
-            "upper bound on its risk measure; a greedy search over the "
-            "levers.",
+            "upper bound on its risk measure; a step-by-step search over "
+            "the levers, then every design that may be cheaper, where they "
+            "are few.",
             engine=out["availability"].engine,
             engine_reason=out["availability"].engine_reason,
         )
