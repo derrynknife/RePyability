@@ -1315,7 +1315,6 @@ def test_the_readme_says_what_is_simulated():
                 "maintained",
                 "inspected",
                 "instrument air",
-                "koon",
             )
             for analysis, route in (
                 ("first_failure_sf", "refused"),
@@ -1331,6 +1330,9 @@ def test_the_readme_says_what_is_simulated():
                 "common cause, revealed",
                 "standby group",
                 "fitted life",
+                # Four units that wear: refused once asked for at a time
+                # their chain is too large for (its route may refuse).
+                "koon",
             )
             for analysis in ("first_failure_sf", "mean_time_to_first_failure")
         ],
@@ -1963,6 +1965,8 @@ def test_the_readme_says_what_is_simulated():
         for rbd, analysis, route in checks:
             found = rbd.analysis_routes()[analysis].route
             assert found == route, (situation, analysis, found)
+    first_failure = repairable["koon"].analysis_routes()["first_failure_sf"]
+    assert "NotSettled" in first_failure.may_refuse
     assert phased_mission.MAX_STATES == 200_000
     assert network.MAX_PATHS == 100_000
     assert network.MAX_STATES == 5_000_000

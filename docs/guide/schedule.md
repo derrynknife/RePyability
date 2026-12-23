@@ -83,7 +83,8 @@ Every rule takes the same options:
   (`"Sat-Sun"`), that don't count: holidays, a shut, weekends.
   RePyability ships no holiday calendar; you pass the dates.
 - `moved=`: what an excluded date does: `"skip"` (the default),
-  `"before"` (the nearest day before that is not excluded) or `"after"`.
+  `"before"` (the nearest day before that is not excluded), `"after"`, or
+  `"nearest"` of the two (the day before, where they are as near).
 
 ```python
 month_end = Recurrence.monthly(
@@ -127,6 +128,15 @@ oil = Task(
 )
 [str(d) for d in oil.due("2027-03-01", "2027-12-31").dates]
 # ['2027-03-01', '2027-03-15', '2027-03-29', '2027-06-29', '2027-09-29', '2027-12-29']
+```
+
+`count=` ends a rule after so many of its dates instead, counted from its
+anchor:
+
+```python
+visits = Recurrence.every(2, "weeks", "2027-01-04", count=4)
+[str(d) for d in visits.dates("2027-01-01", "2027-12-31")]
+# ['2027-01-04', '2027-01-18', '2027-02-01', '2027-02-15']
 ```
 
 ### Working days
@@ -259,6 +269,61 @@ A task already due before the period starts (after `last_done`) is
 **overdue**: it comes first, with its missed date, done at the period's
 start (`due.overdue` is `True`).
 
+### A window, and what the next one counts from
+
+`tolerance=` is how far from its due point the work may be done and still be
+on time: whole days, an amount of use (`Usage(10, "hours")`) or a share of the
+interval (`"10%"`, rounded down), either side; or two of them, early and late.
+With `resets="window"`, the next one then counts from where this one was
+**due** if it was done inside its window, and from where it was **done**
+outside it. Grease due every 100 hours, 10 early to 30 late, was done at 95:
+
+```python
+from repyability.schedule import Continuous, DutyPlan, Usage
+
+def next_grease(done, resets):
+    usage = DutyPlan(Continuous()).forecast(
+        "2027-01-01", "2027-02-01", readings={"hours": done}
+    )
+    grease = Task(
+        "Grease",
+        every=Usage(100, "hours"),
+        tolerance=(Usage(10, "hours"), Usage(30, "hours")),
+        resets=resets,
+        last_done_reading=done,
+        last_due_reading=100,
+    )
+    return grease.due("2027-01-01", "2027-01-31", usage=usage).readings[0]
+
+[next_grease(done, "window") for done in (80, 95, 130, 135)]
+# [180.0, 200.0, 200.0, 235.0]
+[next_grease(done, "due") for done in (80, 95, 130, 135)]
+# [180.0, 200.0, 200.0, 200.0]
+```
+
+`resets="due"` is for work the law requires: done late, however late, the next
+still counts from where it was due; only work done too early counts from when
+it was done. Either way, say what the last one was due at: `last_due=` for a
+limit by the calendar, `last_due_reading=` for one by use. A yearly inspection
+due on 1 June, 30 days early to none late, and done on 1 July:
+
+```python
+inspection = Task(
+    "Inspection",
+    every=Recurrence.every(1, "years", "2027-06-01"),
+    tolerance=(30, 0),
+    resets="due",
+    last_done="2027-07-01",
+    last_due="2027-06-01",
+)
+[str(d) for d in inspection.due("2027-07-01", "2028-12-31").dates]
+# ['2028-06-01']
+```
+
+`limit=` is the most there may be since it was last done (`400` days, `(13,
+"months")`, `Usage(600, "hours")`, or a list of them). It moves nothing;
+`due.past_limit` says which are done past it, late or not.
+
 ### Two limits or more
 
 ```python
@@ -275,7 +340,10 @@ due.limits  # ('also', 'also', 'every', 'also')
 ```
 
 Give `also=` a list for three limits or more; `limits` calls the further
-ones `"also 2"`, `"also 3"` and so on.
+ones `"also 2"`, `"also 3"` and so on. `which="last"` makes the task due by
+whichever comes **last**: 500 hours and 6 months, once both are past. Each
+may have a window of its own, by the names in `limits`:
+`tolerance={"every": Usage(25, "hours"), "also": 14}`.
 
 Limits by use (every so many operating hours, `Usage`) take the same
 `every=` and `also=`, with a duty plan's forecast: see
@@ -506,7 +574,76 @@ The service due at 1,250 hours on 28 June is covered by the overhaul
 on 1 July, and counted again from the meter's reading then (1,267 h,
 at the start of 1 July): next due at 1,517 h, on 5 August. With
 `resets=False` it keeps to multiples of 250 h: 1,500 h, 3 August.
-Windows stay in whole calendar days.
+
+A window may be by use too, as a task's `tolerance=`, and is then read on the
+package's own meter when the other's visit is done. A 250-hour check, 60 hours
+either side, is covered by a service at 2,010 hours, and counts on from there:
+
+```python
+usage = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2027-07-01", readings={"hours": 1_800}
+)
+check = Package("Check", every=Usage(250, "hours"), last_done_reading=1_700,
+                window=Usage(60, "hours"))
+service = Package("Service", every=Usage(1_000, "hours", first=2_010),
+                  covers="Check")
+plan = Strategy([check, service]).visits("2027-01-01", "2027-03-01", usage)
+[(v.reading, v.status) for v in plan.visits["Check"]]
+# [(1950.0, 'covered'), (2260.0, 'held'), (2510.0, 'held'), (2760.0, 'held')]
+```
+
+At 2,040 hours it would be 90 past the check's 1,950, and would not cover it.
+
+A package takes a `limit=` as a task does, and no link carries a visit past
+it. Where several rules meet, the first of these decides: its limit, a
+shutdown it needs, a visit that covers it, one it joins, its own date, and
+last, the move of that date off an excluded day.
+
+### What has happened: put off, left out, started again
+
+`visits()` takes what has become of a plan's visits, by package: `deferred=`,
+each to a later date or reading, by when it was due; `skipped=`; and
+`restarted=`, a date or a reading a package counts from again, with the number
+of the visit that comes next. A 500-hour service runs A, B, A, C, and starts
+again from 10,400 hours at its first step:
+
+```python
+engine = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2028-01-01", readings={"hours": 10_200}
+)
+service = Package(
+    "Service", every=Usage(500, "hours"), last_done_reading=9_900,
+    tasks=[PackageTask("A", every_nth=2),
+           PackageTask("B", every_nth=4, first=2),
+           PackageTask("C", every_nth=4, first=4)],
+)
+plan = Strategy([service]).visits(
+    "2027-01-01", "2027-04-30", engine, restarted={"Service": (10_400, 1)}
+)
+[(v.reading, v.tasks) for v in plan.visits["Service"]]
+# [(10900.0, ('A',)), (11400.0, ('B',)), (11900.0, ('A',)), (12400.0, ('C',))]
+```
+
+A bigger visit put off past a smaller one's window no longer covers it, and
+the smaller one is held on its own date again:
+
+```python
+check = Package("Check", every=Recurrence.monthly(day=1), window=(5, 5))
+quarter = Package("Quarterly", covers="Check",
+                  every=Recurrence.every(3, "months", "2027-03-01"))
+plan = Strategy([check, quarter]).visits(
+    "2027-06-01", "2027-06-30",
+    deferred={"Quarterly": {"2027-06-01": "2027-06-10"}},
+)
+[(v.package, v.status, str(v.due), str(v.date)) for s in plan.stops for v in s.held]
+# [('Check', 'held', '2027-06-01', '2027-06-01'), ('Quarterly', 'deferred', '2027-06-01', '2027-06-10')]
+```
+
+A visit left out has the status `"skipped"`, makes no stop, and keeps its
+number. `plan.changes` lists what became of each: its status, when it was due
+and the date it moved to. `Task.due` takes the same three for one task:
+`deferred={"2027-06-23": "2027-07-10"}`, `skipped=["2027-09-23"]`,
+`restarted="2027-04-01"`.
 
 ### By period, and each package counted
 
@@ -754,6 +891,39 @@ over: the next is due at 302 hours. A first date by the calendar is the one
 its rule starts from: first at 3,000 hours or on 1 March, then every 500
 hours or 6 months, is `every=Usage(500, "hours", first=3_000)` with
 `also=Recurrence.every(6, "months", "2027-03-01")`.
+
+### First due on a date, or at a reading, of its own
+
+`first=` belongs to one limit. `first_due=` belongs to the task (or the
+package): nothing falls due before it, whatever its limits say. It is a date
+or a meter reading, and then the rule goes on: an interval counts from it, and
+a pattern keeps its own dates. An engine that reads 4,010 hours and runs 20 a
+day is overhauled at 5,000 hours, then every 1,000, four times in all; a crane
+is first inspected on 10 March, then on the first Monday of each month:
+
+```python
+engine = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2028-01-01", readings={"hours": 4_010}
+)
+overhaul = Task(
+    "Overhaul", every=Usage(1_000, "hours", count=4), first_due=5_000
+)
+[str(d) for d in overhaul.due("2027-01-01", "2027-12-31", usage=engine).dates]
+# ['2027-02-19', '2027-04-10', '2027-05-30', '2027-07-19']
+crane = Task(
+    "Inspect the crane",
+    every=Recurrence.monthly(weekday="Monday", nth=1),
+    first_due="2027-03-10",
+)
+[str(d) for d in crane.due("2027-01-01", "2027-06-30").dates]
+# ['2027-03-10', '2027-04-05', '2027-05-03', '2027-06-07']
+```
+
+It is for work not done yet: once you give `last_done=` (or a
+`last_done_reading=` above 0), the rule counts from that. A first date before
+the period you ask for is taken as done when it was due, and so is what fell
+due from it to the period's start, and a package's visits are numbered from
+it; a first reading the meter has already passed is overdue.
 
 ### Jobs done once, at given readings
 

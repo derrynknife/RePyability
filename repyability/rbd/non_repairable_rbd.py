@@ -6938,16 +6938,19 @@ class NonRepairableRBD(RBD):
         )
         if method != "simulate":
             try:
-                exact = float(self._exact_mean() - other._exact_mean())
+                exact = _paired.between_means(
+                    self._exact_mean(), other._exact_mean()
+                )
             except (NotImplementedError, ValueError):
                 if method == "exact":
                     raise
             else:
                 return _paired.exact(exact, confidence)
         key = _paired.key(seed)
-        differences = self._keyed_lifetimes(
-            mc_samples, key
-        ) - other._keyed_lifetimes(mc_samples, key)
+        with np.errstate(invalid="ignore"):  # (both may last for ever)
+            differences = self._keyed_lifetimes(
+                mc_samples, key
+            ) - other._keyed_lifetimes(mc_samples, key)
         return _paired.simulated(differences, confidence)
 
     def _keyed_lifetimes(self, n: int, key: int) -> np.ndarray:

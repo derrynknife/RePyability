@@ -698,8 +698,8 @@ def test_refusals():
         )
     with pytest.raises(ValueError, match="covers itself"):
         Package("A", every=rule, covers="A")
-    for bad in ((-1, 0), (0, -2), (1.5, 0), (3,), 3):
-        with pytest.raises(ValueError, match="window must be two whole"):
+    for bad in ((-1, 0), (0, -2), (1.5, 0), (3,), "3"):
+        with pytest.raises(ValueError, match="window must be whole days"):
             Package("A", every=rule, window=bad)
     with pytest.raises(ValueError, match="names that differ"):
         Package("A", every=rule, tasks=[PackageTask("t"), PackageTask("t")])
