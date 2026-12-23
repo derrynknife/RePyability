@@ -2236,7 +2236,12 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
-    if first is None and switch is None and _draws_start(start):
+    if (
+        first is None
+        and switch is None
+        and start is not None
+        and _draws_start(start)
+    ):
         back = _back_after(rbd, node, start)
         if back is not None:
             # Down until a known time, and a new unit from it.
