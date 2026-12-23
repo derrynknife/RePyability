@@ -9,7 +9,10 @@ with ``python -m repyability.tests.accuracy``.
 import importlib
 
 #: The modules of problems. A new one is added here.
-FAMILIES = ("nonrepairable",)
+FAMILIES = (
+    "nonrepairable",
+    "repairable",
+)
 
 
 def load() -> dict:

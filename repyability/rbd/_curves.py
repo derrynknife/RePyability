@@ -2379,15 +2379,10 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             )
         return block_availability(*models, horizon, node, head)
 
-    if schedule.offset and start is None:
-        # New at 0 on a shutdown's calendar: its own curve until the
-        # shut's first time (see StartedBlockCurve).
-        start = NodeState()
-    if (
-        start is not None
-        and (not start.new or schedule.offset)
-        and not stationary
-    ):
+    if not stationary:
+        # Its own curve up to its first block time, whose grid is fine
+        # from the start (see StartedBlockCurve), and the schedule's after.
+        start = start or NodeState()
         if schedule.shutdown is not None:
             # The shut's calendar places it (since_scheduled is refused).
             length = schedule.offset or schedule.interval
@@ -2404,8 +2399,6 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         reached = _reaching(rbd, node, start, head, length)
         result = followed(max(horizon - length, 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
-    if not stationary:
-        return BlockCurve(followed(max(horizon, 0.0)))
     assert start is not None
     since = start.since_scheduled or 0.0
     if schedule.shutdown is not None and schedule.offset:

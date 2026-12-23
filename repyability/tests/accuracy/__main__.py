@@ -10,43 +10,56 @@ problem and seed that show it.
 import argparse
 import sys
 import time
-import warnings
-from collections import defaultdict
+from collections import Counter
 
 from repyability._version import __version__
 from repyability.tests.accuracy import load, standard
 
 
 def checked(problems, seeds):
-    """Each problem's answers: ``(problem, seed, answer)``."""
+    """Each problem's checks: ``(problem, seed, check)``."""
     for each in problems:
         for seed in seeds if each.is_drawn else (None,):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                answers = each.answers(seed or 0)
-            for answer in answers:
-                yield each, seed, answer
+            for answer in each.answers(seed or 0):
+                yield each, seed, answer.check()
 
 
 def table(found) -> str:
     """The worst of each result, as the guide shows it."""
-    worst = defaultdict(lambda: [0, 0.0, 0.0])
-    for _, _, answer in found:
-        row = worst[answer.result.split(" ")[0], answer.simulated]
-        row[0] += 1
-        row[1] = max(row[1], answer.off)
-        row[2] = answer.allowed
+    worst: dict = {}
+    for _, _, check in found:
+        key = check.answer.result.split(" ")[0], check.simulated
+        row = worst.setdefault(key, {"checks": 0, "refused": 0, "off": 0.0})
+        row["checks"] += 1
+        row["refused"] += bool(check.refused)
+        row["off"] = max(row["off"], check.off)
+        row["allowed"] = check.allowed
     lines = [
-        "| Result | Checks | Worst error | Allowed |",
-        "| --- | ---: | ---: | ---: |",
+        "| Result | Checks | Refused | Worst error | Allowed |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ]
-    for (result, simulated), (count, off, allowed) in sorted(worst.items()):
-        said = (
-            (f"{off:.1f} standard errors", f"{allowed:g}")
-            if simulated
-            else (f"{100 * off:.1g}%", f"{100 * allowed:g}%")
+    for (result, simulated), row in sorted(worst.items()):
+        if simulated:
+            off, allowed = f"{row['off']:.1f} standard errors", row["allowed"]
+        else:
+            off = f"{100 * row['off']:.1g}%"
+            allowed = f"{100 * row['allowed']:g}%"
+        lines.append(
+            f"| `{result}` | {row['checks']} | {row['refused']} "
+            f"| {off} | {allowed} |"
         )
-        lines.append(f"| `{result}` | {count} | {said[0]} | {said[1]} |")
+    return "\n".join(lines)
+
+
+def said(found) -> str:
+    """What was refused and warned of, and how often."""
+    lines = []
+    for word, texts in (
+        ("REFUSED", [c.refused for *_, c in found if c.refused]),
+        ("WARNED", [text for *_, c in found for text in c.warned]),
+    ):
+        for text, times in Counter(texts).most_common():
+            lines.append(f"\n{word} {times} times: {text}")
     return "\n".join(lines)
 
 
@@ -81,14 +94,15 @@ def main(arguments=None) -> int:
         f"{time.perf_counter() - began:.0f} s\n"
     )
     print(table(found))
-    missed = [each for each in found if not each[2].right_enough]
-    for each, seed, answer in missed:
+    missed = [each for each in found if each[2].missed]
+    for each, seed, check in missed:
         at = "" if seed is None else f" (seed {seed})"
         print(
-            f"\nMISSED {answer.result} in {each.name}{at}: "
-            f"{answer.off:.3g} off, {answer.allowed:g} allowed\n"
-            f"  given {answer.given}\n  right {answer.right}"
+            f"\nMISSED {check.answer.result} in {each.name}{at}: "
+            f"{check.off:.3g} off, {check.allowed:g} allowed\n"
+            f"  given {check.given}\n  right {check.answer.right}"
         )
+    print(said(found))
     print(
         f"\n{len(missed)} missed the standard."
         if missed
