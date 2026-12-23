@@ -311,6 +311,27 @@ def test_a_spare_guaranteed_before_it_has_run():
     assert within(played, binomial(right, 20_000), right)
 
 
+def test_a_spare_started_where_nothing_calls_on_it_has_yet_to_run():
+    # Phase one starts the spare if "a" fails there, and calls on it 0 times:
+    # phase two is the first to run it, and guarantees it.
+    d1, calls = 10.0, 12
+    rbd = NonRepairableRBD(PAIR, {"a": E([L]), "b": E([M], f0=SHARE)})
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            P("one", d1, blocks={"b": "standby"}, demands={"b": 0}),
+            P("two", 6.0, blocks={"b": "guaranteed"}, demands={"b": 1}),
+            P("three", 12.0, demands={"b": calls}),
+        ],
+    )
+    spared = math.exp(-M * calls)
+    fails = 1 - math.exp(-L * 18.0)
+    right = (1 - math.exp(-L * d1)) * spared
+    right += math.exp(-L * d1) * (1 - fails * (1 - spared))
+    played = mission.reliability_interval(20_000, seed=1).estimate
+    assert within(played, binomial(right, 20_000), right)
+
+
 @pytest.mark.parametrize(
     "first, dead, second",
     [

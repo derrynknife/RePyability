@@ -63,6 +63,7 @@ import numpy as np
 
 from ._model_utils import (
     MODEL_ERRORS,
+    before_nudge,
     distribution_name,
     model_mean,
     never_fails,
@@ -234,6 +235,7 @@ def _steps(
     (``replace``) ends at one of the grid's points, where the units put into
     service then start, if it and the interval are whole multiples of a time
     that long (``on_grid``)."""
+    life = before_nudge(life)
     p = 1.0 - never_fails(life)
     quartiles = np.ravel(life.qf(np.array([0.25 * p, 0.75 * p])))
     spread = float(quartiles[1] - quartiles[0])

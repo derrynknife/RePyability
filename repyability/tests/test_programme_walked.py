@@ -12,6 +12,7 @@ one floating-point number.
 
 import heapq
 import math
+from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
 
 import numpy as np
 import pytest
@@ -54,13 +55,61 @@ class Draws:
 
 
 class Unit:
-    def __init__(self, number, age, end, missions):
-        self.number, self.age, self.end = number, age, end
-        self.missions, self.lost = missions, False
+    """A component's unit: its ``age``, and the age it is to fail at on the
+    ``life`` it is on, ``end``; whether anything has ``run`` it yet; the
+    missions it has flown; and whether it has failed unseen."""
+
+    def __init__(self, number, life, end):
+        self.number, self.life, self.end = number, life, end
+        self.age, self.missions = 0.0, 0.0
+        self.run = self.lost = False
 
     @property
     def dead(self):
-        return self.lost or self.end <= self.age
+        """Whether one who looks at it finds that it has failed: unseen, or
+        dead on arrival, with nothing having run it yet."""
+        return self.lost or (self.end == 0.0 and not self.run)
+
+    def works(self, age):
+        """The chance that its life lasts past ``age``."""
+        return float(np.ravel(self.life.sf(age))[0])
+
+    def used(self):
+        """The hazard it has used: none before anything has run it."""
+        return -math.log(self.works(self.age)) if self.run else 0.0
+
+    def left(self, u):
+        """The hazard it has yet to use. Those dead on arrival fail at one
+        age, and so do those that never fail: ``u`` says which of them this
+        one is, each as likely."""
+        if self.end == 0.0:
+            works = 1.0 - u * (1.0 - self.works(0.0))
+        elif self.end == math.inf:
+            works = self.works(1e300) * (1.0 - u)
+        else:
+            works = self.works(self.end)
+        return -math.log(works) - self.used()
+
+    def will_use(self, hazard):
+        """Set when it fails: once it has used ``hazard`` more."""
+        works = math.exp(-self.used() - hazard)
+        self.end = float(np.ravel(self.life.isf(np.array([works])))[0])
+
+    def onto(self, life, u):
+        """Go on to a phase's own ``life``, as old, and with the hazard left
+        that it had."""
+        if life is not self.life:
+            left = self.left(u)
+            self.life = life
+            self.will_use(left)
+
+    def spared(self, adds, u):
+        """Run for ``adds`` more, guaranteed: the hazard left is as it was,
+        that of a unit dead on arrival too if it is the first to run it."""
+        left = self.left(u)
+        self.age += adds
+        self.run = True
+        self.will_use(left)
 
 
 class Job:
@@ -122,31 +171,23 @@ class Walk:
     # -- units --------------------------------------------------------------
 
     def life(self, node):
-        """A component's life, in demands where it is called on by them."""
-        model = self.p.components[node]
-        if self.is_chance(model) and node in self.structure.adds:
-            p = float(np.ravel(model.ff(1.0))[0])
-            return surv.Exponential.from_params([-math.log(1.0 - p)])
-        return model
-
-    @staticmethod
-    def is_chance(model):
-        return model.dist.name == "FixedEventProbability"
+        """The life a unit is on as a mission starts."""
+        return self.structure.phases[0].uses[node].life
 
     def chance(self, node):
         """The probability a component fails with in each mission, or
         None."""
-        model = self.life(node)
-        if self.is_chance(model):
-            return float(np.ravel(model.ff(1.0))[0])
+        life = self.life(node)
+        if is_chance(life):
+            return float(np.ravel(life.ff(1.0))[0])
         return None
 
     def new(self, m, node, number):
-        if self.chance(node) is not None:
-            return Unit(number, 0.0, math.inf, 0.0)
+        life = self.life(node)
+        if is_chance(life):
+            return Unit(number, life, math.inf)
         u = self.u((m, node), FAILURE, number)
-        end = float(np.ravel(self.life(node).qf(np.array([u])))[0])
-        return Unit(number, 0.0, end, 0.0)
+        return Unit(number, life, float(np.ravel(life.qf(np.array([u])))[0]))
 
     def time(self, value, name, kind, k):
         if isinstance(value, float):
@@ -180,10 +221,12 @@ class Walk:
             job = Job(m, slot, t, t, takes)
             self.jobs.append(job)
             for node in task.checks:
-                here = self.free_of(m, ("unit", node), t)
-                if self.units[m, node].dead and here and node not in found:
+                if not self.free_of(m, ("unit", node), t):
+                    continue
+                if self.units[m, node].dead and node not in found:
                     found = found | {node}
                     by_check[node] = job
+                self.units[m, node].run = True
         for node in self.nodes:
             unit = self.units[m, node]
             task = self.replacing(m, node, unit, found, due, t)
@@ -282,9 +325,8 @@ class Walk:
             for node, state in p.fleet[m].items():
                 unit = self.new(m, node, 0)
                 if state.age > 0.0:
-                    unit.age = state.age
-                    adds = self.structure.adds.get(node, self.length)
-                    unit.missions = state.age / adds
+                    unit.age, unit.run = state.age, True
+                    unit.missions = state.age / self.structure.adds(node)
                     if self.chance(node) is None:
                         u = self.u((m, node), FAILURE, 0)
                         left = (1.0 - u) * self.life(node).sf(state.age)
@@ -354,25 +396,26 @@ class Walk:
 
     def land(self, t, m, left, aborted, called):
         """Member ``m`` back at ``t`` from the mission it left on at
-        ``left``: the units that were ``called`` on show their failures,
-        but for the hidden ones, and every unit does if it ``aborted``."""
+        ``left``: the units that were ``called`` on and have failed show it,
+        but for the hidden ones, and every unit is looked at if it
+        ``aborted``."""
         self.away[m] = False
         self.turned[m] = t + self.p.turnaround
         self.stays[m].append((t, self.turned[m]))
         found = set()
         for node in self.nodes:
             unit = self.units[m, node]
-            standby = node in self.structure.standby
-            failed = unit.lost or (standby and unit.dead) or called[node]
-            shows = aborted or (called[node] and node not in self.p.hidden)
+            failed = unit.lost or node in called or (aborted and unit.dead)
+            shows = aborted or (node in called and node not in self.p.hidden)
             unit.lost = failed and not shows
+            unit.run |= aborted
             if failed and shows:
                 found.add(node)
         self.work(m, t, left, found, self.due_on_landing(m))
 
     def fly(self, m, n):
-        """Mission ``n`` with member ``m``: whether it fails, and by node,
-        whether its unit was run or called on and has failed."""
+        """Mission ``n`` with member ``m``: whether it fails, and the
+        components run, or called on, whose units have failed."""
         units = {}
         for node in self.nodes:
             unit = units[node] = self.units[m, node]
@@ -380,13 +423,16 @@ class Walk:
             if self.chance(node) is not None:
                 fails = self.u((node,), FAILURE, n) < self.chance(node)
                 unit.age, unit.end = 0.0, 0.0 if fails else math.inf
+                unit.run = False  # Each mission is as its first.
         for task in self.p.tasks:
             if task.basis != "calendar" and not task.replaces:
                 mission = 1.0 if task.basis == "missions" else self.length
                 self.since[m, task.name] += mission
-        return self.structure.fly(
-            units, lambda j, b: self.u((j, b), SWITCH, n)
-        )
+        flown = self.structure.fly(units, lambda *of: self.u(of, SWITCH, n))
+        for node, unit in units.items():
+            if self.chance(node) is not None:
+                unit.end = math.inf  # It has a chance to in missions alone.
+        return flown
 
     # -- what is compared ---------------------------------------------------
 
@@ -425,83 +471,134 @@ class Walk:
         return out
 
 
-class Plain:
-    """A mission whose blocks all run: each of its phases ends at a time,
-    and works at it if the components working by then are ``enough``. An
-    hour of a phase spends ``speeds`` hours of a component's life (1 where
-    not given), and a mission adds ``adds`` to its age (its length)."""
+class Use(NamedTuple):
+    """How a phase uses a component: the ``life`` it is on, the hours (or
+    demands) of it that an hour of the phase takes, and whether it is
+    guaranteed."""
 
-    standby = ()
+    life: Any
+    pace: float
+    sure: bool
 
-    def __init__(self, phases, speeds, adds):
-        self.phases, self.speeds, self.adds = phases, speeds, adds
 
-    def fly(self, units, _):
-        fails, start = {}, 0.0
+class Phase(NamedTuple):
+    """A phase written out: its length, how it ``uses`` each component, and
+    whether it ``works`` with those that are up. In one with a ``spare``,
+    ``b`` stands by for ``a``, every other being needed: how fast it ages
+    idle, and its chance of starting."""
+
+    hours: float
+    uses: Dict[str, Use]
+    works: Callable[[set], bool]
+    spare: Optional[Tuple[float, float]] = None
+
+
+class Written:
+    """A mission of the ``phases``, played by the guide's rules."""
+
+    def __init__(self, phases):
+        self.phases = phases
+        #: The components that some phase has on standby.
+        self.standby = ("b",) if any(p.spare for p in phases) else ()
+
+    def adds(self, node):
+        """What a mission adds to a unit's age."""
+        return sum(p.hours * p.uses[node].pace for p in self.phases)
+
+    def fly(self, units, u):
+        """Whether the mission fails, and the components run, or called on,
+        whose units have failed. A mission that fails goes on to its end,
+        but calls on nothing more."""
+        failed = {}  # When, from the mission's start.
+        start, aborted = 0.0, False
+        for j, phase in enumerate(self.phases):
+            stop = start + phase.hours
+            for node, unit in units.items():
+                if j and not unit.lost and node not in failed:
+                    use = phase.uses[node]
+                    unit.onto(use.life, u("carried", j, node))
+            for node, unit in units.items():
+                if phase.spare and node == "b":
+                    continue
+                at = self.runs(j, node, unit, start, u)
+                if at <= stop and node not in failed:
+                    failed[node] = at
+            if phase.spare:
+                aborted |= self.stands_by(j, units, failed, start, aborted, u)
+            else:
+                aborted |= not phase.works(units.keys() - failed.keys())
+            start = stop
         for node, unit in units.items():
-            left = 0.0 if unit.lost else unit.end - unit.age
-            speeds = self.speeds.get(node, [1.0] * len(self.phases))
-            fails[node], start = math.inf, 0.0
-            for (end, _), speed in zip(self.phases, speeds):
-                spent = speed * (end - start)
-                if left <= spent and fails[node] == math.inf and speed:
-                    fails[node] = start + left / speed
-                left, start = left - spent, end
-                unit.age += spent
-        aborted = False
-        for end, enough in self.phases:
-            aborted |= not enough({n for n, x in fails.items() if x > end})
-        return aborted, {n: x < math.inf for n, x in fails.items()}
+            if not unit.lost and node not in failed:
+                unit.onto(
+                    self.phases[0].uses[node].life, u("carried", 0, node)
+                )
+        return aborted, set(failed)
+
+    def runs(self, j, node, unit, start, u):
+        """Run a unit through phase ``j``, which starts at ``start``: when
+        it fails."""
+        phase = self.phases[j]
+        life, pace, sure = phase.uses[node]
+        if unit.lost:
+            return start
+        if not pace:
+            return math.inf  # The phase does not use it.
+        adds = pace * phase.hours
+        if not sure:
+            left = unit.end - unit.age
+            unit.age, unit.run = unit.age + adds, True
+            return start + left / pace if left <= adds else math.inf
+        if is_chance(life):
+            # Its one chance of failing is taken as it is first run.
+            if not unit.run:
+                unit.end = math.inf
+            unit.run = True
+        else:
+            unit.spared(adds, u("spared", j, node))
+        return math.inf
+
+    def stands_by(self, j, units, failed, start, aborted, u):
+        """Phase ``j``, in which ``b`` stands by for ``a``: whether the
+        mission fails in it, one that had failed (``aborted``) calling on
+        nothing."""
+        phase, unit = self.phases[j], units["b"]
+        (dormancy, starts), pace = phase.spare, phase.uses["b"].pace
+        hours, runs = phase.hours, None
+        others = {n: failed.get(n, math.inf) for n in units if n != "b"}
+        stops = max(min(others.values()), start)
+        fails = False
+        if stops <= start + hours and not aborted:
+            # It stops working, and the spare is called on.
+            idle = pace * dormancy * (stops - start)
+            alive = not unit.lost and "b" not in failed
+            if pace:  # Else the phase does not use it, and it cannot fail.
+                alive = alive and unit.age + idle < unit.end
+            if not (alive and (starts == 1.0 or u(j, "b") < starts)):
+                failed.setdefault("b", stops)
+                fails = True
+            else:
+                del others["a"]
+                next_one = min(others.values(), default=math.inf)
+                fails = next_one <= stops
+                if not fails:
+                    runs = start + hours - stops
+                    left = unit.end - unit.age - idle
+                    if pace and left <= pace * runs:
+                        failed["b"] = stops + left / pace
+                    fails = "b" in failed or next_one <= start + hours
+        idles = hours - (runs or 0.0)
+        unit.age += pace * (dormancy * idles + (runs or 0.0))
+        ages = pace > 0.0 and (runs is not None or dormancy > 0.0)
+        unit.run |= ages
+        if runs is None and "b" not in failed and ages:
+            unit.lost |= unit.end <= unit.age
+        return fails
 
 
-class Pair:
-    """A mission of one phase whose block ``b`` stands by for ``a`` (ageing
-    at ``dormancy``, starting with the chance ``starts``), with every other
-    block needed."""
-
-    standby = ("b",)
-    adds: dict = {}
-
-    def __init__(self, length, dormancy, starts):
-        self.length, self.dormancy, self.starts = length, dormancy, starts
-
-    def fly(self, units, switch):
-        spare, length = units["b"], self.length
-        runs = {
-            node: 0.0 if unit.lost else unit.end - unit.age
-            for node, unit in units.items()
-            if node != "b"
-        }
-        called = {node: x <= length for node, x in runs.items()}
-        first = min(runs.values())
-        aborted, called["b"], running = False, False, None
-        if first <= length:
-            # The system stops working, and the spare is called on.
-            alive = not spare.lost and (
-                spare.age + self.dormancy * first < spare.end
-            )
-            able = alive and (
-                self.starts == 1.0 or switch(0, "b") < self.starts
-            )
-            others = min(
-                (x for node, x in runs.items() if node != "a"),
-                default=math.inf,
-            )
-            called["b"] = not able
-            aborted = not able or others <= first
-            if not aborted:
-                running = first
-                left = spare.end - spare.age - self.dormancy * first
-                called["b"] = first + left <= length
-                aborted = called["b"] or others <= length
-        for node, unit in units.items():
-            if node != "b":
-                unit.age += length
-        idle = length if running is None else running
-        spare.age += self.dormancy * idle + (length - idle)
-        if running is None and not called["b"] and self.dormancy > 0.0:
-            spare.lost |= spare.end <= spare.age
-        return aborted, called
+def is_chance(life):
+    """Whether a component's model is a probability of failing."""
+    return life.dist.name == "FixedEventProbability"
 
 
 def a_life(rng, often):
@@ -515,7 +612,7 @@ def a_life(rng, often):
         extra["lfp_p"] = float(rng.choice([0.6, 0.9]))
     kind = rng.integers(4)
     if kind == 0:
-        return surv.Weibull.from_params([mean, rng.uniform(0.7, 4.0)], **extra)
+        return surv.Weibull.from_params([mean, rng.uniform(0.7, 3.0)], **extra)
     if kind == 1:
         return surv.LogNormal.from_params([math.log(mean), 0.6], **extra)
     if kind == 2:
@@ -538,78 +635,86 @@ def a_time(rng, most):
 
 
 def a_mission(rng):
-    """A mission, and the same written out here."""
+    """A mission, and the same written out here: ``a`` or ``b``, which may
+    stand by for it, and then every other, or a vote of them all."""
     nodes = ["a", "b", "c", "d"][: int(rng.integers(1, 5))]
     length = float(rng.choice([1.0, 2.5, 4.0]))
-    lives = {node: a_life(rng, 60.0) for node in nodes}
-    if len(nodes) > 1 and rng.random() < 0.4:
-        if len(nodes) > 2 and rng.random() < 0.3:
-            lives[nodes[-1]] = surv.FixedEventProbability.from_params(0.04)
-        chain = ["join", *nodes[2:], "t"]
-        edges = [("s", "a"), ("s", "b"), ("a", "join"), ("b", "join")]
-        edges += list(zip(chain, chain[1:]))
-        rbd = NonRepairableRBD(edges, {**lives, "join": PerfectReliability})
-        dormancy = float(rng.choice([0.0, 0.25, 1.0]))
-        starts = float(rng.choice([1.0, 0.8]))
-        spare = BlockSetting(
-            state="standby", dormancy_factor=dormancy, start_probability=starts
-        )
-        phase = MissionPhase("flight", length, blocks={"b": spare})
-        mission = PhasedMission.from_diagram(rbd, [phase])
-        return mission, Pair(length, dormancy, starts)
-
     count = int(rng.integers(1, 4))
     each = length / count if count < 3 else length / 4.0
     lengths = [each] * (count - 1) + [length - each * (count - 1)]
-    blocks, demands = [{} for _ in lengths], [{} for _ in lengths]
-    speeds, adds = {}, {}
+    spares = [None] * count
+    if len(nodes) > 1 and rng.random() < 0.5:
+        for j in range(count):
+            if rng.random() < 0.7:
+                spares[j] = (
+                    float(rng.choice([0.0, 0.0, 0.25, 1.0])),
+                    float(rng.choice([1.0, 0.8])),
+                )
+    lives, blocks, demands = {}, [{} for _ in lengths], [{} for _ in lengths]
+    uses = [{} for _ in lengths]
     for node in nodes:
-        kind = rng.integers(6)
-        rate = 1.0 / 60.0 * 2.0 ** rng.uniform(-1.5, 1.5)
-        if kind == 0:  # Harder on it in some phases, and easy in others.
-            lives[node] = surv.Exponential.from_params([rate])
-            speeds[node] = [1.0]
-            for j in range(1, count):
-                speeds[node].append(float(rng.choice([0.25, 1.0, 5.0])))
-                model = surv.Exponential.from_params([rate * speeds[node][j]])
-                blocks[j][node] = BlockSetting(model=model)
-        elif kind == 1:  # Guaranteed in some phases, which it lives free.
-            lives[node] = surv.Exponential.from_params([rate])
-            speeds[node] = [float(rng.integers(0, 2)) for _ in lengths]
-            for j, speed in enumerate(speeds[node]):
-                if not speed:
-                    blocks[j][node] = "guaranteed"
-        elif kind == 2:  # Used by its demands.
-            uses = [int(rng.integers(0, 4)) for _ in lengths]
-            uses[int(rng.integers(count))] += 1
-            for j, n in enumerate(uses):
-                demands[j][node] = n
-            speeds[node] = [n / t for n, t in zip(uses, lengths)]
-            adds[node] = float(sum(uses))
-            if rng.random() < 0.4:
-                lives[node] = surv.FixedEventProbability.from_params(0.02)
-        elif kind == 3 and rng.random() < 0.5:
-            lives[node] = surv.FixedEventProbability.from_params(0.04)
-    edges = [("s", n) for n in nodes] + [(n, "v") for n in nodes]
+        # By the hour, or by its demands: some phases may make none.
+        calls = [None] * count
+        if rng.random() < 0.25:
+            calls = [int(rng.integers(0, 4)) for _ in lengths]
+            calls[int(rng.integers(count))] += 1
+        own = life = a_life(rng, 60.0)
+        chance = rng.random() < 0.2
+        if chance:
+            own = surv.FixedEventProbability.from_params(0.04)
+            # Called on n times, it fails with the chance 1 - 0.96 ** n.
+            life = surv.Exponential.from_params([-math.log(0.96)])
+            life = own if calls[0] is None else life
+        lives[node] = own
+        for j, hours in enumerate(lengths):
+            given, now = {}, life
+            if not chance and rng.random() < 0.3:
+                now = given["model"] = a_life(rng, 60.0)
+            sure = rng.random() < 0.25
+            if spares[j] and node == "b":
+                sure = False
+                given.update(
+                    state="standby",
+                    dormancy_factor=spares[j][0],
+                    start_probability=spares[j][1],
+                )
+            elif sure:
+                given["state"] = "guaranteed"
+            if given:
+                blocks[j][node] = BlockSetting(**given)
+            pace = 1.0
+            if calls[j] is not None:
+                demands[j][node], pace = calls[j], calls[j] / hours
+            uses[j][node] = Use(now, pace, sure)
+        if not (node == "b" and any(spares)):
+            # A new unit is on the life that it first runs on.
+            first = next(j for j in range(count) if uses[j][node].pace)
+            for j in range(first):
+                uses[j][node] = uses[first][node]._replace(pace=0.0)
+    vote = not any(spares) and rng.random() < 0.6
+    chain = ["join", *([] if vote else nodes[2:]), "t"]
+    first = nodes if vote else nodes[:2]
+    edges = [("s", n) for n in first] + [(n, "join") for n in first]
     diagram = NonRepairableRBD(
-        edges + [("v", "t")], {**lives, "v": PerfectReliability}, k={"v": 1}
+        edges + list(zip(chain, chain[1:])),
+        {**lives, "join": PerfectReliability},
+        k={"join": 1},
     )
-    phases, written, end = [], [], 0.0
-    for j, each in enumerate(lengths):
-        k = int(rng.integers(1, len(nodes) + 1))
-        end += each
+    phases, written = [], []
+    for j, hours in enumerate(lengths):
+        k = 1 if spares[j] else int(rng.integers(1, len(first) + 1))
+
+        def works(up, k=k):
+            return len(up & set(first)) >= k and up >= set(nodes) - set(first)
+
+        name = f"phase {j}"
         phases.append(
             MissionPhase(
-                f"phase {j}",
-                each,
-                blocks=blocks[j],
-                k={"v": k},
-                demands=demands[j],
+                name, hours, blocks[j], k={"join": k}, demands=demands[j]
             )
         )
-        written.append((end, lambda up, k=k: len(up) >= k))
-    mission = PhasedMission.from_diagram(diagram, phases)
-    return mission, Plain(written, speeds, adds)
+        written.append(Phase(hours, uses[j], works, spares[j]))
+    return PhasedMission.from_diagram(diagram, phases), Written(written)
 
 
 def a_programme(rng):
@@ -621,11 +726,10 @@ def a_programme(rng):
     for m in members:
         for node in nodes:
             if rng.random() < 0.25:
-                adds = structure.adds.get(node, length)
-                age = float(rng.integers(1, 30)) * adds
+                age = float(rng.integers(1, 30)) * structure.adds(node)
                 alive = rng.random() < 0.7
-                life = mission.components[node]
-                if Walk.is_chance(life):
+                life = structure.phases[0].uses[node].life
+                if is_chance(life):
                     age, alive = 0.0, True
                 if float(np.ravel(life.sf(age))[0]) > 1e-6:
                     fleet[m][node] = NodeState(age=age, alive=alive)

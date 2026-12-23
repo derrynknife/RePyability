@@ -36,9 +36,10 @@ import numpy as np
 from repyability.rbd import _repairable_uncertainty as drawn
 from repyability.rbd import _units
 from repyability.rbd._mission_chain import ChainRefused
+from repyability.rbd._slopes import first_step
 from repyability.rbd.results import UncertaintyImportance, UncertaintyResult
 from repyability.rbd.routes import Refused
-from repyability.utils.checks import is_number, one_of
+from repyability.utils.checks import one_of
 
 #: The quantities whose variance ``PhasedMission.uncertainty_importance``
 #: shares out, by the name of their method less ``_uncertainty``.
@@ -46,21 +47,25 @@ QUANTITIES = ("sf", "bx_life", "mean_time_to_failure", "expected_mission_time")
 
 
 class Models:
-    """The models of a mission or a campaign, as
+    """The models of a mission, a campaign or a network, as
     ``_repairable_uncertainty`` reads a diagram's: each component's spec by
     role (its ``"reliability"``, and its ``"repairability"`` if it has
     one), and the common-cause groups. ``in_phases`` names the components
-    that are a phase's own model of a block."""
+    that are a phase's own model of a block, and ``given_lives`` holds the
+    lives as given of those held as the life and repair a fitted process
+    is (``RepairableRBD._given_lives``)."""
 
     def __init__(
         self,
         components: Dict[Hashable, Dict[str, Any]],
         ccf_groups: Sequence[Any] = (),
         in_phases: Sequence[Hashable] = (),
+        given_lives: Optional[Mapping] = None,
     ):
         self.components = components
         self.ccf_groups = list(ccf_groups)
         self.in_phases = list(in_phases)
+        self._given_lives = dict(given_lives or {})
         self._init_args = {"components": components}
 
     def draws(
@@ -209,7 +214,7 @@ def uncertainty_importance(
     n_draws: int,
     seed,
     sampling: str,
-    rel_step: float,
+    rel_step: Optional[float],
 ) -> UncertaintyImportance:
     """See ``PhasedMission.uncertainty_importance``."""
     one_of("of", of, QUANTITIES)
@@ -217,10 +222,7 @@ def uncertainty_importance(
         raise ValueError("of='bx_life' needs a number x: the percentage.")
     if of not in ("sf", "bx_life") and x is not None:
         raise ValueError(f"x is not taken for of={of!r}.")
-    if not (is_number(rel_step) and 0.0 < float(rel_step) < 1.0):
-        raise ValueError(
-            f"rel_step must be a number between 0 and 1, got {rel_step!r}."
-        )
+    first_step(rel_step)
     models = of_mission(mission)
     value = _varied(mission, of, x)
 
@@ -241,7 +243,6 @@ def uncertainty_importance(
             None,
             inputs,
             groups,
-            rel_step,
             derivatives=drawn.LeverDerivatives(mission, moved, rel_step),
             lever=_lever,
         )

@@ -207,7 +207,7 @@ class Tended:
         fails = self.hazards(0.0, 0, stop, True)
         nothing = np.zeros(stop)
         none = np.exp(-np.r_[0.0, np.cumsum(fails)])
-        return Found(fails, nothing, nothing, np.zeros((1, 1)), none)
+        return Found(fails, nothing, np.zeros((1, 1)), none)
 
     # -- all of them -----------------------------------------------------
 
@@ -244,9 +244,8 @@ class Tended:
         states = tuple(most + 1 for most in counts)
         doomed = np.zeros((*states, far))
         here = np.zeros(states)  # those in place, that may never fail
-        fails, extra, planned = np.zeros((3, stop + 1))
+        fails, planned = np.zeros((2, stop + 1))
         none = np.ones(stop + 1)
-        replacing = self.dead / (1 - self.dead)
 
         after_one, after_none = (self._on(states[0], k) for k in (1, 0))
 
@@ -262,7 +261,8 @@ class Tended:
             if i == 0:
                 here[0, 0] = 1.0
                 if not self.age:
-                    here, extra[0] = after_none @ here, replacing
+                    here = after_none @ here
+                    none[0] = here[0].sum()
                 if stop:
                     put_in(here, 0.0, 0, True)
             tended = i in self.replaced or i in self.inspected
@@ -278,7 +278,6 @@ class Tended:
                     doomed[..., i:] *= np.where(shows, 1 - self.finds, 1.0)
                     here = here - out
                 planned[i] = out.sum()
-                extra[i] += planned[i] * replacing
                 one_more = out.copy()
                 if counted:
                     one_more[:, 1:] = out[:, :-1]
@@ -301,14 +300,15 @@ class Tended:
             here = here - out + now
             if i + 1 < far:
                 doomed[..., i + 1 :] += now[..., None] * np.diff(by)
-        return Found(fails[:-1], extra[:-1], planned[:-1], here, none)
+        return Found(fails[:-1], planned[:-1], here, none)
 
     # -- some of them, played --------------------------------------------
 
     def played(self, rng, runs: int):
         """So many units and those after them, played by chance: ``(run,
-        time)`` of each failure and ``(run, edge)`` of each planned
-        replacement, as arrays."""
+        time)`` of each failure as it runs, and ``(run, edge)`` of each
+        unit put in dead on arrival, at the start or as another is
+        replaced, and of each planned replacement, as arrays."""
         life, does = self.life, self.does or Service()
         # The hazard added up by an age, and the age by which it adds up so.
         ages = np.r_[0.0, np.geomspace(1e-9, 1e4, 60_000)] * life.mean
@@ -325,10 +325,10 @@ class Tended:
             at = np.interp(total, added, ages)
             return np.where(total > added[-1], np.inf, at)
 
-        def dead(which):
+        def lost(which, edge):
             """Those of new units that never work, each a failure."""
             many = rng.geometric(1 - self.dead, which.size) - 1
-            return np.repeat(which, many)
+            return np.repeat(which, many), np.full(many.sum(), edge)
 
         everyone = np.arange(runs)
         age = np.full(runs, float(self.age))
@@ -336,9 +336,7 @@ class Tended:
         last = age - since
         left = rng.exponential(size=runs)
         fails, planned = [], []
-        if not self.age:
-            run = dead(everyone)
-            fails.append((run, np.zeros(run.size)))
+        dead = [] if self.age else [lost(everyone, 0)]
         now = 0.0
         marks = sorted({*self.replaced, *self.inspected, *self.serviced})
         in_place = does.in_place
@@ -370,8 +368,8 @@ class Tended:
                 left[who] = rng.exponential(size=who.size)
                 if not in_place:
                     age[who] = since[who] = last[who] = 0.0
-                    lost = dead(who)
-                    fails.append((lost, at[lost]))
+                    more, _ = lost(who, edge)
+                    fails.append((more, at[more]))
                 fails.append((who, at[who].copy()))
             now = until
             if edge in self.inspected:
@@ -385,9 +383,7 @@ class Tended:
                 planned.append((found, np.full(found.size, edge)))
                 age[found] = since[found] = last[found] = 0.0
                 left[found] = rng.exponential(size=found.size)
-                if edge < self.n:
-                    lost = dead(found)
-                    fails.append((lost, np.full(lost.size, now)))
+                dead.append(lost(found, edge))
             if edge in self.serviced:
                 if does.to_age is not None:
                     age[:] = does.to_age
@@ -398,8 +394,11 @@ class Tended:
                 last, since = age.copy(), np.zeros(runs)
         none = [(everyone[:0], np.zeros(0))]
         run, time = map(np.concatenate, zip(*none, *fails))
-        who, edge = map(np.concatenate, zip(*none, *planned))
-        return (run.astype(int), time), (who.astype(int), edge.astype(int))
+        at_edges = []
+        for some in (dead, planned):
+            who, edge = map(np.concatenate, zip(*none, *some))
+            at_edges.append((who.astype(int), edge.astype(int)))
+        return (run.astype(int), time), *at_edges
 
 
 def _merged(amount: np.ndarray) -> np.ndarray:
@@ -411,13 +410,14 @@ def _merged(amount: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Found:
-    """What became of it: the expected failures in each cell, and those at
-    its start of units dead on arrival; the planned replacements at its
-    start; the chance of each count at the end; and that of no failure
-    counted before each edge (with counts kept to one or more)."""
+    """What became of it: the expected failures in each cell, but those of
+    units put in dead on arrival, at the start or as another is replaced;
+    the planned replacements at its start; the chance of each count at the
+    end; and that of no failure counted before each edge (with counts kept
+    to one or more; at the start, of the unit's not being dead on
+    arrival)."""
 
     fails: np.ndarray
-    extra: np.ndarray
     planned: np.ndarray
     counts: np.ndarray
     none: np.ndarray

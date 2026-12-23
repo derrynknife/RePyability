@@ -22,6 +22,8 @@ from repyability import (
     PerfectUnreliability,
     PhasedMission,
     ProgrammeTask,
+    RepeatedNode,
+    StandbyModel,
 )
 
 E = surv.Exponential.from_params
@@ -148,6 +150,25 @@ def test_two_crews_or_one():
         result = programme.simulate(24.0, mc_samples=5, seed=0)
         assert result.not_flown == lost
         assert result.aborted == 4 - lost
+
+
+def test_two_spares_in_at_one_instant_are_fitted_in_the_fleet_s_order():
+    # Aircraft 1 lands at 1.0 with its pump worn out, whose spare takes 0.8,
+    # and 2 at 1.2 with its valve, whose spare takes 0.6: both are in at 1.8,
+    # though rounding has 1.2 + 0.6 just before 1.0 + 0.8. The one crew mends
+    # aircraft 1 first, by 11.8, in time for the flight at 12.
+    assert 1.2 + 0.6 < 1.0 + 0.8
+    worn = surv.Weibull.from_params([10.0, 300.0])
+    programme = MissionProgramme(
+        a_flight(1.0, pump=worn, valve=worn),
+        {1: {"pump": 9.9}, 2: {"valve": 9.9}},
+        [0.0, 0.2, 12.0],
+        repair_time={"pump": 10.0, "valve": 20.0},
+        repair_crews=1,
+        lead_time={"pump": 0.8, "valve": 0.6},
+    )
+    result = programme.simulate(24.0, mc_samples=2, seed=0)
+    assert (result.flown, result.aborted) == (3.0, 2.0)
 
 
 def test_turnaround_alone():
@@ -287,6 +308,149 @@ def test_a_check_takes_time_and_costs_missions():
     assert result.fit_share == pytest.approx(1.0 - 30 * 5.0 / 480.0)
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_a_check_between_flights_finds_a_pump_dead_on_arrival(before):
+    # Two pumps in five are dead on arrival, which does not show. The pump
+    # is checked after the flight of each day, at 4, and again on the
+    # calendar: before the flight, at 0, or after it, at 10. That one finds
+    # a dead pump that has not flown, and the next may be dead as well.
+    dead, q = 0.4, -math.expm1(-0.1)
+    after = ProgrammeTask("after each", 1, "missions", checks=["pump"])
+    daily = ProgrammeTask(
+        "daily",
+        24.0,
+        "calendar",
+        checks=["pump"],
+        since=24.0 if before else 14,
+    )
+    mission = a_flight(2.0, pump=E([0.05], f0=dead))
+    programme = MissionProgramme(
+        mission, 1, [2.0], per=24.0, hidden=["pump"], tasks=[after, daily]
+    )
+    new, used, failed = 1.0, 0.0, 0.0  # New: not flown, and not checked.
+    for _ in range(10):
+        if before:
+            used, new = used + dead * new, dead * new
+        fails = new * (dead + (1.0 - dead) * q) + (1.0 - new) * q
+        used, new, failed = used + fails, fails, failed + fails
+        if not before:
+            used, new = used + dead * new, dead * new
+    result = programme.simulate(240.0, mc_samples=10_000, seed=3)
+    near(result, "aborted", failed)
+    error = result.spares.standard_errors["used"]["pump"]
+    assert abs(result.spares.used["pump"] - used) <= 4.0 * error
+
+
+def test_a_pump_that_has_passed_a_check_is_new_no_longer():
+    # Checked before its first flight, whose first phase guarantees it, it
+    # was not dead on arrival (one that was is replaced, and spared): what
+    # it has left to live is no longer for that.
+    rbd = in_series({"pump": E([1 / 30], f0=0.4)})
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            MissionPhase("out", 10.0, blocks={"pump": "guaranteed"}),
+            MissionPhase("back", 10.0),
+        ],
+    )
+    check = ProgrammeTask(
+        "check", 1000.0, "calendar", checks=["pump"], since=999.0
+    )
+    programme = MissionProgramme(
+        mission, 1, [2.0], hidden=["pump"], tasks=[check]
+    )
+    result = programme.simulate(30.0, mc_samples=20_000, seed=1)
+    near(result, "completed", math.exp(-1 / 3))
+
+
+def test_a_chance_of_failing_is_taken_afresh_in_each_mission():
+    # The backup, which fails three times in ten, is called on if the pump
+    # fails on the way out. If it is not, the next phase is the first to run
+    # it and guarantees it, in every mission.
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": E([0.05]), "b": surv.FixedEventProbability.from_params(0.3)},
+    )
+    mission = PhasedMission.from_diagram(
+        pair,
+        [
+            MissionPhase("out", 10.0, blocks={"b": "standby"}),
+            MissionPhase("there", 6.0, blocks={"b": "guaranteed"}),
+            MissionPhase("back", 12.0),
+        ],
+    )
+    programme = MissionProgramme(mission, 1, 1, per=48.0)
+    result = programme.simulate(480.0, mc_samples=4000, seed=1)
+    near(result, "completed_share", 1.0 + 0.3 * math.expm1(-0.5))
+
+
+def spared(*phases, spare):
+    """The programme of a mission of ``phases`` a day, flown on a pump that
+    fails once in 10 hours and a ``spare`` for it."""
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": E([0.1]), "b": spare},
+    )
+    mission = PhasedMission.from_diagram(rbd, list(phases))
+    return MissionProgramme(mission, 1, 1, per=24.0)
+
+
+def test_a_spare_s_chance_of_failing_is_as_it_is_called_on():
+    # One that nothing calls on has not failed, whatever its chance: in each
+    # flight the pump fails with q, and then the spare with 0.3.
+    chance = surv.FixedEventProbability.from_params(0.3)
+    flight = MissionPhase("flight", 2.0, blocks={"b": "standby"})
+    result = spared(flight, spare=chance).simulate(960.0, seed=4)
+    expected = 40 * -math.expm1(-0.2) * 0.3
+    near(result, "aborted", expected)
+    error = result.spares.standard_errors["used"]["b"]
+    assert abs(result.spares.used["b"] - expected) <= 4.0 * error
+
+
+def test_a_spare_is_dead_on_arrival_as_the_phase_that_calls_on_it_has_it():
+    # Half of the spares are dead on arrival on their own model, but none on
+    # that of the way back, the first to call on them: it fails if the spare
+    # does in what is left of its 2 hours when the pump has.
+    rate, idle = 0.05, {"state": "standby"}
+    programme = spared(
+        MissionPhase("out", 2.0, blocks={"a": "guaranteed", "b": "standby"}),
+        MissionPhase(
+            "back", 2.0, blocks={"b": BlockSetting(model=E([rate]), **idle)}
+        ),
+        spare=E([rate], f0=0.5),
+    )
+    result = programme.simulate(960.0, mc_samples=4000, seed=5)
+    fails = -math.expm1(-0.2)
+    covers = 0.1 * (math.expm1(-0.1) + fails) / (0.1 - rate)
+    near(result, "aborted", 40 * (fails - covers))
+
+
+def test_a_flight_that_fails_has_a_dead_spare_found():
+    # A flight fails when its valve does on the way out, before there is a
+    # use for the spare, and nothing calls on that. Four spares in ten are
+    # dead on arrival: one is found once a flight has failed and the aircraft
+    # is looked over, and it is followed by a new one.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
+        {"a": E([1e-12]), "b": E([1e-12], f0=0.4), "v": E([0.1])},
+    )
+    out = MissionPhase("out", 2.0, demands={"b": 0})
+    work = MissionPhase(
+        "work", 1.0, {"b": "standby", "v": "guaranteed"}, demands={"b": 5}
+    )
+    mission = PhasedMission.from_diagram(rbd, [out, work])
+    programme = MissionProgramme(mission, 1, 1, per=24.0)
+    result = programme.simulate([144.0, 960.0], mc_samples=4000, seed=6)
+    fails = -math.expm1(-0.2)
+    new, used = 1.0, np.zeros(40)
+    for n in range(40):
+        # Looked at, one that is not dead is new no longer.
+        used[n], new = fails * new * 0.4, new * (1 - fails * 0.6)
+    used = np.array([used[:6].sum(), used[6:].sum()])
+    error = result.spares.standard_errors["used"]["b"]
+    assert np.all(abs(result.spares.used["b"] - used) <= 4.0 * error)
+
+
 def test_a_service_on_the_calendar_or_by_hours():
     # A day's service every 10 days grounds the aircraft on that day.
     mission = a_flight(2.0, pump=E([1e-9]))
@@ -301,6 +465,21 @@ def test_a_service_on_the_calendar_or_by_hours():
     # It lands from every twentieth 4 h before the next is due, so a day's
     # service costs the four of the next 20 h: 20 flown of 24 due.
     assert result.flown == 120 * 20 / 24
+
+
+def test_a_task_due_as_the_aircraft_lands_is_done_at_that_landing():
+    # Each day's flight leaves at 22:00 and lands at midnight, when the pump
+    # is due for its change: the aircraft is away till then, so the change is
+    # its landing's, and counts with the flight, on the day before.
+    change = ProgrammeTask("pump", 24.0, "calendar", replaces=["pump"])
+    programme = MissionProgramme(
+        a_flight(2.0, pump=E([1e-9])), 1, [22.0], per=24.0, tasks=[change]
+    )
+    ends = [24.0, 48.0, 60.0]
+    played = programme.simulate(ends, mc_samples=2, seed=0).spares
+    assert played.planned["pump"].tolist() == [1, 1, 0]
+    counted = programme.spares_demand(ends)
+    np.testing.assert_allclose(counted.planned["pump"], [1, 1, 0], atol=1e-6)
 
 
 def test_replacing_a_part_that_wears_out_before_it_fails():
@@ -540,6 +719,12 @@ def test_missions_a_programme_does_not_take():
     )
     with pytest.raises(ValueError, match="common-cause groups"):
         MissionProgramme(grouped, 1, 1, per=24.0)
+    chance = surv.FixedEventProbability.from_params(0.1)
+    inner = in_series({"x": E([0.1]), "y": RepeatedNode(chance, 2, "series")})
+    for made in (inner, RepeatedNode(chance, 2, "parallel")):
+        mission = a_flight(2.0, a=E([0.1]), b=made)
+        with pytest.raises(ValueError, match="component 'b' is made of part"):
+            MissionProgramme(mission, 1, 1, per=24.0)
     never = PhasedMission(
         [("flight", 2.0, in_series({"a": PerfectUnreliability}))]
     )
@@ -568,6 +753,46 @@ def test_a_life_that_may_never_end_is_no_trouble_at_any_age():
     result = programme.simulate(240.0, mc_samples=4000, seed=9)
     error = result.spares.standard_errors["used"]["pump"]
     assert abs(result.spares.used["pump"] - exact) <= 4.0 * error
+
+
+def lives_of_every_kind():
+    """Each kind of life a component can have that is drawn its own way."""
+    wears, steady = surv.Weibull.from_params([30.0, 2.0]), E([1 / 25])
+    modes = [[10.0, 1.0], [40.0, 3.0]]
+    parallel = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    return {
+        "mixture": surv.MixtureModel.from_params(
+            surv.Weibull, modes, [0.3, 0.7]
+        ),
+        "diagram": NonRepairableRBD(parallel, {"a": wears, "b": steady}),
+        "standby": StandbyModel([wears, wears]),
+        "copies": RepeatedNode(wears, 2, "parallel"),
+        "offset": surv.Weibull.from_params([20.0, 2.0], gamma=5.0),
+        "dead on arrival": surv.Weibull.from_params([20.0, 2.0], f0=0.1),
+        "hazard ratio": surv.Weibull.from_params([20.0, 2.0], hr=1.5),
+        "one length": surv.ExactEventTime.from_params(21.0),
+    }
+
+
+@pytest.mark.parametrize("age", [0.0, 9.0])
+@pytest.mark.parametrize("kind", lives_of_every_kind())
+def test_every_kind_of_life_is_drawn_as_it_is(kind, age):
+    # One flight a day, so each is flown, and the parts used are known.
+    programme = MissionProgramme(
+        a_flight(4.0, a=lives_of_every_kind()[kind]),
+        {"m": {"a": age}},
+        1,
+        per=24.0,
+    )
+    if age and kind in ("standby", "copies", "one length"):
+        # The life left to an old one has no formula to be drawn by.
+        with pytest.raises(NotImplementedError, match="start each of its"):
+            programme.simulate(192.0, seed=1)
+        return
+    exact = programme.spares_demand(192.0).used["a"]
+    spares = programme.simulate(192.0, mc_samples=8000, seed=11).spares
+    error = spares.standard_errors["used"]["a"]
+    assert abs(spares.used["a"] - exact) <= 4.0 * error
 
 
 def test_a_spare_on_standby_takes_over_and_is_found_when_called_on():

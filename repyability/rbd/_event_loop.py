@@ -67,9 +67,11 @@ from repyability.rbd._events import (
     _Asks,
     _Cause,
     _CauseDraws,
+    _CrewDelays,
     _Crews,
     _EventQueue,
     _Fixed,
+    _Hours,
     _Imperfect,
     _Inspection,
     _MarkovDraws,
@@ -81,6 +83,8 @@ from repyability.rbd._events import (
     _StandbyDraws,
     _StandbyGroup,
     _Unit,
+    due_on,
+    moved_dates,
 )
 from repyability.rbd._model_utils import (
     always_works,
@@ -1517,6 +1521,18 @@ def _stream_specs(
         ):
             # When it last struck before 0 (#106).
             add(prefix + cause.struck, _streams.CAUSE_START, _uniforms, 1.0)
+    for place, model in _crews._delay_models(rbd).items():
+        # The crews' delays, one a repair (see _CrewDelays).
+        sampler = stream_sampler(model)
+        if sampler is None:
+            complete = False
+            continue
+        repairs = (
+            _expected_draws(rbd, place[0], t_simulation)["repair"]
+            if place
+            else 1.0
+        )
+        add(prefix + place, _streams.CREW_DELAY, sampler, repairs)
     if (not prefix) if priced is None else priced:
         for node, node_costs in rbd.costs.items():
             expected = _expected_draws(rbd, node, t_simulation)
@@ -1684,7 +1700,36 @@ def _streamed_components(
             run.stream(path, _streams.CAUSE_TEST),
             run.stream(path, _streams.CAUSE_START),
         )
+    streamed[_CrewDelays] = _crew_delays(rbd, run, prefix)
     return streamed
+
+
+def _crew_delays(
+    rbd, run: Optional[_streams.Run] = None, prefix: tuple = ()
+) -> Optional[_CrewDelays]:
+    """What the repair crews' delays are drawn from (see
+    ``_CrewDelays``): the streams of a ``run``, or their models and
+    numpy's global RNG; None with none."""
+    draws = {
+        place: (
+            None
+            if run is None
+            else run.stream(prefix + place, _streams.CREW_DELAY)
+        )
+        or _ModelDraws(model)
+        for place, model in _crews._delay_models(rbd).items()
+    }
+    if not draws:
+        return None
+    return _CrewDelays(
+        {
+            job: draws[_crews._job_place(job)]
+            for job in _crews._crew_served(rbd)
+            if _crews._job_place(job) in draws
+        },
+        rbd._crew_delay is not None and rbd._crew_delay.per == "call",
+        draws.get(()),
+    )
 
 
 def _own_draws(rbd, node, own: float) -> "_StreamedComponent":
@@ -1961,6 +2006,12 @@ def _start_queue(
             )
         )
     }
+    # The planned replacements a state has moved: by node, when they are due.
+    rbd._run_state._moved = {
+        node: tuple(moved_dates(rbd._preventive[node], start).tolist())
+        for node, start in states.items()
+        if isinstance(start, NodeState) and start.due_in is not None
+    }
 
     # Keep record of component status', initially they're all working
     component_status: dict[Any, bool] = {
@@ -2000,9 +2051,26 @@ def _start_queue(
     rbd._run_state._ccf_pending = {}
     rbd._run_state._ccf_coins = {}
     rbd._run_state._ccf_struck = _past_strikes(rbd, states, sources)
-    # The components down at the start in a repair or maintenance going
-    # on, which holds a repair crew.
-    in_hand: list = []
+    # The repair crews, when a job may have to wait for one, or for a
+    # crew's delay or hours (otherwise each starts as it falls due).
+    crews = rbd._run_state._crews = (
+        _Crews(
+            rbd.repair_crews,
+            _crews._crew_served(rbd),
+            rbd._priority,
+            _crews._call_when(rbd),
+            (
+                sources[_CrewDelays]
+                if _CrewDelays in sources
+                else _crew_delays(rbd)
+            ),
+            None if rbd._crew_hours is None else _Hours(*rbd._crew_hours),
+            event_queue,
+            t_simulation,
+        )
+        if _crews._crews_limited(rbd)
+        else None
+    )
     # Following the unplanned downtime: which components start failed
     # (those held broken, or in a repair), and the nested RBDs, whose
     # changes to their first are taken once it is followed.
@@ -2021,6 +2089,7 @@ def _start_queue(
             continue  # started below, once the queue and crews exist
         source = sources[component_id]
         start = states.get(component_id)
+        first: Optional[Event]
         if isinstance(component, RepairableRBD):
             source.initialize_event_queue(t_simulation, state=start)
             nested_shelf = _shelves.inner(rbd._run_state._shelf, component_id)
@@ -2041,8 +2110,17 @@ def _start_queue(
         elif start is not None and not start.new:
             up, first = _started(rbd, component_id, source, start)
             component_status[component_id] = up
-            if not up and first.status:
-                in_hand.append(component_id)
+            if (
+                not up
+                and first.status
+                and crews is not None
+                and component_id in crews.served
+            ):
+                # A repair or maintenance going on at the start holds a
+                # crew (_simulation_states has checked that there are
+                # enough); one just beginning has the crews' delay and
+                # hours ahead of it.
+                first = crews.request(component_id, 0.0, first)
             if not up:
                 # In a repair, or failed unseen; or in maintenance.
                 failed_at_start[component_id] = not start.maintenance
@@ -2065,7 +2143,7 @@ def _start_queue(
             first = Event(t_event, component_id, event)
 
         # Only consider it if it occurs within the simulation window
-        if first.time < t_simulation:
+        if first is not None and first.time < t_simulation:
             event_queue.put(first)
         if component_id in rbd._run_state._ccf_members:
             rbd._run_state._ccf_pending[component_id] = first
@@ -2090,31 +2168,16 @@ def _start_queue(
             if event.component in rbd._run_state._paused_pending:
                 rbd._run_state._paused_pending[event.component] = event
     rbd._run_state._event_queue = event_queue
-    # The repair crews, when there are fewer than the components that
-    # may need one (with enough, no job ever waits).
-    crews = rbd.repair_crews
-    rbd._run_state._crews = (
-        _Crews(
-            crews,
-            _crews._crew_served(rbd),
-            rbd._priority,
-            _crews._call_when(rbd),
-        )
-        if crews is not None and _crews._crews_limited(rbd)
-        else None
-    )
-    if rbd._run_state._crews is not None:
-        # A repair or maintenance going on at the start holds a crew
-        # (_simulation_states has checked that there are enough).
-        for node in in_hand:
-            if node in rbd._run_state._crews.served:
-                rbd._run_state._crews.free -= 1
-                rbd._run_state._crews.holding.add(node)
     # Each standby group's units, which queue the group's first event.
     rbd._run_state._groups = {
         node: (
             _MarkovUnit(
-                rbd, node, rbd.components[node], sources[node], t_simulation
+                rbd,
+                node,
+                rbd.components[node],
+                sources[node],
+                t_simulation,
+                states.get(node),
             )
             if arrangement.key == "markov"
             else _StandbyGroup(
@@ -2158,6 +2221,20 @@ def _start_queue(
             sound.take(node, sources[node])
 
 
+def _looked_from(rbd, node, start: NodeState) -> Optional[float]:
+    """From when the next scheduled action of ``node``, up at 0 in state
+    ``start``, is looked for where one is due at 0 and not done yet: before
+    0, so that it is the first found. None where none is due then."""
+    schedule = rbd._preventive.get(node) or rbd._inspection.get(node)
+    if schedule is None:
+        return None
+    if start.due_in is None:
+        due = start.since_scheduled == schedule.interval
+    else:
+        due = rbd._run_state._moved[node][0] == 0.0
+    return -0.5 * schedule.interval if due else None
+
+
 def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     """Whether component ``node`` is up at 0, started from ``start``
     (not new), and its first event.
@@ -2168,7 +2245,8 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     given its age (``_aged_life``: ``S(a + x) / S(a)`` is the chance
     of more than ``x`` left). Up at age 0 it is new, and draws its life
     as a new unit does. Its calendar is shifted by the state's
-    ``since_scheduled`` (see ``_due``); under age replacement, its
+    ``since_scheduled`` (see ``_due``), what is due at 0 itself being the
+    first (``_looked_from``); under age replacement, its
     replacement is due when it reaches the age, at once if it has. A
     unit with hidden failures is known to have been up only at its last
     test (or when put into service, if since): its life left is drawn
@@ -2197,6 +2275,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         if inspection is not None:
             rbd._run_state._pending_failure[node] = None
         return False, Event(left, node, True, start.maintenance)
+    before = _looked_from(rbd, node, start)
     if start.own_life:
         # A life of its own (a measured level, or its own model; see
         # _overrides), its age the operating time an age replacement
@@ -2216,13 +2295,18 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
             life=life,
             start=-start.age,
             level=start.level,
+            before=before,
         )
     if not start.age and not virtual:
         # New at 0, on a calendar at its phase.
         if schedule is not None:
-            return True, _renewal(rbd, node, 0.0, source, schedule)
+            return True, _renewal(
+                rbd, node, 0.0, source, schedule, before=before
+            )
         if inspection is not None:
-            return True, _inspected_renewal(rbd, node, 0.0, source, inspection)
+            return True, _inspected_renewal(
+                rbd, node, 0.0, source, inspection, before
+            )
         _clock(source, 0.0)
         delay, status = source.next_event()
         return True, Event(delay, node, status)
@@ -2276,11 +2360,20 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
             found = _finds(rbd, node, inspection, life)
             return False, Event(found, node, False, inspection=True)
         rbd._run_state._pending_failure[node] = life
-        return True, _inspected_next(rbd, node, 0.0, inspection, source)
+        return True, _inspected_next(
+            rbd, node, before or 0.0, inspection, source
+        )
     if schedule is None:
         return True, Event(life, node, False)
     return True, _renewal(
-        rbd, node, 0.0, source, schedule, life=life, start=-start.age
+        rbd,
+        node,
+        0.0,
+        source,
+        schedule,
+        life=life,
+        start=-start.age,
+        before=before,
     )
 
 
@@ -2315,7 +2408,15 @@ def _due(rbd, node, schedule, t: float) -> float:
     """The next scheduled action of ``schedule`` (a ``_Preventive`` or
     ``_Inspection``) after ``t``, on ``node``'s calendar: shifted, from
     a state, by its phase, so that the last action fell that long
-    before 0."""
+    before 0. Those that a state has moved (``due_in``) come when it
+    says: under age replacement, that of the unit at 0, the first asked
+    for."""
+    moved = rbd._run_state._moved
+    if moved and node in moved:
+        dues = moved.pop(node) if schedule.policy == "age" else moved[node]
+        for due in dues:
+            if t < due:
+                return due
     phase = (
         rbd._run_state._phases.get(node) if rbd._run_state._phases else None
     )
@@ -2325,16 +2426,11 @@ def _due(rbd, node, schedule, t: float) -> float:
         # The phase places the calendar: no offset.
         schedule = schedule.without_offset()
     clock = schedule.clock
-    if clock is not None:
-        # In operating time on a plan that changes: the phase is too.
-        plain = schedule._replace(clock=None)
-        at = float(clock.operating(t))
-        due = plain.due(at + phase) - phase
-        if not due > at:
-            due += schedule.interval
-        return clock.inverse(due)
-    due = schedule.due(t + phase) - phase
-    return due if due > t else due + schedule.interval
+    if clock is None:
+        return due_on(schedule, t, phase)
+    # On a duty plan that changes, the phase is in operating time too.
+    plain = schedule._replace(clock=None)
+    return clock.next_due(lambda at: due_on(plain, at, phase), t)
 
 
 def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
@@ -2356,10 +2452,10 @@ def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
             found += inspection.interval
         when = clock.inverse(found)
         return when if when >= t else clock.inverse(found + plain.interval)
-    found = inspection.finds(t + phase) - phase
-    if found < t or found < 0.0:
-        found += inspection.interval
-    return found
+    found = inspection.finds(t + phase)
+    if found - phase < t or found - phase < 0.0:
+        found = inspection.due(found)
+    return found - phase
 
 
 def _follow_up(rbd, event: Event, source) -> Event:
@@ -2454,7 +2550,7 @@ def _crew_follow_up(
             # waiting job (this one, perhaps, which then never waited).
             started = crews.call(event.time)
             if started is not None and started[0] == node:
-                return started[2]
+                return _started_late(rbd, *started)
             if started is not None:
                 _crew_started(rbd, started)
         return ends
@@ -2481,22 +2577,22 @@ def _crew_started(rbd, started: Tuple[Any, float, Event]) -> None:
     """A crew has started a waiting job, ``started`` as
     ``_Crews.release`` gives it: queue the end of a component's, or
     tell its standby group of a unit's."""
-    key, wait, ends = started
+    key, _, ends = started
     if isinstance(key, _Unit):
         rbd._run_state._groups[key.node].crew_started(key.unit, ends.time)
         return
-    ends = _started_late(rbd, key, wait, ends)
+    ends = _started_late(rbd, *started)
     if ends.time < rbd._run_state.t_simulation:
         rbd._run_state._event_queue.put(ends)
 
 
-def _started_late(rbd, node, wait: float, ends: Event) -> Event:
-    """A job of ``node`` that a crew starts ``wait`` after it fell due,
-    and so ends with ``ends``: a component off-line for a test does not
-    age while it waits, so its hidden failure is ``wait`` later."""
+def _started_late(rbd, node, late: float, ends: Event) -> Event:
+    """A job of ``node`` that waited for a crew and so ends ``late``, with
+    ``ends``: a component off-line for a test does not age while it waits,
+    so its hidden failure is ``late`` too."""
     pending = rbd._run_state._pending_failure.get(node)
     if pending is not None:
-        rbd._run_state._pending_failure[node] = pending + wait
+        rbd._run_state._pending_failure[node] = pending + late
     return ends
 
 
@@ -2549,6 +2645,7 @@ def _renewal(
     life: Optional[float] = None,
     start: Optional[float] = None,
     level: Optional[float] = None,
+    before: Optional[float] = None,
 ) -> Event:
     """The first event of a unit put into service as new at ``t``: its
     failure, or its preventive replacement if that is due first (a
@@ -2557,7 +2654,9 @@ def _renewal(
     from a state (see ``_started``), the unit was put into service at
     ``start``, before ``t``, and has ``life`` left; replaced on
     condition by its level, it is at ``level`` at ``t`` (measured), from
-    which ``life`` was drawn."""
+    which ``life`` was drawn. Its next scheduled action is the first after
+    ``t``, or after ``before`` where one is due at ``t`` itself (see
+    ``_looked_from``)."""
     if life is None:
         _clock(source, t)
         life, _ = source.next_event()
@@ -2588,11 +2687,12 @@ def _renewal(
                 if plan is None
                 else plan.back_by(renewed, source.age)
             )
+        after = t if before is None else before
         rbd._run_state._in_service[node] = (
             failure,
-            _replaced_at(rbd, node, renewed, failure, schedule, t),
+            _replaced_at(rbd, node, renewed, failure, schedule, after),
         )
-        return _condition_next(rbd, node, t, schedule, source)
+        return _condition_next(rbd, node, after, schedule, source)
     if start is None:
         # Back from an imperfect repair, the unit is as old as its
         # operating time since it was renewed or last maintained, which
@@ -2606,11 +2706,17 @@ def _renewal(
         due, price, _ = schedule.calendar._next_planned(start, t)
         rbd._run_state._calendar_price[node] = price
     else:
-        due = _due(
-            rbd, node, schedule, start if schedule.policy == "age" else t
-        )
+        after = start if schedule.policy == "age" else t
+        if before is not None:
+            after = min(after, before)
+        due = _due(rbd, node, schedule, after)
     if due < t:
         due = t  # past its age at the start: replaced at once
+    crews = rbd._run_state._crews
+    if crews is not None and schedule.duration is not None:
+        # A task that takes time is a crew's: due off shift, it is put off
+        # to the start of the next, the unit working on until then.
+        due = crews.on_from(due)
     if t + life <= due:
         event = Event(t + life, node, False)
     else:
@@ -2652,6 +2758,10 @@ def _put_off(rbd, event: Event, shelf, t_simulation: float):
     if ready <= t:
         return False
     shelf.ready[node] = ready
+    crews = rbd._run_state._crews
+    if crews is not None and not event.status:
+        # One that takes time is a crew's, done on shift (see _renewal).
+        ready = crews.on_from(ready)
     failure = shelf.ends.get(node, math.inf)
     if failure < ready:
         later = Event(failure, node, False)
@@ -3028,18 +3138,25 @@ def _inspected_follow_up(
 
 
 def _inspected_renewal(
-    rbd, node, t: float, source, inspection: _Inspection
+    rbd,
+    node,
+    t: float,
+    source,
+    inspection: _Inspection,
+    before: Optional[float] = None,
 ) -> Event:
     """The first event of a unit with hidden failures put into service
     as new at ``t``: its failure then if it is dead on arrival, with none
-    pending."""
+    pending (the tests after ``t`` find it). With ``before``, a test is due
+    at ``t`` itself (see ``_looked_from``), which finds it."""
     _clock(source, t)
     life, _ = source.next_event()
-    if life == 0.0:
+    if life == 0.0 and before is None:
         rbd._run_state._pending_failure[node] = None
         return Event(t, node, False)
     rbd._run_state._pending_failure[node] = t + life
-    return _inspected_next(rbd, node, t, inspection, source)
+    after = t if before is None else before
+    return _inspected_next(rbd, node, after, inspection, source)
 
 
 def _swapped_at(inspection: _Inspection, source, t: float) -> float:
@@ -3121,6 +3238,11 @@ def next_event(rbd, method, sources: Optional[dict]):
             continue
         if event.component.__class__ is _Asks:
             _asks_for_crew(rbd, event)
+            continue
+        if event.component.__class__ is _Crews:
+            # A shift of the repair crews starts (see _Crews.open).
+            for started in event.component.open(event.time):
+                _crew_started(rbd, started)
             continue
         renewing_early = False
         if (
@@ -3673,6 +3795,11 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             continue
         if node.__class__ is _Asks:
             _asks_for_crew(rbd, event)
+            continue
+        if node.__class__ is _Crews:
+            # A shift of the repair crews starts (see _Crews.open).
+            for started in node.open(event.time):
+                _crew_started(rbd, started)
             continue
         if node.__class__ is _Shut:
             # A shutdown's window starts (status False) or ends: its nodes

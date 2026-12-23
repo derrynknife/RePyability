@@ -109,12 +109,7 @@ from repyability.rbd.shannon import (
     room,
     value_and_gradient,
 )
-from repyability.utils.checks import (
-    is_number,
-    one_of,
-    real_array,
-    simulation_options,
-)
+from repyability.utils.checks import one_of, real_array, simulation_options
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
 from repyability.utils.wrappers import numpy_seed
@@ -3783,7 +3778,11 @@ class PhasedMission:
         ----------
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -3864,7 +3863,11 @@ class PhasedMission:
             in (0, 100), or several.
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -3926,7 +3929,11 @@ class PhasedMission:
         ----------
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -3994,7 +4001,11 @@ class PhasedMission:
         ----------
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -4049,7 +4060,7 @@ class PhasedMission:
         n_draws: int = 1000,
         seed=None,
         sampling: str = "random",
-        rel_step: float = 1e-4,
+        rel_step: Optional[float] = None,
     ) -> UncertaintyImportance:
         """Whose uncertain life makes the mission's reliability uncertain:
         each uncertain input's share of its variance over the lives'
@@ -4102,8 +4113,8 @@ class PhasedMission:
             With ``method="sobol"``, ``"random"`` (the default) or
             ``"sobol"``, as for ``sf_uncertainty``.
         rel_step : float, optional
-            With ``method="delta"``, the relative step of the
-            derivatives, by default 1e-4.
+            With ``method="delta"``, the levers' first step, as for
+            ``parameter_sensitivity``.
 
         Returns
         -------
@@ -4233,23 +4244,26 @@ class PhasedMission:
         return made
 
     def parameter_sensitivity(
-        self, rel_step: float = 1e-5
+        self, rel_step: Optional[float] = None
     ) -> Dict[Hashable, Dict[str, float]]:
         """The sensitivity of the mission's reliability to each lever: each
         component's model's parameters, by surpyval's names, and each
         phase's duration.
 
-        Each derivative is a central difference of the mission's exact
-        reliability, the mission rebuilt with the lever moved either way
-        by ``rel_step`` of its value (``rel_step`` itself at 0), as
-        [`with_levers`][repyability.PhasedMission.with_levers] builds it:
-        a component's model in every phase that uses it, a phase's
-        duration moving the later phases with it. It is one-sided where
-        one side is not a valid value, and nan where neither is; it is
-        differenced on the mission's unreliability where that is the
-        smaller, so a small change keeps its precision. A block's model
-        of a phase's own (a ``BlockSetting``'s ``model``) is not a lever.
-        ``levers()`` lists them, with their values and ranges.
+        Each is a derivative of the mission's exact reliability in the
+        lever, as [`with_levers`][repyability.PhasedMission.with_levers]
+        moves it: a component's model in every phase that uses it, a
+        phase's duration moving the later phases with it. For a component's
+        it is how far its chance of having failed by each phase's end moves,
+        times how much worse the mission does for its failing in that phase
+        rather than later. What moves is differenced over smaller and
+        smaller changes of the lever, to no change, until the slopes agree
+        to 0.1% or better (one-sided at the end of the lever's range); where
+        they do not, it is nan, with a warning. For blocks on standby or
+        repaired, for common-cause groups and for a duration the mission's
+        own unreliability is, or its reliability where that is the smaller.
+        A block's model of a phase's own (a ``BlockSetting``'s ``model``) is
+        not a lever. ``levers()`` lists them, with their values and ranges.
 
         In the guide's Greeks it is the levers' *deltas* (see
         [Sensitivities: the Greeks](../guide/greeks.md)).
@@ -4257,7 +4271,10 @@ class PhasedMission:
         Parameters
         ----------
         rel_step : float, optional
-            The relative step of the differences, by default 1e-5.
+            The first and largest change of each lever, as a share of its
+            size (its value; 1 for the log of a time; for a phase of no
+            duration the mission's, and for any other at 0 the end of its
+            range, or 1), by default 0.01. The slopes do not turn on it.
 
         Returns
         -------
@@ -4269,7 +4286,7 @@ class PhasedMission:
         Raises
         ------
         ValueError
-            If ``rel_step`` is not a number between 0 and 1.
+            If ``rel_step`` is not a number in ``(0, 0.5)``.
         NotImplementedError
             As ``reliability`` refuses, or, with blocks on standby whose
             Markov chain cannot be worked out, naming ``failure_drivers``.
@@ -4291,32 +4308,76 @@ class PhasedMission:
         >>> round(sens[None]["phase.back.duration"], 6)
         -0.008187
         """
-        from repyability.rbd import _sensitivity
+        from repyability.rbd import _sensitivity, _slopes
 
         self._require_measures("parameter sensitivities")
-        if not (is_number(rel_step) and 0.0 < float(rel_step) < 1.0):
-            raise ValueError(
-                f"rel_step must be a number between 0 and 1, got {rel_step!r}."
-            )
-        success, failure = self._exact(len(self.phases))
-        # Differences of the smaller of the two keep their precision.
-        smaller = 1 if failure <= success else 0
-        sign = -1.0 if smaller else 1.0
-        base = np.array([sign * (failure if smaller else success)])
-        out: Dict[Hashable, Dict[str, float]] = {}
-        for lever in _sensitivity._mission_levers(self):
+        first = _slopes.first_step(rel_step)
+        apart = not self._chained()
+        # What a phase of no duration is measured by.
+        lasts = sum(phase.duration for phase in self.phases)
 
-            def at(value, lever=lever):
+        def whole(mission) -> Tuple[np.ndarray, np.ndarray]:
+            success, failure = mission._exact(len(mission.phases))
+            return np.array([success]), np.array([failure])
+
+        def slope(of, lever) -> np.ndarray:
+            """How ``of(mission)[0]`` moves with the ``lever``, ``of``
+            giving probabilities and what each is short of 1, the smaller
+            of which is differenced."""
+            works, fails = of(self)
+            rare = fails <= works
+
+            def at(value):
                 try:
-                    changed = self._rebuilt(lever.build(value))
+                    works, fails = of(self._rebuilt(lever.build(value)))
                 except (ValueError, TypeError):
                     return None
-                found = changed._exact(len(changed.phases))
-                return np.array([sign * found[smaller]])
+                return np.where(rare, fails, works)
 
-            change = _sensitivity._difference(at, lever, float(rel_step), base)
-            out.setdefault(lever.key, {})[lever.name] = float(change[0])
+            base = np.where(rare, fails, works)
+            found = _sensitivity._change(at, lever, base, first, lasts or 1.0)
+            return np.where(rare, -found, found)
+
+        gains: Dict[Hashable, np.ndarray] = {}
+        out: Dict[Hashable, Dict[str, float]] = {}
+        for lever in _sensitivity._mission_levers(self):
+            node = lever.node
+            if apart and node is not None:
+                if node not in gains:
+                    gains[node] = self._gains(node)
+                each = slope(lambda m, node=node: m._at_ends()[node], lever)
+                parts = np.where(gains[node] == 0, 0.0, gains[node] * each)
+                change = float(parts.sum())
+            else:
+                change = float(slope(whole, lever)[0])
+            out.setdefault(lever.key, {})[lever.name] = change
+        _slopes.warn_undefined(out)
         return out
+
+    def _gains(self, node: Hashable) -> np.ndarray:
+        """For each phase, how much better the mission does with component
+        ``node`` lasting past its end than failing in it: its reliability
+        with it failing in the next phase (never, after the last) less that
+        with it failing in this one. The reliability is linear in the
+        chances of each, so it moves by this as the chance that ``node``
+        lasts past the phase's end does. Each is taken from the
+        probabilities of failing where the mission's own is the smaller."""
+        count = len(self.phases)
+        plan = self._plan(count)
+        p, q = self._segments()
+        success, failure = _outcomes(plan, p, q)
+        first = list(self.components).index(node) * count
+        lasts = np.arange(count + 1)  # how many phases it gets through
+        works = {name: np.full(count + 1, value) for name, value in p.items()}
+        fails = {name: np.full(count + 1, value) for name, value in q.items()}
+        for k in range(count):
+            works[first + k] = np.where(lasts > k, 1.0, 0.0)
+            fails[first + k] = np.where(lasts > k, 0.0, 1.0)
+        succeeds, falls = (
+            np.broadcast_to(value, (count + 1,))
+            for value in _replayed(plan, works, fails)
+        )
+        return -np.diff(falls) if failure <= success else np.diff(succeeds)
 
     def levers(self) -> List["Lever"]:
         """The levers ``parameter_sensitivity`` moves, in the order it
@@ -4792,9 +4853,8 @@ class PhasedMission:
             if moved or diagram.route == r.REFUSED
             else r.with_nodes(
                 r.NUMERICAL,
-                "Differences of the mission's exact reliability, the "
-                "mission rebuilt with each lever moved either way. "
-                + diagram.reason,
+                "The slope of the mission's exact reliability in each lever, "
+                "by differences. " + diagram.reason,
                 nodes,
                 "reliabilities",
             )
@@ -4979,8 +5039,8 @@ class PhasedMission:
             if own.route == r.REFUSED
             else r.AnalysisRoute(
                 r.NUMERICAL,
-                "The delta method: the exact reliability's differences in "
-                "each uncertain parameter, with the parameters' covariance "
+                "The delta method: the exact reliability's slope in each "
+                "uncertain parameter, with the parameters' covariance "
                 "(method='sobol' estimates Sobol indices from draws "
                 "instead)." + varied,
             )

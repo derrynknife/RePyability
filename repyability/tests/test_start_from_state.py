@@ -15,6 +15,7 @@ the results from new, to the last bit.
 """
 
 import json
+import math
 
 import numpy as np
 import pytest
@@ -362,6 +363,40 @@ def test_a_stationary_start_stays_in_the_long_run():
     )
 
 
+@pytest.mark.parametrize("task", ["replaced", "tested"])
+@pytest.mark.parametrize(
+    "interval, since",
+    [
+        (505.8, 434.3),
+        (456.3, 98.30000000000001),
+        (665.6, 253.19999999999948),
+        (252.9, 72.79999999999998),
+    ],
+)
+def test_each_date_of_a_calendar_comes_once(interval, since, task):
+    # The times to these dates do not come out to the same last digit each
+    # way they are worked out: from the last one, or from the calendar.
+    if task == "replaced":
+        more = {
+            "preventive": {"interval": interval, "policy": "block", "cost": 1}
+        }
+    else:
+        more = {"inspection": {"interval": interval, "cost": 1}}
+    never = W([1e9, 3.0])
+    rbd = RepairableRBD(
+        ONE, {"a": {"reliability": never, "repairability": "instant", **more}}
+    )
+    until = 5.5 * interval
+    run = rbd.cost(
+        until,
+        mc_samples=2,
+        state={"a": NodeState(age=since, since_scheduled=since)},
+        control_variate=False,
+    )
+    dates = math.floor((until + since) / interval)
+    np.testing.assert_array_equal(run.samples, float(dates))
+
+
 def test_a_stationary_calendar_starts_at_its_phase():
     unit = {
         "reliability": W([300.0, 2.0]),
@@ -679,8 +714,8 @@ def test_what_a_state_cannot_be():
         repairability=L([2.5, 0.7]),
         preventive={"policy": "block", "interval": 100.0},
     )
-    with pytest.raises(ValueError, match="less than its interval"):
-        block.availability(1.0, state={"a": NodeState(since_scheduled=100.0)})
+    with pytest.raises(ValueError, match="at most its interval"):
+        block.availability(1.0, state={"a": NodeState(since_scheduled=101.0)})
     with pytest.raises(ValueError, match="no preventive maintenance"):
         block.availability(
             1.0, state={"a": NodeState(alive=False, maintenance=True)}

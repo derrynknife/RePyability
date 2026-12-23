@@ -1693,7 +1693,7 @@ class _Layout:
     def years_at(self, model_times: np.ndarray) -> np.ndarray:
         """Calendar years from now at which model time reaches each of
         ``model_times`` (for discounting)."""
-        from repyability.schedule._usage import _value  # noqa: F401
+        from repyability.schedule._usage import crossings
 
         model_times = np.asarray(model_times, float)
         if self.plan is None:
@@ -1715,15 +1715,7 @@ class _Layout:
         knots, rows = forecast._map(self.meter)
         origin_s = (self.origin - forecast._origin).total_seconds()
         base = float(forecast._at_s(self.meter, origin_s))
-        values = rows[0]
-        targets = base + model_times / self.scale
-        k = np.clip(
-            np.searchsorted(values, targets, side="left"), 1, values.size - 1
-        )
-        v0, v1 = values[k - 1], values[k]
-        t0, t1 = knots[k - 1], knots[k]
-        width = np.where(v1 > v0, v1 - v0, 1.0)
-        t = np.where(v1 > v0, t0 + (targets - v0) * (t1 - t0) / width, t1)
+        t = crossings(knots, rows[0], base + model_times / self.scale)
         t = np.maximum(t, origin_s)
         return (t - origin_s) / 3600.0 / (24.0 * 365.25)
 

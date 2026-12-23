@@ -188,7 +188,7 @@ time) refuses `"eac"` at a discount rate, and names `"npv"`.
 With limited `repair_crews` a component can wait for a crew, and the exact
 long-run values the search uses no longer hold, so the choice is refused.
 `assume_unlimited_crews=True` (#184) chooses the intervals as if every repair
-started at once, and `with_intervals(plan)` gives the diagram with them, to
+started at once (without the crews' delay or hours either), and `with_intervals(plan)` gives the diagram with them, to
 simulate with its crews and see what the waiting costs:
 
 ```python
@@ -1235,6 +1235,10 @@ it falls. That holds for tests and repairs that take no time and find every
 failure; any other tested unit refuses `"eac"` at a discount rate and names
 `"npv"`. Tests cost now and hidden failures cost later, so a discount rate
 puts the tests a little further apart:
+
+A [Markov component](repairable.md#markov-components) beside the parts
+whose intervals are chosen adds its own discounted costs: those of its time
+in each state for ever from its start, which one linear system gives.
 
 ```python
 plan = pump(100.0).optimal_inspection_intervals(

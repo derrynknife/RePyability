@@ -1035,8 +1035,14 @@ class RBD:
         # surpyval's same_unit), None when none names one; a warning names
         # the blocks when they name different units (nothing is converted).
         args = getattr(self, "_init_args", {})
+        timed = args.get("reliabilities") or args.get("components") or {}
+        # (The repair crews' delays may be models too.)
+        crews = ("crew_delay", "call_out")
         self.unit: Optional[str] = diagram_unit(
-            args.get("reliabilities") or args.get("components") or {}
+            {
+                **timed,
+                **{key: args.get(key) for key in crews if key not in timed},
+            }
         )
 
         models = self._models_given
@@ -2371,6 +2377,13 @@ class RBD:
             )
 
         return _capacity.system_distribution(flow, component, size)
+
+    def _capacity_in_states(
+        self, arrays: Dict, size: int, own: Optional[Dict] = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``_capacity_arrays`` in ``size`` states: each node surely up or
+        down in each (1.0 or 0.0), as a simulation asks for it."""
+        return self._capacity_arrays(arrays, size, own)
 
     def _forced(
         self, distribution: tuple, node, working_nodes, broken_nodes
