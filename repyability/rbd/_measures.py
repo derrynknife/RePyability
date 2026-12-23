@@ -15,6 +15,7 @@ each element's part of the system's, and the inversion of the reliability
 for a B-life.
 """
 
+import math
 from typing import (
     Any,
     Callable,
@@ -270,7 +271,91 @@ def invert_reliability(
                 f"reliability never falls below {floor:.6g} (a part of the "
                 "system never fails)."
             )
-    return float(brentq(f, 0.0, hi))
+    # brentq's tolerance is absolute (2e-12): for a time below 1, the
+    # bracket is halved down to it, and the tolerance taken of its size.
+    while 0.0 < hi <= 1.0 and f(hi / 2.0) < 0.0:
+        hi /= 2.0
+    return float(brentq(f, 0.0, hi, xtol=2e-12 * min(hi, 1.0)))
+
+
+def invert_life(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
+    """The times by which a life, whose survival function is ``sf`` and
+    CDF ``ff``, has ended with probability ``shares`` (each strictly
+    between its chance at 0 and 1), for ``qf``: on the lower half ``log
+    ff(t) = log p`` and on the upper ``log sf(t) = log(1 - p)``, in ``log
+    t``, by false position with the Illinois rule from a bracket doubled
+    out from the median life; or from 1, for a life with no median (more
+    than half are over at 0, or never are)."""
+    lower = shares <= 0.5
+    target = np.where(lower, np.log(shares), np.log1p(-shares))
+
+    def gap(log_t: np.ndarray) -> np.ndarray:
+        """Increasing in ``log t``, 0 at the time sought."""
+        with np.errstate(divide="ignore", over="ignore"):
+            t = np.exp(log_t)
+            low = np.log(np.asarray(ff(t), dtype=float))
+            high = np.log(np.asarray(sf(t), dtype=float))
+        return np.where(lower, low - target, target - high)
+
+    try:
+        median = invert_reliability(lambda t: float(sf(t)), 0.5)
+    except ValueError:
+        median = 1.0
+    lo = np.full(shares.shape, math.log(median))
+    hi = lo.copy()
+    g_lo, g_hi = gap(lo), gap(hi)
+    for _ in range(2000):
+        down = g_lo > 0.0
+        up = g_hi < 0.0
+        if not (np.any(down) or np.any(up)):
+            break
+        lo[down] -= math.log(2.0)
+        hi[up] += math.log(2.0)
+        g_lo = np.where(down, gap(lo), g_lo)
+        g_hi = np.where(up, gap(hi), g_hi)
+    else:
+        raise ValueError(
+            f"qf found no time by which a share {shares[up].max():g} have "
+            "failed: too many never fail (some of its parts never do), and "
+            f"the reliability never falls below {float(sf(LATE)):.6g}. Ask "
+            "for a smaller share."
+        )
+    # The lower end may still have g_lo == 0 or the upper g_hi == 0.
+    side = np.zeros(shares.shape, dtype=int)
+    tiny = 4.0 * np.finfo(float).eps
+    for _ in range(200):
+        open_ = (
+            (hi - lo > tiny * np.maximum(1.0, np.abs(hi)))
+            & (g_lo != 0.0)
+            & (g_hi != 0.0)
+        )
+        if not np.any(open_):
+            break
+        with np.errstate(invalid="ignore", divide="ignore"):
+            x = hi - g_hi * (hi - lo) / (g_hi - g_lo)
+        x = np.where(np.isfinite(x) & (x > lo) & (x < hi), x, 0.5 * (lo + hi))
+        x = np.where(open_, x, lo)
+        g = gap(x)
+        above = open_ & (g > 0.0)
+        below = open_ & (g < 0.0)
+        hit = open_ & (g == 0.0)
+        hi = np.where(above, x, hi)
+        lo = np.where(below, x, lo)
+        # Illinois: halve the end kept twice running.
+        g_lo = np.where(
+            below, g, np.where(above & (side == 1), g_lo / 2, g_lo)
+        )
+        g_hi = np.where(
+            above, g, np.where(below & (side == -1), g_hi / 2, g_hi)
+        )
+        side = np.where(above, 1, np.where(below, -1, side))
+        lo = np.where(hit, x, lo)
+        hi = np.where(hit, x, hi)
+        g_lo = np.where(hit, 0.0, g_lo)
+    found = np.where(
+        g_lo == 0.0, lo, np.where(g_hi == 0.0, hi, 0.5 * (lo + hi))
+    )
+    return np.exp(found)
 
 
 def cumulative_hazard(sf, ff) -> np.ndarray:
