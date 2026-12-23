@@ -31,6 +31,10 @@ probability half a step later to second order, and is read off half a step
 earlier than the time wanted. The grid is refined until the probabilities move
 less than ``TOLERANCE``.
 
+A Markov component's spares (``Chain``, UC-212) are its chain's moves from
+a working state to a failed one, counted along the chain beside its state
+(``_markov_chain.counts``), with no grid.
+
 Two kinds of component are counted otherwise (#147):
 
 - **Under block replacement every ``T``** (``Block``), a unit up at a block
@@ -165,7 +169,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _crews
+from repyability.rbd import _crews, _markov_chain
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import _requirements
 from repyability.rbd._common import (
@@ -202,6 +206,10 @@ PALM_FIRST_STEPS, PALM_MAX_STEPS = 2**7, 2**11
 _TAIL = 1e-12
 #: The most replacements a count follows.
 MAX_COUNT = 2_000
+_TOO_MANY = (
+    f"More than {MAX_COUNT} replacements are likely in the time: count them "
+    "by simulation instead."
+)
 #: Gauss-Legendre nodes and weights for integrals over grid cells.
 _GAUSS = np.polynomial.legendre.leggauss(4)
 #: The pieces of a step a split duration is taken on (``_Grid.split``).
@@ -249,6 +257,41 @@ class Tested(NamedTuple):
     found: Callable[[int], np.ndarray]
     cycle: np.ndarray
     position: int = 0
+
+
+class Chain(NamedTuple):
+    """What a ``MarkovComponent``'s failures follow, each taking a spare:
+    the ``rates`` between its states and those of them that are failures
+    (``failing``); its states' chances at the start of a count, by its kind
+    (see ``_count_tails``): its own start (``"new"``), the long run
+    (``"random"``), and as a failure leaves it (``"arrival"``: the failures
+    being stationary from one of them, there are as many before it in a time
+    as after it); its long-run failures per unit ``time``; and whether it
+    fails at the same rate from every state it works in (``constant``)."""
+
+    rates: np.ndarray
+    failing: np.ndarray
+    begins: Dict[str, np.ndarray]
+    rate: float
+    constant: bool
+
+
+def _chain(component) -> Chain:
+    failing, steady = component._failing, component._steady
+    entered = steady @ failing
+    rate = float(entered.sum())
+    each = component._failures[component._up > 0.0]
+    return Chain(
+        component._between,
+        failing,
+        {
+            "new": component._start,
+            "random": steady,
+            "arrival": entered / rate,
+        },
+        rate,
+        bool(np.ptp(each) <= 1e-9 * each.mean()),
+    )
 
 
 class _Dist:
@@ -497,10 +540,7 @@ def _tails(grid: _Grid, pairs, cycles) -> List[float]:
         if tail < _TAIL:
             return tails
         up, down = _sum(up, cycles[0]), _sum(down, cycles[1])
-    raise NotImplementedError(
-        f"More than {MAX_COUNT} replacements are likely in the time: count "
-        "them by simulation instead."
-    )
+    raise NotImplementedError(_TOO_MANY)
 
 
 def _count_tails(
@@ -655,10 +695,7 @@ def _block_runs(model: Block, end: float, steps: int):
                 steps_out, pieces
             )
         ]
-    raise NotImplementedError(
-        f"More than {MAX_COUNT} replacements are likely in the time: count "
-        "them by simulation instead."
-    )
+    raise NotImplementedError(_TOO_MANY)
 
 
 def _block_tails(model: Block, end: float, steps: int) -> np.ndarray:
@@ -1111,10 +1148,7 @@ def _compounded(tails: np.ndarray, dead: float, kind: str) -> np.ndarray:
         out.append(min(max(tail, 0.0), 1.0))
         if tail < _TAIL:
             return np.array(out)
-    raise NotImplementedError(
-        f"More than {MAX_COUNT} replacements are likely in the time: count "
-        "them by simulation instead."
-    )
+    raise NotImplementedError(_TOO_MANY)
 
 
 def _rows_fft(a: np.ndarray, b: np.ndarray, size: int = 0) -> np.ndarray:
@@ -1564,10 +1598,7 @@ def _lattice_tails(
                 moved = _convolved(part, step[q], last)
                 after[: len(moved)] += moved
         head = after
-    raise NotImplementedError(
-        f"More than {MAX_COUNT} replacements are likely in the time: count "
-        "them by simulation instead."
-    )
+    raise NotImplementedError(_TOO_MANY)
 
 
 def _cycles(model: Tested) -> np.ndarray:
@@ -1719,7 +1750,9 @@ def rate(model) -> float:
     the test interval; for a ``Block`` one, with repairs and block
     replacements in no time, the block replacement and the failures in a
     block interval, ``M(T) + 1``, over ``T``, and otherwise those of an
-    interval once settled, see ``_settled``)."""
+    interval once settled, see ``_settled``); a ``Chain``'s its own."""
+    if isinstance(model, Chain):
+        return model.rate
     if isinstance(model, Tested):
         cycles = _cycles(model)
         tests = float(_shares(cycles) @ (cycles @ np.arange(cycles.shape[1])))
@@ -1758,7 +1791,8 @@ def count(model, end: float, kind: str) -> np.ndarray:
     ``_count_tails`` for ``kind``): their probabilities for ``0, 1, 2,
     ...``, from grids refined until they agree to ``TOLERANCE`` (a
     ``Block`` in a lead time with repairs or block replacements that take
-    time, see ``_palm_tails``; a ``Tested`` exactly, with no grid).
+    time, see ``_palm_tails``; a ``Tested`` exactly, with no grid, and so a
+    ``Chain``).
 
     Raises
     ------
@@ -1767,6 +1801,13 @@ def count(model, end: float, kind: str) -> np.ndarray:
     """
     if end <= 0.0:
         return np.ones(1)
+    if isinstance(model, Chain):
+        found = _markov_chain.counts(
+            model.rates, model.failing, model.begins[kind], end, MAX_COUNT
+        )
+        if found is None:
+            raise NotImplementedError(_TOO_MANY)
+        return found
     if isinstance(model, Tested):
         tails = np.minimum.accumulate(
             np.clip(_tested_tails(model, end, kind), 0.0, 1.0)
@@ -2039,7 +2080,7 @@ def _spares_counted(
 def _replacements(rbd, node, long_run: bool = False):
     """What a component's replacements follow, for counting them
     exactly (see ``_spares``): a renewal process, a block schedule's
-    (``Block``) or a test lattice's (``Tested``); raise
+    (``Block``), a test lattice's (``Tested``) or a ``Chain``; raise
     if they are not counted exactly. ``long_run``: for the counts in a
     lead time, which need a demand that goes on."""
     simulate = (
@@ -2056,11 +2097,7 @@ def _replacements(rbd, node, long_run: bool = False):
     rbd = _requirements._own_failures(rbd, node, simulate)
     if node in rbd._standby:
         if rbd._standby[node].key == "markov":
-            raise NotImplementedError(
-                f"Component {node!r} is a Markov component, whose "
-                "failures are its chain's moves, not the renewals of a "
-                f"part that takes a spare: {simulate}"
-            )
+            return _chain(rbd.components[node])
         raise NotImplementedError(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "units' "
@@ -2346,7 +2383,10 @@ def _constant_rates(models: Iterable) -> Optional[List[float]]:
 def _memoryless(model) -> bool:
     """Whether a component's replacements come at a constant failure
     rate, on no schedule (whatever its repairs take): its life is
-    exponential from 0 (as ``_constant_rates`` checks it)."""
+    exponential from 0 (as ``_constant_rates`` checks it), or each state it
+    works in fails at one rate."""
+    if isinstance(model, Chain):
+        return model.constant
     if not isinstance(model, Replacements) or not math.isinf(model.age):
         return False
     ages = model.mean_cycle * np.array([0.01, 0.1, 0.5, 1.0, 2.0])

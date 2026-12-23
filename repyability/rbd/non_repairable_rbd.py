@@ -7207,6 +7207,13 @@ class NonRepairableRBD(RBD):
                     f"state[{node!r}] must be a NodeState (or a number, its "
                     f"age), got {type(node_state).__name__}."
                 )
+            if node_state.state is not None:
+                raise ValueError(
+                    f"state[{node!r}] names a state, {node_state.state!r}, "
+                    "which is for a MarkovComponent of a RepairableRBD: "
+                    "give the age, or as model= the MarkovComponent of the "
+                    "states it can still be in, starting from that one."
+                )
             if node in self.in_or_out:
                 which = "input" if node == self.input_node else "output"
                 raise ValueError(

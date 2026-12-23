@@ -1102,6 +1102,17 @@ def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
                 f"The state of component {node!r} must be a NodeState, "
                 f"got {value!r}."
             )
+        if _crews._markov(rbd, node):
+            _shutdowns.check_state(rbd, node, value)
+            out[node] = component._placed(node, value)
+            continue
+        if value.state is not None:
+            raise ValueError(
+                f"Component {node!r} is not a MarkovComponent restored by "
+                "its own transitions, so it has no state to name (state="
+                f"{value.state!r}): give its age, or alive=False if it is "
+                "down."
+            )
         possible = _starts.possible(value)
         for _, one in possible:
             with _starts.in_one(node, value, one):
@@ -1206,12 +1217,6 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
         # A standby group in its long-run state starts its units'
         # chain from its long-run distribution.
         return
-    if node in rbd._standby and rbd._standby[node].key == "markov":
-        raise NotImplementedError(
-            f"Component {node!r} is a Markov component, whose state at 0 "
-            "is its own start: build it with start= (a state, or the "
-            "probability of each), and leave it out here."
-        )
     if node in rbd._standby:
         raise NotImplementedError(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
@@ -1424,7 +1429,7 @@ def _check_simulated(rbd, states: dict) -> None:
             continue
         if start.stationary:
             raise NotImplementedError(_STATIONARY_SIMULATION)
-        if start.new:
+        if start.new or _crews._markov(rbd, node):
             continue
         if (
             type(component) is not NonRepairable
@@ -1621,15 +1626,16 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
 
 def _standby_curve(rbd, node, start: Optional[NodeState] = None):
     """A standby group over time (see ``_chain_transient.ChainCurve``):
-    its units' Markov chain from every unit ready, or, for a
+    its units' Markov chain from every unit ready (a Markov component's
+    from its own start, or the state ``start`` names), or, for a
     ``start`` that is stationary, from its long-run distribution."""
     arrangement = rbd._standby[node]
     group = _long_run._group_chain(rbd, node)
     if start is not None and start.stationary:
         initial = group.probabilities
     elif arrangement.key == "markov":
-        # From the start it was given.
-        initial = rbd.components[node]._start
+        # From the start it was given, or the state it is in.
+        initial = rbd.components[node]._starting(start)
     else:
         initial = np.zeros(len(group.states))
         initial[0] = 1.0

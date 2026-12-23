@@ -369,9 +369,10 @@ class Network:
         [`to_rbd`][repyability.Network.to_rbd] gives the reliability
         block diagram of one with two terminals.
     capacity : dict, optional
-        The most each link carries while it works, by link name, by
-        default None: a positive number (``inf`` for no limit). A link
-        given none limits nothing. The network's capacity is then the
+        The most each link carries, or each node passes, while it works,
+        by its name, by default None: a positive number (``inf`` for no
+        limit). One given none limits nothing. (A name that is both a
+        link's and a node's is the link's.) The network's capacity is then the
         maximum flow from ``source`` to ``target`` (see
         [`capacity_distribution`][repyability.Network.capacity_distribution]);
         it takes two terminals.
@@ -393,7 +394,8 @@ class Network:
     directed : bool
         Whether the links work one way only.
     capacity : dict
-        The links' capacities, by name (empty if none was given).
+        The links' and nodes' capacities, by name (empty if none was
+        given).
     is_fixed : bool
         Whether every model is a fixed probability (time is then
         irrelevant, and ``x`` may be left out).
@@ -409,7 +411,7 @@ class Network:
         terminals are ``"all"`` or a set with no source, a node has the
         name of a link, a repaired element's
         spec has a key other than its life, repair and tests, or a
-        capacity is not a positive number or is not a link's.
+        capacity is not a positive number, or not a link's or a node's.
     NotImplementedError
         If capacities are given with more than two terminals.
 
@@ -648,13 +650,14 @@ class Network:
         return found, every
 
     def _capacities(self, capacity) -> Dict[Hashable, float]:
-        """The links' capacities, checked: each a positive number (``inf``
-        for no limit), of a link, in a network of two terminals."""
+        """The capacities, checked: each a positive number (``inf`` for no
+        limit), of a link or else of a node, in a network of two
+        terminals."""
         if capacity is None:
             return {}
         if not isinstance(capacity, Mapping):
             raise ValueError(
-                "capacity must be a dict of link: amount, got "
+                "capacity must be a dict of link or node: amount, got "
                 f"{capacity!r}."
             )
         if not capacity:
@@ -667,30 +670,24 @@ class Network:
                 "out."
             )
         out: Dict[Hashable, float] = {}
-        for link, value in capacity.items():
-            if link in self.nodes and link not in self.links:
+        for name, value in capacity.items():
+            if name not in self.links and name not in self._adjacent:
                 raise ValueError(
-                    f"{link!r} in capacity is a node: a network's "
-                    "capacities are its links' (a node passes whatever "
-                    "its links bring while it works). Give the capacity "
-                    "to the links that meet it."
+                    f"{name!r} in capacity is neither a link nor a node of "
+                    "the network."
                 )
-            if link not in self.links:
-                raise ValueError(
-                    f"Unknown link {link!r} in capacity: it is not a link "
-                    "of the network."
-                )
+            what = "link" if name in self.links else "node"
             if isinstance(value, (bool, np.bool_)) or not is_number(value):
                 raise ValueError(
-                    f"The capacity of link {link!r} must be a number, got "
+                    f"The capacity of {what} {name!r} must be a number, got "
                     f"{value!r}."
                 )
             if not float(value) > 0.0:
                 raise ValueError(
-                    f"The capacity of link {link!r} must be positive (inf "
+                    f"The capacity of {what} {name!r} must be positive (inf "
                     f"for no limit), got {value!r}."
                 )
-            out[link] = float(value)
+            out[name] = float(value)
         return out
 
     @classmethod
@@ -1169,11 +1166,22 @@ class Network:
         failing at times ``x``, those in ``hold`` held working (True: 1
         and 0) or failed."""
         plan = self._decomposition()
-        p, q = self._probabilities(x, plan.names)
-        for name, works in (hold or {}).items():
-            p[name] = np.full(x.shape, 1.0 if works else 0.0)
-            q[name] = np.full(x.shape, 0.0 if works else 1.0)
+        p, q = self._held(*self._probabilities(x, plan.names), hold)
         return plan, p, q
+
+    @staticmethod
+    def _held(
+        p: dict, q: dict, hold: Optional[Mapping[Hashable, bool]]
+    ) -> Tuple[dict, dict]:
+        """The elements' probabilities of working ``p`` and of failing
+        ``q`` with those in ``hold`` held working (True: 1 and 0) or
+        failed."""
+        p, q = dict(p), dict(q)
+        for name, works in (hold or {}).items():
+            shape = np.shape(next(iter(p.values())))
+            p[name] = np.full(shape, 1.0 if works else 0.0)
+            q[name] = np.full(shape, 0.0 if works else 1.0)
+        return p, q
 
     def _value(
         self,
@@ -4180,6 +4188,25 @@ class Network:
     # Simulation, and the first loss
     # ------------------------------------------------------------------
 
+    def _require_all_repaired(self) -> None:
+        """Raise if some elements are probabilities or lives that are not
+        repaired, which a simulation of repaired components has no draws
+        for."""
+        plain = sorted(
+            str(name)
+            for name, model in self.models.items()
+            if not isinstance(model, dict)
+        )
+        if plain:
+            raise NotImplementedError(
+                f"Element(s) {plain} are probabilities or lives that "
+                "are not repaired, and the simulation and the first "
+                "loss follow repaired elements: give each a component "
+                "spec ('reliability' and 'repairability'), or ask for "
+                "the values over time (point_availability, "
+                "mission_unavailability, expected_failures, ...)."
+            )
+
     def _simulated(self) -> Any:
         """The ``RepairableRBD`` a network of repaired elements is
         simulated as, its first loss worked out as: the network's diagram
@@ -4194,25 +4221,10 @@ class Network:
         Raises
         ------
         NotImplementedError
-            If some elements are probabilities or lives that are not
-            repaired, which a simulation of repaired components has no
-            draws for.
+            As for ``_require_all_repaired``.
         """
         if self._simulation is None:
-            plain = sorted(
-                str(name)
-                for name, model in self.models.items()
-                if not isinstance(model, dict)
-            )
-            if plain:
-                raise NotImplementedError(
-                    f"Element(s) {plain} are probabilities or lives that "
-                    "are not repaired, and the simulation and the first "
-                    "loss follow repaired elements: give each a component "
-                    "spec ('reliability' and 'repairability'), or ask for "
-                    "the values over time (point_availability, "
-                    "mission_unavailability, expected_failures, ...)."
-                )
+            self._require_all_repaired()
             try:
                 self._simulation = self._drawn(capacity=False)
             except (NotImplementedError, Refused):
@@ -4229,6 +4241,7 @@ class Network:
         confidence: float = 0.95,
         max_samples: Optional[int] = None,
         antithetic: bool = False,
+        demand: Optional[float] = None,
     ):
         """Simulate the connection over ``[0, t_simulation]``, the
         elements repaired and new at 0, as
@@ -4238,14 +4251,16 @@ class Network:
         others, and the connection is found again at each of their
         events. The result holds the availability over time, the times
         up and down, the losses of the connection and how each element
-        takes part in them.
+        takes part in them; and given the links' capacities, what the
+        network delivers over time, the maximum flow between the terminals
+        through the elements that are up, as a diagram's result does.
 
         A network that can be drawn as a block diagram (see
-        [`to_rbd`][repyability.Network.to_rbd]) runs as its diagram,
-        on either engine; any other, a bridge or a meshed or too large
-        network, runs on the Python event loop with the connection found
-        by a search along the working links. Both draw the same numbers
-        for a seed.
+        [`to_rbd`][repyability.Network.to_rbd]) and has no capacities runs
+        as its diagram, on either engine; any other, a bridge or a meshed or
+        too large network, runs on the Python event loop with the
+        connection found by a search along the working links. Both draw the
+        same numbers for a seed.
 
         Parameters
         ----------
@@ -4265,6 +4280,11 @@ class Network:
         antithetic : bool, optional
             Pair each simulation with one drawn from the complements of
             its random numbers.
+        demand : float, optional
+            What the network is to deliver, which its
+            ``delivered_fraction`` is a share of, in the capacities' unit.
+            By default what it delivers with every element up, if that has
+            a limit.
 
         Returns
         -------
@@ -4274,12 +4294,16 @@ class Network:
             nodes the network's links and nodes that can fail. Its mean
             availability over the window takes the exact mission
             availability as its control variate (so equals it), as a
-            diagram's does.
+            diagram's does. Given capacities, ``capacity`` is the mean of
+            what is delivered from each time in ``capacity_timeline`` on,
+            ``capacity_time`` the time spent at each level, and
+            ``delivered_fraction`` the share of the ``demand`` met.
 
         Raises
         ------
         ValueError
-            If the network's elements are not repaired (a ``Refused``).
+            If the network's elements are not repaired (a ``Refused``), or
+            a ``demand`` is given and no link has a capacity.
         NotImplementedError
             If some elements are probabilities or lives that are not
             repaired.
@@ -4299,9 +4323,34 @@ class Network:
         >>> result = bridge.availability(100.0, mc_samples=2000, seed=1)
         >>> int(result.n_simulations)
         2000
+
+        What two of the lines deliver, of the 100 that is asked for:
+
+        >>> pair = Network(
+        ...     {"a": ("s", "t", line), "b": ("s", "t", line)}, "s", "t",
+        ...     capacity={"a": 60, "b": 60},
+        ... )
+        >>> result = pair.availability(
+        ...     100.0, mc_samples=200, seed=1, demand=100
+        ... )
+        >>> sorted(result.capacity_time)
+        [0.0, 60.0, 120.0]
+        >>> round(result.delivered_fraction, 5)
+        0.98455
         """
         self._refuse_repaired("availability")
-        return self._simulated().availability(
+        self._require_all_repaired()
+        if demand is not None and not self.capacity:
+            raise ValueError(
+                "A demand is measured against the links' capacities, and no "
+                "link has one: give each link's throughput with "
+                "capacity={link: amount} when building the network, or "
+                "leave out demand."
+            )
+        # A diagram works out what it delivers from all its states at once,
+        # too many for a mesh; the network's own flow is one state's.
+        diagram = self._repaired if self.capacity else self._simulated()
+        return diagram.availability(
             t_simulation,
             mc_samples=mc_samples,
             seed=seed,
@@ -4309,6 +4358,7 @@ class Network:
             confidence=confidence,
             max_samples=max_samples,
             antithetic=antithetic,
+            demand=demand,
         )
 
     def first_failure_sf(
@@ -4471,6 +4521,8 @@ class Network:
         *,
         mc_samples: Optional[int] = None,
         seed=None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> CapacityDistribution:
         """The distribution of what the network can deliver from the
         source to the target: at time/s ``x``, or, with repaired
@@ -4478,8 +4530,9 @@ class Network:
 
         Each link carries up to its ``capacity`` (given when the network
         was built) while it works, either way unless the network is
-        directed; a link given none limits nothing, and a failed link, or
-        a link at a failed node, carries nothing. The delivered amount is
+        directed, and each node passes up to its own; a link or node given
+        none limits nothing, and a failed link, or a link at a failed
+        node, carries nothing. The delivered amount is
         the maximum flow between the two terminals, so it is positive
         exactly when they are connected.
 
@@ -4507,6 +4560,10 @@ class Network:
             The number of states drawn, by default 10_000.
         seed : int, optional
             Seeds the draws, by default None.
+        working_nodes : collection of link and node names, optional
+            Links and nodes held working, whatever their models say.
+        broken_nodes : collection of link and node names, optional
+            Links and nodes held failed: a line out for the season, say.
 
         Returns
         -------
@@ -4522,8 +4579,9 @@ class Network:
         Raises
         ------
         ValueError
-            If no link has a capacity (a ``Refused``), ``x`` is left out
-            of a network whose models depend on time or given to a
+            If nothing has a capacity (a ``Refused``), an element held is
+            no link or failing node, or is held both ways, ``x`` is left
+            out of a network whose models depend on time or given to a
             network of repaired elements, ``method`` is unknown, or
             ``mc_samples`` or ``seed`` is given with ``method="exact"``.
         NotImplementedError
@@ -4548,11 +4606,23 @@ class Network:
         [0.01, 0.09, 0.09, 0.81]
         >>> round(capacity.meets(50), 4), round(capacity.mean, 4)
         (0.9, 90.0)
+
+        With the second out, and with a plant that takes no more than 70:
+
+        >>> net.capacity_distribution(broken_nodes=["b"]).mean
+        54.0
+        >>> small = Network(
+        ...     {"a": ("field", "plant", 0.1), "b": ("field", "plant", 0.1)},
+        ...     "field", "plant",
+        ...     capacity={"a": 60, "b": 40, "plant": 70},
+        ... )
+        >>> small.capacity_distribution().levels.tolist()
+        [0.0, 40.0, 60.0, 70.0]
         """
         from repyability.rbd import _network_capacity
 
         return _network_capacity.capacity_distribution(
-            self, x, method, mc_samples, seed
+            self, x, method, mc_samples, seed, working_nodes, broken_nodes
         )
 
     def point_capacity(
@@ -4562,6 +4632,8 @@ class Network:
         *,
         mc_samples: Optional[int] = None,
         seed=None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> CapacityDistribution:
         """The distribution of what the network can deliver at each time
         ``x``, the elements repaired and new at 0.
@@ -4587,6 +4659,10 @@ class Network:
             The number of states drawn, by default 10_000.
         seed : int, optional
             Seeds the draws, by default None.
+        working_nodes : collection of link and node names, optional
+            Links and nodes held working, whatever their models say.
+        broken_nodes : collection of link and node names, optional
+            Links and nodes held failed: a line out for the season, say.
 
         Returns
         -------
@@ -4598,7 +4674,7 @@ class Network:
         Raises
         ------
         ValueError
-            If no link has a capacity or the elements are not repaired (a
+            If nothing has a capacity or the elements are not repaired (a
             ``Refused``), a time is negative, or as for
             ``capacity_distribution``.
         NotImplementedError
@@ -4630,7 +4706,7 @@ class Network:
         from repyability.rbd import _network_capacity
 
         return _network_capacity.point_capacity(
-            self, x, method, mc_samples, seed
+            self, x, method, mc_samples, seed, working_nodes, broken_nodes
         )
 
     def mission_capacity(
@@ -4640,6 +4716,8 @@ class Network:
         *,
         mc_samples: Optional[int] = None,
         seed=None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
     ) -> CapacityDistribution:
         """The distribution of what the network can deliver over ``[0,
         t]``, the elements repaired and new at 0: the expected fraction
@@ -4666,6 +4744,10 @@ class Network:
             The number of samples, by default 10_000.
         seed : int, optional
             Seeds the draws, by default None.
+        working_nodes : collection of link and node names, optional
+            Links and nodes held working, whatever their models say.
+        broken_nodes : collection of link and node names, optional
+            Links and nodes held failed: a line out for the season, say.
 
         Returns
         -------
@@ -4703,7 +4785,7 @@ class Network:
         from repyability.rbd import _network_capacity
 
         return _network_capacity.mission_capacity(
-            self, t, method, mc_samples, seed
+            self, t, method, mc_samples, seed, working_nodes, broken_nodes
         )
 
     def to_dict(self) -> dict:
@@ -4750,8 +4832,11 @@ class Network:
         capacity = (
             {
                 "capacity": [
-                    {"link": link, "capacity": value}
-                    for link, value in self.capacity.items()
+                    {
+                        "link" if name in self.links else "node": name,
+                        "capacity": value,
+                    }
+                    for name, value in self.capacity.items()
                 ]
             }
             if self.capacity
@@ -4839,7 +4924,9 @@ class Network:
         }
         directed = bool(d.get("directed", False))
         capacity = {
-            _node_name(e["link"]): float(e["capacity"])
+            _node_name(e["link" if "link" in e else "node"]): float(
+                e["capacity"]
+            )
             for e in d.get("capacity") or ()
         } or None
         # A save from before a network took more than two terminals has
@@ -4993,7 +5080,7 @@ class Network:
         return self._drawn()
 
     def _drawn(self, capacity: bool = True) -> Any:
-        """``to_rbd``'s diagram, with the links' capacities unless
+        """``to_rbd``'s diagram, with the network's capacities unless
         ``capacity`` is False."""
         from repyability.rbd.helper_classes import PerfectReliability
         from repyability.rbd.repairable_rbd import RepairableRBD
@@ -5115,9 +5202,10 @@ class Network:
             input_node=ends[0],
             output_node=ends[1],
             capacity={
-                link: value
-                for link, value in self.capacity.items()
-                if link in arcs and capacity
+                name if name in arcs else drawn[name]: value
+                for name, value in self.capacity.items()
+                if capacity
+                and (name in arcs or name in drawn and name not in self.links)
             }
             or None,
         )
@@ -5287,8 +5375,8 @@ class Network:
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times the slope of the element's own "
-            "probability in each parameter, by differences.",
+            "The exact Birnbaum importance times the slope of the element's "
+            "own probability in each parameter, by differences.",
         )
         out["tornado"] = built(
             r.EXACT,
@@ -5535,7 +5623,13 @@ class Network:
             "Monte-Carlo histories of the elements' failures and repairs, "
             "the connection found again at each event: as the network's "
             "block diagram where it can be drawn (to_rbd), otherwise by a "
-            "search along the working links, on the Python event loop.",
+            "search along the working links, on the Python event loop."
+            + (
+                " With capacities, by that search, and the maximum flow of "
+                "each state it is in."
+                if self.capacity
+                else ""
+            ),
         )
         exact = r.refusal(
             functools.partial(_first_failure._require_exact, diagram)
@@ -5853,6 +5947,27 @@ class _Joined:
                 {name: float(value) for name, value in gradient.items()},
             )
         return joined, parted, gradient
+
+    @property
+    def capacity(self) -> dict:
+        """The most that each link with a limit carries."""
+        return self._network.capacity
+
+    def capacity_distribution(self, p: dict, size: int) -> tuple:
+        """The levels of what the network delivers and their probabilities
+        (a row each, ``size`` columns), from each element's probability of
+        working ``p``."""
+        from repyability.rbd import _network_capacity
+
+        q = {name: 1.0 - np.asarray(up, dtype=float) for name, up in p.items()}
+        return _network_capacity._exact(self._network, p, q, size, every=True)
+
+    def capacity_in_states(self, up: dict, size: int) -> tuple:
+        """``capacity_distribution`` in ``size`` states, each element
+        surely up or down in each."""
+        from repyability.rbd import _network_capacity
+
+        return _network_capacity.in_states(self._network, up, size)
 
     def works(self, status: Mapping, method: str = "p") -> bool:
         """Whether the terminals are joined, given whether each element

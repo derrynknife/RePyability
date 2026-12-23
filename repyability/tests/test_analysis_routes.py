@@ -21,6 +21,7 @@ from repyability import (
     DegradingNode,
     FaultTree,
     LoadSharingModel,
+    MarkovComponent,
     MissionProgramme,
     Network,
     NonRepairableRBD,
@@ -203,8 +204,20 @@ def held_back(rbd):
 
 
 def quiet_logs(rbd):
-    """Each component's log over [0, 100]: up throughout."""
-    return {node: Timeline([], end=100.0) for node in rbd.components}
+    """Each component's log over [0, 100]: up throughout (a Markov
+    component's naming the state it is in at the end)."""
+    return {
+        node: Timeline(
+            [],
+            end=100.0,
+            end_state=(
+                component.up[0]
+                if isinstance(component, MarkovComponent)
+                else None
+            ),
+        )
+        for node, component in rbd.components.items()
+    }
 
 
 def a_little_better(rbd):
@@ -1668,8 +1681,8 @@ def test_the_readme_says_what_is_simulated():
                 ("availability", "simulated"),
                 ("first_failure_sf", "numerical"),
                 ("first_failure_bounds", "numerical"),
-                ("spares_demand", "refused"),
-                ("spares_stock", "refused"),
+                ("spares_demand", "numerical"),
+                ("spares_stock", "numerical"),
             )
         ]
         + [

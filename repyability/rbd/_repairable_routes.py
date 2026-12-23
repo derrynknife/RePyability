@@ -632,6 +632,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "failure, and otherwise from the cycle between the tests "
                 "that find failures, followed test by test (#159)."
                 + (
+                    " A Markov component's are counted along its own chain, "
+                    "beside its state (to about 1e-13)."
+                    if any(_crews._markov(rbd, n) for n in rbd._standby)
+                    else ""
+                )
+                + (
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "

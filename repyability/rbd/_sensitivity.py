@@ -1435,6 +1435,7 @@ class _Apart:
         part = np.ravel(self.birnbaum[node]) * np.ravel(down)
         if self.weights is None:
             return part.reshape(np.shape(np.atleast_1d(self.asked.x)))
+        assert self.asked.window is not None  # what the weights are of
         return np.atleast_1d(self.weights @ part / float(self.asked.window))
 
     def _long_run(self, alone, node, quantity: str) -> np.ndarray:

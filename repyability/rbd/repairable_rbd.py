@@ -1257,7 +1257,6 @@ class RepairableRBD(RBD):
                 component = components[name] = component["reliability"]
             if isinstance(component, dict):
                 _spec._validate_component_spec(name, component)
-                _spec._refuse_life_capacities(name, component, capacity)
                 node_costs = {}
                 for key in self.COST_KEYS:
                     if component.get(key) is None:
@@ -7192,7 +7191,10 @@ class RepairableRBD(RBD):
             elif isinstance(component, MarkovComponent):
                 if component.capacity is not None:
                     out[node] = component
-            elif isinstance(component.reliability, DegradingNode):
+            elif isinstance(component.reliability, DegradingNode) or (
+                isinstance(component.reliability, MarkovComponent)
+                and component.reliability.capacity is not None
+            ):
                 out[node] = component.reliability
         return out
 
