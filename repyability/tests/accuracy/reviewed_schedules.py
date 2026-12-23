@@ -8,6 +8,7 @@ them, with what may be asked of it.
 """
 
 import functools
+import math
 import random
 from dataclasses import replace
 from datetime import timedelta
@@ -311,3 +312,109 @@ def _met(ask, k: int, field: str, many: int):
     if field in ("dates", "offsets"):
         return shaped([x for x in given if x is not None], many)
     return -1 if given is None else given
+
+
+# -- the best packages, searched by sets of them ------------------------------
+
+
+@drawn("every strategy there is, " + WALKED)
+def packages_searched_by_sets(rng):
+    """Up to four tasks in up to four packages beside a yearly one that is
+    held whatever is chosen, too many ways to price them all: tasks that go
+    together or never meet, a limit on the hours or on how many packages. The
+    strategy given costs what it says, none allowed costs less than its
+    ``bound``, and where it is ``proven`` none costs less than it does."""
+    rounds, jobs, may, lives = a_choice(rng, most=4)
+    names = [job.name for job in jobs]
+    ways = math.prod(len(names) for names in may.values())
+    asked: dict = {"tries": int(rng.integers(1, max(ways, 2)))}
+    # The one that is held whatever is chosen, with a task of its own.
+    if rng.random() < 0.5:
+        kept = replace(
+            rounds[0], name="Kept", every=int(rng.integers(90, 366))
+        )
+        own = replace(jobs[0], name="Own", loses=None, fails=None, nth=1)
+        rounds = [
+            kept,
+            *(replace(r, joins=(*r.joins, "Kept")) for r in rounds),
+        ]
+        jobs, may = [*jobs, own], {**may, "Own": ("Kept",)}
+        _, (package, *_) = offered([kept], [], {})
+        task = PackageTask(
+            "Own", cost=own.cost, downtime=own.hours, first=own.first
+        )
+        asked["fixed"] = [replace(package, tasks=(task,))]
+    both = [tuple(rng.permutation(names)[:2])] if len(names) > 2 else []
+    how = str(rng.choice(["together", "apart", "most", "limit", "nothing"]))
+    if how in ("together", "apart"):
+        asked[how] = both
+    if how == "most":
+        asked["most"] = int(rng.integers(1, len(rounds) + 1))
+    days = int(rng.integers(200, 500))
+    least = str(rng.choice(["cost", "downtime"]))
+    words, together = [("longest", max), ("sum", sum)][rng.integers(2)]
+
+    def value(found) -> float:
+        return found.cost if least == "cost" else found.hours
+
+    allowed = []
+    for places in every_way(jobs, may):
+        if how == "together" and any(places[a] != places[b] for a, b in both):
+            continue
+        if how == "most":
+            if len({*places.values()} - {"Kept"}) > asked["most"]:
+                continue
+        found = walked(rounds, jobs, places, days, together)
+        if how != "apart" or not any(found.meet(pair) for pair in both):
+            allowed.append((places, found))
+    if how == "limit":
+        # Between the least hours there are and the most.
+        hours = sorted(found.hours for _, found in allowed)
+        limit = float(rng.choice(hours)) + 1e-6
+        asked["downtime_limit"] = limit
+        allowed = [each for each in allowed if each[1].hours <= limit]
+    if not allowed:
+        return  # (which it refuses)
+    right = min(value(found) for _, found in allowed)
+    ours = [job for job in jobs if job.name != "Own"]
+    theirs = [each for each in rounds if each.name != "Kept"]
+    tasks, packages = offered(theirs, ours, may, lives)
+
+    def ask():
+        try:
+            return best_packages(
+                tasks,
+                packages,
+                START,
+                START + timedelta(days - 1),
+                least=least,
+                downtime=words,
+                **asked,
+            )
+        except ValueError as none:
+            # (Where the search meets no strategy that keeps to them.)
+            raise NotImplementedError(str(none)) from none
+
+    once = functools.cache(ask)
+
+    def said(what: str) -> float:
+        best = once()
+        places = {
+            job: name for name, them in best.packages.items() for job in them
+        }
+        mine = value(walked(rounds, jobs, places, days, together))
+        if what == "its own":
+            return getattr(best, least) - mine
+        if what == "allowed":
+            return any(places == each for each, _ in allowed)
+        if what == "proven":
+            return max(getattr(best, least) - right, 0.0) * best.proven
+        return max(best.bound - right, 0.0)
+
+    for what in ("its own", "allowed", "proven", "bound"):
+        yield Answer(
+            f"best_packages {least} by sets, {what}",
+            functools.partial(said, what),
+            float(what == "allowed"),
+            right if what != "allowed" else 1.0,
+        )
