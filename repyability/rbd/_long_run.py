@@ -996,6 +996,33 @@ def _closing_in(inspection: "_Inspection", life, period: float) -> np.ndarray:
     return np.mod(times, period).ravel()
 
 
+def _unfollowed(rbd, node, times, weights, importance, rate) -> float:
+    """The system's failures per unit time that a tested ``node`` brings
+    about too soon for the grid of ``times`` to follow: of a unit renewed at
+    a test whose rate of failing has no bound as it starts to fail, however
+    closely the grid closes in on that (``_closing_in``). Its failures are
+    known in all (``TestedLife.failures``), and those that the grid's
+    ``rate`` misses come as good as at once, where its ``importance`` is what
+    it is then."""
+    life = _requirements._tested_life(rbd, node)
+    if life is None or _requirements._tested_unit(rbd, node) is not None:
+        return 0.0
+    in_all = life.failures - life.arriving / life.interval
+    missed = in_all - float(weights @ np.broadcast_to(rate, times.shape))
+    if missed <= 1e-9 * in_all:
+        return 0.0
+    schedule = rbd._inspection[node]
+    period = _common_period({s.period for s in rbd._inspection.values()})
+    tests = schedule.interval * np.arange(round(period / schedule.interval))
+    edges = life_edges(life.model)
+    first = 0.0 if edges is None or not len(edges) else float(np.min(edges))
+    starts = np.mod(schedule.offset + tests + first, period)
+    soon = np.minimum(np.searchsorted(times, starts), len(times) - 1)
+    return missed * float(
+        np.broadcast_to(importance, times.shape)[soon].mean()
+    )
+
+
 def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     """The times, and their weights (which sum to 1), that the exact
     long-run values average over.
@@ -1718,7 +1745,12 @@ def _outage_terms(
             node_planned = 0.0
         else:
             node_failures, _, node_planned = _node_frequencies(rbd, node)
-        terms.append((node, float(weights @ (importance * node_failures))))
+        term = float(weights @ (importance * node_failures))
+        if node in rbd._inspection:
+            term += _unfollowed(
+                rbd, node, times, weights, importance, node_failures
+            )
+        terms.append((node, term))
         planned += float(weights @ (importance * node_planned))
     exact, stopped = _exact_terms(rbd, working_nodes, broken_nodes)
     return terms + exact, planned + stopped

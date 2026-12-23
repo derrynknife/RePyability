@@ -1005,7 +1005,12 @@ def _ccf_outage_terms(
             node_failures, _, node_planned = _long_run._node_frequencies(
                 rbd, node
             )
-        terms.append((node, float(weights @ (importance * node_failures))))
+        term = float(weights @ (importance * node_failures))
+        if node in rbd._inspection:
+            term += _long_run._unfollowed(
+                rbd, node, times, weights, importance, node_failures
+            )
+        terms.append((node, term))
         planned += float(weights @ (importance * node_planned))
     for group in rbd._joint_groups:
         life, _ = _ccf_rates(rbd, group)
