@@ -45,6 +45,7 @@ from repyability.tests.accuracy.system_results import (
     first_failure,
     followed,
     long_run,
+    rates_of_change,
 )
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
@@ -2931,3 +2932,32 @@ def a_warm_pair_with_a_crew_each():
     )
     diagram = Diagram([pair], ONE)
     yield from long_run(diagram.rbd(), diagram, {})
+
+
+@drawn(HOW + "; each change is whose failure or repair it is")
+def how_fast_it_changes(rng):
+    """How fast the availability of a unit on a calendar, beside one that is
+    not, is changing at times between its dates; or that of units as they
+    are found."""
+    if rng.random() < 0.4:
+        diagram = found_in_a_state(rng)
+        every = max(diagram.period or 0, 200)
+        dates = diagram.schedule(5 * every)
+        kept = [t for t, _ in dates]
+        times = np.setdiff1d(rng.integers(1, 5 * every, 4), kept)
+    else:
+        # (A step a computer adds up without rounding.)
+        step = int(rng.integers(3, 20)) / 8
+        unit = on_a_calendar(rng, step)
+        every = (unit.replaced or unit.tested)[0]
+        diagram = Diagram(
+            [
+                Alone("a", unit),
+                Alone("b", Unit(steady(1 / 900), steady(1 / 70))),
+            ],
+            repairable.SHAPES["parallel"][1],
+            step=step,
+        )
+        times = between_dates(rng.integers(1, 5 * every, 5), every)
+    if len(times):
+        yield from rates_of_change(diagram, times)
