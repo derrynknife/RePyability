@@ -25,7 +25,8 @@ from repyability import (
     PerfectReliability,
     RepairableRBD,
 )
-from repyability.tests.accuracy.lives import Life, exponential
+from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.lives import Life, exponential, few_digits
 from repyability.tests.accuracy.lives import a_life as any_life
 from repyability.tests.accuracy.missions_ranges import on_record
 from repyability.tests.accuracy.money import Priced, worth
@@ -1743,3 +1744,518 @@ def how_reliable(rng):
             ],
             [1 - p for p in raised(level)],
         )
+
+
+# ----------------------------------------------------------------------
+# How many of each to fit
+# ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Bought:
+    """A unit as One, and what it costs to buy; ``tested``, one of a
+    constant rate of failing."""
+
+    one: One
+    price: float
+
+    def spec(self) -> dict:
+        return {**self.one.spec(), "acquisition_cost": self.price}
+
+    def all_down(self, copies: int) -> float:
+        """The share of the time that so many copies are all down. Those of
+        a tested unit are tested together, and are the likelier to be down
+        the longer it is since the test."""
+        one = self.one
+        if not one.tested:
+            return one.rates["down"] ** copies
+        rate, every, dead = 1 / one.life.mean, one.every, one.life.dead
+        lasts = math.exp(-rate * every)
+        # One found failed is replaced by one that may be dead on arrival.
+        at_first = dead * (1 - lasts) / (1 - dead * lasts)
+        x, w = GAUSS
+        ends = every * np.r_[0.0, 2.0 ** np.arange(-20, 1)]
+        half = np.diff(ends) / 2
+        t = ends[:-1, None] + half[:, None] * (1 + x)
+        down = at_first - (1 - at_first) * np.expm1(-rate * t)
+        return float((half @ (down**copies @ w)) / every)
+
+
+@drawn("every number of copies tried, on each unit's renewal cycle")
+def how_many_copies(rng):
+    """How many copies of each unit to fit, for the least total cost or the
+    greatest value over a time, the system at least so available or not."""
+    kind = str(rng.choice(["alone", "crews", "cause"], p=[0.7, 0.15, 0.15]))
+    if kind != "alone":
+        yield from how_many_together(rng, kind)
+        return
+    plant = a_plant(rng, 4, tested=False)
+    mean = max(one.life.mean for one in plant.units.values())
+    horizon = mean * float(10 ** rng.uniform(-0.5, 2))
+    if rng.random() < 0.4:
+        name = str(rng.choice(list(plant.units)))
+        every = mean * float(10 ** rng.uniform(-2, 0.5))
+        dead = float(rng.uniform(0.01, 0.3)) if rng.random() < 0.3 else 0.0
+        one = plant.units[name]
+        plant.units[name] = replace(
+            one,
+            life=exponential(mean, dead=dead),
+            repair=None,
+            every=every,
+            off=None,
+            tested=True,
+        )
+    most = {name: int(rng.integers(1, 7)) for name in plant.units}
+    units = {
+        name: Bought(
+            one,
+            plant.lost * horizon * float(10 ** rng.uniform(-6, -1)),
+        )
+        for name, one in plant.units.items()
+    }
+    each = {
+        name: [bought.all_down(n) for n in range(1, most[name] + 1)]
+        for name, bought in units.items()
+    }
+
+    def spent(ways):
+        """What they cost to buy, and to run a unit of time."""
+        return (
+            sum(n * units[i].price for i, n in ways.items()),
+            sum(n * units[i].one.cost for i, n in ways.items()),
+        )
+
+    def down(ways):
+        return plant.down({name: each[name][n - 1] for name, n in ways.items()})
+
+    specs = {name: bought.spec() for name, bought in units.items()}
+    specs |= {vote: PerfectReliability for vote in plant.votes}
+    rbd = RepairableRBD(
+        plant.edges, specs, k=plant.votes, downtime_cost_rate=plant.lost
+    )
+    yield from the_best_of(rng, rbd, most, spent, down, plant.lost, horizon)
+
+
+def the_best_of(
+    rng, rbd, most, spent, down, lost, horizon, kind="", **more
+):
+    """The best of every design with up to ``most`` of each."""
+    rate = 0.0
+    if rng.random() < 0.5:
+        rate = float(rng.uniform(0.01, 3)) / horizon
+    lasts = -math.expm1(-rate * horizon) / rate if rate else horizon
+    objective = str(rng.choice(["cost", "npv", "eac"]))
+    value = 0.0
+    if objective != "cost":
+        value = lost * float(10 ** rng.uniform(-1, 1))
+    every = {}
+    for ways in itertools.product(*(range(1, n + 1) for n in most.values())):
+        design = dict(zip(most, ways))
+        bought, runs = spent(design)
+        off = down(design)
+        every[ways] = bought, runs + lost * off, off
+    total = {w: b + lasts * (r + value * q) for w, (b, r, q) in every.items()}
+    options = {}
+    if rng.random() < 0.5:
+        # A limit between two designs' times down, clear of both.
+        levels = np.unique([q for *_, q in every.values()])
+        apart = np.flatnonzero(levels[1:] > 1.001 * levels[:-1])
+        apart = apart[levels[apart] > 1e-9]
+        if len(apart):
+            i = int(rng.choice(apart))
+            limit = math.sqrt(levels[i] * levels[i + 1])
+            options["min_availability"] = 1 - limit
+            total = {w: c for w, c in total.items() if every[w][2] < limit}
+    best = min(total.values())
+    found = functools.cache(
+        lambda: rbd.allocate_redundancy(
+            horizon,
+            max_units=dict(most),
+            discount_rate=rate,
+            objective=objective,
+            value_rate=value,
+            **options,
+            **more,
+        )
+    )
+
+    def chosen():
+        return tuple(found().units[name] for name in most)
+
+    said = f"{SAID}allocate_redundancy {kind}"
+    yield Answer(said + objective, lambda: total.get(chosen(), math.inf), best)
+    # What it says of its own choice.
+    for field_, right in (
+        ("total_cost", lambda: every[chosen()][0] + lasts * every[chosen()][1]),
+        ("acquisition_cost", lambda: every[chosen()][0]),
+        ("cost_rate", lambda: every[chosen()][1]),
+    ):
+        yield Answer(
+            said + field_,
+            lambda field_=field_, right=right: getattr(found(), field_)
+            / right(),
+            1.0,
+        )
+    yield Answer(
+        said + "availability",
+        lambda: (1 - found().availability - every[chosen()][2])
+        / max(every[chosen()][2], 1e-12),
+        0.0,
+        1.0,
+    )
+    if objective != "cost":
+
+        def net():
+            bought, runs, off = every[chosen()]
+            earned = value * lasts * (1 - off)
+            return (found().npv - earned + bought + lasts * runs) / (
+                earned + bought + lasts * runs
+            )
+
+        yield Answer(said + "npv", net, 0.0, size=1.0)
+        yield Answer(
+            said + "eac", lambda: found().eac * lasts + found().npv, 0.0, best
+        )
+
+
+def how_many_together(rng, kind):
+    """The same where the copies share one or two repair crews, or a cause
+    common to all of two units' copies."""
+    names, edges, votes = a_shape(rng, 1 if kind == "crews" else 2, 2)
+    mean = a_mean(rng)
+    rates = {name: 1 / (mean * math.exp(rng.uniform(-0.5, 0.5))) for name in names}
+    if kind == "cause":
+        rates = dict.fromkeys(names, 1 / mean)
+    mended = {n: rates[n] / float(10 ** rng.uniform(-2.5, -0.3)) for n in names}
+    beta = float(rng.uniform(0.01, 0.3))
+    if kind == "cause":
+        mended = dict.fromkeys(names, mended[names[0]])
+    crews = int(rng.integers(1, 3)) if kind == "crews" else None
+    most = dict.fromkeys(names, 4 if len(names) == 1 else 2)
+    horizon = mean * float(10 ** rng.uniform(0, 2))
+    lost = float(10 ** rng.uniform(0, 4))
+    price = {n: lost * horizon * float(10 ** rng.uniform(-4, -1)) for n in names}
+    repair = {n: lost * mean * float(10 ** rng.uniform(-4, -1)) for n in names}
+
+    @functools.cache
+    def counted(ways):
+        """The share of the time down, and each unit's repairs a unit of
+        time, from every state of all the copies."""
+        copies = {
+            (name, i): name for name, n in zip(names, ways) for i in range(n)
+        }
+        own = 1 - beta if kind == "cause" else 1.0
+        causes = [(own * rates[name], (copy,)) for copy, name in copies.items()]
+        if kind == "cause":
+            causes.append((beta / mean, tuple(copies)))
+        part = Crewed(
+            tuple(copies),
+            tuple(causes),
+            {copy: mended[name] for copy, name in copies.items()},
+            crews,
+        )
+        places = System(dict.fromkeys(names), edges, votes)
+
+        def down(state):
+            up = {copies[copy] for copy in part.up(state)}
+            return {} if places.works(up) else {"downtime": 1.0}
+
+        chain = Chain(
+            dict((s, c) for c, s in part.begins()),
+            lambda state: [
+                (each.size, each.after, each.counts)
+                for each in part.moves(state)
+            ],
+            down,
+        )
+        ever = chain.long_run()
+        repairs = dict.fromkeys(names, 0.0)
+        for copy, name in copies.items():
+            repairs[name] += ever.get((copy, "corrective"), 0.0)
+        return ever.get("downtime", 0.0), repairs
+
+    def spent(design):
+        _, repairs = counted(tuple(design.values()))
+        return (
+            sum(n * price[name] for name, n in design.items()),
+            sum(repair[name] * often for name, often in repairs.items()),
+        )
+
+    specs: dict = {
+        name: a_component(
+            rates[name],
+            mended[name],
+            repair_cost=repair[name],
+            acquisition_cost=price[name],
+        )
+        for name in names
+    }
+    specs |= {vote: PerfectReliability for vote in votes}
+    options: dict = {}
+    if kind == "crews":
+        options["repair_crews"] = crews
+    else:
+        options["ccf_groups"] = [CCFGroup(list(names), BetaFactor(beta))]
+    rbd = RepairableRBD(
+        edges, specs, k=votes, downtime_cost_rate=lost, **options
+    )
+    yield from the_best_of(
+        rng,
+        rbd,
+        most,
+        spent,
+        lambda design: counted(tuple(design.values()))[0],
+        lost,
+        horizon,
+        f"with {crews} crews, " if crews else "with a common cause, ",
+    )
+
+
+@drawn("every number of trains tried, and every state of them counted")
+def how_many_trains(rng):
+    """How many trains, each a pump and its motor, to have where two of
+    three are needed: copies of one, for the least total cost."""
+    mean = a_mean(rng)
+    horizon = mean * float(10 ** rng.uniform(0, 2))
+    lost = float(10 ** rng.uniform(0, 4))
+    pump, motor = (
+        Bought(
+            replace(
+                a_one(rng, "mended", mean * float(10 ** rng.uniform(-0.3, 0.3))),
+                repair=exponential(mean * float(10 ** rng.uniform(-4, -0.5))),
+                prices=(lost * mean * float(10 ** rng.uniform(-4, -1)), 0, 0),
+            ),
+            lost * horizon * float(10 ** rng.uniform(-6, -1)),
+        )
+        for _ in range(2)
+    )
+    places = range(3)
+    rbd = RepairableRBD(
+        [("s", f"pump {i}") for i in places]
+        + [(f"pump {i}", f"motor {i}") for i in places]
+        + [(f"motor {i}", "t") for i in places],
+        {f"pump {i}": pump.spec() for i in places}
+        | {f"motor {i}": motor.spec() for i in places},
+        k={"t": 2},
+        downtime_cost_rate=lost,
+    )
+    p, m = pump.one.rates["down"], motor.one.rates["down"]
+    out, both = p + m - p * m, (pump, motor)
+
+    def down(design):
+        # Fewer than two of them work.
+        n = design["train"] + 2
+        return out**n + n * (1 - out) * out ** (n - 1)
+
+    yield from the_best_of(
+        rng,
+        rbd,
+        {"train": 5},
+        lambda design: (
+            (design["train"] + 2) * sum(b.price for b in both),
+            (design["train"] + 2) * sum(b.one.cost for b in both),
+        ),
+        down,
+        lost,
+        horizon,
+        trains={"train": ["pump 0", "motor 0"]},
+    )
+
+
+# ----------------------------------------------------------------------
+# How often to test
+# ----------------------------------------------------------------------
+
+
+@drawn(HOW + ", for every choice of intervals")
+def how_often_to_test(rng):
+    """How often to test each of up to three units whose failures are
+    hidden, of the intervals a calendar allows, and when first: for the
+    least cost, the least time down, or the greatest worth."""
+    names, edges, votes = a_shape(rng, 1, 3)
+    mean = float(1000 * 10 ** rng.uniform(-1, 2))
+    step = few_digits(mean * float(10 ** rng.uniform(-2, -0.3)) / 12)
+    timed = rng.random() < 0.3 and len(names) < 3
+    units, paid = {}, {}
+    for name in names:
+        own, off, mends = mean * float(10 ** rng.uniform(-0.3, 0.3)), None, None
+        dead = 0.0
+        if timed:
+            off, mends = steady(4 / step), steady(1 / step / 2)
+        elif rng.random() < 0.3:
+            dead = float(rng.uniform(0.01, 0.3))
+        life = replace(steady(1 / own), at_once=dead)
+        # (Dead on arrival, fewer are left to last.)
+        life = replace(life, routes=((1 - dead, 1, 1 / own),))
+        units[name] = Unit(life, mends, tested=(24, 24, off, 1.0, 1))
+        planned, unplanned = prices(rng)
+        paid[name] = dict.fromkeys(
+            ("replace_cost", "preventive", "acquisition_cost"), 0.0
+        ) | {
+            "repair_cost": unplanned,
+            "inspection": planned,
+            "downtime_cost": unplanned / mean * float(rng.uniform(0, 3)),
+        }
+    lost = unplanned / mean * float(10 ** rng.uniform(-1, 3))
+    priced = Priced(System(units, edges, votes, step), paid, lost)
+    allowed = {
+        name: sorted(
+            int(n)
+            for n in rng.choice(
+                [12, 24, 36, 48, 96] if not timed else [24, 48, 96],
+                3 if len(names) < 3 else 2,
+                replace=False,
+            )
+        )
+        for name in names
+    }
+    shares = [0.0]
+    if 1 < len(names) < 3 and rng.random() < 0.4:
+        shares = [0.0, 0.5]
+    objective = str(rng.choice(["cost", "eac", "npv"], p=[0.6, 0.2, 0.2]))
+    if timed:
+        objective = "cost"
+    rate, earned, until = 0.0, 0.0, 0
+    if objective != "cost":
+        rate = float(rng.uniform(0.01, 1)) / mean
+        earned = lost * float(10 ** rng.uniform(-1, 1))
+        until = 24 * int(rng.integers(4, 30)) + 5
+
+    @functools.cache
+    def worth_of(ways, offs):
+        """The share of the time down, the cost a unit of time, and what
+        the objective comes to."""
+        each = {
+            name: replace(
+                units[name],
+                tested=(n, int(n * by) or n, *units[name].tested[2:]),
+            )
+            for name, n, by in zip(names, ways, offs)
+        }
+        system = System(each, edges, votes, step)
+        here = replace(priced, system=system)
+        chain, period = system.chain(), system.period
+        ever = chain.long_run(step, period, system.schedule(period))
+        bill = here.bill(lambda *_: lambda name: ever.get(name, 0.0))
+        down, cost = ever.get("downtime", 0.0), math.fsum(bill.values())
+        if objective == "npv":
+            seen = worth(chain, rate).follow(
+                [until], step, system.schedule(until)
+            )
+            spent = math.fsum(
+                amount[0]
+                for amount in here.bill(lambda *_: seen.count).values()
+            )
+            lasts = -math.expm1(-rate * until * step) / rate
+            up = lasts - seen.count("downtime")[0]
+            return down, cost, spent - earned * up, spent + earned * up
+        if objective == "eac":
+            own = sum(
+                discounted(each[name], paid[name], step, rate)
+                for name in names
+            )
+            net = own + lost * down - earned * (1 - down)
+            return down, cost, net, own + lost * down + earned
+        return down, cost, cost, cost
+
+    every = {
+        (ways, offs): worth_of(ways, offs)
+        for ways in itertools.product(*allowed.values())
+        # (The first unit's tests stay from 0, as the method says.)
+        for offs in itertools.product([0.0], *[shares] * (len(names) - 1))
+    }
+    options, merit = {}, 2
+    aim = str(rng.choice(["none", "available", "cheap"]))
+    column = {"none": None, "available": 0, "cheap": 1}[aim]
+    kept = every
+    if aim == "cheap" and objective != "cost":
+        column = None
+    if column is not None:
+        levels = np.unique([value[column] for value in every.values()])
+        apart = np.flatnonzero(levels[1:] > 1.001 * levels[:-1])
+        if len(apart):
+            i = int(rng.choice(apart))
+            limit = math.sqrt(levels[i] * levels[i + 1])
+            kept = {w: v for w, v in every.items() if v[column] < limit}
+            if aim == "available":
+                options["min_availability"] = 1 - limit
+            else:
+                options["max_cost_rate"], merit = limit, 0
+    if len(shares) > 1:
+        options["offset_shares"] = "stagger"
+    if objective != "cost":
+        options |= {
+            "objective": objective,
+            "discount_rate": rate,
+            "value_rate": earned,
+        }
+    if objective == "npv":
+        options["horizon"] = until * step
+    rbd = priced.rbd()
+    plan = functools.cache(
+        lambda: rbd.optimal_inspection_intervals(
+            allowed={n: [e * step for e in allowed[n]] for n in names},
+            **options,
+        )
+    )
+
+    def chosen():
+        ways = tuple(round(plan().intervals[n] / step) for n in names)
+        offs = tuple(
+            round(plan().offsets[n] / plan().intervals[n], 6) for n in names
+        )
+        return ways, offs
+
+    best = min(value[merit] for value in kept.values())
+    size = None
+    if merit == 2:
+        size = min(v[3] for v in kept.values() if v[2] == best)
+    said = f"{SAID}optimal_inspection_intervals "
+    yield Answer(
+        said + ("time down" if merit == 0 else objective),
+        lambda: kept[chosen()][merit] if chosen() in kept else math.inf,
+        best,
+        size,
+    )
+    yield Answer(
+        said + "cost_rate and availability",
+        lambda: [
+            plan().cost_rate / every[chosen()][1],
+            (1 - plan().availability) / every[chosen()][0],
+        ],
+        1.0,
+    )
+    if objective != "cost":
+        sign = -1 if objective == "npv" else 1
+        yield Answer(
+            f"{said}{objective} objective_value",
+            lambda: (sign * plan().objective_value - every[chosen()][2])
+            / every[chosen()][3],
+            0.0,
+            1.0,
+        )
+
+
+def discounted(unit: Unit, paid: dict, step: float, rate: float) -> float:
+    """The steady cost, for ever, worth what a tested unit of a constant
+    rate costs from new, discounted: from what it is worth at the start of
+    an interval between tests, up or dead on arrival."""
+    every, dead = unit.tested[0] * step, unit.life.at_once
+    ((_, _, fails),) = unit.life.routes
+    test, repair = paid["inspection"], paid["repair_cost"]
+    hour, later = paid["downtime_cost"], math.exp(-rate * every)
+    lasts = math.exp(-fails * every)
+    whole = -math.expm1(-rate * every) / rate
+    up = -math.expm1(-(rate + fails) * every) / (rate + fails)
+    # What it is worth up, and down: ``v = a + later * b @ v``.
+    first = np.array(
+        [
+            hour * (whole - up) + later * (test + (1 - lasts) * repair),
+            hour * whole + later * (test + repair),
+        ]
+    )
+    new = np.array([1 - dead, dead])
+    goes = np.array([[lasts, 0.0], [0.0, 0.0]])
+    goes += np.outer([1 - lasts, 1.0], new)
+    found = np.linalg.solve(np.eye(2) - later * goes, first)
+    return float(rate * (new @ found))
