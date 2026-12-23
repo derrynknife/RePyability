@@ -17,6 +17,8 @@ from repyability import (
     PerfectReliability,
     RepairableRBD,
 )
+from repyability._ft_dynamic import Dynamic
+from repyability._ft_repairs import Drawn, Rules, histories
 from repyability.rbd.routes import Refused
 
 E = surv.Exponential.from_params
@@ -244,6 +246,87 @@ def test_a_failed_event_waits_for_a_crew_by_priority():
             )
             start = {"b": 12.0, "c": 14.0}[event]
             assert spells(tree, 28.0) == [(start, back)]
+
+
+def in_order(*pairs):
+    """A tree's top over a gate ``flow`` and a PAND of each of the pairs."""
+    names = ["".join(pair) for pair in pairs]
+    return {
+        "top": ("or", ["flow", *names]),
+        **{name: ("pand", [*pair]) for name, pair in zip(names, pairs)},
+    }
+
+
+POOL = {
+    "top": ("or", ["flow", "other"]),
+    "flow": ("spare", ["p", "s", "r"]),
+    "other": ("spare", ["q", "s", "r"]),
+}
+
+
+@pytest.mark.parametrize("chances", ["", "s", "pr"])
+@pytest.mark.parametrize(
+    "gates",
+    [
+        *(
+            {**in_order("ps", "sp", "rs"), "flow": (*kind, ["p", "s", "r"])}
+            for kind in [
+                ("spare",),
+                ("spare", 0.5),
+                ("spare", 1.0),
+                ("seq",),
+                ("pand",),
+            ]
+        ),
+        POOL,
+        {**POOL, "other": ("spare", ["q", "r", "s"])},
+        {
+            name: (kind, *([0.5] * (kind == "spare")), xs)
+            for name, (kind, xs) in POOL.items()
+        },
+        {**POOL, "at once": ("fdep", "t", ["p", "q"])},
+        {
+            **in_order("ps", "sq"),
+            "flow": ("spare", ["both", "s", "r"]),
+            "both": ("and", ["p", "q"]),
+        },
+    ],
+)
+def test_where_nothing_is_repaired_it_is_as_without_repairs(gates, chances):
+    """Every way the lives may be, each 0, 1, 2 or 4 or without end (a
+    probability's 0 or without end): the times each gate and event occurs,
+    by these rules and by the other simulation (``_ft_dynamic``)."""
+    life = E([1.0])
+    inputs = [x for _, *before, xs in gates.values() for x in (*before, *xs)]
+    events = [x for x in dict.fromkeys(inputs) if x not in (*gates, 0.5, 1.0)]
+    dynamic = Dynamic(
+        FaultTree(gates, {e: 0.5 if e in chances else life for e in events})
+    )
+    lives = [
+        [0.0, math.inf] if e in chances else [0.0, 1.0, 2.0, 4.0, math.inf]
+        for e in events
+    ]
+    ways = dict(zip(events, np.array([*itertools.product(*lives)]).T))
+    dynamic._lives = lambda *_: ways
+    times = dynamic._simulated("top", 1, None)
+    rules = Rules(dynamic, "top", {})
+    held = [ways[e] == (0.0 if e in chances else -1.0) for e in rules.events]
+    draws = {
+        i: Drawn(lambda rows, e=e: ways[e][rows], None)
+        for i, e in enumerate(rules.events)
+        if e not in chances
+    }
+    places = [*rules.events, *rules.gates]
+    began = np.full((len(held[0]), len(places)), math.inf)
+    for rows, start, _, now in histories(
+        rules, draws, np.column_stack(held), 100.0
+    ):
+        at = np.where(now, start[:, None], math.inf)
+        began[rows] = np.minimum(began[rows], at)
+    assert {*rules.gates} <= {*times}
+    for i, place in enumerate(places):
+        if place in times:
+            np.testing.assert_array_equal(times[place], began[:, i], place)
 
 
 # -- the exact values -----------------------------------------------------
@@ -749,6 +832,57 @@ def test_units_back_at_one_instant_come_back_one_at_a_time():
     assert abs(played.system_failures / size - 7 / 16) < 0.03
 
 
+def test_what_goes_down_at_one_instant_is_in_order():
+    """The spare, dead on arrival, is called on as the duty unit goes, at
+    10, and with nothing repaired too; the guard is put back dead, at 7, as
+    the hazard comes."""
+    pumps = {"duty": FIXED(10.0), "spare": FIXED(0.0)}
+    for events in (pumps, {**pumps, "duty": exactly(10, 5)}):
+        for order in ("duty", "spare"), ("spare", "duty"):
+            tree = FaultTree(
+                {
+                    "top": ("or", ["seen", "none"]),
+                    "seen": ("pand", [*order]),
+                    "none": ("spare", ["duty", "spare"]),
+                },
+                events,
+            )
+            at = tree.gate_probabilities(
+                [9.0, 11.0], method="simulate", mc_samples=1
+            )
+            np.testing.assert_array_equal(at["seen"], [0.0, 1.0])
+    back_dead = FaultTree(
+        {"harm": ("pand", ["guard", "hazard"])},
+        {"guard": exactly(0, 7), "hazard": exactly(7, 2)},
+    )
+    assert spells(back_dead, 8.0) == [(7.0, 8.0)]
+
+
+def test_a_probability_in_a_sequence_waits_its_turn():
+    """With a chance ``c`` the second is down for good once the first has
+    failed, and from then on the first and the third fail and are repaired
+    each on its own. The states then: neither called on, the first down,
+    the third, both; and none."""
+    la, lb, ma, mb, c = 0.05, 0.2, 0.5, 0.25, 0.3
+    tree = FaultTree(
+        {"top": ("seq", ["a", "chance", "b"])},
+        {"a": unit(la, ma), "chance": c, "b": unit(lb, mb)},
+    )
+    rates = {
+        **{(0, 1): la, (1, 4): ma, (1, 3): lb, (2, 3): la, (2, 4): mb},
+        **{(3, 2): ma, (3, 1): mb, (4, 1): la, (4, 2): lb},
+    }
+    p = c * followed(rates, 0, T)
+    np.testing.assert_allclose(tree.point_unavailability(T), p[:, 3], 1e-9)
+    w = lb * p[:, 1] + la * p[:, 2]
+    np.testing.assert_allclose(tree.failure_frequency(T), w, 1e-9)
+    qa, qb = la / (la + ma), lb / (lb + mb)
+    assert tree.mean_unavailability() == pytest.approx(c * qa * qb, rel=1e-12)
+    assert tree.system_failure_frequency() == pytest.approx(
+        c * qa * qb * (ma + mb), rel=1e-12
+    )
+
+
 def test_a_cold_spare_dead_on_arrival_is_found_when_it_is_called_on():
     """Until then it is up, as an event too. The duty unit is down for [10,
     12) and [22, 24); its spare, dead with a chance of 1/2, is called on at
@@ -846,6 +980,25 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
     )
     played = after.availability(5_000.0, mc_samples=size, seed=2)
     assert abs(played.system_failures / size - 1) < 5 * math.sqrt(2 / size)
+
+
+def test_what_is_in_effect_from_the_start_is_no_occurrence():
+    """An event that is down for good in three histories in ten: the top
+    event is in effect all through those, and comes into effect as often as
+    the pump fails in the others."""
+    down, size = 0.3, 4_000
+    alone = FaultTree({"top": ("or", ["pump"])}, {"pump": unit(0.2, 1.0)})
+    tree = FaultTree(
+        {"top": ("or", ["blocked", "pump"])}, {**alone.events, "blocked": down}
+    )
+    played = tree.availability(5.0, mc_samples=size, seed=3)
+    right = (1 - down) * alone.expected_failures(5.0)
+    assert right == pytest.approx(tree.expected_failures(5.0), rel=1e-9)
+    # A history's count varies by less than the pump's own would, and with
+    # whether it is one of the three.
+    spread = math.sqrt(right + down / (1 - down) * right**2)
+    error = 5 * spread / math.sqrt(size)
+    assert abs(played.system_failures / size - right) < error
 
 
 def test_a_life_that_is_not_repaired_and_one_that_is():

@@ -265,9 +265,9 @@ def refuse_in_chain(states: dict) -> None:
 
 def state_to_dict(state) -> dict:
     """A ``NodeState`` as plain data, for a run's settings (see
-    ``_runs._state_key``): its fields, but a level, a model or a chance
-    of starting only when given (so that a state without them reads as it
-    always has), and a model in its saved form
+    ``_runs._state_key``): its fields, but a level, a model, a chance
+    of starting or a replacement moved only when given (so that a state
+    without them reads as it always has), and a model in its saved form
     (``serialisation.serialise_model``)."""
     import dataclasses
 
@@ -276,7 +276,7 @@ def state_to_dict(state) -> dict:
     out = {
         field.name: getattr(state, field.name)
         for field in dataclasses.fields(state)
-        if field.name not in ("level", "model", "start_probability")
+        if field.name not in ("level", "model", "start_probability", "due_in")
     }
     if state.level is not None:
         out["level"] = float(state.level)
@@ -284,6 +284,8 @@ def state_to_dict(state) -> dict:
         out["model"] = serialise_model(state.model)
     if state.start_probability != 1.0:
         out["start_probability"] = float(state.start_probability)
+    if state.due_in is not None:
+        out["due_in"] = np.asarray(state.due_in).tolist()
     return out
 
 

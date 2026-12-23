@@ -15,7 +15,9 @@ a mission has them). That is all a renewal count needs: ``_counted``
 carries the chance that the unit fitted now is the one fitted after so many
 of the member's missions and that so many units have been used, from one
 mission to the next. Each is a sum of products of chances, with nothing
-subtracted, so a small one keeps its digits.
+subtracted, so a small one keeps its digits. What else could end a unit (a
+failure that waits to be found, or a check of one that has yet to fly) is
+refused (``require``).
 
 **The rules are the simulation's** (``_programme_play``): a mission's parts
 count in the period it is due in, a unit that fails in the mission a task
@@ -71,10 +73,31 @@ class _Unit(NamedTuple):
     lasts: float
 
 
+def _found_early(programme, node: Hashable) -> bool:
+    """Whether a check may find a new unit of ``node`` dead on arrival
+    before it has flown: one on the calendar, or one due as the programme
+    starts."""
+    life = programme._played._lives[node].at(0)
+    if node in programme._chances or not np.ravel(life.ff(0.0))[0] > 0.0:
+        return False
+    new = [
+        member
+        for member, states in programme.fleet.items()
+        if states[node].alive and states[node].age == 0.0
+    ]
+    return any(
+        limit is None
+        or any(programme._gone_by(task, m) + 1.0 > limit for m in new)
+        for task, limit in zip(programme.tasks, programme._limits)
+        if node in task.checks
+    )
+
+
 def require(programme) -> None:
     """Refuse a programme whose parts used turn on more than the missions
-    flown: a block on standby runs when others fail, and a failure that
-    does not show waits for a check or a mission that fails."""
+    flown: a block on standby runs when others fail, a failure that does
+    not show waits for a check or a mission that fails, and a check on the
+    ground may find a unit that is dead on arrival, and then the next."""
     if programme._standby:
         raise NotImplementedError(
             "The parts used by a mission with blocks on standby "
@@ -97,6 +120,18 @@ def require(programme) -> None:
             f"{', '.join(repr(n) for n in waiting)} may stay failed unseen "
             "(hidden, with no task that checks it after every mission): "
             + _SIMULATE
+        )
+    early = [
+        node for node in programme.hidden if _found_early(programme, node)
+    ]
+    if early:
+        raise NotImplementedError(
+            "The parts used are worked out exactly where a unit is replaced "
+            "only after a mission or by a task, and a check between missions "
+            f"may find a new one of {', '.join(repr(n) for n in early)} dead "
+            "on arrival (f0), and then the one fitted in its place. Leave it "
+            "out of that check (the one after every mission finds what fails "
+            "in one), or " + _SIMULATE
         )
 
 

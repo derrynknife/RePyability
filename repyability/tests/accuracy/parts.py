@@ -925,7 +925,7 @@ class Judged(Part):
         new = self._replaced_at(False)
         return [
             Change(c, (s, new if s[0] == "up" else 0, False), counts)
-            for c, s, _ in self.unit.replacement(doing)
+            for c, s, _ in self.unit.replacement(doing, self.unit.replaced[1])
         ]
 
     def period(self):
@@ -1032,7 +1032,7 @@ class Together(Part):
         """What a stop does, opened by the failure of one."""
         each = [
             (
-                unit.replacement(s)
+                unit.replacement(s, unit.replaced[1])
                 if name in self.members and name != failed
                 else [(1.0, s, {})]
             )
