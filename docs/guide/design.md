@@ -320,8 +320,11 @@ current reliabilities, and how hard each component is to improve.
 
 These helpers work on **probabilities** (each node's reliability at the
 mission time, or its availability), not on lifetime models, and each returns
-a dict of node → required probability. They are methods of every RBD class,
-so they also work on a bare `RBD` structure. For a repairable system's
+a dict of node → required probability. The two that share out the failures of
+a mission, `agree_allocation` and `feasibility_allocation`, return a
+[`ReliabilityAllocation`][repyability.ReliabilityAllocation]: each node's
+`reliability`, `failure_rate` and `mttf`. They are all methods of every RBD
+class, so they also work on a bare `RBD` structure. For a repairable system's
 availability, [Availability allocation](#availability-allocation) runs them
 from the components' availabilities and turns the result into MTTF and MTTR
 targets. Theory: [Concepts](../concepts.md#allocation).
@@ -335,12 +338,19 @@ targets. Theory: [Concepts](../concepts.md#allocation).
 | `improvement_allocation` | ARINC-style proportional apportionment | Current reliabilities | Any | Every failure probability scaled by one factor |
 | `minimum_effort_allocation` | Minimization of effort (Albert, 1958) | Current reliabilities | Series only | The weakest nodes raised to one common level |
 | `cost_based_allocation` | Cost-based allocation (Mettas, 2000) | Current reliabilities; optional maxima and feasibilities | Any | The least total cost of improvement |
+| `agree_allocation` | AGREE (1957) | Numbers of modules, the mission time; optional importances and operating times | Series only | Each node's share of the target by its modules, eased by its importance |
+| `feasibility_allocation` | Feasibility of objectives (MIL-HDBK-338B) | Four ratings from 1 to 10 a node, the mission time | Series only | Each node's share of the failure rate by the product of its ratings |
 
 ### Choosing a method
 
 - **Only the diagram is known** (early design, no component data):
   `simple_allocation` sets each node's requirement by its place in the
   structure; `equal_allocation` is the structure-blind baseline.
+- **What is in each subsystem is known, but not how it fails** (early design
+  of a series system): `agree_allocation` asks more of the simpler ones, by
+  their numbers of modules, and less of those the mission can often do
+  without. Where there is only judgement of how hard each will be to make
+  reliable, `feasibility_allocation` turns ratings into shares.
 - **Current reliabilities are known** (predictions, test or field data) and
   the system falls short:
     - `improvement_allocation` cuts every node's failure probability by the
@@ -362,10 +372,10 @@ targets. Theory: [Concepts](../concepts.md#allocation).
   exponential component, an allocated reliability `R` at time `t` is a
   failure rate `λ = −ln(R) / t`.
 - **Exact, with independent nodes.** Every method meets the target exactly,
-  scoring candidates with the exact engine, on any structure it supports.
-  The nodes are treated as independent: a `NonRepairableRBD`'s common-cause
-  groups are ignored, and a repeated component (one component drawn in
-  several places) is a single node.
+  by a closed form or by scoring candidates with the exact engine, on any
+  structure it supports. The nodes are treated as independent: a
+  `NonRepairableRBD`'s common-cause groups are ignored, and a repeated
+  component (one component drawn in several places) is a single node.
 - **A node is a block.** A node that stands for a subsystem gets one
   requirement; allocate within the subsystem afterwards, with its own
   diagram (top-down apportionment).
@@ -374,8 +384,9 @@ targets. Theory: [Concepts](../concepts.md#allocation).
   [Redundancy allocation](#redundancy-allocation)) achieve it.
 - **Errors.** A target outside [0, 1] raises `ValueError`, and so does a
   target the method cannot reach, with the reachable range in the message.
-- **Solver results.** Every method but `minimum_effort_allocation`, which is
-  closed-form, keeps its solver's result in `rbd.res`.
+- **Solver results.** Every method but the closed forms
+  (`minimum_effort_allocation`, `agree_allocation` and
+  `feasibility_allocation`) keeps its solver's result in `rbd.res`.
 
 The examples use three components in series, currently at 0.99, 0.97 and
 0.90 (0.864 for the system), and a target of 0.95:
@@ -619,10 +630,113 @@ the others, and a weak one may be asked for a large jump. It is not one of
 the classic named methods, and it follows structural importance exactly only
 for small changes.
 
+### AGREE: modules, importance and operating time
+
+`agree_allocation(target, modules, mission_time, importance=None,
+operating_times=None)` is the method of the Advisory Group on Reliability of
+Electronic Equipment (AGREE, 1957). It is for a series system early in its
+design, when all that is known of a subsystem is what is in it. A subsystem
+with `n_i` of the system's `N` modules takes that share of the target,
+
+```text
+1 − E_i (1 − R_i) = target ^ (n_i / N)
+```
+
+with `E_i` its importance: the probability that the system fails if the
+subsystem does, 1 unless given. A subsystem the mission can often do without
+may fail more often. `R_i` is the reliability it needs over the time `t_i` it
+operates, and at a constant failure rate that is an MTTF of `−t_i / ln R_i`.
+
+MIL-HDBK-338-1A (1988, pp. 6-14 to 6-16) works four subsystems that must
+reach 0.9 over a mission of 4 hours:
+
+```python
+from repyability import RBD
+
+names = ["s", 1, 2, 3, 4, "t"]
+four_in_series = RBD(list(zip(names, names[1:])))
+need = four_in_series.agree_allocation(
+    0.9,
+    modules={1: 20, 2: 30, 3: 200, 4: 50},
+    mission_time=4.0,
+    importance={1: 0.7, 2: 0.5, 3: 0.8, 4: 0.2},
+)
+need.mttf[3]          # -> 45.147
+need.reliability[3]   # -> 0.91521
+need.mttf[4]          # -> 43.929
+```
+
+| Subsystem | Modules | Importance | MTTF needed | Reliability needed | As the handbook prints them |
+|---|---|---|---|---|---|
+| 1 | 20 | 0.7 | 398.0 h | 0.990 | 398 h, 0.990 |
+| 2 | 30 | 0.5 | 188.8 h | 0.979 | 189 h, 0.979 |
+| 3 | 200 | 0.8 | 45.1 h | 0.915 | 45 h, 0.915 |
+| 4 | 50 | 0.2 | 43.9 h | 0.913 | 45 h, 0.915 |
+
+The handbook takes the MTTF to first order, `N E_i t_i / (n_i · −ln target)`.
+That never asks for less than is needed, and for more where a subsystem's
+share of the failures is not small against its importance, as the fourth's is
+not. The 1998 edition, MIL-HDBK-338B, gives the exact form above (section
+7.7.3.2). A subsystem whose share is met even if it always fails needs no
+reliability at all: 0.
+
+The diagram draws every subsystem as essential, so where importances are
+below 1 its own `system_probability` at these reliabilities is below the
+target (0.810 here): it counts every failure, and the method only those that
+fail the system.
+
+**Use it** for a series system whose subsystems can be counted in modules
+(circuits, parts, functions) but have no failure data yet.
+
+**Limits.** The number of modules is all that tells subsystems apart: a
+module is as likely to fail in one as in another, whatever its technology or
+environment. It is for series systems, and any other structure raises
+`ValueError`; allocate to a redundant group as one subsystem, and within it
+afterwards.
+
+### Feasibility of objectives
+
+`feasibility_allocation(target, ratings, mission_time)` (MIL-HDBK-338B,
+section 6.3.4) rates each subsystem from 1 to 10, by judgement, on four
+counts, in this order: how intricate it is, how undeveloped its kind of design
+is, how much of the mission it operates for, and how harsh its environment is.
+The product of its ratings, over the sum of every subsystem's, is its share of
+the failure rate the system may have, `−ln(target) / mission_time`. The harder
+a subsystem is to make reliable, the less is asked of it.
+
+The handbook's example (Table 6.3-1, p. 6-16) needs 0.9 over 120 hours:
+
+```python
+ratings = {
+    "propulsion": (5, 6, 5, 5),
+    "ordnance": (7, 6, 10, 2),
+    "guidance": (10, 10, 5, 5),
+    "flight control": (8, 8, 5, 7),
+    "structures": (4, 2, 10, 8),
+    "auxiliary power": (6, 5, 5, 5),
+}
+names = ["s", *ratings, "t"]
+missile = RBD(list(zip(names, names[1:])))
+need = missile.feasibility_allocation(0.9, ratings, mission_time=120.0)
+[round(1e6 * rate) for rate in need.failure_rate.values()]
+# -> [85, 96, 284, 255, 73, 85], failures in a million hours, as printed there
+need.mttf["guidance"]   # -> 3517.1
+```
+
+It is `agree_allocation` with the products in place of the numbers of
+modules, and every subsystem essential and operating throughout.
+
+**Use it** for a series system where there is neither a count of parts nor
+failure data, only engineers who know how hard each subsystem will be.
+
+**Limits.** The answer is the ratings': four judgements that count alike, each
+from 1 to 10, so one subsystem's share can be ten thousand times another's.
+Several people's ratings are worth comparing before the shares are used.
+
 ### The methods side by side
 
 On the series system, target 0.95 (the minimum-effort and cost-based results
-start from the current values):
+start from the current values, and AGREE's from 10, 30 and 60 modules):
 
 | Method | a (0.99 now) | b (0.97 now) | c (0.90 now) |
 |---|---|---|---|
@@ -631,6 +745,7 @@ start from the current values):
 | Proportional improvement | 0.99639 | 0.98917 | 0.96389 |
 | Minimum effort | 0.99 | 0.97959 | 0.97959 |
 | Cost-based | 0.99352 | 0.98667 | 0.96911 |
+| AGREE | 0.99488 | 0.98473 | 0.96969 |
 
 - Equal apportionment and the structural allocation cannot tell components in
   series apart; they ignore that `a` is already at 0.99 and `c` only at 0.90.
@@ -640,6 +755,8 @@ start from the current values):
 - The cost-based allocation improves all three, `c` the most, but asks less of
   `c` than minimum effort does, because closing a node's gap to its maximum
   gets ever more expensive.
+- AGREE goes by the modules alone: `c`, with six times those of `a`, may fail
+  about six times as often. It does not know how reliable any of them is now.
 
 On the pumps and valve, with the pumps at 0.8 and the valve at 0.95 (0.912
 for the system), target 0.97:
@@ -657,7 +774,7 @@ pumps_and_valve.simple_allocation(0.97)["v"]                     # -> 0.98108
 | Equal apportionment | 0.97083 | 0.97083 | 0.97083 |
 | Structural (`simple_allocation`) | 0.89374 | 0.89374 | 0.98108 |
 | Proportional improvement | 0.91099 | 0.91099 | 0.97775 |
-| Minimum effort | (series only) | | |
+| Minimum effort, AGREE | (series only) | | |
 | Cost-based | 0.89638 | 0.89638 | 0.98053 |
 
 - Equal apportionment asks the redundant pumps for as much as the valve that

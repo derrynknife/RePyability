@@ -734,7 +734,7 @@ def test_refusals(pump):
     for policy in ({"every": 500.0}, {"since_renewal": 5.0}, {"resets": True}):
         with pytest.raises(ValueError, match="give it no every"):
             failures_by_period(inspected(), pump, task=task, **policy)
-    with pytest.raises(NotImplementedError, match="Value its window"):
+    with pytest.raises(NotImplementedError, match=r"\(task, Inspects"):
         failures_by_period(
             inspected(), pump, task=task, discount=0.07, for_ever=True
         )

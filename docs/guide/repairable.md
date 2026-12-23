@@ -587,7 +587,7 @@ It is worked out without simulating in three cases, the first two exactly
 takes: `"series"`, `"chain"` or `"phases"`):
 
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
-- **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve.
+- **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
 
 - **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain, each followed as *phases*. A chain's states hold no clock, so a time that is not exponential is written as a run of exponential steps over a grid of ages, ending from each step with the chance the time ends in that stretch of ages (a mixture of Erlangs). As the grid is refined the phases' time converges to the time itself; the grid is halved, and the values extrapolated, until they agree to `rtol` (each time only until its own value does, the finer grids followed only to the times still unsettled) (1e-3 of each probability of failing, by default, those under a thousandth of the largest asked for held to that thousandth's; of the mean for `mean_time_to_first_failure`). A gamma life of whole shape (an Erlang) has phases of its own, and is exact.
 
@@ -759,8 +759,9 @@ duo.first_failure_sf(1000.0)                                  # -> 0.2133   exac
   difference of `expected_failures` over a short window gives the rate, and
   the long-run values stand.
 - **A failure at an exact time has no rate**: a unit dead on arrival at the
-  start, a life known exactly. `expected_failures` counts it, and these leave
-  it out. At the time of a replacement they give the rate just after it.
+  start, a life known exactly. `expected_failures` and the long-run values
+  count it, and the rates at a time leave it out. At the time of a replacement
+  they are the rates just after it.
 - **Where the system never settles** (periodic tests, planned outages), the
   long-run values are means over the period: `vesely_rate()` is then the
   failures per unit of the time spent up, which is `1 / mean_up_time()` only

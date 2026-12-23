@@ -56,9 +56,15 @@
 
 ::: repyability.OutcomeFrequencies
 
+::: repyability.ExpectedConsequence
+
+::: repyability.ExceedanceFrequencies
+
 ::: repyability.SafetyFunctionResult
 
 ::: repyability.SILBand
+
+::: repyability.ArchitecturalConstraints
 
 ::: repyability.SimplifiedSafetyFormulas
 
@@ -131,6 +137,8 @@
 ::: repyability.StressStrengthResult
 
 ::: repyability.StressStrengthCurve
+
+::: repyability.ReliabilityAllocation
 
 ::: repyability.AvailabilityAllocation
 

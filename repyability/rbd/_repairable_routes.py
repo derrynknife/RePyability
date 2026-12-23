@@ -38,7 +38,6 @@ from repyability.rbd import (
     _timeline_runs,
     _unplanned,
 )
-from repyability.rbd._bayesian_life import PosteriorPredictive
 from repyability.rbd._importances import with_importances
 from repyability.rbd._runs import (  # noqa: E402,F401
     _UNSTREAMED,
@@ -889,6 +888,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     out["minimum_effort_allocation"] = (
         r.refused(series) if series else allocation_by_probability
     )
+    give(
+        ("agree_allocation", "feasibility_allocation"),
+        r.refused(series) if series else r.SHARED_OUT,
+    )
     # Each component's own values, and the long-run costs but the
     # system's downtime, need no structure; nor the expected cost when
     # no running cost is priced.
@@ -943,36 +946,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # Parameter uncertainty (#200): each draw's diagram rebuilt and its
     # value worked out as the diagram's own, so refused where that is
     # (a structure too meshed included).
-    # By default every fitted model is drawn: without one, the uncertain
-    # nodes must be given (a nested RBD's fits are not drawn here).
-    unfitted = r.refusal(partial(_repairable_uncertainty.require_fitted, rbd))
-    bayesian = [
-        node
-        for node in rbd.components
-        if any(
-            isinstance(model, PosteriorPredictive)
-            for model in _repairable_uncertainty._models(rbd, node).values()
-        )
-    ]
-    from .uncertainty import rebuilt_by_surpyval
-
-    rebuilt = [
-        node
-        for node in rbd.components
-        if any(
-            model is not None and rebuilt_by_surpyval(model)
-            for model in _repairable_uncertainty._models(
-                rbd, node, fit=True
-            ).values()
-        )
-    ]
-    posterior = (
-        f" The Bayesian fits (of {', '.join(map(repr, bayesian))}) are "
-        "drawn from their posteriors, a credible band, the nominal value "
-        "their posterior predictives'."
-        if bayesian
-        else ""
-    )
+    ranged, varied = _repairable_uncertainty.route_notes(rbd)
     for name, method in (
         ("mean_availability_uncertainty", "mean_availability"),
         ("point_availability_uncertainty", "point_availability"),
@@ -988,13 +962,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 r.SIMULATED,
                 "The components' models drawn from their uncertainty, "
                 f"and each draw's diagram's {method} worked out as its "
-                f"own ({own.route})."
-                + posterior
-                + (
-                    f" Given no uncertainty, it refuses: {unfitted}"
-                    if unfitted
-                    else ""
-                ),
+                f"own ({own.route})." + ranged,
             )
         )
     sensitivity = out["parameter_sensitivity"]
@@ -1006,22 +974,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "The delta method: parameter_sensitivity's derivatives in "
             "each uncertain parameter, with their covariance "
             "(method='sobol' estimates Sobol indices from draws "
-            "instead)."
-            + (
-                " The delta method refuses a Bayesian fit, which has a "
-                "posterior, not one value of its parameters to move: "
-                "method='sobol' takes it."
-                if bayesian
-                else ""
-            )
-            + (
-                " The delta method refuses the fits drawn through "
-                f"surpyval's with_params (of {', '.join(map(repr, rebuilt))}"
-                "), whose parameters are not levers of "
-                "parameter_sensitivity: method='sobol' takes them."
-                if rebuilt
-                else ""
-            ),
+            "instead)." + varied,
         )
     )
     # Each component's actions per unit time: from its own long-run

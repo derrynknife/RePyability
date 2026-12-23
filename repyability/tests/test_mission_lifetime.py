@@ -18,6 +18,7 @@ from repyability import (
     PerfectReliability,
     PhasedMission,
 )
+from repyability.rbd import phased_mission
 
 RATE = 1 / 200.0
 ENGINE = surv.Exponential.from_params([RATE])
@@ -67,6 +68,74 @@ def test_the_reliability_over_time_is_the_use_case_s():
     mission = twin()
     got = mission.reliability_over_time([0.5, 20.5, 21.0])
     np.testing.assert_allclose(got, [0.995012, 0.814647, 0.810584], atol=5e-7)
+
+
+def test_many_times_at_once_are_each_time_alone(monkeypatch):
+    # The decision diagram is replayed for a phase's times together, in
+    # parts where it is large, and neither changes a value: the phases'
+    # starts and ends, which belong to the phase starting then, included.
+    mission = twin(surv.Weibull.from_params([40.0, 1.7]))
+    times = np.array([21.0, 0.0, 0.5, 3.25, 20.5, 20.499, 0.25, 11.0])
+    over, density = mission.reliability_over_time(times), mission.df(times)
+    alone = [mission.reliability_over_time(float(t)) for t in times]
+    np.testing.assert_allclose(over, alone, rtol=1e-14)
+    np.testing.assert_allclose(
+        density, [mission.df(float(t)) for t in times], rtol=1e-14
+    )
+    assert over[0] == mission.reliability()
+    monkeypatch.setattr(phased_mission, "_REPLAYED", 1)
+    np.testing.assert_array_equal(mission.reliability_over_time(times), over)
+    np.testing.assert_array_equal(mission.df(times), density)
+
+
+def test_a_mission_rebuilt_keeps_its_decision_diagrams(monkeypatch):
+    # A lever moves a life or a duration, not the structure, so the
+    # phases' decision diagrams are made once however many are moved.
+    made = []
+    plans = PhasedMission._diagram_plans
+    monkeypatch.setattr(
+        PhasedMission,
+        "_diagram_plans",
+        lambda self: made.append(self) or plans(self),
+    )
+    mission = twin()
+    sensitivity = mission.parameter_sensitivity()
+    mission.tornado()
+    assert made == [mission]
+    # Rebuilt by hand, each with diagrams of its own.
+    h = 1e-6
+    up, down = (
+        mission.with_levers({(None, "phase.cruise.duration"): 20.0 + way * h})
+        for way in (1, -1)
+    )
+    slope = (up.reliability() - down.reliability()) / (2 * h)
+    assert made == [mission, up, down]
+    assert sensitivity[None]["phase.cruise.duration"] == pytest.approx(
+        slope, rel=1e-6
+    )
+
+
+def test_a_mission_rebuilt_without_a_cause_has_diagrams_of_its_own():
+    # A beta of 0 leaves no shared cause, a component fewer.
+    unit = surv.Exponential.from_params([0.01])
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+    )
+
+    def group(beta):
+        return [CCFGroup(("a", "b"), BetaFactor(beta, basis="rate"))]
+
+    mission = PhasedMission(
+        [("out", 10.0, pair), ("back", 5.0, pair)], group(0.2)
+    )
+    mission.reliability()
+    q = -np.expm1(-0.15)
+    for beta, unreliability in ((0.0, q**2), (1.0, q)):
+        made = mission._rebuilt(
+            {**mission._init_args, "ccf_groups": group(beta)}
+        )
+        assert made.unreliability() == pytest.approx(unreliability, rel=1e-12)
 
 
 @pytest.mark.parametrize("t", [0.0, 0.25, 0.5, 10.0, 20.0, 20.5, 20.75, 21.0])

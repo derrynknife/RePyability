@@ -938,6 +938,8 @@ MODEL_FREE = {
     "simple_allocation",
     "cost_based_allocation",
     "minimum_effort_allocation",
+    "agree_allocation",
+    "feasibility_allocation",
 }
 
 #: The methods that gather other methods' results, with what they gather.

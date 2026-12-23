@@ -334,6 +334,16 @@ class EventsByWindow(_ResultMapping):
     node_unplanned_downtime: Optional[Dict[Hashable, np.ndarray]] = None
 
 
+def _percentile_error(samples: np.ndarray, q: float) -> np.ndarray:
+    """The standard error of the ``q``-th percentile over the last axis of
+    ``samples``: half the way between the percentiles one standard error
+    of the share of the samples below it to either side."""
+    share = np.sqrt(q * (100.0 - q) / samples.shape[-1])
+    below, above = np.clip((q - share, q + share), 0.0, 100.0)
+    low, high = np.percentile(samples, (below, above), axis=-1)
+    return 0.5 * (high - low)
+
+
 @dataclass
 class CostByWindow(_ResultMapping):
     """What a system costs in each of a run of consecutive windows from
@@ -408,6 +418,30 @@ class CostByWindow(_ResultMapping):
             The percentile, from 0 to 100.
         """
         return float(np.percentile(self.samples.sum(axis=0), q))
+
+    def percentile_error(self, q: float) -> np.ndarray:
+        """The standard error of each window's ``q``-th percentile, from
+        the simulations beside it: half the way between the percentiles
+        that lie one standard error of the share of simulations below it
+        to either side.
+
+        Parameters
+        ----------
+        q : float
+            The percentile, from 0 to 100.
+        """
+        return _percentile_error(self.samples, q)
+
+    def total_percentile_error(self, q: float) -> float:
+        """The standard error of ``total_percentile(q)``, as
+        ``percentile_error``.
+
+        Parameters
+        ----------
+        q : float
+            The percentile, from 0 to 100.
+        """
+        return float(_percentile_error(self.samples.sum(axis=0), q))
 
     def probability_above(self, budget: float) -> np.ndarray:
         """Each window's chance of costing more than ``budget``.
@@ -3309,14 +3343,17 @@ class SequenceFrequencies(_ResultMapping):
     frequency times the sequence's probability.
 
     Returned by
-    [`EventTree.sequence_frequencies`][repyability.EventTree.sequence_frequencies].
+    [`EventTree.sequence_frequencies`][repyability.EventTree.sequence_frequencies],
+    and, with the spread of each frequency,
+    [`sequence_frequencies_uncertainty`][repyability.EventTree.sequence_frequencies_uncertainty].
 
     Attributes
     ----------
     frequencies : dict
         ``{path: frequency}`` (per unit time, as the initiator's): floats
         for a number ``t``, arrays for an array. Exact, they sum to
-        ``initiator_frequency``.
+        ``initiator_frequency``. Asked how sure they are, each is an
+        [`UncertaintyResult`][repyability.UncertaintyResult].
     outcomes : dict
         ``{path: outcome}``.
     initiator_frequency : float
@@ -3336,14 +3373,17 @@ class OutcomeFrequencies(_ResultMapping):
     """Each outcome's frequency: the sum of its sequences'.
 
     Returned by
-    [`EventTree.outcome_frequencies`][repyability.EventTree.outcome_frequencies].
+    [`EventTree.outcome_frequencies`][repyability.EventTree.outcome_frequencies],
+    and, with the spread of each frequency,
+    [`outcome_frequencies_uncertainty`][repyability.EventTree.outcome_frequencies_uncertainty].
 
     Attributes
     ----------
     frequencies : dict
         ``{outcome: frequency}``, in the order the outcomes first appear:
         floats for a number ``t``, arrays for an array. Exact, they sum to
-        ``initiator_frequency``.
+        ``initiator_frequency``. Asked how sure they are, each is an
+        [`UncertaintyResult`][repyability.UncertaintyResult].
     sequences : dict
         ``{outcome: [path, ...]}``: the paths that end in each.
     initiator_frequency : float
@@ -3356,6 +3396,124 @@ class OutcomeFrequencies(_ResultMapping):
     sequences: Dict[Hashable, List[Tuple]]
     initiator_frequency: float
     approximation: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ExpectedConsequence(_ResultMapping):
+    """What an event tree's initiating event costs on average per unit time
+    (the total risk), and each outcome's part of it.
+
+    Returned by
+    [`EventTree.expected_consequence`][repyability.EventTree.expected_consequence].
+
+    Attributes
+    ----------
+    total : float or numpy.ndarray
+        The expected consequence per unit time (fatalities a year, say):
+        the sum over the outcomes of each one's frequency times its
+        consequence. A float for a number ``t``, an array for an array.
+    contributions : dict
+        ``{outcome: frequency times consequence}``, which add up to
+        ``total``.
+    shares : dict
+        ``{outcome: contribution over the total}``, which add up to 1 (NaN
+        where the total is 0).
+    consequences : dict
+        ``{outcome: its consequence}``, 0 for one given none.
+    frequencies : dict
+        ``{outcome: its frequency}``, as ``outcome_frequencies`` gives
+        them.
+    of : str or None
+        Which consequence, where the outcomes have several by name.
+    """
+
+    total: Any
+    contributions: Dict[Hashable, Any]
+    shares: Dict[Hashable, Any]
+    consequences: Dict[Hashable, float]
+    frequencies: Dict[Hashable, Any]
+    of: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ExceedanceFrequencies(_ResultMapping):
+    """How often an event tree's initiating event leads to a consequence at
+    least as large as each level: the numbers of an F-N curve (the
+    frequency of N or more fatalities against N). Drawing the curve is left
+    to the caller.
+
+    Returned by
+    [`EventTree.exceedance_frequencies`][repyability.EventTree.exceedance_frequencies].
+
+    Attributes
+    ----------
+    levels : numpy.ndarray
+        The consequences above 0 that the outcomes have, each once, in
+        ascending order.
+    frequencies : numpy.ndarray
+        For each level, the frequency of a consequence of that much or
+        more: a number a level for a number ``t``, a row a level for an
+        array. The curve is flat between one level and the next, and 0
+        past the last.
+    outcomes : list of list
+        For each level, the outcomes whose consequence it is.
+    of : str or None
+        Which consequence, where the outcomes have several by name.
+    """
+
+    levels: np.ndarray
+    frequencies: np.ndarray
+    outcomes: List[List[Hashable]]
+    of: Optional[str] = None
+
+    def at(self, level) -> Any:
+        """The frequency of a consequence of ``level`` or more, for any
+        level above 0.
+
+        Parameters
+        ----------
+        level : array_like
+            The consequence/s, above 0.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The frequency: a float for a number (and a number ``t``), else
+            an array in the shape of ``level`` (then of ``t``).
+
+        Raises
+        ------
+        ValueError
+            If ``level`` is not above 0.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(
+        ...     0.01,
+        ...     [("no ignition", 0.1), ("area clear", 0.2)],
+        ...     {
+        ...         ("success", None): "dispersed",
+        ...         ("failure", "success"): "fire",
+        ...         ("failure", "failure"): "fire among people",
+        ...     },
+        ...     {"fire": 1, "fire among people": 5},
+        ... )
+        >>> curve = tree.exceedance_frequencies()
+        >>> round(curve.at(2), 6)  # 5 among people: 0.01 * 0.1 * 0.2
+        0.0002
+        >>> curve.at(10)
+        0.0
+        """
+        from repyability.utils.checks import real_array
+
+        asked = real_array(level, "level")
+        if not (asked > 0.0).all():
+            raise ValueError(f"level must be above 0, got {level!r}.")
+        after = np.zeros((1,) + self.frequencies.shape[1:])
+        steps = np.concatenate([self.frequencies, after])
+        out = steps[np.searchsorted(self.levels, asked, side="left")]
+        return float(out) if np.ndim(out) == 0 else out
 
 
 @dataclass
@@ -3454,6 +3612,44 @@ class SILBand(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ArchitecturalConstraints(_ResultMapping):
+    """The SIL a safety function may claim, and what holds it there:
+    returned by
+    [`SafetyFunction.architectural_constraints`][repyability.SafetyFunction.architectural_constraints].
+
+    Its votes are the function's parts in series (sensors, a logic solver,
+    final elements), each named by the tuple of its channels' names.
+
+    Attributes
+    ----------
+    route : str
+        The table read: ``"1H"``, ``"2H"`` (IEC 61508-2) or ``"61511"``
+        (IEC 61511-1).
+    mode : str
+        The demand mode.
+    hardware_fault_tolerance : dict
+        Each vote's hardware fault tolerance: the dangerous channel
+        failures it is sure to survive.
+    sil_allowed : dict
+        The highest SIL each vote's architecture allows, 0 where the table
+        allows none.
+    sil_reached : SILBand
+        The level the function's PFDavg or PFH reaches, as
+        [`SafetyFunction.sil`][repyability.SafetyFunction.sil] gives it.
+    sil_claimed : int
+        The SIL the function may claim: the lowest of ``sil_reached.sil``
+        and of every vote's in ``sil_allowed``.
+    """
+
+    route: str
+    mode: str
+    hardware_fault_tolerance: Dict[Tuple[Hashable, ...], int]
+    sil_allowed: Dict[Tuple[Hashable, ...], int]
+    sil_reached: SILBand
+    sil_claimed: int
+
+
+@dataclass(frozen=True)
 class SafetyFunctionResult(_ResultMapping):
     """A safety function's results: returned by
     [`SafetyFunction.results`][repyability.SafetyFunction.results].
@@ -3539,7 +3735,7 @@ class Lever(_ResultMapping):
         Whose lever it is, as ``parameter_sensitivity`` keys its result: a
         node; the tuple of a common-cause group's members, for the
         parameters of the model they share and the group's own; or None,
-        for the repair crews.
+        for the repair crews, or an event tree's initiating event.
     name : str
         The lever, as ``parameter_sensitivity`` names it: in a
         ``RepairableRBD`` ``"reliability.alpha"``,
@@ -3626,16 +3822,18 @@ class TornadoResult(_ResultMapping):
     value most, and by how much. ``tornado()`` of a
     [`RepairableRBD`][repyability.RepairableRBD.tornado],
     [`NonRepairableRBD`][repyability.NonRepairableRBD.tornado],
-    [`FaultTree`][repyability.FaultTree.tornado] or
-    [`Network`][repyability.Network.tornado] gives it; drawing the
+    [`FaultTree`][repyability.FaultTree.tornado],
+    [`Network`][repyability.Network.tornado] or
+    [`EventTree`][repyability.EventTree.tornado] gives it; drawing the
     chart is left to the caller.
 
     Attributes
     ----------
     quantity : str
         What the values are of: ``"availability"`` or ``"cost_rate"`` (a
-        repairable diagram), ``"reliability"`` (a non-repairable one) or
-        ``"top_event_probability"`` (a fault tree).
+        repairable diagram), ``"reliability"`` (a non-repairable one),
+        ``"top_event_probability"`` (a fault tree) or
+        ``"outcome_frequency"`` (an event tree).
     base_value : float
         The system's value with every lever at its value.
     rows : list of TornadoRow
@@ -3853,6 +4051,34 @@ class AvailabilityAllocation(_ResultMapping):
     mttf: Dict[Hashable, float]
     mttr: Dict[Hashable, float]
     system_availability: float
+
+
+@dataclass
+class ReliabilityAllocation(_ResultMapping):
+    """The result of ``RBD.agree_allocation()`` and
+    ``RBD.feasibility_allocation()``.
+
+    What each subsystem of a series system must achieve for the system to
+    reach a target reliability over a mission, said three ways: any one of
+    them will do. Like the other result types it is also a read-only
+    mapping of its fields.
+
+    Attributes
+    ----------
+    reliability : dict
+        Node name -> the least reliability it needs over the time it
+        operates in the mission.
+    failure_rate : dict
+        Node name -> the most its failure rate may be, per unit of the
+        mission's time, if it is constant.
+    mttf : dict
+        Node name -> the least its MTTF may be, at a constant failure
+        rate: one over the ``failure_rate``.
+    """
+
+    reliability: Dict[Hashable, float]
+    failure_rate: Dict[Hashable, float]
+    mttf: Dict[Hashable, float]
 
 
 @dataclass
@@ -5789,8 +6015,9 @@ class ImportanceTable(_ResultMapping):
     [`NonRepairableRBD`][repyability.NonRepairableRBD],
     [`RepairableRBD`][repyability.RepairableRBD],
     [`FaultTree`][repyability.FaultTree],
-    [`Network`][repyability.Network] and
-    [`PhasedMission`][repyability.PhasedMission].
+    [`Network`][repyability.Network],
+    [`PhasedMission`][repyability.PhasedMission] and
+    [`EventTree`][repyability.EventTree].
 
     Each entry of ``measures`` is exactly what the measure's own method
     returns (the Birnbaum importance is ``birnbaum_importance``'s result),
@@ -6460,6 +6687,14 @@ class CampaignCompletion(_ResultMapping):
         missions after the first then starts whole, and the leg hands
         on every unit working. 1 for a leg that does not repair. Simulated, its
         interval is ``intervals["ready"]``.
+    uncertainty : dict or None
+        From
+        [`completion_uncertainty`][repyability.Campaign.completion_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"leg"``,
+        ``"through"``, ``"every_leg"`` and ``"every_through"``). None
+        otherwise.
     """
 
     legs: tuple
@@ -6472,6 +6707,7 @@ class CampaignCompletion(_ResultMapping):
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
     ready: Optional[Dict[Hashable, np.ndarray]] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     @property
     def campaign(self) -> Dict[Hashable, float]:
@@ -6518,6 +6754,13 @@ class CampaignMissions(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    uncertainty : dict or None
+        From
+        [`missions_completed_uncertainty`][repyability.Campaign.missions_completed_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"completed"``
+        and ``"every"``). None otherwise.
     """
 
     legs: tuple
@@ -6528,6 +6771,7 @@ class CampaignMissions(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         return (
@@ -6571,6 +6815,13 @@ class CampaignFailures(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    uncertainty : dict or None
+        From
+        [`failures_uncertainty`][repyability.Campaign.failures_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"failures"``,
+        ``"demands"`` and ``"issued"``). None otherwise.
     """
 
     legs: tuple
@@ -6581,6 +6832,7 @@ class CampaignFailures(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         total = np.sum(list(self.demands.values()), axis=0)

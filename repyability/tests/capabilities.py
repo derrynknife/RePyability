@@ -267,6 +267,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Each outcome's frequency", ("outcome_frequencies",)),
             (
+                "Expected consequence (total risk), each outcome's share",
+                ("expected_consequence",),
+            ),
+            (
+                "Frequency of a consequence of N or more (F-N curve)",
+                ("exceedance_frequencies",),
+            ),
+            (
                 "Each sequence as one fault tree (its prime implicants)",
                 ("sequence_tree",),
             ),
@@ -287,6 +295,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             (
                 "SIL band, safe failure fraction",
                 ("SafetyFunction.sil", "SafetyFunction.safe_failure_fraction"),
+            ),
+            (
+                "Architectural constraints: the SIL that may be claimed",
+                ("SafetyFunction.architectural_constraints",),
             ),
             (
                 "Every result in one call, votes in series",
@@ -337,6 +349,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             (
                 "Expected failures and part demands by leg",
                 ("Campaign.failures",),
+            ),
+            (
+                "How sure each is, from the fits of the lives",
+                (
+                    "Campaign.completion_uncertainty",
+                    "Campaign.missions_completed_uncertainty",
+                    "Campaign.failures_uncertainty",
+                ),
             ),
             (
                 "The state at each leg's end, and handed on",
@@ -407,11 +427,30 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             (
                 "Of the MTTF",
-                ("mean_uncertainty", "mean_time_to_failure_interval"),
+                (
+                    "mean_uncertainty",
+                    "mean_time_to_failure_uncertainty",
+                    "mean_time_to_failure_interval",
+                ),
             ),
             (
                 "Of the B-life",
                 ("bx_life_uncertainty", "time_to_reliability_uncertainty"),
+            ),
+            (
+                "Of each phase's failure probability",
+                ("phase_failure_probabilities_uncertainty",),
+            ),
+            (
+                "Of the expected time a mission runs",
+                ("expected_mission_time_uncertainty",),
+            ),
+            (
+                "Of each sequence's and outcome's frequency",
+                (
+                    "sequence_frequencies_uncertainty",
+                    "outcome_frequencies_uncertainty",
+                ),
             ),
             ("Of the cost rate", ("expected_cost_rate_uncertainty",)),
             (
@@ -431,6 +470,8 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                     "cost_based_allocation",
                     "improvement_allocation",
                     "minimum_effort_allocation",
+                    "agree_allocation",
+                    "feasibility_allocation",
                 ),
             ),
             (

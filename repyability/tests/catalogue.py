@@ -515,7 +515,9 @@ def mission_kinds():
     calls on (``demands``), one failing on demand and one with a life in
     cycles (exact), the demands all at one instant (the Barlow-Proschan
     importance refused), on standby (exact by the chain, and simulated),
-    repaired and in a common-cause group."""
+    repaired and in a common-cause group; and with blocks both repaired
+    and on standby (exact by the chain, one kind's blocks called on, and
+    simulated)."""
     from repyability import BlockSetting, MissionPhase, PhasedMission
 
     unit = W([100, 2])
@@ -640,6 +642,16 @@ def mission_kinds():
         MissionPhase("up", 20.0, k={"v": 3}, demands={"a": 3, "b": 3}),
         MissionPhase("on", 30.0),
     ]
+    # Repaired blocks working and on standby, and spares not repaired.
+    mended = [
+        MissionPhase("up", 20.0, blocks={"c": warm}),
+        MissionPhase(
+            "on",
+            30.0,
+            blocks={"b": "standby", "d": BlockSetting(covariates=[2.0])},
+            k={"v": 1},
+        ),
+    ]
     return {
         "demands": PhasedMission.from_diagram(called, demands),
         "demands_at_once": PhasedMission.from_diagram(called, at_once),
@@ -668,6 +680,15 @@ def mission_kinds():
             vote, plain, ccf_groups=CCFGroup(["a", "c"], Shocks(0.002, 0.5))
         ),
         "standby_exact": PhasedMission.from_diagram(constant, chain),
+        "standby_repair_exact": PhasedMission.from_diagram(
+            constant, mended, repairability=repairs
+        ),
+        "standby_repair": PhasedMission.from_diagram(
+            vote, standby, repairability={"a": W([3.0, 1.5]), "c": E([0.2])}
+        ),
+        "demands_standby_repair_exact": PhasedMission.from_diagram(
+            steady, spare, repairability=repairs
+        ),
         "settings": PhasedMission.from_diagram(vote, settings),
         "standby": PhasedMission.from_diagram(vote, standby),
         "models": PhasedMission.from_diagram(vote, models),
@@ -2358,8 +2379,8 @@ def safety_function_kinds():
     single channel of undetected failures, voted channels with
     diagnostics, repair and common cause of each kind, a proof test that
     can miss, staggered tests, detected failures that trip, a fitted life,
-    votes in series, and a vote of votes with a cause shared across
-    them."""
+    votes in series, a vote of votes with a cause shared across them, and
+    a 1oo2D."""
     from repyability import SafetyChannel, SafetyFunction
 
     def channel(du=2e-6, dd=3e-6, safe=5e-6, **options):
@@ -2404,6 +2425,13 @@ def safety_function_kinds():
             beta=0.1,
             beta_safe=0.05,
         ),
+        "1oo2D": vote(
+            1,
+            2,
+            channel(safe_diagnostic_coverage=0.9),
+            switching_efficiency=0.98,
+            **betas,
+        ),
     }
 
 
@@ -2411,10 +2439,11 @@ def event_tree_kinds():
     """The event trees of every kind their analyses are checked on:
     protection layers alone (LOPA), with paths that do not ask a heading;
     independent heading trees; trees sharing a support event; a heading
-    tree with a NOT gate; lifetime models; and repaired events with an
+    tree with a NOT gate; lifetime models; repaired events with an
     initiator tree of repaired events, and a repaired heading beside a
-    protection layer."""
-    from repyability import EventTree
+    protection layer; outcomes with a consequence, or several by name; and
+    trees that carry how uncertain their numbers are."""
+    from repyability import EventTree, error_factor
 
     def tree(top, inputs, events, kind="or"):
         return FaultTree({top: (kind, inputs)}, events)
@@ -2556,7 +2585,64 @@ def event_tree_kinds():
             ),
         ],
     )
+    # A gas release that may ignite, at once or later, with people near.
+    release = EventTree(
+        0.01,
+        [
+            ("no jet fire", 0.1),
+            ("no explosion", 0.3),
+            (
+                "area clear",
+                tree(
+                    "people near",
+                    ["shift", "visit"],
+                    {"shift": 0.2, "visit": 0.05},
+                ),
+            ),
+        ],
+        {
+            ("success", "success", None): "dispersed",
+            ("success", "failure", "success"): "explosion",
+            ("success", "failure", "failure"): "explosion among people",
+            ("failure", None, None): "jet fire",
+        },
+        {"jet fire": 1, "explosion among people": 8},
+    )
+    priced = EventTree(
+        lifetimes.initiator,
+        lifetimes.headings,
+        {
+            ("success", "success"): "none",
+            ("success", "failure"): "minor",
+            ("failure", "success"): "minor",
+            ("failure", "failure"): "major",
+        },
+        {
+            "minor": {"cost": 2e4},
+            "major": {"cost": 5e6, "tonnes": 3.5},
+        },
+    )
+    # The loss of cooling, its power supply's number and its operator's each
+    # known to an error factor, and how often it is to a gamma.
+    supply = {"power": {"p": error_factor(3, mean=0.01)}}
+    injection = shared.headings["injection"]
+    known = EventTree(
+        0.1,
+        {
+            **shared.headings,
+            "injection": FaultTree(
+                injection.gates, dict(injection.events), uncertainty=supply
+            ),
+        },
+        uncertainty={
+            "detection": {"p": error_factor(5, mean=0.01)},
+            None: {"frequency": surv.Gamma.from_params([4.0, 40.0])},
+        },
+    )
     return {
+        "a consequence for each outcome": release,
+        "error factors carried by the trees": known,
+        "several consequences by name": priced,
         "protection layers (LOPA)": lopa,
         "a repaired heading beside a protection layer": layered,
         "independent headings": independent,

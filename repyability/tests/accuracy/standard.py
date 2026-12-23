@@ -122,8 +122,8 @@ class Check:
         size = np.abs(right if size is None else size)
         if self.simulated:
             size = np.asarray(self.standard_error, float)
-        apart = np.where(given == right, 0.0, np.abs(given - right))
         with np.errstate(invalid="ignore", divide="ignore"):
+            apart = np.where(given == right, 0.0, np.abs(given - right))
             off = apart / np.maximum(size, SMALLEST)
         return float(np.where(np.isnan(off), np.inf, off).max(initial=0.0))
 

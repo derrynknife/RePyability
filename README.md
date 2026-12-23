@@ -36,8 +36,9 @@ taking already-fitted lifetime models (from
   mission reliability and the chance of failing in each phase, with
   common-cause groups whose causes fail their members from the phase they
   strike in, blocks used by how many times a phase calls on them (a gear
-  lowered once, a life in cycles), and blocks repaired while the mission
-  runs.
+  lowered once, a life in cycles), blocks waiting on standby and blocks
+  repaired while the mission runs; and how sure each value is, from the
+  fits of the lives.
 - **Importance**: Birnbaum, improvement potential, RAW, RRW, criticality,
   Fussell–Vesely, structural importance and parameter sensitivity, on
   repairable systems in the long run or over time.
@@ -63,12 +64,15 @@ taking already-fitted lifetime models (from
 - **Event trees**: an initiating event's frequency through the success
   or failure of each barrier to each outcome's frequency (`EventTree`),
   barriers given as fault trees that share events or as protection layers
-  (LOPA), exact, with each event's importance to an outcome
+  (LOPA), exact, with each event's importance to an outcome, what moves
+  it, how sure it is, what the outcomes cost (the expected consequence and
+  the frequency of N or more), and Open-PSA files read and written
   ([the guide](docs/guide/event-trees.md)).
-- **Safety functions**: voted channels with proof tests, diagnostics,
-  repair and common cause (`SafetyFunction`): the PFDavg, the PFH, the
-  spurious-trip rate and the SIL band from one call, exact, with IEC
-  61508-6 Annex B's simplified formulas beside them
+- **Safety functions**: voted channels (M-out-of-N, votes of votes,
+  1oo2D) with proof tests, diagnostics, repair and common cause
+  (`SafetyFunction`): the PFDavg, the PFH, the spurious-trip rate and
+  the SIL band from one call, exact, the SIL the architecture allows, and
+  IEC 61508-6 Annex B's simplified formulas beside them
   ([the guide](docs/guide/safety-functions.md)).
 - **Repairable systems**: exact long-run availability, failure frequency and
   MUT/MDT/MTBF; exact availability over time and over a mission, and the
@@ -100,7 +104,8 @@ taking already-fitted lifetime models (from
   the first Saturday or the last Friday of the month; the first Tuesday of
   November every year; given dates; with seasons and excluded dates), and
   when tasks fall due on them, with two limits, crew visits, and the work
-  by month. Plain data in and out, no clock read.
+  by month; which of an asset's tasks to do together, and how often. Plain
+  data in and out, no clock read.
 - **Simulation**: seeded Monte-Carlo run to a tolerance, antithetic pairs,
   control variates from the system's exact twin, parallel runs, runs split
   across machines and merged, or sharded through any executor (Ray, Dask,
@@ -120,9 +125,9 @@ taking already-fitted lifetime models (from
   PFDavg target, the total cost of ownership, discounted to a present
   value from new or in the long run, optimal redundancy allocation (for the
   lowest total cost of a repairable system, too, with whole trains given
-  copies together), reliability
-  allocation by the classic named methods (equal and ARINC-style
-  apportionment, minimum effort, cost-based), availability allocation to
+  copies together), reliability allocation by the classic named methods
+  (equal and ARINC-style apportionment, minimum effort, cost-based, AGREE,
+  feasibility of objectives), availability allocation to
   MTTF and MTTR targets, and age-replacement and overhaul policies, with
   how sure the best interval is when the life behind it was fitted to data.
 - **Saving**: diagrams to and from JSON, seeded results that repeat, and
@@ -214,7 +219,7 @@ Which analyses each model type has (the method; — where it has none):
 | Simulated histories | — | `simulate_timelines` | — | — | — | — |
 | Each simulation's values, common random numbers | — | `simulation_samples` | — | — | — | — |
 | Repair crews' jobs and chain | — | `crew_jobs` | — | — | — | — |
-| Compare two designs | `compare` | `compare` | `compare` | `compare` | `compare` | — |
+| Compare two designs | `compare` | `compare` | `compare` | `compare` | `compare` | `compare` |
 | **Costs and spares** | | | | | | |
 | Long-run cost rate | — | `expected_cost_rate` | — | — | — | — |
 | Expected cost in a window | — | `expected_cost` | — | — | — | — |
@@ -247,17 +252,20 @@ Which analyses each model type has (the method; — where it has none):
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
 | Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — |
 | Save and load (dict, JSON) | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` |
-| Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | — |
-| Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | — |
+| Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | `to_open_psa` |
+| Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | `from_open_psa` |
 | **Event trees (an initiating event through its barriers)** | | | | | | |
 | Each sequence's probability and frequency | — | — | — | — | — | `sequence_probabilities` |
 | Each outcome's frequency | — | — | — | — | — | `outcome_frequencies` |
+| Expected consequence (total risk), each outcome's share | — | — | — | — | — | `expected_consequence` |
+| Frequency of a consequence of N or more (F-N curve) | — | — | — | — | — | `exceedance_frequencies` |
 | Each sequence as one fault tree (its prime implicants) | — | — | — | — | — | `sequence_tree` |
 | **Safety functions (voted channels, proof tests, diagnostics)** | | | | | | |
 | PFDavg, and where it comes from | — | `SafetyFunction.pfd_avg` | — | — | — | — |
 | PFH (frequency of a dangerous failure) | — | `SafetyFunction.pfh` | — | — | — | — |
 | Spurious-trip rate | — | `SafetyFunction.spurious_trip_rate` | — | — | — | — |
 | SIL band, safe failure fraction | — | `SafetyFunction.sil` | — | — | — | — |
+| Architectural constraints: the SIL that may be claimed | — | `SafetyFunction.architectural_constraints` | — | — | — | — |
 | Every result in one call, votes in series | — | `SafetyFunction.results` | — | — | — | — |
 | Votes of votes (2oo4 as 1oo2 of 2oo2) | — | `SafetyFunction.vote` | — | — | — | — |
 | A result over uncertain failure rates and betas | — | `SafetyFunction.measure_uncertainty` | — | — | — | — |
@@ -269,15 +277,16 @@ Which analyses each model type has (the method; — where it has none):
 | Each leg and the campaign completed | — | — | — | — | `Campaign.completion` | — |
 | Expected missions completed by leg | — | — | — | — | `Campaign.missions_completed` | — |
 | Expected failures and part demands by leg | — | — | — | — | `Campaign.failures` | — |
+| How sure each is, from the fits of the lives | — | — | — | — | `Campaign.completion_uncertainty` | — |
 | The state at each leg's end, and handed on | — | — | — | — | `Campaign.states` | — |
 | How each result is computed | — | — | — | — | `Campaign.analysis_routes` | — |
 | **Importance measures** | | | | | | |
 | Birnbaum | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` |
 | Structural | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | — |
-| Improvement potential | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | — |
-| Risk achievement worth | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | — |
-| Risk reduction worth | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | — |
-| Criticality | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | — |
+| Improvement potential | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` |
+| Risk achievement worth | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` |
+| Risk reduction worth | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` |
+| Criticality | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` |
 | Fussell-Vesely | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` |
 | Differential (DIM) | `differential_importance` | `differential_importance` | `differential_importance` | `differential_importance` | `differential_importance` | — |
 | Joint (second order) | `joint_importance` | `joint_importance` | `joint_importance` | `joint_importance` | `joint_importance` | — |
@@ -285,17 +294,20 @@ Which analyses each model type has (the method; — where it has none):
 | Shares of a safety function's PFDavg, common cause apart | — | `pfd_breakdown` | — | — | — | — |
 | Each block's part in each phase's failures | — | — | — | — | `failure_drivers` | — |
 | Rate of change over time | `reliability_rate` | `availability_rate` | — | — | — | — |
-| Uncertainty importance | `uncertainty_importance` | `uncertainty_importance` | — | — | — | — |
-| Every measure in one call | `importances` | `importances` | `importances` | `importances` | `importances` | — |
+| Uncertainty importance | `uncertainty_importance` | `uncertainty_importance` | — | — | `uncertainty_importance` | — |
+| Every measure in one call | `importances` | `importances` | `importances` | `importances` | `importances` | `importances` |
 | All measures given a state | `importances_given_state` | — | — | — | — | — |
 | Top event given each event | — | — | `conditional_probabilities` | — | — | — |
-| Parameter sensitivity, levers | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | — |
-| Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` | — |
+| Parameter sensitivity, levers | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` |
+| Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` |
 | **Uncertainty** | | | | | | |
-| Of the reliability or availability | `sf_uncertainty` | `mean_availability_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | `reliability_interval` | — |
+| Of the reliability or availability | `sf_uncertainty` | `mean_availability_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | — |
 | Of the top event probability | — | — | `top_event_probability_uncertainty` | — | — | — |
-| Of the MTTF | `mean_uncertainty` | — | `mean_uncertainty` | `mean_uncertainty` | — | — |
-| Of the B-life | `bx_life_uncertainty` | — | `bx_life_uncertainty` | `bx_life_uncertainty` | — | — |
+| Of the MTTF | `mean_uncertainty` | — | `mean_uncertainty` | `mean_uncertainty` | `mean_time_to_failure_uncertainty` | — |
+| Of the B-life | `bx_life_uncertainty` | — | `bx_life_uncertainty` | `bx_life_uncertainty` | `bx_life_uncertainty` | — |
+| Of each phase's failure probability | — | — | — | — | `phase_failure_probabilities_uncertainty` | — |
+| Of the expected time a mission runs | — | — | — | — | `expected_mission_time_uncertainty` | — |
+| Of each sequence's and outcome's frequency | — | — | — | — | — | `sequence_frequencies_uncertainty` |
 | Of the cost rate | — | `expected_cost_rate_uncertainty` | — | — | — | — |
 | Of the net present value | — | `expected_npv_uncertainty` | — | — | — | — |
 | **Design and maintenance** | | | | | | |
@@ -471,7 +483,7 @@ places, nested diagrams):
 | Sampled lifetimes or histories, and distributions or percentiles of an outcome over a window | Simulated (from new, or from the components' current states); each simulation's histories, the system's and its components', kept whole as timelines by `simulate_timelines` (from new) | Yes: the answer is a sample. Its mean over a window (failures, outages, downtime, cost, the capacity delivered) is exact, from new or from a state: `expected_events`, `expected_cost`, `mission_capacity`. |
 | The reliability and mean time to the first failure of a repairable system with maintenance or tests, with common-cause or standby groups of units that are not exponential, or with too many lives and repairs that are not exponential in one redundant part | Simulated on request (`first_failure_sf(method="simulate")`); bracketed without simulating, wherever the expected events are worked out, by `first_failure_bounds` (between one less the expected system failures and one less the unavailability; the upper bound is 1 where the system takes planned outages), and the mean bounded below by `mean_time_to_first_failure_bound`. A redundant part of Weibull, gamma, lognormal or other units is worked out without simulating while its chain is small enough (two such units with repairs, as a rule; a few more over a short time): each life and repair followed as phases, to `rtol`. Common-cause and standby groups of exponential units are in the chain, exactly | Tests and maintenance at fixed intervals: yes, without another method (a fixed interval is no time a chain's phases follow). The phases' chain grows as the product of its units' phases, so larger redundant parts, and groups of units that wear, need another method too. The bracket is tight while the expected failures are well under 1. |
 | Comparing two designs (`compare`) | Exact where both designs' expected values are (their MTTFs; a repairable system's mission availability and expected cost), with no simulation (#236); otherwise, or on request (`method="simulate"`, `control_variate=False`), simulated with common random numbers | Only where a design's own values are simulated. |
-| The uncertainty from fitted component parameters (`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, `time_to_reliability_uncertainty`; for a repairable system `mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty`, `expected_cost_rate_uncertainty`) | Sampled over the parameters, randomly or quasi-randomly (`sampling="sobol"`), each draw exact or numerical as the diagram's own value is | Sampling is the method. |
+| The uncertainty from fitted component parameters (`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, `time_to_reliability_uncertainty`; for a repairable system `mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty`, `expected_cost_rate_uncertainty`; for a mission `sf_uncertainty`, `phase_failure_probabilities_uncertainty`, `bx_life_uncertainty`, `mean_time_to_failure_uncertainty`, `expected_mission_time_uncertainty`; for a campaign `completion_uncertainty`, `missions_completed_uncertainty`, `failures_uncertainty`) | Sampled over the parameters, randomly or quasi-randomly (`sampling="sobol"`), each draw exact or numerical as the diagram's own value is; refused for a mission or a campaign whose own value is simulated | Sampling is the method. |
 | Small failure probabilities, with a node only simulations take | Rare-event simulation (`unreliability_interval`); `ff` refused | Only while the node has no reliability of its own: an exact diagram gives `ff` directly, to full precision however small (a numerical node, such as a cold-standby group of non-exponential units, to its own accuracy, about 1e-6). |
 | **Components** | | |
 | A probability of failing per demand (fail to start) in a repairable diagram | With a `"demand_rate"` (demands arriving as a Poisson process, each failing the unit with the probability): an exponential life of rate the demand rate times the probability, so exact or numerical on every route, as that life is. With `"demand_times"` (demands at set times, a recurrence rule's through `rule_times`): its values over a window exact (a sum over the demands), the long run, mean lives and importances refused, the rest simulated. With a `"demand_plan"` (a rate that changes): an exponential life in demands on the plan's clock, as a duty plan that changes, so its values over a window numerical where its repairs take no time, else simulated. Without any: simulated (a unit fails at once with the probability, or never), the exact and numerical analyses refused, naming the key. Beside a life that wears out (`"demand": {"probability": p, "rate": d}`): competing risks renewed together, a life of the life's hazard plus `d p`, so exact or numerical on every route, as a life taken by its functions is. Beside a life, at set `"times"` or on a `"plan"` of rates in place of the `"rate"`: competing risks renewed together on the diagram's clock: its values over a window numerical (a renewal equation on the clock, solved forward on a grid), the long run, mean lives and importances refused, the rest simulated (the Python engine) | Partly: with demands at a rate, its failures are a Poisson process; demands at set times end, so they have no long run; a plan whose unit takes time to repair is no renewal process on the clock, as a duty plan that changes is not. A life with demands at set times or on a plan beside it is renewed with them, but they are not, so each unit's life depends on when it is put into service, and set times end: no long run. |
