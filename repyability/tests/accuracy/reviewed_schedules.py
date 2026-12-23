@@ -13,25 +13,42 @@ import random
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 import dateutil.rrule
 import numpy as np
 
 from repyability.schedule import (
+    DutyPlan,
     PackageTask,
     Recurrence,
+    Shifts,
     Strategy,
+    Task,
+    Usage,
     best_packages,
 )
 from repyability.tests import test_schedule_walked as by_minute
 from repyability.tests import test_schedule_walked_packages as by_visit
 from repyability.tests.accuracy.by_day import every_way, walked
-from repyability.tests.accuracy.by_rule import a_rule
+from repyability.tests.accuracy.by_rule import WEEK, a_rule
 from repyability.tests.accuracy.calendar import (
     BY_DAY,
+    MOMENT,
     NUMBER,
+    lay,
     shaped,
+    some_shifts,
     the_days,
+    when_reached,
+)
+from repyability.tests.accuracy.on_site import (
+    BEFORE,
+    DAY,
+    QUARTER,
+    ZONES,
+    Site,
+    said,
 )
 from repyability.tests.accuracy.schedules import (
     START,
@@ -504,5 +521,165 @@ def dates_of_a_rule(rng):
             each.date() for each in read.between(low, high, inc=True)
         ),
         right,
+        NUMBER,
+    )
+
+
+# -- tasks by use, and from when they were due --------------------------------
+
+
+def has_run(runs, chance: float, at: int) -> int:
+    """The most quarters of an hour that ``runs``, each going ahead with a
+    ``chance`` or not at all, are as likely as not to have made by ``at``."""
+    ran = np.ones(1)
+    for low, high in runs:
+        made = min(high, at) - low
+        if made > 0:
+            none = np.zeros(made)
+            ran = (1 - chance) * np.r_[ran, none] + chance * np.r_[none, ran]
+    return int(np.flatnonzero(np.cumsum(ran[::-1])[::-1] >= 0.5)[-1])
+
+
+@drawn("the hours run by each run's end, for each number of them that go on")
+def tasks_where_whole_runs_are_lost(rng):
+    """A task every so many hours that waits for a day of the week, on
+    equipment whose runs each go ahead only by chance: it counts again from
+    what the meter reads by then, as likely as not."""
+    site = Site(ZONES[int(rng.integers(len(ZONES)))])
+    given, week = some_shifts(rng)
+    chance = round(float(rng.uniform(0.2, 0.99)), 3)
+    first, long = int(rng.integers(5, 200)), int(rng.integers(30, 150))
+    begin, end = (int(site.when(day, 0)) for day in (first, first + long))
+    runs = [
+        (max(low, begin), min(high, end))
+        for low, high in lay(site, week)
+        if high > begin and low < end
+    ]
+    planned = sum(high - low for low, high in runs) / 4
+    every = round(planned * chance / float(rng.uniform(1.5, 12)), 2) + 0.013
+    weekday = int(rng.integers(7))
+    ask = functools.cache(
+        lambda: Task(
+            "service",
+            every=Usage(every, "hours"),
+            last_done_reading=500.0,
+            visits=Recurrence.weekly(WEEK[weekday]),
+        ).due(
+            said(first).date(),
+            said(first + long - 1).date(),
+            usage=DutyPlan(
+                Shifts(given),
+                time_zone=site.zone,
+                utilisation=chance,
+                lost="runs",
+            ).forecast(
+                said(first), said(first + long), readings={"hours": 500.0}
+            ),
+        )
+    )
+    reached, moments, done = 4 * every, [], []
+    while True:
+        at = when_reached(runs, chance, reached)[1]
+        if at < 0:
+            break
+        day = int(site.clock[int(at)] // DAY - BEFORE)
+        visit = day + (weekday - said(day).weekday()) % 7
+        if visit >= first + long:
+            break
+        # (By the clock on the wall, as a task's dates are.)
+        moment = site.instant(at)
+        if site.zone is not None:
+            moment = moment.astimezone(ZoneInfo(site.zone))
+        moments.append((moment.replace(tzinfo=None) - said(0)) / QUARTER)
+        done.append(visit)
+        if visit > day:
+            reached = has_run(runs, chance, int(site.when(visit, 0)))
+        reached += 4 * every
+    many = len(done)
+    for field, right, off in (
+        ("count", many, NUMBER),
+        ("moments", moments, MOMENT),
+        ("done", done, NUMBER),
+    ):
+
+        def of(field=field):
+            found = getattr(ask(), field)
+            if field == "moments":
+                return shaped([(t - said(0)) / QUARTER for t in found], many)
+            if field == "done":
+                return shaped(
+                    [(day - said(0).date()).days for day in found], many
+                )
+            return found
+
+        yield Answer(f"Task.due {field}, whole runs lost", of, right, off)
+
+
+@drawn(BY_DAY)
+def counted_from_when_it_was_due(rng):
+    """A task every so many days, weeks or months with a window in days or as
+    a share of that, last done early, late or in it: the next counts from when
+    it was due, or from when it was done."""
+    days = the_days(14)
+    unit = str(rng.choice(["days", "weeks", "months"]))
+    every = int(rng.integers(1, {"days": 200, "weeks": 30}.get(unit, 15)))
+    every += 10 * (unit == "days")
+    due = int(rng.integers(900, 1100))
+
+    def on(day: int, times: int) -> int:
+        """So many intervals from a day (or back)."""
+        if unit != "months":
+            return day + times * every * (7 if unit == "weeks" else 1)
+        count = days.count[day] + times * every
+        start = int(np.searchsorted(days.count, count))
+        return start + min(days.day[day], days.long[start]) - 1
+
+    took = due - on(due, -1)
+    sides, given = [], []
+    for _ in range(2):
+        if rng.random() < 0.4:
+            share = int(rng.integers(1, 50))
+            given.append(f"{share}%")
+            sides.append(took * share // 100)
+        else:
+            sides.append(int(rng.integers(0, max(took // 2, 1))))
+            given.append(sides[-1])
+    early, late = sides
+    off = int(rng.integers(-2 * early - 3, 2 * late + 4))
+    off = max(
+        int(rng.choice([off, -early, late, -early - 1, late + 1])), -took
+    )
+    done, how = due + off, str(rng.choice(["window", "due"]))
+    kept = -early <= off <= late or (how == "due" and off > late)
+    since = due if kept else done
+    start, end = done + 1, done + int(rng.integers(50, 1500))
+    dates, n = [], 1
+    while (day := on(since, n)) <= end:
+        dates += [day] if day > done else []
+        n += 1
+    most = int(rng.integers(max(took // 2, 1), 2 * took + 2))
+    ask = functools.cache(
+        lambda: Task(
+            "service",
+            every=Recurrence.every(every, unit, days.date(due)),
+            tolerance=tuple(given),
+            resets=how,
+            limit=most,
+            last_done=days.date(done),
+            last_due=days.date(due),
+        ).due(days.date(start), days.date(end))
+    )
+    many = len(dates)
+    yield Answer("Task.due count", lambda: ask().count, many, NUMBER)
+    yield Answer(
+        "Task.due dates",
+        lambda: shaped([days.of(day) for day in ask().dates], many),
+        dates,
+        NUMBER,
+    )
+    yield Answer(
+        "Task.due past_limit",
+        lambda: shaped(ask().past_limit, many),
+        np.diff([done, *dates]) > most,
         NUMBER,
     )
