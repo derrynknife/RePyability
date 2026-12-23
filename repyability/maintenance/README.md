@@ -3019,11 +3019,11 @@ own end next (`test_npv_runs_own_end.py`).
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
   | Availability | 0.98795 | 0.99062 | 0.99303 |
-  | Cost a year | 81,269 | 65,008 | **51,776** |
+  | Cost a year | 81,269 | 65,009 | **51,778** |
   | Failures a year (between shuts) | 0.4004 | 0.4237 | 0.5464 |
 
   At 12 months the unavailability is 0.00938, of which the shut's 72 h a
-  year (0.00822) is 88%; of 65,008 a year, the shut's own cost and its
+  year (0.00822) is 88%; of 65,009 a year, the shut's own cost and its
   lost production (10,000 + 36,000) are 71%. Over 10 years from new
   (`expected_cost(87600)`): 594,093, of which repairs 82,334, PM 48,672,
   lost production 373,087 and the shuts 90,000; 9 shuts, 8.98 planned
@@ -3110,7 +3110,7 @@ own end next (`test_npv_runs_own_end.py`).
   ```python
   value = rbd.expected_npv(4 * YEAR, discount_rate=np.log(1.08) / YEAR,
                            periods=4)
-  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,291.9
+  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,292
   value.cost                              # 193,053.8 at 8% a year
   value.cost_by_category["shutdown"]      # 26,697.2 (10,000 at each)
   rbd.mission_availability(4 * YEAR)      # 0.99238
@@ -4229,9 +4229,9 @@ coarsest grid's refusal.
   | A year | With the plan | Running to failure | The plan's effect |
   |---|---|---|---|
   | Downtime | 82.14 h: 71.94 planned, 10.20 unplanned | 23.52 h | 58.62 h more |
-  | Lost production | 41,070: 35,969 planned, 5,100 unplanned | 11,759 | |
-  | Failures | 0.4237 | 0.9791 | 0.5554 avoided |
-  | Cost | 65,008 | 31,372 | 33,636 more |
+  | Lost production | 41,070: 35,969 planned, 5,101 unplanned | 11,759 | |
+  | Failures | 0.4237 | 0.9791 | 0.5553 avoided |
+  | Cost | 65,009 | 31,372 | 33,636 more |
 
   The shut's 72 h a year are 71.94 h planned: the rest is failures that
   start or carry on in it (the blocks keep ageing through it). Over 10
