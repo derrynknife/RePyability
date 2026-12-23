@@ -15,10 +15,13 @@ FAMILIES = (
     "diagrams",
     "fault_trees",
     "missions",
+    "money",
     "networks",
     "nonrepairable",
     "repairable",
     "shared",
+    "single_parts",
+    "spares",
     "system_results",
     "unrepaired_designs",
 )
