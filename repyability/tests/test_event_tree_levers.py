@@ -334,21 +334,17 @@ def test_a_slope_that_only_a_grid_gives_is_its_own_at_each_time():
     assert 0.0 <= slopes["reliability.beta"][0] < 1e-30
 
 
-def test_a_slope_of_next_to_nothing_is_given_for_its_time_alone():
+def test_a_small_chance_beside_far_larger_ones_keeps_its_slope():
     """Two lognormals, a life and a repair, long before the life's median:
-    beside chances of up to 5% at later times, a chance of 6e-14 of being
-    down is moved by the grid as by the steps, and a slope no surer than
-    1e-15 is not given, with a warning; asked for alone, it has a grid of its
-    own, which gives it."""
+    the chance of being down at 250 h is 6e-14. Asked for beside the chances
+    up to 1,000 h it carries their rounding, a tenth of what 1% of the
+    repair moves it by, so it is asked for again without them."""
     unit = {
         "reliability": surv.LogNormal.from_params([7.0, 0.2]),
         "repairability": surv.LogNormal.from_params([3.0, 1.0]),
     }
     t = [250.0, 300.0, 400.0, 1000.0]
-    tree = alone(unit)
-    with pytest.warns(UserWarning, match=r"t = \[250\.0\].*that time alone"):
-        slopes = tree.parameter_sensitivity(("failure",), t)["x"]
-    first = tree.parameter_sensitivity(("failure",), t[0])["x"]
+    slopes = alone(unit).parameter_sensitivity(("failure",), t)["x"]
 
     def failing(u):
         return mp.npdf((mp.log(u) - 7.0) / 0.2) / (0.2 * u) if u else mp.mpf(0)
@@ -367,15 +363,7 @@ def test_a_slope_of_next_to_nothing_is_given_for_its_time_alone():
             for x in t[:3]
         ]
         given = slopes[f"repairability.{lever}"]
-        if lever == "mu":
-            assert math.isnan(given[0])
-        else:
-            # To the standard's least allowance.
-            np.testing.assert_allclose(given[0], right[0], rtol=0, atol=1e-15)
-        np.testing.assert_allclose(
-            first[f"repairability.{lever}"], right[0], rtol=1e-4
-        )
-        np.testing.assert_allclose(given[1:3], right[1:], rtol=1e-4)
+        np.testing.assert_allclose(given[:3], right, rtol=1e-4)
 
 
 def test_units_dead_on_arrival_and_units_that_never_fail():

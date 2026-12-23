@@ -2305,8 +2305,8 @@ class Network:
         out: Dict[Hashable, Dict[str, Any]] = {}
         for name, model in self.models.items():
 
-            def alone(model, name=name):
-                return _sensitivity._outcomes(name, model, times)
+            def alone(model, which=..., name=name):
+                return _sensitivity._outcomes(name, model, times[which])
 
             own = _sensitivity._element_slopes(
                 birnbaum[name], model, alone, first

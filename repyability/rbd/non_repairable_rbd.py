@@ -1001,7 +1001,9 @@ class NonRepairableRBD(RBD):
             system,
             group,
             self.reliabilities[group.members[0]],
-            lambda model: _sensitivity._outcomes(group.members, model, x),
+            lambda model, which=...: _sensitivity._outcomes(
+                group.members, model, x[which]
+            ),
             first,
         )
 
@@ -8651,8 +8653,8 @@ class NonRepairableRBD(RBD):
                 # Held whatever its parameters: they move nothing.
                 worth = 0.0
 
-            def alone(model, node_name=node_name):
-                return _sensitivity._outcomes(node_name, model, x_arr)
+            def alone(model, which=..., node_name=node_name):
+                return _sensitivity._outcomes(node_name, model, x_arr[which])
 
             found[node_name] = _sensitivity._element_slopes(
                 worth, model, alone, first
