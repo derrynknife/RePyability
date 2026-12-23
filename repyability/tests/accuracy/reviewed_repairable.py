@@ -10,7 +10,6 @@ here; none comes from the package."""
 
 import dataclasses
 import functools
-import importlib.util
 import itertools
 import math
 from typing import Any, Dict, Hashable, Optional
@@ -23,6 +22,7 @@ from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD, Shocks
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.crews_buffers import Called, Hours
+from repyability.tests.accuracy.engines import loops
 from repyability.tests.accuracy.parts import (
     Alone,
     Crewed,
@@ -1639,18 +1639,6 @@ def a_run_in_pieces():
         run.mean_availability_interval(),
         1 - q**2 * down,
     )
-
-
-def loops() -> list:
-    """The simulation's loops there are to check: Python's, and numba's
-    where it is installed and has been compiled (``warm_up``), which takes
-    minutes the first time."""
-    if importlib.util.find_spec("numba") is None:
-        return ["python"]
-    from repyability.rbd import _compiled
-
-    ready = _compiled.compiled() or _compiled.cached()
-    return ["python", "numba"] if ready else ["python"]
 
 
 def one_rule_each():
