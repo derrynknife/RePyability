@@ -7119,9 +7119,11 @@ class ProgrammeSpares(_ResultMapping):
 
     Attributes
     ----------
-    starts, ends : numpy.ndarray
-        The periods: each from its start up to its end. A mission's parts
-        count in the period it is due in.
+    starts : numpy.ndarray
+        When each period starts.
+    ends : numpy.ndarray
+        When each ends. A mission's parts count in the period it is due in,
+        and one due at a period's end is in the next.
     used : dict
         The expected number of units used, over the fleet.
     failures : dict
@@ -7186,8 +7188,10 @@ class ProgrammeResult(_ResultMapping):
 
     Attributes
     ----------
-    starts, ends : numpy.ndarray
-        The periods: each from its start up to its end.
+    starts : numpy.ndarray
+        When each period starts.
+    ends : numpy.ndarray
+        When each ends.
     demanded : int or numpy.ndarray
         The missions that fall due.
     flown : float or numpy.ndarray
