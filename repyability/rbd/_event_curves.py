@@ -28,13 +28,19 @@ and the owner's measures at a time condition on the groups' joint
 states then (``grouped_at``).
 """
 
+from functools import partial
 from typing import Any, Dict, Hashable, Mapping, Optional, Tuple
 
 import numpy as np
 
 from repyability.rbd import _curves
 from repyability.rbd._measures import density
-from repyability.rbd._point_availability import Atoms, _atoms, knots
+from repyability.rbd._point_availability import (
+    Atoms,
+    _atoms,
+    _spread_density,
+    knots,
+)
 from repyability.rbd.repairable_rbd import RepairableRBD
 
 #: The keys an event's spec may have: its life, its repair, and its tests.
@@ -75,6 +81,9 @@ class LifeCurve:
         dead = float(self.down_at(np.zeros(1))[0])
         self.jumps = [(0.0, dead)] if dead > 0.0 else []
         self.jumps += _atoms(self.down_at, self._knots, np.inf)
+        self._density = _spread_density(
+            self.down_at, partial(density, model), self._knots, np.inf
+        )
 
     def _values(self, f, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=float)
@@ -91,8 +100,9 @@ class LifeCurve:
     failed_at = down_at
 
     def intensity(self, x: np.ndarray) -> np.ndarray:
-        """Its failures per unit time at ``x``: its density."""
-        return density(self.model, np.asarray(x, dtype=float))
+        """Its failures per unit of time at ``x``: its density, but for
+        its ``jumps``, which have no rate."""
+        return self._density(np.asarray(x, dtype=float))
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """Its expected events before each time ``x``: one failure, by

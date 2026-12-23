@@ -291,6 +291,25 @@ def test_failures_at_exact_times_have_no_rate():
     np.testing.assert_allclose(given, right, rtol=1e-5, atol=1e-12)
 
 
+def test_a_part_not_repaired_that_ends_at_an_exact_time():
+    # A seal that lasts 100 h, and a wire that wears, neither ever replaced,
+    # beside a pump that is repaired: the seal's end has no rate, and
+    # nothing can fail the system once it is down for good.
+    line = NonRepairableRBD(
+        SERIES, {"a": surv.ExactEventTime.from_params(100.0), "b": E([0.02])}
+    )
+    pump = {"reliability": E([0.01]), "repairability": E([1.0])}
+    x = np.array([0.0, 50.0, 100 - 1e-9, 100.0, 100 + 1e-9, 150.0])
+    up = np.where(x < 100, np.exp(-0.02 * x), 0.0)
+    right = 0.03 * up * (1 + 0.01 * np.exp(-1.01 * x)) / 1.01
+    for system in (
+        FaultTree({"top": ("or", ["p", "w"])}, {"p": pump, "w": line}),
+        Network({"p": ("s", "m", pump), "w": ("m", "t", line)}, "s", "t"),
+    ):
+        given = system.failure_frequency(x)
+        np.testing.assert_allclose(given, right, rtol=1e-6, atol=1e-12)
+
+
 def test_with_one_repair_crew():
     # Two parts and one crew: (parts down, or a part's name down and which
     # waits).

@@ -503,17 +503,29 @@ def _cells(cdf: Callable, t: np.ndarray, splits):
 
 
 def _atoms(cdf: Callable, splits, top: float) -> list:
-    """The times in ``(0, top]`` among ``splits`` at which ``cdf`` jumps,
-    and the jumps: ``(time, probability)`` for each."""
+    """The times in ``(0, top]`` at which ``cdf`` jumps, and the jumps:
+    ``(time, probability)`` for each. They are looked for at ``splits``,
+    its quantiles, which may be some roundings off the times they stand
+    for."""
     s = np.unique(np.asarray(splits, dtype=float))
     s = s[(s > 0.0) & (s <= top)]
     if not s.size:
         return []
-    near = s * 1e-12
-    at = cdf(s)
-    jump, half = at - cdf(s - near), at - cdf(s - 0.5 * near)
-    atom = (jump > 1e-12) & (np.abs(jump - half) <= 1e-3 * jump)
-    return list(zip(s[atom].tolist(), jump[atom].tolist()))
+
+    def rise(share: float) -> np.ndarray:
+        return cdf(s + share * s) - cdf(s - share * s)
+
+    wide, jump = rise(1e-12), rise(1e-13)
+    found = {}
+    for near in s[(jump > 1e-12) & (wide - jump <= 1e-3 * jump)]:
+        ends = near * np.array([1.0 - 1e-13, 1.0 + 1e-13])
+        half = 0.5 * float(np.sum(cdf(ends)))
+        before = last_within(
+            lambda x: float(cdf(np.array([x]))[0]) < half, *ends.tolist()
+        )
+        beside = np.array([before, np.nextafter(before, np.inf)])
+        found[float(beside[1])] = float(np.diff(cdf(beside))[0])
+    return [(at, size) for at, size in found.items() if at <= top]
 
 
 def _without(cdf: Callable, jumps: list) -> Callable:
