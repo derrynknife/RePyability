@@ -48,6 +48,7 @@ from typing import (
 
 from repyability.utils import checks
 
+from . import _windows
 from ._does import Finds, Inspects, Replaces
 from ._packages import (
     DOWNTIME,
@@ -625,13 +626,17 @@ class _Search:
         there = p.name in choice.needs or (
             bool(p.needs) and set(p.needs) <= set(choice.needs)
         )
-        early, late = p.window if choice.window is None else choice.window
-        return (
-            named
-            and (there or not choice.needs)
-            and p.window[0] <= early
-            and p.window[1] <= late
-        )
+        named = named and (there or not choice.needs)
+        if not named or choice.window is None:
+            return named
+        window = _windows.days(p.window)
+        if window is None:
+            raise ValueError(
+                f"Task {choice.task.name!r} has a window in days, and package "
+                f"{p.name!r} moves by {_windows.describe(p.window)}: name the "
+                "packages it may go in (packages=), and leave its window out."
+            )
+        return window[0] <= choice.window[0] and window[1] <= choice.window[1]
 
     # -- one strategy --------------------------------------------------------
 
