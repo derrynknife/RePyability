@@ -61,7 +61,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   - `repyability.schedule`: the calendar. Rules, duty plans and
     `CalendarContext`, which gives an analysis its calendar and each
     unit its duty plan. The duty plan belongs to the analysis, not to
-    the plan or the diagram.
+    the plan or the diagram. What a task does to a part on its dates
+    (`_on_dates`, for `failures_by_period`) is worked out in model time
+    by `repyability.maintenance`, at given times (`_at_times`): a part
+    inspected (`_inspection_counts`) and a unit serviced
+    (`_serviced_counts`) are both one chain of renewals
+    (`_renewal_chain`), whose counts live there alone.
   - `RepairableRBD`: only what belongs to the system. Its structure,
     system downtime and value, crews, spares, the site's shutdowns and
     common-cause groups. A node takes a `UnitPlan` (or its spec), and a
@@ -138,7 +143,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   no use case needs; the maintainer chooses which is next. The schedule
   module takes no clock reads (the caller passes dates), stores nothing,
   works in whole local dates for rules (time zones only for duty plans),
-  and rests on python-dateutil's `rrule` behind its own types.
+  and rests on python-dateutil's `rrule` behind its own types. Duty
+  plans, rules and tasks are held to a reference of their own,
+  `test_schedule_walked.py`: random ones, walked a minute at a time by the
+  guide's words and not the code's. A new kind of duty, rule or limit goes
+  into it.
 
 ## Simulation engines and seeded results
 
@@ -174,7 +183,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `PlannedLife`'s arithmetic so the engines agree to the bit). A task counted in
   operating time on such a plan carries it as its `_Preventive.clock`
   (due in operating time, mapped back through the plan's inverse), and
-  a test as its `_Inspection.clock`; every age the loop keeps for such a
+  a test as its `_Inspection.clock`; a task at a shutdown keeps the
+  stop's dates, and carries the plan as its `age_clock` for its
+  `older_than` alone (UC-113); every age the loop keeps for such a
   unit (a virtual age, `operated`, a stop's opportunity, a state's) is
   in operating time (`ClockLife.operated_for`/`operated_between`, the
   identity but for `PlannedLife`, whose `D(t)` is `t` before 0). The
