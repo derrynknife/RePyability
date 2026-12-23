@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Hashable, Optional, Tuple
 
 import numpy as np
+from scipy import optimize, special, stats
 
 from repyability import (
     BetaFactor,
@@ -26,7 +27,8 @@ from repyability import (
 )
 from repyability.tests.accuracy.lives import Life, exponential
 from repyability.tests.accuracy.lives import a_life as any_life
-from repyability.tests.accuracy.money import Priced
+from repyability.tests.accuracy.missions_ranges import on_record
+from repyability.tests.accuracy.money import Priced, worth
 from repyability.tests.accuracy.parts import Crewed, Diagram
 from repyability.tests.accuracy.repairable import HOW, a_life, a_time
 from repyability.tests.accuracy.shared import (
@@ -36,7 +38,7 @@ from repyability.tests.accuracy.shared import (
     a_shape,
     steady,
 )
-from repyability.tests.accuracy.single_parts import hidden, prices
+from repyability.tests.accuracy.single_parts import a_rate, hidden, prices
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
 
@@ -757,3 +759,987 @@ def ranges_of_units_together(rng):
         lambda lever, value: {lever: value},
         lambda moved: sharing.down(moved, when, steps),
     )
+
+
+# ----------------------------------------------------------------------
+# How sure the values are
+# ----------------------------------------------------------------------
+
+GAUSS = np.polynomial.legendre.leggauss(12)
+
+
+@dataclass
+class Rates:
+    """Independent units of constant rates, ``(fails, mended)`` each, what a
+    repair and an hour down of each cost, and what an hour of the system
+    down loses and up earns: its values in closed form (over time, sums of
+    exponentials added up by Gauss's rule), at rates that may be arrays of
+    one shape."""
+
+    rates: Dict[Hashable, Tuple[Any, Any]]
+    prices: Dict[Hashable, Tuple[float, float]]
+    edges: list
+    votes: dict
+    lost: float
+    earned: float = 0.0
+    discount: float = 0.0
+
+    def __post_init__(self):
+        self.plant = Plant(dict.fromkeys(self.rates), self.edges, self.votes)
+
+    def rbd(self) -> RepairableRBD:
+        nodes: dict = {
+            name: a_component(
+                *rates,
+                repair_cost=self.prices[name][0],
+                downtime_cost=self.prices[name][1],
+            )
+            for name, rates in self.rates.items()
+        }
+        nodes |= {vote: PerfectReliability for vote in self.votes}
+        return RepairableRBD(
+            self.edges, nodes, k=self.votes, downtime_cost_rate=self.lost
+        )
+
+    def at(self, moved: Dict[Lever, Any]) -> "Rates":
+        """The same with some rates at other values."""
+        rates = {}
+        for name, (fails, mended) in self.rates.items():
+            rates[name] = (
+                moved.get((name, FAILS), fails),
+                moved.get((name, MENDED), mended),
+            )
+        return replace(self, rates=rates)
+
+    def off(self, t) -> dict:
+        """How likely each unit is to be down at ``t`` from new."""
+        found = {}
+        for name, (fails, mended) in self.rates.items():
+            both = np.asarray(fails + mended)
+            found[name] = fails / both * -np.expm1(-both * t)
+        return found
+
+    def spent(self, q) -> Any:
+        """What an hour costs with each unit down with its chance."""
+        paid = self.lost * self.plant.down(q)
+        for name, (repair, down) in self.prices.items():
+            up = 1 - q[name]
+            paid = paid + repair * self.rates[name][0] * up + down * q[name]
+        return paid
+
+    def over(self, f: Callable, until: float, rate: float = 0.0):
+        """``f(t)`` added up to ``until``, discounted at ``rate``: on
+        pieces that double in length, from one far shorter than any time
+        here."""
+        ends = np.r_[0.0, until * 2.0 ** np.arange(-24, 1)]
+        ends = np.unique(np.r_[ends, np.linspace(0, until, 33)])
+        x, w = GAUSS
+        half = np.diff(ends) / 2
+        at = (ends[:-1, None] + half[:, None] * (1 + x)).ravel()
+        heights = (half[:, None] * w).ravel() * np.exp(-rate * at)
+        return sum(h * f(t) for h, t in zip(heights, at))
+
+    def value(self, of: str, t: float = math.inf):
+        """What is asked: ``of`` names the method."""
+        if of == "mean_availability":
+            return 1 - self.plant.down(self.off(math.inf))
+        if of == "expected_cost_rate":
+            return self.spent(self.off(math.inf))
+        if of == "point_availability":
+            return 1 - self.plant.down(self.off(t))
+        if of == "mission_availability":
+            return 1 - self.over(lambda x: self.plant.down(self.off(x)), t) / t
+
+        def net(x):
+            q = self.off(x)
+            return self.earned * (1 - self.plant.down(q)) - self.spent(q)
+
+        return self.over(net, t, self.discount)
+
+    def turnover(self, t: float) -> float:
+        """What is earned and spent, for a net value's size."""
+        found = replace(self, lost=self.lost, earned=0.0)
+        spent = -found.value("expected_npv", t)
+        return float(2 * spent + self.value("expected_npv", t))
+
+
+FAILS, MENDED = "reliability.failure_rate", "repairability.failure_rate"
+#: The methods that give a range, and by whom each is asked at a time.
+RANGES = (
+    "mean_availability",
+    "point_availability",
+    "mission_availability",
+    "expected_cost_rate",
+    "expected_npv",
+)
+
+
+def of_rates(rng, most: int = 4) -> Rates:
+    """Up to ``most`` units of constant rates, with prices."""
+    names, edges, votes = a_shape(rng, 1, most)
+    mean = float(1000 * 10 ** rng.uniform(-1, 2))
+    rates, paid = {}, {}
+    for name in names:
+        own = mean * float(10 ** rng.uniform(-0.3, 0.3))
+        rates[name] = 1 / own, 1 / (own * float(10 ** rng.uniform(-4, 0)))
+        paid[name] = 1000 * float(rng.uniform(0.1, 1)), 100 / mean
+    lost = 1000 / mean * float(10 ** rng.uniform(-1, 3))
+    earned = lost * float(10 ** rng.uniform(-1, 1))
+    discount = 0.1 / mean * float(rng.uniform(0, 1))
+    return Rates(rates, paid, edges, votes, lost, earned, discount)
+
+
+def asked_range(rbd, of, t, known, given, **more):
+    """What the package says of the range of a value."""
+    ask = getattr(rbd, f"{of}_uncertainty")
+    if of in ("mean_availability", "expected_cost_rate"):
+        return ask(known, **more)
+    if of == "expected_npv":
+        more |= given
+    return ask(t, known, **more)
+
+
+def nested(known: Dict[Lever, Any]) -> dict:
+    """What is known of each rate, as RePyability takes it."""
+    found: dict = {}
+    for (key, name), model in known.items():
+        role, _, number = name.rpartition(".")
+        found.setdefault(key, {}).setdefault(role, {})[number] = model
+    return found
+
+
+@drawn("closed form of units of constant rates, over each uniform rate")
+def ranges_of_uniform_rates(rng):
+    """The values of a system some of whose rates are known only to lie
+    between two numbers: their mean, spread and percentiles."""
+    system = of_rates(rng)
+    rbd, levers = system.rbd(), dict(system_levers(system))
+    picked = rng.choice(len(levers), int(rng.integers(1, 3)), replace=False)
+    if len(picked) > len(levers):
+        picked = picked[:1]
+    n, of = 2_000, str(rng.choice(RANGES))
+    if of != "mean_availability" and of != "expected_cost_rate":
+        n = 300
+    ends, known = {}, {}
+    for i in picked:
+        lever = list(levers)[i]
+        about = float(rng.uniform(0.05, 0.9))
+        low = levers[lever] * (1 - about)
+        ends[lever] = low, levers[lever] * (1 + about) - low
+        known[lever] = stats.uniform(*ends[lever])
+    t = 1 / max(r for r, _ in system.rates.values())
+    t *= float(10 ** rng.uniform(-2, 1))
+
+    # Every pair of a great many rates evenly spaced.
+    even = (np.arange(400) + 0.5) / 400
+    grids = np.meshgrid(*[even] * len(ends), indexing="ij")
+    moved = {
+        lever: low + width * grid
+        for (lever, (low, width)), grid in zip(ends.items(), grids)
+    }
+    every = np.sort(np.ravel(system.at(moved).value(of, t)))
+    spread = float(every.std())
+    given = {
+        "discount_rate": system.discount,
+        "value_rate": system.earned,
+        "shares": False,
+    }
+    found = functools.cache(
+        lambda: asked_range(
+            rbd,
+            of,
+            t,
+            nested(known),
+            given,
+            n_draws=n,
+            seed=int(rng.integers(2**31)),
+        )
+    )
+    said = f"{SAID}{of}_uncertainty "
+    size = system.turnover(t) if of == "expected_npv" else None
+    yield Answer(
+        said + "nominal", lambda: found().nominal, system.value(of, t), size
+    )
+    # (What is left of the rounding of values that hardly differ.)
+    least = 1e-9 * (size or float(np.abs(every).max()))
+    yield Answer(
+        said + "mean",
+        lambda: found().mean,
+        every.mean(),
+        standard_error=max(spread / math.sqrt(n), least),
+    )
+    if spread < 1e3 * least:
+        return
+    fourth = float(((every - every.mean()) ** 4).mean())
+    yield Answer(
+        said + "std",
+        lambda: found().std,
+        spread,
+        standard_error=math.sqrt((fourth - spread**4) / n) / 2 / spread,
+    )
+    levels = np.array([5.0, 25.0, 50.0, 95.0])
+    yield Answer(
+        said + "percentile",
+        lambda: [
+            np.searchsorted(every, found().percentile(level)) / len(every)
+            for level in levels
+        ],
+        levels / 100,
+        standard_error=np.sqrt(levels * (100 - levels) / n) / 100,
+    )
+
+
+def system_levers(system: Rates):
+    """Each rate of a system, by its lever."""
+    for name, (fails, mended) in system.rates.items():
+        yield (name, FAILS), fails
+        yield (name, MENDED), mended
+
+
+@drawn("closed forms, and the delta method's and Sobol's own definitions")
+def whose_uncertainty_it_is(rng):
+    """How much of the variance of a system's value comes from each of
+    its rates: by the delta method, and by Sobol's indices."""
+    system = of_rates(rng)
+    rbd, levers = system.rbd(), dict(system_levers(system))
+    names = list(levers)
+    rng.shuffle(names)
+    names = names[: int(rng.integers(1, 4))]
+    of = str(rng.choice(RANGES))
+    t = 1 / max(r for r, _ in system.rates.values())
+    t *= float(10 ** rng.uniform(-2, 1))
+    known, ends, parts = {}, {}, {}
+    for key, name in names:
+        value, about = levers[key, name], float(rng.uniform(0.01, 0.5))
+        ends[key, name] = value * (1 - about), 2 * about * value
+        known[key, name] = stats.uniform(*ends[key, name])
+
+        def moved(x, lever=(key, name)):
+            return system.at({lever: x}).value(of, t)
+
+        # (The width of a uniform, over the root of twelve.)
+        change = slope(moved, value, value, 1e-4) * 2 * about / math.sqrt(12)
+        parts[key] = parts.get(key, 0.0) + change**2
+    whole = sum(parts.values())
+    size = system.turnover(t) if of == "expected_npv" else 1.0
+    if math.sqrt(whole) < 1e-7 * size:
+        # What hardly moves at all is asked of a rate that matters.
+        of, t = "mean_availability", math.inf
+        system = Rates({"a": (0.01, 1.0)}, {"a": (1.0, 1.0)}, *SHAPES["one"][1:], 1.0)
+        rbd = system.rbd()
+        known = {("a", FAILS): stats.uniform(0.005, 0.01)}
+        ends = {("a", FAILS): (0.005, 0.01)}
+        parts = {"a": (0.01 / math.sqrt(12) / 1.01**2) ** 2}
+        whole = parts["a"]
+    given = {"discount_rate": system.discount, "value_rate": system.earned}
+    if of == "expected_npv":
+        shares = functools.cache(
+            lambda: asked_range(
+                rbd, of, t, nested(known), given, n_draws=2, seed=0
+            )
+        )
+        yield Answer(
+            f"{SAID}expected_npv_uncertainty delta_variance",
+            lambda: math.sqrt(shares().delta_variance),
+            math.sqrt(whole),
+        )
+        yield Answer(
+            f"{SAID}expected_npv_uncertainty variance_shares",
+            lambda: [shares().variance_shares[key] for key in parts],
+            [part / whole for part in parts.values()],
+            size=1.0,
+        )
+        return
+    asked = {"of": of}
+    if of in ("point_availability", "mission_availability"):
+        asked["x"] = t
+    found = functools.cache(
+        lambda: rbd.uncertainty_importance(uncertainty=nested(known), **asked)
+    )
+    said = f"{SAID}uncertainty_importance {of} "
+    yield Answer(
+        said + "deviation",
+        lambda: math.sqrt(found().variance),
+        math.sqrt(whole),
+    )
+    yield Answer(
+        said + "shares",
+        lambda: [found().first_order[key] for key in parts],
+        [part / whole for part in parts.values()],
+        size=1.0,
+    )
+    yield from by_draws(rng, rbd, system, of, t, known, ends, asked)
+
+
+def by_draws(rng, rbd, system, of, t, known, ends, asked):
+    """Sobol's indices, from their definitions, by Gauss's rule over the
+    rates; their errors, from the estimates' own formulas (Jansen's) on
+    draws made here."""
+    keys = list(dict.fromkeys(key for key, _ in ends))
+    x, w = np.polynomial.legendre.leggauss(9)
+    grids = np.meshgrid(*[(1 + x) / 2] * len(ends), indexing="ij")
+    each = {
+        lever: low + width * grid
+        for (lever, (low, width)), grid in zip(ends.items(), grids)
+    }
+    values = np.asarray(system.at(each).value(of, t))
+    for _ in ends:
+        assert values.ndim == len(ends)
+
+    def mean(array, axes):
+        for axis in sorted(axes, reverse=True):
+            array = np.tensordot(array, w / 2, axes=(axis, 0))
+        return array
+
+    every = range(len(ends))
+    middle = float(mean(values, every))
+    values = values - middle
+    whole = float(mean(values**2, every))
+    first, total = [], []
+    for key in keys:
+        own = [i for i, (k, _) in enumerate(ends) if k == key]
+        others = [i for i in every if i not in own]
+        known_ = np.asarray(mean(values, others))
+        first.append(float(mean(known_**2, range(known_.ndim))) / whole)
+        rest = np.asarray(mean(values, own))
+        total.append(1 - float(mean(rest**2, range(rest.ndim))) / whole)
+    if math.sqrt(whole) < 1e-7 * abs(middle):
+        return
+    n = 200 if "x" in asked else 1_000
+
+    def estimates(seed):
+        draw = np.random.default_rng(seed).random((2, len(ends), n))
+        at = [
+            {
+                lever: low + width * u
+                for (lever, (low, width)), u in zip(ends.items(), half)
+            }
+            for half in draw
+        ]
+        a, b = (np.asarray(system.at(half).value(of, t)) for half in at)
+        spread = np.var(np.r_[a, b], ddof=1)
+        ones, alls = [], []
+        for key in keys:
+            mixed = {k: at[k[0] == key][k] for k in ends}
+            ab = system.at(mixed).value(of, t)
+            ones.append(1 - np.mean((b - ab) ** 2) / 2 / spread)
+            alls.append(np.mean((a - ab) ** 2) / 2 / spread)
+        return [*ones, *alls, spread / whole]
+
+    errors = np.std([estimates(seed) for seed in range(100)], axis=0)
+    seed = int(rng.integers(2**31))
+    found = functools.cache(
+        lambda: rbd.uncertainty_importance(
+            uncertainty=nested(known),
+            method="sobol",
+            n_draws=n,
+            seed=seed,
+            **asked,
+        )
+    )
+    yield Answer(
+        f"{SAID}uncertainty_importance {of} by draws",
+        lambda: [
+            *(found().first_order[key] for key in keys),
+            *(found().total[key] for key in keys),
+            found().variance / whole,
+        ],
+        [*first, *total, 1.0],
+        standard_error=np.maximum(errors, 1e-9),
+    )
+
+
+def of_the_nearest(given, right) -> np.ndarray:
+    """For each right value, that of the ``given`` nearest to it which is
+    furthest off; or itself, if none is nearest to it."""
+    given, right = np.asarray(given, float), np.asarray(right, float)
+    nearest = np.abs(given[:, None] - right).argmin(1)
+    found = right.copy()
+    for i, value in enumerate(right):
+        own = given[nearest == i]
+        if len(own):
+            found[i] = own[np.abs(own - value).argmax()]
+    return found
+
+
+@drawn(HOW + ", for each of the models it may have")
+def any_of_some_models(rng):
+    """The values of a system a part of which may be either of two models:
+    a unit's life or its repair, or how a common cause is shared."""
+    if rng.random() < 0.4:
+        yield from any_of_some_shares(rng)
+        return
+    tended = a_tended(rng)
+    system, rbd = tended.priced.system, tended.priced.rbd()
+    levers = [
+        lever
+        for lever in tended.levers
+        if lever[1].rpartition(".")[0] in ("reliability", "repairability")
+        and not lever[1].endswith(("f0", "lfp_p"))
+    ]
+    if not levers:
+        levers = [next(iter(tended.levers))]
+    name, own = lever = levers[int(rng.integers(len(levers)))]
+    role, value = own.rpartition(".")[0], tended.levers[lever]
+    each = [
+        tended.moved(lever, value * by)
+        for by in np.exp(rng.uniform(-0.7, 0.7, 2))
+    ]
+    models = [
+        Tended.times(one.priced.system.units[name])[role].model()
+        for one in each
+    ]
+    known = {name: {role: models}}
+    steps = int(rng.integers(2, 256))
+    t, seed = steps * system.step, int(rng.integers(2**31))
+    asked = [
+        ("mean_availability", 0, (), None),
+        ("expected_cost_rate", 1, (), None),
+    ]
+    over_time = str(rng.choice(["x", "window", "npv"]))
+    if over_time == "x":
+        asked.append(("point_availability", 0, (t,), "x"))
+    elif over_time == "window":
+        asked.append(("mission_availability", 0, (t,), "window"))
+    for method, i, args, at in asked:
+        found = functools.cache(
+            lambda method=method, args=args: getattr(
+                rbd, f"{method}_uncertainty"
+            )(*args, known, n_draws=5, seed=seed)
+        )
+        right = [one.rates(at, steps)[i] for one in (tended, *each)]
+        if not i:
+            right = [1 - down for down in right]
+        said = f"{SAID}{method}_uncertainty "
+        yield Answer(
+            said + "nominal, of models",
+            lambda found=found: found().nominal,
+            right[0],
+        )
+        yield Answer(
+            said + "samples",
+            lambda found=found, right=right: of_the_nearest(
+                found().samples, right[1:]
+            ),
+            right[1:],
+        )
+    if over_time != "npv":
+        return
+    rate, earned = a_rate(rng), tended.priced.lost * float(rng.uniform(0, 3))
+    right, sizes = [], []
+    for one in (tended, *each):
+        priced = one.priced
+        seen = worth(priced.system.chain(), rate).follow(
+            [0, steps], system.step, priced.system.schedule(steps)
+        )
+        whole = -math.expm1(-rate * t) / rate if rate else t
+        up = earned * (whole - seen.count("downtime")[-1])
+        bill = priced.bill(lambda *_, seen=seen: seen.count)
+        spent = math.fsum(amount[-1] for amount in bill.values())
+        right.append(up - spent)
+        sizes.append(up + spent)
+    npv = functools.cache(
+        lambda: rbd.expected_npv_uncertainty(
+            t,
+            known,
+            discount_rate=rate,
+            value_rate=earned,
+            n_draws=5,
+            seed=seed,
+            shares=False,
+        )
+    )
+    said = f"{SAID}expected_npv_uncertainty "
+    yield Answer(
+        said + "nominal, of models", lambda: npv().nominal, right[0], sizes[0]
+    )
+    yield Answer(
+        said + "samples",
+        lambda: of_the_nearest(npv().samples, right[1:]),
+        right[1:],
+        sizes[1:],
+    )
+
+
+def any_of_some_shares(rng):
+    """The same of units that share crews or a common cause: of the
+    members' repairs, or of the share of the failures that are common."""
+    sharing = Sharing(rng)
+    while not sharing.members:
+        sharing = Sharing(rng)
+    diagram, members = sharing.diagram(), sharing.members
+    rbd = diagram.rbd()
+    group = rbd.ccf_groups[0]
+    own = str(rng.choice([MENDED, "ccf_beta"]))
+    values = sharing.levers[members, own] * np.exp(rng.uniform(-0.7, 0.3, 3))
+    values = [float(value) for value in values]
+    if own == MENDED:
+        repairs = [steady(value).model() for value in values]
+        known: dict = {members: {"repairability": repairs}}
+    else:
+        known = {group: [BetaFactor(value) for value in values]}
+    steps = int(10 ** rng.uniform(1, 4.3))
+    seed = int(rng.integers(2**31))
+    for method, args, when in (
+        ("mean_availability", (), None),
+        ("point_availability", (float(steps),), "x"),
+        ("mission_availability", (float(steps),), "window"),
+    ):
+        right = [
+            1 - sharing.down({(members, own): value}, when, steps)
+            for value in values
+        ]
+        yield Answer(
+            f"{SAID}{method}_uncertainty samples, together",
+            lambda method=method, args=args, right=right: of_the_nearest(
+                getattr(rbd, f"{method}_uncertainty")(
+                    *args, known, n_draws=12, seed=seed
+                ).samples,
+                right,
+            ),
+            right,
+        )
+
+
+@problem(
+    "closed form: a rate fitted to n failures is drawn log-normal about its "
+    "estimate, log l's standard deviation 1 / sqrt(n)"
+)
+def two_pumps_on_record():
+    """Two pumps, one enough, whose lives are known from one record of 400
+    failures, 1,000 hours apart on average: a repair takes 100 hours."""
+    record, mended = on_record(1000.0, 400), 1 / 100
+    pump = {
+        "reliability": record,
+        "repairability": steady(mended).model(),
+        "repair_cost": 500.0,
+    }
+    rbd = RepairableRBD(
+        SHAPES["parallel"][1], {"a": pump, "b": pump}, downtime_cost_rate=2e3
+    )
+    levels = np.array([5.0, 50.0, 95.0])
+    fails = np.exp(stats.norm.ppf(levels / 100) / 20) / 1000
+
+    def down(rate, t=math.inf):
+        both = rate + mended
+        return rate / both * -np.expm1(-both * t)
+
+    more = {"n_draws": 1024, "sampling": "sobol", "seed": 1}
+    for method, args, right in (
+        ("mean_availability", (), 1 - down(fails) ** 2),
+        ("point_availability", (50.0,), 1 - down(fails, 50.0) ** 2),
+        (
+            "expected_cost_rate",
+            (),
+            2 * 500 * fails * (1 - down(fails)) + 2e3 * down(fails) ** 2,
+        ),
+    ):
+        yield Answer(
+            f"{SAID}{method}_uncertainty on record",
+            lambda method=method, args=args: [
+                getattr(rbd, f"{method}_uncertainty")(
+                    *args, **more
+                ).percentile(level)
+                for level in levels
+            ],
+            np.sort(right),
+        )
+    # The delta method: each value's slope in the logarithm of the rate.
+    for of, value in (
+        ("mean_availability", lambda x: -down(math.exp(x) / 1000) ** 2),
+        (
+            "expected_cost_rate",
+            lambda x: math.exp(x) * (1 - down(math.exp(x) / 1000))
+            + 2e3 * down(math.exp(x) / 1000) ** 2,
+        ),
+    ):
+        yield Answer(
+            f"{SAID}uncertainty_importance {of} on record",
+            lambda of=of: math.sqrt(
+                rbd.uncertainty_importance(of=of).variance
+            ),
+            abs(slope(value, 0.0, 1.0)) / 20,
+        )
+
+
+# ----------------------------------------------------------------------
+# How good each part must be
+# ----------------------------------------------------------------------
+
+
+def root(f: Callable, low: float, high: float) -> float:
+    """Where the rising ``f`` is 0 between ``low`` and ``high``."""
+    return float(optimize.brentq(f, low, high, xtol=1e-14, rtol=1e-14))
+
+
+def spare(limit: float, fails: float) -> float:
+    """How far a chance of failing is within a limit, by its logarithm."""
+    return math.log(limit / max(fails, 1e-300))
+
+
+class Bettered:
+    """What is improved at a price: each number ``n`` of ``given``, ``(now,
+    the least it can be, how steep)``, costs ``exp(steep u)`` where it is
+    taken to ``(now + u least) / (1 + u)``. ``fails(numbers)`` is the
+    system's chance of being down with them."""
+
+    def __init__(self, given: Dict[Any, tuple], fails: Callable):
+        self.given, self.fails = given, fails
+
+    def price(self, numbers) -> float:
+        """The logarithm of what the ``numbers`` cost in all."""
+        paid = [
+            steep * (now - numbers[key]) / (numbers[key] - least)
+            for key, (now, least, steep) in self.given.items()
+        ]
+        return float(np.logaddexp.reduce(paid))
+
+    def at(self, paid) -> dict:
+        found = {}
+        for (key, (now, least, steep)), z in zip(self.given.items(), paid):
+            u = z / steep
+            found[key] = (now + u * least) / (1 + u)
+        return found
+
+    def cheapest(self, limit: float) -> float:
+        """The least logarithm of a price with the system down no more
+        than ``limit`` of the time: the best of several searches."""
+        many = len(self.given)
+
+        def short(paid):
+            """How far the design is within the limit, and how fast that
+            grows with each price."""
+            by = 1e-6 * np.maximum(paid, 1e-2)
+
+            def off(z):
+                return spare(limit, self.fails(self.at(z)))
+
+            here = off(paid)
+            rises = [
+                (off(paid + step) - here) / step.sum() for step in np.diag(by)
+            ]
+            return here, np.array(rises)
+
+        even = root(
+            lambda z: short(np.full(many, math.exp(z)))[0], -40, 40
+        )
+        start, found = math.exp(even), math.inf
+        shake = np.random.default_rng(0)
+        for by in (0.0, 0.3, 1.0, 1.0, 2.0):
+            begun = start * np.exp(by * shake.normal(size=many))
+            got = optimize.minimize(
+                lambda z: (
+                    float(np.logaddexp.reduce(z)),
+                    np.exp(z - np.logaddexp.reduce(z)),
+                ),
+                begun,
+                jac=True,
+                method="SLSQP",
+                bounds=[(0, None)] * many,
+                constraints={
+                    "type": "ineq",
+                    "fun": lambda z: short(z)[0],
+                    "jac": lambda z: short(z)[1],
+                },
+                options={"ftol": 1e-13, "maxiter": 400},
+            )
+            if short(got.x)[0] > -1e-6:
+                found = min(found, float(np.logaddexp.reduce(got.x)))
+        return found
+
+
+def bettered(said, better: Bettered, limit, numbers):
+    """A design (``numbers()``) against the cheapest there is, and that it
+    meets the target."""
+    best = better.cheapest(limit)
+    yield Answer(
+        said + " target met",
+        lambda: max(better.fails(numbers()), limit),
+        limit,
+    )
+    yield Answer(
+        said + " cost",
+        lambda: math.exp(better.price(numbers()) - best),
+        1.0,
+    )
+
+
+@drawn("each method's own rule, on each unit's renewal cycle")
+def how_available(rng):
+    """How available each unit must be for the system to reach a target,
+    those that are replaced or tested on a plan kept as they are: improved
+    alike, all alike, or at the least cost, in how long each lasts, in how
+    fast each is mended, or both."""
+    plant = a_plant(rng, 5)
+    q = {name: one.rates["down"] for name, one in plant.units.items()}
+    free = [
+        name
+        for name, one in plant.units.items()
+        if one.every is None and one.repair
+    ]
+    if not free:
+        plant = Plant(
+            {"a": One(exponential(1000.0), exponential(50.0))},
+            SHAPES["one"][1],
+        )
+        q, free = {"a": plant.units["a"].rates["down"]}, ["a"]
+    rbd = plant.rbd()
+    fixed = [name for name in free[1:] if rng.random() < 0.2]
+    free = [name for name in free if name not in fixed]
+
+    def down(changed):
+        return plant.down({**q, **changed})
+
+    now, least = down({}), down(dict.fromkeys(free, 0.0))
+    if now - least < 1e-3 * now or now < 1e-9:
+        fixed, free = [], [free[0]]
+        plant = Plant(
+            {"a": One(exponential(1000.0), exponential(50.0))},
+            SHAPES["one"][1],
+        )
+        q, free = {"a": plant.units["a"].rates["down"]}, ["a"]
+        rbd, now, least = plant.rbd(), down({}), 0.0
+    share = float(10 ** rng.uniform(-2, -0.05))
+    target = 1 - (least + (now - least) * share)
+    limit = 1 - target
+    means = {
+        name: (
+            (1 - one.life.dead) * one.life.mean,
+            one.repair.mean if one.repair else 0.0,
+        )
+        for name, one in plant.units.items()
+    }
+    said = f"{SAID}availability_allocation "
+
+    def allocated(right, method, **more):
+        """An allocation beside the ``right`` chances of being down."""
+        found = functools.cache(
+            lambda: rbd.availability_allocation(
+                target, method, fixed=fixed, **more
+            )
+        )
+        yield Answer(
+            said + method,
+            lambda: [1 - found().availability[name] for name in free],
+            [right[name] for name in free],
+        )
+        yield Answer(
+            said + "mttf",
+            lambda: [found().mttf[name] for name in free],
+            [means[n][1] * (1 - right[n]) / right[n] for n in free],
+        )
+        yield Answer(
+            said + "mttr",
+            lambda: [found().mttr[name] for name in free],
+            [means[n][0] * right[n] / (1 - right[n]) for n in free],
+        )
+        yield Answer(
+            said + "system_availability",
+            lambda: 1 - found().system_availability,
+            limit,
+        )
+
+    weights = {name: float(rng.uniform(0.2, 3)) for name in free}
+
+    def scaled(x):
+        return {n: q[n] * math.exp(-math.exp(x) * weights[n]) for n in free}
+
+    x = root(lambda x: spare(limit, down(scaled(x))), -40, 6)
+    yield from allocated(scaled(x), "improvement", weights=weights)
+
+    def alike(x):
+        return dict.fromkeys(free, special.expit(-x))
+
+    if down(alike(-40.0)) > limit:
+        x = root(lambda x: spare(limit, down(alike(x))), -40, 40)
+        yield from allocated(alike(x), "equal")
+
+    # At the least cost, each to no more than a limit of its own.
+    most = {
+        name: q[name] * float(10 ** rng.uniform(-4, -0.5))
+        for name in free
+        if rng.random() < 0.6
+    }
+    ease = {name: float(rng.uniform(0, 0.95)) for name in free}
+    maxima = {name: 1 - out for name, out in most.items()}
+    better = Bettered(
+        {
+            name: (q[name], 1 - maxima.get(name, 1.0), 1 - ease[name])
+            for name in free
+        },
+        down,
+    )
+    if down({n: 1 - maxima.get(n, 1.0) for n in free}) < 0.7 * limit:
+
+        def chosen():
+            found = rbd.availability_allocation(
+                target,
+                fixed=fixed,
+                max_availabilities=maxima,
+                feasibility=ease,
+            )
+            return {name: 1 - found.availability[name] for name in free}
+
+        yield from bettered(said + "cost_based", better, limit, chosen)
+
+    # The same of how long each lasts and how fast it is mended.
+    levers = str(rng.choice(["both", "mttf", "mttr"]))
+    given, options = {}, {"levers": levers, "fixed": fixed}
+    for i, (kind, bound) in enumerate(
+        (("mttf", "max_mttf"), ("mttr", "min_mttr"))
+    ):
+        easy = {name: float(rng.uniform(0, 0.95)) for name in free}
+        limits = {
+            name: means[name][i]
+            * float(10 ** (rng.uniform(0.3, 4) * (1 if i == 0 else -1)))
+            for name in free
+            if rng.random() < 0.5
+        }
+        options |= {bound: limits, f"{kind}_feasibility": easy}
+        if levers in ("both", kind):
+            for name in free:
+                start = means[name][i] if i else 1 / means[name][i]
+                floor = limits.get(name, 0.0 if i else math.inf)
+                floor = floor if i else 1 / floor
+                given[name, i] = start, floor, 1 - easy[name]
+
+    def with_means(numbers):
+        """The system's chance of being down with each rate of failing and
+        time to mend."""
+        found = {}
+        for name in free:
+            odds = numbers.get((name, 0), 1 / means[name][0])
+            odds *= numbers.get((name, 1), means[name][1])
+            found[name] = odds / (1 + odds)
+        return down(found)
+
+    both = Bettered(given, with_means)
+    if with_means({k: floor for k, (_, floor, _) in given.items()}) < (
+        0.7 * limit
+    ):
+        found = functools.cache(
+            lambda: rbd.mttf_mttr_allocation(target, **options)
+        )
+
+        def numbers():
+            return {
+                (name, i): found().mttr[name] if i else 1 / found().mttf[name]
+                for name, i in given
+            }
+
+        yield from bettered(
+            f"{SAID}mttf_mttr_allocation", both, limit, numbers
+        )
+        yield Answer(
+            f"{SAID}mttf_mttr_allocation system_availability",
+            lambda: max(1 - found().system_availability, limit),
+            limit,
+        )
+
+
+@drawn("each method's own rule, every state counted")
+def how_reliable(rng):
+    """The chance of working that each part needs for the system to reach a
+    target, from the chances they have."""
+    names, edges, votes = a_shape(rng, 1, 5)
+    one = One(exponential(1000.0), exponential(50.0))
+    plant = Plant(dict.fromkeys(names, one), edges, votes)
+    rbd, down = plant.rbd(), plant.down
+    q = {name: float(10 ** rng.uniform(-4, -0.3)) for name in names}
+    target = 1 - down(q) * float(10 ** rng.uniform(-3, -0.05))
+    limit, current = 1 - target, {name: 1 - out for name, out in q.items()}
+    weights = {name: float(rng.uniform(0.2, 3)) for name in names}
+
+    def alike(x):
+        return dict.fromkeys(names, special.expit(-x))
+
+    same = root(lambda x: spare(limit, down(alike(x))), -40, 60)
+    yield Answer(
+        f"{SAID}equal_allocation",
+        lambda: [1 - p for p in rbd.equal_allocation(target).values()],
+        [alike(same)[name] for name in names],
+    )
+
+    def scaled(x):
+        return {n: q[n] * math.exp(-math.exp(x) * weights[n]) for n in names}
+
+    x = root(lambda x: spare(limit, down(scaled(x))), -40, 6)
+
+    def improved():
+        found = rbd.improvement_allocation(target, current, None, weights)
+        return [1 - found[name] for name in names]
+
+    yield Answer(
+        f"{SAID}improvement_allocation", improved, [*scaled(x).values()]
+    )
+
+    # The least change of the log-odds, weighed, from an even chance.
+    def odds(s):
+        return dict(zip(names, special.expit(-np.asarray(s))))
+
+    heavy = np.array([*weights.values()])
+
+    def within(s):
+        return spare(limit, down(odds(s)))
+
+    if limit < 0.4:
+        least = math.inf
+        for by in (0.0, 0.3, 1.0):
+            shake = np.random.default_rng(1).normal(size=len(names))
+            got = optimize.minimize(
+                lambda s: float(np.sum(s**2 / heavy)),
+                same * np.exp(by * shake),
+                method="SLSQP",
+                constraints={"type": "ineq", "fun": within},
+                options={"ftol": 1e-12, "maxiter": 400},
+            )
+            if within(got.x) > -1e-6:
+                least = min(least, float(got.fun))
+        simple = functools.cache(
+            lambda: rbd.simple_allocation(target, weights)
+        )
+        yield Answer(
+            f"{SAID}simple_allocation target met",
+            lambda: max(down({n: 1 - simple()[n] for n in names}), limit),
+            limit,
+        )
+        yield Answer(
+            f"{SAID}simple_allocation",
+            lambda: math.fsum(
+                math.log(simple()[n] / (1 - simple()[n])) ** 2 / weights[n]
+                for n in names
+            ),
+            least,
+        )
+    most = {name: q[name] * float(10 ** rng.uniform(-6, -3)) for name in names}
+    ease = {name: float(rng.uniform(0, 0.95)) for name in names}
+    maxima = {name: 1 - out for name, out in most.items()}
+    better = Bettered(
+        {n: (1 - current[n], 1 - maxima[n], 1 - ease[n]) for n in names}, down
+    )
+    if down(most) < 0.7 * limit:
+
+        def chosen():
+            found = rbd.cost_based_allocation(target, current, maxima, ease)
+            return {name: 1 - found[name] for name in names}
+
+        yield from bettered(
+            f"{SAID}cost_based_allocation", better, limit, chosen
+        )
+    if not votes and len(plant.places.edges) == len(names) + 1:
+        up = math.prod(current.values()) ** float(rng.uniform(0, 1))
+
+        def raised(level):
+            return [max(p, level) for p in current.values()]
+
+        level = root(lambda x: math.log(math.prod(raised(x)) / up), 1e-9, 1)
+        yield Answer(
+            f"{SAID}minimum_effort_allocation",
+            lambda: [
+                1 - p
+                for p in map(
+                    rbd.minimum_effort_allocation(up, current).get, names
+                )
+            ],
+            [1 - p for p in raised(level)],
+        )
