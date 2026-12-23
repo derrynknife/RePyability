@@ -684,12 +684,10 @@ some (see [a life that wears out](system-maintenance.md#a-life-that-wears-out) a
 [tests and repairs that take
 time](system-maintenance.md#tests-and-repairs-that-take-time)). A test that can last as
 long as its interval raises `NotImplementedError`; simulate it. Each component's curve is
-computed on a grid of 1,000 steps over its typical up time: within one step
-of a time at which its units start or stop on a schedule (at 0, and at its
-scheduled replacements), what happens faster than a step, such as a short
-repair, is smoothed over it, so a point value there can be off by up to
-about the probability that the component is under repair; mission averages
-are not affected.
+computed on a grid of 1,000 steps over its typical up time, and on finer ones
+in its first hours. What happens at an exact time, such as a scheduled
+replacement, is followed from that time on. So a point value just after one is
+as close as at any other time, however short the repair then under way.
 
 A small unavailability, a redundant safety function's `1e-16`, say, is lost
 below one less a number next to 1: `1 - point_availability(t)` cannot hold
