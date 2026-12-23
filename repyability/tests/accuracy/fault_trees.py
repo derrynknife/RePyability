@@ -1,189 +1,575 @@
-"""Fault trees: every state of the events counted, by what the gates' words
-say, and trees with published numbers.
-
-A tree of ``n`` events has ``2 ** n`` states, each a set of events that
-have occurred. ``Counted`` goes through them all, so what it adds up is
-never less than nothing and nothing cancels: each right answer has a
-double's digits, however small it is. Trees whose events are repaired are
-followed from state to state (``chain.Chain``).
-"""
+"""Fault trees, against every state of their events, and against trees and
+codes with published numbers; and how often a repaired system fails, drawn
+as a tree, a diagram or a network."""
 
 import functools
 import itertools
 import math
+from dataclasses import dataclass, replace
+from typing import Dict, List
 
 import mpmath
 import numpy as np
 import surpyval as surv
-from scipy.optimize import brentq
-from scipy.special import gamma, gammainc, gammaincc, gammaln, ndtr, ndtri
+from scipy.special import ndtri
 
 from repyability import (
-    MGL,
-    AlphaFactor,
-    BetaFactor,
     CCFGroup,
     FaultTree,
     Network,
     RepairableRBD,
     error_factor,
 )
+from repyability.tests.accuracy import (
+    diagrams,
+    networks,
+    parts,
+    repairable,
+    shared,
+    system_results,
+)
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.diagrams import (
+    drawn_shares,
+    rows,
+    simulated,
+    times_for,
+)
 from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.systems import Unit
+from repyability.tests.accuracy.unrepaired import (
+    Counted,
+    System,
+    a_life,
+    by_shared_cause,
+    drawn_times,
+    log_of,
+    shared_shares,
+    when,
+)
 
+HOW = "every state of the events counted, each a formula"
+CHAIN = "every state followed (chain.Chain), its rules from the guide"
+SAID = "FaultTree."
 NASA = (
     "published: M. Stamatelatos, W. Vesely and others, Fault Tree Handbook "
     "with Aerospace Applications, version 1.1, NASA, August 2002, "
 )
 
 
-# -- counting ----------------------------------------------------------------
+@dataclass
+class Tree:
+    """The ``gates`` of a fault tree, each ``(kind, inputs)`` or, for a vote,
+    ``("vote", how many, inputs)``, by what their words say. Its ``parts``
+    are its events, and it works until its ``top`` occurs."""
+
+    gates: Dict[str, tuple]
+    parts: List[str]
+    top: str = "top"
+
+    def occurs(self, name, happened) -> bool:
+        """Whether a gate or an event occurs when the events ``happened``
+        have."""
+        if name not in self.gates:
+            return name in happened
+        kind, *votes, inputs = self.gates[name]
+        count = sum(self.occurs(each, happened) for each in inputs)
+        return {
+            "or": count >= 1,
+            "and": count == len(inputs),
+            "vote": bool(votes) and count >= votes[0],
+            "not": count == 0,
+        }[kind]
+
+    def works(self, up) -> bool:
+        """Whether the top has not occurred, when the events ``up`` have
+        not."""
+        return not self.occurs(self.top, {*self.parts} - {*up})
+
+    def counted(self, gate) -> Counted:
+        """The states of the events, by whether ``gate`` occurs in them."""
+        return Counted(self.parts, replace(self, top=gate).works)
+
+    def given(self, events, **more) -> FaultTree:
+        """RePyability's tree, its events given as ``events``."""
+        return FaultTree(self.gates, events, **more)
 
 
-def occurs(gates, name, happened) -> bool:
-    """Whether the gate or event ``name`` occurs when the events
-    ``happened`` have."""
-    if name not in gates:
-        return name in happened
-    kind, *votes, inputs = gates[name]
-    count = sum(occurs(gates, i, happened) for i in inputs)
-    return {
-        "or": count >= 1,
-        "and": count == len(inputs),
-        "vote": bool(votes) and count >= votes[0],
-        "not": count == 0,
-    }[kind]
-
-
-class Counted:
-    """The states of a tree's events in which the top event occurs."""
-
-    def __init__(self, gates, top, events):
-        self.events = list(events)
-        self.states = [
-            frozenset(itertools.compress(self.events, taken))
-            for taken in itertools.product((0, 1), repeat=len(self.events))
-        ]
-        self.brings = {s for s in self.states if occurs(gates, top, s)}
-
-    def total(self, states, q, p, but=()) -> np.ndarray:
-        """The probability of ``states``, the events but those ``but``
-        occurring with chances ``q`` and not with ``p``."""
-        events = [e for e in self.events if e not in but]
-        return sum(
-            (
-                math.prod(q[e] if e in state else p[e] for e in events)
-                for state in states
-            ),
-            np.zeros_like(q[self.events[0]]),
-        )
-
-    def chance(self, q, p) -> np.ndarray:
-        """The top event's probability."""
-        return self.total(self.brings, q, p)
-
-    def none(self, q, p) -> np.ndarray:
-        """The probability that it does not occur."""
-        return self.total(set(self.states) - self.brings, q, p)
-
-    def given(self, q, p, held) -> np.ndarray:
-        """The top event's probability with each event of ``held`` said to
-        have occurred or not."""
-        return self.total(
-            (s for s in self.brings if all((e in s) == held[e] for e in held)),
-            q,
-            p,
-            but=held,
-        )
-
-    def pivotal(self, q, p, event) -> np.ndarray:
-        """The probability that the top event waits for ``event`` alone: it
-        occurs if the event does and not if it does not. (In a tree
-        without NOT gates, whose events can only help it occur.)"""
-        return self.total(
-            (
-                s
-                for s in self.states
-                if event not in s
-                and s not in self.brings
-                and s | {event} in self.brings
-            ),
-            q,
-            p,
-            but=(event,),
-        )
-
-    def cut_sets(self) -> list:
-        """The sets of events that bring the top event about and would not
-        with any one of them left out."""
-        return [
-            s
-            for s in self.brings
-            if not any(s - {e} in self.brings for e in s)
-        ]
-
-    def path_sets(self) -> list:
-        """The sets of events that keep the top event away while none of
-        them occurs, and would not with any one of them left out."""
-        every = frozenset(self.events)
-        keeps = {every - s for s in self.states if s not in self.brings}
-        return [s for s in keeps if not any(s - {e} in keeps for e in s)]
-
-    def one_of(self, sets, q, p) -> np.ndarray:
-        """The probability that every event of one of ``sets`` has
-        occurred."""
-        held = (s for s in self.states if any(c <= s for c in sets))
-        return self.total(held, q, p)
-
-
-def random_tree(rng, n=6):
-    """A tree of ``n`` events drawn at random: four gates of two to four
-    events each (so that some events are in several), two gates over
-    those, and the top over the two and whatever is left."""
-    events = [f"e{i}" for i in range(n)]
+def a_tree(rng, count=6) -> Tree:
+    """A tree of ``count`` events: four gates of two to four of them each,
+    so that some are in several, two gates over those, and the top over the
+    two and any event left."""
+    events = [f"e{i + 1}" for i in range(count)]
 
     def gate(inputs):
-        kind = rng.choice(["or", "and", "vote"])
+        kind = str(rng.choice(["or", "and", "vote"]))
         if kind == "vote" and len(inputs) > 2:
-            return ("vote", int(rng.integers(2, len(inputs))), inputs)
-        return (str(kind) if kind != "vote" else "or", inputs)
+            return kind, int(rng.integers(2, len(inputs))), inputs
+        return ("or" if kind == "vote" else kind), inputs
 
     gates = {}
     for i in range(4):
-        size = int(rng.integers(2, 5))
-        chosen = rng.choice(n, size=size, replace=False)
-        gates[f"g{i}"] = gate([events[j] for j in chosen])
-    gates["left"] = gate(["g0", "g1"])
-    gates["right"] = gate(["g2", "g3"])
-    used = {i for *_, inputs in gates.values() for i in inputs}
-    gates["top"] = gate(["left", "right"] + sorted(set(events) - used))
-    return gates, events
+        some = rng.choice(events, int(rng.integers(2, 5)), replace=False)
+        gates[f"g{i + 1}"] = gate([str(event) for event in some])
+    gates["left"], gates["right"] = gate(["g1", "g2"]), gate(["g3", "g4"])
+    used = {event for *_, inputs in gates.values() for event in inputs}
+    left = [event for event in events if event not in used]
+    gates["top"] = gate(["left", "right", *left])
+    return Tree(gates, events)
 
 
-def some_chances(rng, events) -> dict:
-    """A probability of having occurred for each of ``events``, from 1e-6
-    to 0.5."""
-    return {
-        e: np.float64(10 ** rng.uniform(-6, np.log10(0.5))) for e in events
+def a_system(rng, count=6, mean=None, mixtures=True):
+    """A tree drawn with lives for its events, and RePyability's."""
+    tree = a_tree(rng, count)
+    if mean is None:
+        mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
+
+    def one():
+        life = a_life(rng, mean * math.exp(rng.uniform(-1, 1)))
+        return life if mixtures or life.kind != "mixture" else one()
+
+    system = System(tree, {event: one() for event in tree.parts})
+    return system, tree.given(diagrams.models(system))
+
+
+def of_gates(tree, asked, t, chance):
+    """The probability of the top event and of every gate, beside
+    ``chance(gate)``."""
+    yield Answer(
+        SAID + "top_event_probability",
+        lambda: asked.top_event_probability(t),
+        chance(tree.top),
+    )
+    yield Answer(
+        SAID + "gate_probabilities",
+        rows(tree.gates, asked.gate_probabilities, t),
+        [chance(gate) for gate in tree.gates],
+    )
+
+
+def of_cut_sets(counted, asked, t, chance, top):
+    """The cut sets, with the probability of each, ``chance``, and its share
+    of the top event's, ``top``: all of them, the four likeliest and those
+    of up to two events."""
+
+    def same(kind, sets, **options):
+        listed = getattr(asked, f"minimal_{kind}_sets")
+        return Answer(
+            SAID + f"minimal_{kind}_sets",
+            lambda: float(
+                sorted(map(sorted, listed(**options)))
+                == sorted(map(sorted, sets))
+            ),
+            1.0,
+        )
+
+    small = [cut for cut in counted.cuts if len(cut) <= 2]
+    yield same("path", counted.paths)
+    yield same("cut", counted.cuts)
+    yield same("cut", small, max_order=2)
+
+    def ranked(field, **options):
+        found = asked.ranked_cut_sets(t, **options)
+        return {each.events: getattr(each, field) for each in found}
+
+    def in_turn(values):
+        """How many there are, and then each."""
+        return [len(values), *values]
+
+    for field, right in (
+        ("probability", chance),
+        ("share", {cut: each / top for cut, each in chance.items()}),
+    ):
+        said = SAID + "ranked_cut_sets " + field
+        yield Answer(said, rows(right, ranked, field), [*right.values()])
+        for options, sets in (
+            ({"count": 4}, right),
+            ({"max_order": 2}, small),
+        ):
+            likely = sorted((right[cut] for cut in sets), reverse=True)
+            yield Answer(
+                said,
+                lambda field=field, options=options: in_turn(
+                    ranked(field, **options).values()
+                ),
+                in_turn(likely[: options.get("count")]),
+            )
+
+
+@drawn(HOW)
+def values(rng):
+    """Six events of any lives in seven gates, some of them in several: the
+    probability of the top event and of every gate by a time, and how fast
+    the top event's rises."""
+    system, tree = a_system(rng)
+    t = drawn_times(rng, system.longest)
+    p, q = system.at(t)
+    works, fails = system.counted.chances(p, q)
+    yield Answer(SAID + "sf", lambda: tree.sf(t), works)
+    yield Answer(SAID + "ff", lambda: tree.ff(t), fails)
+    yield from of_gates(
+        system.diagram,
+        tree,
+        t,
+        lambda gate: system.diagram.counted(gate).chances(p, q)[1],
+    )
+    # Per unit of time, so taken with the time: the same in any unit.
+    density = t * system.density(t)
+    yield Answer(SAID + "df", lambda: t * tree.df(t), density)
+    some = works > 1e-200
+    if some.any():
+        s = t[some]
+        yield Answer(
+            SAID + "hf", lambda: s * tree.hf(s), density[some] / works[some]
+        )
+        hazard = -log_of(works, fails)[some]
+        yield Answer(SAID + "Hf", lambda: tree.Hf(s), hazard)
+
+
+@drawn(HOW)
+def cut_sets(rng):
+    """The smallest sets of events that bring the top event about, and that
+    keep it away while none of them occurs; and how likely each is."""
+    system, tree = a_system(rng)
+    t = float(rng.choice(times_for(rng, system)))
+    q = system.at(t)[1]
+    chance = {
+        cut: math.prod(q[event] for event in cut)
+        for cut in system.counted.cuts
     }
+    yield from of_cut_sets(system.counted, tree, t, chance, system.fails(t))
 
 
-def the_rest(q) -> dict:
-    return {e: 1 - x for e, x in q.items()}
+@drawn(HOW)
+def importances(rng):
+    """Every measure of an event's importance, and of a pair's."""
+    system, tree = a_system(rng, 5)
+    t, events, counted = times_for(rng, system), system.parts, system.counted
+    each = [*diagrams.measures(SAID, tree, system, t)]
+    yield from each
+    yield from diagrams.table(SAID, tree, system.lives, events, each, t)
+    yield diagrams.pairs(SAID, tree, system, t)
+    (p, q), sure, never = system.at(t), np.ones(len(t)), np.zeros(len(t))
+    given = functools.cache(lambda: tree.conditional_probabilities(t))
+    for field, up, down in (
+        ("given_occurred", never, sure),
+        ("given_not_occurred", sure, never),
+    ):
+        yield Answer(
+            SAID + "conditional_probabilities " + field,
+            rows(events, lambda field=field: getattr(given(), field)),
+            [counted.chances(p | {e: up}, q | {e: down})[1] for e in events],
+        )
 
 
-def differing(some, others) -> int:
-    """How many sets are in one of two lists and not in the other."""
-    assert len(set(some)) == len(some)
-    return len(set(some) ^ set(others))
+@drawn(HOW)
+def lives(rng):
+    """The mean time to the top event, and the times by which it has
+    occurred in given shares of the systems."""
+    system, tree = a_system(rng)
+    yield Answer(SAID + "mean", tree.mean, system.mean)
+    shares = drawn_shares(rng, system)
+    times = [system.failed_by(share) for share in shares]
+    yield Answer(SAID + "bx_life", lambda: tree.bx_life(100 * shares), times)
+    yield Answer(
+        SAID + "time_to_reliability",
+        lambda: tree.time_to_reliability(1 - shares),
+        times,
+    )
 
 
-# -- published trees ---------------------------------------------------------
+@drawn(HOW)
+def causes_of_the_top_event(rng):
+    """Which event brings the top event about, by some times or ever."""
+    system, tree = a_system(rng, 5)
+    t = times_for(rng, system, 2)
+    either = [*diagrams.shares_of_failures(SAID, tree, system, t)]
+    yield either[rng.integers(2)]
+
+
+@drawn(HOW)
+def numbers_moved(rng):
+    """How the probability moves with each number of each life, and what it
+    is with the number a tenth less, or more."""
+    system, tree = a_system(rng, 5)
+    lives, t = system.lives, times_for(rng, system, 4)
+    named = [(event, name) for event in lives for name in lives[event].names]
+    if not named:
+        return
+    yield diagrams.sensitivity(SAID, tree, system, named, t)
+    x, sizes = float(t[-1]), diagrams.sizes_of(system, named)[:, 0]
+    p, q = system.at(x)
+
+    @functools.cache
+    def moved():
+        return {(row.key, row.name): row for row in tree.tornado(x).rows}
+
+    for end, by in ("value_low", -0.1), ("value_high", 0.1):
+        right = []
+        for (event, name), size in zip(named, sizes):
+            number = lives[event].number(name) + by * size
+            if name in ("f0", "lfp_p"):
+                number = min(number, 1.0)
+            life = lives[event].moved(name, number)
+            here = p | {event: life.lasts(x)}, q | {event: life.fails(x)}
+            right.append(system.counted.chances(*here)[1])
+        yield Answer(
+            SAID + "tornado",
+            lambda end=end: [getattr(moved()[key], end) for key in named],
+            right,
+        )
+
+
+@drawn("each draw's probability by itself")
+def uncertain_lives(rng):
+    """An event whose life may be any of three."""
+    system, tree = a_system(rng, 5)
+    yield from diagrams.any_of_lives(SAID, tree, system, rng)
+
+
+@drawn(HOW)
+def simulations(rng):
+    """Times to the top event drawn, against their own error; and two trees
+    set side by side."""
+    system, tree = a_system(rng, 5)
+    size = 4_000
+    t = np.array([system.failed_by(s) for s in drawn_shares(rng, system)[1:]])
+    fails = system.fails(t)
+    times = functools.cache(lambda: tree.random(size, seed=1))
+    yield Answer(
+        SAID + "random",
+        lambda: [np.mean(times() <= x) for x in t],
+        fails,
+        standard_error=np.sqrt(fails * (1 - fails) / size),
+    )
+    other, other_tree = a_system(rng, 5, system.longest)
+    yield Answer(
+        SAID + "compare",
+        lambda: [tree.compare(other_tree, x).estimate for x in t],
+        fails - other.fails(t),
+        size=fails + other.fails(t),
+    )
+    if not system.never and not other.never:
+        yield Answer(
+            SAID + "compare",
+            lambda: tree.compare(other_tree).estimate,
+            system.mean - other.mean,
+            size=system.mean + other.mean,
+        )
+    # Simulated, on the same numbers drawn, which a mixture does not allow.
+    (one, one_tree), (two, two_tree) = (
+        a_system(rng, 5, system.longest, mixtures=False) for _ in range(2)
+    )
+    if not one.never and not two.never:
+        yield simulated(
+            SAID + "compare",
+            lambda: one_tree.compare(
+                two_tree, None, size, 3, method="simulate"
+            ),
+            one.mean - two.mean,
+        )
+
+
+@drawn("every state of the events counted")
+def not_gates(rng):
+    """Events of fixed probabilities, two of them under a NOT gate too: the
+    probability of every gate, what each event changes, either way, and the
+    smallest sets of events, occurred and not, that settle it."""
+    tree = a_tree(rng)
+    events, gates = tree.parts, dict(tree.gates)
+    for name in "g1", "g3":
+        # One of the gate's events the other way round.
+        *kind, inputs = gates[name]
+        turned = str(rng.choice(inputs))
+        gates[f"no {turned} in {name}"] = ("not", [turned])
+        inputs = [f"no {e} in {name}" if e == turned else e for e in inputs]
+        gates[name] = (*kind, inputs)
+    tree = Tree(gates, events)
+    q = {e: 10 ** rng.uniform(-6, math.log10(0.5)) for e in events}
+    p = {e: 1 - q[e] for e in events}
+    asked, counted = tree.given(q), tree.counted("top")
+    yield from of_gates(
+        tree, asked, None, lambda gate: tree.counted(gate).chances(p, q)[1]
+    )
+    occurred, prevented = (
+        np.array(
+            [
+                counted.chances(p | {e: 1 - held}, q | {e: held})[1]
+                for e in events
+            ]
+        )
+        for held in (1, 0)
+    )
+    yield Answer(
+        SAID + "birnbaum_importance",
+        rows(events, asked.birnbaum_importance),
+        occurred - prevented,
+        size=occurred + prevented,
+    )
+    # Which events have occurred in each state that a set of events
+    # occurred and one of others not leaves: they settle the top event if
+    # it occurs in all of these.
+    down, settles = ~counted.up, set()
+    for each in itertools.product((None, True, False), repeat=len(events)):
+        fixed = [i for i, happened in enumerate(each) if happened is not None]
+        left = (down[:, fixed] == [each[i] for i in fixed]).all(1)
+        if not counted.works[left].any():
+            settles.add(each)
+    least = {
+        tuple(
+            frozenset(e for e, x in zip(events, each) if x is happened)
+            for happened in (True, False)
+        )
+        for each in settles
+        if not any(
+            each[i] is not None
+            and (*each[:i], None, *each[i + 1 :]) in settles
+            for i in range(len(events))
+        )
+    }
+    yield Answer(
+        SAID + "prime_implicants",
+        lambda: float(
+            {(i.occurred, i.not_occurred) for i in asked.prime_implicants()}
+            == least
+        ),
+        1.0,
+    )
+
+
+@drawn("every set of causes that have struck and every state counted")
+def common_causes(rng):
+    """Two to four of six events that fail together too, their failures
+    split among causes of their own and shared ones: the probability of
+    every gate and cut set, how fast the top event's rises, and what it is
+    once one of them has occurred."""
+    tree, size = a_tree(rng), int(rng.integers(2, 5))
+    members = [str(m) for m in rng.choice(tree.parts, size, replace=False)]
+    model, kind, numbers, how = diagrams.a_split(rng, size)
+    mean = shared.a_mean(rng)
+    lives = {
+        event: a_life(rng, mean * math.exp(rng.uniform(-1, 1)))
+        for event in tree.parts
+    }
+    # A split of a probability is meant for one of up to a tenth.
+    alike = a_life(rng, mean, plain=how != "rate")
+    system = System(tree, lives | dict.fromkeys(members, alike))
+    counted, works = system.counted, system.counted.works
+    asked = tree.given(
+        diagrams.models(system), ccf_groups=[CCFGroup(members, model)]
+    )
+    t = times_for(rng, system)
+    if how != "rate":
+        few = np.exp(rng.uniform(np.log(1e-7), np.log(0.1), len(t)))
+        t = np.array([when(alike.fails, share) for share in few])
+
+    def weights(p, q):
+        """The chance of each state."""
+        shares = shared_shares(kind, numbers, size)
+        one = members[0]
+        failed = by_shared_cause(members, shares, p[one], q[one], how)
+        return counted.weights(p, q, members, failed)
+
+    p, q = system.at(t)
+    chance = weights(p, q)
+    yield Answer(SAID + "ff", lambda: asked.ff(t), chance[~works].sum(0))
+    yield Answer(SAID + "sf", lambda: asked.sf(t), chance[works].sum(0))
+    yield from of_gates(
+        tree,
+        asked,
+        t,
+        lambda gate: chance[~tree.counted(gate).works].sum(0),
+    )
+    # A step along i in each event's own probability gives the slope.
+    rise = {e: 1e-30j * system.lives[e].density(t) for e in p}
+    moved = weights(
+        {e: p[e] - rise[e] for e in p}, {e: q[e] + rise[e] for e in q}
+    )
+    yield Answer(
+        SAID + "df",
+        lambda: t * asked.df(t),
+        t * moved[~works].sum(0).imag / 1e-30,
+    )
+    # A ratio of smaller chances is not asked for.
+    some = (chance[~works].sum(0) > 1e-12) & (alike.fails(t) > 0)
+    some &= (chance[works].sum(0) > 1e-200) & (alike.lasts(t) > 0)
+    if some.any():
+        yield from of_members(
+            counted, asked, members, t[some], chance[:, some]
+        )
+
+
+def of_members(counted, asked, members, t, chance):
+    """What rests on each of the ``members`` of a group, whose failures say
+    something of each other's, and how likely each cut set is; from the
+    ``chance`` of each state at ``t``."""
+    fails = ~counted.works
+    down = {e: ~counted.up[:, i] for i, e in enumerate(counted.parts)}
+    had = np.array([down[e] for e in members])
+    top, works = chance[fails].sum(0), chance[~fails].sum(0)
+
+    def given(state, end):
+        """The chance of the states ``end`` given each member's ``state``."""
+        return (state & end) @ chance / (state @ chance)
+
+    occurred, spared = given(had, fails), given(~had, fails)
+    yield Answer(
+        SAID + "conditional_probabilities given_occurred",
+        rows(
+            members, lambda: asked.conditional_probabilities(t).given_occurred
+        ),
+        occurred,
+    )
+    yield Answer(
+        SAID + "risk_achievement_worth",
+        rows(members, asked.risk_achievement_worth, t),
+        occurred / top,
+    )
+    # Of the two ends of the same difference, the smaller.
+    with_it, without = given(~had, ~fails), given(had, ~fails)
+    waits = np.where(top <= works, occurred - spared, with_it - without)
+    size = np.where(top <= works, occurred + spared, with_it + without)
+    yield Answer(
+        SAID + "birnbaum_importance",
+        rows(members, asked.birnbaum_importance, t),
+        waits,
+        size=size,
+    )
+    for kind, own in (
+        ("failure", had @ chance / top),
+        ("success", ~had @ chance / works),
+    ):
+        yield Answer(
+            SAID + "criticality_importance " + kind,
+            rows(members, asked.criticality_importance, t, kind),
+            waits * own,
+            size=size * own,
+        )
+    together = {
+        cut: chance[np.all([down[e] for e in cut], axis=0), 0].sum()
+        for cut in counted.cuts
+    }
+    yield from of_cut_sets(counted, asked, float(t[0]), together, top[0])
+
+
+def published(tree, q, printed):
+    """The cut sets of a tree of events of probabilities ``q``, beside those
+    ``printed`` with theirs; and its gates, each of whose states is
+    counted."""
+    asked, p = tree.given(q), {event: 1 - each for event, each in q.items()}
+
+    def chance(gate):
+        return tree.counted(gate).chances(p, q)[1]
+
+    yield from of_gates(tree, asked, None, chance)
+    counted = tree.counted(tree.top)
+    assert {*counted.cuts} == {*printed}
+    yield from of_cut_sets(counted, asked, None, printed, chance(tree.top))
 
 
 @problem(
     NASA + "pages 124-126 (the pressure tank: Figure 10-14, Table 10-1 and "
-    "its cut sets), the top event's probability counted"
+    "its cut sets), the gates' probabilities counted"
 )
 def the_pressure_tank():
     """The pressure tank's reduced tree: its five cut sets, with the
@@ -204,12 +590,12 @@ def the_pressure_tank():
         frozenset({"S", "R"}): 1e-8,
         frozenset({"S", "S1"}): 3e-9,
     }
-    yield from _published(gates, "E1", q, printed)
+    yield from published(Tree(gates, [*q], "E1"), q, printed)
 
 
 @problem(
     NASA + "pages 134-137 (the monopropellant propulsion system: Table "
-    "11-2 and its cut sets), the top event's probability counted"
+    "11-2 and its cut sets), the gates' probabilities counted"
 )
 def the_monopropellant_system():
     """The monopropellant system's tree, whose E7 or E8 and E5 or E6 are in
@@ -237,665 +623,259 @@ def the_monopropellant_system():
         frozenset({"E5", "E8"}): 1.5e-7,
         frozenset({"E1", "E2"}): 4.0e-8,
     }
-    yield from _published(gates, "G1", q, printed)
+    yield from published(Tree(gates, [*q], "G1"), q, printed)
 
 
-def _published(gates, top, q, printed):
-    """A tree's cut sets against those ``printed`` with their
-    probabilities, and its top event against every state of its events."""
-    tree = FaultTree(gates, q)
-    ranked = {c.events: c for c in tree.ranked_cut_sets()}
-    q = {e: np.float64(x) for e, x in q.items()}
-    chance = Counted(gates, top, q).chance(q, the_rest(q))
-    yield Answer("FaultTree.minimal_cut_sets", differing(ranked, printed), 0)
-    yield Answer(
-        "FaultTree.ranked_cut_sets probability",
-        [ranked[c].probability for c in printed],
-        list(printed.values()),
-    )
-    yield Answer(
-        "FaultTree.ranked_cut_sets share",
-        [ranked[c].share for c in printed],
-        [p / chance for p in printed.values()],
-    )
-    yield Answer(
-        "FaultTree.top_event_probability", tree.top_event_probability(), chance
-    )
+# Repaired events, and how often a repaired system fails.
 
 
-# -- probabilities and cut sets ----------------------------------------------
+def followed(system, steps):
+    """The chain of a repaired ``system``'s states, the chain at ``steps``,
+    and what it comes to in the long run."""
+    chain, period = system.chain(), system.period
+    at = chain.follow(steps, system.step, system.schedule(int(max(steps))))
+    ever = chain.long_run(system.step, period, system.schedule(period or 0))
+    return chain, at, ever
 
 
-@drawn("every state counted")
-def a_tree_of_repeated_events(rng):
-    """Six events in seven gates, with probabilities from 1e-6 to 0.5:
-    the probability of every gate, and the cut sets, all of them, the
-    small ones and the most likely."""
-    gates, events = random_tree(rng)
-    q = some_chances(rng, events)
-    p = the_rest(q)
-    tree = FaultTree(gates, q)
-    counted = {gate: Counted(gates, gate, events) for gate in gates}
-    top = counted["top"].chance(q, p)
+def how_often(said, asked, system, t, chain, at, ever, **given):
+    """How often a repaired system fails at the times ``t`` and (if it is
+    given what that comes to, ``ever``) in the long run, of all the time
+    and of the time that it is up."""
+    n, fails = len(chain.states), np.zeros(len(t))
+    if "failures" in chain.names:
+        # The rate at which its states lead to one.
+        rate = chain.rates[:n, n + chain.names["failures"]]
+        fails = at.rows[:, :n] @ rate
     yield Answer(
-        "FaultTree.top_event_probability", tree.top_event_probability(), top
-    )
-    given = tree.gate_probabilities()
-    yield Answer(
-        "FaultTree.gate_probabilities",
-        [given[gate] for gate in gates],
-        [counted[gate].chance(q, p) for gate in gates],
-    )
-    sets = counted["top"].cut_sets()
-    yield Answer(
-        "FaultTree.minimal_cut_sets",
-        [
-            differing(tree.minimal_cut_sets(), sets),
-            differing(
-                tree.minimal_cut_sets(max_order=2),
-                [c for c in sets if len(c) <= 2],
-            ),
-        ],
-        0,
-    )
-    chance = {c: math.prod(q[e] for e in c) for c in sets}
-    ranked = tree.ranked_cut_sets(count=4)
-    yield Answer(
-        "FaultTree.ranked_cut_sets probability",
-        [c.probability for c in ranked],
-        sorted(chance.values(), reverse=True)[:4],
+        said + "failure_frequency",
+        lambda: t * asked.failure_frequency(t, **given),
+        t * fails,
     )
     yield Answer(
-        "FaultTree.ranked_cut_sets share",
-        [c.share for c in ranked],
-        [chance[c.events] / top for c in ranked],
+        said + "vesely_rate",
+        lambda: t * asked.vesely_rate(t, **given),
+        t * fails / at.probability(system.working),
     )
-
-
-@drawn("every state of the causes counted")
-def a_tree_with_a_shared_cause(rng):
-    """Three of a tree's six events fail together too, from one shared
-    cause (a beta factor, of their probability or of their rate): the
-    probability of every gate and of each cut set."""
-    gates, events = random_tree(rng)
-    q = some_chances(rng, events)
-    members = [events[i] for i in rng.choice(6, size=3, replace=False)]
-    q |= dict.fromkeys(members, q[members[0]])
-    beta = rng.uniform(0.01, 0.5)
-    basis = str(rng.choice(["probability", "rate"]))
-    tree = FaultTree(
-        gates,
-        q,
-        ccf_groups=[CCFGroup(members, BetaFactor(beta, basis=basis))],
-    )
-    # Written out: a member has failed on its own or with the others.
-    one = q[members[0]]
-    if basis == "probability":
-        own, shared = (1 - beta) * one, beta * one
-    else:
-        own = -np.expm1((1 - beta) * np.log1p(-one))
-        shared = -np.expm1(beta * np.log1p(-one))
-    causes = {e: x for e, x in q.items() if e not in members}
-    causes |= {(e, "own"): own for e in members} | {"shared": shared}
-    written = {m: ("or", [(m, "own"), "shared"]) for m in members}
-    p = the_rest(causes)
-
-    def chance(gate, more=()):
-        return Counted(
-            {**gates, **written, **dict(more)}, gate, causes
-        ).chance(causes, p)
-
-    given = tree.gate_probabilities()
-    top = chance("top")
-    yield Answer(
-        "FaultTree.top_event_probability", tree.top_event_probability(), top
-    )
-    yield Answer(
-        "FaultTree.gate_probabilities",
-        [given[gate] for gate in gates],
-        [chance(gate) for gate in gates],
-    )
-    ranked = tree.ranked_cut_sets()
-    together = [
-        chance("all of it", {"all of it": ("and", list(c.events))}.items())
-        for c in ranked
-    ]
-    yield Answer(
-        "FaultTree.ranked_cut_sets probability",
-        [c.probability for c in ranked],
-        together,
-    )
-    yield Answer(
-        "FaultTree.ranked_cut_sets share",
-        [c.share for c in ranked],
-        [x / top for x in together],
-    )
-
-
-@drawn("every state of the causes counted")
-def a_group_of_three(rng):
-    """Three of a tree's six events fail together too, any two of them or
-    all three, in each of the ways a model of several letters splits their
-    probability: the top event's probability, and the members' importance."""
-    gates, events = random_tree(rng)
-    q = some_chances(rng, events)
-    members = [events[i] for i in rng.choice(6, size=3, replace=False)]
-    one = q[members[0]]
-    q |= dict.fromkeys(members, one)
-    kind = str(rng.choice(["letters", "staggered", "non-staggered"]))
-    if kind == "letters":
-        beta, gamma = rng.uniform(0.01, 0.5, 2)
-        shares = {2: beta * (1 - gamma) / 2, 3: beta * gamma, 1: 1 - beta}
-        make = functools.partial(MGL, beta, gamma)
-    else:
-        alphas = rng.dirichlet([20, 2, 1])
-        staggered = kind == "staggered"
-        # Each set of k: alpha_k over the sets a member is in, or k of
-        # them to the mean number a failure event fails.
-        fails = 1 if staggered else sum(k * alphas[k - 1] for k in (1, 2, 3))
-        shares = {
-            k: (1 if staggered else k)
-            * alphas[k - 1]
-            / math.comb(2, k - 1)
-            / fails
-            for k in (1, 2, 3)
-        }
-        make = functools.partial(AlphaFactor, list(alphas), testing=kind)
-    how = str(rng.choice(["exclusive", "independent", "rate"]))
-    model = make(basis="rate") if how == "rate" else make(shocks=how)
-    tree = FaultTree(gates, q, ccf_groups=[CCFGroup(members, model)])
-    sets = [
-        frozenset(s)
-        for k in (2, 3)
-        for s in itertools.combinations(members, k)
-    ]
-    if how == "rate":
-        chance = {k: -np.expm1(x * np.log1p(-one)) for k, x in shares.items()}
-    else:
-        chance = {k: x * one for k, x in shares.items()}
-    counted = Counted(gates, "top", events)
-    others = [e for e in events if e not in members]
-    top = dict.fromkeys([None, *members], 0.0)
-    has = dict.fromkeys(members, 0.0)
-    # Every way the shared causes can strike, and the members fail alone.
-    for struck in itertools.product((0, 1), repeat=len(sets)):
-        hit = [s for s, x in zip(sets, struck) if x]
-        if how == "exclusive":
-            if len(hit) > 1:
-                continue
-            weight = (
-                chance[len(hit[0])] if hit else 1 - 3 * chance[2] - chance[3]
-            )
-        else:
-            weight = math.prod(
-                chance[len(s)] if x else 1 - chance[len(s)]
-                for s, x in zip(sets, struck)
-            )
-        failed = frozenset().union(*hit)
-        given = {e: 1.0 if e in failed else chance[1] for e in members}
-        given |= {e: q[e] for e in others}
-        given = {e: np.float64(x) for e, x in given.items()}
-        rest = the_rest(given)
-        top[None] += weight * counted.chance(given, rest)
-        for e in members:
-            has[e] += weight * given[e]
-            top[e] += weight * given[e] * counted.given(given, rest, {e: True})
-    yield Answer(
-        "FaultTree.top_event_probability",
-        tree.top_event_probability(),
-        top[None],
-    )
-    # Given that a member has failed, the others may have failed with it.
-    occurred = {e: top[e] / has[e] for e in members}
-    given = tree.conditional_probabilities()
-    yield Answer(
-        "FaultTree.conditional_probabilities given_occurred",
-        [given.given_occurred[e] for e in members],
-        [occurred[e] for e in members],
-    )
-    worth = tree.risk_achievement_worth()
-    yield Answer(
-        "FaultTree.risk_achievement_worth",
-        [worth[e] for e in members],
-        [occurred[e] / top[None] for e in members],
-    )
-
-
-# -- importance --------------------------------------------------------------
-
-
-@drawn("every state counted")
-def the_importance_of_each_event(rng):
-    """Six events in seven gates, with probabilities from 1e-6 to 0.5: each
-    measure of an event's importance, and of a pair's."""
-    gates, events = random_tree(rng)
-    q = some_chances(rng, events)
-    p = the_rest(q)
-    tree, counted = FaultTree(gates, q), Counted(gates, "top", events)
-    top, none = counted.chance(q, p), counted.none(q, p)
-    waits = {e: counted.pivotal(q, p, e) for e in events}
-    occurred = {e: counted.given(q, p, {e: True}) for e in events}
-    prevented = {e: counted.given(q, p, {e: False}) for e in events}
-
-    def measure(name, right, **how):
-        given = getattr(tree, name)(**how)
-        return Answer(
-            f"FaultTree.{name}",
-            [given[e] for e in right],
-            list(right.values()),
-        )
-
-    yield measure("birnbaum_importance", waits)
-    caused = {e: waits[e] * q[e] / top for e in events}
-    yield measure("criticality_importance", caused)
-    yield measure(
-        "criticality_importance",
-        {e: waits[e] * p[e] / none for e in events},
-        kind="success",
-    )
-    yield measure(
-        "improvement_potential", {e: waits[e] * q[e] for e in events}
-    )
-    yield measure(
-        "risk_achievement_worth", {e: occurred[e] / top for e in events}
-    )
-    # (Its inverse: 0 where the top event cannot occur without the event.)
-    worth = tree.risk_reduction_worth()
-    yield Answer(
-        "FaultTree.risk_reduction_worth",
-        [1 / worth[e] for e in events],
-        [prevented[e] / top for e in events],
-    )
-    for by, sets in (("c", counted.cut_sets()), ("p", counted.path_sets())):
-        holding = {e: [s for s in sets if e in s] for e in events}
-        yield measure(
-            "fussell_vesely",
-            {e: counted.one_of(holding[e], q, p) / top for e in events},
-            fv_type=by,
-        )
-    added = {
-        e: sum(
-            math.prod(q[i] for i in c) for c in counted.cut_sets() if e in c
-        )
-        for e in events
-    }
-    yield measure(
-        "fussell_vesely",
-        {e: added[e] / top for e in events},
-        method="rare_event",
-    )
-    half = {e: np.float64(0.5) for e in events}
-    yield measure(
-        "structural_importance",
-        {e: counted.pivotal(half, half, e) for e in events},
-    )
-    for change, by in (("uniform", waits), ("proportional", caused)):
-        yield measure(
-            "differential_importance",
-            {e: by[e] / sum(by.values()) for e in events},
-            change=change,
-        )
-    pairs = list(itertools.combinations(events, 2))
-    corner = {
-        pair: [
-            counted.given(q, p, dict(zip(pair, held)))
-            for held in ((1, 0), (0, 1), (1, 1), (0, 0))
-        ]
-        for pair in pairs
-    }
-    joint = tree.joint_importance()
-    yield Answer(
-        "FaultTree.joint_importance",
-        [joint[pair] for pair in pairs],
-        [a + b - c - d for a, b, c, d in corner.values()],
-        size=[sum(corners) for corners in corner.values()],
-    )
-    given = tree.conditional_probabilities()
-    yield Answer(
-        "FaultTree.conditional_probabilities given_occurred",
-        [given.given_occurred[e] for e in events],
-        [occurred[e] for e in events],
-    )
-    yield Answer(
-        "FaultTree.conditional_probabilities given_not_occurred",
-        [given.given_not_occurred[e] for e in events],
-        [prevented[e] for e in events],
-    )
-    yield Answer(
-        "FaultTree.minimal_path_sets",
-        differing(tree.minimal_path_sets(), counted.path_sets()),
-        0,
-    )
-
-
-@drawn("every state counted")
-def a_tree_with_not_gates(rng):
-    """Six events, two of them under a NOT gate too: the top event's
-    probability and every gate's, what each event changes, either way, and
-    the sets of events, occurred and not, that bring it about."""
-    gates, events = random_tree(rng)
-    for i, gate in enumerate(["left", "right"]):
-        # One of a gate's events the other way round.
-        kind, *votes, inputs = gates[f"g{2 * i}"]
-        turned = str(rng.choice(inputs))
-        gates[f"not {turned} {i}"] = ("not", [turned])
-        inputs = [f"not {turned} {i}" if e == turned else e for e in inputs]
-        gates[f"g{2 * i}"] = (kind, *votes, inputs)
-    q = some_chances(rng, events)
-    p = the_rest(q)
-    tree = FaultTree(gates, q)
-    counted = {gate: Counted(gates, gate, events) for gate in gates}
-    yield Answer(
-        "FaultTree.top_event_probability",
-        tree.top_event_probability(),
-        counted["top"].chance(q, p),
-    )
-    given = tree.gate_probabilities()
-    yield Answer(
-        "FaultTree.gate_probabilities",
-        [given[gate] for gate in gates],
-        [counted[gate].chance(q, p) for gate in gates],
-    )
-    occurred, prevented = (
-        np.array([counted["top"].given(q, p, {e: held}) for e in events])
-        for held in (True, False)
-    )
-    waits = tree.birnbaum_importance()
-    yield Answer(
-        "FaultTree.birnbaum_importance",
-        [waits[e] for e in events],
-        occurred - prevented,
-        size=occurred + prevented,
-    )
-    # Every pair of sets of events, one occurred and the other not, that
-    # settles the top event, and would not with an event let go.
-    brings = counted["top"].brings
-    settles = {
-        (yes, no)
-        for taken in itertools.product((0, 1, 2), repeat=len(events))
-        for yes, no in [
-            tuple(
-                frozenset(e for e, x in zip(events, taken) if x == which)
-                for which in (1, 2)
-            )
-        ]
-        if all(
-            s in brings
-            for s in counted["top"].states
-            if yes <= s and not no & s
-        )
-    }
-    prime = [
-        (yes, no)
-        for yes, no in settles
-        if not any((yes - {e}, no - {e}) in settles for e in yes | no)
-    ]
-    yield Answer(
-        "FaultTree.prime_implicants",
-        differing(
-            [(i.occurred, i.not_occurred) for i in tree.prime_implicants()],
-            prime,
-        ),
-        0,
-    )
-
-
-# -- lives -------------------------------------------------------------------
-
-
-class Law:
-    """A life from the range as surpyval gives it (``model``), and its
-    probabilities written out: of a failure by ``t`` (``ff``), of none
-    (``sf``), and its density (``df``)."""
-
-    def __init__(self, rng, mean, whole=False):
-        spread = math.exp(rng.uniform(math.log(0.1), math.log(3)))
-        kind = str(rng.choice(["weibull", "lognormal", "gamma"]))
-        #: The shares dead on arrival, and that never fail.
-        dead = never = 0.0
-        if not whole and rng.random() < 0.5:
-            dead, never = rng.uniform(0, 0.5, 2)
-        if kind == "weibull":
-            shape = brentq(
-                lambda k: gamma(1 + 2 / k) / gamma(1 + 1 / k) ** 2
-                - 1
-                - spread**2,
-                0.3,
-                20,
-            )
-            self.given = [mean / gamma(1 + 1 / shape), shape]
-        elif kind == "lognormal":
-            sigma = math.sqrt(math.log1p(spread**2))
-            self.given = [math.log(mean) - sigma**2 / 2, sigma]
-        else:
-            self.given = [1 / spread**2, 1 / spread**2 / mean]
-        maker = {
-            "weibull": surv.Weibull,
-            "lognormal": surv.LogNormal,
-            "gamma": surv.Gamma,
-        }[kind]
-        shares = {"f0": dead, "lfp_p": 1 - never} if dead or never else {}
-        self.model = maker.from_params(self.given, **shares)
-        self.kind, self.mean = kind, mean
-        self.dead, self.fails = dead, 1 - never - dead
-
-    def parts(self, t):
-        """The life's own: its probabilities of a failure by ``t`` and of
-        none, and its density."""
-        a, b = self.given
-        t = np.asarray(t, dtype=float)
-        if self.kind == "weibull":
-            hazard = (t / a) ** b
-            none = np.exp(-hazard)
-            return -np.expm1(-hazard), none, b / t * hazard * none
-        if self.kind == "lognormal":
-            z = (np.log(t) - a) / b
-            density = np.exp(-(z**2) / 2) / (t * b * math.sqrt(2 * math.pi))
-            return ndtr(z), ndtr(-z), density
-        log = a * math.log(b) + (a - 1) * np.log(t) - b * t - gammaln(a)
-        return gammainc(a, b * t), gammaincc(a, b * t), np.exp(log)
-
-    def ff(self, t):
-        return self.dead + self.fails * self.parts(t)[0]
-
-    def sf(self, t):
-        never = 1 - self.dead - self.fails
-        return never + self.fails * self.parts(t)[1]
-
-    def df(self, t):
-        return self.fails * self.parts(t)[2]
-
-
-def some_lives(rng, events, whole=False) -> dict:
-    """A life for each of ``events``, of a mean from 100 to 10,000 h; with
-    ``whole``, all of which end, and none of them at 0."""
-    return {e: Law(rng, 10 ** rng.uniform(2, 4), whole) for e in events}
-
-
-#: A Gauss rule for the integrals over time.
-POINTS, WEIGHTS = np.polynomial.legendre.leggauss(8)
-
-
-def over_time(f, longest):
-    """The integral of ``f`` over all time, by the rule on each of 1,200
-    pieces of the logarithm of the time (``longest`` the longest mean)."""
-    edges = np.linspace(
-        math.log(longest * 1e-14), math.log(longest * 1e6), 1201
-    )
-    half = np.diff(edges)[:, None] / 2
-    t = np.exp(edges[:-1, None] + half * (POINTS + 1))
-    return np.sum(half * WEIGHTS * t * f(t), axis=(-2, -1))
-
-
-@drawn("every state counted at each time, the lives' laws written out")
-def a_tree_of_lives(rng):
-    """Six events in seven gates, each with a life of its own, some dead on
-    arrival and some that never end: the top event's probability by each
-    time, its density and its hazard, and what each event has to do with
-    it, from a thousandth of the longest mean life to a hundred of them."""
-    gates, events = random_tree(rng)
-    law = some_lives(rng, events)
-    tree = FaultTree(gates, {e: law[e].model for e in events})
-    counted = Counted(gates, "top", events)
-    longest = max(x.mean for x in law.values())
-    t = longest * 10 ** rng.uniform(-3, 2, 5)
-    q = {e: law[e].ff(t) for e in events}
-    p = {e: law[e].sf(t) for e in events}
-    top, none = counted.chance(q, p), counted.none(q, p)
-    waits = {e: counted.pivotal(q, p, e) for e in events}
-    density = sum(waits[e] * law[e].df(t) for e in events)
-    yield Answer("FaultTree.ff", tree.ff(t), top)
-    yield Answer("FaultTree.sf", tree.sf(t), none)
-    hazard = [
-        -math.log1p(-f) if f < 0.5 else -math.log(r) for f, r in zip(top, none)
-    ]
-    yield Answer("FaultTree.Hf", tree.Hf(t), hazard)
-    # A density by the hour is as small as the lives are long.
-    yield Answer("FaultTree.df", longest * tree.df(t), longest * density)
-    yield Answer(
-        "FaultTree.hf",
-        (longest * tree.hf(t))[none > 1e-9],
-        (longest * density / none)[none > 1e-9],
-    )
-    given = tree.birnbaum_importance(t)
-    yield Answer(
-        "FaultTree.birnbaum_importance",
-        [given[e] for e in events],
-        [waits[e] for e in events],
-    )
-    gate = tree.gate_probabilities(t)
-    yield Answer(
-        "FaultTree.gate_probabilities",
-        [gate[g] for g in gates],
-        [Counted(gates, g, events).chance(q, p) for g in gates],
-    )
-
-
-@drawn("every state counted at each time, and integrated over time")
-def how_long_a_tree_lasts(rng):
-    """Six events in seven gates, each with a life that ends: the mean time
-    to the top event, the time by which it has occurred with some
-    probability, and which event brings it about."""
-    gates, events = random_tree(rng)
-    law = some_lives(rng, events, whole=True)
-    tree = FaultTree(gates, {e: law[e].model for e in events})
-    counted = Counted(gates, "top", events)
-    longest = max(x.mean for x in law.values())
-
-    def chances(t):
-        return (
-            {e: law[e].ff(t) for e in events},
-            {e: law[e].sf(t) for e in events},
-        )
-
-    yield Answer(
-        "FaultTree.mean",
-        tree.mean(),
-        over_time(lambda t: counted.none(*chances(t)), longest),
-    )
-
-    def when(fraction):
-        """The time by which it has occurred with probability ``fraction``."""
-        log = brentq(
-            lambda u: counted.chance(*chances(np.exp(u))) - fraction,
-            math.log(longest * 1e-14),
-            math.log(longest * 1e6),
-            xtol=1e-12,
-        )
-        return math.exp(log)
-
-    x = rng.uniform(0.1, 60)
-    yield Answer("FaultTree.bx_life", tree.bx_life(x), when(x / 100))
-    yield Answer(
-        "FaultTree.time_to_reliability",
-        tree.time_to_reliability(1 - x / 100),
-        when(x / 100),
-    )
-    cause = [
-        over_time(
-            lambda t: counted.pivotal(*chances(t), e) * law[e].df(t), longest
-        )
-        for e in events
-    ]
-    given = tree.barlow_proschan_importance()
-    yield Answer(
-        "FaultTree.barlow_proschan_importance",
-        [given[e] for e in events],
-        [x / sum(cause) for x in cause],
-    )
-
-
-@drawn("closed form: each life's slope in its parameters, every state counted")
-def what_a_parameter_changes(rng):
-    """Six events in seven gates, of exponential and Weibull lives: the top
-    event's probability's slope in each parameter, and what it is with each
-    a tenth less or more."""
-    gates, events = random_tree(rng)
-    counted = Counted(gates, "top", events)
-    given = {
-        e: (
-            [10 ** rng.uniform(-4, -2)]
-            if rng.random() < 0.5
-            else [10 ** rng.uniform(2, 4), rng.uniform(0.5, 5)]
-        )
-        for e in events
-    }
-    models = {
-        e: (surv.Exponential if len(x) == 1 else surv.Weibull).from_params(x)
-        for e, x in given.items()
-    }
-    names = {1: ["failure_rate"], 2: ["alpha", "beta"]}
-    tree = FaultTree(gates, models)
-    t = 10 ** rng.uniform(1.5, 3.5)
-
-    def chances(given):
-        hazard = {
-            e: x[0] * t if len(x) == 1 else (t / x[0]) ** x[1]
-            for e, x in given.items()
-        }
-        return (
-            {e: np.float64(-math.expm1(-h)) for e, h in hazard.items()},
-            {e: np.float64(math.exp(-h)) for e, h in hazard.items()},
-            hazard,
-        )
-
-    q, p, hazard = chances(given)
-    slope = {}
-    for e, x in given.items():
-        waits = counted.pivotal(q, p, e) * p[e]
-        if len(x) == 1:
-            slope[e, "failure_rate"] = waits * t
-        else:
-            slope[e, "alpha"] = -waits * hazard[e] * x[1] / x[0]
-            slope[e, "beta"] = waits * hazard[e] * math.log(t / x[0])
-    of = {
-        (e, name): x[i]
-        for e, x in given.items()
-        for i, name in enumerate(names[len(x)])
-    }
-    sensitivity = tree.parameter_sensitivity(t)
-    # (Of the probability that it has not occurred, and each as what a
-    # change of the parameter's own size would do.)
-    yield Answer(
-        "FaultTree.parameter_sensitivity",
-        [sensitivity[e][name] * of[e, name] for e, name in slope],
-        [-slope[key] * of[key] for key in slope],
-    )
-    rows = {(row.key, row.name): row for row in tree.tornado(t).rows}
-    for end, by in (("value_low", 0.9), ("value_high", 1.1)):
-        right = []
-        for e, name in slope:
-            moved = {k: list(x) for k, x in given.items()}
-            moved[e][names[len(moved[e])].index(name)] *= by
-            right.append(counted.chance(*chances(moved)[:2]))
+    if ever is not None:
+        up = math.fsum(ever[s] for s in chain.states if system.working(s))
         yield Answer(
-            f"FaultTree.tornado {end}",
-            [getattr(rows[key], end) for key in slope],
-            right,
+            said + "vesely_rate",
+            asked.vesely_rate,
+            ever.get("failures", 0.0) / up,
         )
 
 
-# -- repaired events ---------------------------------------------------------
+def over_time(asked, system, t, chain, at, ever):
+    """What a tree of repaired events says over time and in the long run."""
+    down = at.probability(lambda s: not system.working(s))
+    for name, right in {
+        "point_unavailability": down,
+        "mean_unavailability": at.count("downtime") / t,
+        "expected_failures": at.count("failures"),
+    }.items():
+        ask = functools.partial(getattr(asked, name), t)
+        yield Answer(SAID + name, ask, right)
+    for name, count in (
+        ("mean_unavailability", "downtime"),
+        ("system_failure_frequency", "failures"),
+    ):
+        yield Answer(SAID + name, getattr(asked, name), ever.get(count, 0.0))
+    yield from how_often(SAID, asked, system, t, chain, at, ever)
+
+
+def some_units(rng, tree) -> networks.Mended:
+    """The events of ``tree`` as units that are repaired as they fail, the
+    first of a life and a repair of any shape (at times, some are dead on
+    arrival, or never fail) and the others of constant rates; or as units
+    whose failures only a test finds, at dates of its own for each."""
+    units, every = {}, int(rng.integers(100, 3000))
+    tested = rng.random() < 0.5
+    for i, event in enumerate(tree.parts):
+        mean, stages = shared.a_mean(rng), 1 if i else 3
+        if tested:
+            repair = every * 10 ** rng.uniform(-4, -1)
+            units[event] = Unit(
+                repairable.a_time(rng, mean, stages, one=True),
+                shared.steady(1 / repair),
+                tested=(every, int(rng.integers(1, every + 1)), None, 1.0, 1),
+            )
+        else:
+            a_life = repairable.a_time if i else repairable.a_life
+            repair = mean * 10 ** rng.uniform(-5, -0.3)
+            units[event] = Unit(
+                a_life(rng, mean, stages),
+                repairable.a_time(rng, repair, min(2, stages)),
+            )
+    step = 1.0 if tested else 1 / 16
+    return networks.Mended(units, [], step=step, joined=tree)
+
+
+@drawn(CHAIN)
+def repaired_events(rng):
+    """Five events that are repaired, or tested and repaired: how likely
+    the top event is, at a time and on average, and how often it occurs;
+    and at a time every gate, cut set and event's importance."""
+    tree = a_tree(rng, 5)
+    system = some_units(rng, tree)
+    asked = system.network()
+    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    t, (chain, at, ever) = steps * system.step, followed(system, steps)
+    yield from over_time(asked, system, t, chain, at, ever)
+    p, q = (
+        {
+            event: at.probability(lambda s, i=i: (s[i][0] == "up") == up)
+            for i, event in enumerate(tree.parts)
+        }
+        for up in (True, False)
+    )
+    yield from of_gates(
+        tree, asked, t, lambda gate: tree.counted(gate).chances(p, q)[1]
+    )
+    counted = tree.counted("top")
+    waits, top = counted.birnbaum(p, q), counted.chances(p, q)[1]
+    yield Answer(
+        SAID + "birnbaum_importance",
+        rows(tree.parts, asked.birnbaum_importance, t),
+        [waits[e] for e in tree.parts],
+    )
+    yield Answer(
+        SAID + "criticality_importance",
+        rows(tree.parts, asked.criticality_importance, t),
+        [waits[e] * q[e] / top for e in tree.parts],
+    )
+    chance = {cut: math.prod(q[e][-1] for e in cut) for cut in counted.cuts}
+    yield from of_cut_sets(counted, asked, float(t[-1]), chance, top[-1])
+
+
+class Under(parts.Diagram):
+    """Parts under the gates of a ``tree``."""
+
+    def __init__(self, tree, parts, step):
+        super().__init__(parts, [], step=step)
+        self.tree = tree
+
+    def works(self, up):
+        return self.tree.works(up)
+
+
+@drawn(CHAIN)
+def common_causes_repaired(rng):
+    """Five events of constant rates, two to four of them alike, with
+    causes that fail several of these at once."""
+    tree, size = a_tree(rng, 5), int(rng.integers(2, 5))
+    members = [str(m) for m in rng.choice(tree.parts, size, replace=False)]
+    model, shares = shared.a_model(rng, members)
+    fails = {event: 1 / shared.a_mean(rng) for event in tree.parts}
+    mended = {e: rate / 10 ** rng.uniform(-4, 0) for e, rate in fails.items()}
+    one = members[0]
+    fails |= dict.fromkeys(members, fails[one])
+    mended |= dict.fromkeys(members, mended[one])
+    causes = [(share * fails[one], struck) for share, struck in shares]
+    causes += [(fails[e], (e,)) for e in tree.parts if e not in members]
+    units = parts.Crewed(
+        tuple(tree.parts), tuple(causes), mended, None, rates=fails
+    )
+    system = Under(tree, [units], 1 / 64)
+    asked = tree.given(
+        units.specs(system.step), ccf_groups=[CCFGroup(members, model)]
+    )
+    steps = system_results.late_times(rng, 20_000, system.step)
+    yield from over_time(
+        asked, system, steps * system.step, *followed(system, steps)
+    )
+
+
+@drawn(CHAIN)
+def one_system_drawn_three_ways(rng):
+    """Five repaired or tested parts in a bridge, as a diagram, a network
+    and a fault tree: how often each fails."""
+    names, edges, _ = shared.SHAPES["bridge"]
+    cuts = "ab", "de", "ace", "bcd"
+    tree = Tree(
+        {"top": ("or", [*cuts]), **{cut: ("and", [*cut]) for cut in cuts}},
+        names,
+    )
+    system = some_units(rng, tree)
+    ends = {"a": ("s", "x"), "b": ("s", "y"), "c": ("x", "y")}
+    ends |= {"d": ("x", "t"), "e": ("y", "t")}
+    links = networks.Joined(ends, ["s", "t"])
+    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    beside = steps * system.step, *followed(system, steps)
+    for said, asked in (
+        ("RepairableRBD.", replace(system, edges=edges).rbd()),
+        ("Network.", replace(system, joined=links).network()),
+        (SAID, system.network()),
+    ):
+        yield from how_often(said, asked, system, *beside)
+
+
+#: How the diagrams of the other families are drawn.
+KINDS = (
+    system_results.of_any_kind,
+    system_results.of_any_kind,
+    shared.with_a_pair,
+    lambda rng: shared.tested_with_common_causes(rng)[0],
+    shared.with_a_node_of_states,
+    shared.with_a_system_inside,
+    shared.with_a_degrading_unit,
+)
+
+
+@drawn(CHAIN)
+def how_often_a_diagram_fails(rng):
+    """Repairable diagrams of every kind: units that share crews, causes, a
+    load or a test, stand by, degrade, or are down at the start."""
+    diagram = KINDS[rng.integers(len(KINDS))](rng)
+    longest = 3 * diagram.period if diagram.period else 20_000
+    steps = system_results.late_times(rng, longest, diagram.step)
+    chain, at, ever = followed(diagram, steps)
+    # A state places the tests, on whose dates the long run rests.
+    tests_moved = diagram.period and diagram.state
+    yield from how_often(
+        "RepairableRBD.",
+        diagram.rbd(),
+        diagram,
+        steps * diagram.step,
+        chain,
+        at,
+        None if tests_moved else ever,
+        state=diagram.state,
+    )
+
+
+@problem("closed form: two units alike, each up and down in turn by itself")
+def two_repaired_pumps():
+    """Two pumps of a constant failure rate and a constant repair rate, one
+    of them needed: the rate at which they fail together is the failure
+    rate of the one left up, for the two ways round."""
+    fails, mended = 1 / 1000, 1 / 20
+    pump = shared.a_component(fails, mended)
+    t = np.array([0.1, 1.0, 10.0, 100.0, 1000.0])
+    settled = fails / (fails + mended)
+    down = -settled * np.expm1(-(fails + mended) * t)
+    names, edges, _ = shared.SHAPES["parallel"]
+    pumps = dict.fromkeys(names, pump)
+    for said, asked in (
+        ("RepairableRBD.", RepairableRBD(edges, pumps)),
+        ("Network.", Network({n: ("s", "t", pump) for n in names}, "s", "t")),
+        (SAID, FaultTree({"top": ("and", names)}, pumps)),
+    ):
+        yield Answer(
+            said + "failure_frequency",
+            functools.partial(asked.failure_frequency, t),
+            2 * fails * down * (1 - down),
+        )
+        yield Answer(
+            said + "vesely_rate",
+            functools.partial(asked.vesely_rate, t),
+            2 * fails * down / (1 + down),
+        )
+        yield Answer(
+            said + "vesely_rate",
+            asked.vesely_rate,
+            2 * fails * settled / (1 + settled),
+        )
 
 
 @problem(
@@ -943,418 +923,40 @@ def the_sample_problem_of_kitt():
             [7.3267716e-7, 7.3141407e-7, 7.3141553e-7],
         ),
     ):
-        yield Answer(
-            f"FaultTree.{at_times}", getattr(tree, at_times)(hours), printed
-        )
-        yield Answer(
-            f"FaultTree.{settled} in the long run",
-            getattr(tree, settled)(),
-            printed[-1],
-        )
+        ask = functools.partial(getattr(tree, at_times), hours)
+        yield Answer(SAID + at_times, ask, printed)
+        yield Answer(SAID + settled, getattr(tree, settled), printed[-1])
 
 
-class Part:
-    """A part drawn from the range, new at 0: what the package is given of
-    it (``spec``), and the states it goes through.
-
-    Its life, and its repair, is exponential, or stages in turn (it wears
-    out), or one of two exponentials by chance (early failures and a long
-    tail). Some units are dead on arrival. Or its failures are found by a
-    test, each ``interval`` steps, and repaired at once."""
-
-    def __init__(self, rng, plain=False, interval=None):
-        self.mean = 10 ** rng.uniform(2, 4)
-        self.interval = interval
-        self.life, life = self._stages(rng, self.mean, plain)
-        self.dead = 0.0
-        if not plain and interval is None and len(self.life) == 1:
-            self.dead = rng.uniform(0, 0.5)
-            life = functools.partial(life, f0=self.dead)
-        mean = self.mean * 10 ** rng.uniform(-5, 0)
-        self.repair, repair = self._stages(rng, mean, plain)
-        self.spec = {"reliability": life(), "repairability": repair()}
-
-    @staticmethod
-    def _stages(rng, mean, plain):
-        """A time as routes, each with its chance and the rates of its
-        stages in turn, and what makes surpyval's model of it."""
-        kind = "exponential"
-        if not plain:
-            kind = str(rng.choice(["exponential", "stages", "mixture"]))
-        if kind == "stages":
-            k = int(rng.integers(2, 5))
-            model = functools.partial(surv.Gamma.from_params, [k, k / mean])
-            return [(1.0, [k / mean] * k)], model
-        if kind == "mixture":
-            share, by = rng.uniform(0.05, 0.6), 10 ** rng.uniform(0.3, 1.5)
-            rates = [by / mean, (1 - share) / (1 - share / by) / mean]
-            model = functools.partial(
-                surv.MixtureModel.from_params,
-                surv.Exponential,
-                [[r] for r in rates],
-                [share, 1 - share],
-            )
-            return [(share, rates[:1]), (1 - share, rates[1:])], model
-        rate = 1 / mean
-        model = functools.partial(surv.Exponential.from_params, [rate])
-        return [(1.0, [rate])], model
-
-    def tested(self, step):
-        """The same with its test each ``interval`` steps."""
-        self.spec["repairability"] = "instant"
-        self.spec["inspection"] = {"interval": self.interval * step}
-        return self
-
-    def fails(self):
-        """The states a failure may leave it in, with their chances."""
-        if self.interval is not None:
-            return [(1.0, ("down", None, 0))]
-        return [
-            (share, ("down", i, 0)) for i, (share, _) in enumerate(self.repair)
-        ]
-
-    def starts(self):
-        """What a unit put in may do: the state after, its chance, and
-        whether it is dead on arrival."""
-        for i, (share, _) in enumerate(self.life):
-            yield (1 - self.dead) * share, ("up", i, 0), False
-        for share, state in self.fails():
-            yield self.dead * share, state, True
-
-    def moves(self, state):
-        """The changes from ``state``: the rate, the state after, and
-        whether a unit put in then is dead on arrival."""
-        kind, route, stage = state
-        if route is None:
-            return  # found by its test alone
-        rates = (self.life if kind == "up" else self.repair)[route][1]
-        if stage + 1 < len(rates):
-            yield rates[stage], (kind, route, stage + 1), False
-        elif kind == "up":
-            for share, after in self.fails():
-                yield rates[stage] * share, after, False
-        else:
-            for share, after, dead in self.starts():
-                yield rates[stage] * share, after, dead
-
-
-class Repaired:
-    """The parts of a system followed together, down whenever the set of
-    parts that are is one that ``fails``. ``shared`` lists causes that fail
-    several parts at once: a rate, and their names."""
-
-    def __init__(self, parts, fails, shared=()):
-        self.parts, self.fails, self.shared = parts, fails, shared
-        self.names = list(parts)
-        begins = [
-            [(share, state) for share, state, _ in parts[n].starts()]
-            for n in self.names
-        ]
-        start = {}
-        for joint in itertools.product(*begins):
-            chance = math.prod(share for share, _ in joint)
-            if chance > 0:
-                state = tuple(state for _, state in joint)
-                start[state] = start.get(state, 0.0) + chance
-        #: The chance that it is down at 0, a failure at an exact time.
-        self.at_first = sum(x for s, x in start.items() if self.is_down(s))
-        self.tested = [n for n in self.names if parts[n].interval]
-        self.chain = Chain(
-            start,
-            self.moves,
-            lambda state: {"down": 1.0} if self.is_down(state) else {},
-            {n: functools.partial(self.test, n) for n in self.tested},
-        )
-
-    def down(self, state) -> frozenset:
-        return frozenset(
-            n for n, own in zip(self.names, state) if own[0] == "down"
-        )
-
-    def is_down(self, state) -> bool:
-        return self.fails(self.down(state))
-
-    def with_one(self, state, i, own) -> tuple:
-        return (*state[:i], own, *state[i + 1 :])
-
-    def moves(self, state):
-        down = self.down(state)
-        for i, name in enumerate(self.names):
-            for rate, after, dead in self.parts[name].moves(state[i]):
-                # (A unit dead on arrival works for the instant it is put
-                # in.)
-                before = down - {name} if dead else down
-                yield rate, *self.counted(before, state, {i: after})
-        for rate, names in self.shared:
-            hit = {
-                self.names.index(n): self.parts[n].fails()[0][1]
-                for n in names
-                if n not in down
-            }
-            if hit:
-                yield rate, *self.counted(down, state, hit)
-
-    def counted(self, before, state, changed):
-        """The state after, and whether the system has just failed."""
-        for i, own in changed.items():
-            state = self.with_one(state, i, own)
-        failed = not self.fails(before) and self.is_down(state)
-        return state, {"failures": 1.0} if failed else {}
-
-    def test(self, name, state):
-        """What a test of ``name`` does: new again if it was down."""
-        i = self.names.index(name)
-        if state[i][0] == "up":
-            return [(1.0, state, {})]
-        return [
-            (share, self.with_one(state, i, own), {})
-            for share, own, _ in self.parts[name].starts()
-        ]
-
-    def rate(self, state) -> float:
-        """How often it fails from ``state``."""
-        return sum(
-            rate * counts.get("failures", 0.0)
-            for rate, _, counts in self.moves(state)
-        )
-
-    def schedule(self, end) -> list:
-        """The tests up to ``end``, in steps."""
-        return [
-            (k * self.parts[n].interval, n)
-            for n in self.tested
-            for k in range(1, int(end // self.parts[n].interval) + 1)
-        ]
-
-    def follow(self, steps, step):
-        return self.chain.follow(steps, step, self.schedule(max(steps)))
-
-    def long_run(self, step) -> dict:
-        if not self.tested:
-            return self.chain.long_run()
-        period = math.lcm(*(self.parts[n].interval for n in self.tested))
-        return self.chain.long_run(step, period, self.schedule(period))
-
-
-def some_parts(rng, names):
-    """Parts of the kinds in the range by name, all but two of them
-    exponential, one or two of them tested; the step their times are whole
-    numbers of; and some times, in steps, from a hundred-thousandth of the
-    longest mean life to a hundred of them (or to a hundred tests)."""
-    drawn_at = rng.permutation(names)
-    parts = {n: Part(rng, plain=n not in drawn_at[:2]) for n in names}
-    step = max(x.mean for x in parts.values()) * 1e-6
-    longest = 1e8
-    if rng.random() < 0.6:
-        first = int(1e6 * 10 ** rng.uniform(-2, 1))
-        longest = min(longest, 100 * first)
-        for i, name in enumerate(drawn_at[-int(rng.integers(1, 3)) :]):
-            every = first * int(rng.integers(1, 3) if i else 1)
-            parts[name] = Part(rng, True, every).tested(step)
-    steps = np.unique((longest * 10 ** rng.uniform(-6, 0, 4)).astype(int) + 1)
-    return parts, step, steps
-
-
-def how_it_fails(name, system, repaired, step, steps):
-    """What every class gives of a system of repaired parts, at the times
-    and in the long run, against its chain."""
-    t = steps * step
-    followed = repaired.follow(steps, step)
-    down = followed.probability(repaired.is_down)
-    up = followed.probability(lambda s: not repaired.is_down(s))
-    often = followed.probability(repaired.rate)
-    mean = {"FaultTree": "mean_unavailability"}
-    yield Answer(
-        f"{name}.point_unavailability", system.point_unavailability(t), down
-    )
-    yield Answer(
-        f"{name}.{mean.get(name, 'mission_unavailability')}",
-        getattr(system, mean.get(name, "mission_unavailability"))(t),
-        followed.count("down") / t,
-    )
-    # A rate by the hour is as small as the lives are long.
-    longest = max(x.mean for x in repaired.parts.values())
-    yield Answer(
-        f"{name}.failure_frequency",
-        longest * system.failure_frequency(t),
-        longest * often,
-    )
-    yield Answer(
-        f"{name}.vesely_rate",
-        longest * system.vesely_rate(t),
-        longest * often / up,
-    )
-    yield Answer(
-        f"{name}.expected_failures",
-        system.expected_failures(t),
-        repaired.at_first + followed.count("failures"),
-    )
-    settled = repaired.long_run(step)
-    states = repaired.chain.states
-    share = {
-        held: sum(settled[s] for s in states if repaired.is_down(s) == held)
-        for held in (True, False)
-    }
-    often = settled.get("failures", 0.0)
-    yield Answer(
-        f"{name}.mean_unavailability in the long run",
-        system.mean_unavailability(),
-        share[True],
-    )
-    yield Answer(
-        f"{name}.system_failure_frequency",
-        longest * system.system_failure_frequency(),
-        longest * often,
-    )
-    yield Answer(
-        f"{name}.vesely_rate in the long run",
-        longest * system.vesely_rate(),
-        longest * often / share[False],
-    )
-
-
-@drawn("every state of the parts followed (chain)")
-def a_bridge_of_repaired_parts(rng):
-    """Five parts in a bridge, repaired or tested, drawn as a diagram, a
-    network and a fault tree: how often each fails, at times and in the
-    long run, and of the time it is up."""
-    parts, step, steps = some_parts(rng, list("abcde"))
-    cuts = ["ab", "de", "ace", "bcd"]
-    repaired = Repaired(
-        parts, lambda down: any(down.issuperset(c) for c in cuts)
-    )
-    specs = {n: part.spec for n, part in parts.items()}
-    ends = {"a": "sx", "b": "sy", "c": "xy", "d": "xt", "e": "yt"}
-    edges = ["sa", "sb", "ac", "bc", "ad", "cd", "be", "ce", "dt", "et"]
-    gates = {f"cut {c}": ("and", list(c)) for c in cuts}
-    for name, system in (
-        ("RepairableRBD", RepairableRBD([tuple(x) for x in edges], specs)),
-        (
-            "Network",
-            Network({n: (*ends[n], specs[n]) for n in specs}, "s", "t"),
-        ),
-        (
-            "FaultTree",
-            FaultTree({"top": ("or", list(gates)), **gates}, specs),
-        ),
-    ):
-        yield from how_it_fails(name, system, repaired, step, steps)
-
-
-@drawn("every state of the events followed (chain), and counted at each time")
-def a_tree_of_repaired_events(rng):
-    """Five events in seven gates, repaired or tested: how often the top
-    event occurs, and at each time every gate's probability, each event's
-    importance and the cut sets."""
-    gates, events = random_tree(rng, 5)
-    parts, step, steps = some_parts(rng, events)
-    counted = {gate: Counted(gates, gate, events) for gate in gates}
-    repaired = Repaired(parts, lambda down: down in counted["top"].brings)
-    tree = FaultTree(gates, {e: parts[e].spec for e in events})
-    yield from how_it_fails("FaultTree", tree, repaired, step, steps)
-    t = steps * step
-    followed = repaired.follow(steps, step)
-    q, p = (
-        {
-            e: followed.probability(lambda s: (e in repaired.down(s)) == held)
-            for e in events
-        }
-        for held in (True, False)
-    )
-    top = counted["top"].chance(q, p)
-    given = tree.gate_probabilities(t)
-    yield Answer(
-        "FaultTree.gate_probabilities",
-        [given[gate] for gate in gates],
-        [counted[gate].chance(q, p) for gate in gates],
-    )
-    waits = {e: counted["top"].pivotal(q, p, e) for e in events}
-    for name, right in (
-        ("birnbaum_importance", waits),
-        ("criticality_importance", {e: waits[e] * q[e] / top for e in events}),
-    ):
-        given = getattr(tree, name)(t)
-        yield Answer(
-            f"FaultTree.{name}",
-            [given[e] for e in events],
-            [right[e] for e in events],
-        )
-    ranked = {c.events: c for c in tree.ranked_cut_sets(t[-1])}
-    sets = counted["top"].cut_sets()
-    chance = [math.prod(q[e][-1] for e in c) for c in sets]
-    yield Answer(
-        "FaultTree.ranked_cut_sets probability",
-        [ranked[c].probability for c in sets],
-        chance,
-    )
-    yield Answer(
-        "FaultTree.ranked_cut_sets share",
-        [ranked[c].share for c in sets],
-        np.array(chance) / top[-1],
-    )
-
-
-@drawn("every state of the events followed (chain)")
-def a_repaired_tree_with_a_shared_cause(rng):
-    """Five events in seven gates, each of a constant failure rate and
-    repair rate, two or three of them alike, which a share of their
-    failures fails together."""
-    gates, events = random_tree(rng, 5)
-    parts = {e: Part(rng, plain=True) for e in events}
-    size = int(rng.integers(2, 4))
-    members = [events[i] for i in rng.choice(5, size=size, replace=False)]
-    beta = rng.uniform(0.01, 0.5)
-    alike = parts[members[0]]
-    spec, rate = alike.spec, alike.life[0][1][0]
-    # In the chain, each member's own failures come at what is left.
-    alike.life = [(1.0, [(1 - beta) * rate])]
-    parts |= dict.fromkeys(members, alike)
-    counted = Counted(gates, "top", events)
-    repaired = Repaired(
-        parts, lambda down: down in counted.brings, [(beta * rate, members)]
-    )
-    tree = FaultTree(
-        gates,
-        {e: spec if e in members else parts[e].spec for e in events},
-        ccf_groups=[CCFGroup(members, BetaFactor(beta))],
-    )
-    step = max(x.mean for x in parts.values()) * 1e-6
-    steps = np.unique((1e8 * 10 ** rng.uniform(-6, 0, 4)).astype(int) + 1)
-    yield from how_it_fails("FaultTree", tree, repaired, step, steps)
-
-
-# -- dynamic gates -----------------------------------------------------------
+# Dynamic gates.
 
 
 class InTurn:
-    """The events of some dynamic gates followed together, each at a stage
-    of its life or occurred (None), by the gates' words: which events age,
-    and how fast, and whether those of a PAND have occurred in its
-    order."""
+    """Some dynamic ``gates``, and the ``lives`` (``Stages``) of their
+    events, by the gates' words. A state is the stage of each event's life,
+    or None once it has occurred, and which PAND gates have had an event
+    out of turn."""
 
-    def __init__(self, gates, parts):
-        self.gates, self.parts = gates, parts
-        self.names = list(parts)
+    def __init__(self, gates, lives):
+        self.gates, self.lives, self.names = gates, lives, list(lives)
         begins = [
-            [
-                (share, None if dead else state[1:])
-                for share, state, dead in part.starts()
-            ]
-            for part in parts.values()
+            [((1 - life.at_once) * c, stage) for c, stage in life.begins()]
+            + [(life.at_once, None)] * (life.at_once > 0)
+            for life in lives.values()
         ]
-        start = {}
-        for joint in itertools.product(*begins):
-            state = self.in_order(tuple(own for _, own in joint))
-            chance = math.prod(share for share, _ in joint)
+        start: dict = {}
+        for each in itertools.product(*begins):
+            state = self._judged(tuple(stage for _, stage in each))
+            chance = math.prod(chance for chance, _ in each)
             start[state] = start.get(state, 0.0) + chance
         self.chain = Chain(start, self.moves)
 
     def happened(self, own, inputs) -> list:
-        return [own[self.names.index(n)] is None for n in inputs]
+        return [own[self.names.index(name)] is None for name in inputs]
 
-    def in_order(self, own, lost=frozenset()):
-        """The state: the events' own, and the PAND gates lost, those whose
-        events so far are not its first ones."""
+    def _judged(self, own, lost=frozenset()):
+        """The state: the events' own, and the PAND gates whose events so
+        far are not its first ones."""
         for gate, (kind, *_, inputs) in self.gates.items():
             happened = self.happened(own, inputs)
             if kind == "pand" and happened != sorted(happened, reverse=True):
@@ -1362,8 +964,8 @@ class InTurn:
         return own, lost
 
     def pace(self, name, own) -> float:
-        """How fast ``name`` ages: behind the first of a SPARE's events
-        still to occur at the gate's dormancy, of a SEQ's not at all."""
+        """How fast an event ages: one that is not the first left of a
+        SPARE's at the gate's dormancy, of a SEQ's not at all."""
         for kind, *dormancy, inputs in self.gates.values():
             if kind != "pand" and name in inputs:
                 first = inputs[self.happened(own, inputs).index(False)]
@@ -1376,115 +978,121 @@ class InTurn:
         for i, name in enumerate(self.names):
             if own[i] is None:
                 continue
-            route, stage = own[i]
-            rates = self.parts[name].life[route][1]
-            after = None if stage + 1 == len(rates) else (route, stage + 1)
+            route, left = own[i]
+            after = (route, left - 1) if left > 1 else None
             turned = (*own[:i], after, *own[i + 1 :])
-            pace = self.pace(name, own)
-            yield pace * rates[stage], self.in_order(turned, lost), {}
+            rate = self.pace(name, own) * self.lives[name].rate(own[i])
+            yield rate, self._judged(turned, lost), {}
 
     def occurred(self, gate, state) -> bool:
         own, lost = state
-        return gate not in lost and all(
-            self.happened(own, self.gates[gate][-1])
-        )
+        happened = self.happened(own, self.gates[gate][-1])
+        return gate not in lost and all(happened)
 
 
-def some_dormancy(rng) -> float:
-    """Cold, hot or between them."""
-    return float(rng.choice([0.0, 1.0, rng.uniform()]))
+def some_lives(rng, events):
+    """A life in stages for each of ``events``, and about how long they
+    last; some are dead on arrival, and some never fail."""
+    mean = shared.a_mean(rng)
+    return mean, {
+        event: repairable.a_life(rng, mean * math.exp(rng.uniform(-1, 1)), 3)
+        for event in events
+    }
 
 
-@drawn("every stage of the events' lives followed (chain), then counted")
-def a_tree_with_dynamic_gates(rng):
-    """Two gates drawn from PAND, SPARE (cold, warm or hot) and SEQ, each
-    of two or three events, and two events that a third brings about when
-    it occurs (FDEP), under two gates and the top: the probability by each
-    time of the top event, that it has not occurred, and of every gate."""
-    parts, dynamic = {}, {}
-    for gate in ("first", "second"):
+def a_dynamic_gate(rng, kind, inputs) -> tuple:
+    """A gate of a ``kind``, a SPARE's events cold, hot or between them."""
+    if kind != "spare":
+        return kind, inputs
+    return kind, float(rng.choice([0.0, 1.0, rng.uniform()])), inputs
+
+
+@drawn("every stage of the events' lives followed (chain.Chain)")
+def dynamic_gates(rng):
+    """Two gates drawn from PAND, SPARE and SEQ, each of two or three
+    events, and two events that a third brings about when it occurs (FDEP),
+    under two gates and the top: the probability of the top event, and of
+    every gate, by each time."""
+    dynamic = {}
+    for name in "first", "second":
         kind = str(rng.choice(["pand", "spare", "seq"]))
-        inputs = [f"{gate} {i}" for i in range(int(rng.integers(2, 4)))]
-        more = [some_dormancy(rng)] if kind == "spare" else []
-        dynamic[gate] = (kind, *more, inputs)
-        parts |= {n: Part(rng) for n in inputs}
+        inputs = [f"{name} {i}" for i in range(int(rng.integers(2, 4)))]
+        dynamic[name] = a_dynamic_gate(rng, kind, inputs)
+    events = [e for *_, inputs in dynamic.values() for e in inputs]
+    mean, lives = some_lives(rng, [*events, "x", "y", "supply"])
     static = {
         "left": (str(rng.choice(["or", "and"])), ["first", "x"]),
         "right": (str(rng.choice(["or", "and"])), ["second", "y"]),
         "top": (str(rng.choice(["or", "and"])), ["left", "right"]),
     }
-    parts |= {n: Part(rng) for n in ("x", "y", "supply")}
     tree = FaultTree(
         {**static, **dynamic, "power": ("fdep", "supply", ["x", "y"])},
-        {n: part.spec["reliability"] for n, part in parts.items()},
+        {event: life.model() for event, life in lives.items()},
     )
-    step = max(x.mean for x in parts.values()) * 1e-6
-    steps = np.unique((1e8 * 10 ** rng.uniform(-6, 0, 4)).astype(int) + 1)
-    q, p = {}, {}
-    alone = {n: ("pand", [n]) for n in ("x", "y", "supply")}
-    for gate, (kind, *more, inputs) in {**dynamic, **alone}.items():
-        chain = InTurn(
-            {gate: (kind, *more, inputs)}, {n: parts[n] for n in inputs}
+    step = 1 / 64
+    steps = system_results.late_times(rng, 100 * mean, step, 4)
+    # Each gate by itself, and each event of the static ones, as a gate of
+    # one; then every state of these.
+    alone = {"x itself": ["x"], "y itself": ["y"], "supply": ["supply"]}
+    gates = {name: ("pand", inputs) for name, inputs in alone.items()}
+    p, q = {}, {}
+    for name, gate in (dynamic | gates).items():
+        turns = InTurn(
+            {name: gate}, {event: lives[event] for event in gate[-1]}
         )
-        followed = chain.chain.follow(steps, step)
-        name = f"{gate} itself" if gate in "xy" else gate
-        q[name] = followed.probability(lambda s: chain.occurred(gate, s))
-        p[name] = followed.probability(lambda s: not chain.occurred(gate, s))
-    written = {n: ("or", [f"{n} itself", "supply"]) for n in "xy"} | static
-    counted = {gate: Counted(written, gate, q) for gate in static}
-    t = steps * step
-    yield Answer("FaultTree.ff", tree.ff(t), counted["top"].chance(q, p))
-    yield Answer("FaultTree.sf", tree.sf(t), counted["top"].none(q, p))
-    given = tree.gate_probabilities(t)
+        at = turns.chain.follow(steps, step)
+        q[name] = at.probability(lambda s: turns.occurred(name, s))
+        p[name] = at.probability(lambda s: not turns.occurred(name, s))
+    written = {e: ("or", [f"{e} itself", "supply"]) for e in "xy"} | static
+    whole, t = Tree(written, [*q]), steps * step
+    works, fails = whole.counted("top").chances(p, q)
+    yield Answer(SAID + "sf", lambda: tree.sf(t), works)
+    yield Answer(SAID + "ff", lambda: tree.ff(t), fails)
     yield Answer(
-        "FaultTree.gate_probabilities",
-        [given[gate] for gate in [*dynamic, *static]],
+        SAID + "gate_probabilities",
+        rows([*dynamic, *static], tree.gate_probabilities, t),
         [q[gate] for gate in dynamic]
-        + [counted[gate].chance(q, p) for gate in static],
+        + [whole.counted(gate).chances(p, q)[1] for gate in static],
     )
 
 
-@drawn("every stage of the events' lives followed (chain)")
-def a_tree_whose_dynamic_gates_share_an_event(rng):
+@drawn("every stage of the events' lives followed (chain.Chain)")
+def dynamic_gates_that_share_an_event(rng):
     """A guard that fails before the duty pump, or the duty pump and its
     standby failing, bring the top event about. The gates share the pump,
     so it is simulated: the probability by three times, and the times to
     the top event drawn."""
-    parts = {n: Part(rng) for n in ("guard", "duty", "standby")}
+    mean, lives = some_lives(rng, ["guard", "duty", "standby"])
     gates = {
         "hazard": ("pand", ["guard", "duty"]),
-        "no flow": ("spare", some_dormancy(rng), ["duty", "standby"]),
+        "no flow": a_dynamic_gate(rng, "spare", ["duty", "standby"]),
     }
     tree = FaultTree(
-        {"loss": ("or", list(gates)), **gates},
-        {n: part.spec["reliability"] for n, part in parts.items()},
+        {"loss": ("or", [*gates]), **gates},
+        {event: life.model() for event, life in lives.items()},
     )
-    step = parts["duty"].mean * 1e-3
-    steps = np.array([300, 1000, 3000])
-    chain = InTurn(gates, parts)
-    right = chain.chain.follow(steps, step).probability(
-        lambda s: any(chain.occurred(gate, s) for gate in gates)
+    steps, turns = np.array([300, 1000, 3000]), InTurn(gates, lives)
+    t, size = steps * mean / 1000, 20_000
+    fails = turns.chain.follow(steps, mean / 1000).probability(
+        lambda s: any(turns.occurred(gate, s) for gate in gates)
     )
-    n = 20_000
-    error = np.sqrt(right * (1 - right) / n)
-    seed = int(rng.integers(2**32))
-    t = steps * step
+    error = np.sqrt(fails * (1 - fails) / size)
     yield Answer(
-        "FaultTree.ff",
-        tree.ff(t, method="simulate", mc_samples=n, seed=seed),
-        right,
+        SAID + "ff",
+        lambda: tree.ff(t, method="simulate", mc_samples=size, seed=1),
+        fails,
         standard_error=error,
     )
-    times = tree.random(n, seed=seed)
+    times = functools.cache(lambda: tree.random(size, seed=2))
     yield Answer(
-        "FaultTree.random",
-        np.mean(times[:, None] <= t, axis=0),
-        right,
+        SAID + "random",
+        lambda: [np.mean(times() <= x) for x in t],
+        fails,
         standard_error=error,
     )
 
 
-# -- error factors -----------------------------------------------------------
+# Error factors, and what is made of them.
 
 
 @problem(NASA + "Table 7-1, page 86")
@@ -1492,11 +1100,13 @@ def a_rate_of_a_data_table():
     """A failure rate of 2.55E-05 (the mean), median 6.58E-06, with an
     error factor of 15."""
     yield Answer(
-        "error_factor mean", error_factor(15, median=6.58e-6).mean(), 2.55e-5
+        "error_factor mean",
+        lambda: error_factor(15, median=6.58e-6).mean(),
+        2.55e-5,
     )
     yield Answer(
         "error_factor median",
-        error_factor(15, mean=2.55e-5).qf(0.5),
+        lambda: error_factor(15, mean=2.55e-5).qf(0.5),
         6.58e-6,
     )
 
@@ -1505,22 +1115,49 @@ def a_rate_of_a_data_table():
 def an_error_factor(rng):
     """An error factor from 1.1 to 100 at a level from 0.8 to 0.99, about
     a mean from 1e-9 to 1."""
-    ef = math.exp(rng.uniform(math.log(1.1), math.log(100)))
-    mean = 10 ** rng.uniform(-9, 0)
-    level = rng.uniform(0.8, 0.99)
+    factor = math.exp(rng.uniform(math.log(1.1), math.log(100)))
+    mean, level = 10 ** rng.uniform(-9, 0), rng.uniform(0.8, 0.99)
     with mpmath.workdps(40):
         z = mpmath.sqrt(2) * mpmath.erfinv(2 * mpmath.mpf(level) - 1)
-        sigma = mpmath.log(ef) / z
-        median = mpmath.mpf(mean) * mpmath.exp(-(sigma**2) / 2)
-        at = [median / ef, median, median * ef]
-    given = error_factor(ef, mean=mean, level=level)
+        spread = mpmath.log(factor) / z
+        median = float(mpmath.mpf(mean) * mpmath.exp(-(spread**2) / 2))
     yield Answer(
         "error_factor percentiles",
-        given.qf([1 - level, 0.5, level]),
-        [float(x) for x in at],
+        lambda: error_factor(factor, mean=mean, level=level).qf(
+            [1 - level, 0.5, level]
+        ),
+        [median / factor, median, median * factor],
     )
-    given = error_factor(ef, median=float(median), level=level)
-    yield Answer("error_factor mean", given.mean(), mean)
+    yield Answer(
+        "error_factor mean",
+        lambda: error_factor(factor, median=median, level=level).mean(),
+        mean,
+    )
+
+
+def band(result, ask, at, nominal, mean, draws):
+    """What an uncertainty band says of a value that is ``at(z)`` where the
+    logarithm of what is uncertain is ``z`` standard deviations up."""
+    said = functools.cache(ask)
+    yield Answer(result + " nominal", lambda: said().nominal, nominal)
+    yield Answer(
+        result + " mean",
+        lambda: said().mean,
+        mean,
+        standard_error=lambda _: said().mean_se,
+    )
+    for share in 0.05, 0.5, 0.95:
+        z = ndtri(share if at(1.0) > at(0.0) else 1 - share)
+        slope = (at(z + 1e-5) - at(z - 1e-5)) / 2e-5
+        height = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+        yield Answer(
+            result + " percentile",
+            lambda share=share: said().percentile(100 * share),
+            at(z),
+            standard_error=abs(slope)
+            * math.sqrt(share * (1 - share) / draws)
+            / height,
+        )
 
 
 @problem(
@@ -1532,33 +1169,21 @@ def two_alike_valves():
     """Two valves of one failure probability X, lognormal about 1e-3 with
     an error factor of 3, must both fail: X^2 is lognormal, of twice the
     mu and the sigma."""
-    n = 2**14
+    draws, spread = 2**14, 2 * math.log(3) / ndtri(0.95)
+    median = 1e-6 * math.exp(-(spread**2) / 4)
     tree = FaultTree(
         {"top": ("and", ["one", "two"])},
         {"one": 1e-3, "two": 1e-3},
         uncertainty={("one", "two"): {"p": error_factor(3, mean=1e-3)}},
     )
-    band = tree.top_event_probability_uncertainty(n_draws=n, seed=1)
-    sigma = 2 * math.log(3) / ndtri(0.95)
-    median = 1e-6 * math.exp(-(sigma**2) / 4)
-    name = "FaultTree.top_event_probability_uncertainty"
-    yield Answer(f"{name} nominal", band.nominal, 1e-6)
-    yield Answer(
-        f"{name} mean",
-        band.mean,
-        median * math.exp(sigma**2 / 2),
-        standard_error=band.mean_se,
+    yield from band(
+        SAID + "top_event_probability_uncertainty",
+        lambda: tree.top_event_probability_uncertainty(n_draws=draws, seed=1),
+        lambda z: median * math.exp(spread * z),
+        1e-6,
+        median * math.exp(spread**2 / 2),
+        draws,
     )
-    for q in (0.05, 0.5, 0.95):
-        z = ndtri(q)
-        right = median * math.exp(sigma * z)
-        density = math.exp(-z * z / 2) / math.sqrt(2 * math.pi) / sigma
-        yield Answer(
-            f"{name} percentile",
-            band.percentile(100 * q),
-            right,
-            standard_error=right * math.sqrt(q * (1 - q) / n) / density,
-        )
 
 
 @problem(
@@ -1569,117 +1194,101 @@ def a_rate_with_an_error_factor():
     """Three parts of one failure rate, lognormal of median 1e-4 an hour
     with an error factor of 3, any of which brings the top event about: it
     comes at three times that rate, which every result follows."""
-    n, median, sigma = 2**14, 1e-4, math.log(3) / ndtri(0.95)
-    rate = {"failure_rate": error_factor(3, median=median)}
-    life = surv.Exponential.from_params([median])
+    draws, median, spread = 2**10, 1e-4, math.log(3) / ndtri(0.95)
     tree = FaultTree(
         {"top": ("or", ["a", "b", "c"])},
-        dict.fromkeys("abc", life),
-        uncertainty={("a", "b", "c"): rate},
+        dict.fromkeys("abc", surv.Exponential.from_params([median])),
+        uncertainty={
+            ("a", "b", "c"): {"failure_rate": error_factor(3, median=median)}
+        },
     )
+    hours, how = 5000.0, {"n_draws": draws, "seed": 1}
 
-    def band(name, result, right, slope, mean):
-        """``right`` at a rate, and its slope in the rate's logarithm."""
-        yield Answer(f"{name} nominal", result.nominal, right(median))
-        yield Answer(
-            f"{name} mean", result.mean, mean, standard_error=result.mean_se
-        )
-        for q in (0.05, 0.5, 0.95):
-            z = ndtri(q)
-            at = median * math.exp(math.copysign(sigma, slope(median)) * z)
-            density = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
-            yield Answer(
-                f"{name} percentile",
-                result.percentile(100 * q),
-                right(at),
-                standard_error=abs(slope(at))
-                * sigma
-                * math.sqrt(q * (1 - q) / n)
-                / density,
-            )
+    def survives(z):
+        return math.exp(-3 * median * math.exp(spread * z) * hours)
 
-    how = {"n_draws": n, "seed": 1}
-    hours = 5000.0
     with mpmath.workdps(30):
-        survives = mpmath.quad(
+        mean = mpmath.quad(
             lambda z: mpmath.npdf(z)
-            * mpmath.exp(-3 * hours * median * mpmath.exp(sigma * z)),
+            * mpmath.exp(-3 * hours * median * mpmath.exp(spread * z)),
             range(-12, 13),
         )
     yield from band(
-        "FaultTree.sf_uncertainty",
-        tree.sf_uncertainty(hours, **how),
-        lambda r: math.exp(-3 * r * hours),
-        lambda r: -3 * r * hours * math.exp(-3 * r * hours),
-        float(survives),
+        SAID + "sf_uncertainty",
+        lambda: tree.sf_uncertainty(hours, **how),
+        survives,
+        survives(0.0),
+        float(mean),
+        draws,
     )
     # The rest are a number over the rate.
-    for name, result, over in (
-        ("mean_uncertainty", tree.mean_uncertainty(**how), 1),
-        (
-            "bx_life_uncertainty",
-            tree.bx_life_uncertainty(10, **how),
-            -math.log(0.9),
-        ),
-        (
-            "time_to_reliability_uncertainty",
-            tree.time_to_reliability_uncertainty(0.5, **how),
-            math.log(2),
-        ),
+    for name, given, number in (
+        ("mean", (), 1.0),
+        ("bx_life", (10,), -math.log(0.9)),
+        ("time_to_reliability", (0.5,), math.log(2)),
     ):
+        ask = getattr(tree, name + "_uncertainty")
+        middle = number / (3 * median)
         yield from band(
-            f"FaultTree.{name}",
-            result,
-            lambda r: over / (3 * r),
-            lambda r: -over / (3 * r),
-            over / (3 * median) * math.exp(sigma**2 / 2),
+            SAID + name + "_uncertainty",
+            functools.partial(ask, *given, **how),
+            lambda z, middle=middle: middle * math.exp(-spread * z),
+            middle,
+            middle * math.exp(spread**2 / 2),
+            draws,
         )
 
 
 @drawn("every state counted, with the moments of the lognormals")
 def events_with_error_factors(rng):
-    """A tree of repeated events, two of them on one probability and two
-    on another, each with an error factor: the mean over them."""
-    gates, events = random_tree(rng)
-    tuples = [tuple(events[:2]), tuple(events[2:4])]
-    tuples += [(e,) for e in events[4:]]
+    """A tree of six events, two of them of one probability and two of
+    another, each with an error factor: the mean over them."""
+    tree = a_tree(rng)
+    counted, events = tree.counted("top"), tree.parts
+    alike = [tuple(events[:2]), tuple(events[2:4]), *zip(events[4:])]
     law, given, known = {}, {}, {}
-    for members in tuples:
-        ef = math.exp(rng.uniform(math.log(1.2), math.log(3)))
-        sigma = math.log(ef) / ndtri(0.95)
-        median = math.exp(-7 * sigma) * 10 ** rng.uniform(-2, 0)
-        law[members] = median, sigma
-        given |= {e: median * math.exp(sigma**2 / 2) for e in members}
-        known[members] = {"p": error_factor(ef, median=median)}
-    counted = Counted(gates, "top", events)
+    for some in alike:
+        factor = math.exp(rng.uniform(math.log(1.2), math.log(3)))
+        spread = math.log(factor) / ndtri(0.95)
+        # (Seven standard deviations up it is still a probability.)
+        median = math.exp(-7 * spread) * 10 ** rng.uniform(-2, 0)
+        law[some] = median, spread
+        given |= dict.fromkeys(some, median * math.exp(spread**2 / 2))
+        known[some] = {"p": error_factor(factor, median=median)}
 
-    def together(members, k):
-        """The mean of X^k (1 - X)^(n - k)."""
-        median, sigma = law[members]
+    @functools.cache
+    def mean_of(some, k):
+        """The mean of ``X ** k (1 - X) ** (n - k)``, of the ``n`` alike."""
+        median, spread = map(mpmath.mpf, law[some])
         return mpmath.fsum(
             (-1) ** j
-            * math.comb(len(members) - k, j)
-            * mpmath.mpf(median) ** (k + j)
-            * mpmath.exp((k + j) ** 2 * mpmath.mpf(sigma) ** 2 / 2)
-            for j in range(len(members) - k + 1)
+            * math.comb(len(some) - k, j)
+            * median ** (k + j)
+            * mpmath.exp((k + j) ** 2 * spread**2 / 2)
+            for j in range(len(some) - k + 1)
         )
 
     with mpmath.workdps(40):
-        right = mpmath.fsum(
+        mean = mpmath.fsum(
             mpmath.fprod(
-                together(members, len(state & set(members)))
-                for members in tuples
+                mean_of(some, sum(not up[events.index(e)] for e in some))
+                for some in alike
             )
-            for state in counted.brings
+            for up in counted.up[~counted.works]
         )
-    q = {e: np.float64(x) for e, x in given.items()}
-    p = {e: 1 - x for e, x in q.items()}
-    tree = FaultTree(gates, given, uncertainty=known)
-    band = tree.top_event_probability_uncertainty(
-        n_draws=2**12, seed=int(rng.integers(2**32))
+    asked = tree.given(given, uncertainty=known)
+    said = functools.cache(
+        lambda: asked.top_event_probability_uncertainty(n_draws=2**12, seed=1)
     )
-    name = "FaultTree.top_event_probability_uncertainty"
-    yield Answer(f"{name} nominal", band.nominal, counted.chance(q, p))
+    result = SAID + "top_event_probability_uncertainty "
     yield Answer(
-        f"{name} mean", band.mean, float(right), standard_error=band.mean_se
+        result + "nominal",
+        lambda: said().nominal,
+        counted.chances({e: 1 - q for e, q in given.items()}, given)[1],
+    )
+    yield Answer(
+        result + "mean",
+        lambda: said().mean,
+        float(mean),
+        standard_error=lambda _: said().mean_se,
     )
