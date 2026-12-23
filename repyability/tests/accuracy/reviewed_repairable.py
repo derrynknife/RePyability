@@ -19,11 +19,13 @@ import mpmath
 import numpy as np
 import surpyval as surv
 
-from repyability import NodeState, RepairableRBD
+from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.crews_buffers import Called, Hours
 from repyability.tests.accuracy.parts import (
     Alone,
+    Crewed,
     Diagram,
     Group,
     fixed,
@@ -151,6 +153,51 @@ def units_as_they_are_found(rng):
         drawn_times(rng, 10_000, diagram.step), soon.astype(int)
     )
     yield from shared.compared(diagram, times, long_run=False)
+
+
+@problem(HOW + ", from the state it is found in")
+def every_way_a_unit_is_found():
+    """A unit of a life of three stages, alone: down for 30 hours already in
+    a repair, or for 20 in its replacement; up at 700 hours, 300 past its
+    last date or its last test; put in 200 hours ago, 300 past that test; or
+    down for 30 in the repair of a failure that test found."""
+    life = Stages(((1.0, 3, 3 / 900),))
+    repair = Stages(((1.0, 2, 2 / 60),))
+    takes = Stages(((1.0, 3, 3 / 36),))
+    dates = Unit(life, repair, replaced=(500, takes))
+    tests = Unit(life, repair, tested=(500, 500, steady(1 / 6), 1.0, 1))
+    at_once = Unit(life, tested=(500, 500, None, 1.0, 1))
+    steps = Unit(steady(1 / 900), tested=(500, 500, None, 1.0, 1))
+    alone = Unit(life, repair)
+    ages = dataclasses.replace
+    for part in (
+        Now("a", alone, down_for=30.0),
+        Now("a", dates, down_for=30.0, since=300),
+        Now("a", dates, down_for=20.0, maintained=True, since=300),
+        Now("a", ages(dates, age=700.0), since=300),
+        Now("a", tests, down_for=30.0, since=300),
+        Now("a", ages(tests, age=700.0), since=300),
+        Now("a", ages(tests, age=200.0), since=300),
+        Now("a", ages(at_once, age=700.0), since=300),
+        Now("a", ages(at_once, age=200.0), since=300),
+        Now("a", ages(steps, age=700.0), since=300),
+    ):
+        diagram = Diagram([part], ONE, state={"a": part.state})
+        times = [5, 40, 150, 199, 200, 210, 300, 800, 2000]
+        yield from shared.compared(diagram, times, long_run=False)
+        at = diagram.chain().follow([250], schedule=diagram.schedule(250))
+        run = diagram.rbd().availability(
+            250.0,
+            mc_samples=1_000,
+            seed=1,
+            state=diagram.state,
+            control_variate=False,
+        )
+        yield shared.estimated(
+            SAID + "availability mean_availability",
+            run.mean_availability_interval(),
+            1 - at.count("downtime")[0] / 250,
+        )
 
 
 @problem("closed form: the first unit's chance of reaching each date")
@@ -535,6 +582,76 @@ def what_falls_at_one_instant():
         SAID + "availability mean_availability",
         run.mean_availability,
         100 / 130,
+    )
+
+
+@drawn(HOW + ", from the state each is found in; simulated")
+def simulated_as_they_are_found(rng):
+    """Units as they are found, up at an age or down for some time already,
+    in series, their dates or tests under way, or tested units that a common
+    cause may have failed unseen since: how long they are up, simulated from
+    now on."""
+    if rng.random() < 0.5:
+        diagram = found_in_a_state(rng)
+    else:
+        diagram, _, _ = shared.tested_with_common_causes(rng)
+        while not diagram.state:
+            diagram, _, _ = shared.tested_with_common_causes(rng)
+    line = list(itertools.pairwise(["s", *diagram.units, "t"]))
+    diagram = Diagram(
+        diagram.parts,
+        line,
+        step=diagram.step,
+        options=diagram.options,
+        state=diagram.state,
+    )
+    steps = round(float(rng.uniform(300, 1500)) / diagram.step)
+    at = diagram.chain().follow([steps], diagram.step, diagram.schedule(steps))
+    until = steps * diagram.step
+    run = diagram.rbd().availability(
+        until,
+        mc_samples=600,
+        seed=int(rng.integers(2**31)),
+        state=diagram.state,
+        control_variate=False,
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        1 - at.count("downtime")[0] / until,
+    )
+
+
+@problem("closed form: the first unit's life, given its age or its level")
+def a_unit_of_a_life_of_its_own():
+    """A unit whose own life is known apart from the others', and one whose
+    wear has been measured, each out for 1,000 hours once it fails."""
+    from surpyval.degradation import GammaProcessModel
+
+    t = np.array([5.0, 100.0, 600.0, 999.0])
+
+    def asked(life, state):
+        rbd = RepairableRBD(
+            ONE, {"a": {"reliability": life, "repairability": fixed(1000.0)}}
+        )
+        return lambda: rbd.point_unavailability(t, state={"a": state})
+
+    age, scale, shape = 400.0, 900.0, 1.8
+    own = NodeState(age=age, model=surv.Weibull.from_params([scale, shape]))
+    yield Answer(
+        SAID + "point_unavailability",
+        asked(surv.Weibull.from_params([3000.0, 2.5]), own),
+        -np.expm1((age / scale) ** shape - ((age + t) / scale) ** shape),
+    )
+    # It rises by gamma amounts, of a shape of 0.01 an hour, from 6 to 10.
+    wears = GammaProcessModel(alpha=0.01, beta=1.0, threshold=10.0)
+    yield Answer(
+        SAID + "point_unavailability",
+        asked(wears, NodeState(age=age, level=6.0)),
+        [
+            float(mpmath.gammainc(0.01 * x, 4.0, mpmath.inf, regularized=True))
+            for x in t
+        ],
     )
 
 
@@ -1085,10 +1202,10 @@ def a_warm_pair() -> Diagram:
     "error, is squared 1 on average"
 )
 def what_the_standard_errors_are_worth():
-    """A hundred runs of a hundred simulations each, on seeds of their own: how
+    """Runs of a hundred simulations each, on seeds of their own: how
     far each estimate is from the right answer, in its own standard errors.
     One given ten times too large would never be caught far off."""
-    runs, sims, until, when = 100, 100, 400.0, 200.0
+    runs, sims, until, when = 150, 100, 400.0, 200.0
     rbd = two_pumps()
     fails, both = 1 / 100, 1 / 100 + 1 / 60
     q = fails / both
@@ -1102,6 +1219,10 @@ def what_the_standard_errors_are_worth():
         ),
         (q * -math.expm1(-both * when)) ** 2,
     ]
+    # One unit, of which antithetic draws make the most, up to ``until``.
+    one = RepairableRBD(ONE, {"a": a_component(1 / 260, 1 / 800)})
+    x = (1 / 260 + 1 / 800) * until
+    one_down = 800 / 1060 * (1 + math.expm1(-x) / x)
     repairs = 2 * shared.failures_by(until, fails, 1 / 60)
     plain = {"control_variate": False}
 
@@ -1135,8 +1256,8 @@ def what_the_standard_errors_are_worth():
         ("availability availability_se", 1 - down[1], rbd, plain, at),
         (
             "availability mean_availability_interval antithetic",
-            1 - down[0],
-            rbd,
+            1 - one_down,
+            one,
             {**plain, "antithetic": True},
             lambda run: of(run.mean_availability_interval()),
         ),
@@ -1204,6 +1325,81 @@ def loops() -> list:
     return ["python", "numba"] if ready else ["python"]
 
 
+def one_rule_each():
+    """Systems in each of which one rule of the simulation makes much of
+    the difference: ``(what, the diagram, whether numba's loop takes it)``."""
+    wears = Stages(((1.0, 3, 3 / 200),))
+    dead = dataclasses.replace(wears, at_once=0.4)
+
+    def tested(life, repair, time, found=1.0, full=1):
+        return Unit(life, repair, tested=(100, 100, time, found, full))
+
+    for what, unit in (
+        # One put in at a test, and dead, waits for the next test.
+        ("a unit dead at a test", tested(dead, None, None)),
+        # It does not age while it is tested.
+        ("a long test", tested(wears, steady(1 / 5), steady(1 / 20))),
+        # A failure that a test misses waits for the full one.
+        ("tests that miss", tested(steady(1 / 200), None, None, 0.3, 5)),
+        ("a long replacement", Unit(wears, steady(0.1), (100, wears))),
+    ):
+        yield what, Diagram([Alone("a", unit)], ONE), True
+    rates: Any = {"a": 1 / 40, "b": 1 / 60, "c": 1 / 80}
+    own = tuple((rate, (name,)) for name, rate in rates.items())
+    repairs: Any = {"a": 1 / 20, "b": 1 / 30, "c": 1 / 40}
+
+    def crewed(edges, options, step=1.0, **more):
+        units = Crewed(tuple(rates), own, repairs, 1, rates=rates, **more)
+        return Diagram([units], edges, step=step, options=options)
+
+    # The unit "c", or the other two together.
+    either = [("s", "c"), ("c", "t"), ("s", "a"), ("a", "b"), ("b", "t")]
+    line = list(itertools.pairwise(["s", *rates, "t"]))
+    first = {"a": 2, "b": 1, "c": 0}
+    options: dict = {"repair_crews": 1}
+    yield "one unit first", crewed(either, options, priority=first), True
+    call = options | {"call_out": {"when_waiting": 1}}
+    yield "a crew called out", crewed(line, call, call=1), False
+    # A cause that strikes both does nothing to one that is down.
+    causes = ((0.004, ("a",)), (0.004, ("b",)), (0.006, ("a", "b")))
+    alike: Any = dict.fromkeys("ab", 0.01)
+    units = Crewed(("a", "b"), causes, alike, rates=alike)
+    groups = {"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(0.6))]}
+    edges = repairable.SHAPES["parallel"][1]
+    yield "a common cause", Diagram([units], edges, options=groups), False
+    # Two crews start together as a shift does.
+    fails: Any = dict.fromkeys("abc", 1 / 60)
+    takes: Any = dict.fromkeys("abc", steady(1 / 10))
+    called = Called(fails, takes, 2, hours=Hours(24, ((8, 16),)))
+    shifts = Diagram([called], line, options=called.options(1.0))
+    yield "two crews on shifts", shifts, False
+
+
+@problem(HOW + "; each loop of the simulation by its own standard error")
+def each_rule_of_the_simulation():
+    """One rule of the simulation at a time, in each of its loops, over
+    1,000 hours."""
+    until = 1000
+    for what, diagram, compiled in one_rule_each():
+        at = diagram.chain().follow(
+            [until], diagram.step, diagram.schedule(until)
+        )
+        rbd = diagram.rbd()
+        for loop in loops() if compiled else ["python"]:
+            run = rbd.availability(
+                float(until),
+                mc_samples=20_000 if loop == "numba" else 3_000,
+                seed=1,
+                engine=loop,
+                control_variate=False,
+            )
+            yield shared.estimated(
+                f"{SAID}availability mean_availability {what}, {loop}",
+                run.mean_availability_interval(),
+                1 - at.count("downtime")[0] / until,
+            )
+
+
 @drawn(HOW + "; each loop of the simulation by its own standard error")
 def in_each_loop(rng):
     """A system simulated in each of the simulation's loops: units tested
@@ -1249,7 +1445,8 @@ def in_each_loop(rng):
     steps = round(until / diagram.step)
     at = diagram.chain().follow([steps], diagram.step, diagram.schedule(steps))
     rbd, seed = diagram.rbd(), int(rng.integers(2**31))
-    for loop in loops():
+    # numba's loop takes no common causes.
+    for loop in ["python"] if kind == "causes" else loops():
         run = rbd.availability(
             float(until),
             mc_samples=20_000 if loop == "numba" else 300,
