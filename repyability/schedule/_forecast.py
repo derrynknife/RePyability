@@ -1334,9 +1334,9 @@ class EventsByPeriod(_Plain):
         answer, with ``cost=True``: each period's mean (exact where the
         events are), and its range (5th to 95th percentile) simulated.
         Both are the costs as they fall, not discounted, with a discount
-        too: the present values are ``expected_npv``.
+        too: the present values are ``expected_npv`` and ``present``.
     range : str or None
-        What the cost range is, in words (None with no cost).
+        What the ranges are, in words (None with no cost).
     notes : tuple of str
     discount : float or None
         The yearly discount rate given; None when none was.
@@ -1345,12 +1345,23 @@ class EventsByPeriod(_Plain):
         forecast's start, each cost discounted from when it falls
         ([`expected_cost`][repyability.RepairableRBD.expected_cost] with
         its ``discount_rate``, exact, or in the simulations, whose costs
-        the mean then is). The range is not discounted.
+        the mean then is).
     npv : float or None
         The periods' ``expected_npv`` summed.
     eac : float or None
         The equivalent annual cost: the steady cost a year over the
         forecast worth ``npv``.
+    npv_low, npv_high : numpy.ndarray or None
+        With a discount: each period's cost as a present value, its 5th
+        and 95th percentiles, simulated: in the runs behind ``cost``, each
+        cost discounted from the moment it falls. None, with a note that
+        says why, where the runs cannot be priced so.
+    present : CostByWindow or None
+        Those runs' present values, laid out as ``cost`` is: ``mean`` is
+        ``expected_npv``, and ``total_percentile(95)`` the whole
+        forecast's 95th percentile (the periods' own do not add up to
+        it). Its ``percentile_error`` and ``total_percentile_error`` say
+        how sure they are.
     """
 
     period: str
@@ -1366,6 +1377,9 @@ class EventsByPeriod(_Plain):
     expected_npv: Optional[np.ndarray] = None
     npv: Optional[float] = None
     eac: Optional[float] = None
+    npv_low: Optional[np.ndarray] = None
+    npv_high: Optional[np.ndarray] = None
+    present: Any = None
 
     def __repr__(self) -> str:
         return (
@@ -1448,7 +1462,9 @@ def events_by_period(
         days, which
         [`expected_cost`][repyability.RepairableRBD.expected_cost] takes
         as its ``discount_rate``; the simulations' costs are discounted
-        from when each falls. By default None: no present values.
+        from when each falls. The range of each period's present value
+        (``npv_low``, ``npv_high``), and of the whole forecast's
+        (``present``), is simulated. By default None: no present values.
     escalation : float, optional
         With ``discount``, the effective yearly rate every cost
         escalates at from its price today (0.03 for 3% a year): the
@@ -1550,31 +1566,29 @@ def events_by_period(
             else f"Each period's mean cost is exact; its range "
             f"({RANGE_WORDS}) is simulated."
         )
-    expected_npv = npv = eac = None
+    expected_npv = npv = eac = npv_low = npv_high = present = None
     if discount is not None:
-        rate = _discount.per_unit(discount, UNITS[unit])
-        if simulated:
-            present = _simulated_present(
-                rbd, ends, rate, state, mc_samples, seed
-            )
-        elif rate >= 0.0:
-            present = rbd.expected_cost(ends, state=state, discount_rate=rate)
-        else:
-            # Costs escalating faster than the discount: a rate below 0,
-            # valid over the forecast's window.
-            from repyability.rbd import _windows
+        from repyability.rbd import _window_report
 
-            present = _windows._discounted_cost(
-                rbd, ends, rate, None, None, "p", state, None
+        rate = _discount.per_unit(discount, UNITS[unit])
+        unspread = _unspread(rbd)
+        runs = None
+        if simulated or unspread is None:
+            runs = _present_by_run(rbd, ends, rate, state, mc_samples, seed)
+        if simulated:
+            assert runs is not None
+            expected_npv = runs.mean(axis=1)
+        else:
+            expected_npv = _expected_present(rbd, ends, rate, state)
+        npv = float(np.sum(expected_npv))
+        if unspread is not None:
+            notes.append(f"No range of the present values: {unspread}")
+        else:
+            assert runs is not None
+            present = _window_report.of_runs(
+                ends, runs, expected_npv, RANGE_LEVELS
             )
-        running = np.atleast_1d(
-            np.asarray(
-                present if isinstance(present, np.ndarray) else present.mean,
-                float,
-            )
-        )
-        expected_npv = np.diff(running, prepend=0.0)
-        npv = float(running[-1])
+            npv_low, npv_high = present.percentiles.T
         eac = _discount.equivalent_annual(
             npv, discount, float(seconds[-1]) / _YEAR_SECONDS
         )
@@ -1586,6 +1600,13 @@ def events_by_period(
             + "); cost (its mean and range) is not discounted, and an "
             "acquisition cost is not in the periods."
         )
+        if present is not None:
+            notes.append(
+                f"npv_low and npv_high ({RANGE_WORDS}) are simulated: in "
+                "the runs behind the cost's range, each cost discounted "
+                "from when it falls. present has the runs, for the whole "
+                "forecast's range."
+            )
     notes.append(
         "The diagram's clock is calendar time from the forecast's start; "
         "running hours reach it through each block's duty plan."
@@ -1613,6 +1634,9 @@ def events_by_period(
         expected_npv=expected_npv,
         npv=npv,
         eac=eac,
+        npv_low=npv_low,
+        npv_high=npv_high,
+        present=present,
     )
 
 
@@ -1715,37 +1739,77 @@ def _history_events(rbd, ends, state, mc_samples, seed):
     )
 
 
-def _simulated_present(rbd, ends, rate, state, mc_samples, seed):
-    """The expected cost from the start to each end as a present value,
-    each cost discounted from when it falls in the simulations (the
-    histories ``npv_distribution`` prices, by seed). The costs are those
+def _expected_present(rbd, ends, rate, state) -> np.ndarray:
+    """Each period's expected cost as a present value, exact."""
+    if rate >= 0.0:
+        running = rbd.expected_cost(ends, state=state, discount_rate=rate).mean
+    else:
+        # Costs escalating faster than the discount: a rate below 0, valid
+        # over the forecast's window.
+        from repyability.rbd import _windows
+
+        running = _windows._discounted_cost(
+            rbd, ends, rate, None, None, "p", state, None
+        ).mean
+    running = np.atleast_1d(np.asarray(running, dtype=float))
+    return np.diff(running, prepend=0.0)
+
+
+def _unspread(rbd) -> Optional[str]:
+    """Why the runs' present values are not the spread of the diagram's, or
+    None if they are."""
+    from repyability.rbd import _nested_costs, _npv_runs
+
+    refused = _npv_runs.refusal(rbd, events=True)
+    if refused is not None:
+        return refused[0]
+    drawn = _npv_runs.priced_at_mean(rbd)
+    if drawn:
+        return (
+            f"component {drawn[0]!r} has a cost drawn from a distribution, "
+            "which the runs price at its mean: their spread would leave out "
+            "the cost's own."
+        )
+    for node, nested in _nested_costs.priced(rbd):
+        why = _unspread(nested)
+        if why is not None:
+            return f"in the nested RBD at node {node!r}, {why}"
+    return None
+
+
+def _present_by_run(rbd, ends, rate, state, mc_samples, seed) -> np.ndarray:
+    """What each simulated run costs in each period (periods by runs) as a
+    present value, each cost discounted from when it falls (the histories
+    ``npv_distribution`` prices, by seed). The costs are those
     ``expected_cost`` has: what values a unit over its whole life (its
     purchase, its salvage, an escalation or a retirement of its own) is no
     period's."""
     from repyability.rbd import _npv, _npv_runs, _runs
 
-    _npv_runs._require_priceable(rbd)
+    _npv_runs._require_priceable(rbd, events=True)
     # As many runs as the costs beside them are the means of.
     n = _runs.cost_samples(mc_samples)
     money = _npv.Money.net(rbd, rate)
-    each = np.zeros(ends.size)
+    each = np.zeros((ends.size, n))
     for first in range(0, n, _npv_runs._CHUNK):
+        size = min(_npv_runs._CHUNK, n - first)
         ledger, _ = _npv_runs.priced_chunk(
             rbd,
             float(ends[-1]),
             ends,
             money,
-            min(_npv_runs._CHUNK, n - first),
+            size,
             seed,
             "auto",
             first,
             state,
             run=n,
+            events=True,
         )
         for (k, category, _), (present, _) in ledger.cells.items():
             if category != "salvage":
-                each[k] += float(np.sum(present))
-    return np.cumsum(each / n)
+                each[k, first : first + size] += present
+    return each
 
 
 # ---------------------------------------------------------- shuts on dates

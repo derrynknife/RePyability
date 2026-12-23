@@ -1501,9 +1501,39 @@ too: the diagram's clock is calendar time, so the yearly rate is one
 continuous rate on it, which `RepairableRBD.expected_cost(discount_rate=)`
 takes.
 
+The present values' range is simulated, in the runs behind the costs'
+range, with each cost discounted from when it falls in the run: `npv_low`
+and `npv_high` are each period's 5th and 95th percentiles, and `present`
+has the runs, for the whole forecast's. Take two pumps in series that each
+fail once in ten years, at $12,000 a failure:
+
+```python
+pump = {"reliability": surv.Exponential.from_params([0.1]),
+        "repairability": "instant", "replace_cost": 12_000.0}
+line = RepairableRBD([("s", "a"), ("a", "b"), ("b", "t")],
+                     {"a": pump, "b": pump})
+budget = events_by_period(line, year, "quarter", unit="years",
+                          cost=True, discount=0.07, seed=1)
+round(budget.npv, 2)                       # -> 2319.07
+budget.cost.total_percentile(95)           # -> 12000.0
+high = budget.present.total_percentile(95)
+error = budget.present.total_percentile_error(95)
+abs(high - 11_839.96) < 4 * error          # -> True
+```
+
+The year has no failure with a chance of 81.9%, and two or more with
+1.75%, so one year in twenty costs more than one early failure: $11,840 as
+a present value, worked out by hand, where the simulation gives $11,828
+with a standard error of $9. The periods' percentiles do not add up to the
+forecast's: here each quarter's 95th percentile is $0, as 95.1% of
+quarters see no failure.
+
 A diagram the exact methods refuse, such as one with a unit whose services
 restore it only partly, has its events, mean costs and present values from
-the simulations instead, and `notes` says so.
+the simulations instead, and `notes` says so. Where the runs do not have
+the whole spread of the costs (a cost given as a distribution, which they
+take the mean of, or a call-out crew's fee), there is no range of the
+present values, and a note says why.
 
 ### Shuts on dates
 

@@ -129,6 +129,7 @@ another site's calendar with other plans.
 | UC-93 | The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar: when do they meet? | **Built**: `Package(every=Usage(...), also=Recurrence...)`, `Strategy.visits(usage=)` |
 | UC-94 | What does the strategy cost, and how long is the asset out of use, against each package on its own, month by month? | **Built**: `StrategyVisits.totals`, `separate`, `packages`, `by_period` |
 | UC-95 | Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss? | **Built**: `Strategy.alignment` |
+| UC-124 | What present value will the line's costs stay under in 95 years of 100, quarter by quarter and over the year? | **Built**: `events_by_period(cost=True, discount=)`'s `npv_low`, `npv_high` and `present` |
 
 ## Use cases
 
@@ -1389,6 +1390,69 @@ in `test_schedule_forecast.py`.
   `test_a_policy_as_a_present_value`,
   `test_a_part_with_no_cost_has_no_present_value`,
   `test_a_forecast_short_of_the_tolerance_says_so`.
+
+### UC-124: "What present value will the line's costs stay under, 95 times in 100?"
+
+- **Status:** built: `events_by_period(..., cost=True, discount=,
+  mc_samples=, seed=)` gives `npv_low` and `npv_high` by period, and
+  `present`, the runs' present values (a `CostByWindow`:
+  `present.total_percentile(95)` for the whole forecast).
+- **Who asks:** the planner of UC-39 and UC-84, whose budget is for a
+  line and not for one part. The expected present value of each period
+  is exact, but the range beside it was only of the costs on the day
+  they fall.
+- **What they know:** the line's diagram, each unit's life, repairs,
+  tasks and prices, the calendar the forecast covers, and the yearly
+  rate.
+- **What they want back:** for each period and for the whole forecast,
+  the present value that 5% of outcomes stay under and that 5% go over.
+- **The answer, by hand:** two pumps in series, each failing once in ten
+  years on average (exponential), $12,000 a failure, put right at once;
+  2027 (365 days, 0.99932 years) at 7%. The line has no failure with
+  chance `exp(-0.2 × 0.99932)` = **81.884%**, one with **16.366%** and
+  two or more with **1.750%**. Two failures are worth at least
+  $24,000 × 1.07^(-0.99932) = $22,430.95, more than any one, so the 95th
+  percentile is one failure at the time `t` before which a single failure
+  has the chance 5% − 1.750% = **3.250%**: a failure is as likely at any
+  time of the year, so `t` = 0.0325 / (0.2 × 0.81884) = **0.19845
+  years**, day 72.48: $12,000 × 1.07^(-0.19845) = **$11,839.96**. The 5th
+  is $0, the mean $2,319.07, and the undiscounted 95th percentile
+  $12,000. A quarter has a failure with a chance of 4.9%, so each
+  quarter's range is $0 to $0.
+- **How it is solved:** simulated, in the runs behind `cost`'s ranges
+  (`mc_samples`, `seed`): the same histories, priced by
+  `npv_distribution`'s pricing (`_npv_runs.priced_chunk`), each cost
+  discounted from when it falls in its run and put into its period. The
+  mean of each period (`expected_npv`) stays the exact one.
+- **Decisions (defaults):**
+  - **The events the loop counted price what a history does not show.** A
+    unit's failure in a standby group, a task or a test in no time, the
+    test that finds a hidden failure: none changes a history of up and
+    down, so `npv_distribution` refuses them. The loop counts each with
+    its time (`Counted`), and they are charged there
+    (`_npv_runs.at_events`). `npv_distribution` itself is as it was.
+  - **No range rather than a wrong one.** Where the runs do not have the
+    costs' whole spread, `npv_low`, `npv_high` and `present` are None and
+    a note says why: a cost drawn from a distribution (the runs take its
+    mean), a call-out crew's fee, a set-up cost, a calendar policy's
+    prices, a replacement at every so many failures or tasks.
+  - **A percentile has a standard error** (`CostByWindow.percentile_error`,
+    `total_percentile_error`), from the runs beside it.
+  - What an owner's salvage or retirement brings in stays out of the
+    periods, as it is out of `cost` and `expected_npv`.
+- **Checks** (`test_schedule_system_ranges.py`): the hand example within
+  four standard errors ($11,827.62 with seed 1, $9.20 the standard
+  error); a line of three units against the exact distribution of a
+  discounted sum of random failures (its transform inverted), the 5th,
+  50th and 95th percentiles, by year and over two; on eight of the
+  catalogue's diagrams, run by run, the present values at no discount are
+  the costs, and at 60% a year lie between the costs discounted from the
+  period's start and from its end; tasks on dates with no failures, the
+  range at the sum itself.
+- **Learned:** every diagram of the catalogue whose range is given has
+  its runs' present values at no discount equal to its runs' costs, to
+  rounding. That comparison is the one to repeat when a new kind of cost
+  is added.
 
 ### UC-84: "What are the 5th and 95th percentiles of the wear ring's costs as present values?"
 
@@ -2952,10 +3016,7 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   is valued over the forecast's window only, and refused for ever,
   saying so. Built only if a use case asks: a test's long run
   on one even interval is `failure_finding`'s.
-- **Discounted ranges of a system.** A part has its present values'
-  ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
-  percentiles stay undiscounted, the diagram's discounted spread being
-  `npv_distribution`'s. Built only if a use case asks.
+- ~~Discounted ranges of a system~~: built (UC-124).
 - ~~`failure_finding_window` with a test's coverage and duration~~:
   built (UC-125 of the maintenance README, and UC-126 for the long run).
 - ~~Exact values on a duty plan that changes, with time taken~~
