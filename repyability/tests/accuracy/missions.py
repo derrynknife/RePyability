@@ -208,6 +208,7 @@ def compared(rng, mission: Mission, given: PhasedMission):
     )
     if fails < 1e-12:
         return
+    yield in_one(mission, given, t)
     yield Answer(SAID + "df", lambda: t * given.df(t), t * mission.density(t))
     if ends:
         yield Answer(
@@ -225,6 +226,42 @@ def compared(rng, mission: Mission, given: PhasedMission):
         SAID + "bx_life",
         lambda: given.bx_life(100 * shares),
         [mission.failed_by(share) for share in shares],
+    )
+
+
+def in_one(mission: Mission, given: PhasedMission, t) -> Answer:
+    """What a mission's summary says of its success and of each phase."""
+    failing = mission.failing()
+    fails, left = failing.sum(), 1 - np.cumsum(np.r_[0, failing])
+    # A phase that hardly any reach is not asked for.
+    some = left[:-1] > 1e-9
+
+    def said():
+        found = given.summary(t)
+        return np.r_[
+            found.reliability,
+            found.unreliability,
+            found.reliability_over_time,
+            np.array(
+                [
+                    (
+                        phase.failure_probability,
+                        phase.share,
+                        phase.conditional_failure,
+                        phase.reliability_at_end,
+                    )
+                    for phase in found.phases
+                ]
+            )[some].ravel(),
+        ]
+
+    each = [failing, failing / fails, failing / left[:-1], left[1:]]
+    return Answer(
+        SAID + "summary",
+        said,
+        np.r_[
+            left[-1], fails, mission.works(t), np.array(each).T[some].ravel()
+        ],
     )
 
 
@@ -345,7 +382,17 @@ def two_units():
 def phases(rng):
     """Up to five phases, each with a diagram of its own."""
     plan = a_plan(rng)
-    yield from compared(rng, plan.mission(), plan.given())
+    mission, given = plan.mission(), plan.given()
+    yield from compared(rng, mission, given)
+    names = [phase.name for phase in mission.phases]
+    cuts = {
+        frozenset((part, names[j]) for part, j in cut) for cut in mission.cuts
+    }
+    yield Answer(
+        SAID + "minimal_cut_sets",
+        lambda: float({*given.minimal_cut_sets()} == cuts),
+        1.0,
+    )
 
 
 def measures(mission: Mission, given: PhasedMission):
@@ -748,11 +795,17 @@ def importances_set(rng):
 def common_causes(rng):
     """Parts that causes they share fail together: a share of their own
     rate of failing, or shocks from outside."""
+    size = int(rng.integers(2, 4))
+
+    def ways(plan):
+        """In how many ways the parts and the causes they share can fail."""
+        count = len(plan.lives) + 2**size - size - 1
+        return (len(plan.lasting) + 1) ** count
+
     plan = a_plan(rng, most=4, chances=0.0)
-    while len(plan.lives) < 2 or len(plan.lasting) > 3:
+    while len(plan.lives) < size or ways(plan) > 7_000:
         plan = a_plan(rng, most=4, chances=0.0)
     names = list(plan.lives)
-    size = int(rng.integers(2, min(3, len(names)) + 1))
     members = [str(m) for m in rng.choice(names, size, replace=False)]
     every = [
         some
@@ -1418,6 +1471,51 @@ def a_kit():
     ):
         right = right[::-1] if name.endswith("distribution") else [right]
         yield Answer(CAMPAIGN + name, np.ravel(value), right)
+
+
+@problem("the hours that each unit has run, added up by hand")
+def handed_on():
+    """The state that a leg hands to the next, from what failed in it."""
+    unit = surv.Weibull.from_params([900.0, 1.8])
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+    )
+    legs = [
+        Leg("out", PhasedMission([("run", 6.0, pair)]), count=3, spares=False),
+        Leg("away", PhasedMission([("run", 3.0, pair)]), count=60, every=24.0),
+        Leg("season", pair, duration=2000.0, duty=0.25, spares=False),
+    ]
+    campaign = Campaign(
+        legs,
+        {"one": {"a": 300.0}, "two": {"a": 1200.0, "b": 50.0}},
+        stock={"pump": 2},
+        parts={"a": "pump", "b": "pump"},
+    )
+    # The second's "a" fails on the way out, 7.5 hours in, and is swapped on
+    # arrival. Its next unit fails 4 hours in, in the second flight, and is
+    # swapped after it with the last spare; the first's "b" fails last.
+    out = campaign.hand_off("out", failed={"two": {"a": 7.5}})
+    failed = {"two": {"a": 4.0}, "one": {"b": 100.0}}
+    away = campaign.hand_off("away", failed=failed, state=out)
+    season = campaign.hand_off("season", failed={}, state=away)
+    for state, ages, alive, left, clock in (
+        (out, [318, 18, 1207.5, 68], [1, 1, 0, 1], 2, [18, 18]),
+        (away, [498, 118, 174, 248], [1, 0, 1, 1], 0, [198, 1458]),
+        (season, [998, 118, 674, 748], [1, 0, 1, 1], 0, [698, 3458]),
+    ):
+        units = [state.members[m][c] for m in ("one", "two") for c in "ab"]
+        yield Answer(
+            CAMPAIGN + "hand_off",
+            [
+                *(unit.age for unit in units),
+                *(float(unit.alive) for unit in units),
+                state.stock["pump"],
+                state.operated,
+                state.elapsed,
+            ],
+            [*ages, *alive, left, *clock],
+        )
 
 
 @drawn(HOW)

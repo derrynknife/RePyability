@@ -326,8 +326,23 @@ def repaired(rng):
     """Links and nodes that are repaired: the first two of lives and repairs
     of any shapes, the others' exponential."""
     system = some_units(rng, a_network(rng, most=5), 2)
-    yield from over_time(
-        system, repairable.drawn_times(rng, 20_000, system.step)[1:]
+    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    yield from over_time(system, steps)
+    # Played out over its first few lives.
+    size, network = 300, system.network()
+    steps = np.array([int(3_000 / system.step)])
+    down = system.chain().follow(steps, system.step).count("downtime")[0]
+    played = functools.cache(
+        lambda: network.availability(3_000.0, mc_samples=size, seed=1)
+    )
+    yield Answer(
+        SAID + "availability",
+        lambda: played().sample_mean_availability,
+        1 - down / 3_000,
+        standard_error=lambda _: max(
+            np.std(played().uptimes / 3_000.0) / math.sqrt(size),
+            down / 3_000 / math.sqrt(size),
+        ),
     )
 
 

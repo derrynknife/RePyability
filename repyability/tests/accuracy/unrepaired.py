@@ -682,17 +682,28 @@ def area(f, marks, ends=False, tolerance=1e-9):
     before = total(1.0)
     for each in (0.5, 0.25, 0.125, 0.0625, 0.03125):
         after = total(each)
-        if np.all(np.abs(after - before) <= tolerance * np.abs(after)):
+        # Those that are next to nothing beside the others are left at that.
+        most = np.max(np.abs(after))
+        near = tolerance * np.maximum(np.abs(after), 1e-6 * most)
+        if np.all(np.abs(after - before) <= near):
             return after
         before = after
     raise ArithmeticError("The right answer's integral did not settle.")
 
 
+def _scale(life) -> float:
+    """A life's mean, or the longest of those of a system's parts."""
+    return life.longest if isinstance(life, System) else life.mean
+
+
 def pieces(*lives) -> List[float]:
     """The times that ``lives`` are smooth between: from 0, where the
     failures of each can begin, and to when all but 1e-18 have been."""
-    end = max(life.mean for life in lives) or 1.0
-    while any(life.lasts(end) - life.never > 1e-18 for life in lives):
+    end = max(_scale(life) for life in lives) or 1.0
+    while any(
+        life.lasts(end) - life.never > 1e-18 + 1e-15 * life.never
+        for life in lives
+    ):
         end *= 2
     return sorted({0.0, *(at for life in lives for at in life.bends), end})
 
@@ -705,7 +716,7 @@ class System:
         self.diagram, self.lives = diagram, lives
         self.parts = diagram.parts
         self.counted = Counted(diagram.parts, diagram.works)
-        self.longest = max(life.mean for life in lives.values())
+        self.longest = max(_scale(life) for life in lives.values())
 
     def at(self, t) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
         """Each part's chances of working at ``t`` and of having failed."""

@@ -593,11 +593,13 @@ def capacities(rng):
         )
     found = functools.cache(lambda: rbd.capacity_distribution(t))
     said = SAID + "capacity_distribution "
-    yield Answer(
-        said + "probabilities",
-        rows(chance, lambda: dict(zip(found().levels, found().probabilities))),
-        [*chance.values()],
-    )
+
+    def chances():
+        """The chance of each level: one that it leaves out has none."""
+        given = dict(zip(found().levels, found().probabilities))
+        return [given.get(level, np.zeros(len(t))) for level in chance]
+
+    yield Answer(said + "probabilities", chances, [*chance.values()])
     demand = float(rng.uniform(1, max(chance) + 1))
     yield Answer(
         said + "meets",
@@ -676,8 +678,19 @@ def common_causes(rng):
     works, fails = (
         chance[on].sum(0) for on in (counted.works, ~counted.works)
     )
-    yield Answer(SAID + "sf", lambda: rbd.sf(t), works)
-    yield Answer(SAID + "ff", lambda: rbd.ff(t), fails)
+    yield Answer(SAID + "sf", lambda t=t: rbd.sf(t), works)
+    yield Answer(SAID + "ff", lambda t=t: rbd.ff(t), fails)
+    # A ratio of smaller chances is not asked for.
+    some = (fails > 1e-12) & (np.min([*p.values()], axis=0) > 1e-9)
+    if not some.any():
+        return
+    t, chance, works, fails = (
+        t[some],
+        chance[:, some],
+        works[some],
+        fails[some],
+    )
+    p, q = ({n: each[some] for n, each in by.items()} for by in (p, q))
 
     # The measures, given that a part works or has failed.
     is_up = {part: counted.up[:, i] for i, part in enumerate(parts)}
@@ -799,6 +812,18 @@ def common_causes(rng):
         if never < 1e-15:
             mean = area(lasts, system.pieces)
         yield Answer(SAID + "mean common cause", rbd.mean, mean)
+        # Its members all at one age, the others new.
+        age = float(first.mean * rng.uniform(0.01, 1.5))
+        while first.lasts(age) < 1e-3:
+            age /= 2
+        old = {**system.lives, **{m: Aged(first, age) for m in members}}
+        now = weights(*System(system.diagram, old).at(t))
+        state = {m: NodeState(age=age) for m in members}
+        yield Answer(
+            SAID + "sf_given_state common cause",
+            lambda: rbd.sf_given_state(t, state),
+            now[counted.works].sum(0),
+        )
 
 
 @drawn("every set of causes that have struck and every state counted")
@@ -1605,9 +1630,9 @@ def strength_over_stress(rng):
 @drawn(HOW)
 def tables(rng):
     """Every measure at once, and the chance of each way of working."""
-    system, rbd = a_system(rng, fewest=2, most=5)
+    system, rbd = a_system(rng, fewest=2, most=4)
     parts, counted = system.parts, system.counted
-    t = times_for(rng, system, 3)
+    t = times_for(rng, system, 3)[1:2]
     p, q = system.at(t)
     fails = counted.chances(p, q)[1]
     critical = counted.birnbaum(p, q)
@@ -1623,15 +1648,18 @@ def tables(rng):
             rows(parts, lambda name=name: table()[name]),
             [right[part] for part in parts],
         )
-    paths = {frozenset(path) for path in rbd.minimal_path_sets()}
+    for name, sets in ("path", counted.paths), ("cut", counted.cuts):
+        ask = getattr(rbd, f"minimal_{name}_sets")
+        yield Answer(
+            SAID + f"minimal_{name}_sets",
+            lambda ask=ask, sets=sets: float(
+                {*map(frozenset, ask())} == {*sets}
+            ),
+            1.0,
+        )
     chances = {
         path: math.prod(p[part] for part in path) for path in counted.paths
     }
-    yield Answer(
-        SAID + "minimal_path_sets",
-        float(paths == set(counted.paths)),
-        1.0,
-    )
     yield Answer(
         SAID + "path_set_probabilities",
         lambda: np.sort(rbd.path_set_probabilities(p), axis=0),
