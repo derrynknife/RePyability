@@ -6308,6 +6308,9 @@ coarsest grid's refusal.
     delay is over, by the event a job that waited for its spare already
     had. The crews' chain has no place for it, so such a diagram is
     simulated.
+  - *Down at the start*, just failed or as it did not start, the component
+    has its whole delay ahead of it and holds no crew yet, so more may be
+    down than there are crews: each asks for one as its delay ends.
 - **Decisions (defaults):**
   - *An input of the component's*, not of the crew's: it is what this
     component's repairs wait for, whoever does them.
@@ -6315,8 +6318,10 @@ coarsest grid's refusal.
     there; time it does lose is part of its `"duration"`.
   - *The spare first, then the delay, then the crew*, for a component with
     a shelf of spares too.
-  - *Refused:* a delay that may never end or that is a probability, and one
-    with no density that is not a fixed time (a non-parametric estimate).
+  - *Refused:* down for a while at the start before a limited crew, which
+    does not say whether it waits, asks or is being mended; a delay that may
+    never end or that is a probability; and one with no density that is not
+    a fixed time (a non-parametric estimate).
 - **Checks** (`test_repair_delay.py`, and
   `tests/accuracy/availability_kinds.py`): the sum's distribution against
   closed forms (two exponentials to 1 in 10^9, two gammas, shares with no

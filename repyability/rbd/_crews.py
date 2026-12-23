@@ -201,19 +201,23 @@ def check(rbd) -> None:
 def check_state(rbd, node, state) -> None:
     """Refuse component ``node`` in a repair or maintenance under way at
     the start (``state``, down for a while) whose crew has a delay or
-    working hours: how much of the work is done is not said."""
+    working hours, or that waits out a delay of its own before it asks for
+    one: how much of the work is done is not said."""
     if node not in _crew_served(rbd) or not state.down_for:
         return
     if rbd.crew_hours is not None:
         what = "working hours (crew_hours)"
     elif rbd.crew_delay is not None and not state.maintenance:
         what = "a delay before work starts (crew_delay)"
+    elif _delays_crews(rbd, node) and not state.maintenance:
+        what = "a delay before it asks for a crew (repair_delay)"
     else:
         return
     raise NotImplementedError(
         f"Component {node!r} has been down for {state.down_for:g}, and with "
         f"{what} that does not say how much of the work is done: leave its "
-        "down_for at 0 (its crew is then called now), or leave it out (new)."
+        "down_for at 0 (its repair is then just begun), or leave it out "
+        "(new)."
     )
 
 
