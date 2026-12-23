@@ -321,6 +321,67 @@ def votes(rng):
 
 
 @drawn("a chain of every state of the channels (chain.py)")
+def repairs_that_outlast_the_tests(rng):
+    """A vote of one to three channels alike with causes they share, tested
+    every month to every year and repaired in a week to a year, so that a
+    repair may outlast several tests: in the long run, and from new over
+    one to five years."""
+    n = int(rng.integers(1, 4))
+    k = int(rng.integers(1, n + 1))
+    undetected, detected = drawn_rates(rng, 2, most=1.0)
+    revealed, found = np.exp(rng.uniform(np.log(168.0), np.log(YEAR), 2))
+    beta, beta_detected = rng.uniform(0, 0.3, 2)
+    every = int(rng.choice([1, 3, 6, 12]))
+    unit = SafetyChannel(
+        undetected,
+        detected,
+        repair=revealed,
+        undetected_repair=found,
+        proof_test_interval=every * MONTH,
+    )
+    function = SafetyFunction(
+        dict.fromkeys(range(n), unit),
+        k,
+        beta=beta,
+        beta_detected=beta_detected,
+    )
+    if n == 1:
+        beta = beta_detected = 0.0
+    hidden, seen = range(0, 2 * n, 2), range(1, 2 * n, 2)
+    tests = proof_tested(hidden)
+    chain = followed(
+        [
+            Part("DU", (1.0 - beta) * undetected, found, True),
+            Part("DD", (1.0 - beta_detected) * detected, revealed),
+        ]
+        * n,
+        lambda up: sum(map(all, zip(up[::2], up[1::2]))) >= k,
+        [(hidden, beta * undetected), (seen, beta_detected * detected)],
+        tests["tasks"],
+        in_channels(2),
+    )
+    right = chain.long_run(every * MONTH, 1, tests["schedule"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    count = int(rng.integers(1, 6)) * 12 // every
+    hours = count * every * MONTH
+    right = chain.follow(
+        [count], every * MONTH, [(i, "proof") for i in range(1, count)]
+    )
+    events = function.dangerous.expected_events(hours)
+    yield Answer(
+        "RepairableRBD.mission_unavailability",
+        function.dangerous.mission_unavailability(hours),
+        right.count("down")[0] / hours,
+    )
+    yield Answer(
+        "RepairableRBD.expected_events system_failures",
+        events.system_failures,
+        right.count("failures")[0],
+    )
+
+
+@drawn("a chain of every state of the channels (chain.py)")
 def tested_apart(rng):
     """Two channels that differ, voted 1oo2 or 2oo2, each with its own
     rates and repairs, and tested at its own times."""
