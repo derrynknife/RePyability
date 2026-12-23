@@ -32,6 +32,7 @@ FAMILIES = (
     "networks",
     "nonrepairable",
     "other_lives",
+    "paths_and_levers",
     "plan_choices",
     "programmes",
     "repairable",
