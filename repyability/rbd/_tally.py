@@ -1784,8 +1784,11 @@ class _CapacityTrace:
             for node, up in status.items()
             if not up and node not in markov
         }
-        # Each Markov component's state, as part of the key.
-        self.down.update(_InState(node, k) for node, k in states.items())
+        # The state of each Markov component that has a capacity in each, as
+        # part of the key.
+        self.down.update(
+            _InState(node, k) for node, k in states.items() if node in markov
+        )
         # The time of each change and the components down after it, from
         # the start.
         self.records: list = [(0.0, frozenset(self.down))]

@@ -749,3 +749,15 @@ def test_the_simulation_does_not_follow_a_life_s_states():
     rbd = repaired(wearing(), E([0.4]))
     with pytest.raises(NotImplementedError, match="Give\\s+them a capacity"):
         rbd.availability(10.0, mc_samples=5, seed=1)
+
+
+def test_one_with_no_capacities_is_simulated_in_a_diagram_that_has_them():
+    # In series with a line of 80, which it alone takes down.
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": pump(), "b": {**unit(), "reliability": E([1e-12])}},
+        capacity={"b": 80.0},
+    )
+    run = rbd.availability(200.0, mc_samples=50, seed=4, engine="python")
+    assert set(run.capacity_time) == {0.0, 80.0}
+    assert run.capacity_time[80.0] == pytest.approx(run.node_uptime["a"])
