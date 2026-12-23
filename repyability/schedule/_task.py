@@ -15,7 +15,11 @@ after it. Then:
   its own dates; its next is the first after the task was done.
 
 ``resets=`` overrides the default for every limit, and the result says
-which applied.
+which applied: ``"window"`` and ``"due"`` choose between the two each time, by
+where the work was done in its window (``_windows``).
+
+``_Clock`` is a task's due points one after another, told when each was done:
+the one clock of tasks and of packages (``_packages``).
 """
 
 from __future__ import annotations
