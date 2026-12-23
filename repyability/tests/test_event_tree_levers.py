@@ -296,6 +296,76 @@ def test_a_life_with_a_median_of_about_one_unit_of_time(mu):
     )
 
 
+def still_down(t, failing, lasting, ends):
+    """The integral over the first failures before ``t``, ``failing(u)`` at
+    ``u``, of ``lasting(s)`` at what has passed since."""
+    return float(mp.quad(lambda s: failing(t - s) * lasting(s), [0, *ends, t]))
+
+
+def test_a_slope_that_only_a_grid_gives_is_its_own_at_each_time():
+    """A unit that wears out in thirty stages and is mended in minutes, down
+    a while after its first failure. A rarer time asked with the others,
+    whose slope the grid does not settle, leaves theirs alone."""
+    stages, wear, mean = 30, 0.03, 0.15277508463367665
+    unit = {
+        "reliability": surv.Gamma.from_params([stages, wear]),
+        "repairability": surv.Gamma.from_params([1.0, 1 / mean]),
+    }
+    t = [30.1, 199.2, 273.6, 557.8]
+    slopes = alone(unit).parameter_sensitivity(("failure",), t)["x"]
+
+    def failing(u):  # the density's slope in the rate of the stages
+        density = wear**stages * u**29 * mp.exp(-wear * u) / mp.factorial(29)
+        return density * (stages / wear - u)
+
+    right = [
+        still_down(
+            x,
+            failing,
+            lambda s: mp.exp(-s / mean),
+            [mean, 5 * mean, 40 * mean],
+        )
+        for x in t[1:]
+    ]
+    np.testing.assert_allclose(
+        slopes["reliability.beta"][1:], right, rtol=1e-4
+    )
+    # That time's own, of a chance of 1e-35, is given: next to nothing.
+    assert 0.0 < slopes["reliability.beta"][0] < 1e-30
+
+
+def test_the_surest_slope_is_kept_as_the_steps_reach_the_rounding():
+    """Two lognormals, a life and a repair, long before the life's median:
+    at a chance of 6e-14 of being down the smallest steps move the repair
+    by less than the grid follows, and the larger ones give its slopes."""
+    unit = {
+        "reliability": surv.LogNormal.from_params([7.0, 0.2]),
+        "repairability": surv.LogNormal.from_params([3.0, 1.0]),
+    }
+    t = [250.0, 300.0, 400.0, 1000.0]
+    slopes = alone(unit).parameter_sensitivity(("failure",), t)["x"]
+
+    def failing(u):
+        return mp.npdf((mp.log(u) - 7.0) / 0.2) / (0.2 * u) if u else mp.mpf(0)
+
+    for lever, lasting in (
+        ("mu", lambda z: mp.npdf(z)),
+        ("sigma", lambda z: z * mp.npdf(z)),
+    ):
+        right = [
+            still_down(
+                x,
+                failing,
+                lambda s: lasting(mp.log(s) - 3.0) if s else mp.mpf(0),
+                [1.0, 5.0, 20.0, 50.0, 150.0],
+            )
+            for x in t[:3]
+        ]
+        given = slopes[f"repairability.{lever}"]
+        np.testing.assert_allclose(given[0], right[0], rtol=0.05)
+        np.testing.assert_allclose(given[1:3], right[1:], rtol=1e-4)
+
+
 def test_units_dead_on_arrival_and_units_that_never_fail():
     # F = f0 (1 - F0) + p F0, of a Weibull's F0 here from 1e-12 to 1: most
     # of F is the units dead on arrival, which its slopes are not.
@@ -323,25 +393,28 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
         )
 
 
-def seen_by_tests(hour=1.0, **options):
-    """A failure at a rate of 0.001 an hour, found by a test every 100 and
+def seen_by_tests(hour=1.0, rate=1e-3, **options):
+    """A failure at a ``rate`` an hour, found by a test every 100 and
     repaired in next to no time, in the units an ``hour`` is so many of."""
     return {
-        "reliability": E([1e-3 / hour]),
+        "reliability": E([rate / hour]),
         "repairability": E([1e6 / hour]),
         "inspection": {"interval": 100.0 * hour, **options},
     }
 
 
+@pytest.mark.parametrize("rate", [1e-3, 1e-17])
 @pytest.mark.parametrize("t", [150.0, 1050.0, 5003.0, 5050.0, 5097.0, 10003.0])
-def test_the_slope_in_a_test_interval_many_tests_on(t):
+def test_the_slope_in_a_test_interval_many_tests_on(t, rate):
     # Down since the last test, the nth: 1 - exp(-rate (t - n interval)).
-    # The later the test, the further a change of the interval moves it.
+    # The later the test, the further a change of the interval moves it,
+    # however rarely the unit fails.
     n = t // 100
-    slopes = alone(seen_by_tests()).parameter_sensitivity(("failure",), t)["x"]
-    since = math.exp(-1e-3 * (t - 100 * n))
+    tree = alone(seen_by_tests(rate=rate))
+    slopes = tree.parameter_sensitivity(("failure",), t)["x"]
+    since = math.exp(-rate * (t - 100 * n))
     assert slopes["inspection.interval"] == pytest.approx(
-        -n * 1e-3 * since, rel=1e-6
+        -n * rate * since, rel=1e-6, abs=0.0
     )
     assert slopes["reliability.failure_rate"] == pytest.approx(
         (t - 100 * n) * since, rel=1e-6

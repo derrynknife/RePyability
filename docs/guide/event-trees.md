@@ -268,9 +268,11 @@ rows[2]["risk_achievement_worth"]    # -> 6.172
 `parameter_sensitivity(outcome, t)` gives the slope of the outcome's
 frequency in every number the tree is made of: each parameter of each
 event's model (`p` for a probability), and the initiating event's
-`frequency`, under `None`. These are the tree's *levers*: `levers()` lists
-them with their values and ranges, and `with_levers` builds the tree with
-some of them moved, a shared event in every heading that has it.
+`frequency`, under `None`. A slope that does not exist is NaN, with a
+warning: one in a test interval, at the very time of a test. These numbers
+are the tree's *levers*: `levers()` lists them with their values and ranges,
+and `with_levers` builds the tree with some of them moved, a shared event in
+every heading that has it.
 
 `tornado(outcome, t)` puts them on one footing: the frequency with each
 lever at its low and at its high, a tenth of its value either way or a
@@ -340,12 +342,48 @@ outcomes go together, draw by draw, so they can be compared or added up:
 each times its outcome's consequence, they give the expected consequence's
 samples.
 
-Left out, `uncertainty` is `"fit"` for every event fitted by surpyval. A
-repaired event's is given by role (`{"reliability": ..., "repairability":
-...}`), as a
-[diagram's component's](repairable.md#uncertain-component-models) is. An
-initiator that is a fault tree is not drawn: give its frequency as a
-number, with a distribution.
+A repaired event's uncertainty is given by role (`{"reliability": ...,
+"repairability": ...}`), as a
+[diagram's component's](repairable.md#uncertain-component-models) is.
+
+The tree can carry its numbers' uncertainty, as
+[a fault tree does](fault-trees.md#error-factors-how-sure-the-numbers-are):
+each heading's fault tree its events', and the event tree the rest. Then the
+methods draw it when they are given none, beside every event fitted by
+surpyval. With the power supply's error factor in the injection tree:
+
+```python
+from repyability import error_factor
+
+known = EventTree(
+    0.1,
+    [
+        ("detection", 0.01),
+        ("injection", FaultTree(
+            {"no injection": ("or", ["pump A", "power"])},
+            {"pump A": 0.05, "power": 0.01},
+            uncertainty={"power": {"p": error_factor(3, mean=0.01)}},
+        )),
+        ("recirculation", recirculation),
+    ],
+    uncertainty={None: {"frequency": st.gamma(4, scale=1 / 40)}},
+)
+spread = known.sequence_frequencies_uncertainty(
+    n_draws=2**12, seed=1, sampling="sobol"
+)
+lost = spread.frequencies["success", "failure", "failure"]
+lost.nominal, lost.mean   # -> (0.001480, 0.001480)
+lost.interval(0.9)        # -> (0.000387, 0.00350)
+```
+
+- **An event of several headings is drawn once**, for all of them, whichever
+  heading's tree carries its uncertainty. Two that carry different ones are
+  refused, naming the event, unless the event tree is given one for it, which
+  stands in place of theirs.
+- **An initiator that is a fault tree** is drawn through its own events,
+  apart from the headings'.
+- `with_levers` keeps what is carried but for the numbers it moves, and a
+  saved tree and an Open-PSA file keep it too.
 
 ## Saving, and other tools' files
 
@@ -361,8 +399,10 @@ collects the heading's top event on its failure path and the NOT of it on
 its success path; and the outcomes are the document's sequences, each
 keeping its consequence as an attribute. The initiating event is written
 as a parameter, its frequency, whether it was given as a number or worked
-out from a fault tree. `EventTree.from_open_psa(source)` reads a document
-back, from its text, a path or a file:
+out from a fault tree. The uncertainty the tree and its headings' trees
+carry is written as random deviates, the frequency's among them, and read
+back. `EventTree.from_open_psa(source)` reads a document, from its text, a
+path or a file:
 
 ```python
 again = EventTree.from_open_psa(tree.to_open_psa())

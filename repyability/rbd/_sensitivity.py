@@ -769,11 +769,11 @@ def _own_levers(model) -> List[tuple]:
 #: lever's size, how many times smaller each next one is, and how many
 #: there are at most.
 _FIRST_STEP, _SMALLER, _MOST_STEPS = 2e-2, 4.0, 8
-#: The differences stop once each slope's error is within the first share
-#: of it, and one not within the second in the end is not given. What a
-#: lever that does not matter leaves is the rounding of the values, which
-#: moves a probability by less than ``_NOTHING`` of itself as the lever
-#: doubles (of 1, for one worked out on a grid), and is sure enough.
+#: A slope has settled once its error is within the first share of it, and
+#: one not within the second in the end is not given. What a lever that does
+#: not matter leaves is the rounding of the values, which moves a
+#: probability by less than ``_NOTHING`` of itself as the lever doubles (of
+#: 1, for one worked out on a grid), and is sure enough.
 _SETTLED, _SURE, _NOTHING = 3e-4, 1e-3, 1e-13
 
 
@@ -786,9 +786,10 @@ def _settled_slope(at, chance, value, unit, first) -> np.ndarray:
     the lever's ``unit``, a quarter of it, and so on, extrapolated to a
     step of 0 (one-sided while one side is not valid). An extrapolation's
     error is taken to be how far it moved from the two slopes it is made
-    of, and each time keeps its surest. A slope no step makes sure is nan:
-    where a test falls at the very time asked, moving it either way is a
-    jump, and there is none.
+    of. Each time keeps its surest until that has settled, whatever the
+    other times still need: smaller steps would only bring in the rounding
+    of the values. A slope no step makes sure is nan: where a test falls at
+    the very time asked, moving it either way is a jump, and there is none.
 
     The differences are of the probability's log, where it has one: a
     rare failure's probability goes as a high power of its life's numbers,
@@ -804,6 +805,9 @@ def _settled_slope(at, chance, value, unit, first) -> np.ndarray:
 
     coarser: List[np.ndarray] = []
     for k in range(_MOST_STEPS):
+        settled = within(_SETTLED, _NOTHING * chance)
+        if settled.all():
+            break
         h = first * unit / _SMALLER**k
         up, down = at(value + h), at(value - h)
         sides = (up is not None) + (down is not None)
@@ -819,11 +823,10 @@ def _settled_slope(at, chance, value, unit, first) -> np.ndarray:
             off = np.maximum(
                 abs(finer[-1] - finer[j]), abs(finer[-1] - coarse)
             )
-            best = np.where(off < error, finer[-1], best)
-            error = np.minimum(off, error)
+            surer = ~settled & (off < error)
+            best = np.where(surer, finer[-1], best)
+            error = np.where(surer, off, error)
         coarser = finer
-        if np.all(within(_SETTLED, _NOTHING * chance)):
-            break
     return np.where(within(_SURE, _NOTHING), best, np.nan)
 
 
