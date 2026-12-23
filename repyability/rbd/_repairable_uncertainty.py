@@ -548,6 +548,50 @@ def sources(
     return out, groups
 
 
+def _drawn(
+    rbd,
+    inputs: List[Source],
+    groups: Dict[int, Tuple[Any, Any]],
+    count: int,
+    source,
+) -> Tuple[List[Dict[str, list]], list]:
+    """``draws``'s ``count`` models of each input's roles and of each
+    common-cause group's, their randomness from ``source``."""
+    drawn = []
+    for item in inputs:
+        node = item.members[0]
+        label = _label(item.members)
+        drawn.append(
+            {
+                role: draw_models(
+                    _drawn_model(rbd, node, role, spec),
+                    spec,
+                    count,
+                    source,
+                    f"The {role} of {label[0].lower()}{label[1:]}",
+                )
+                for role, spec in item.specs.items()
+            }
+        )
+    # The common-cause models after the nodes', as in a NonRepairableRBD.
+    drawn_groups = [
+        (
+            draw_ccf_models(group, groups[i][1], count, source)
+            if i in groups
+            else None
+        )
+        for i, group in enumerate(rbd.ccf_groups)
+    ]
+    return drawn, drawn_groups
+
+
+def require_drawable(rbd, uncertainty) -> None:
+    """Raise where ``uncertainty`` is not one the repairable ``rbd``'s
+    uncertainty methods draw, as they would, with nothing drawn."""
+    inputs, groups = sources(rbd, uncertainty)
+    _drawn(rbd, inputs, groups, 0, np.random.default_rng(0))
+
+
 def draws(
     rbd,
     inputs: List[Source],
@@ -566,33 +610,7 @@ def draws(
     check_draws(n)
 
     def draw(count: int, source) -> Tuple[List[Dict[str, list]], list]:
-        drawn = []
-        for item in inputs:
-            node = item.members[0]
-            label = _label(item.members)
-            drawn.append(
-                {
-                    role: draw_models(
-                        _drawn_model(rbd, node, role, spec),
-                        spec,
-                        count,
-                        source,
-                        f"The {role} of {label[0].lower()}{label[1:]}",
-                    )
-                    for role, spec in item.specs.items()
-                }
-            )
-        # The common-cause models after the nodes', as in a
-        # NonRepairableRBD.
-        drawn_groups = [
-            (
-                draw_ccf_models(group, groups[i][1], count, source)
-                if i in groups
-                else None
-            )
-            for i, group in enumerate(rbd.ccf_groups)
-        ]
-        return drawn, drawn_groups
+        return _drawn(rbd, inputs, groups, count, source)
 
     def join(first, second):
         return (

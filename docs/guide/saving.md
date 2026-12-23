@@ -71,7 +71,10 @@ Condition-based state (`NodeState`) is not part of the RBD and is not saved.
 
 A `FaultTree` saves the same way (`to_dict`, `to_json`, `from_dict`,
 `from_json`: its gates, events (a repaired event's spec as a diagram's
-component's) and common-cause groups), and so does a
+component's), common-cause groups and the uncertainty it carries, whose
+distributions must be surpyval's; a tree that carries one saves as version 2
+of the form, which RePyability 0.22 and earlier load without it), and so
+does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under
@@ -170,12 +173,13 @@ maintenance or hidden failures):
 | `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's part of the system's failure density, integrated over time by adaptive quadrature (to about `1e-9`). |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature (to about `1e-10`). |
 | `random`, `mean_time_to_failure_interval` | simulated | Monte Carlo. |
-| `mean_availability`, `system_failure_frequency`, `mean_up_time`, `mean_down_time`, `mean_time_between_failures`, `expected_cost_rate`, `total_cost`, and the repairable importance measures (`RepairableRBD.barlow_proschan_importance` among them, from the failure frequency's terms) | exact | From the long-run node availabilities. |
+| `mean_availability`, `system_failure_frequency`, `vesely_rate`, `mean_up_time`, `mean_down_time`, `mean_time_between_failures`, `expected_cost_rate`, `total_cost`, and the repairable importance measures (`RepairableRBD.barlow_proschan_importance` among them, from the failure frequency's terms) | exact | From the long-run node availabilities. |
 | `capacity_distribution`, `system_capacity` | exact | From the node reliabilities (at a time) or long-run availabilities. |
 | `point_capacity`, `mission_capacity` | numerical | The capacity distribution at each component's availability over time from new or from its state (each solved on a grid, to about `1e-7`), and its mean over a window. |
 | `point_availability`, `mission_availability` | numerical | Each component's renewal equation, from new or from its state, solved numerically (to about `1e-7`), and the system at its components' availabilities at each time; with repair crews, and for a standby group, a Markov chain followed by uniformization (to about `1e-13`). |
 | `availability_rate` | numerical | Each component's point availability differentiated on the grid it is solved on, times its Birnbaum importance; the jumps at scheduled events split along the path between the values either side. With limited repair crews or common-cause groups, their chains' transitions split by the component or cause that makes each (exact), and a hidden group's tests' jumps by the Shapley value. |
 | `expected_failures`, `expected_events` | numerical | Each component's expected events from its renewal equation, on the grid of its availability (to about `1e-7`), and the system's failures by the time-dependent Birnbaum/Vesely formula; `expected_cost` prices them, numerically when anything is priced. |
+| `failure_frequency`, and `vesely_rate` at times | numerical | Each component's failures per unit of time where it is critical: its life's density for the units put into service at exact times, and its renewal equation's rate, on the grid of its availability, for the others (to about 1 part in 10,000); the Vesely rate, that over the availability. |
 | `maintenance_effect` | numerical | The diagram's and its run-to-failure twin's `expected_events` and `expected_cost` over a window (their long-run values with no window), the downtime split into planned and unplanned by each block's probability of having failed (all of a plain component's downtime); simulated, both from one seed, where the exact methods do not reach. |
 | `availability` (with the capacity over time and the delivered fraction), `cost` | simulated | Discrete-event simulation. |
 | `compare` | numerical | The difference of the two designs' expected values: their MTTFs (`mean`), or a repairable system's mission availability and expected cost (#236); with `method="simulate"` (`control_variate=False` for a repairable one), both simulated with common random numbers. |

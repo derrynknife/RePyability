@@ -65,7 +65,9 @@ in surpyval, already provides. A node's uncertainty is one of
 - a mapping ``{parameter name: distribution}``: each named parameter is
   drawn independently from its distribution (anything with ``qf`` or
   ``ppf``, such as a surpyval or scipy.stats distribution), the others
-  kept as they are;
+  kept as they are. ``error_factor`` gives the lognormal that
+  probabilistic risk assessments give as a median (or a mean) and an
+  error factor;
 - a sequence of models (e.g. refits to bootstrap resamples, or posterior
   draws, made in surpyval): drawn with replacement.
 
@@ -106,6 +108,7 @@ from repyability.rbd._model_utils import (
     markov_spec,
     parametric_spec,
 )
+from repyability.utils.checks import is_number, number_or_nan
 from repyability.utils.checks import seed as check_seed
 from repyability.utils.wrappers import outside_level
 
@@ -113,6 +116,132 @@ from repyability.utils.wrappers import outside_level
 FIT = "fit"
 #: Where the draws' randomness comes from (see the module docstring).
 SAMPLINGS = ("random", "sobol")
+
+
+#: The equal draws a mean's draws must be worth (see ``warn_if_few``).
+ENOUGH_DRAWS = 100
+
+
+def error_factor(
+    ef: float,
+    *,
+    median: Optional[float] = None,
+    mean: Optional[float] = None,
+    level: float = 0.95,
+):
+    """The distribution of an uncertain probability or rate given as
+    probabilistic risk assessments give one: a median (or a mean) and a
+    lognormal error factor.
+
+    The error factor is the 95th percentile over the median, and so the
+    median over the 5th percentile: a probability with a median of 1e-3
+    and an error factor of 3 lies between 3.3e-4 and 3e-3 with
+    probability 0.9. The distribution is surpyval's ``LogNormal`` whose
+    ``sigma`` is ``ln(ef) / z``, ``z`` being the standard normal's
+    quantile at ``level`` (1.6449 at 0.95), and whose mean is ``median *
+    exp(sigma ** 2 / 2)``, above the median.
+
+    It is given to the ``*_uncertainty`` methods of a fault tree, a
+    diagram or a network as any distribution of a parameter is, under the
+    parameter's name: ``{"p": error_factor(3, mean=1e-3)}`` for an event
+    given as a probability, ``{"failure_rate": error_factor(3,
+    median=2e-6)}`` for an exponential life. It is the uncertainty of
+    that number, and not a life: as an event's own model it would be read
+    as a lognormal time to failure.
+
+    Parameters
+    ----------
+    ef : float
+        The error factor, above 1: the ``level`` percentile over the
+        median.
+    median : float, optional
+        The number's median, positive.
+    mean : float, optional
+        Its mean, positive. Give one of ``median`` and ``mean``: a data
+        table says which its value is, and an error factor of 10 puts
+        the mean at 2.7 times the median.
+    level : float, optional
+        The probability that the number is at most ``ef`` times its
+        median, between 0.5 and 1: by default 0.95, the usual one.
+
+    Returns
+    -------
+    surpyval.Parametric
+        The lognormal distribution. Its ``mean()`` is the value to give
+        the event or the node itself, and its ``qf(0.05)`` and
+        ``qf(0.95)`` are the ends of its 90% interval.
+
+    Raises
+    ------
+    ValueError
+        If ``ef`` is not above 1, if neither or both of ``median`` and
+        ``mean`` are given, or if a value is out of its range.
+
+    Examples
+    --------
+    A burst disk's leakage rate, from NASA's Fault Tree Handbook with
+    Aerospace Applications (2002, Table 7-1): a median of 6.58e-6 an hour
+    with an error factor of 15, and so a mean of 2.55e-5.
+
+    >>> from repyability import error_factor
+    >>> rate = error_factor(15, median=6.58e-6)
+    >>> f"{rate.mean():.3g}"
+    '2.55e-05'
+    >>> [f"{rate.qf(p):.3g}" for p in (0.05, 0.95)]
+    ['4.39e-07', '9.87e-05']
+
+    Two redundant pumps fail on demand with a probability of 1e-3 (a
+    mean), with an error factor of 3. One number stands for both, so they
+    share its uncertainty, and the mean of the top event probability is
+    ``p ** 2 * exp(sigma ** 2)``, above the 1e-6 of the point values:
+
+    >>> from repyability import FaultTree
+    >>> tree = FaultTree(
+    ...     {"no flow": ("and", ["pump 1", "pump 2"])},
+    ...     {"pump 1": 1e-3, "pump 2": 1e-3},
+    ...     uncertainty={
+    ...         ("pump 1", "pump 2"): {"p": error_factor(3, mean=1e-3)}
+    ...     },
+    ... )
+    >>> band = tree.top_event_probability_uncertainty(
+    ...     n_draws=2**14, seed=1, sampling="sobol"
+    ... )
+    >>> f"{band.nominal:.3g} {band.mean:.3g} {band.percentile(95):.3g}"
+    '1e-06 1.56e-06 5.76e-06'
+    """
+    from scipy.special import ndtri
+    from surpyval import LogNormal
+
+    if not (is_number(ef) and 1.0 < float(ef) < np.inf):
+        raise ValueError(
+            "ef must be an error factor, a number above 1 (the 95th "
+            f"percentile over the median), got {ef!r}. A number that is "
+            "certain is left out of the uncertainty."
+        )
+    if not (is_number(level) and 0.5 < float(level) < 1.0):
+        raise ValueError(
+            "level must be the probability that the number is at most ef "
+            f"times its median, above 0.5 and below 1, got {level!r}."
+        )
+    if (median is None) == (mean is None):
+        raise ValueError(
+            "Give one of median= and mean=, the value the error factor is "
+            "about: a data table says which its value is, and a "
+            "lognormal's mean is above its median."
+        )
+    name, value = "median", median
+    if value is None:
+        name, value = "mean", mean
+    at = number_or_nan(value)
+    if not 0.0 < at < np.inf:
+        raise ValueError(
+            f"{name} must be a positive, finite number, got {value!r}."
+        )
+    sigma = float(np.log(float(ef)) / ndtri(float(level)))
+    mu = float(np.log(at))
+    if mean is not None:
+        mu -= sigma**2 / 2.0
+    return LogNormal.from_params([mu, sigma])
 
 
 def check_sampling(sampling) -> str:
@@ -185,6 +314,31 @@ def check_draws(n_draws) -> int:
     if n_draws < 1:
         raise ValueError(f"n_draws must be at least 1, got {n_draws}.")
     return int(n_draws)
+
+
+def warn_if_few(samples: np.ndarray, what: str) -> None:
+    """Warn if the mean of the draws ``samples`` (one to a row) rests on so
+    few of them that its standard error cannot be believed.
+
+    A quantity that is lognormal (a cut set of events with wide error
+    factors) has most of its mean in draws seldom made, and until many of
+    those are made neither the mean nor its standard error has settled.
+    Draws are worth their sum squared over the sum of their squares in
+    equal ones (Kish's effective number): under ``ENOUGH_DRAWS`` of them,
+    and a quarter of the draws made, a lognormal's sample mean is more than
+    five of its standard errors off often enough to say so."""
+    total = np.sum(samples, axis=0) ** 2
+    squares = np.sum(np.square(samples), axis=0)
+    worth = np.min(total[squares > 0] / squares[squares > 0], initial=np.inf)
+    if worth < min(ENOUGH_DRAWS, len(samples) / 4):
+        warnings.warn(
+            f"The mean of the {what} rests on few of the {len(samples)} "
+            f"draws: they are worth {worth:.0f} equal ones, so it may be "
+            "off by more than its standard error (mean_se) says. Take more "
+            "draws (n_draws), with sampling='sobol'. The median and the 5th "
+            "and 95th percentiles do not rest on them.",
+            stacklevel=outside_level(),
+        )
 
 
 def draw_with(
@@ -1119,13 +1273,17 @@ def _parameter_draws(
         values = _quantiles(prior, n, rng, label, name)
         j = names.index(name)
         lower, upper = spec.bounds[j]
-        if not np.all(np.isfinite(values)) or (
-            (lower is not None and np.any(values <= lower))
-            or (upper is not None and np.any(values >= upper))
-        ):
+        outside = ~np.isfinite(values)
+        if lower is not None:
+            outside |= values <= lower
+        if upper is not None:
+            outside |= values >= upper
+        if outside.any():
             raise ValueError(
                 f"{label}: the distribution for {name!r} gives values "
-                f"outside its range ({lower}, {upper})."
+                f"outside its range ({lower}, {upper}), in "
+                f"{int(outside.sum())} of {n} draws. Give one that stays "
+                "within it: a Beta for a probability, say."
             )
         columns[:, j] = values
     return [spec.build(row) for row in columns]
@@ -1177,6 +1335,13 @@ def draw_models(
         return _parameter_draws(model, spec, n, rng, label)
     if isinstance(spec, Sequence):
         return _ensemble_draws(spec, n, rng, label, needs)
+    if hasattr(spec, "qf") or hasattr(spec, "ppf"):
+        names = _spec(model, label).names
+        raise ValueError(
+            f"{label}: a distribution is given under the name of the "
+            f"parameter it is of, {{{names[0]!r}: distribution}}: the "
+            f"parameters of its {_model_name(model)} model are {names}."
+        )
     raise ValueError(
         f"{label}: the uncertainty must be 'fit', a dict of parameter "
         f"distributions or a list of models, got {spec!r}."
@@ -1507,6 +1672,130 @@ def split_group_levers(key, spec, groups) -> Tuple[Optional[int], dict, Any]:
         if not (isinstance(name, str) and name.startswith("ccf_"))
     }
     return index, own, rest
+
+
+def names_under(key, models: Mapping) -> tuple:
+    """The names an uncertainty's ``key`` gives: a tuple's, unless the
+    tuple is itself a name of ``models``, or the one name it is."""
+    if isinstance(key, tuple) and key not in models:
+        return key
+    return (key,)
+
+
+def checked_sources(
+    uncertainty: Mapping,
+    models: Mapping[Hashable, Any],
+    groups: Sequence,
+    repeated: Optional[Mapping[Hashable, Hashable]] = None,
+    kind: str = "node",
+    known: str = "a component node",
+) -> Tuple[List[Tuple[Any, tuple, Any]], Dict[int, Tuple[Any, Any]]]:
+    """The uncertain inputs ``uncertainty`` gives, checked: for each name
+    of ``models`` (or tuple of names) given, its key, its names and its
+    uncertainty; and for each of the common-cause ``groups`` whose model
+    is uncertain, by its index, its key and its uncertainty. The names
+    given together have one model, a group's members are given together,
+    and none is given twice. ``repeated`` are names that repeat another's
+    place, whose uncertainty is that one's; ``kind`` and ``known`` are
+    what a name is, for the messages."""
+    from .non_repairable_rbd import NonRepairableRBD
+
+    title = kind.capitalize()
+    sources: List[Tuple[Any, tuple, Any]] = []
+    seen: set = set()
+    ccf_specs: Dict[int, Tuple[Any, Any]] = {}
+    for key, spec in uncertainty.items():
+        index = next((i for i, g in enumerate(groups) if key is g), None)
+        if index is not None:
+            if index in ccf_specs:
+                raise ValueError(
+                    f"Common-cause group {list(key.members)!r} is given "
+                    "an uncertainty twice: under the CCFGroup and under "
+                    "its members."
+                )
+            ccf_specs[index] = (key, spec)
+            continue
+        # A group's own parameters under its members' tuple, named as its
+        # levers are (ccf_beta, ...), go to its model.
+        index, own, spec = split_group_levers(key, spec, groups)
+        if index is not None and own:
+            if index in ccf_specs:
+                raise ValueError(
+                    f"Common-cause group {list(key)!r} is given an "
+                    "uncertainty twice: under the CCFGroup and as "
+                    f"{list(own)!r} under its members."
+                )
+            ccf_specs[index] = (groups[index], own)
+            if not spec:
+                continue
+        members = names_under(key, models)
+        for name in members:
+            if repeated and name in repeated:
+                raise ValueError(
+                    f"{title} {name!r} is a repeat of {repeated[name]!r}"
+                    f"; give the uncertainty of that {kind} instead."
+                )
+            if name not in models:
+                raise ValueError(f"{name!r} in uncertainty is not {known}.")
+            if name in seen:
+                raise ValueError(
+                    f"{title} {name!r} is given an uncertainty twice."
+                )
+            seen.add(name)
+        if not members:
+            raise ValueError(
+                f"An empty tuple in uncertainty names no {kind}: give the "
+                f"{kind}s that share the uncertainty."
+            )
+        model = models[members[0]]
+        for name in members[1:]:
+            theirs = models[name]
+            if not (
+                NonRepairableRBD._same_model(theirs, model)
+                or shares_fit(theirs, model)
+            ):
+                raise ValueError(
+                    f"{title}s {list(members)!r} share their uncertainty, "
+                    "so they must have the same model (or regression "
+                    "nodes of the same regression fit)."
+                )
+        sources.append((key, tuple(members), spec))
+    # A common-cause group's members carry one model, so they share their
+    # draws.
+    for group in groups:
+        holders = [
+            members
+            for _, members, _ in sources
+            if set(members) & set(group.members)
+        ]
+        if holders and (
+            len(holders) > 1 or not set(group.members) <= set(holders[0])
+        ):
+            raise ValueError(
+                f"{title}s {list(group.members)!r} are a common-cause "
+                "group, whose members carry one model: give their "
+                f"uncertainty together, in one tuple of {kind}s (e.g. "
+                f"{{{tuple(group.members)!r}: 'fit'}})."
+            )
+    return sources, ccf_specs
+
+
+def require_drawable(
+    sources, ccf_specs, models: Mapping[Hashable, Any], groups, kind: str
+) -> None:
+    """Raise where an input of ``checked_sources`` cannot be drawn, as
+    drawing it would (an unknown parameter, a distribution without a
+    quantile function, a model with no fit): each drawn no times."""
+    rng = np.random.default_rng(0)
+    for _, members, spec in sources:
+        label = (
+            f"{kind.capitalize()} {members[0]!r}"
+            if len(members) == 1
+            else f"{kind.capitalize()}s {list(members)!r}"
+        )
+        draw_models(models[members[0]], spec, 0, rng, label)
+    for i, (_, spec) in ccf_specs.items():
+        draw_ccf_models(groups[i], spec, 0, rng)
 
 
 def varied_ccf_parameters(group, spec: Any):

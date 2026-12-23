@@ -194,6 +194,7 @@ Which analyses each model type has (the method; — where it has none):
 | Mean residual and remaining life | `mean_residual_life` | — | — | — | — | — |
 | Random lifetimes | `random` | — | `random` | `random` | — | — |
 | Top event probability | — | — | `top_event_probability` | — | — | — |
+| Every gate's probability | — | — | `gate_probabilities` | — | — | — |
 | Each phase's failure probability | — | — | — | — | `phase_failure_probabilities` | — |
 | Reliability over a mission's time | — | — | — | — | `reliability_over_time` | — |
 | Expected time a mission runs (to failure or its end) | — | — | — | — | `expected_mission_time` | — |
@@ -206,6 +207,8 @@ Which analyses each model type has (the method; — where it has none):
 | Over a mission | — | `mission_availability` | — | `mission_availability` | — | — |
 | Unavailability (precise when small) | — | `mean_unavailability` | `mean_unavailability` | `mean_unavailability` | — | — |
 | Failure frequency, MTBF | — | `system_failure_frequency` | `system_failure_frequency` | `system_failure_frequency` | — | — |
+| Failure frequency at a time | — | `failure_frequency` | `failure_frequency` | `failure_frequency` | — | — |
+| Vesely rate (conditional failure intensity) | — | `vesely_rate` | `vesely_rate` | `vesely_rate` | — | — |
 | Mean up and down times | — | `mean_up_time` | — | — | — | — |
 | Expected failures and events in a window | — | `expected_events` | `expected_failures` | `expected_failures` | — | — |
 | Simulated availability (distribution) | — | `availability` | — | `availability` | — | — |
@@ -234,7 +237,7 @@ Which analyses each model type has (the method; — where it has none):
 | Minimal path and cut sets | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | — |
 | Prime implicants (NOT gates) | — | — | `prime_implicants` | — | — | — |
 | Each path set's probability | `path_set_probabilities` | `path_set_probabilities` | — | — | — | — |
-| Cut sets ranked by probability | — | — | `ranked_cut_sets` | — | — | — |
+| Cut sets ranked by probability, with their shares | — | — | `ranked_cut_sets` | — | — | — |
 | Irrelevant components | `find_irrelevant_components` | `find_irrelevant_components` | — | — | — | — |
 | Structure sizes (counts, depth, core) | `structure_summary` | `structure_summary` | — | — | — | — |
 | The core that does not reduce | `core_structure` | `core_structure` | — | — | — | — |
@@ -292,6 +295,7 @@ Which analyses each model type has (the method; — where it has none):
 | Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` | — |
 | **Uncertainty** | | | | | | |
 | Of the reliability or availability | `sf_uncertainty` | `mean_availability_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | — |
+| Of the top event probability | — | — | `top_event_probability_uncertainty` | — | — | — |
 | Of the MTTF | `mean_uncertainty` | — | `mean_uncertainty` | `mean_uncertainty` | `mean_time_to_failure_uncertainty` | — |
 | Of the B-life | `bx_life_uncertainty` | — | `bx_life_uncertainty` | `bx_life_uncertainty` | `bx_life_uncertainty` | — |
 | Of each phase's failure probability | — | — | — | — | `phase_failure_probabilities_uncertainty` | — |

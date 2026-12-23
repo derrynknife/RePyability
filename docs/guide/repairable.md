@@ -698,6 +698,74 @@ preventive replacements, tests and downtime.
 `expected_cost` prices the same events (see
 [Costs](costs.md#the-expected-cost-of-a-window-exact)).
 
+## How often it fails at a time, and while it is up (exact)
+
+`expected_failures` counts the failures of a window. Two rates say how often
+they come at a time `x`: `failure_frequency(x)`, the failures per unit of time
+then, and `vesely_rate(x=x)`, the failures per unit of the time the system is
+up. Each has a long-run value:
+
+```python
+plant.failure_frequency([0.0, 1.0, 10.0, 100.0])   # array([0.02  , 0.0308, 0.035 , 0.035 ])
+plant.system_failure_frequency()                   # -> 0.03497
+plant.vesely_rate(x=[0.0, 1.0, 10.0, 100.0])       # array([0.02  , 0.0314, 0.0367, 0.0367])
+plant.vesely_rate()                                # -> 0.03667   = 1 / plant.mean_up_time()
+```
+
+From new, only the valve can stop the plant, at 0.02 an hour. A pump does too
+once the other is in repair, and within ten hours that happens as often as it
+ever will. Each component's own failures count where it is critical, `w(x) =
+Σᵢ I_B,i(x) wᵢ(x)`, the integrand of the formula above. A component's own are
+its life's density for the unit in service at 0, with the failures of the
+units that have followed it, from its renewal equation (for a constant
+failure rate, that rate times its availability); with repair crews and
+common-cause groups, their chains' rates in each state.
+
+The second is the first over the availability, `λ_V(x) = w(x) / A(x)`: the
+**Vesely rate**, or conditional failure intensity. Of the plants found up at
+`x`, it is the share that fails, per unit of time. The standard's names for
+these rates (IEC 61703), and the methods that give them:
+
+| IEC 61703 | Here |
+|---|---|
+| instantaneous (unconditional) failure intensity, `w(t)` | `failure_frequency(t)` |
+| asymptotic failure intensity | `system_failure_frequency()` |
+| mean failure intensity over `[0, t]` | `expected_failures(t) / t` |
+| conditional failure intensity, or Vesely failure rate, `λ_V(t)` | `vesely_rate(x=t)` |
+| instantaneous failure rate (the hazard rate) | `hf(t)`, of a diagram that is not repaired |
+
+**The Vesely rate is not a hazard rate.** A hazard rate is given that the
+system has not failed since the start; the Vesely rate, only that it is up now,
+however often it has failed and been repaired. The two are the same for a
+system that is not repaired, and a single component of constant failure rate
+has that rate at every time by either. For a redundant system that is repaired
+they are close while its failures are rare, and no more. For the exponential
+pair of [the first failure](#reliability-until-the-first-failure-exact),
+`exp(-∫λ_V)` is an estimate of the chance of no failure by 1000 hours, which
+`first_failure_sf` gives exactly:
+
+```python
+duo.vesely_rate()                                             # -> 0.0016667   2 rate**2 / (repair + 2 rate)
+hours = np.arange(0.5, 1000.0)
+np.exp(-1000.0 * np.mean(duo.vesely_rate(x=hours)))           # -> 0.1916   the estimate
+duo.first_failure_sf(1000.0)                                  # -> 0.2133   exactly
+```
+
+- **They take what `expected_failures` takes**, `state=` too, but for
+  components replaced or inspected on a calendar (block replacement, on
+  condition, planned shutdowns) or repaired as bad as old in repairs that
+  take time, and a few standby pairs and demands, whose failures are counted
+  but not followed at an instant. There they refuse, saying so: the
+  difference of `expected_failures` over a short window gives the rate, and
+  the long-run values stand.
+- **A failure at an exact time has no rate**: a unit dead on arrival at the
+  start, a life known exactly. `expected_failures` counts it, and these leave
+  it out. At the time of a replacement they give the rate just after it.
+- **Where the system never settles** (periodic tests, planned outages), the
+  long-run values are means over the period: `vesely_rate()` is then the
+  failures per unit of the time spent up, which is `1 / mean_up_time()` only
+  where no outage is planned.
+
 ## From the plant as it is now
 
 The analyses over time above start with every component new. Given the
@@ -771,9 +839,9 @@ is, they are out of step, and the month's risk is the old pump failing
 before the other is back.
 
 - **The exact methods** (`point_availability`, `mission_availability`,
-  `expected_failures`, `expected_events`, `expected_cost`,
-  `point_capacity` and `mission_capacity`) take `state=` wherever they work
-  from new. Under block replacement, the unit's own curve runs to its first
+  `expected_failures`, `failure_frequency`, `expected_events`,
+  `expected_cost`, `point_capacity` and `mission_capacity`) take `state=`
+  wherever they work from new. Under block replacement, the unit's own curve runs to its first
   block time, and the interval-by-interval solution from there. A unit
   whose hidden failures are repaired at once cannot be down in them.
 - **The simulation** (`availability`, `cost`, `compare`, `simulate_chunk`,
@@ -1146,8 +1214,8 @@ birth-death chain, and the system is down when all three are.)
   is followed over time by uniformization: its state after a Poisson
   number of steps of a discrete chain, taken until it has settled at its
   long run, to about 1e-13. `point_availability`, `mission_availability`,
-  `expected_failures`, `expected_events`, `expected_cost`, `point_capacity`
-  and `mission_capacity` come from it. A nested RBD, with crews of its own,
+  `expected_failures`, `failure_frequency`, `expected_events`,
+  `expected_cost`, `point_capacity` and `mission_capacity` come from it. A nested RBD, with crews of its own,
   is independent of the chain: the availability over time is worked out for
   each pattern of the nested RBDs up and down, weighted by their own
   availabilities. Their failures count as another node's would, each at

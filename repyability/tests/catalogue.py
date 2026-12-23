@@ -36,6 +36,7 @@ from repyability import (
     RepeatedStandbyNode,
     Shocks,
     StandbyModel,
+    error_factor,
 )
 from repyability.maintenance import AgePolicy, Prices, UnitPlan
 from repyability.rbd import bdd, modular
@@ -753,7 +754,8 @@ def campaign_kinds():
 
 def fault_tree_kinds():
     """The fault trees of every kind the tree's analyses are checked on
-    (#314): events given as probabilities, as lifetime models (surpyval
+    (#314): events given as probabilities (with error factors too), as
+    lifetime models (surpyval
     distributions, a fit with its covariance) and as both, a repeated
     event, common-cause groups of each model and basis, a NOT gate, a
     functional dependency, dynamic gates integrated or shared, and events
@@ -771,6 +773,16 @@ def fault_tree_kinds():
     }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
+        # Probabilities with the error factors a data table gives them,
+        # carried by the tree: a and b are of one type, on one number.
+        "error factors": FaultTree(
+            gates,
+            {"a": 0.01, "b": 0.01, "c": 1e-4},
+            uncertainty={
+                ("a", "b"): {"p": error_factor(3, mean=0.01)},
+                "c": {"p": error_factor(10, mean=1e-4)},
+            },
+        ),
         "lifetimes": FaultTree(gates, {"a": unit, **rest}),
         "mixed": FaultTree(gates, {"a": unit, "b": 0.2, "c": L([4.0, 0.5])}),
         "fitted": FaultTree(gates, {"a": fitted_life(), **rest}),

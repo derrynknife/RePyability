@@ -1,6 +1,7 @@
 """A ``RepairableRBD``'s values over time from its components' curves: the
-availability and unavailability at points (``point_availability``,
-``point_unavailability``) and over missions (``mission_availability``,
+availability, unavailability and failure frequency at points
+(``point_availability``, ``point_unavailability``, ``failure_frequency``)
+and the first two over missions (``mission_availability``,
 ``mission_unavailability``), and the expected failures, events and cost
 in a window (``expected_failures``, ``expected_events``,
 ``expected_cost``), integrated on coarse pieces (``_quadrature``). The
@@ -13,6 +14,7 @@ from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Collection,
     Dict,
     Hashable,
@@ -27,6 +29,7 @@ import numpy as np
 from repyability.rbd import (
     _ccf_groups,
     _curves,
+    _measures,
     _quadrature,
     _rates,
     _requirements,
@@ -68,6 +71,12 @@ if TYPE_CHECKING:
     pass
 
 
+#: How much further than the last time asked for the curves of a rate are
+#: followed, as a share of it: a few of their steps (each a 1024th of it at
+#: most), from which the rate just after a replacement at that time is read.
+_AHEAD = 2.0**-8
+
+
 class _Jumps(NamedTuple):
     """What the system does at the times its nodes fail or are taken down
     at exact times (see ``_atom_groups``): the times, the probability at
@@ -107,19 +116,75 @@ def point_unavailability(
 ):
     """See ``RepairableRBD.point_unavailability``."""
     return _point(
-        rbd, x, working_nodes, broken_nodes, method, state, down=True
+        rbd, x, working_nodes, broken_nodes, method, state, "down_at"
     )
 
 
-def _point(rbd, x, working_nodes, broken_nodes, method, state, down=False):
-    """``point_availability``, or with ``down``, ``point_unavailability``
-    (#237)."""
+def failure_frequency(
+    rbd,
+    x,
+    working_nodes: Optional[Collection[Hashable]],
+    broken_nodes: Optional[Collection[Hashable]],
+    *,
+    state,
+):
+    """See ``RepairableRBD.failure_frequency``."""
+    return _point(
+        rbd, x, working_nodes, broken_nodes, "p", state, "intensity", _AHEAD
+    )
+
+
+def vesely_rate(
+    rbd,
+    working_nodes: Optional[Collection[Hashable]],
+    broken_nodes: Optional[Collection[Hashable]],
+    *,
+    x,
+    state,
+):
+    """See ``RepairableRBD.vesely_rate``."""
+    held = (working_nodes, broken_nodes)
+    if x is None:
+        if state is not None:
+            raise ValueError(
+                "state is where the components start from, for the rate at "
+                "times: give them (x). The long-run rate does not depend on "
+                "it."
+            )
+        return float(
+            _measures.vesely_rate(
+                rbd.system_failure_frequency(*held),
+                rbd.mean_availability(*held),
+            )
+        )
+    with rbd._sharing_curves():
+        frequency, up = (
+            _point(rbd, x, *held, "p", state, value, _AHEAD)
+            for value in ("intensity", "at")
+        )
+    rate = _measures.vesely_rate(frequency, up)
+    return float(rate) if np.ndim(x) == 0 else rate
+
+
+def _point(
+    rbd,
+    x,
+    working_nodes,
+    broken_nodes,
+    method,
+    state,
+    value: str = "at",
+    ahead: float = 0.0,
+):
+    """The system's ``value`` at each time ``x`` (see ``_system_at``), its
+    curves followed past the last of them by ``ahead`` of it."""
     times = nonnegative_times(x)
     working_nodes, broken_nodes = rbd._held_nodes(working_nodes, broken_nodes)
     horizon = float(times.max()) if times.size else 0.0
+    horizon *= 1.0 + ahead
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, _, _ = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, down
+        rbd, horizon, working_nodes, broken_nodes, method, states, value
     )
     values = system_at(times.ravel())
     if np.ndim(x) == 0:
@@ -128,36 +193,106 @@ def _point(rbd, x, working_nodes, broken_nodes, method, state, down=False):
 
 
 def _system_at(
-    rbd, horizon, working_nodes, broken_nodes, method, states, down=False
+    rbd,
+    horizon,
+    working_nodes,
+    broken_nodes,
+    method,
+    states,
+    value: str = "at",
 ):
-    """The system's point availability (with ``down``, unavailability)
-    over ``[0, horizon]``, as a function of the times; the curves whose
-    bends its integral's pieces follow; and the crews' curve, where a
-    component can wait for a crew (else None)."""
+    """The system's point availability over ``[0, horizon]``, as a function
+    of the times (with ``value`` ``"down_at"`` its unavailability, and with
+    ``"intensity"`` its failures per unit of time, as a curve's methods of
+    those names give them); the curves whose bends its integral's pieces
+    follow; and the crews' curve, where a component can wait for a crew
+    (else None)."""
     _shutdowns.require_over_time(rbd)
+    forced = working_nodes | broken_nodes
+    counts = value == "intensity"
+    crew = None
+    pieces: list
     if rbd._crews_couple():
         crew = _curves._crew_curve(
-            rbd, horizon, working_nodes, broken_nodes, method, states
+            rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
-        return (crew.down_at if down else crew.at), [crew], crew
-    if rbd.ccf_groups:
+        system_at, pieces = getattr(crew, value), [crew]
+    elif rbd.ccf_groups:
         grouped = _ccf_groups._groups_curve(
-            rbd, horizon, working_nodes, broken_nodes, method, states
+            rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
-        return (grouped.down_at if down else grouped.at), [grouped], None
-    forced = working_nodes | broken_nodes
-    curves = _curves._availability_curves(rbd, horizon, forced, state=states)
-
-    def system_at(x):
-        if down:
-            return _curves._curves_down_at(
-                rbd, curves, x, working_nodes, broken_nodes
-            )
-        return _curves._curves_at(
-            rbd, curves, x, working_nodes, broken_nodes, method
+        system_at, pieces = getattr(grouped, value), [grouped]
+    else:
+        curves = _curves._availability_curves(
+            rbd, horizon, forced, counts, state=states
         )
+        of_nodes: Dict[str, Callable] = {
+            "at": partial(_curves._curves_at, method=method),
+            "down_at": _curves._curves_down_at,
+            "intensity": _failing,
+        }
 
-    return system_at, list(curves.values()), None
+        def system_at(x):
+            return of_nodes[value](rbd, curves, x, working_nodes, broken_nodes)
+
+        pieces = list(curves.values())
+    if counts:
+        _requirements._require_failure_rates(rbd, forced)
+    return system_at, pieces, crew
+
+
+def _critical_at(
+    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes, crew=None
+) -> tuple:
+    """At each time ``x``, in one pass of the structure: each of the
+    ``curves``' nodes' probability of being down, its Birnbaum importance
+    (0 for one a shut holds off line, which changes nothing then) and the
+    system's unavailability; and with the crews' chain or common-cause
+    groups (``crew``), the rate at which their own components fail the
+    system, and each of those's probability of being down (else None and
+    none)."""
+    failed = _curves._nodes_down_at(curves, x)
+    if crew is not None:
+        up = {node: 1.0 - q for node, q in failed.items()}
+        importance, _, fails, rate, own = crew.evaluate(up, x, failed)
+        return failed, importance, fails, rate, own
+    importance, _, fails, _, _ = rbd._importances(
+        *_filled_pair(rbd, failed, len(x), working_nodes, broken_nodes)
+    )
+    importance = _shutdowns.held_importance(curves, importance, x)
+    return failed, importance, fails, None, {}
+
+
+def _failing(
+    rbd,
+    curves: dict,
+    x: np.ndarray,
+    working_nodes=frozenset(),
+    broken_nodes=frozenset(),
+    crew=None,
+) -> np.ndarray:
+    """The system's failures per unit of time at each time ``x``, but for
+    those at exact times: each of the ``curves``' nodes' own (its curve's
+    ``intensity``) where it is critical, ``sum_i I_B^i(x) w_i(x)``, and
+    with ``crew``, those of the chain's components, at their rate in each of
+    its states. It is the rate of change of ``_window_counts``'s
+    ``"failures"``."""
+    x = np.asarray(x, dtype=float)
+    flat = x.ravel()
+    _, importance, _, rate, _ = _critical_at(
+        rbd, curves, flat, working_nodes, broken_nodes, crew
+    )
+    total = np.zeros(flat.shape)
+    if rate is not None:
+        total += rate
+    intensities = _curves._of_each(curves, lambda c: c.intensity(flat))
+    for node, intensity in intensities.items():
+        critical = np.asarray(importance[node], dtype=float)
+        # None where it is not critical, even where its own rate is
+        # infinite (a life whose density starts so, at 0).
+        with np.errstate(invalid="ignore"):
+            total += np.where(critical == 0.0, 0.0, critical * intensity)
+    return total.reshape(x.shape)
 
 
 def mission_availability(
@@ -195,7 +330,13 @@ def _mission(rbd, t, working_nodes, broken_nodes, method, state, down=False):
     horizon = float(ends.max()) if ends.size else 0.0
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, pieces, crew = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, down
+        rbd,
+        horizon,
+        working_nodes,
+        broken_nodes,
+        method,
+        states,
+        "down_at" if down else "at",
     )
     if crew is not None and not crew.nested:
         # The crews' chain integrates it exactly.
@@ -1157,21 +1298,9 @@ def _window_counts(
 
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
-        failed = _curves._nodes_down_at(curves, x)
-        # The system's unavailability and every node's importance at each
-        # point, in one pass.
-        own: dict = {}
-        if crew is not None:
-            at_points = {node: 1.0 - q for node, q in failed.items()}
-            importance, _, fails, rate, own = crew.evaluate(
-                at_points, x, failed
-            )
-        else:
-            importance, _, fails, _, _ = rbd._importances(
-                *_filled_pair(rbd, failed, len(x), working_nodes, broken_nodes)
-            )
-            # A node a shut holds off line changes nothing then.
-            importance = _shutdowns.held_importance(curves, importance, x)
+        failed, importance, fails, rate, own = _critical_at(
+            rbd, curves, x, working_nodes, broken_nodes, crew
+        )
         out: Dict[Hashable, np.ndarray] = {}
         if down:
             out["down"] = _quadrature.summed(fails, half)
@@ -1185,6 +1314,7 @@ def _window_counts(
             # state, where they take the system down.
             failures += _quadrature.summed(rate, half)
             if causes:
+                at_points = {node: 1.0 - q for node, q in failed.items()}
                 for key, value in crew.caused(at_points, x, failed).items():
                     out[("caused", key)] = _quadrature.summed(value, half)
         ends_and_points = np.concatenate([a, b, x])

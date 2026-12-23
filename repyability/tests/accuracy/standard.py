@@ -46,6 +46,8 @@ RANGE = {
     "mean repair or task, as a share of the mean life": (1e-5, 1.0),
     "planned interval, in mean lives": (0.01, 10.0),
     "time, in mean lives": (0.0, 100.0),
+    "discount rate, a year": (0.0, 0.2),
+    "planned cost, as a share of a failure's": (1e-4, 0.99),
 }
 
 

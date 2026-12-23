@@ -28,19 +28,23 @@ START, END = "<!-- accuracy:start -->", "<!-- accuracy:end -->"
 
 def one(name, seed):
     """One problem's checks, for one seed: ``(name, seed, check)``, with
-    nothing in them that cannot be sent from one process to another."""
-    found = []
-    for answer in load()[name].answers(seed or 0):
-        check = answer.check()
-        error = 0.0 if check.simulated else None
-        answer = replace(answer, given=None, standard_error=error)
-        found.append((name, seed, replace(check, answer=answer)))
-    return found
+    nothing in them that cannot be sent from one process to another. And
+    what stopped it, if anything did: ``(name, seed, error)``."""
+    found: list = []
+    try:
+        for answer in load()[name].answers(seed or 0):
+            check = answer.check()
+            error = 0.0 if check.simulated else None
+            answer = replace(answer, given=None, standard_error=error)
+            found.append((name, seed, replace(check, answer=answer)))
+    except Exception as stop:  # whatever it is, the others are still asked
+        return found, [(name, seed, f"{type(stop).__name__}: {stop}")]
+    return found, []
 
 
 def checked(problems, seeds, jobs=1):
     """The checks of all the ``problems``, the drawn ones for each of the
-    ``seeds``, in ``jobs`` processes."""
+    ``seeds``, in ``jobs`` processes; and those that were stopped."""
     names, asked = zip(
         *(
             (each.name, seed)
@@ -49,11 +53,11 @@ def checked(problems, seeds, jobs=1):
         )
     )
     if jobs == 1:
-        parts = map(one, names, asked)
+        parts = list(map(one, names, asked))
     else:
         with ProcessPoolExecutor(jobs) as pool:
             parts = list(pool.map(one, names, asked))
-    return [check for part in parts for check in part]
+    return [[each for part in parts for each in part[i]] for i in (0, 1)]
 
 
 def table(found) -> str:
@@ -171,7 +175,7 @@ def main(arguments=None) -> int:
         parser.error(f"No problem has {asked.only!r} in its name.")
     began = time.perf_counter()
     seeds = range(asked.seed, asked.seed + asked.drawn)
-    found = checked(problems, seeds, asked.jobs)
+    found, stopped = checked(problems, seeds, asked.jobs)
     about = (
         f"RePyability {__version__} against version {standard.VERSION} of the "
         f"standard: {len(found):,} results of {len(problems)} problems, the "
@@ -179,12 +183,19 @@ def main(arguments=None) -> int:
     )
     print(f"{about} {time.perf_counter() - began:.0f} s.\n\n{table(found)}")
     missed = [each for each in found if each[2].missed]
-    for name, seed, check in missed:
-        at = "" if seed is None else f" (seed {seed})"
-        print(f"\nMISSED in {name}{at}: {check}")
+    for word, those in (("MISSED", missed), ("STOPPED", stopped)):
+        for name, seed, what in those:
+            at = "" if seed is None else f" (seed {seed})"
+            print(f"\n{word} in {name}{at}: {what}")
     print(said(found))
-    if missed:
+    if missed or stopped:
         print(f"\n{len(missed)} missed the standard.")
+        if stopped:
+            print(
+                f"{len(stopped)} stopped before they were done: a problem "
+                "asks for a result through a function (see Answer), so "
+                "that a refusal is noted."
+            )
         return 1
     print("\nEvery result is within the standard.")
     if asked.write:
