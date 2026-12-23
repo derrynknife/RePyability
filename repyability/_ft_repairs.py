@@ -25,7 +25,10 @@ The rules (the guide gives them with the published ones they follow):
   its own meanwhile (it goes on ageing, and being repaired, as it would).
 - What happens at one instant is taken failures first, all of them at
   once, and then the repairs that end, one after another in the events'
-  order.
+  order: a unit that is dead on arrival fails before the next is back.
+- A clock that stands still finds nothing: a cold spare that is dead on
+  arrival, or a SEQ's input, is up as an event until it is called on, and
+  fails then.
 - With fewer ``repair_crews`` than repaired events, a failed event waits
   for a crew as a ``RepairableRBD``'s component does (``_events._Crews``):
   by priority, then first come first served, those that fail at one instant
@@ -182,8 +185,6 @@ class Rules:
                 _Gate(place[g], gate.kind, gate.k, inputs, of_gate, spare)
             )
         self._pairs = pairs
-        #: Which events are spares.
-        self.spares = np.isin(np.arange(len(self.events)), [*self._reserve])
 
     def new(self, size: int) -> States:
         """Every event working, in ``size`` cases."""
@@ -216,22 +217,21 @@ class Rules:
         return self._settled(states, down, job)
 
     def restored(self, states: States, ending: np.ndarray) -> States:
-        """What follows once the repairs of the events ``ending`` (a column
-        each) have ended, one after another, and the crew of each has
-        taken the next job."""
+        """What follows once the repair of an event has ended (``ending``, a
+        column each, one a case at the most) and its crew has taken the
+        next job. Of repairs that end at one instant, each is a step of its
+        own: a unit that is back may fail before the next one is."""
+        rows = np.flatnonzero(ending.any(axis=1))
+        some = states.at(rows)
+        down = some.now[:, : len(self.events)] & ~ending[rows]
+        job = some.job
+        job[ending[rows]] = 0
+        first = job == 1
+        job[job > 0] -= 1
+        job[first] = _SERVED
         states = States(*(values.copy() for values in states))
-        for rows, i in _in_turn(ending):
-            some, which = states.at(rows), np.arange(len(rows))
-            down = some.now[:, : len(self.events)].copy()
-            down[which, i] = False
-            job = some.job
-            if self.crews is not None:
-                job[which, i] = 0
-                first = job == 1
-                job[job > 0] -= 1
-                job[first] = _SERVED
-            for values, after in zip(states, self._settled(some, down, job)):
-                values[rows] = after
+        for values, after in zip(states, self._settled(some, down, job)):
+            values[rows] = after
         return states
 
     def _settled(
@@ -529,12 +529,10 @@ def histories(
     """
     count = len(rules.events)
 
-    def runs_out(left, since, clocks, down):
+    def runs_out(left, since, clocks):
         """When each clock runs out, with ``left`` on it at ``since``."""
         with np.errstate(divide="ignore", invalid="ignore"):
-            due = np.where(clocks > 0.0, since + left / clocks, np.inf)
-        # A spare dead on arrival has failed though its clock stands still.
-        return np.where(rules.spares & ~down & (left <= 0.0), since, due)
+            return np.where(clocks > 0.0, since + left / clocks, np.inf)
 
     rows, now = np.arange(len(held)), np.zeros(len(held))
     states = rules.failed(rules.new(len(held)), held)
@@ -542,7 +540,7 @@ def histories(
     since, left = np.zeros(held.shape), np.full(held.shape, np.inf)
     for i, drawn in draws.items():
         left[:, i] = drawn.life(rows)
-    due = runs_out(left, since, clocks, held)
+    due = runs_out(left, since, clocks)
     while rows.size:
         then = due.min(axis=1)
         yield rows, now, np.minimum(then, horizon), states.now
@@ -551,11 +549,13 @@ def histories(
         left, since, clocks, due = (
             values[going] for values in (left, since, clocks, due)
         )
-        # What happens now: the failures, or if none, the repairs' ends.
+        # What happens now: the failures, or if none, the first repair to
+        # end; what else falls at this instant comes in the next steps.
         down = states.now[:, :count]
         moving = due == now[:, None]
         failing = moving & ~down
         ending = moving & down & ~failing.any(axis=1)[:, None]
+        ending &= np.cumsum(ending, axis=1) == 1
         states = rules.restored(rules.failed(states, failing), ending)
         # The clocks that start anew, and those that change their rate.
         rate = rules.clocks(states)
@@ -571,8 +571,7 @@ def histories(
                 left[failed, i] = drawn.repair(rows[failed])
                 if drawn.found is not None:
                     since[failed, i] = drawn.found(now[failed])
-        down = states.now[:, :count]
-        due = np.where(changed, runs_out(left, since, rate, down), due)
+        due = np.where(changed, runs_out(left, since, rate), due)
         clocks = rate
 
 

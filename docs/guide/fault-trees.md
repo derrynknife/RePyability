@@ -842,7 +842,11 @@ and the published ones differ. Here:
 - A spare that several SPARE gates want goes, once it is free, to the one
   listed first. No gate takes a spare that another is using.
 - At one instant, the failures come first, all of them together, and then
-  the repairs that end, one after another.
+  the repairs that end, one at a time in the events' order: a unit that
+  comes back dead on arrival fails before the next one is back.
+- A unit that is dead on arrival is found so once it ages: a warm or hot
+  spare at once, a cold one only when a gate calls on it (and a SEQ's input
+  when its turn comes). Until then it is up as an event, though dead.
 
 These are the rules of G. Manno and others (*Conception of Repairable
 Dynamic Fault Trees and resolution by the use of RAATSS*, Reliability

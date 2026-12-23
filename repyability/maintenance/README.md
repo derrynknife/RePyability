@@ -6339,8 +6339,17 @@ coarsest grid's refusal.
   a diagram's own simulation, history by history; every state counted for
   lives in stages, some dead on arrival and some that never fail.
 - **Learned / open questions:**
-  - *A spare dead on arrival* is found so at once, not when it is called
-    on, and its repair starts then.
+  - *A cold spare dead on arrival* is found so when it is called on, not
+    before, as in a diagram's standby group, and its repair starts then; a
+    warm or hot one is found at once.
+  - *Two repairs that end at one instant* end one at a time: a unit that
+    comes back dead has failed again before the next is back, which counts
+    an outage more. A diagram's simulation does the same, and holds the
+    tree's to it.
+  - *Two alike pumps, some dead on arrival, are not a diagram's standby
+    group* when the reserve is cold: the tree's repaired primary takes over,
+    and is found dead, at once; the group's waits in reserve, found dead
+    only when the other fails.
   - *Tests* are taken only where they take no time and find every failure,
     and not of a spare (the gate would run on a unit whose failure nobody
     has seen).

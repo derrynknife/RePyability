@@ -560,7 +560,9 @@ def test_crews_agree_with_the_diagram_that_shares_them(crews, priorities):
 
 
 @pytest.mark.parametrize("crews", [None, 1, 2])
-@pytest.mark.parametrize("lives", ["exponential", "wearing", "at once"])
+@pytest.mark.parametrize(
+    "lives", ["exponential", "wearing", "at once", "dead on arrival"]
+)
 def test_the_histories_are_the_diagram_s_own(crews, lives):
     """The same seed draws the same history, event by event."""
     tree = crew_tree(crews, d=1)
@@ -572,6 +574,12 @@ def test_the_histories_are_the_diagram_s_own(crews, lives):
             },
             # Failures and repairs that fall at one instant.
             "at once": {"reliability": FIXED(6.0), "repairability": FIXED(3)},
+            # Units back at one instant, the first of them dead before the
+            # next is in.
+            "dead on arrival": {
+                "reliability": surv.Weibull.from_params([30.0, 2.0], f0=0.5),
+                "repairability": FIXED(3),
+            },
         }[lives]
         tree = FaultTree(
             tree.gates,
@@ -720,11 +728,91 @@ def test_the_simulation_agrees_with_the_chain(gates, crews):
     )
 
 
+def dead_or_lasting(share, repair):
+    """An event dead on arrival with a chance ``share``, each time, and
+    otherwise never down; repaired in ``repair``."""
+    return {
+        "reliability": surv.Weibull.from_params([1e9, 2.0], f0=share),
+        "repairability": FIXED(float(repair)),
+    }
+
+
+def test_units_back_at_one_instant_come_back_one_at_a_time():
+    """Both are dead at 0 with a chance of 1/4, and are then back at 3: the
+    first, which ends it, and is dead again before the second is in (1/2),
+    which begins it anew; then the second, dead too (1/4)."""
+    unit = dead_or_lasting(0.5, 3)
+    tree = FaultTree({"top": ("and", ["a", "b"])}, {"a": unit, "b": unit})
+    assert tree.expected_failures(4.0) == pytest.approx(7 / 16, rel=1e-9)
+    size = 20_000
+    played = tree.availability(4.0, mc_samples=size, seed=1)
+    assert abs(played.system_failures / size - 7 / 16) < 0.03
+
+
+def test_a_cold_spare_dead_on_arrival_is_found_when_it_is_called_on():
+    """Until then it is up, as an event too. The duty unit is down for [10,
+    12) and [22, 24); its spare, dead with a chance of 1/2, is called on at
+    10, and if it was dead is back at 13, dead again with that chance."""
+    tree = FaultTree(
+        {
+            "top": ("or", ["none", "spare down"]),
+            "none": ("spare", ["duty", "standby"]),
+            "spare down": ("and", ["standby"]),
+        },
+        {"duty": exactly(10, 2), "standby": dead_or_lasting(0.5, 3)},
+    )
+    size = 20_000
+    found = tree.gate_probabilities(
+        [5.0, 11.0, 12.5, 14.0, 23.0],
+        method="simulate",
+        mc_samples=size,
+        seed=1,
+    )
+    within(found["none"], np.array([0, 1 / 2, 0, 0, 1 / 4]), size)
+    within(found["spare down"], np.array([0, 1 / 2, 1 / 2, 0, 1 / 4]), size)
+    # In reserve, a warm one runs: it is found as it is put there, back at
+    # 3, 6 and 9 until it lives.
+    warm = FaultTree(
+        {**tree.gates, "none": ("spare", 0.1, ["duty", "standby"])},
+        tree.events,
+    ).gate_probabilities([1.0, 5.0, 11.0], method="simulate", mc_samples=size)
+    within(warm["spare down"], np.array([1 / 2, 1 / 4, 1 / 16]), size)
+    within(warm["none"], np.array([0, 0, 1 / 16]), size)
+
+
+@pytest.mark.parametrize("dormancy", [0.3, 1.0])
+def test_alike_units_some_dead_on_arrival_are_a_diagram_s_standby_group(
+    dormancy,
+):
+    """In a warm reserve a dead unit is found as it comes in, whichever of
+    the two works. (In a cold one it is found once it works, and a SPARE's
+    repaired primary does so at once, where a diagram's unit at work runs
+    on.)"""
+    pump = {
+        "reliability": E([0.01], f0=0.3),
+        "repairability": FIXED(3.0),
+    }
+    tree = FaultTree(
+        {"top": ("spare", dormancy, ["a", "b"])}, {"a": pump, "b": pump}
+    )
+    group = {"units": 2, "k": 1, "dormancy_factor": dormancy}
+    diagram = RepairableRBD(
+        [("s", "pumps"), ("pumps", "t")],
+        {"pumps": {**pump, "standby": group}},
+    )
+    size, end = 20_000, 300.0
+    one = tree.availability(end, mc_samples=size, seed=1)
+    other = diagram.availability(end, mc_samples=size, seed=2)
+    spread = np.std(one.uptimes) * math.sqrt(2 / size)
+    assert abs(np.mean(one.uptimes) - np.mean(other.uptimes)) < 5 * spread
+    counts = [x.system_failures / size for x in (one, other)]
+    assert abs(counts[0] - counts[1]) < 5 * math.sqrt(4 * counts[0] / size)
+
+
 def test_units_dead_on_arrival_and_units_that_never_fail():
-    """A cold spare dead on arrival is out before it is needed: both are
-    from the start with the product of their chances. And of units half of
-    which never fail, one after another fails until one does not: once, on
-    average, with a variance of 2."""
+    """Both of a pair are dead from the start with the product of their
+    chances. And of units half of which never fail, one after another fails
+    until one does not: once, on average, with a variance of 2."""
     dead = {
         event: {
             "reliability": surv.Weibull.from_params([1e4, 2.0], f0=share),
@@ -747,25 +835,6 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
             5.0, method="simulate", mc_samples=size, seed=1
         ),
         0.12**2,
-        size,
-    )
-    # One still out when it is first called on, at 10, was dead on arrival
-    # at 0 and each time it came back, at 3, 6 and 9.
-    called = FaultTree(
-        {"top": ("spare", ["duty", "standby"])},
-        {
-            "duty": exactly(10, 2),
-            "standby": {
-                "reliability": surv.Weibull.from_params([1e9, 2.0], f0=0.5),
-                "repairability": FIXED(3.0),
-            },
-        },
-    )
-    within(
-        called.top_event_probability(
-            [11.0, 13.0], method="simulate", mc_samples=size, seed=1
-        ),
-        np.array([1 / 16, 0.0]),
         size,
     )
     half = {

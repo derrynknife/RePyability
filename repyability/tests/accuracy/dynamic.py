@@ -6,7 +6,7 @@ import functools
 import itertools
 import math
 from fractions import Fraction
-from typing import Any, NamedTuple, Tuple
+from typing import Any, NamedTuple, Optional, Tuple
 
 import mpmath
 import numpy as np
@@ -33,6 +33,26 @@ OVER = "over"
 WAITS = "waits"
 #: The repair of an event that is not repaired.
 NEVER = Stages(((1.0, 1, 1.0),), never=1.0)
+
+
+class Hours(NamedTuple):
+    """A time of a whole number of ``hours``, or if None without end; but
+    for the share ``at_once``, which is of no length. Of an event's times it
+    is set on the clock (``Repaired.hour``), where ``Stages`` go by
+    chance."""
+
+    hours: Optional[int]
+    at_once: float = 0.0
+
+    def begins(self):
+        return [(1.0, (None, 1) if self.hours is None else ("h", self.hours))]
+
+    def model(self):
+        """The surpyval model with this time (one without end far longer
+        than what is asked)."""
+        if self.hours is None:
+            return surv.Weibull.from_params([1e12, 2.0], f0=self.at_once)
+        return surv.ExactEventTime.from_params(float(self.hours))
 
 
 class Now(NamedTuple):
@@ -200,41 +220,28 @@ class Repaired:
 
     def settled(self, chance, state, losses):
         """What a state comes to at the same instant: the lives that are over
-        end, all together, and then the repairs that are over, one after
-        another. ``losses`` counts the top event's occurrences."""
-        ending = [
-            name
+        end, all together, or if none is, the first repair that is over, and
+        so on from what that leads to. A life that is over as it begins, of
+        an event that does not age (a cold spare, or a SEQ's before its
+        turn), ends once it does. ``losses`` counts the top event's
+        occurrences."""
+        over = [
+            (name, up)
             for name, (up, stage) in zip(self.events, state.own)
-            if up and stage == OVER and self.falls(name, state)
+            if stage == OVER and (not up or self.ages(name, state) > 0)
         ]
-        steps = [functools.partial(self.fail, failing=ending)]
-        if not ending:
-            steps = [
-                functools.partial(self.restore, name=name)
-                for name, (up, stage) in zip(self.events, state.own)
-                if not up and stage == OVER
-            ]
-        if not steps:
+        failing = [name for name, up in over if up]
+        if not over:
             yield chance, state, losses
             return
-        found = [(chance, state, losses)]
-        for step in steps:
-            found = [
-                (c * more, after, n + self.lost(before, after))
-                for c, before, n in found
-                for more, after in step(before)
-            ]
-        for each in found:
-            yield from self.settled(*each)
-
-    def falls(self, name, state) -> bool:
-        """Whether an event dead on arrival is found so: a spare at once, and
-        a SEQ's once its turn comes."""
-        spare = any(
-            kind == "spare" and name in inputs
-            for kind, *_, inputs in self.gates.values()
-        )
-        return spare or self.ages(name, state) > 0
+        if failing:
+            step = self.fail(state, failing)
+        else:
+            step = self.restore(state, over[0][0])
+        for more, after in step:
+            yield from self.settled(
+                chance * more, after, losses + self.lost(state, after)
+            )
 
     def lost(self, before, after) -> int:
         """1 if the top event begins between two states."""
@@ -247,19 +254,22 @@ class Repaired:
     def has_life(self, name) -> bool:
         return not isinstance(self.units[name], float)
 
-    def chain(self) -> Chain:
-        """The chain from the start, the probabilities as they are and the
-        lives of the other events beginning."""
+    def started(self):
+        """The states at the start, the probabilities as they are and the
+        lives of the other events beginning, as ``settled`` gives them."""
         own = [(name not in self.out, (None, 1)) for name in self.events]
         lives = [i for i, e in enumerate(self.events) if self.has_life(e)]
         none = Now((), (), (None,) * len(self.spares), ())
+        for chance, first in self.drawn(own, lives, True):
+            yield from self.settled(chance, self.judged(none, first, ()), 0)
+
+    def chain(self) -> Chain:
+        """The chain from the start."""
         start: dict = {}
         begun = 0.0
-        for chance, first in self.drawn(own, lives, True):
-            state = self.judged(none, first, ())
-            for share, after, losses in self.settled(chance, state, 0):
-                start[after] = start.get(after, 0.0) + share
-                begun += share * losses
+        for share, after, losses in self.started():
+            start[after] = start.get(after, 0.0) + share
+            begun += share * losses
         return Chain(
             start,
             self.moves,
@@ -282,6 +292,17 @@ class Repaired:
             moved = state._replace(own=tuple(own))
             for chance, last, losses in self.settled(1.0, moved, 0):
                 yield rate * chance, last, {"failures": float(losses)}
+
+    def hour(self, state) -> Now:
+        """A state an hour on, the clocks of its ``Hours`` that run (a life's
+        at the full rate or not at all) an hour less from their ends."""
+        own = []
+        for name, (up, stage) in zip(self.events, state.own):
+            runs = not up or self.ages(name, state) > 0
+            if stage[0] == "h" and runs:
+                stage = ("h", stage[1] - 1) if stage[1] > 1 else OVER
+            own.append((up, stage))
+        return state._replace(own=tuple(own))
 
     def tree(self, gates=None) -> FaultTree:
         """RePyability's, its gates given as ``gates`` if they are not
@@ -585,6 +606,87 @@ def dynamic_gates_simulated(rng):
         lambda: played().system_failures / size,
         fails,
         standard_error=np.sqrt((2 * fails + 1 / size) / size),
+    )
+
+
+def hour_by_hour(system, hours) -> dict:
+    """What a system all of whose times are ``Hours`` comes to in each of so
+    many hours: the chance that each gate is in effect in it, and how often
+    on average the top event begins as it does."""
+    chances: dict = {gate: np.zeros(hours) for gate in system.gates}
+    begins, now = np.zeros(hours), list(system.started())
+    for hour in range(hours):
+        states: dict = {}
+        for chance, state, losses in now:
+            begins[hour] += chance * losses
+            states[state] = states.get(state, 0.0) + chance
+        for gate, values in chances.items():
+            values[hour] = sum(
+                p for state, p in states.items() if system.happens(gate, state)
+            )
+        now = [
+            after
+            for state, chance in states.items()
+            for after in system.settled(chance, system.hour(state), 0)
+        ]
+    return {"gates": chances, "begins": begins}
+
+
+@drawn(HOW)
+def what_falls_at_one_instant(rng):
+    """Dynamic gates over events whose lives and repairs are whole numbers
+    of hours, so that several end at one instant, some of the events dead
+    on arrival at each renewal and otherwise lasting; with a crew each, or
+    one or two between them. Simulated: each gate in one hour or another,
+    and the time in effect and number of occurrences."""
+    while True:
+        given, words, events = some_gates(rng, small=True)
+        if all(
+            spec[1] in (0.0, 1.0) for spec in words.values() if len(spec) > 2
+        ):
+            break
+    units = {}
+    for event in events:
+        life = Hours(None, float(rng.uniform(0.2, 0.7)))
+        if rng.random() < 0.4:
+            life = Hours(int(rng.integers(1, 7)))
+        units[event] = life, Hours(int(rng.integers(1, 5)))
+    crews = int(rng.integers(1, 3)) if rng.random() < 0.4 else None
+    system = Repaired(words, units, crews)
+    tree, size, hours = system.tree(given), 4_000, 16
+    right = hour_by_hour(system, hours)
+    gates = [g for g in given if given[g][0] != "fdep"]
+    asked = np.array([0, 3, 7, 12])
+    chance = np.array([right["gates"][gate][asked] for gate in gates])
+    yield Answer(
+        SAID + "gate_probabilities",
+        rows(
+            gates,
+            tree.gate_probabilities,
+            asked + 0.5,
+            method="simulate",
+            mc_samples=size,
+            seed=1,
+        ),
+        chance,
+        standard_error=np.sqrt(chance * (1 - chance) / size + size**-2.0),
+    )
+    played = functools.cache(
+        lambda: tree.availability(float(hours), mc_samples=size, seed=2)
+    )
+    yield Answer(
+        SAID + "availability",
+        lambda: played().sample_mean_availability,
+        1 - right["gates"][system.top].mean(),
+        standard_error=lambda _: np.std(played().uptimes) / hours / size**0.5
+        + 1 / size**2,
+    )
+    often = right["begins"].sum()
+    yield Answer(
+        SAID + "availability",
+        lambda: played().system_failures / size,
+        often,
+        standard_error=np.sqrt((2 * often + 1 / size) / size),
     )
 
 
