@@ -1,0 +1,590 @@
+"""When something happens, as a table, and one time after another.
+
+A life made of other lives (a unit's and then its spare's, a part's stages)
+has no closed form. It is worked out one life at a time: the chance that a
+second time, which runs from the first, is over by ``t`` is the integral,
+over the times at which the first may end, of the chance that the second
+has ended in what is left (:func:`over`). What comes out is kept as a table
+(:class:`Tabulated`), from which the next life is worked out in turn.
+
+Both chances are wanted, that it has happened by ``t`` and that it has
+not, each to its own digits: neither is ever one less the other, and
+every sum is of positive terms. So:
+
+- a table keeps the log of the odds that it has happened, which holds the
+  digits of a small chance on either side, and the chance that it happens
+  at 0 (units dead on arrival) apart from them, so that a small chance of
+  its happening just after 0 keeps its digits too;
+- it keeps them against the log of the time since the last *break* (0, an
+  offset, a fixed life, a sum of them), less that of the share of the time
+  left to the next, in which a chance that rises as any power of the time,
+  or falls to nothing at the end of its range, is as smooth as any other;
+- a jump (units dead on arrival, a fixed life) comes at a break, and is
+  taken as the jump it is, never spread over a cell.
+
+Between its breaks a table is made of cells, each a polynomial, and a cell
+is halved until its polynomial gives what is worked out at the points of
+its halves (to ``_CLOSE``, and the halves are kept, which are closer
+still). The integrals run over pieces that end wherever a cell of either
+table does, each by the Gauss-Kronrod (7, 15) rule, halved until the two
+rules agree. Nothing else is chosen: no step, grid or end of a range. A
+table that would take more than ``_MOST`` cells says so (``settled``), as
+does one worked out from such a table.
+"""
+
+import weakref
+from typing import Any, Callable, Tuple
+
+import numpy as np
+from scipy.special import expit
+
+from ._block_replacement import _values
+from ._mean_lifetime import _G7_W, _GK_W, _GK_X, model_breaks
+from ._model_utils import failure_time_scale, never_fails
+
+#: The degree of a cell's polynomial, and the points it goes through, of
+#: [-1, 1] (Chebyshev's, both ends among them).
+_DEGREE = 8
+_POINTS = -np.cos(np.pi * np.arange(_DEGREE + 1) / _DEGREE)
+#: A cell's coefficients from its values at its points, and its values at
+#: the points of its two halves from its coefficients.
+_FIT = np.linalg.inv(np.vander(_POINTS, increasing=True)).T
+_HALVES = np.vander(
+    np.concatenate((_POINTS - 1.0, _POINTS + 1.0)) / 2.0,
+    _DEGREE + 1,
+    increasing=True,
+).T
+#: How close a cell's polynomial comes to what is worked out within it, in
+#: log-odds (so relative to a small chance).
+_CLOSE = 1e-5
+#: How close the two quadrature rules come on each piece, relative to the
+#: whole.
+_AGREE = 1e-6
+#: A chance too small to follow: a table ends there, and what comes of its
+#: end is off by a few of them.
+LEAST = 1e-30
+_LEFT_OUT = 1e-29
+#: What stands for a chance of nothing, whose log is wanted.
+_NOTHING = 1e-40
+#: How much the log-odds must rise to an e-fold of the time since a break
+#: for how fast to be known, and how many times over what a table tells
+#: from nothing the chance must be.
+_RISING, _SURE = 1e-3, 1e5
+#: How many times over a chance's last digit it may be off, worked out from
+#: a life that may end before 0 (a Normal one).
+_ROUNDED = 128.0
+#: A time nearer than this to a break, relative, is the break's own.
+INSTANT = 1e-12
+#: The cells each stretch between breaks starts from, and the most that a
+#: table may take by halving them.
+_CELLS = 8
+_MOST = 1000
+#: How far the pieces of an integral run towards an end of its range, in
+#: the log of what is left of it (8e-10 of the range).
+_FAR = 21.0
+#: The most integrals worked out together, for memory's sake.
+_MANY = 1024
+_EPS = np.finfo(float).eps
+
+
+def _since(place, bend):
+    """The time since a break at a ``place`` of the stretch after it:
+    ``place`` is the log of that time, less that of the share of the
+    stretch left (``bend`` is one over its length, 0 for the last)."""
+    return 1.0 / (np.exp(-place) + bend)
+
+
+def _place(since, bend):
+    """The place in its stretch of a time ``since`` its break."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.log(since) - np.log(np.maximum(1.0 - bend * since, 0.0))
+
+
+def _chances(odds) -> np.ndarray:
+    """The two chances of log-odds: that it has happened, and not."""
+    return expit(np.stack((odds, -odds)))
+
+
+def between(low, high):
+    """The chance between two log-odds, to its own digits."""
+    with np.errstate(invalid="ignore"):
+        gap = np.where(low < high, low - high, 0.0)
+    return expit(high) * expit(-low) * -np.expm1(gap)
+
+
+class Tabulated:
+    """When something happens, if it ever does (see the module's text).
+
+    Parameters
+    ----------
+    chances : callable
+        For an array of times, the chances that it has happened by each
+        (at the instant of a jump, just after it) and that it happens
+        later. Only their ratio is kept.
+    breaks : array_like
+        The times at which its distribution may jump or bend: the first is
+        the earliest at which it may happen.
+    low, high : float
+        Times it is all but sure to happen between.
+    ever : float, optional
+        The chance that it ever does, by default 1.
+    least : tuple of float, optional
+        How far off each of ``chances`` may be, absolutely, by default 0:
+        a smaller one is taken as this.
+    settled : bool, optional
+        Whether what ``chances`` rests on has settled, by default True. If
+        not, the table takes a tenth of the cells: it cannot come to agree.
+
+    Attributes
+    ----------
+    breaks, times : numpy.ndarray
+        The breaks, and the ends of the cells (the breaks among them).
+    jumps, where : numpy.ndarray
+        The chances of its happening at each of the instants ``where``.
+    settled : bool
+        Whether every cell came to agree with what is worked out.
+    """
+
+    def __init__(
+        self,
+        chances: Callable,
+        breaks,
+        low: float,
+        high: float,
+        ever: float = 1.0,
+        least: Tuple[float, float] = (0.0, 0.0),
+        settled: bool = True,
+    ):
+        self.ever, self.least, self.settled = ever, least, settled
+        dead, alive = (float(chance[0]) for chance in chances(np.zeros(1)))
+        self._at_once = dead / max(dead + alive, _NOTHING)
+        least = (least[0] + _ROUNDED * _EPS * dead, least[1])
+        told = LEAST + 2.0 * np.array(least)
+
+        def worked_out(cells):
+            """The log-odds at each cell's points, how far off the two
+            chances may be read, and whether the cell is not to be halved:
+            its time is over (or has not come), or it is a jump's at no
+            known break."""
+            a, b, left, bend, _ = (row[:, None] for row in cells)
+            since = _since((a + b + (b - a) * _POINTS) / 2.0, bend)
+            t = left + since
+            by, later = (
+                np.maximum(chance.reshape(t.shape) - before, small + _NOTHING)
+                for chance, before, small in zip(
+                    chances(t.ravel()), (dead, 0.0), least
+                )
+            )
+            odds = np.log(by) - np.log(later)
+            # Where nothing is left that can be told a cell is flat.
+            over = later[:, :1] <= told[1]
+            odds = np.where(over, odds[:, :1], odds)
+            # A time is known to its last digit.
+            steepest = np.abs(np.diff(odds)).max(axis=1, keepdims=True)
+            digit = _EPS * t / since / (1.0 - bend * since)
+            digit = 4.0 * _DEGREE * digit * steepest / np.maximum(b - a, _EPS)
+            allowed = [
+                (_CLOSE + digit) * chance + 4.0 * small + _LEFT_OUT
+                for chance, small in zip(_chances(odds), least)
+            ]
+            idle = over[:, 0] | (by[:, -1] <= told[0])
+            idle |= t[:, -1] - t[:, 0] <= INSTANT * t[:, -1]
+            return odds, np.stack(allowed), idle
+
+        cells = _first_cells(np.asarray(breaks, dtype=float), low, high)
+        odds = worked_out(cells)[0]
+        done, kept = [], 0
+        while cells.size:
+            seen = (odds @ _FIT @ _HALVES).reshape(-1, _DEGREE + 1)
+            cells = _halved(cells)
+            odds, allowed, idle = worked_out(cells)
+            far = np.abs(_chances(seen) - _chances(odds)) > allowed
+            again = far.any(axis=(0, 2)).reshape(-1, 2).any(axis=1).repeat(2)
+            again &= ~idle
+            most = _MOST if settled else _MOST // 10
+            if again.any() and kept + again.sum() * 2 + len(again) > most:
+                # A straight line loses nothing, where a polynomial would.
+                line = np.stack((1.0 - _POINTS, 1.0 + _POINTS)) / 2.0
+                odds[again] = odds[again][:, [0, -1]] @ line
+                self.settled, again = False, np.zeros_like(again)
+            kept += np.sum(~again)
+            done.append((cells[:, ~again], odds[~again].T, idle[~again]))
+            cells, odds = cells[:, again], odds[again]
+        cells, points, idle = (np.concatenate(x, axis=-1) for x in zip(*done))
+        self._keep(cells, points.T, idle, np.log(_SURE * told[0]))
+
+    def _keep(self, cells, odds, idle, sure) -> None:
+        """The cells in order, without those before it may happen, and with
+        only the one of those after it is sure to have that a break
+        opens. The odds are known from ``sure`` on."""
+        a, b, left, bend, opens = cells
+        opens = opens > 0.0
+        start, stop = left + _since(a, bend), left + _since(b, bend)
+        # A cell narrower than an instant holds a jump at no known break.
+        wide = stop - start > INSTANT * stop
+        kept = wide & (~idle | (opens & (odds[:, -1] > 0.0)))
+        # What happens at 0 has a cell from there, whatever comes after, and
+        # what never happens has one with no chance in it.
+        kept[np.argmin(start)] |= self._at_once > 0.0 or not kept.any()
+        order = np.flatnonzero(kept)
+        order = order[np.argsort(start[order])]
+        self._cells = np.stack([a, b, left, bend])[:, order]
+        self._fit = odds[order] @ _FIT
+        opens, odds = opens[order], odds[order]
+        left, start, stop = left[order], start[order], stop[order]
+        # Each cell starts where the one before it stops, and the first at
+        # its break.
+        self._starts = np.concatenate((start[:1], stop[:-1]))
+        if opens[0]:
+            self._starts[0] = left[0] * (1.0 - INSTANT)
+        self.breaks = np.unique(np.append(left[0], left[opens]))
+        self.times = np.unique(np.concatenate((start, stop)))
+        before = np.concatenate(([-np.inf], odds[:-1, -1]))
+        jumps = (1.0 - self._at_once) * between(before, odds[:, 0])
+        jumps[0] += self._at_once
+        jumps *= self.ever
+        some = opens | (jumps > 1e-14)
+        some[0] = True
+        self.jumps = jumps[some]
+        self.where = np.where(opens, left, self._starts)[some]
+        # The first time in each stretch at which how fast the odds rise is
+        # known.
+        a, b, left, bend = self._cells[:, :, None]
+        since = _since(a + (b - a) * np.linspace(0.0, 1.0, 65), bend)
+        odds, rise = self.read(left + since, np.arange(len(a)), slope=True)
+        known = (rise * since > _RISING) & (odds > sure)
+        first = np.where(known, left + since, np.inf)
+        breaks, stretch = np.unique(left, return_inverse=True)
+        soon = np.full(len(breaks), np.inf)
+        np.minimum.at(soon, stretch.ravel(), first.min(axis=1))
+        soon = np.where(np.isfinite(soon), soon, breaks)
+        self._soon = soon[stretch.ravel()]
+
+    def cell(self, t) -> np.ndarray:
+        """The cell that each of the times ``t`` is in."""
+        at = np.searchsorted(self._starts, t, side="right") - 1
+        return np.maximum(at, 0)
+
+    def read(self, t, cell, slope: bool = False) -> Tuple[Any, Any]:
+        """The log-odds at ``t`` (rows by columns, a row's all in its
+        ``cell``) and, if asked for, how fast they rise with the time."""
+        a, b, left, bend = self._cells[:, cell][:, :, None]
+        since = np.maximum(t - left, 0.0)
+        at = (2.0 * _place(since, bend) - a - b) / (b - a)
+        at = np.clip(at, -1.0, 1.0)
+        value, rise = np.zeros_like(at), np.zeros_like(at)
+        for coefficients in self._fit[cell].T[::-1]:
+            if slope:
+                rise = rise * at + value
+            value = value * at + coefficients[:, None]
+        if not slope:
+            return value, None
+        rising = (rise > 0.0) & (np.abs(at) < 1.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            per = 2.0 / (b - a) / since / (1.0 - bend * since)
+            return value, np.where(rising, rise * per, 0.0)
+
+    def chances(self, odds) -> np.ndarray:
+        """The chances that log-odds as they are kept stand for, if it ever
+        happens: that it has, and that it has not (a row each)."""
+        out = (1.0 - self._at_once) * _chances(odds)
+        out[0] += self._at_once
+        return out
+
+    def at(self, t) -> np.ndarray:
+        """The chances that it has happened by ``t``, and that it happens
+        later, if it ever does."""
+        t = np.asarray(t, dtype=float)
+        within = np.minimum(t, self.times[-1]).reshape(-1, 1)
+        odds = self.read(within, self.cell(within[:, 0]))[0].reshape(t.shape)
+        out = self.chances(np.where(t > self.times[-1], np.inf, odds))
+        none = np.reshape([0.0, 1.0], (2,) + (1,) * t.ndim)
+        return np.where(t < self._starts[0], none, out)
+
+    def by(self, t) -> np.ndarray:
+        """The chance that it has happened by ``t``."""
+        return self.ever * self.at(t)[0]
+
+    def later(self, t) -> np.ndarray:
+        """The chance that it happens, later than ``t``."""
+        return self.ever * self.at(t)[1]
+
+    def density(self, t) -> np.ndarray:
+        """How fast the chance that it has happened by ``t`` rises, but for
+        its jumps: at a break, just after it."""
+        t = np.asarray(t, dtype=float)
+        at, cell = t.ravel(), self.cell(t.ravel())
+        left, soon = self._cells[2, cell], self._soon[cell]
+        within = np.clip(at, soon, self.times[-1])[:, None]
+        odds, rise = self.read(within, self.cell(within[:, 0]), slope=True)
+        density = (expit(odds) * expit(-odds) * rise)[:, 0]
+        density *= self.ever * (1.0 - self._at_once)
+        # Before how fast is known: at first the chance rises as a power of
+        # the time, and after any other break evenly.
+        begins = self._cells[2, 0]
+        early = (at < soon) & (left == begins)
+        power = rise[early, 0] * (soon - left)[early] - 1.0
+        power = np.where(np.abs(power) < 1e-4, 0.0, power)
+        with np.errstate(divide="ignore"):
+            share = np.maximum(at - left, 0.0)[early] / (soon - left)[early]
+            density[early] *= share**power
+        idle = (at < begins) | (at >= self.times[-1])
+        return np.where(idle, 0.0, density).reshape(t.shape)
+
+
+def _first_cells(breaks, low, high) -> np.ndarray:
+    """The cells a table starts from: ``_CELLS`` in each stretch between
+    ``breaks``, within ``low`` and ``high``, as five rows: the places of
+    each one's ends, its break, one over its stretch's length, and whether
+    it is the first after its break."""
+    breaks = np.unique(breaks)
+    apart = np.diff(breaks) > 8.0 * INSTANT * breaks[1:]
+    breaks = breaks[np.concatenate(([True], apart))]
+    ends = np.append(breaks[1:], np.inf)
+    first = np.maximum(breaks * (1.0 + INSTANT), low)
+    last = np.minimum(ends * (1.0 - INSTANT), high)
+    some = first < last
+    left, bend = breaks[some], 1.0 / (ends - breaks)[some]
+    a, b = (_place(t[some] - left, bend) for t in (first, last))
+    share = np.arange(_CELLS + 1.0)[:, None] / _CELLS
+    places = a + (b - a) * share
+    rows = (places[:-1], places[1:], left, bend, share[:-1] == 0.0)
+    return np.stack([x.ravel() for x in np.broadcast_arrays(*rows)])
+
+
+def _halved(cells) -> np.ndarray:
+    """Each of the ``cells`` as its two halves, side by side."""
+    a, b, left, bend, opens = cells
+    middle = (a + b) / 2.0
+    lower = np.stack([a, middle, left, bend, opens])
+    upper = np.stack([middle, b, left, bend, np.zeros_like(opens)])
+    return np.stack([lower, upper], axis=-1).reshape(5, -1)
+
+
+def never_ends(model) -> float:
+    """The chance that a model's life never ends: what its survival
+    function falls to."""
+    never = never_fails(model)
+    if never == 0.0:
+        with np.errstate(all="ignore"):
+            left = np.ravel(model.sf(np.array([np.inf])))[0]
+        never = float(left) if left > LEAST else 0.0
+    return never
+
+
+#: Each model's life as a table, kept while the model lives: units alike,
+#: and the arrangements made of them, share it.
+_LIVES: "weakref.WeakKeyDictionary[Any, Tabulated]"
+_LIVES = weakref.WeakKeyDictionary()
+
+
+def tabulated_life(model) -> Tabulated:
+    """A model's life as a table."""
+    try:
+        return _LIVES[model]
+    except (KeyError, TypeError):  # not kept yet, or it cannot be
+        life = _life(model)
+    try:
+        _LIVES[model] = life
+    except TypeError:  # not weakly referenced
+        pass
+    return life
+
+
+def _life(model) -> Tabulated:
+    """See ``tabulated_life``."""
+    never = never_ends(model)
+    ff = getattr(model, "ff", None)
+
+    def chances(t):
+        works = _values(model.sf, t)
+        fails = _values(ff, t) if callable(ff) else 1.0 - works
+        return fails, works - never
+
+    scale = failure_time_scale(model)
+    scale = scale if 0.0 < scale < np.inf else 1.0
+    return Tabulated(
+        chances,
+        np.append(0.0, model_breaks(model)),
+        scale * np.exp(-600.0),
+        scale * np.exp(600.0),
+        1.0 - never,
+        (0.0 if callable(ff) else _EPS, _EPS if never > 0.0 else 0.0),
+    )
+
+
+def over(
+    first: Tabulated,
+    second: Tabulated,
+    low,
+    high,
+    at,
+    rate: float,
+    before: bool = False,
+    beside=0.0,
+) -> np.ndarray:
+    """The integrals over the times ``u`` in ``(low, high]`` at which
+    ``first`` happens of the chances that ``second`` has happened by the
+    time ``at + rate * u``, and that it happens later: a row each, and a
+    column for each of ``low``, ``high`` and ``at``.
+
+    Parameters
+    ----------
+    low, high, at : array_like
+        One value a column, or one for all.
+    rate : float
+        The same for all.
+    before : bool, optional
+        Whether ``second`` counts as later where it happens at that very
+        time, by default False.
+    beside : array_like, optional
+        What each integral is to be added to: it is worked out to within
+        ``_AGREE`` of the two together.
+    """
+    low, high, at = np.broadcast_arrays(low, high, at)
+    beside = np.broadcast_to(beside, (2, len(at)))
+    if len(at) > _MANY:
+        some = [slice(i, i + _MANY) for i in range(0, len(at), _MANY)]
+        parts = [
+            over(
+                first,
+                second,
+                low[i],
+                high[i],
+                at[i],
+                rate,
+                before,
+                beside[:, i],
+            )
+            for i in some
+        ]
+        return np.concatenate(parts, axis=1)
+    if rate == 0.0:
+        start, end = first.at(low), first.at(high)
+        chance = np.where(end[0] < 0.5, end[0] - start[0], start[1] - end[1])
+        return first.ever * chance * second.ever * second.at(at)
+    # What happens at an instant.
+    then = (first.where > low[:, None]) & (first.where <= high[:, None])
+    time = at[:, None] + rate * first.where
+    if before:
+        time = np.where(time > 0.0, time * (1.0 - 4.0 * INSTANT), -1.0)
+    out = second.ever * (np.where(then, second.at(time), 0.0) @ first.jumps)
+    # And between them.
+    known = out + beside + LEAST
+    pieces = _Pieces(first, second, low, high, at, rate)
+    found = np.zeros_like(out)
+    while len(pieces.row):
+        terms = pieces.terms()
+        kronrod, gauss = terms @ _GK_W, terms @ _G7_W
+        whole = known + found + pieces.summed(kronrod)
+        apart = np.abs(kronrod - gauss) > _AGREE * whole[:, pieces.row]
+        again = apart.any(axis=0) & pieces.wide
+        found += pieces.summed(np.where(again, 0.0, kronrod))
+        pieces.halve(again)
+    return out + found
+
+
+class _Pieces:
+    """The pieces that the integrals of :func:`over` are worked out on.
+
+    The range of each row is cut at every break of either table into
+    stretches, and each stretch at the end of every cell of either: a piece
+    is kept by the log-odds of its ends' places in its stretch, so that
+    what is left to either end of it keeps its digits."""
+
+    def __init__(self, first, second, low, high, at, rate):
+        self._first, self._second, self._rows = first, second, len(at)
+        low, high = (
+            np.clip(x, first._starts[0], first.times[-1]) for x in (low, high)
+        )
+        # The breaks, by the first's time and by the second's, each exact
+        # where it is its own.
+        at = at[:, None]
+        u, s = first.breaks + 0.0 * at, second.breaks + 0.0 * at
+        u, s = (
+            np.column_stack((u, (s - at) / rate, low, high)),
+            np.column_stack(
+                (
+                    at + rate * u,
+                    s,
+                    at[:, 0] + rate * low,
+                    at[:, 0] + rate * high,
+                )
+            ),
+        )
+        within = (u >= low[:, None]) & (u <= high[:, None])
+        u, s = (np.where(within, x, x[:, -2:-1]) for x in (u, s))
+        order = np.argsort(u, axis=1)
+        u, s = (np.take_along_axis(x, order, axis=1) for x in (u, s))
+        self._row, k = np.nonzero(np.diff(u) > 4.0 * _EPS * u[:, 1:])
+        self._ends = [
+            x[self._row, j][:, None] for x in (u, s) for j in (k, k + 1)
+        ]
+        # The cells' ends, as places in each stretch.
+        ua, ub, sa, sb = self._ends
+        with np.errstate(all="ignore"):
+            ours = np.log((first.times - ua) / (ub - first.times))
+            theirs = np.log((second.times - sa) / (sb - second.times))
+        far = np.full((len(k), 1), _FAR)
+        place = np.column_stack(
+            (-far, ours, np.clip(theirs, -_FAR, _FAR), far)
+        )
+        place = np.sort(np.where(np.isfinite(place), place, 0.0), axis=1)
+        self._stretch, k = np.nonzero(np.diff(place) > 1e-9)
+        self._a = place[self._stretch, k]
+        self._b = place[self._stretch, k + 1]
+        # The cells that each piece is in.
+        u, s, _ = self._times((self._a + self._b)[:, None] / 2.0)
+        self._cells = np.stack((first.cell(u[:, 0]), second.cell(s[:, 0])))
+        self._early = s[:, 0] < second._starts[0]
+
+    @property
+    def row(self) -> np.ndarray:
+        """The row that each piece is of."""
+        return self._row[self._stretch]
+
+    @property
+    def wide(self) -> np.ndarray:
+        """Whether each piece may be halved."""
+        return self._b - self._a > 1e-9
+
+    def _times(self, place) -> tuple:
+        """The first's time, the second's and the first's change for a
+        change of the ``place``, at places in each piece's stretch,
+        measured from its nearer end."""
+        ua, ub, sa, sb = (x[self._stretch] for x in self._ends)
+        up, down = expit(place), expit(-place)
+        near = place < 0.0
+        u = np.where(near, ua + (ub - ua) * up, ub - (ub - ua) * down)
+        s = np.where(near, sa + (sb - sa) * up, sb - (sb - sa) * down)
+        return u, s, (ub - ua) * up * down
+
+    def terms(self) -> np.ndarray:
+        """At each point of each piece, the chance that the first happens
+        there (a density, times what a point stands for) and that the
+        second has happened by its time, or happens later."""
+        half = (self._b - self._a)[:, None] / 2.0
+        middle = (self._a + self._b)[:, None] / 2.0
+        u, s, per = self._times(middle + half * _GK_X)
+        first, second = self._first, self._second
+        odds, rise = first.read(u, self._cells[0], slope=True)
+        density = expit(odds) * expit(-odds) * rise * per * half
+        density *= first.ever * (1.0 - first._at_once) * second.ever
+        then = second.chances(second.read(s, self._cells[1])[0])
+        early = np.reshape([0.0, 1.0], (2, 1, 1))
+        return density * np.where(self._early[:, None], early, then)
+
+    def summed(self, values) -> np.ndarray:
+        """Each row's sum of its pieces' ``values`` (two rows of them)."""
+        return np.stack([np.bincount(self.row, x, self._rows) for x in values])
+
+    def halve(self, which) -> None:
+        """Only the pieces ``which``, each as its two halves."""
+        middle = (self._a + self._b)[which] / 2.0
+        self._a, self._b = (
+            np.concatenate((self._a[which], middle)),
+            np.concatenate((middle, self._b[which])),
+        )
+        self._stretch = np.tile(self._stretch[which], 2)
+        self._cells = np.tile(self._cells[:, which], 2)
+        self._early = np.tile(self._early[which], 2)

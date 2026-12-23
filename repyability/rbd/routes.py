@@ -202,7 +202,6 @@ def model_route(model) -> Tuple[str, str]:
     from .joint_node import JointNode
     from .load_sharing_node import LoadSharingModel
     from .non_repairable_rbd import NonRepairableRBD
-    from .numerical_convolution import ConvolvedSurvival
     from .repeated_node import RepeatedNode
     from .repeated_standby_node import RepeatedStandbyNode
     from .standby_node import StandbyModel
@@ -214,15 +213,13 @@ def model_route(model) -> Tuple[str, str]:
     if isinstance(model, (StandbyModel, LoadSharingModel)):
         if model.is_simulated:
             return REFUSED, str(model._no_reliability())
-        if isinstance(model._sf_model, ConvolvedSurvival):
-            return NUMERICAL, "a numerical convolution of its units' lives"
         how = getattr(model._sf_model, "how", None)
         if how is not None:
             route = getattr(model._sf_model, "route", NUMERICAL)
             return (EXACT if route == "exact" else NUMERICAL), how
         return EXACT, "a closed form"
     if isinstance(model, RepeatedStandbyNode):
-        return NUMERICAL, "a numerical convolution of its copies' lives"
+        return NUMERICAL, model._sf_model.how
     if isinstance(model, RepeatedNode):
         return model_route(model.model)
     if isinstance(model, NonRepairableRBD):

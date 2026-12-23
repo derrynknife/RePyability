@@ -1244,18 +1244,27 @@ def test_the_readme_says_what_is_simulated():
                 "exact",
             ),
         ],
-        "Cold standby with three or more different units operating, and "
-        "load sharing of different units": [
+        "Cold standby with three or more units operating and spares that "
+        "differ, and load sharing of different units": [
             (
                 alone(
-                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                    StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
                 ),
                 "sf",
                 "refused",
             ),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
-                alone(StandbyModel([unit, W([80, 1.5]), unit], k=2)),
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                ),
+                "sf",
+                "numerical",
+            ),
+            (
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=2)
+                ),
                 "sf",
                 "numerical",
             ),
