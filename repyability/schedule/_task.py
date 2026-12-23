@@ -1065,11 +1065,12 @@ class Task:
             notes=tuple(notes),
         )
 
-    def _check_for_ever(self, start: date, discount: float) -> None:
+    def _check_for_ever(self, start: date, discount: Optional[float]) -> None:
         """Refuse what has no long-run value, saying what to run: dates
-        that end, a limit by use, no discount. (Its price is the caller's:
-        the task's cost for ``long_run_value``, the task's or the part's
-        for ``task_value``.)"""
+        that end, a limit by use, no discount (None where what is asked for
+        is a year's cost in the long run, which needs none). (Its price is
+        the caller's: the task's cost for ``long_run_value``, the task's or
+        the part's for ``task_value``.)"""
         if discount == 0.0:
             raise ValueError(
                 "With no discount (discount=0) a task repeating for ever "

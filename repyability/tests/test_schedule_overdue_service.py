@@ -778,10 +778,6 @@ def test_refusals():
     effect = HazardRatio(RATIO, overdue_after=LATE, since=5000.0)
     with pytest.raises(ValueError, match="the unit before this one"):
         forecast(gearbox(), task, effect)
-    with pytest.raises(NotImplementedError, match="for_ever"):
-        task_value(
-            task, Services(gearbox(), OIL), YEAR, discount=0.07, for_ever=True
-        )
     with pytest.raises(ValueError, match="need its plan|needs the unit's"):
         task_value(task, Services(effect=OIL), YEAR)
     # A restoration's words are its own.

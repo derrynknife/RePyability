@@ -205,7 +205,7 @@ are the calendar side.
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
 | Calendar: what a task does, and its value | `Replaces`, `Finds`, `Inspects`, `Services`, `Condition`, `HazardRatio`, `TaskValue` |
 | Calendar: by period | `WorkByPeriod`, `EventsByPeriod`, `FailuresByPeriod` |
-| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals`, `PackageSummary`, `StrategyByPeriod`, `Alignment`, `PairAlignment` |
+| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals`, `PackageSummary`, `StrategyByPeriod`, `Alignment`, `PairAlignment`, `TaskChoice`, `BestPackages` |
 
 The use cases these answer, with who asks and how each is solved, are in
 [`repyability/maintenance/README.md`](repyability/maintenance/README.md)
@@ -511,9 +511,10 @@ left out here.
   for it, and no importance or sensitivity.
 - **Diagrams too meshed for a decision diagram** (`bdd.STEP_LIMIT`) are
   simulated only.
-- **On the calendar:** a test's, an inspection's or a service's value
-  for ever, and a system's discounted ranges (the schedule README's
-  "What is not built yet").
+- **On the calendar:** the value for ever of a service whose failures are
+  simulated, and a system's discounted ranges where a cost falls at no
+  event the runs count (a call-out crew's fee, a set-up, a calendar
+  policy's prices).
 
 ### Kinds no class models
 

@@ -24,6 +24,7 @@ FAMILIES = (
     "nonrepairable",
     "repairable",
     "safety_functions",
+    "schedules",
     "shared",
     "single_parts",
     "spares",

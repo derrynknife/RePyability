@@ -637,6 +637,7 @@ def assert_each_draw_is_its_answer(ask, life, spec, band):
         )
     # Every number that is worked out has its spread.
     given = {"basis", "discount_rate", "test_duration", "renewed_at_test"}
+    given |= {"coverage", "demands_reveal"}
     numbers = {name for name in alone if alone[name] is not None}
     assert set(result.uncertainty) == numbers - given
 

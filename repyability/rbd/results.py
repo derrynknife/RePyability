@@ -334,6 +334,16 @@ class EventsByWindow(_ResultMapping):
     node_unplanned_downtime: Optional[Dict[Hashable, np.ndarray]] = None
 
 
+def _percentile_error(samples: np.ndarray, q: float) -> np.ndarray:
+    """The standard error of the ``q``-th percentile over the last axis of
+    ``samples``: half the way between the percentiles one standard error
+    of the share of the samples below it to either side."""
+    share = np.sqrt(q * (100.0 - q) / samples.shape[-1])
+    below, above = np.clip((q - share, q + share), 0.0, 100.0)
+    low, high = np.percentile(samples, (below, above), axis=-1)
+    return 0.5 * (high - low)
+
+
 @dataclass
 class CostByWindow(_ResultMapping):
     """What a system costs in each of a run of consecutive windows from
@@ -408,6 +418,30 @@ class CostByWindow(_ResultMapping):
             The percentile, from 0 to 100.
         """
         return float(np.percentile(self.samples.sum(axis=0), q))
+
+    def percentile_error(self, q: float) -> np.ndarray:
+        """The standard error of each window's ``q``-th percentile, from
+        the simulations beside it: half the way between the percentiles
+        that lie one standard error of the share of simulations below it
+        to either side.
+
+        Parameters
+        ----------
+        q : float
+            The percentile, from 0 to 100.
+        """
+        return _percentile_error(self.samples, q)
+
+    def total_percentile_error(self, q: float) -> float:
+        """The standard error of ``total_percentile(q)``, as
+        ``percentile_error``.
+
+        Parameters
+        ----------
+        q : float
+            The percentile, from 0 to 100.
+        """
+        return float(_percentile_error(self.samples.sum(axis=0), q))
 
     def probability_above(self, budget: float) -> np.ndarray:
         """Each window's chance of costing more than ``budget``.

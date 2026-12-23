@@ -37,6 +37,9 @@ ends.
   visit, and what happens when visits of different packages meet (a
   bigger visit covers a smaller one); ``Strategy.visits`` gives the stops,
   their costs, hours and downtime, against each package on its own.
+- ``best_packages``: which tasks to do together, and how often: of the
+  packages offered, those with the least cost or downtime over a period,
+  each ``TaskChoice`` saying where a task may go and what it does.
 
 ``README.md`` in this package records the use cases, the question each
 answers and how it is solved.
@@ -58,6 +61,11 @@ from repyability.schedule._forecast import (
     events_by_period,
     failures_by_period,
     shutdown_spec,
+)
+from repyability.schedule._package_search import (
+    BestPackages,
+    TaskChoice,
+    best_packages,
 )
 from repyability.schedule._packages import (
     Alignment,
@@ -123,6 +131,7 @@ __all__ = [
     "LongRunValue",
     "Package",
     "Alignment",
+    "BestPackages",
     "PackageSummary",
     "PackageTask",
     "PairAlignment",
@@ -131,7 +140,9 @@ __all__ = [
     "StrategyByPeriod",
     "StrategyTotals",
     "StrategyVisits",
+    "TaskChoice",
     "Visit",
+    "best_packages",
     "Condition",
     "Finds",
     "HazardRatio",

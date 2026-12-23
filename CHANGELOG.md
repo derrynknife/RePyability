@@ -276,6 +276,48 @@ release between minors that only adds (0.19.1).
   a fault tree along a path (`set-gate` and the like), forks of more than
   two ways, `if`, `block`, `rule` and the format's groups are refused by
   name.
+- **Which of an asset's tasks to do together, and how often** (UC-120):
+  `best_packages(tasks, packages, start, end)`, in `repyability.schedule`,
+  puts each task in one of the packages offered so that the visits cost the
+  least over the period, or keep the asset out of use the least
+  (`least="downtime"`), within `downtime_limit=` hours if there is one. A
+  `TaskChoice` says which packages a task may go in, how far it may move and
+  what it needs, and what it does to a life (as `task_value` takes it), whose
+  failures then count. `together=` and `apart=` tie tasks, `most=` limits the
+  packages, and `fixed=` are those held whatever is chosen, such as the
+  site's shutdowns. The strategy it gives is priced by `Strategy.visits`. Up
+  to 2,000 strategies (`tries=`) are all priced; of more, it says whether the
+  one found is `proven` the best, and what none can be better than (`bound`).
+- `PackageTask(downtime=)`: the hours out of use that a task adds to its
+  visit, the longest of the tasks' there, or their sum. A task that has them
+  is saved as version 2, which an earlier release refuses.
+- **What a test, an inspection or a service is worth for ever, and what it
+  costs a year** (UC-121 to UC-123): `task_value(..., for_ever=True)` takes
+  `Finds`, `Inspects` and `Services`, where it took a replacement alone. The
+  forecast is taken further, on the task's own dates, until what they cost
+  repeats. `eac_for_ever` is what each side comes to a year; with no
+  discount, where there is no sum for ever, it is what each costs a year in
+  the long run. A trip tested every 6 months costs 3,928 a year, every
+  quarter 3,384. A service whose failures are simulated is refused, as is a
+  unit that goes on failing more and more often with no discount.
+- **The range of a system's present values** (UC-124):
+  `events_by_period(..., cost=True, discount=)` gives the 5th and 95th
+  percentiles of each period's present value, `npv_low` and `npv_high`, and
+  `present`, the runs behind them, for the whole forecast's
+  (`present.total_percentile(95)`). `CostByWindow.percentile_error(q)` and
+  `total_percentile_error(q)` say how sure a simulated percentile is.
+  Diagrams with costs that an up and down history does not show (a standby
+  unit's failure, a test in no time) had no present values where they had to
+  be simulated, and now have them. Where the runs do not have the whole
+  spread (a cost drawn at random, a call-out crew's fee, a set-up), a note
+  says so and there is no range.
+- **A test that misses some failures and takes time**, at given times and in
+  the long run (UC-125, UC-126): `failure_finding_window` takes `coverage=`
+  and `test_duration=`, as the calendar's `Finds` does, and gives
+  `test_unavailability`; `failure_finding` and
+  `optimal_failure_finding_interval` take `coverage=` and
+  `demands_reveal=`, for failures that no test sees and a demand shows, and
+  give `failures_shown_rate`.
 
 ### Changed
 
@@ -657,6 +699,23 @@ release between minors that only adds (0.19.1).
   come back faster than that. For a unit of a mean life of 50,000 h, tested
   once a year in 2 h and repaired in 8 h on average, 48 hours after its
   first test: 4.607e-5 an hour, and 4.642e-5 is right (now 4.6422e-5).
+- **A device tested at given times was misread just after it can first
+  fail.** `failure_finding_window`'s `unavailability` was read off a grid:
+  for a life of 1,000 hours after an offset of 500, 1.5 hours past the
+  offset, it was 0.001417 for the 0.001499 the life gives, 5% off, and
+  `task_value` with `Finds` had the day the offset ends in up to 3% off.
+  Until a test finds a failure or a demand shows one, the chance of being
+  failed is now the life's own, and every time asked for is worked out as
+  itself. The other values are the same, to the precision given.
+- **`task_value` with a `Finds` that takes time, on a duty plan.** In a
+  period the plant does not run in, the unavailability is that of a device
+  under test where the period falls in one (it was that of a working device),
+  and else what the tests made by then leave: a test on a Saturday counted
+  only from the Monday (0.077 for 0 over the weekend).
+- **What demands cost while a device is under test** was put in the period
+  the test starts in, and discounted from then; it is now charged as they
+  come. Over forty tests, 100 days apart, that each took 5 days, a present
+  value was 32,471 for the right 32,466.
 
 ## [0.22] - 2026-12-23
 
