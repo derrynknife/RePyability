@@ -134,6 +134,7 @@ Not yet single:
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
 | UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
 | UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
+| UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
 
 ## How a use case is added
 
@@ -7203,3 +7204,25 @@ coarsest grid's refusal.
   - A life may fail at one rate from each state it works in. It is then
     exponential, and takes routes made for lives with no stages (the repair
     crews' chain): these refuse its capacities by name.
+
+### UC-215: "The mean I have. I want the bad years, and a hundred thousand of them take the evening."
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever wants the spread of a line's costs
+  (`cost`, `npv_distribution`) or of the flow it delivers
+  (`availability(demand=)`) and has one `MarkovComponent` in it: the whole
+  diagram then ran in Python.
+- **What they know.** The diagram, and the seed of a run they have.
+- **What they want back.** The same numbers, to the last bit, sooner.
+- **How it is solved.** A move is one event of the compiled loop's heap, as a
+  failure or a restoration at its instant; its time and its next state are
+  one draw each of the component's own two streams, in the Python loop's
+  order. With a capacity in each state, the capacity's trace holds the state
+  in bits beside the components up.
+- **Checks.** `test_simulation_engines.py`: the two engines to the last bit,
+  held, antithetic, on threads, to a tolerance and by cut sets, on systems
+  with priced components, crews, a nested diagram, a standby group and tests;
+  their histories; and capacities by state, one of them unlimited.
+- **Learned / open questions.** One that may start failed, or that starts in
+  a named state, is left to the Python loop: the compiled one starts from
+  arrays that say each component is up.
