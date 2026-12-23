@@ -123,6 +123,54 @@ release between minors that only adds (0.19.1).
   the parts each period takes, planned or not, on every policy:
   `planned_low`, `planned_high`, `replacements_low`, `replacements_high`,
   and in `total` the chance of each number.
+- Error factors, as risk assessments give an event's uncertainty:
+  `error_factor(3, mean=1e-3)` (or `median=`) is the lognormal whose 95th
+  percentile is 3 times its median (`level=` for another), to give wherever
+  an `*_uncertainty` method takes a distribution, for trees, diagrams and
+  networks alike.
+- A `FaultTree` carries its events' uncertainty: `FaultTree(gates, events,
+  uncertainty={"valve": {"p": error_factor(10, mean=1e-4)}, ("pump 1",
+  "pump 2"): {"p": error_factor(3, mean=1e-2)}})`. Its `*_uncertainty`
+  methods draw from it unless they are given another, `with_levers` keeps it
+  but for the events moved, and it is saved with the tree (such a tree saves
+  as version 2 of the form, which RePyability 0.22 and earlier load without
+  it; a form later still is refused).
+- `FaultTree.top_event_probability_uncertainty(t, uncertainty)`: the top
+  event probability's mean, median and 5th and 95th percentiles over what is
+  known of the events, worked out exactly for each draw and in its own right,
+  so that a small one keeps its digits. It warns where the mean rests on few
+  of the draws, as with wide error factors.
+- `UncertaintyResult.mean_se`, the standard error of its `mean`.
+- Open-PSA random deviates, both ways: `FaultTree.from_open_psa` reads
+  `lognormal-deviate`, `normal-deviate`, `uniform-deviate`, `gamma-deviate`
+  and `beta-deviate` as their mean, and the tree carries their distributions
+  (events on one parameter drawn together, as the format draws it once), and
+  `to_open_psa` writes what the tree carries. A histogram, a deviate inside
+  arithmetic and an alpha factor's are refused by name.
+- `FaultTree.gate_probabilities(t)`: the probability of every gate, each
+  worked out exactly with the repeated events and common causes below it, for
+  every kind of tree (repaired and tested events, NOT gates and dynamic gates
+  too).
+- `FaultTree.ranked_cut_sets(t, count=, max_order=)`: the first so many cut
+  sets, and those of at most so many events. Each entry is a `RankedCutSet`:
+  the pair `(events, probability)` it was, with its `share` (its
+  Fussell-Vesely share: its probability over the top event's exact one) and
+  its `order`.
+- `FaultTree.minimal_cut_sets(max_order=)`: the cut sets of at most so many
+  events, the larger ones dropped while they are put together, so that a tree
+  with too many cut sets to list still gives its small ones.
+- `RepairableRBD.failure_frequency(x)`: the system's expected failures per
+  unit of time at each time (IEC 61703's instantaneous failure intensity),
+  from new or from the components' states, as a fault tree and a network give
+  theirs. It takes what `expected_failures` takes, but for components replaced
+  or inspected on a calendar, and refuses the rest by name.
+- `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`: how often
+  the system fails per unit of the time it is up (the Vesely rate, or IEC
+  61703's conditional failure intensity), its failure frequency over its
+  availability, at each time and in the long run. The guide says how it
+  differs from a hazard rate, and gives the standard's names for the rates.
+  It gives the values that Vesely and Narum's KITT printed for its sample
+  problem (1970).
 
 ### Changed
 
@@ -136,9 +184,23 @@ release between minors that only adds (0.19.1).
 - Common-cause groups whose tests or repairs take time are followed about ten
   times faster: `system_failure_frequency` of three voted channels tested for
   4 hours a year, 9 seconds, now takes 0.9. The values are the same.
+- `sf_uncertainty` and `top_event_probability_uncertainty` of a tree of
+  repaired events are refused naming the diagram's methods that answer
+  (`to_repairable_rbd().point_availability_uncertainty(t, uncertainty)` and
+  `mean_availability_uncertainty(uncertainty)`).
 
 ### Fixed
 
+- **The long-run failure frequency of a tested part whose life has hard
+  limits**, or nearly always ends in one part of the test interval, was up to
+  4% off: a life spread evenly between 20 and 30 hours, tested every 25 hours,
+  failed 0.02557 times an hour, where 0.02667 is right (1 / 37.5). A part
+  whose life is a fixed time (`ExactEventTime`) is now refused by name for
+  every exact value: its long-run unavailability was given, up to 0.06% off,
+  and its failure frequency refused with surpyval's words on densities. One
+  some of whose units never fail is refused by name too, at once, and
+  `analysis_routes` says so: it said the values were worked out, and they
+  were refused after minutes of work.
 - **The values over time of some ordinary tested parts were refused** ("The
   renewals at the tests settle too slowly to add up"): 3 to 4 in 100 of parts
   drawn at random, those whose life nearly always ends before the next test.
@@ -155,6 +217,13 @@ release between minors that only adds (0.19.1).
   function's PFH: 1.73 per 1,000 hours for 2.17). A state of age 0 with a
   `since_scheduled` took the unit as known to work; it is one not yet tested.
   Seeded results with such parts change, on both engines.
+- **`failure_finding` and `optimal_failure_finding_interval` had a test in
+  no time find a device dead on arrival as it was put in**, where a diagram
+  has it wait for the next test: 22.0% down for the 29.7% that is right (a
+  Weibull life of 1,000 hours, shape 2, 2 in 10 dead on arrival, tested every
+  500 hours). All of them now follow the diagram's rule, and
+  `failure_finding_window`, which followed it, no longer needs a very fine
+  grid for such devices (3 minutes and more for four tests).
 - **Planned outages were miscounted where one part goes off line for a test,
   or a replacement on dates, at the instant another's test renews it.** The
   part goes off line first, as the simulations and the guide have it, and the
@@ -181,8 +250,16 @@ release between minors that only adds (0.19.1).
   dead, lives of about 900 hours and repairs of about 270, a cold pair with
   one crew failed 0.10 times in 1,000 hours for the right 0.22 (0.15 in the
   first 2,000 hours for 0.35); with a crew each it was down 1.2% of the time
-  for 3.2%; and a warm pair (`dormancy_factor` 0.3) with one crew 4.5% for
-  5.2%. The simulations were right.
+  for 3.2%, or with repairs of a fixed time (50 hours, lives of at least 60)
+  never for 1.9%; and a warm pair (`dormancy_factor` 0.3) with one crew 4.5%
+  for 5.2%. The simulations were right, but where two units' repairs end at
+  one instant: both went back in before the first, dead, had failed. They now
+  go in one after the other, as separate parts do (1.55 failures in 1,000
+  hours with 3 in 10 dead, for 1.19), on both engines.
+- **Units dead on arrival were left out of the values over time of a part
+  with demands at set times, or on a plan that changes, beside its life.** With
+  2 in 10 dead it said 1.62 failures in 300 hours where 2.07 is right. Such a
+  part is now refused there, and simulated.
 - **A standby pair's value at a time long before the last one asked for was
   too high.** With lives of about 900 hours and repairs of about 45, the
   chance of being down after an hour, asked together with 20,000 hours, was
@@ -320,6 +397,45 @@ release between minors that only adds (0.19.1).
 - `events_by_period(discount=, escalation=)` and `task_value` with `Services`
   raised an error for costs that grow faster than they are discounted, where
   they are simulated.
+- `FaultTree.failure_frequency(t)` and `Network.failure_frequency(t)` at early
+  times, for repaired events whose lives wear out: the failures were
+  differenced over a step of a grid, which near 0 is longer than the time
+  itself. For a Weibull life of shape 1.5 and short repairs the value was 2.3
+  times what it is at a ten-millionth of the mean life and 0.4% low at a
+  hundred-thousandth, and for one of shape 3 it could be negative. The rate
+  now comes from the lives' own densities, and just after a repair or a
+  replacement of a fixed time too; later values move by about one part in a
+  million.
+- The failure rate at exactly 0 of a life with a share dead on arrival
+  (`reliability_rate(0)`, `failure_frequency(0)`) was that share, a
+  probability; it is now the density of the rest.
+- `barlow_proschan_importance()` of a diagram, a fault tree and a network was
+  `nan`, without a word, for a life whose density is infinite where it starts
+  (a gamma of shape below 1; a Weibull of shape below 1 with an offset), and
+  took seconds for a Weibull of shape below 1 from 0. It now gives the shares.
+  A life so steep that a part of it lies closer to its offset than two times
+  can be told apart is warned of, with that part.
+- `FaultTree.df` and `hf` where the density is small beside events that occur
+  at the start or never do: they were differences of the top event
+  probability, which lost the density's digits (for a Weibull life of 1,000
+  hours and shape 4 beside an event of probability 0.2, 3.6% low at 3 hours,
+  and 0 at 1 hour). They now add up each event's own density times its
+  Birnbaum importance, exactly; at 0
+  they are the density there (0 or infinite for a Weibull life, by its shape)
+  and not its average over the first step. With common-cause groups, or an
+  event that is a non-parametric fit, they are differences as before.
+- `FaultTree.birnbaum_importance` keeps its precision where the top event is
+  all but certain, as a diagram's does.
+- `FaultTree.barlow_proschan_importance` was `nan`, without a word, with an
+  event that is a non-parametric fit (Kaplan-Meier, say), which has no
+  density; it is now refused, naming the event.
+- The exact end of a life that is itself a diagram (a part of it lasting
+  exactly so long) is found at its own time, and not within some roundings of
+  it: `RepairableRBD.expected_failures` to a window that ends exactly then
+  counted the failure as in the window. And the failure of an event that is
+  not repaired, at an exact time beside repaired events, has no rate in
+  `failure_frequency`, as a repaired event's has none (`expected_failures`
+  counts it).
 
 ## [0.22] - 2026-12-23
 

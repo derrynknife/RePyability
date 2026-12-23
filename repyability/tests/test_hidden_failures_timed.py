@@ -360,8 +360,12 @@ def test_tests_at_once_take_the_function_off_line():
     pair = [("s", "v1"), ("s", "v2"), ("v1", "t"), ("v2", "t")]
     both = RepairableRBD(pair, {"v1": valve(), "v2": valve()})
     apart = RepairableRBD(pair, {"v1": valve(), "v2": valve(4380.0)})
-    assert both.mean_unavailability() == pytest.approx(4.28047e-4, rel=1e-5)
-    assert apart.mean_unavailability() == pytest.approx(7.11935e-5, rel=1e-5)
+    # A valve is up s after a test with probability u(s), the sum over its
+    # test (or its test and repair) being over by v of exp(-rate (s - v)):
+    # the mean of (1 - u)^2, and of one u against the other half an
+    # interval on, summed by quadrature on their own.
+    assert both.mean_unavailability() == pytest.approx(4.2805287e-4, rel=1e-7)
+    assert apart.mean_unavailability() == pytest.approx(7.1193477e-5, rel=1e-7)
     # Each test of both takes the function down, unless one is failed.
     planned = _long_run._outage_frequencies(both)[1] * 8760.0
     assert planned == pytest.approx(0.9997, abs=1e-4)

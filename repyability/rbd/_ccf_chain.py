@@ -2042,6 +2042,13 @@ class GroupsCurve:
         out in its own right."""
         return self._probabilities(x)[1]
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The system's failures per unit of time at each time ``x`` (see
+        ``_windows._failing``)."""
+        from . import _windows
+
+        return _windows._failing(self.rbd, self.curves, x, crew=self.system)
+
     def events(self, x: np.ndarray):
         """The system's expected failures and planned outages before each
         time ``x`` (see ``RepairableRBD._window_counts``)."""

@@ -12,10 +12,15 @@ import importlib
 FAMILIES = (
     "any_life",
     "by_age",
+    "diagrams",
+    "fault_trees",
+    "missions",
+    "networks",
     "nonrepairable",
     "repairable",
     "shared",
     "system_results",
+    "unrepaired_designs",
 )
 
 

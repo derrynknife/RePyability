@@ -42,7 +42,8 @@ import numpy as np
 
 from repyability.utils.vectors import dot
 
-from ._model_utils import never_fails
+from ._measures import density
+from ._model_utils import distribution_name, never_fails
 from ._point_availability import Atoms, _events
 from ._point_availability import knots as _model_knots
 from ._point_availability import multiples_before
@@ -107,6 +108,31 @@ def _too_long(what: str) -> NotImplementedError:
     )
 
 
+def check(life, node) -> None:
+    """Raise for a life whose values under tests never settle: one that is
+    a fixed time, which the same test finds failed every time, and one that
+    some of the units have no end to, as one of those is sooner or later in
+    service for good. Cheap: nothing is worked out."""
+    never = never_fails(life)
+    if distribution_name(life) == "ExactEventTime":
+        why = (
+            "its life is a fixed time: the same test finds it failed every "
+            "time"
+        )
+    elif never > 0.0:
+        why = (
+            f"a share of its units ({never:g}) never fails: sooner or later "
+            "one of those is in service, for good"
+        )
+    else:
+        return
+    raise NotImplementedError(
+        f"Component {node!r} has hidden failures, and {why}, so its values "
+        "never settle, which their exact values need. Estimate them by "
+        "simulation, with availability() or cost()."
+    )
+
+
 def _interpolation_weights(position: np.ndarray) -> np.ndarray:
     """For each ``position`` (a fraction of an interval), the weights of
     the values at the Chebyshev points that give the polynomial through
@@ -136,20 +162,14 @@ class TestedLife:
     Raises
     ------
     NotImplementedError
-        If a share of the units never fails, or the life lasts so long
-        against the interval that more than ``MAX_INTERVALS`` intervals are
-        needed to sum it.
+        If the life lasts so long against the interval that more than
+        ``MAX_INTERVALS`` intervals are needed to sum it (see ``check`` for
+        the lives that no sum takes).
     """
 
     def __init__(self, model, interval: float):
         self.model = model
         self.interval = float(interval)
-        never = never_fails(model)
-        if never > 0.0:
-            raise _too_long(
-                f"A share of the units ({never:g}) never fails, and the sums "
-                "over a unit's tests take only lives that end"
-            )
         # The first interval is always part of a cycle: its "survival" is 1.
         survive, failed = [np.ones(1)], [np.zeros(1)]
         start, size = 1, 64
@@ -262,13 +282,14 @@ class TestedLife:
 
     @property
     def bends(self) -> np.ndarray:
-        """Where across an interval the terms summed directly (see
-        ``smooth``) may bend, for quadrature to split at: a life with a
-        threshold, say."""
+        """Where across an interval the profile may bend, for quadrature to
+        split at: the unit renewed at the last test, and the terms summed
+        directly (see ``smooth``), of a life with a threshold, say, or one
+        that ends within an interval."""
         _, rough = self.smooth()
-        if not len(rough):
-            return np.empty(0)
-        return np.unique(np.concatenate([self._bends(int(k)) for k in rough]))
+        return np.unique(
+            np.concatenate([self._bends(int(k)) for k in (0, *rough)])
+        )
 
     def _rough_cells(self, k: int) -> np.ndarray:
         """The cells across an interval on which the drop of the unit
@@ -320,7 +341,8 @@ class TestedLife:
         for first in range(0, len(self.up), rows):
             m = np.arange(first, min(first + rows, len(self.up)))
             x = self.interval * m[:, None] + flat[None, :]
-            total += np.maximum(_values(self.model.df, x), 0.0).sum(axis=0)
+            rate = np.nan_to_num(density(self.model, x), posinf=np.inf)
+            total += rate.sum(axis=0)
         return (total / self.cycle).reshape(phase.shape)
 
     def _integrals(self) -> Tuple[float, float]:
@@ -398,8 +420,8 @@ class TestedLifeCurve:
     It is tested first at ``first`` and every interval after. The unit in
     service at 0 is up at ``x`` with probability ``initial(x)`` and has
     failed by ``x`` with ``initial_down(x)`` (worked out in its own right),
-    since it was last known up (by default it is new at 0, and fails then
-    if it is dead on arrival). Each renewal at
+    at the rate ``initial_rate(x)``, since it was last known up (by default
+    it is new at 0, and fails then if it is dead on arrival). Each renewal at
     a test starts a unit afresh, so the chance ``r_n`` of a renewal at the
     ``n``-th test is the chance that the first unit failed since the test
     before, plus the chance of a renewal at an earlier test ``j`` times
@@ -425,6 +447,7 @@ class TestedLifeCurve:
         first: float,
         initial: Optional[Callable] = None,
         initial_down: Optional[Callable] = None,
+        initial_rate: Optional[Callable] = None,
     ):
         model = life.model
         self.life = life
@@ -437,6 +460,7 @@ class TestedLifeCurve:
         self.initial_down = initial_down or (
             lambda x: np.clip(_values(model.ff, x), 0.0, 1.0)
         )
+        self.initial_rate = initial_rate or (lambda x: density(model, x))
         down = float(self.initial_down(np.zeros(1))[0])
         #: The chance that the unit put into service at 0 is dead on arrival.
         self.arriving = down if initial is None else 0.0
@@ -681,6 +705,29 @@ class TestedLifeCurve:
         """The unit's probability of being down at each time ``x``."""
         return self._profile(x)[1]
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``: the
+        density of the first unit's life, and of those of the units renewed
+        at the tests by then, each by its chance."""
+        x = np.asarray(x, dtype=float)
+        flat = x.ravel()
+        out = np.empty(flat.shape)
+        late = flat >= self.settle
+        if late.any():
+            phase = np.mod(flat[late] - self.first, self.interval)
+            out[late] = self.life.intensity(phase)
+        early = np.flatnonzero(~late)
+        if early.size:
+            n, since = self._position(flat[early])
+            rate = np.array(self.initial_rate(flat[early]), dtype=float)
+            # A unit renewed ``k`` tests before the last.
+            for k in range(min(int(n.max()), len(self.life.up))):
+                on = n > k
+                age = since[on] + k * self.interval
+                rate[on] += self._r(n[on] - k) * density(self.life.model, age)
+            out[early] = rate
+        return out.reshape(x.shape)
+
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
         ``GridCurve.events``): its hidden failures (each unit put in
@@ -766,6 +813,11 @@ class TestedLifeSteady:
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """The unit's probability of being down at each time ``x``."""
         return self._profile(x)[1]
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``."""
+        x = np.asarray(x, dtype=float)
+        return self.life.intensity(np.mod(x + self.phase, self.life.interval))
 
     def _failed(self, position: np.ndarray) -> np.ndarray:
         """The long-run failures from a test to each ``position`` on the

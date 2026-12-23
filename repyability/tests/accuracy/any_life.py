@@ -157,6 +157,112 @@ def integrals(values, edges, rtol=1e-4):
     return done
 
 
+def _failed(life, t):
+    """The chance that a new unit of ``life`` has failed by each ``t`` (one
+    dead on arrival has by 0; 0 before it is put in)."""
+    ends = 1 - life.at_once - life.never
+    by = life.at_once + ends * life.law.cdf(t - life.offset)
+    return np.where(t >= 0, by, 0.0)
+
+
+def _failed_time(life, times):
+    """The integral of ``_failed`` from 0 to each of ``times`` (0 for one
+    before 0): by Gauss's rule of 16 points on cells between them and the
+    life's quantiles."""
+    chances = np.r_[10.0 ** np.arange(-15, -1), np.arange(0.02, 0.5, 0.02)]
+    bends = np.r_[
+        life.law.ppf(chances), life.law.isf(chances), *life.law.support()
+    ]
+    past = np.maximum(times, 0.0)
+    cells = np.unique(
+        np.r_[0.0, past.ravel(), life.offset + np.r_[0.0, bends]]
+    )
+    cells = cells[cells <= past.max()]
+    x, w = np.polynomial.legendre.leggauss(16)
+    half = 0.5 * np.diff(cells)
+    at = cells[:-1, None] + half[:, None] * (1 + x)
+    total = np.r_[0.0, np.cumsum(_failed(life, at) @ w * half)]
+    return total[np.searchsorted(cells, past)]
+
+
+@drawn("sums over the tests, one of which puts in each new unit")
+def a_tested_life(rng):
+    """One unit of a life of any shape, or with a hard limit at both ends,
+    tested and renewed in no time: in the long run, and from new."""
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    model, life = a_life(rng, mean)
+    if rng.random() < 0.3:
+        wide = float(mean * rng.uniform(0.1, 0.57) * math.sqrt(3))
+        ends = [mean - wide, mean + wide]
+        model = surv.Uniform.from_params(ends)
+        life = Shape(stats.uniform(ends[0], 2 * wide))
+    every = float(life.mean * 10 ** rng.uniform(-2, 1))
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": model,
+                "repairability": "instant",
+                "inspection": {"interval": every},
+            }
+        },
+    )
+
+    # The long run: a cycle lasts a test more for each that finds it up.
+    tests, k, size = 1.0, 1, 1000
+    while not life.never:
+        up = 1 - life.at_once
+        up = up * life.law.sf(every * np.arange(k, k + size) - life.offset)
+        tests, k, size = tests + float(up.sum()), k + size, 2 * size
+        if k * every * up[-1] < 1e-8 * life.mean:
+            break
+    cycle = math.inf if life.never else tests * every
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        rbd.system_failure_frequency,
+        1 / cycle,
+    )
+    yield Answer(
+        "RepairableRBD.mean_unavailability",
+        rbd.mean_unavailability,
+        0.0 if life.never else 1 - life.mean / cycle,
+    )
+
+    # From new: the chance that each test puts in a new unit, and what each
+    # unit put in has done by the end.
+    end = float(life.mean * 10 ** rng.uniform(-1.5, 1))
+    count = int(end // every)
+    by = _failed(life, every * np.arange(count + 2))
+    found = np.diff(by, prepend=0.0)  # at its first test, its second, ...
+    found[1] += found[0]
+    put = np.r_[1.0, np.zeros(count)]
+    for j in range(1, count + 1):
+        put[j] = put[:j] @ found[j:0:-1]
+    left = end - every * np.arange(count + 1)
+    last = np.floor(left / every).astype(int)  # its last test before the end
+    seen = np.r_[0.0, by[1:]]
+    failures = put @ np.where(left > 0, _failed(life, left), 0.0)
+    down = put @ (_failed(life, left) - seen[last])
+    # Failed, less the time after the test that found it.
+    after = every * (np.r_[0.0, np.cumsum(seen)][last]) + seen[last] * (
+        left - every * last
+    )
+    downtime = put @ (_failed_time(life, left) - after)
+    events = functools.cache(lambda: rbd.expected_events(end))
+    said = "RepairableRBD.expected_events "
+    yield Answer(
+        said + "system_failures", lambda: events().system_failures, failures
+    )
+    yield Answer(
+        said + "system_downtime", lambda: events().system_downtime, downtime
+    )
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(end),
+        down,
+    )
+
+
 @drawn(HOW + ", and every combination of the units up and down")
 def systems(rng):
     """Two or three such units in a diagram, from new, over one window:

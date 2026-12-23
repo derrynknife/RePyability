@@ -201,6 +201,22 @@ def replaced_units(rng):
     yield from compared(system, drawn_times(rng, 20 * mean, 1))
 
 
+def a_first_test(rng, every):
+    """When the first of the tests comes: at an interval, as often as not,
+    or before it, however soon after the start."""
+    return every if rng.random() < 0.5 else int(every ** rng.random())
+
+
+def and_after_tests(rng, times, tested):
+    """The ``times``, and some soon after a test (``tested``: how often,
+    and the first), where what a test and its repair take shows."""
+    every, first = tested
+    tests = first + every * rng.integers(0, 1 + times[-1] // every, 4)
+    return np.unique(
+        np.r_[times, tests, tests + (every ** rng.random(4)).astype(int)]
+    )
+
+
 @drawn(HOW)
 def tested_units(rng):
     """Units whose failures are hidden until a test finds them: all tested
@@ -217,7 +233,7 @@ def tested_units(rng):
             time = a_time(rng, every * 10 ** rng.uniform(-4, -1.5), 1)
         if timed and rng.random() < 0.8:
             repair = a_time(rng, every * 10 ** rng.uniform(-4, -1), 1)
-        first = every if rng.random() < 0.6 else int(rng.integers(1, every))
+        first = a_first_test(rng, every)
         found, full = 1.0, 1
         if timed and rng.random() < 0.6:
             found = float(rng.uniform(0.3, 0.99))
@@ -228,7 +244,35 @@ def tested_units(rng):
             tested=(every, first, time, found, full),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, 20 * mean, 1))
+    times = and_after_tests(
+        rng, drawn_times(rng, 20 * mean, 1), (every, first)
+    )
+    yield from compared(system, times)
+
+
+@drawn(HOW)
+def a_tested_unit_that_wears(rng):
+    """One unit of a life that hardly varies, tested from soon after it is
+    new or not, the tests and the repairs taking time or none."""
+    mean, stages = 1000.0, int(np.exp(rng.uniform(np.log(4), np.log(100))))
+    every = int(mean * 10 ** rng.uniform(-1, 0.3))
+    first = a_first_test(rng, every)
+
+    def takes():
+        mean = every * 10 ** rng.uniform(-4, -1.5)
+        return a_time(rng, mean, 2, one=True) if rng.random() < 0.75 else None
+
+    time, repair = takes(), takes()
+    names, edges, votes = SHAPES["one"]
+    unit = Unit(
+        Stages(((1.0, stages, stages / mean),)),
+        repair,
+        tested=(every, first, time, 1.0, 1),
+    )
+    times = and_after_tests(
+        rng, drawn_times(rng, 20 * mean, 1), (every, first)
+    )
+    yield from compared(System({"a": unit}, edges, votes), times)
 
 
 @drawn(HOW)
