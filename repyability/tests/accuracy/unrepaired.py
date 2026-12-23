@@ -1,6 +1,6 @@
 """Parts that are not repaired, and diagrams of them, described once and
 worked out twice: ``Life.model()`` and ``Diagram.edges`` are what
-RepyAbility is given, while a ``Life``'s own functions are its formulas
+RePyability is given, while a ``Life``'s own functions are its formulas
 written out, and ``Counted`` counts every state of a diagram's parts.
 
 Nothing here uses repyability. The sums only add numbers that are not
@@ -58,6 +58,17 @@ class Life:
             "lognormal": surv.LogNormal,
         }[self.kind]
         return named.from_params(list(self.numbers), **more)
+
+    def scaled(self, by: float) -> "Life":
+        """This life with every time ``by`` times as long."""
+        numbers = {
+            "exponential": lambda rate: (rate / by,),
+            "weibull": lambda scale, shape: (scale * by, shape),
+            "gamma": lambda shape, rate: (shape, rate / by),
+            "lognormal": lambda mean, spread: (mean + math.log(by), spread),
+            "mixture": lambda *each: tuple((s, a * by, b) for s, a, b in each),
+        }[self.kind](*self.numbers)
+        return replace(self, numbers=numbers, offset=self.offset * by)
 
     def _plain(self, t):
         """The chances of lasting past ``t`` and of failing by it, and the
@@ -149,8 +160,16 @@ class Life:
         )
 
     def ahead(self, t):
-        """The area under the chance of lasting, from ``t`` on (it takes a
-        life with no shares that starts at 0)."""
+        """The area under the chance of lasting, from ``t`` on."""
+        t = np.asarray(t, float)
+        if self.never:
+            return np.full(t.shape, math.inf)
+        since = np.maximum(t - self.offset, 0.0)
+        plain = replace(self, at_once=0.0, offset=0.0)
+        before = np.maximum(self.offset - t, 0.0)
+        return self._rest * (before + plain._ahead(since))
+
+    def _ahead(self, t):
         if self.kind == "exponential":
             return self.lasts(t) / self.numbers[0]
         if self.kind == "weibull":
@@ -167,7 +186,7 @@ class Life:
                 z = (np.log(t) - middle) / spread
             return self.mean * special.ndtr(spread - z) - t * self.lasts(t)
         return sum(
-            share * Life("weibull", (scale, shape)).ahead(t)
+            share * Life("weibull", (scale, shape))._ahead(t)
             for share, scale, shape in self.numbers
         )
 
@@ -322,7 +341,7 @@ def a_life(rng, mean=None, plain=False) -> Life:
         more["at_once"] = 0.5 * 10 ** rng.uniform(-3, 0)
     if not plain and rng.random() < 0.15:
         more["never"] = 0.4 * 10 ** rng.uniform(-3, 0)
-    if not plain and spread > 0.11 and rng.random() < 0.15:
+    if not plain and 0.11 < spread < 1.5 and rng.random() < 0.15:
         # Not so late that what is left spreads less than the range does.
         more["offset"] = mean * rng.uniform(0, min(1, spread / 0.1 - 1))
     return Life(kind, numbers, **more)
@@ -617,28 +636,36 @@ def by_shared_cause(members, shares, p, q, how) -> Dict[frozenset, Any]:
     return found
 
 
-def area(f, marks, tolerance=1e-9, first=1e-30):
+def area(f, marks, ends=False, tolerance=1e-9):
     """The integral of ``f`` (of an array of times, its values a row for
     each) from the first of ``marks`` to the last, which start its pieces.
 
     Each piece is split evenly in the logarithm of the time since its
-    start, so that a density with no limit there is followed, and the
-    whole is worked out by Gauss and Legendre's rule with more and more
-    points until two answers agree."""
+    start (and more widely far below its length), so that a density with
+    no limit there is followed, and the whole is worked out by Gauss and
+    Legendre's rule with more and more points until two answers agree.
+    With ``ends`` a piece's second half is split so towards its end."""
     marks = np.unique(np.asarray(marks, float))
+    pieces = [(a, b - a) for a, b in zip(marks[:-1], marks[1:])]
+    if ends:
+        pieces = [(x, w / 2) for x, w in pieces] + [
+            (x + w, -w / 2) for x, w in pieces
+        ]
     nodes, heights = np.polynomial.legendre.leggauss(16)
 
     def total(each: float):
+        below = [*np.arange(0.0, 32.0, each)]
+        while below[-1] < 280.0:
+            below.append(below[-1] * (1 + each / 4))
+        edges = -np.array(below[::-1])
+        half = np.diff(edges) / 2
+        u = (edges[:-1] + half)[:, None] + half[:, None] * nodes
+        since = np.exp(u).ravel()
+        weight = (half[:, None] * heights).ravel() * since
         found = 0.0
-        for a, b in zip(marks[:-1], marks[1:]):
-            low, high = math.log((b - a) * first), math.log(b - a)
-            edges = np.linspace(low, high, math.ceil((high - low) / each) + 1)
-            half = np.diff(edges) / 2
-            u = (edges[:-1] + half)[:, None] + half[:, None] * nodes
-            since = np.exp(u).ravel()
-            weight = (half[:, None] * heights).ravel() * since
-            values = np.asarray(f(a + since))
-            found = found + (values.T * weight).T.sum(0)
+        for x, width in pieces:
+            values = np.asarray(f(x + width * since))
+            found = found + (values.T * weight).T.sum(0) * abs(width)
         return found
 
     before = total(1.0)
@@ -648,6 +675,15 @@ def area(f, marks, tolerance=1e-9, first=1e-30):
             return after
         before = after
     raise ArithmeticError("The right answer's integral did not settle.")
+
+
+def pieces(*lives) -> List[float]:
+    """The times that ``lives`` are smooth between: from 0, where the
+    failures of each can begin, and to when all but 1e-18 have been."""
+    end = max(life.mean for life in lives) or 1.0
+    while any(life.lasts(end) - life.never > 1e-18 for life in lives):
+        end *= 2
+    return sorted({0.0, *(at for life in lives for at in life.bends), end})
 
 
 class System:
@@ -691,15 +727,8 @@ class System:
 
     @property
     def pieces(self) -> List[float]:
-        """The times its reliability is smooth between: from 0, where each
-        life's failures can begin, and to when all but 1e-18 have."""
-        end = self.longest
-        while any(
-            life.lasts(end) - life.never > 1e-18
-            for life in self.lives.values()
-        ):
-            end *= 2
-        return sorted({0.0, *self.bends, end})
+        """The times its reliability is smooth between."""
+        return pieces(*self.lives.values())
 
     @property
     def bends(self) -> Set[float]:
