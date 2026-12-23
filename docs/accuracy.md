@@ -64,6 +64,10 @@ RePyability takes:
 - What happens at one instant is taken in
   [a set order](guide/simulation.md#events-at-one-instant): failures, then
   planned stops, then units coming back.
+- A method that is an approximation by name (METRIC and VARI-METRIC for
+  spares held at several sites, IEC 61508-6's simplified formulas, the
+  rare-event sum) is held to what the published method gives. The guide says
+  how far the method itself can be from the truth.
 
 The [guide](guide/index.md) gives the rules of each kind of model.
 
