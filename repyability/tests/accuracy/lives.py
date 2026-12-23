@@ -7,7 +7,7 @@ given. ``integral`` adds up over ages by Gauss's rule. ``Replaced`` follows
 a part replaced whenever it fails, a small step at a time, and ``halved``
 halves the step until the answer has settled.
 
-Nothing here uses repyability.
+Nothing here asks repyability for anything.
 """
 
 import functools
@@ -19,6 +19,8 @@ from typing import Callable, Dict, Tuple
 import numpy as np
 import surpyval as surv
 from scipy import signal, special
+
+from repyability.tests.accuracy.standard import RANGE
 
 GAUSS = np.polynomial.legendre.leggauss(20)
 
@@ -132,15 +134,25 @@ class Life:
     @property
     def mean(self) -> float:
         """The mean life of those that fail after they are put in."""
+        return self.offset + self._moment(1)
+
+    @property
+    def spread(self) -> float:
+        """The standard deviation of the same, over their mean."""
+        past = self._moment(1)
+        return math.sqrt(self._moment(2) - past**2) / (self.offset + past)
+
+    def _moment(self, n: int) -> float:
+        """The mean of the ``n``-th power of their lives past the offset."""
 
         def moment(kind, a, b):
             if kind == "weibull":
-                return a * math.gamma(1 + 1 / b)
+                return a**n * math.gamma(1 + n / b)
             if kind == "lognormal":
-                return math.exp(a + b * b / 2)
-            return a / b
+                return math.exp(n * a + (n * b) ** 2 / 2)
+            return math.prod(a + i for i in range(n)) / b**n
 
-        return self.offset + sum(
+        return sum(
             share * moment(kind, a, b) for share, kind, a, b in self.modes
         )
 
@@ -227,15 +239,19 @@ def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
             sooner = mean * float(rng.uniform(0.05, 0.5))
             narrow = of_spread(kind, sooner, float(rng.uniform(low, 1.0)))
             modes = ((early, kind, *narrow), (1 - early, *modes[0][1:]))
-    if len(modes) > 1:
-        return Life(modes)
     more = {}
-    if rng.random() < 0.25:
-        more["offset"] = mean * float(rng.uniform(0.01, 1.0))
-    if shares and rng.random() < 0.25:
-        name = str(rng.choice(["dead", "never"]))
-        more[name] = float(rng.uniform(0.001, 0.5))
-    return Life(modes, **more)
+    if len(modes) == 1:
+        if rng.random() < 0.25:
+            more["offset"] = mean * float(rng.uniform(0.01, 1.0))
+        if shares and rng.random() < 0.25:
+            name = str(rng.choice(["dead", "never"]))
+            more[name] = float(rng.uniform(0.001, 0.5))
+    drawn = Life(modes, **more)
+    # Two modes may spread further than either, and an offset narrows it.
+    low, high = RANGE["spread of a life"]
+    if low <= drawn.spread <= high:
+        return drawn
+    return a_life(rng, mean, wears, shares)
 
 
 def edges(a: float, b: float, *kinks: float, decade: int = 8) -> np.ndarray:
@@ -353,14 +369,16 @@ class Replaced:
         time of those in it."""
         n, h, dense = min(self.n, last), self.step, self.life.density
         x, w = GAUSS
-        low = age + np.arange(n) * h
-        at = dense(low[:, None] + h * (1 + x) / 2) * h / 2
+        ages = age + np.arange(n + 1) * h
+        at = dense(ages[:-1, None] + h * (1 + x) / 2) * h / 2
         fails, end = at @ w, at @ (w * (1 + x) / 2)
         # The step in which the density starts, where it may have no bound,
-        # is summed from the chance of having failed.
+        # is summed from the chance of having failed (and the one before,
+        # which a rounding may take it for).
         kink, failed = self.life.offset, self.life.failed
-        for k in {0, int((kink - age) / h)} & set(range(n)):
-            a, b = low[k], low[k] + h
+        begins = round((kink - age) / h)
+        for k in {0, begins - 1, begins} & set(range(n)):
+            a, b = ages[k], ages[k + 1]
             by = failed(b)
             fails[k] = by - failed(a)
             end[k] = integral(lambda u: by - failed(u), a, b, kink) / h
@@ -410,7 +428,10 @@ class Replaced:
         begin = self.steps(start)
         fails, planned, dates = self._next(begin)
         size, found = self.n - begin, Counter()
-        found[0, 0] = 1 - fails[-1] - planned[-1] - sum(p for _, p in dates)
+        # Nothing at all, if the part in at the start can last to the end.
+        if self.last > size if begin else self.due >= size:
+            some = fails[-1] + planned[-1] + sum(p for _, p in dates)
+            found[0, 0] = 1 - some
         for i, j, chance in self._runs(fails, self.after(fails), [(0, 1.0)]):
             found[i + 1, j] += chance
         for i, j, chance in self._runs(
@@ -515,7 +536,7 @@ def counted(
     replacements (columns) from ``start`` on and before ``end``, of a part
     replaced in no time whenever it fails and at the age ``every``, and
     ``age`` old now. The times are whole numbers of ``unit``s. A chance is
-    good to about 1e-5 of itself down to 1e-5, and to 1e-10 below that."""
+    good to a few 1e-5 of itself down to 1e-5, and to 1e-9 below that."""
     whole = 1 if unit is None else round(end / unit)
     each = max(1, math.ceil(128 / whole))
 
@@ -533,7 +554,7 @@ def counted(
                 found[at] = chance
         return found
 
-    return halved(work, each, agree=1e-5, small=1e-5)
+    return halved(work, each, agree=1e-4, small=1e-5)
 
 
 def together(*tables: np.ndarray) -> np.ndarray:

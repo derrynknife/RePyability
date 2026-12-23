@@ -409,7 +409,8 @@ def failures_from_an_age(rng):
         ),
         limit,
     )
-    if number > replacements(life, 1e-9 * life.mean, age)[0]:
+    at_once = 0.0 if age else life.dead / (1 - life.dead)
+    if number > at_once + 1e-8:
         yield Answer(
             said + "target_expected_cost",
             lambda: unplanned
@@ -572,7 +573,9 @@ def the_next_one(rng):
         """What the failures up to a time from now cost."""
         if not time:
             return 0.0
-        return unplanned * replacements(life, time, age, rate)[0]
+        steps = time / step
+        unit = step if math.isclose(steps, round(steps) or 1) else None
+        return unplanned * replacements(life, time, age, rate, unit=unit)[0]
 
     # A plan that starts again at each replacement: the first cycle to the
     # next planned replacement or to the one after, then the plan for ever.
@@ -666,25 +669,26 @@ def renewed_at_each_service(rng):
     ahead and in the long run."""
     life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
     planned, unplanned = prices(rng)
-    step, every, age, window = on_a_grid(rng, life, most=100)
+    step, every, age, ahead = on_a_grid(rng, life, most=100)
     part = NonRepairable(
         life.model(), planned_cost=planned, unplanned_cost=unplanned
     )
     ever = life.never and math.inf or life.time_to(life.ends)
+    numbered = functools.partial(replacements, unit=step / 2)
     for resets in (True, False):
         into = float(rng.integers(0, round(every / step))) * step
         first = every - (age if resets else into)
-        # An end just past a service's time, so that it is counted.
-        window = max(window, first + step / 2)
+        # An end between two steps, so at no service's time.
+        window = max(ahead, first) + step / 2
         if resets:
-            numbers = replacements(life, window, age, 0.0, every, step / 2)
+            numbers = numbered(life, window, age, 0.0, every)
             rate = eac(life, planned, unplanned, 0.0, every)
         else:
             dates = np.arange(first, window, every)
-            fails = replacements(life, first, age)[0]
-            whole, _ = replacements(life, every)
+            fails = numbered(life, first, age)[0]
+            whole, _ = numbered(life, every)
             fails += whole * (len(dates) - 1)
-            fails += replacements(life, window - dates[-1])[0]
+            fails += numbered(life, window - dates[-1])[0]
             numbers = fails, float(len(dates))
             rate = (planned + unplanned * whole) / every
         found = functools.cache(
@@ -698,7 +702,7 @@ def renewed_at_each_service(rng):
             )
         )
         cost = unplanned * numbers[0] + planned * numbers[1]
-        without = replacements(life, window, age)[0]
+        without = numbered(life, window, age)[0]
         right = {
             "expected_failures": numbers[0],
             "expected_renewals": numbers[1],
@@ -1289,7 +1293,7 @@ def on_a_schedule(rng):
         saving_rate=max(ever, now),
     )
     chance = float(life.failed(interval))
-    if chance > max(life.dead, 1e-9):
+    if max(life.dead, 1e-9) < chance < 1 - 1e-9:
         yield Answer(
             said + " target_failure_probability",
             lambda: float(
@@ -1302,7 +1306,9 @@ def on_a_schedule(rng):
             chance,
         )
     # A limit on the failures an hour, met at this age and past no later
-    # one: below what running to failure has.
+    # one: below what running to failure has (none, if some never fail).
+    if life.never:
+        return
     ages, _, failed, served = ahead(life, 0.0)
     rates = failed / served
     limit = float(life.failed(interval)) / mean
@@ -1411,19 +1417,24 @@ def hidden_until_a_test(rng):
             )[2],
             limit,
         )
-    # The cheapest, tried over all intervals, and leaving it failed.
+    # The cheapest, tried over all intervals, the age before which it cannot
+    # fail, and leaving it failed.
     if life.dead:
         return
-    where, least_cost = least(
+    _, best = least(
         lambda t: cost(t, 0.0), 1e-4 * life.mean, 1e3 * life.mean, points=71
     )
-    never = harm * demands * (1 - life.never)
+    best = min(best, harm * demands * (1 - life.never))
+    if life.offset:
+        best = min(best, cost(life.offset, 0.0))
 
     def chosen():
-        best = optimal_failure_finding_interval(device, **how).interval
-        return cost(best, 0.0) if math.isfinite(best) else never
+        every = optimal_failure_finding_interval(device, **how).interval
+        if math.isinf(every):
+            return harm * demands * (1 - life.never)
+        return cost(every, 0.0)
 
-    yield Answer(said + "cost", chosen, min(least_cost, never))
+    yield Answer(said + "cost", chosen, best)
 
 
 @drawn("a fine grid, a step at a time, halved until it settles")

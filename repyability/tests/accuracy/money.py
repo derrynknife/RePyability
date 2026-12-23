@@ -671,10 +671,11 @@ def on_a_schedule(run: Run, until: float, earns, price, rate) -> tuple:
     """What a unit run in stretches is worth over a time: the value of each
     stretch, its failures and its time up."""
     ends = np.array([*(s for s in run.starts if s < until), until])
-    # A fixed time off is bent into the answers where the steps allow it.
+    # (With a time off that is no whole number of steps, two answers come to
+    # agree less steadily.)
     cells = max(16, math.ceil(4 * until / run.scale))
     failures, up = halved(
-        lambda n: run.follow(ends, rate, n), cells, agree=1e-5, most=6
+        lambda n: run.follow(ends, rate, n), cells, agree=3e-5, most=7
     )
     earned = np.array(earns)[: len(up)] * up
     return earned, price * failures, up
