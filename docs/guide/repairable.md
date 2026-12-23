@@ -759,8 +759,9 @@ duo.first_failure_sf(1000.0)                                  # -> 0.2133   exac
   difference of `expected_failures` over a short window gives the rate, and
   the long-run values stand.
 - **A failure at an exact time has no rate**: a unit dead on arrival at the
-  start, a life known exactly. `expected_failures` counts it, and these leave
-  it out. At the time of a replacement they give the rate just after it.
+  start, a life known exactly. `expected_failures` and the long-run values
+  count it, and the rates at a time leave it out. At the time of a replacement
+  they are the rates just after it.
 - **Where the system never settles** (periodic tests, planned outages), the
   long-run values are means over the period: `vesely_rate()` is then the
   failures per unit of the time spent up, which is `1 / mean_up_time()` only
