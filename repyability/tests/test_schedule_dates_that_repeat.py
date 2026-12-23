@@ -652,38 +652,45 @@ def test_how_many_dates_cost_the_same_a_year():
         clock = -np.exp(-rate * years) / rate if rate else years
         return _beyond._steady(by, clock, off)
 
-    a_year, apart, _ = steady(np.tile(each, 30))
+    a_year, apart, _, dates = steady(np.tile(each, 30))
+    assert dates % 7 == 0
     assert a_year == pytest.approx(10.0 * each.mean(), rel=1e-12)
     assert apart < 1e-10
-    a_year, apart, _ = steady(np.tile(each, 30) + 50.0 * np.exp(-n / 6.0))
+    a_year, apart, *_ = steady(np.tile(each, 30) + 50.0 * np.exp(-n / 6.0))
     assert abs(a_year - 10.0 * each.mean()) < apart < 1e-3
     # A cost that grows for ever is not said to have settled; at a discount
     # what is left of it is out by less than what it is said to be.
     rate, slope = 0.5, 0.2
-    a_year, apart, _ = steady(1.0 + slope * n)
+    a_year, apart, *_ = steady(1.0 + slope * n)
     assert apart > 0.1 * a_year
-    a_year, apart, _ = steady(1.0 + slope * n, rate)
+    a_year, apart, *_ = steady(1.0 + slope * n, rate)
     m = np.arange(210, 4000)
     left = np.exp(-rate * years[-1]) / rate
     rest = float(np.sum((1.0 + slope * m) * np.exp(-rate * (m + 1) / 10.0)))
     assert abs(rest - a_year * left) < apart * left
     # Its own error counts less over more dates.
-    a_year, _, error = steady(np.full(210, 2.0), off=np.full(211, 0.3))
+    a_year, _, error, _ = steady(np.full(210, 2.0), off=np.full(211, 0.3))
     assert (a_year, error) == pytest.approx((20.0, 0.3 / 5.2))
 
 
-@pytest.mark.parametrize("from_another_start, apart", [(3.0, 0), (3.3, 0.1)])
+@pytest.mark.parametrize(
+    "from_another_start, uneven, apart",
+    [(3.0, 0, 0), (3.3, 0, 0.1), (3.0, 0.02, 0.02)],
+)
 def test_dates_that_cost_the_same_have_settled_if_from_any_start(
-    from_another_start, apart
+    from_another_start, uneven, apart
 ):
-    # Four dates a year, each at 3 with the task and at 2 without it.
+    # Four dates a year, each at 3 with the task and at 2 without it; they
+    # take as long as those that follow, or a share more or less.
     edges = np.arange(41) * _beyond._YEAR / 4
 
     def worth(other):
         each = [[from_another_start if other else 3.0], [2.0]]
         return _beyond.Spent(np.tile(each, edges.size))
 
-    a_year, error, share = _beyond._settling(worth, edges, 0.0, np.zeros(2))
+    a_year, error, share = _beyond._settling(
+        worth, lambda n: uneven, edges, 0.0, np.zeros(2)
+    )
     np.testing.assert_allclose(a_year, [12.0, 8.0], rtol=1e-12)
     assert (error, share) == pytest.approx((12 * apart, apart), abs=1e-12)
 
