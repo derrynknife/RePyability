@@ -76,6 +76,12 @@ if TYPE_CHECKING:
 #: most), from which the rate just after a replacement at that time is read.
 _AHEAD = 2.0**-8
 
+#: How closely a component's chance of being up is known, as one less its
+#: chance of being down; and the chance of its being up below which a system's
+#: failures while it is up are asked whether that has cost them their digits.
+_UP_DIGITS = 1e-15
+_SCARCELY_UP = 1e-12
+
 
 class _Jumps(NamedTuple):
     """What the system does at the times its nodes fail or are taken down
@@ -159,10 +165,24 @@ def vesely_rate(
         )
     with rbd._sharing_curves():
         frequency, up = (
-            _point(rbd, x, *held, "p", state, value, _AHEAD)
+            np.asarray(_point(rbd, x, *held, "p", state, value, _AHEAD))
             for value in ("intensity", "at")
         )
-    rate = _measures.vesely_rate(frequency, up)
+        rate = np.array(_measures.vesely_rate(frequency, up))
+        scarce = (up < _SCARCELY_UP) & ((up > 0.0) | (frequency > 0.0))
+        if scarce.any():
+            times = np.asarray(x, dtype=float)[scarce]
+            most = _point(rbd, times, *held, "p", state, "at_most", _AHEAD)
+            lost = most > 1.001 * up[scarce]
+            rate[scarce] = np.where(lost, np.nan, rate[scarce])
+            if lost.any():
+                warnings.warn(
+                    "There is no rate of failing while up at x = "
+                    f"{times[lost].tolist()}, given as nan: the chance that "
+                    "the system is up then is so small that it is lost in "
+                    "the rounding of the chance that a component is down.",
+                    stacklevel=outside_level(),
+                )
     return float(rate) if np.ndim(x) == 0 else rate
 
 
@@ -204,7 +224,7 @@ def _system_at(
     """The system's point availability over ``[0, horizon]``, as a function
     of the times (with ``value`` ``"down_at"`` its unavailability, and with
     ``"intensity"`` its failures per unit of time, as a curve's methods of
-    those names give them); the curves whose bends its integral's pieces
+    those names give them, and with ``"at_most"`` see ``_up_at_most``); the curves whose bends its integral's pieces
     follow; and the crews' curve, where a component can wait for a crew
     (else None)."""
     _shutdowns.require_over_time(rbd)
@@ -216,12 +236,12 @@ def _system_at(
         crew = _curves._crew_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
-        system_at, pieces = getattr(crew, value), [crew]
+        system_at, pieces = _of_chain(crew, value), [crew]
     elif rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
-        system_at, pieces = getattr(grouped, value), [grouped]
+        system_at, pieces = _of_chain(grouped, value), [grouped]
     else:
         curves = _curves._availability_curves(
             rbd, horizon, forced, counts, state=states
@@ -230,6 +250,7 @@ def _system_at(
             "at": partial(_curves._curves_at, method=method),
             "down_at": _curves._curves_down_at,
             "intensity": _failing,
+            "at_most": _up_at_most,
         }
 
         def system_at(x):
@@ -261,6 +282,27 @@ def _critical_at(
     )
     importance = _shutdowns.held_importance(curves, importance, x)
     return failed, importance, fails, None, {}
+
+
+def _of_chain(curve, value: str) -> Callable:
+    """The ``value`` of a system whose components are followed together
+    (see ``_system_at``)."""
+    if value == "at_most":
+        return lambda x: curve.at(x) + _UP_DIGITS
+    return getattr(curve, value)
+
+
+def _up_at_most(
+    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes
+) -> np.ndarray:
+    """The most that the system's chance of being up at each time ``x`` may
+    be, its nodes' known only to ``_UP_DIGITS``."""
+    failed = _curves._nodes_down_at(curves, x)
+    fewer = {
+        node: np.maximum(q - _UP_DIGITS, 0.0) for node, q in failed.items()
+    }
+    pair = _filled_pair(rbd, fewer, len(x), working_nodes, broken_nodes)
+    return rbd._importances(*pair)[1]
 
 
 def _failing(

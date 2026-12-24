@@ -9983,7 +9983,8 @@ class RepairableRBD(RBD):
         float or numpy.ndarray
             The rate, per unit of the time the system is up: a float for a
             number ``x`` (or none), an array for an array; ``nan`` where it
-            is never up.
+            is never up, and, with a warning, at a time ``x`` where its
+            chance of being up (below some 1e-12) is lost in rounding.
 
         Raises
         ------
