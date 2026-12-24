@@ -597,7 +597,7 @@ def counted(
         part = Replaced(life, end, whole * steps, every, age)
         return part.counts(start)
 
-    first = {at: p for at, p in table(each).items() if p > 1e-16}
+    first = {at: p for at, p in table(each).items() if p > 1e-24}
     size = tuple(max(at[k] for at in first) + 1 for k in (0, 1))
 
     def work(steps):
@@ -664,7 +664,7 @@ def with_the_dead(table: np.ndarray, dead: float, new: bool) -> np.ndarray:
     replacement and, if it is ``new``, at the start, each number ``k`` of
     them has the chance ``dead ** k (1 - dead)``, one unit at a time."""
     before = [np.ones(1)]
-    each = (1 - dead) * dead ** np.arange(math.ceil(-35 / math.log(dead)))
+    each = (1 - dead) * dead ** np.arange(math.ceil(-60 / math.log(dead)))
     for _ in range(sum(table.shape) - 1):
         before.append(np.convolve(before[-1], each))
     found = np.zeros((table.shape[0] + len(before[-1]), table.shape[1]))

@@ -940,17 +940,20 @@ its cost and chance, most likely first). How it is worked out:
   cycles, each ending in a failure before age `T` or a planned
   replacement at exactly `T` (the part in now's first cycle from its age).
   Planned cycles all last `T`, so `i` failures and `j` planned
-  replacements take the failure cycles' total plus `j T` in any order; the
-  totals' distributions are convolutions of the failure cycle's, on a grid
-  sized from the life's spread.
+  replacements take the failure cycles' total plus `j T` in any order. The
+  chance of the two counts is that of such a total, times that of the part
+  then in lasting to the window's end, added up on a grid sized from the
+  life's spread.
 - **Block replacement:** the planned replacements are at fixed times, so
   their number is known, and the failures are a sum of independent counts,
   one per stretch between them. The times need not be evenly apart:
   `replace_at=` takes them, from now, in place of `every`.
-- **Precision:** the grid's error falls as its step squared. The answer is
-  worked out again on a grid twice as coarse, and `precision` is the
-  largest change of any probability (about three times the error), plus
-  any mass left out; typically 1e-9 to 1e-6.
+- **Precision:** the grid's step is halved until every chance is right to
+  about a ten-thousandth of itself, down to 1e-12, whatever the life: one of
+  which many fail in their first moments (a Weibull shape well below 1) too.
+  What cannot happen has the chance 0. `precision` is the largest change of
+  any probability at the last halving, plus any mass left out; typically
+  1e-10 to 1e-7.
 - **Many intervals:** the work goes with the failures there can be, not
   with the planned replacements, so a part replaced every hour for 20,000
   hours takes a fraction of a second.

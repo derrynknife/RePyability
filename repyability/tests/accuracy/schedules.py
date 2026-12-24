@@ -777,7 +777,7 @@ def a_rule(rng, even=False):
     )
 
 
-def ever(rng, does, age, cost, spent, settled=None, even=False):
+def ever(rng, does, age, cost, spent, settled=None, even=False, far=25):
     """The answers for a task that ``does`` so, on its dates without end:
     what it comes to in today's money, the task done and never done; or, at
     times, what a year costs in the long run. ``spent(days, due, rate)`` is
@@ -816,7 +816,7 @@ def ever(rng, does, age, cost, spent, settled=None, even=False):
         )
         return
     rate = math.log1p(discount) / YEAR
-    days = int(25 / rate)  # (and what is left is worth e^-25 of itself)
+    days = int(far / rate)  # (and what is left is worth e^-far of itself)
     due = [d for d in range(days) if is_on(d, START + timedelta(d))]
     for name, done in ("with_task_for_ever", due), (
         "without_task_for_ever",
@@ -1018,7 +1018,8 @@ def serviced_for_ever(rng):
         in_place(life.model(), failure),
         Restoration(keeps),
     )
-    yield from ever(rng, does, age, each, spent)
+    # (Never serviced, it fails more and more often, by a power of its age.)
+    yield from ever(rng, does, age, each, spent, far=70)
 
 
 @drawn(FOLLOWED)

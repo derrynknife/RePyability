@@ -601,3 +601,23 @@ def test_a_voted_system_is_given_at_any_short_time(time, reference, error):
     )
     allowed = 4.0 * error + RTOL * reference
     assert abs(failing(rbd, time) - reference) <= allowed
+
+
+def test_a_life_most_of_which_ends_at_once_beside_another():
+    # A gamma of shape 0.12: a third have failed by an hour, of a mean life of
+    # 1,200. The mean is by mpmath's quadrature of the pair's survival.
+    never = surv.Exponential.from_params([1e-12])
+    lives = {
+        "a": surv.Gamma.from_params([0.12, 1e-4]),
+        "b": surv.Exponential.from_params([2e-3]),
+    }
+    pair = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            name: {"reliability": life, "repairability": never}
+            for name, life in lives.items()
+        },
+    )
+    assert pair.mean_time_to_first_failure() == pytest.approx(
+        1546.97939782, rel=1e-6
+    )

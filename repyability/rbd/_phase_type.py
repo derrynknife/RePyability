@@ -47,10 +47,15 @@ phases are passed by then with no more probability than that (a time in
 the last phase stays in it, ending at its rate). A step in which the time,
 on average, ends before the step is half over is no phase of its own but
 goes with the one before: no phase is passed much faster than its step.
+
+A life that runs faster or slower while others are down (a diagram's
+``dependencies``) passes its phases so many times as fast meanwhile. The
+ages it comes to by a time are then so many times as large, or as small:
+its grid is that for them (``Grid.speeds``).
 """
 
 import math
-from typing import Callable, List, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -84,13 +89,16 @@ _ERLANG = 64
 class Grid(NamedTuple):
     """How finely a time is followed (see the module's notes): in steps of
     a ``level``th; for ages from ``first`` up to ``BAND`` times as long,
-    the longest of them ``last``; and with a life's early failures told
-    from its later ones to within ``rtol`` of the lives."""
+    the longest of them ``last``; with a life's early failures told from
+    its later ones to within ``rtol`` of the lives; and for a life that runs
+    at any speed between the two ``speeds``, by a clock that shows those
+    ages."""
 
     level: int
     first: float = math.inf
     last: float = math.inf
     rtol: float = 1e-3
+    speeds: Tuple[float, float] = (1.0, 1.0)
 
 
 class Phases(NamedTuple):
@@ -212,10 +220,16 @@ def _finer(survival: Callable, size: float, by: float) -> float:
     half of the life's ``by`` an age, at the least level a value may settle
     at. An Erlang of ``k`` phases has a spread of ``1 / sqrt(k)`` of its
     mean."""
-    ages = _ages(size, LEAST, 16 * LEAST)
-    early, middle, late = np.interp(
-        [-0.84, -0.5, -0.16], -survival(ages), ages
-    )
+    count = 16 * LEAST
+    while True:
+        # As far as the age by which all but 0.16 of the lives have ended: a
+        # life much of which ends at once has a small ``size`` (``_early``).
+        ages = _ages(size, LEAST, count)
+        left = survival(ages)
+        if left[-1] <= 0.16 or not np.isfinite(ages[-1]):
+            break
+        count *= 2
+    early, middle, late = np.interp([-0.84, -0.5, -0.16], -left, ages)
     alike = (2.0 * middle / (late - early)) ** 2
     needed = 2.0 * alike * min(by / middle, 1.0) / LEAST
     return max(math.ceil(4.0 * needed) / 4.0, 1.0)
@@ -262,7 +276,8 @@ def approximate(
     def survival(x: np.ndarray) -> np.ndarray:
         return 1.0 - np.clip(cdf(x), 0.0, 1.0)
 
-    size, level = min(scale(model), grid.first), grid.level
+    slowest, fastest = grid.speeds
+    size, level = min(scale(model), slowest * grid.first), grid.level
     if life and never < 1.0:
         size = _early(cdf, size, grid.rtol)
         level = int(
@@ -270,7 +285,7 @@ def approximate(
             * _finer(
                 lambda x: (survival(x) - never) / (1.0 - never),
                 size,
-                BAND * grid.first,
+                BAND * fastest * grid.first,
             )
         )
     splits = np.asarray(knots(model)) - age
@@ -285,7 +300,9 @@ def approximate(
         lasts, ends = _stages(
             ages[: steps + 1], left[: steps + 1], survival, splits
         )
-        reached = len(lasts) if ended.any() else _reached(lasts, grid.last)
+        reached = (
+            len(lasts) if ended.any() else _reached(lasts, fastest * grid.last)
+        )
         if ended.any() and never > 0.0:
             # The rest never end: a phase of their own.
             lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)

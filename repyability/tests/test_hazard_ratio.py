@@ -18,13 +18,20 @@ import pytest
 import surpyval as surv
 from scipy import integrate, special
 
-from repyability import FaultTree, RepairableRBD, StandbyModel
+from repyability import (
+    FaultTree,
+    NonRepairable,
+    RepairableRBD,
+    StandbyModel,
+)
+from repyability.maintenance import scheduled_replacement
 from repyability.rbd import _minimal_cycle
 from repyability.rbd._event_loop import _aged_life
 from repyability.rbd._model_utils import (
     failure_time_scale,
     hazard_ratio,
     life_parameters,
+    never_fails,
 )
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.stress_strength import stress_strength
@@ -416,3 +423,37 @@ def test_a_life_with_a_ratio_is_exported_as_its_plain_life(tested):
             1.0 - BASE.sf(t) ** RATIO * np.exp(-0.03 * t),
             rtol=1e-13,
         )
+
+
+def test_the_share_that_never_fails_is_to_the_power_of_the_ratio():
+    # surpyval's hr is of the whole survival, the share that never fails
+    # and the share that starts included.
+    for lfp_p, f0, ratio in (
+        (0.8, 0.0, 2.0),
+        (0.8, 0.1, 0.5),
+        (0.6, 0.0, 1.0),
+    ):
+        model = surv.Weibull.from_params(
+            [100.0, 2.0], lfp_p=lfp_p, f0=f0, hr=ratio
+        )
+        right = (1.0 - lfp_p) ** ratio
+        assert never_fails(model) == pytest.approx(right, rel=1e-12)
+        assert model.sf(np.array([1e9]))[0] == pytest.approx(right, rel=1e-12)
+    # The values that rest on it. By hand, F(t) = 1 - (1 - 0.8 F0(t)) ** 2:
+    # nine units in ten fail by the age where 0.8 F0 is 1 - 0.1 ** 0.5.
+    part = NonRepairable(
+        surv.Weibull.from_params([100.0, 2.0], lfp_p=0.8, hr=2.0),
+        surv.Exponential.from_params([0.5], lfp_p=0.7, hr=2.0),
+    )
+    part.set_costs_planned_and_unplanned(1.0, 5.0)
+    age = 100.0 * math.sqrt(-math.log1p(-(1.0 - 0.1**0.5) / 0.8))
+    window = part.failures(target_failure_probability=0.9).window
+    assert window == pytest.approx(age, rel=1e-9)
+    planned = scheduled_replacement(part, target_failure_probability=0.9)
+    assert planned.interval == pytest.approx(age, rel=1e-9)
+    # A unit ends up for good (0.2 ** 2) or down for good (0.3 ** 2 of its
+    # failures).
+    up, down = 0.2**2, 0.3**2
+    assert part.mean_availability() == pytest.approx(
+        up / (up + (1.0 - up) * down), rel=1e-12
+    )

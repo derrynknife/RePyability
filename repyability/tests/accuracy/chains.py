@@ -12,6 +12,7 @@ import numpy as np
 import surpyval as surv
 
 from repyability import (
+    Cascade,
     FunctionalDependency,
     MarkovModel,
     NonRepairableRBD,
@@ -22,6 +23,7 @@ from repyability.tests.accuracy import diagrams, tied, unrepaired
 from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import estimated
 from repyability.tests.accuracy.standard import Answer, drawn, often, problem
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = "the matrix exponential, and linear equations solved, in 150 digits"
 SAID = "MarkovModel."
@@ -321,9 +323,11 @@ def every_result(system: States, times, window, killed, move: Move):
     step = mpmath.mpf(rate) / 10**30
     either = system.moved(move, step), system.moved(move, -step)
 
-    def slope(value) -> float:
+    def slope(value) -> tuple:
+        """And what it is measured by."""
         above, below = map(value, either)
-        return float((above - below) / (2 * step) * rate)
+        right = float((above - below) / (2 * step) * rate)
+        return right, slopes_beside(right, float(value(system)))
 
     asked = {
         "availability": lambda s, time: s.working(time),
@@ -345,7 +349,7 @@ def every_result(system: States, times, window, killed, move: Move):
                 SAID + "parameter_sensitivity",
                 lambda of=of, options=options: rate
                 * model.parameter_sensitivity(of=of, **options)[move]["rate"],
-                slope(lambda s: value(s, spent_by(s))),
+                *slope(lambda s: value(s, spent_by(s))),
             )
     if sure_to_fail(system):
         yield Answer(
@@ -354,7 +358,7 @@ def every_result(system: States, times, window, killed, move: Move):
             * model.parameter_sensitivity(of="mean_time_to_first_failure")[
                 move
             ]["rate"],
-            slope(lambda s: sum(s.before_failure())),
+            *slope(lambda s: sum(s.before_failure())),
         )
     ends = replace(
         system, rates={**system.rates, move: 0.9 * system.rates[move]}
@@ -590,7 +594,7 @@ def one_of_two():
                 yield Answer(SAID + name, given, right)
 
 
-# Components that need others.
+# Components that need others, or wear faster without them.
 
 BY_STATES = (
     "the chain of the parts' states, each followed by the guide's rules "
@@ -604,7 +608,17 @@ def parts_that_need_others(rng):
     for want of others, with a crew each or some between them: every exact
     value, over up to a hundred of the longest of their lives, each life
     from one of its part's repairs to 100,000."""
-    plant = tied.draw(rng, 5)
+    yield from every_exact_value(tied.draw(rng, 5), rng)
+
+
+@drawn(BY_STATES)
+def parts_that_wear_faster_without_others(rng):
+    """The same systems, the lives of some parts running from a third of
+    their speed to ten times as fast while others are out."""
+    yield from every_exact_value(tied.loaded(tied.draw(rng, 5), rng), rng)
+
+
+def every_exact_value(plant, rng):
     rbd = plant.rbd(tied.prices(plant), downtime_cost_rate=tied.AN_HOUR)
     longest = max(1 / part.fails for part in plant.parts.values())
     step = longest / 1000
@@ -634,21 +648,59 @@ def unrepaired_parts_that_need_others(rng):
             for need in plant.needs
         ],
     )
-    t = unrepaired.drawn_times(rng, max(each.mean for each in lives.values()))
-    p = {name: life.lasts(t) for name, life in lives.items()}
-    q = {name: life.fails(t) for name, life in lives.items()}
-    works, fails = counted.chances(p, q)
+    longest = max(each.mean for each in lives.values())
+    t = unrepaired.drawn_times(rng, longest)
+
+    def each(t):
+        """The parts' chances of lasting past ``t`` and of failing by it."""
+        return (
+            {name: life.lasts(t) for name, life in lives.items()},
+            {name: life.fails(t) for name, life in lives.items()},
+        )
+
+    works, fails = counted.chances(*each(t))
     said = "NonRepairableRBD."
     yield Answer(said + "sf", lambda: rbd.sf(t), works)
     yield Answer(said + "ff", lambda: rbd.ff(t), fails)
-    critical = counted.birnbaum(p, q)
+    critical = counted.birnbaum(*each(t))
     yield Answer(
         said + "birnbaum_importance",
         diagrams.rows(plant.names, rbd.birnbaum_importance, t),
         [critical[name] for name in plant.names],
     )
-    density = sum(critical[n] * life.density(t) for n, life in lives.items())
-    yield Answer(said + "df", lambda: t * rbd.df(t), t * density)
+
+    def densities(t):
+        """What each part brings to the density."""
+        critical = counted.birnbaum(*each(t))
+        return np.array(
+            [critical[n] * life.density(t) for n, life in lives.items()]
+        )
+
+    later = t[t > 0]
+    yield Answer(
+        said + "df",
+        lambda: later * rbd.df(later),
+        later * densities(later).sum(0),
+    )
+    yield Answer(
+        said + "df at 0",
+        lambda: longest * rbd.df(0.0),
+        longest * sum(map(just_after_0, densities(longest * SOON))),
+    )
+
+
+#: Two times next to 0, as shares of a life.
+SOON = np.array([1e-150, 1e-300])
+
+
+def just_after_0(values) -> float:
+    """What a part's density comes to as the time falls to 0, from its
+    ``values`` at the times of ``SOON``, where it goes as a power of the
+    time: a number, or nothing, or infinity where it grows without end."""
+    later, sooner = values
+    if abs(sooner - later) <= 1e-6 * later:
+        return sooner
+    return math.inf if sooner > later else 0.0
 
 
 @drawn(BY_STATES + "; each estimate held to its own standard error")
@@ -656,9 +708,20 @@ def simulated_parts_that_need_others(rng):
     """Those systems with lives and repairs that are not exponential, some
     parts dead on arrival or never failing, from new or with some down:
     the time up, the costs and the first failure, simulated."""
+    yield from simulated(tied.draw, rng)
+
+
+@drawn(BY_STATES + "; each estimate held to its own standard error")
+def simulated_parts_that_wear_faster_without_others(rng):
+    """And those whose lives run faster or slower while others are out."""
+    yield from simulated(lambda rng: tied.loaded(tied.draw(rng), rng), rng)
+
+
+def simulated(draw, rng):
+    """What is simulated of a plant that ``draw`` gives, generalised."""
     stages = math.inf
     while stages > 400:  # Few enough for the chain of them all.
-        plant = tied.generalised(tied.draw(rng), rng)
+        plant = tied.generalised(draw(rng), rng)
         parts = plant.parts.values()
         stages = math.prod(part.stages + part.mending for part in parts)
     end = float(rng.uniform(1.0, 3.0))
@@ -698,6 +761,149 @@ def simulated_parts_that_need_others(rng):
             lambda: rbd.first_failure_sf(end / 2, method="simulate", **given),
             lasts,
             standard_error=math.sqrt(lasts * (1 - lasts) / runs),
+        )
+
+
+@dataclass(frozen=True)
+class SharedLoad:
+    """Two units, either of which is enough and neither repaired: when one
+    fails, the life of the other runs so many times as fast from then on
+    (``faster``, of the first and of the second)."""
+
+    lives: Tuple[unrepaired.Life, unrepaired.Life]
+    faster: Tuple[float, float]
+
+    def _over(self, t: float, then) -> float:
+        """The integral until ``t`` over when the first of them fails: the
+        density of that by ``then``, of the other life, its age when it is
+        left alone and that it comes to by ``t``."""
+
+        def found(x):
+            return sum(
+                first.density(x) * then(other, x, x + faster * (t - x))
+                for first, other, faster in self._each_first()
+            )
+
+        marks = {0.0, t}
+        for first, other, faster in self._each_first():
+            marks |= first.bends | other.bends
+            if faster != 1.0:
+                # When the other comes to its bend just by t.
+                marks |= {(x - faster * t) / (1 - faster) for x in other.bends}
+        inside = [x for x in marks if 0.0 <= x <= t]
+        return float(unrepaired.area(found, inside, ends=True))
+
+    def _each_first(self):
+        """The unit that fails first, the other, and how fast that runs."""
+        return zip(self.lives, self.lives[::-1], self.faster[::-1])
+
+    def fails(self, t: float) -> float:
+        """The chance that both have failed by ``t``."""
+
+        def ends(other, since, by):
+            # By whichever of the two chances is the less.
+            late = other.fails(by) > 0.5
+            left = other.lasts(since) - other.lasts(by)
+            return np.where(late, left, other.fails(by) - other.fails(since))
+
+        return self._over(t, ends)
+
+    def lasts(self, t: float) -> float:
+        """The chance that one of them still runs at ``t``."""
+        both = math.prod(float(life.lasts(t)) for life in self.lives)
+        return both + self._over(t, lambda other, _, by: other.lasts(by))
+
+    def mean(self) -> float:
+        """The mean time until both have failed: until the first has, and
+        what the other then lasts."""
+        if any(life.never for life in self.lives):
+            return math.inf
+
+        def found(x):
+            return self.lives[0].lasts(x) * self.lives[1].lasts(x) + sum(
+                first.density(x) * other.ahead(x) / faster
+                for first, other, faster in self._each_first()
+            )
+
+        return float(unrepaired.area(found, unrepaired.pieces(*self.lives)))
+
+    def rbd(self, t: float) -> RepairableRBD:
+        """The two as components whose repairs take a thousand million
+        times as long as ``t``."""
+        mended = surv.Exponential.from_params([1e-9 / t])
+        return RepairableRBD(
+            [("in", "a"), ("in", "b"), ("a", "out"), ("b", "out")],
+            {
+                name: {"reliability": life.model(), "repairability": mended}
+                for name, life in zip("ab", self.lives)
+            },
+            dependencies=[
+                Cascade("b", ["a"], self.faster[0]),
+                Cascade("a", ["b"], self.faster[1]),
+            ],
+        )
+
+
+@drawn("integrated over when the first of them fails, by quadrature")
+def two_that_share_a_load(rng):
+    """Two units, one of any life and one that fails at random, whose
+    survivor's life runs from a third of its speed to ten times as fast: how
+    long until both have failed."""
+    life = replace(unrepaired.a_life(rng), at_once=0.0)
+    rate = 1 / (life.mean * 10.0 ** rng.uniform(-1.0, 1.0))
+    lives = [life, unrepaired.Life("exponential", (rate,))]
+    rng.shuffle(lives)
+    faster = 10.0 ** rng.uniform(-0.5, 1.0, 2)
+    pair = SharedLoad(tuple(lives), tuple(faster.tolist()))
+    longest = max(life.mean for life in lives)
+    (t,) = unrepaired.drawn_times(rng, longest, 1, 1e-2, 10.0)
+    rbd = pair.rbd(1e3 * t)
+
+    def given():
+        lasts = rbd.first_failure_sf(t)
+        return [lasts, 1.0 - lasts]
+
+    yield Answer(
+        "RepairableRBD.first_failure_sf",
+        given,
+        [pair.lasts(t), pair.fails(t)],
+    )
+    yield Answer(
+        "RepairableRBD.mean_time_to_first_failure",
+        rbd.mean_time_to_first_failure,
+        pair.mean(),
+    )
+
+
+@problem(
+    "published: ReliaSoft, System Analysis Reference, Time-Dependent System "
+    "Reliability (Analytical), Load Sharing, and Additional Information on "
+    "Load Sharing; each value the integral over when the first unit fails, "
+    "to a digit in the last place that they print"
+)
+def two_published_loads():
+    """Two pairs of units that share a load, their lives Weibull and going
+    with the load: one carries a quarter and three quarters of it, whose
+    lives are as long as a whole load's over their shares; and the other
+    half each, lives that go with the load to the power 3.4226."""
+    whole = [(1000, 1.5), (2000, 2.0)]
+    shares = [0.25, 0.75]
+    quarter = SharedLoad(
+        tuple(
+            unrepaired.Life("weibull", (scale / share, shape))
+            for (scale, shape), share in zip(whole, shares)
+        ),
+        (1 / shares[0], 1 / shares[1]),
+    )
+    half = unrepaired.Life("weibull", (1 / (3.2387e-7 * 4**3.4226), 1.9239))
+    halves = SharedLoad((half, half), (2**3.4226,) * 2)
+    for pair, t, printed in (quarter, 1500, 0.8569), (halves, 8760, 0.8567):
+        right = pair.lasts(t)
+        assert abs(right - printed) < 1.5e-4
+        yield Answer(
+            "RepairableRBD.first_failure_sf",
+            lambda pair=pair, t=t: pair.rbd(t).first_failure_sf(t),
+            right,
         )
 
 

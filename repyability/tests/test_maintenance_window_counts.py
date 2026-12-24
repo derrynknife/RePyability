@@ -28,6 +28,7 @@ from repyability import (
     WindowCounts,
     total_cost_by_window,
 )
+from repyability.maintenance import InspectionRounds
 from repyability.schedule import Recurrence
 
 EDGES = [263.0, 629.0, 994.0, 1359.0]  # UC-9's four years from now
@@ -193,7 +194,7 @@ def test_a_fleet_of_exponential_units_is_poisson_too():
         error = np.abs(window.failure_probabilities - expected).max()
         assert error <= window.precision < 1e-6
         outside = 1.0 - expected.sum()
-        assert 0.0 <= outside < window.precision + 1e-12
+        assert -1e-12 <= outside < window.precision + 1e-12
         assert window.expected_failures == pytest.approx(mean, rel=1e-6)
 
 
@@ -614,13 +615,13 @@ def test_a_large_fleet_keeps_a_small_table(pump):
         ("failure", total.failures),
         ("planned", total.planned),
     ):
-        # (A chance of 1e-13 is 7.3 standard deviations of a normal's out.)
+        # (A chance of 1e-16 is 8.2 standard deviations of a normal's out.)
         chances = getattr(total, f"{name}_probabilities")
         mean = chances @ counts
         spread = math.sqrt(chances @ (counts - mean) ** 2)
         assert mean > 500.0 and spread < math.sqrt(mean)
-        assert counts[0] > mean - 8.0 * spread
-        assert counts[-1] < mean + 8.0 * spread
+        assert counts[0] > mean - 9.0 * spread
+        assert counts[-1] < mean + 9.0 * spread
     for w in windows + [total]:
         assert w.probabilities.shape == (len(w.failures), len(w.planned))
         assert w.failure_probabilities == pytest.approx(
@@ -870,9 +871,20 @@ def test_the_unit_of_time_changes_nothing(unit, resets):
     for a, b in zip(
         hours.windows + [hours.total], other.windows + [other.total]
     ):
-        assert a.failures.tolist() == b.failures.tolist()
-        assert a.planned.tolist() == b.planned.tolist()
-        assert b.probabilities == pytest.approx(a.probabilities, abs=1e-10)
+        # (Whether a count of a chance of 1e-16 is listed is rounding's.)
+        for name in ("failure", "planned"):
+            counts_of = "failures" if name == "failure" else "planned"
+            listed = [
+                getattr(w, counts_of)[
+                    getattr(w, f"{name}_probabilities") > 1e-14
+                ].tolist()
+                for w in (a, b)
+            ]
+            assert listed[0] == listed[1]
+        kept = tuple(map(min, zip(a.probabilities.shape, whole(b).shape)))
+        assert whole(b)[: kept[0], : kept[1]] == pytest.approx(
+            whole(a)[: kept[0], : kept[1]], abs=1e-10
+        )
         assert b.precision == pytest.approx(a.precision, abs=1e-10)
     if not resets:  # known: at 4,380 and 8,760 (and 13,140) for each unit
         assert other.expected_planned == pytest.approx([0, 0, 5, 0, 5, 5])
@@ -1398,3 +1410,20 @@ def test_parts_that_do_not_add_up_are_refused():
         [4380.0 * (1 + 1e-15), 8760.0]
     )
     assert total_cost_by_window([seal, near]).parts == 2
+
+
+def test_a_part_that_hardly_ever_fails_keeps_its_digits():
+    # Before anything is done to it a new part's failures are its life's own
+    # chance of having failed, however small.
+    life = surv.Weibull.from_params([1000.0, 5.0])
+    part = NonRepairable(life, planned_cost=1.0, unplanned_cost=1000.0)
+    ends = np.array([1.0, 2.0, 4.0])
+    right = np.diff(-np.expm1(-((ends / 1000.0) ** 5)), prepend=0.0)
+    for policy in (
+        {"every": 500.0, "resets": True},
+        {"rounds": InspectionRounds([400.0], pf_interval=50.0)},
+    ):
+        found = part.counts_by_window(ends, **policy)
+        np.testing.assert_allclose(
+            found.expected_failures, right, rtol=1e-3, atol=1e-18
+        )

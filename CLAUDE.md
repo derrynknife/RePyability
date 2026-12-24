@@ -839,6 +839,19 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `test_every_diagram_s_tornado_over_time_is_the_same_kept`). A diagram
   handed curves keeps them for as long as it lives: it must be one the
   analysis rebuilds and drops, never one handed back to the caller.
+  Two models are the same by `NonRepairableRBD._same_model`, which goes by a
+  distribution's name and its parameters: a model of its own class that has a
+  name and no `params` (a `_repair_delay.DelayedRepair`) is compared there by
+  its parts, or two units that differ in them would share a curve.
+
+- **Whether components keep in step for ever is asked in one place**
+  (`rbd/_in_step.py`). The long-run values take the components as
+  independent, which chance makes them unless their cycles are of fixed times
+  alone. The long run's grid (`_long_run._long_run_cells`) asks there, and a
+  public call warns once: a new kind of cycle goes into `_keeps_step`, a new
+  calendar into `_on_calendar`. Over a window the events of a unit whose every
+  cycle lasts the same come at exact times
+  (`_point_availability.FixedCycleCurve`), counted with every other's.
 
 - **A plain unit's curve is its closed form, or its renewal grid with
   early grids.** A component with an exponential life and an exponential
@@ -1119,7 +1132,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   in the long run closes in on its own.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
-  in is worked out for those that work (`survival_in`, `hazard_in`), and the
+  in is worked out for those that work (`working`, `hazard_in`), and the
   dead ones, a geometric number of them, are added wherever a part is put in
   (`with_dead`, a simulation's `put_in`). A new policy or count goes through
   it.
@@ -1161,6 +1174,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   best, whatever it saves (`limit`: the least that acting so often can
   cost, from `acts`), then downhill from every dip. A new kind of plan
   gives its `acts`, or None, and is then looked at along all its range.
+
+- **What a rule of replacements at opportunities costs has one home**
+  (`maintenance/_rule_cost.py`): the cost from when each part is put in, the
+  opportunities at their own times and the parts of their own ages. The two
+  ways to look for the best rule (a grid of ages, `_replacement`; quadrature,
+  `_integration`) only decide the ages, and every rule is priced there, by
+  parts of a mean life and never by the shortest gap between opportunities.
+  `test_rule_cost.py` holds it to chains written out and to a plain sweep
+  (`tests/_swept.py`).
 - **A `SafetyFunction` (`repyability/rbd/safety_function.py`) is a
   builder with no mathematics of its own.** It draws the dangerous
   diagram (each channel its undetected failures, tested, in series with
@@ -1341,38 +1363,51 @@ and tested against: an offset fit's draws are its case bootstrap's).
   for the components `_sensitivity._constant` names, the set of those
   that are independent and constant in time (nothing of their own on a
   calendar, and in no maintenance group; none at all with crews
-  coupling, a common-cause group, a shutdown or a structure too meshed
-  to work out). A calendar lever's goes the same way by design, and so
-  does every lever of independent components at times, and over a window
-  but for one that moves the times a curve breaks at
-  (`_moves_breaks`: an interval, an offset, a fixed length of time),
-  whose quadrature must follow it. Anything new that couples components
-  in the long run, or makes them vary over a calendar, must leave them
-  out of `_constant`, and a new lever of a time goes in
-  `_moves_breaks`:
+  coupling, `_joint_groups` (common causes, components tied by what
+  they need), a shutdown or a structure too meshed to work out). A
+  calendar lever's goes the same way by design, and so does every lever
+  of independent components at times, and over a window but for one that
+  moves the times a curve breaks at (`_moves_breaks`: an interval, an
+  offset, a threshold, a fixed length of time), whose quadrature must
+  follow it. Anything new that couples components in the long run, or
+  makes them vary over a calendar, must leave them out of `_constant`,
+  and a new lever of a time goes in `_moves_breaks`:
   `test_a_lever_of_one_component_against_the_diagram_rebuilt` checks
   the route against the whole diagram rebuilt on every catalogue
   diagram.
-- **A slope in a lever is taken in one place** (`rbd/_slopes.py`:
+- **A slope in a lever is taken in one place** (`rbd/_slopes.py`):
   `settled_slope`, differences at smaller and smaller steps until they
-  settle, by Ridders' method on the value's log). No class differences
-  a value of its own: `_sensitivity` takes the slopes for every
-  `parameter_sensitivity` (`_element_slopes` for elements that are taken
-  apart, `_group_slopes` for a common-cause group's members, `_change`
-  for a system rebuilt), and what is made of slopes
-  (`uncertainty_importance(method="delta")`, `differential_importance`)
-  takes them from there. What is differenced is the smaller of working
-  and failed, worked out as itself. A derivative that has a closed form
-  (a `MarkovModel`'s, a share's) takes no step, and a density in time is
-  `_measures.difference_steps`' own. A slope that does not settle is nan
-  with `warn_undefined`'s one warning; never return the last difference
-  instead. While a slope is taken (`_model_utils.nudging`), the grid a
-  life is followed on is sized by the life as it was
-  (`before_nudge`, read by `_curves._up_scale` and
-  `_block_replacement._steps`), or the grid's own error would move with
-  the lever: a new solver that sizes a grid by a life asks
-  `before_nudge` for the life to size it by. `test_slopes.py` checks the
-  method, and the accuracy problems `*_moved` each class's slopes.
+  settle, by Ridders' method on the value's log; and for a curve at
+  several times `slopes_at`, which asks for the times that do not settle
+  again without the others (a curve is followed to the last time asked
+  for, and a small chance long before it carries the rounding of the
+  larger ones). No class differences a value of its own: `_sensitivity`
+  takes the slopes for every `parameter_sensitivity` (`_element_slopes`,
+  an element's importance times the slope of its own probability, from
+  its model alone; `_group_slopes`, a common-cause group's members' one
+  model moved together; `_change`, a system rebuilt), and what is made of
+  slopes (`uncertainty_importance(method="delta")`,
+  `differential_importance`) takes them from there. What is differenced is
+  the smaller of working and failed, worked out as itself. A derivative
+  that has a closed form (a `MarkovModel`'s, a share's) takes no step, and
+  a density in time is `_measures.difference_steps`' own.
+  A slope that settles takes four evaluations of the value; one that does
+  not goes on to the smallest step, sixteen, as the value may jump or turn
+  a corner a little way off, and is then nan with `warn_undefined`'s one
+  warning: never return the last difference instead. At a corner of the
+  value there is no slope (two units kept on the same dates: `test_accuracy`'s
+  `test_a_kink_has_no_slope`).
+- **A value's own error must not move with a lever.** An error that ripples
+  as the lever moves, by 1e-6 of the value or more, can be taken for a
+  slope at the smaller steps. So while a slope is taken
+  (`_model_utils.nudging`) the grid a life is followed on is sized by the
+  life as it was (`before_nudge`, read by `_curves._up_scale` and
+  `_block_replacement._steps`; `nudged` keeps which model was which): a new
+  solver that sizes a grid by a life asks `before_nudge` for the life to
+  size it by. `with_levers` and `tornado` are no nudges: what they build is
+  sized by itself. `test_slopes.py` checks the method, and every class's
+  slopes against its systems with their levers set; the accuracy problems
+  `*_moved` check them against the right ones.
 - **Deprecations** follow CONTRIBUTING (one minor release's notice, a
   `FutureWarning` through `repyability/utils/deprecation.py`). Each
   release's removals stay gone through `test_removed_in_0_12.py`,

@@ -1200,7 +1200,10 @@ def _warn_not_threshold(ranges) -> None:
             "At some times the ages that replace are not all those from "
             "the youngest (a life whose hazard falls): the threshold given "
             "is the youngest age that replaces, and some older ones are "
-            "kept.",
+            "kept. The cost keeps them; next_replacement() and schedule() go "
+            "by the threshold, and replace them. For a rule to follow as it "
+            "is priced, compare one age for each opportunity, with "
+            "opportunity_policy_cost().",
             stacklevel=outside_level(),
         )
 
