@@ -576,6 +576,23 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
     assert values[3] == pytest.approx(1.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("repairs", [0.1, 0.25, 1.0])
+@pytest.mark.parametrize("t", [1e-4, 1e-3, 1.0])
+def test_the_first_moments_of_units_dead_on_arrival(repairs, t):
+    """One in five is dead on arrival, and none that works fails so soon: it
+    is down from 0 for a repair, and for another with each that is dead. (The
+    law of so long a time, cut into even parts at the middles of those that
+    were not, was cut without end where a part ended just past a bend: at
+    0.1 and 0.25 repairs an hour, over 1e-3 hours.)"""
+    dead = 0.2
+    rbd = alone(unit(W([9e5, 2.0], f0=dead), E([repairs])))
+    out = 1.0 - math.exp(-repairs * (1.0 - dead) * t)
+    failures = dead + dead**2 / (1.0 - dead) * out
+    assert rbd.expected_failures(t) == pytest.approx(failures, rel=1e-8)
+    down = dead * (1.0 - out)
+    assert rbd.point_unavailability(t) == pytest.approx(down, rel=1e-8)
+
+
 def test_a_lifetime_known_exactly():
     # Failing at exactly 10 and repaired at rate 1: up to 10, then down
     # until the first repair ends (the next unit fails after 20).
