@@ -22,9 +22,14 @@ from surpyval.degradation import GammaProcessModel
 
 from repyability import (
     BetaFactor,
+    Campaign,
     CCFGroup,
+    FaultTree,
+    Leg,
+    Network,
     NodeState,
     NonRepairableRBD,
+    PhasedMission,
     RepairableRBD,
     Shocks,
 )
@@ -701,6 +706,39 @@ def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
 
 
 @pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_tested_unit_is_up_at_its_tests_after_an_upgrade(kept, every):
+    # The upgrade starts a clock of its own, on which a test is as long after
+    # it as the difference says, but for rounding: 6.3 h and 8.4 - 2.1 h are
+    # two times, and the unit is down at the first of them alone.
+    life = surv.Weibull.from_params([6.0 * every, 3.0])
+    better = surv.Weibull.from_params([3.0 * every, 2.0])
+    upgrade = {"at": 3 * every, "reliability": better}
+    if kept:
+        upgrade["replace_in_service"] = False
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": life,
+                "repairability": "instant",
+                "inspection": {"interval": every},
+                "upgrade": upgrade,
+            }
+        },
+    )
+    dates = every * np.arange(1.0, 25.0)
+    np.testing.assert_allclose(
+        rbd.point_unavailability(dates), 0.0, atol=1e-12
+    )
+    before = dates * (1.0 - 2.0**-40)
+    assert rbd.point_unavailability(before).min() > 1e-3
+    # A test's failures are those found by it, not the next one's.
+    found = rbd.expected_failures(dates)
+    np.testing.assert_allclose(found, rbd.expected_failures(before), rtol=1e-9)
+
+
+@pytest.mark.parametrize("every", EVERY)
 @pytest.mark.parametrize("state", ["new", "since the last", "long run"])
 def test_a_group_that_is_tested_changes_at_its_tests(state, every):
     # Two redundant units with a common cause, on the diagram's calendar,
@@ -1295,6 +1333,38 @@ def test_what_comes_back_at_an_instant_is_back_in_any_unit(unit):
 
 
 @pytest.mark.parametrize("unit", UNITS)
+def test_a_value_at_a_date_is_the_one_at_it_in_any_unit(unit):
+    # A unit is taken down on its date to be replaced, in a time that may be
+    # as short as you like: at that instant, or a rounding before it, it is
+    # not up, though a rounding later it may be. One tested then, and mended
+    # in no time, is not down, though it may fail as soon after.
+    hour = 1.0 / UNITS[unit]
+    every = 163.5 * hour
+    dates = every * np.arange(1, 8)
+    takes = surv.Exponential.from_params([2.0 / hour])
+    lasts = {"reliability": W([1e9 * hour, 8.0]), "repairability": "instant"}
+    block = {"policy": "block", "interval": every, "duration": takes}
+    given = {"replace_at": list(dates), "duration": takes}
+    by_age = {"interval": every, "duration": takes}
+    tested = {
+        "reliability": W([5e3 * hour, 0.5]),
+        "repairability": "instant",
+        "inspection": {"interval": every},
+    }
+    for part, asked, on in (
+        ({**lasts, "preventive": block}, "point_availability", dates),
+        ({**lasts, "preventive": given}, "point_availability", dates),
+        # (The next falls due as long after this one is over, whenever.)
+        ({**lasts, "preventive": by_age}, "point_availability", dates[:1]),
+        (tested, "point_unavailability", dates),
+    ):
+        values = getattr(arrange("in series", part), asked)
+        for at in (on, np.nextafter(on, 0.0)):
+            # (To the rounding of 1: read just after, it was some 1e-12.)
+            np.testing.assert_allclose(values(at), 0.0, atol=1e-14)
+
+
+@pytest.mark.parametrize("unit", UNITS)
 def test_replacements_due_together_share_a_set_up_in_any_unit(unit):
     # Two parts that all but never fail, replaced every 163.5 h and every
     # 109: by 681.25 h they are due at 4 and 6 times, 2 of them the same.
@@ -1780,3 +1850,68 @@ def test_a_value_just_before_a_date_is_the_one_just_after(task):
                 down = rbd.point_unavailability(np.array(asked))[0]
                 assert down == pytest.approx(1.0, abs=1e-9)
         assert rbd.point_unavailability(date * (1.0 - 1e-9)) < 0.9
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("method", ["exact", "simulate"])
+def test_a_life_that_ends_as_a_mission_does_fails_it_in_any_unit(method, unit):
+    # The chance of lasting past the end is none, however the phases' lengths,
+    # or the missions', add up.
+    hour = 1.0 / UNITS[unit]
+    how: dict = {"method": method}
+    if method == "simulate":
+        how.update(mc_samples=20, seed=1)
+    for every in (3000, 1100, 700, 130, 54.5):
+        line = NonRepairableRBD(
+            [("s", "a"), ("a", "t")], {"a": FIXED([7 * every * hour])}
+        )
+        for shares in ((1, 2, 4), (1,) * 7, (7,)):
+            phases = [
+                (n, x * every * hour, line) for n, x in enumerate(shares)
+            ]
+            assert PhasedMission(phases).reliability(**how) == 0.0
+        # Six of the seven missions, and one failure, in the last.
+        for age in (0, 2):
+            leg = Leg(
+                "flown",
+                PhasedMission([("out", every * hour, line)]),
+                count=7 - age,
+            )
+            campaign = Campaign([leg], {"A": {"a": age * every * hour}})
+            done = campaign.missions_completed(**how).completed["A"]
+            assert float(np.sum(done)) == 6 - age
+            failed = campaign.failures(**how).failures["A"]["a"]
+            assert float(np.sum(failed)) == 1.0
+
+
+@pytest.mark.parametrize(
+    "groups", [None, [CCFGroup(["a", "b"], BetaFactor(0.1))]]
+)
+def test_a_tree_s_and_a_network_s_values_are_read_at_the_date_too(groups):
+    # Tested every 0.1, and repaired at once: just tested at 0.3, though the
+    # third test's time is 0.30000000000000004, so that neither is down. A
+    # little sooner each is down if it has failed in the last 0.1.
+    unit = {
+        "reliability": surv.Exponential.from_params([1e-3]),
+        "repairability": "instant",
+        "inspection": {"interval": 0.1},
+    }
+    units = {"a": unit, "b": unit}
+    tree = FaultTree({"top": ("or", ["a", "b"])}, units, ccf_groups=groups)
+    ends = {"a": ("s", "m"), "b": ("m", "t")}
+    links = {n: (*ends[n], unit) for n in units}
+    net = Network(links, "s", "t", capacity={"a": 1.0, "b": 1.0})
+    asked = [
+        lambda t: tree.gate_probabilities(t)["top"],
+        tree.top_event_probability,
+        tree.point_unavailability,
+        net.point_unavailability,
+        lambda t: 1.0 - net.point_capacity(t).meets(1.0),
+    ]
+    rate = 2e-3 if groups is None else 1.9e-3
+    for k, value in enumerate(asked):
+        assert value(0.3) == value(0.1 * 3) == pytest.approx(0.0, abs=1e-15)
+        failing = 2e-3 if k > 2 else rate
+        assert value(0.3 * (1.0 - 1e-9)) == pytest.approx(
+            -np.expm1(-failing * 0.1), rel=1e-6
+        )

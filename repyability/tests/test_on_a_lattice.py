@@ -529,20 +529,6 @@ def test_dead_on_arrival_long_before_the_last_time_asked_for():
         np.testing.assert_allclose(given, right, rtol=1e-4)
 
 
-def test_dead_on_arrival_and_no_live_one_fails():
-    """Exponential repairs of 1.7 h, and live units guaranteed past the last
-    time asked for: a closed form, down to its last digits."""
-    dead, mean = 0.314, 1.7
-    life = surv.Weibull.from_params([1000.0, 8.0], gamma=9000.0, f0=dead)
-    repair = surv.Exponential.from_params([1.0 / mean])
-    spec = {"reliability": life, "repairability": repair}
-    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
-    times = mean * np.array([1.0, 5.0, 20.0, 30.0, 38.0, 115.0])
-    given = rbd.point_unavailability(times)
-    right = dead * np.exp(-(1.0 - dead) * times / mean)
-    np.testing.assert_allclose(given, right, rtol=3e-4, atol=1e-15)
-
-
 @pytest.mark.parametrize(
     "name, seed",
     [
@@ -556,3 +542,17 @@ def test_as_few_as_are_down(name, seed):
     for answer in load()[f"on_a_lattice.{name}"].answers(seed):
         check = answer.check()
         assert not check.missed, check
+
+
+def test_dead_on_arrival_and_no_live_one_fails():
+    """Exponential repairs of 1.7 h, and live units guaranteed past the last
+    time asked for: a closed form, down to its last digits."""
+    dead, mean = 0.314, 1.7
+    life = surv.Weibull.from_params([1000.0, 8.0], gamma=9000.0, f0=dead)
+    repair = surv.Exponential.from_params([1.0 / mean])
+    spec = {"reliability": life, "repairability": repair}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    times = mean * np.array([1.0, 5.0, 20.0, 30.0, 38.0, 115.0])
+    given = rbd.point_unavailability(times)
+    right = dead * np.exp(-(1.0 - dead) * times / mean)
+    np.testing.assert_allclose(given, right, rtol=3e-4, atol=1e-15)
