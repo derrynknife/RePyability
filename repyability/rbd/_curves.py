@@ -80,7 +80,7 @@ from repyability.rbd._level_replacement import level_model
 from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
-from repyability.rbd._measures import density, guaranteed
+from repyability.rbd._measures import density, gained, guaranteed
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -2006,13 +2006,11 @@ def _crew_strikes(rbd, chain, filled: dict) -> np.ndarray:
     out = np.zeros((len(chain.probabilities), len(rbd.ccf_groups)))
     if not rbd.ccf_groups:
         return out
-    down = np.asarray(rbd._system_unreliability(filled), dtype=float)
+    now = rbd._system_probabilities(filled)
     zero = np.zeros(len(chain.probabilities))
     for struck, rate, g in _crews._crew_causes(rbd, chain.nodes)[1]:
         hit = {**filled, **{chain.nodes[k]: zero for k in struck}}
-        out[:, g] += rate * (
-            np.asarray(rbd._system_unreliability(hit), dtype=float) - down
-        )
+        out[:, g] += rate * gained(now, rbd._system_probabilities(hit))
     return out
 
 

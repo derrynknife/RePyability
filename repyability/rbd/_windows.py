@@ -1210,8 +1210,10 @@ def _atom_groups(
     restorations (a test that finds a unit working or renews it in no time
     is one of them). Nodes going down at one time go down together, so the
     system fails there if it is up just before and down just after them:
-    since they only go down, that is the rise in its unavailability (a sum
-    of products, which keeps a small one's precision). A node's
+    since they only go down, that is the rise in its unavailability, or the
+    fall in its availability, whichever is the smaller there (each a sum of
+    products, which keeps a small one's precision: a system held down has
+    none to lose, and does not stop). A node's
     probability of being down just before is read there (at 0, from its
     value less its own events' fall, ``drop``); just after, with the
     probabilities of its failures added, then of its planned outages. One
@@ -1272,15 +1274,21 @@ def _atom_groups(
         failed[node] = np.clip(before[node] + failing, 0.0, 1.0)
         planned[node] = np.clip(failed[node] + stopping, 0.0, 1.0)
 
-    # The system with its nodes down with the probabilities ``down``, at the
-    # times ``when`` of the chains' (``chains``: the crews', or the groups').
-    def unreliability(down: dict, when: np.ndarray, chains) -> np.ndarray:
+    # The system up, and down, with its nodes down with the probabilities
+    # ``down``, at the times ``when`` of the chains' (``chains``: the crews',
+    # or the groups').
+    def system(down: dict, when: np.ndarray, chains) -> tuple:
         if chains is not None:
             up = {node: 1.0 - q for node, q in down.items()}
-            return chains.probabilities(up, when, down)[1]
-        return rbd._system_unreliability(
+            return chains.probabilities(up, when, down)
+        return rbd._system_probabilities(
             *_filled_pair(rbd, down, len(when), working_nodes, broken_nodes)
         )
+
+    def lost(before: tuple, after: tuple) -> np.ndarray:
+        """The chance that the system is up ``before`` and down
+        ``after``."""
+        return np.maximum(_measures.gained(before, after), 0.0)
 
     def importances(down: dict, when: np.ndarray, chains) -> dict:
         if chains is not None:
@@ -1295,10 +1303,10 @@ def _atom_groups(
         ``back`` in service again."""
         return None if crew is None else crew.staged(times, just, back)
 
-    now = unreliability(at, times, crew)
-    first = unreliability(before, just, crew)
-    after = unreliability(failed, just, crew)
-    last = unreliability(planned, times, once())
+    now = system(at, times, crew)
+    first = system(before, just, crew)
+    after = system(failed, just, crew)
+    last = system(planned, times, once())
     caused = None
     if causes:
         # Each jump's time, for each point of its path.
@@ -1334,10 +1342,10 @@ def _atom_groups(
             caused[node] = caused[node] + fails
     return _Jumps(
         times,
-        np.maximum(after - first, 0.0),
-        np.maximum(last - after, 0.0),
+        lost(first, after),
+        lost(after, last),
         arriving,
-        np.maximum(now - first, 0.0),
+        lost(first, now),
         caused,
     )
 

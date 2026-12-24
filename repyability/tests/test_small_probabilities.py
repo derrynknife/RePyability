@@ -553,3 +553,37 @@ def test_planned_outages_at_block_times(mttf):
     up_before = Fraction(_long_run._block_cycle(rbd, "a").before)
     planned = _long_run._outage_frequencies(rbd)[1]
     assert planned == approx(float(up_before * U / 100), 1e-12)
+
+
+HELD_DOWN = {
+    "tested off line": {},
+    "with common causes": {
+        "ccf_groups": [CCFGroup(["a", "b"], BetaFactor(0.1))]
+    },
+}
+
+
+@pytest.mark.parametrize("arranged", HELD_DOWN)
+def test_a_system_held_down_never_stops(arranged):
+    # Down for ever, whatever its other units do: it stops at a rate of 0,
+    # not at one that its probability of being down was rounded by.
+    rng = np.random.default_rng(3)
+    for _ in range(20):
+        fails, mends = rng.uniform(5e-4, 2e-2), rng.uniform(0.02, 0.9)
+        unit = {
+            "reliability": surv.Exponential.from_params([fails]),
+            "repairability": surv.Exponential.from_params([mends]),
+        }
+        pair = dict(unit)
+        if arranged == "tested off line":
+            pair["inspection"] = {"interval": 300.0, "duration": 2.0}
+        rbd = RepairableRBD(
+            [("a", "c"), ("b", "c"), ("s", "a"), ("s", "b"), ("c", "t")],
+            {"a": pair, "b": dict(pair), "c": unit},
+            input_node="s",
+            output_node="t",
+            **HELD_DOWN[arranged],
+        )
+        assert rbd.system_failure_frequency(broken_nodes=["c"]) == 0.0
+        assert rbd.mean_down_time(broken_nodes=["c"]) == np.inf
+        assert rbd.mean_up_time(broken_nodes=["c"]) == 0.0
