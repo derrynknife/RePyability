@@ -16,7 +16,7 @@ from typing import Callable
 import numpy as np
 
 #: The chance of more dead ones than are counted.
-_TAIL = 1e-13
+_TAIL = 1e-17
 
 
 def dead_share(model) -> float:

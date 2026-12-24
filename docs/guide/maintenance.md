@@ -168,10 +168,10 @@ policy.replacement_rates     # a day; a year:  annual 0.962, failure 0.078,
 policy.cost_rates            # a day; a year:  annual 0.962, failure 1.566
 # Each (time, kind, threshold, chance):
 policy.schedule(kinds=("quarterly", "annual"))
-# -> [(0.0,   'annual',    88.375, 0.962),
-#     (91.0,  'quarterly', 221.375, 0.0),
-#     (182.0, 'quarterly', 323.75, 0.0),
-#     (273.0, 'quarterly', 574.0, 0.0)]
+# -> [(0.0,   'annual',    87.964, 0.962),
+#     (91.0,  'quarterly', 221.214, 0.0),
+#     (182.0, 'quarterly', 323.573, 0.0),
+#     (273.0, 'quarterly', 573.726, 0.0)]
 policy.next_replacement(age=60.0, now=364.0)
 # -> PlannedReplacement(time=728.0, kind='annual', price=1.0)
 ```
@@ -185,6 +185,10 @@ used: one shorter than the part's `job_duration` ("the 6 h job doesn't fit
 in the 4 h stop"), or, with `where=`, one that does not take that label
 down. (`Calendar`, `Shutdown` and `Shutdowns`, with the prices on the
 opportunities, went in 0.21: give the prices to the part.)
+
+A part may be dead on arrival (a life with `f0`): it fails as it is put in,
+at the `unplanned_cost`, and the next is put in, until one works. The policies
+count those failures, and their cost, at every replacement.
 
 - **What the policy does, and costs.** `replacement_rates` and `cost_rates`
   give, by kind, the replacements and the cost a unit of time in the long
@@ -364,7 +368,7 @@ from repyability import Opportunities, Opportunity
 site = Opportunities([Opportunity("monthly stop", every="30 days")], any_day=False)
 best = bearing.optimal_opportunity_policy(site, unit="days")   # the life's unit
 best.route                     # 'exact'
-best.rule.text                 # 'Replace at a monthly stop if older than 479.1 days; never on any other day (the site allows none).'
+best.rule.text                 # 'Replace at a monthly stop if older than 478.3 days; never on any other day (the site allows none).'
 round(best.cost, 3)            # -> 1.265   a year
 best.measure                   # 'cost per year'
 ```
@@ -413,15 +417,15 @@ best.solver, best.long_run_route   # ('grid', 'averaged')
 round(best.cost, 2)                # -> 1.9   a year, after the window
 round(best.dated_cost, 2)          # -> 3.31  expected to 9 Sep 2028
 best.route_text.split(" Expected")[0]   # "Dated window to 9 Sep 2028, then the long-run average: $1.90 a year. Using the turnarounds on 3 Mar 2027 and 9 Sep 2028 as dated, then the recurring shuts' long-run average after 9 Sep 2028."
-best.rule.dated                    # [('2027-03-03', 'turnaround', 1543.8...), ('2028-09-09', 'turnaround', 798.5...)]
+best.rule.dated                    # [('2027-03-03', 'turnaround', 1532.6...), ('2028-09-09', 'turnaround', 794.3...)]
 str(best.next_replacement)         # 'At the turnaround, 3 Mar 2027, part 4,332 old'
 [k for d, k, a in best.schedule("2031-12-31")]
 # ['annual shut', 'turnaround', 'annual shut', 'annual shut', 'annual shut']   a bearing fitted today
 ```
 
 `best.rule.text` gives both phases: "To 9 Sep 2028: replace at the
-turnaround on 3 Mar 2027 if older than 1,544 hours; at the turnaround on
-9 Sep 2028 if older than 798.5 hours; ... After 9 Sep 2028: Replace at an
+turnaround on 3 Mar 2027 if older than 1,533 hours; at the turnaround on
+9 Sep 2028 if older than 794.4 hours; ... After 9 Sep 2028: Replace at an
 annual shut if older than 1,949 hours; ...". The long-run figure is the
 recurring shuts' own: the same site without the turnarounds gives $1.90 a
 year too. Were the turnarounds to go on every four years,
@@ -460,7 +464,7 @@ depot = Opportunities(
 road = dict(plan=truck, now="2026-11-16", readings={"km": 212_000}, unit="km")
 depot.route(gearbox, **road).route      # 'exact'
 service = gearbox.optimal_opportunity_policy(depot, age=28_000, **road)
-service.rule.text                       # 'Replace at a service if older than 89,000 km; on any other day once older than 243,143 km.'
+service.rule.text                       # 'Replace at a service if older than 88,878 km; on any other day once older than 243,134 km.'
 str(service.next_replacement)           # 'At the service, 17 May 2027, part 101,000 old'
 service.schedule("2027-12-31")[0]       # ('2027-07-31', 'service', 103000.0)   a gearbox fitted today
 ```
@@ -936,17 +940,20 @@ its cost and chance, most likely first). How it is worked out:
   cycles, each ending in a failure before age `T` or a planned
   replacement at exactly `T` (the part in now's first cycle from its age).
   Planned cycles all last `T`, so `i` failures and `j` planned
-  replacements take the failure cycles' total plus `j T` in any order; the
-  totals' distributions are convolutions of the failure cycle's, on a grid
-  sized from the life's spread.
+  replacements take the failure cycles' total plus `j T` in any order. The
+  chance of the two counts is that of such a total, times that of the part
+  then in lasting to the window's end, added up on a grid sized from the
+  life's spread.
 - **Block replacement:** the planned replacements are at fixed times, so
   their number is known, and the failures are a sum of independent counts,
   one per stretch between them. The times need not be evenly apart:
   `replace_at=` takes them, from now, in place of `every`.
-- **Precision:** the grid's error falls as its step squared. The answer is
-  worked out again on a grid twice as coarse, and `precision` is the
-  largest change of any probability (about three times the error), plus
-  any mass left out; typically 1e-9 to 1e-6.
+- **Precision:** the grid's step is halved until every chance is right to
+  about a ten-thousandth of itself, down to 1e-12, whatever the life: one of
+  which many fail in their first moments (a Weibull shape well below 1) too.
+  What cannot happen has the chance 0. `precision` is the largest change of
+  any probability at the last halving, plus any mass left out; typically
+  1e-10 to 1e-7.
 - **Many intervals:** the work goes with the failures there can be, not
   with the planned replacements, so a part replaced every hour for 20,000
   hours takes a fraction of a second.
@@ -1016,7 +1023,7 @@ from repyability import Opportunities, Opportunity
 
 plant = Opportunities([Opportunity("shut", period=180.0, offset=21.0)], any_day=False)
 best = bearing.optimal_opportunity_policy(plant)
-best.schedule()[0][1:3]                        # -> ('shut', 138.0)
+best.schedule()[0][1:3]                        # -> ('shut', 137.9)
 spend = bearing.cost_distribution(1086.0, calendar=best, age=224.0, budget=1500.0)
 round(spend.mean, 1), [float(c) for c in spend.percentiles]   # -> (1090.0, [600.0, 1000.0, 1600.0])
 round(spend.probability_above_budget, 3)      # -> 0.15

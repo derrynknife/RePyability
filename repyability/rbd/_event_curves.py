@@ -43,7 +43,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _curves
+from repyability.rbd import _curves, _long_run
 from repyability.rbd._crews import _markov
 from repyability.rbd._measures import density
 from repyability.rbd._point_availability import (
@@ -301,29 +301,40 @@ _CHAIN = "its Markov chain, followed over time (to about 1e-13)"
 def down_routes(rbd: Structured) -> Dict[Hashable, Tuple[str, str]]:
     """How each event's probability of being down at a time is worked
     out (see ``routes.with_nodes``): in closed form for an exponential
-    life and repair, else from its curve, numerically."""
+    life and repair, else from its curve, numerically, or refused, as its
+    curve is."""
     from repyability.rbd import routes as r
 
-    closed = _curves._closed_form_rates(rbd, None)
-    out = {
-        node: (
-            (r.EXACT, "an exponential life and repair, in closed form")
-            if node in closed
-            else (
-                r.NUMERICAL,
-                (
-                    _CHAIN
-                    if _markov(rbd, node)
-                    else "its renewal (or test) cycle's curve, on a grid"
-                ),
-            )
-        )
-        for node in rbd.components
-    }
+    out = _followed(
+        rbd,
+        "availability",
+        "an exponential life and repair, in closed form",
+        "its renewal (or test) cycle's curve, on a grid",
+    )
     for node in rbd._fixed:
         out[node] = (r.EXACT, "a fixed probability")
     for node in rbd._lives:
         out[node] = (r.EXACT, "not repaired: its life's F(t)")
+    return out
+
+
+def _followed(
+    rbd: Structured, kind: str, closed_form: str, curve: str
+) -> Dict[Hashable, Tuple[str, str]]:
+    """How what is asked of each component's curve (see
+    ``_curves._node_over_time``, which says what it refuses) is worked
+    out: by its ``closed_form``, if it has one, else by its ``curve``."""
+    from repyability.rbd import routes as r
+
+    closed = _curves._closed_form_rates(rbd, None) if closed_form else {}
+    out = {}
+    for node in rbd.components:
+        route, how = _curves._node_over_time(rbd, node, kind)
+        if route != r.REFUSED:
+            route, how = r.NUMERICAL, _CHAIN if _markov(rbd, node) else curve
+            if node in closed:
+                route, how = r.EXACT, closed_form
+        out[node] = route, how
     return out
 
 
@@ -333,7 +344,8 @@ def intensity_routes(
     """How each event's failure intensity is worked out for the analysis
     ``name``: at a time, exactly for a constant failure rate whose
     probability of being down is exact, else on its curve's grid; in the
-    long run, exactly; over a window, numerically."""
+    long run, as its long-run values are; over a window, numerically; or
+    refused, as those are."""
     from repyability.rbd import routes as r
 
     # A fixed probability never fails over time; a life that is not
@@ -347,43 +359,17 @@ def intensity_routes(
         for node in rbd._lives
     }
     if name == "system_failure_frequency":
-        return {
-            node: (r.EXACT, "its long-run failure frequency")
-            for node in rbd.components
-        }
+        return _long_run._long_run_nodes(rbd)
     if name == "expected_failures":
-        return {
-            **{
-                node: (
-                    r.NUMERICAL,
-                    (
-                        _CHAIN
-                        if _markov(rbd, node)
-                        else "its renewal equation, on a grid"
-                    ),
-                )
-                for node in rbd.components
-            },
-            **lives,
-        }
-    closed = _curves._closed_form_rates(rbd, None)
-    return {
-        **{
-            node: (
-                (r.EXACT, "its constant rate while it works")
-                if node in closed
-                else (
-                    r.NUMERICAL,
-                    (
-                        _CHAIN
-                        if _markov(rbd, node)
-                        else "its life's density, and its later units' "
-                        "failures from its renewal (or test) cycle's "
-                        "curve, on a grid"
-                    ),
-                )
-            )
-            for node in rbd.components
-        },
-        **lives,
-    }
+        followed = _followed(
+            rbd, "window", "", "its renewal equation, on a grid"
+        )
+    else:
+        followed = _followed(
+            rbd,
+            "window",
+            "its constant rate while it works",
+            "its life's density, and its later units' failures from its "
+            "renewal (or test) cycle's curve, on a grid",
+        )
+    return {**followed, **lives}

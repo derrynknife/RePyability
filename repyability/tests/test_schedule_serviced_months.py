@@ -573,3 +573,20 @@ def test_refusals():
         forecast(
             gearbox(ends, imperfect_repair=IN_PLACE), effect, unit="hours"
         )
+
+
+def test_a_month_with_hardly_a_chance_of_a_failure_keeps_its_digits():
+    # New, a steep life fails in its first months with chances down to the
+    # least the standard speaks of: exp of minus the hazard run through.
+    steep = surv.Weibull.from_params([30_000.0, 9.0])
+    found = failures_by_period(NonRepairable(steep), YEAR, "month")
+    running = (MONTHS / 30_000.0) ** 9.0
+    right = -np.expm1(-running)
+    assert right[0] < 1e-14 and np.any((right > 1e-12) & (right < 1e-9))
+    assert found.probability == pytest.approx(right, rel=1e-9, abs=0.0)
+    each = -np.expm1(-np.diff(running, prepend=0.0))
+    plan = gearbox(steep, imperfect_repair=IN_PLACE)
+    serviced = forecast(plan, Restoration(q=1.0), age=0.0)
+    assert serviced.probability_in_period == pytest.approx(
+        each, rel=1e-9, abs=0.0
+    )

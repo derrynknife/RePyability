@@ -458,6 +458,12 @@ def _percentile(values, probabilities, q: float) -> float:
     return float(values[min(k, len(values) - 1)])
 
 
+def _some(chances) -> float:
+    """The chance of one or more, from that of each number: a small one is
+    the sum of its own, not what is left of nearly 1."""
+    return float(np.sum(chances[1:]))
+
+
 def _count_chances(window) -> Dict[str, np.ndarray]:
     """The chance of each number, from 0, of a window's (a
     ``CostDistribution``'s) failures, of its planned replacements, and of
@@ -609,8 +615,12 @@ def failures_by_period(
     every, resets, since_renewal, calendar : optional
         A replacement policy, as
         [`NonRepairable.cost_by_window`][repyability.NonRepairable.cost_by_window]
-        takes it, in ``unit``; by default run to failure. A ``calendar``'s
-        times count from the forecast's start
+        takes it, in ``unit``; by default run to failure. A ``calendar``
+        is the policy of
+        [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy],
+        for stops in model time, whose times count from the forecast's
+        start, or on real dates, worked out from the forecast's day and
+        plan (its part's age is then the policy's where ``age`` is 0)
         ([`Opportunity.from_recurrence`][repyability.Opportunity.from_recurrence]
         lays dated shuts there).
     discount : float, optional
@@ -796,6 +806,7 @@ def failures_by_period(
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
     operating = np.diff(ends, prepend=0.0)
     n = len(ends)
+    from repyability.maintenance._site_policy import on_a_forecast
     from repyability.maintenance._window_cost import (
         _check_part,
         _plan,
@@ -809,6 +820,7 @@ def failures_by_period(
     timed = None
     if does is None and (every is not None or calendar is not None):
         _check_part(part)
+        calendar, age = on_a_forecast(calendar, usage, seconds, ends, age)
         timed = _plan(part, every, resets, age, since_renewal, calendar)
 
     def counted(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
@@ -908,7 +920,7 @@ def failures_by_period(
             low[k], high[k] = (float(c) for c in w.percentiles)
             for key, value in _count_ranges(_count_chances(w)).items():
                 ranges[key][k] = value
-            in_period[k] = 1.0 - float(w.failure_probabilities[0])
+            in_period[k] = _some(w.failure_probabilities)
         total = {
             "expected_failures": float(whole.expected_failures),
             "expected_planned": float(whole.expected_planned),
@@ -967,7 +979,7 @@ def failures_by_period(
                     since_renewal=since_renewal,
                     calendar=calendar,
                 )
-                probability[i] = 1.0 - float(spread.failure_probabilities[0])
+                probability[i] = _some(spread.failure_probabilities)
         total["probability"] = float(probability[-1]) if n else 0.0
     if meter == "hours":
         notes.append(
@@ -1047,7 +1059,7 @@ def failures_by_period(
                 cost_error,
                 counted,
                 jumps,
-                np.array([]) if dated is None else dated.bends(),
+                np.array([]) if dated is None else dated._bends(),
             )
             at_start = (
                 dead if dated is None else dated.dead_at_start(part, age)

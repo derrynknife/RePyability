@@ -15,14 +15,13 @@ sums two by two; all the states are worked out on one grid, so that they
 share the cycles of new parts.
 
 **What is kept.** A convolution by FFT is rounded by about 1e-16 of the
-largest chances everywhere in its table: nothing to a chance that
+largest chances, at most, everywhere in its table: nothing to a chance that
 matters, everything to a tail's own digits. So after each convolution the
-counts at either end of the failures, and of the planned replacements,
-whose chance is together below ``_TAIL`` (1e-13, far above that rounding)
-are left out. A table is then as large as the counts vary, not as the
-counts are large, and ``failures`` and ``planned`` say which counts its
-rows and columns stand for. The expected numbers are the units' own,
-added up, from before anything is left out.
+numbers of failures, and of planned replacements, at either end whose chance
+is no more than ``_ROUNDING`` are left out. A table is then as
+large as the counts vary, not as the counts are large, and ``failures`` and
+``planned`` say which counts its rows and columns stand for. The expected
+numbers are the units' own, added up, from before anything is left out.
 
 **Precision.** The units' counts are worked out on a grid and on one twice
 as coarse, and both are put together: ``precision`` is the largest change
@@ -38,7 +37,6 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from repyability.maintenance._window_cost import (
-    _TAIL,
     LEVELS,
     _check_part,
     _Counted,
@@ -57,6 +55,9 @@ from repyability.maintenance._window_cost import (
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
+#: Chances of a fleet's counts no larger than this are rounding's.
+_ROUNDING = 5e-17
+
 
 @dataclass
 class CountDistribution(_ResultMapping):
@@ -67,8 +68,8 @@ class CountDistribution(_ResultMapping):
     ``probabilities[r, c]`` is the chance of exactly ``failures[r]``
     failures and ``planned[c]`` planned replacements. Every failure is met
     by a replacement, so ``replacements``, the two together, is how many
-    units are used. Counts left out, at either end, have a chance together
-    below 1e-13 each time units are added up (it is in ``precision``).
+    units are used. Counts left out, at either end, have a chance below 1e-16
+    each (it is in ``precision``).
 
     Attributes
     ----------
@@ -293,15 +294,11 @@ class _Table(NamedTuple):
 
 
 def _cut(table: _Table) -> _Table:
-    """``table`` without the counts at its ends whose chance is together
-    below ``_TAIL`` at each."""
+    """``table`` without the numbers of failures, and of planned
+    replacements, at its ends whose chance is only ``_ROUNDING``."""
     P = table.chances[0]
-    kept = []
-    for chances in (P.sum(axis=1), P.sum(axis=0)):
-        low = np.searchsorted(np.cumsum(chances), _TAIL)
-        high = np.searchsorted(np.cumsum(chances[::-1]), _TAIL)
-        kept.append(slice(int(low), len(chances) - int(high)))
-    rows, columns = kept
+    seen = (np.flatnonzero(P.sum(axis=k) > _ROUNDING) for k in (1, 0))
+    rows, columns = (slice(int(n[0]), int(n[-1]) + 1) for n in seen)
     first = (table.first[0] + rows.start, table.first[1] + columns.start)
     return _Table(table.chances[:, rows, columns], first)
 
@@ -312,7 +309,7 @@ def _together(a: _Table, b: _Table) -> _Table:
 
     chances = fftconvolve(a.chances, b.chances, axes=(1, 2))
     first = (a.first[0] + b.first[0], a.first[1] + b.first[1])
-    return _cut(_Table(np.maximum(chances, 0.0), first))
+    return _cut(_Table(chances, first))
 
 
 def _added_up(found: List[_Counted], numbers: List[int]) -> _Table:
@@ -320,7 +317,7 @@ def _added_up(found: List[_Counted], numbers: List[int]) -> _Table:
     ``found``, all independent."""
     none = _Table(np.ones((2, 1, 1)))
     tables = [
-        repeated(_Table(c.on_both_grids()), number, _together, none)
+        repeated(_cut(_Table(c.on_both_grids())), number, _together, none)
         for c, number in zip(found, numbers)
     ]
     while len(tables) > 1:
@@ -359,7 +356,7 @@ def _numerical(part, fleet, edges) -> List[_Found]:
             for kind, mean in c.expected_by_kind().items():
                 by_kind[kind] = by_kind.get(kind, 0.0) + number * mean
         table = _added_up(found, numbers)
-        fine, coarse = table.chances
+        fine, coarse = np.maximum(table.chances, 0.0)
         precision = _Counted(fine, coarse, dropped).precision
         expected = (failures, planned)
         out.append(_Found(fine, table.first, expected, by_kind, precision))

@@ -252,7 +252,7 @@ class InTurnSurvival(TabulatedLife):
             ever = s * (1.0 - p * self._never[m]) * call.ever
             if s < 1.0:
                 died, _ = self._found(m, call, np.array([np.inf]))
-                ever += (1.0 - s) * float(died[0, 0])
+                ever += (1.0 - s) * float(died.sum())
             chances = functools.partial(self._next, m, call)
             calls.append(self._table(chances, m, [call], ever))
         return calls
@@ -295,37 +295,43 @@ class InTurnSurvival(TabulatedLife):
         )
 
     def _found(self, m, call, t) -> Tuple[np.ndarray, np.ndarray]:
-        """The chances that the ``m``-th unit is called on by ``t``, and
-        later (a row each): having died as it waited, and alive."""
-        called = np.stack((call.by(t), call.later(t)))
+        """The chances that the ``m``-th unit is called on at 0, after that
+        by ``t``, and later (a row each): having died as it waited, and
+        alive."""
+        called = call.parts(t)
         if self.dormancy == 0.0:
             return 0.0 * called, called
         # One integral runs through all the times: what lies between each of
         # them and the next is worked out once.
-        ends, place = np.unique(t, return_inverse=True)
+        ends, place = np.unique(np.append(0.0, t), return_inverse=True)
         ends = np.concatenate(([-np.inf], ends, [np.inf]))
         life, low, high = self._lives[m], ends[:-1], ends[1:]
         parts = over(call, life, low, high, 0.0, self.dormancy, True)
-        by = np.cumsum(parts, axis=1)[:, place]
-        later = np.cumsum(parts[:, ::-1], axis=1)[:, -2::-1][:, place]
-        died, alive = np.stack((by, later), axis=1)
+        now = np.repeat(parts[:, :1], len(t), axis=1)
+        parts[:, 0] = 0.0
+        since = np.cumsum(parts, axis=1)[:, place[1:]]
+        later = np.cumsum(parts[:, ::-1], axis=1)[:, -2::-1][:, place[1:]]
+        died, alive = np.stack((now, since, later), axis=1)
+        # One dead on arrival had died by any time after 0.
+        died[1:] += life.now * called[1:]
         return died, alive + self._never[m] * called
 
     def _next(self, m, call, t) -> np.ndarray:
         """The chances that the unit after the ``m``-th, itself called on
-        when ``call`` says, is called on by ``t``, and that it is later."""
+        when ``call`` says, is called on at 0, after that by ``t``, and
+        later."""
         s, p = self._works[m], self._begins[m]
-        others = s * (1.0 - p) * np.stack((call.by(t), call.later(t)))
+        others = s * (1.0 - p) * call.parts(t)
         if s < 1.0:
             others += (1.0 - s) * self._found(m, call, t)[0]
         return self._after(m, call, t, others)
 
     def _ended(self, t) -> np.ndarray:
-        """The chances that it has ended by ``t``, and that it does
-        later: a switch failed, or the last unit did not start or ended."""
+        """The chances that it ends at 0, after that by ``t``, and later: a
+        switch failed, or the last unit did not start or ended."""
         call, last = self.calls[-1], len(self.calls)
         ready = self._works[last] * self._begins[last]
-        others = (1.0 - ready) * np.stack((call.by(t), call.later(t)))
+        others = (1.0 - ready) * call.parts(t)
         for m, call in enumerate(self.calls[:-1], 1):
             if self._works[m] < 1.0:
                 alive = self._found(m, call, t)[1]
@@ -334,14 +340,17 @@ class InTurnSurvival(TabulatedLife):
 
     def _after(self, m, call, t, others) -> np.ndarray:
         """The chances of the ``others`` ways, and that the ``m``-th unit,
-        called on when ``call`` says, runs and has ended by ``t``, and
-        later."""
+        called on when ``call`` says, runs and ends at 0, after that by
+        ``t``, and later."""
         ready = self._works[m] * self._begins[m]
         if ready == 0.0:
             return others
-        others[1] += ready * (1.0 - self._never[m]) * call.later(t)
-        life, rate = self._lives[m], self.dormancy - 1.0
-        return others + ready * over(call, life, -np.inf, t, t, rate)
+        life, rate, called = self._lives[m], self.dormancy - 1.0, call.parts(t)
+        # Dead on arrival it ends as it is called on.
+        others[:2] += ready * life.now * called[:2]
+        others[2] += ready * (1.0 - self._never[m]) * called[2]
+        others[1:] += ready * over(call, life, -np.inf, t, t, rate)
+        return others
 
     @functools.cached_property
     def _stays(self) -> List[Tabulated]:
@@ -350,16 +359,19 @@ class InTurnSurvival(TabulatedLife):
         tables = []
         for m, call in enumerate(self.calls, 1):
 
-            def chances(t, call=call, m=m):
-                # Each over the two of them, however few are called on yet:
-                # what is dead on arrival is the same share of any.
-                ends = 1.0 - self._never[m]
-                ended, runs = over(call, self._lives[m], -np.inf, t, t, -1.0)
+            def chances(t, call=call, life=self._lives[m], m=m):
+                # Of those not dead on arrival, which are the same share of
+                # any: each over the two of them, however few are called on
+                # yet.
+                ends = life.ever - life.now
+                ended, runs = over(call, life, -np.inf, t, t, -1.0)
                 called = ended + runs
                 none = called == 0.0
                 called = np.where(none, 1.0, called)
                 runs = np.where(none, 1.0, runs / called)
-                return ends * ended / called, ends * runs + self._never[m]
+                now = np.full_like(called, life.now)
+                runs = ends * runs + self._never[m]
+                return np.stack((now, ends * ended / called, runs))
 
             # From when enough are called on for their share to be told, and
             # as far as one more is, beside those called on at 0.
@@ -368,7 +380,7 @@ class InTurnSurvival(TabulatedLife):
                 call.times[0],
                 call.times[-1],
             )
-            off = call.rounding / call.by(low) if call.rounding else 0.0
+            off = call.least[0] / call.by(low) if call.least[0] else 0.0
             table = self._table(chances, m, [call], 1.0, low, off)
             tables.append(_settled(table))
         return tables
@@ -408,6 +420,17 @@ def served_probabilities(
     return out
 
 
+def _in_all(counts, others) -> np.ndarray:
+    """What ``others``, the chances of 0, 1, ... failures (rows), make of
+    the ``counts`` of those before them."""
+    return np.stack(
+        [
+            (counts[: m + 1] * others[m::-1]).sum(axis=0)
+            for m in range(len(counts))
+        ]
+    )
+
+
 class ColdStandbySurvival(TabulatedLife):
     """Numerical lifetime distribution of cold standby with ``k`` units
     running and spares that are all alike.
@@ -440,31 +463,37 @@ class ColdStandbySurvival(TabulatedLife):
         }
         self._places = [places[id(unit)] for unit in first]
 
-    def _chances(self, t) -> Tuple[np.ndarray, np.ndarray]:
-        """The chances that it has failed by ``t``, and that it works."""
-        most = len(self._served)
-        # Those of 0, 1, ... failures in all, met or not, and of too many.
-        counts, beyond = np.zeros((most, len(t))), np.zeros(len(t))
+    def _chances(self, t) -> np.ndarray:
+        """The chances that it fails at 0, that it does after that by ``t``,
+        and that it works (a row each)."""
+        most, t = len(self._served), np.append(0.0, t)
+        # Those of 0, 1, ... failures in all, met or not, and of too many,
+        # and how far each has moved since 0.
+        counts, moved = np.zeros((2, most, len(t)))
+        beyond, more = np.zeros((2, len(t)))
         counts[0] = 1.0
         for place in self._places:
-            by = np.stack([np.ones(len(t)), *(x.by(t) for x in place.calls)])
-            fewer = np.stack(
-                [
-                    np.zeros(len(t)),
-                    *(1.0 - x.ever + x.later(t) for x in place.calls),
-                ]
-            )
+            # Those of so many here or more at 0, of coming to it since, and
+            # of fewer.
+            now, since, fewer = np.zeros((3, most + 1, len(t)))
+            now[0] = 1.0
+            for a, call in enumerate(place.calls, 1):
+                now[a], since[a], fewer[a] = call.parts(t)
+                fewer[a] += 1.0 - call.ever
+            by = now + since
+            more += (moved * now[:0:-1] + counts * since[:0:-1]).sum(axis=0)
+            beyond += (counts * by[:0:-1]).sum(axis=0)
             here = np.where(
                 by[:-1] < 0.5, by[:-1] - by[1:], fewer[1:] - fewer[:-1]
             )
-            beyond = beyond + (counts * by[:0:-1]).sum(axis=0)
-            counts = np.stack(
-                [
-                    (counts[: m + 1] * here[m::-1]).sum(axis=0)
-                    for m in range(most)
-                ]
+            moved = _in_all(moved, now[:-1] - now[1:]) + _in_all(
+                counts, since[:-1] - since[1:]
             )
-        return beyond + (1.0 - self._served) @ counts, self._served @ counts
+            counts = _in_all(counts, here)
+        lost = 1.0 - self._served
+        now = np.full(len(t), (beyond + lost @ counts)[0])
+        out = (now, more + lost @ moved, self._served @ counts)
+        return np.stack(out)[:, 1:]
 
     @functools.cached_property
     def never_fails(self) -> float:  # type: ignore[override]
@@ -472,18 +501,14 @@ class ColdStandbySurvival(TabulatedLife):
         before the spares run out."""
         if all(x.ever == 1.0 for place in self._places for x in place.calls):
             return 0.0
-        return float(self._chances(np.array([np.inf]))[1][0])
+        return float(self._chances(np.array([np.inf]))[2][0])
 
     def _ends(self) -> Tabulated:
         never = self.never_fails
 
-        def chances(t):
-            fails, works = self._chances(t)
-            return fails, works - never
-
         calls = [x for place in self._places for x in place.calls]
         return Tabulated(
-            chances,
+            lambda t: self._chances(t) - np.array([[0.0], [0.0], [never]]),
             np.concatenate([x.breaks for x in calls]),
             min(x.times[0] for x in calls),
             max(x.times[-1] for x in calls),

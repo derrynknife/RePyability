@@ -454,7 +454,7 @@ def _merged_grid(layout, first, kinds, names, n, long_policy, end):
         )
     policy = _dated_grid_policy(layout, rule, end)
     table = policy._table
-    out_first = np.array(table.first, np.int64)
+    out_first = np.array(table.first, float)
     out_kinds = np.array(table.kinds, np.int64)
     index = {name: k for k, name in enumerate(policy._names)}
     m = min(n, out_first.size)

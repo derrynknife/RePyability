@@ -44,10 +44,12 @@ from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
+from repyability.maintenance._dead_on_arrival import dead_first, working
 from repyability.maintenance._life import (
     _age_where,
     _mean,
     _survival,
+    dead_cost,
     never_failing,
 )
 from repyability.rbd._common import _cdf_values
@@ -66,7 +68,7 @@ MOST_TERMS = 4_000_000
 #: And about how many of them are worked out at once.
 AT_ONCE = 1_000_000
 #: Two ages this share of a mean life (or of themselves) apart are one.
-SAME = 1.001e-3
+SAME = 1e-5
 #: The most rules tried in turn for the best.
 MOST_RULES = 50
 #: Ages a mean life, and past it a doubling or so of the age, at which the
@@ -305,7 +307,9 @@ class _Equations:
         level: int,
         worth: Callable[[np.ndarray], np.ndarray],
     ):
-        self.life, self.sf = part.reliability, _survival(part)
+        self.life, self.sf = working(part.reliability), _survival(part)
+        #: How many fail at once, on average, before a part put in works.
+        self.dead_first = dead_first(part.reliability)
         self.mean = mean = _mean(part, self.sf)
         self.far = _age_where(self.sf, FAR, mean)
         self.failure, self.end = failure, end
@@ -574,13 +578,20 @@ class _Equations:
             charged[:, i + names] = np.where(these, price * reached, 0.0)
             charged[:, 0] += charged[:, i + names] * worth_then
         # A part of an age none reaches fails at once.
-        dead = held <= 0.0
-        if dead.any():
+        past = held <= 0.0
+        if past.any():
             moves = moves.tolil()
-            moves[index[dead], self.at[0]] = 1.0
+            moves[index[past], self.at[0]] = 1.0
             moves = moves.tocsr()
-            charged[dead, 0], charged[dead, 1] = self.failure, 1.0
-            reached[dead] = 0.0
+            charged[past, 0], charged[past, 1] = self.failure, 1.0
+            reached[past] = 0.0
+        if self.dead_first:
+            # Where one ends the next is put in, after those dead on arrival.
+            put_in = reached * worth_then
+            put_in += np.bincount(row, chance * worth, minlength=rows)
+            put_in[past] = 1.0
+            charged[:, 0] += self.failure * self.dead_first * put_in
+            charged[:, 1] += self.dead_first * (charged[:, 1] + reached)
         return _Rows(
             moves,
             charged,
@@ -622,7 +633,8 @@ class _Equations:
         often = spsolve_triangular(
             self._less().T.tocsr(), now.moves.toarray()[0], lower=True
         )
-        return self._charged((self.rows, often), (now, np.ones(1)))
+        charged = self._charged((self.rows, often), (now, np.ones(1)))
+        return self._put_in_new(charged) if age <= 0.0 else charged
 
     def for_ever(self) -> np.ndarray:
         """What a new part at 0 and those after it are charged for ever,
@@ -631,7 +643,14 @@ class _Equations:
         start = np.zeros(self.size)
         start[self.at[0]] = 1.0
         often = _solved(self._less())(start, True)
-        return self._charged((self.rows, often))
+        return self._put_in_new(self._charged((self.rows, often)))
+
+    def _put_in_new(self, charged: np.ndarray) -> np.ndarray:
+        """``charged`` with those dead on arrival before the part put in at
+        the start."""
+        charged[0] += self.failure * self.dead_first
+        charged[1] += self.dead_first
+        return charged
 
     def a_unit_of_time(self) -> np.ndarray:
         """What is charged a unit of time in the long run, from a new part
@@ -867,8 +886,9 @@ def run_to_failure(part, failure: float, rate: float, ages=None):
         cost = discounted_run_to_failure(part, rate, failure) / rate
         next_costs, usual = failure + cost, 0.0
     else:
-        cost = 0.0 if never_failing(sf) else failure / mean
-        next_costs, usual = failure, cost
+        each = failure + dead_cost(part, failure)
+        cost = 0.0 if never_failing(sf) else each / mean
+        next_costs, usual = each, cost
     if ages is None:
         return cost, None
     far = max(_age_where(sf, FAR, mean), float(ages[-1]))

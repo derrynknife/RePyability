@@ -498,11 +498,10 @@ without the spread.
 What it gains depends on how much of the error the independent part makes.
 On the line above, most: 19 times. Where the modules' own failures make
 nearly all of it, next to none: on 150 units in a line (Weibull lives of
-20,000 to 94,500 hours) with the same pair of pumps, but for a
-switch that never fails, and a nested
+20,000 to 94,500 hours) with the same pair of pumps and a nested
 two-out-of-three group sharing a crew (lives of Weibull(400, 1.4), repairs
-of Weibull(25, 2)), 1.2 times over 5,000 hours, which does not repay the
-exact part's time against the compiled engine, even at 40 000 simulations.
+of Weibull(25, 2)), 1.2 times over 5,000 hours, which takes some 40 000
+simulations to repay the exact part's time against the compiled engine.
 Nor is that fixed cost repaid on a few units.
 
 ## Parallel runs

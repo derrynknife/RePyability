@@ -1,6 +1,10 @@
 """How many spares a component uses (#95): its replacements, counted over a
 horizon from new, and in a replenishment lead time in the long run.
 
+From new, those of a component whose repairs and planned replacements take no
+time are its part's failures and replacements in a window, which
+``maintenance._window_cost`` counts (``used_by``). The others are counted here.
+
 A component is replaced at each failure and each preventive replacement:
 at the end of each up time ``U``, the smaller of its life ``L`` and its
 replacement age ``T`` (``inf`` for none). It is then down for ``X``: a
@@ -153,6 +157,7 @@ counts are then Poisson in closed form) and an approximation otherwise.
 import dataclasses
 import functools
 import math
+import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
@@ -165,6 +170,7 @@ from typing import (
     NamedTuple,
     Optional,
     Tuple,
+    Union,
 )
 
 import numpy as np
@@ -195,6 +201,7 @@ from repyability.utils.checks import (
     one_of,
 )
 from repyability.utils.vectors import dot
+from repyability.utils.wrappers import outside_level
 
 #: How closely the counts' probabilities are computed.
 TOLERANCE = 1e-6
@@ -222,25 +229,28 @@ Cdf = Callable[[np.ndarray], np.ndarray]
 class Replacements(NamedTuple):
     """What a component's replacements follow: the CDFs of its life, its
     repair time and its maintenance time (None for maintenance in no time),
-    its replacement age (``inf`` for none), and the mean length of its
-    cycle, ``E[V]`` (for the counts in the long run)."""
+    its replacement age (``inf`` for none), the mean length of its cycle,
+    ``E[V]`` (for the counts in the long run), and the ``component``
+    itself."""
 
     life: Cdf
     repair: Cdf
     maintenance: Optional[Cdf]
     age: float
     mean_cycle: float
+    component: Any
 
 
 class Block(NamedTuple):
     """What a component under block replacement replaces on: the CDFs of
     its life, its repair time and its block replacement's duration (None
-    for one in no time), and its block interval."""
+    for one in no time), its block interval, and the ``component`` itself."""
 
     life: Cdf
     repair: Cdf
     maintenance: Optional[Cdf]
     interval: float
+    component: Any
 
 
 class Tested(NamedTuple):
@@ -1095,9 +1105,9 @@ def _assembled(
     return np.array(out)
 
 
-def carries_over(model: Block) -> bool:
-    """Whether a block-replaced unit's repairs or block replacements take
-    time, so that an interval need not start with a new unit."""
+def takes_time(model: Union[Replacements, Block]) -> bool:
+    """Whether a unit's repairs or planned replacements take time (under
+    block replacement, an interval then need not start with a new unit)."""
     zero = np.zeros(1)
     if float(np.ravel(model.repair(zero))[0]) < 1.0:
         return True
@@ -1759,7 +1769,7 @@ def rate(model) -> float:
         tests = float(_shares(cycles) @ (cycles @ np.arange(cycles.shape[1])))
         return 1.0 / (model.interval * tests)
     if isinstance(model, Block):
-        if carries_over(model):
+        if takes_time(model):
             return _palm_rate(model)
         counts = count(model, model.interval, "new")
         failures = float(np.arange(len(counts)) @ counts)
@@ -1793,7 +1803,8 @@ def count(model, end: float, kind: str) -> np.ndarray:
     ...``, from grids refined until they agree to ``TOLERANCE`` (a
     ``Block`` in a lead time with repairs or block replacements that take
     time, see ``_palm_tails``; a ``Tested`` exactly, with no grid, and so a
-    ``Chain``).
+    ``Chain``; and from new, with none that takes time, as a part's in a
+    window).
 
     Raises
     ------
@@ -1815,7 +1826,19 @@ def count(model, end: float, kind: str) -> np.ndarray:
         )
         return -np.diff(np.concatenate(([1.0], tails, [0.0])))
 
-    if isinstance(model, Block) and kind != "new" and carries_over(model):
+    if kind == "new" and not takes_time(model):
+        from repyability.maintenance._window_cost import used_by
+
+        age = isinstance(model, Replacements)
+        if age and end > MAX_COUNT * model.mean_cycle:
+            raise NotImplementedError(_TOO_MANY)
+        constant = _constant_rates([model])
+        if constant is not None:
+            return _poisson(constant[0] * end)
+        every = model.age if age else model.interval
+        return used_by(model.component, every, age, end)
+
+    if isinstance(model, Block) and kind != "new" and takes_time(model):
         tails = _palm_tails(model, end, kind)
         tails = np.minimum.accumulate(np.clip(tails, 0.0, 1.0))
         return -np.diff(np.concatenate(([1.0], tails, [0.0])))
@@ -2144,6 +2167,7 @@ def _replacements(rbd, node, long_run: bool = False):
             _cdf(component.time_to_replace),
             None if duration is None else _cdf(duration),
             float(schedule.interval),
+            component,
         )
     if schedule is not None and schedule.policy == "condition":
         raise NotImplementedError(
@@ -2190,6 +2214,7 @@ def _replacements(rbd, node, long_run: bool = False):
         None if maintenance is None else _cdf(maintenance),
         age,
         mean_cycle,
+        component,
     )
 
 
@@ -2384,6 +2409,8 @@ def _constant_rates(models: Iterable) -> Optional[List[float]]:
         if float(np.ravel(model.repair(np.zeros(1)))[0]) < 1.0:
             return None
         mean = model.mean_cycle
+        if not math.isfinite(mean):
+            return None
         ages = mean * np.array([0.0, 0.01, 0.1, 0.5, 1.0, 2.0, 5.0])
         life = np.ravel(model.life(ages))
         if np.max(np.abs(life - (1.0 - np.exp(-ages / mean)))) > 1e-12:
@@ -2614,7 +2641,41 @@ def spares_stock(
         mc_samples,
         seed,
     )
+    _say_inexact(rbd, out, {**{node: (node,) for node in chosen}, **pools})
     return out
+
+
+def _say_inexact(
+    rbd,
+    out: Dict[Hashable, SparesStock],
+    shelves: Dict[Hashable, Tuple[Hashable, ...]],
+) -> None:
+    """Warn of the stocks that come from runs of the shelf, or from the
+    approximation: that with how to get the shelf's own, given as each one's
+    ``reason`` too."""
+    from repyability.rbd import _shelves
+
+    for name, members in shelves.items():
+        if out[name].method == "simulated":
+            warnings.warn(str(out[name].reason), stacklevel=outside_level())
+        if out[name].method != "approximate":
+            continue
+        refused = _shelves.why_none(rbd, members)
+        reason = (
+            f"The stock of {name!r} is an approximation: units waiting for a "
+            "spare are taken to slow the demand as units of one constant "
+            "failure rate do. Where stock-outs are common, its fill rate and "
+            "stock-out probability can be several percent off, either way, "
+            "and more for lives that wear out. "
+        ) + (
+            "spares_stock(method='simulate'), over a horizon of many lead "
+            "times, runs the shelf itself."
+            if refused is None
+            else f"The shelf cannot be simulated for it, as {refused}: use a "
+            "higher target, where stock-outs are rare and it is close."
+        )
+        out[name] = dataclasses.replace(out[name], reason=reason)
+        warnings.warn(reason, stacklevel=outside_level())
 
 
 #: A long-run stock is simulated (``_simulated_long_run``) where each
@@ -2656,7 +2717,7 @@ def _simulated_long_run(
     time out of stock over them meet the targets. The result says so
     (``method``, ``reason``) and keeps every stock tried
     (``simulated``); one the shelf cannot be simulated for stays the
-    approximation, with the reason."""
+    approximation."""
     from repyability.rbd import _shelves
 
     flagged = {}
@@ -2676,16 +2737,6 @@ def _simulated_long_run(
         refused = _shelves.why_none(rbd, members)
         lives = f"{per_unit:.3g}"
         if refused is not None:
-            out[name] = dataclasses.replace(
-                out[name],
-                method="approximate",
-                reason=(
-                    f"Each unit's demand in a lead time is {lives} on "
-                    "average, where the long-run approximation holds more "
-                    "than needed, but the shelf cannot be simulated for "
-                    f"it, as {refused}."
-                ),
-            )
             continue
         rate = (
             float(
@@ -2715,7 +2766,8 @@ def _simulated_long_run(
             stockout_probability=found.stockout_probability,
             method="simulated",
             reason=(
-                f"Each unit's demand in a lead time is {lives} on average "
+                f"The stock of {name!r} is estimated: each unit's demand in "
+                f"a lead time is {lives} on average "
                 f"(at least {LONG_LEAD:g}), its lives are not at a "
                 "constant rate, and stock-outs are "
                 "common at the margin: the long-run "
@@ -2723,7 +2775,9 @@ def _simulated_long_run(
                 "put the demands in step with the orders' arrivals. The "
                 f"stock is the shelf's in {found.n_simulations} runs of "
                 f"{found.horizon:.6g} (about {LONG_RUN_DEMANDS} demands "
-                "each, from new)."
+                "each, from new), its fill rate and stock-out probability "
+                "to about 0.01: use spares_stock(method='simulate') with a "
+                "longer horizon and more mc_samples for closer ones."
             ),
             simulated={
                 s: {
