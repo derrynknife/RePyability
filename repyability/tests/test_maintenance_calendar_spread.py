@@ -295,3 +295,24 @@ def test_a_policy_worked_out_by_integration_is_simulated():
         100.0, calendar=policy, method="simulate", mc_samples=200, seed=1
     )
     assert out.method == "simulated"
+
+
+def test_a_free_stop_replaces_a_part_of_any_age_once():
+    # Each stop costs nothing, so whatever is in is replaced there: the
+    # counts are those of replacements on the stops' dates, and a part put
+    # in at a stop waits for the next.
+    part = NonRepairable(
+        surv.Weibull.from_params([100.0, 2.5]),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+    )
+    stops = Calendar(
+        [Opportunity("stop", 0.0, period=30.0)], failure=5.0, anytime=None
+    )
+    policy = solve(part, stops, step=0.1)
+    edges = [30.0, 75.0, 120.0]
+    found = part.counts_by_window(edges, calendar=policy)
+    dated = part.counts_by_window(edges, replace_at=[30.0, 60.0, 90.0, 120.0])
+    assert found.expected_failures == pytest.approx(
+        dated.expected_failures, rel=1e-4
+    )
