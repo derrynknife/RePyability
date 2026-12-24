@@ -425,6 +425,31 @@ def test_a_date_starts_its_own_interval(every):
         )
 
 
+@pytest.mark.parametrize("engine", ["python", "numba"])
+@pytest.mark.parametrize("every", [*EVERY, 247.47301339000353, 1000.1 / 3])
+def test_a_task_falls_once_on_each_date(every, engine):
+    # The next one after a date was that date again, a rounding later, where
+    # the division put it in the interval before its own: a task in no time
+    # was then done, and paid for, twice.
+    if engine == "numba":
+        pytest.importorskip("numba")
+    task = {"policy": "block", "interval": every, "duration": "instant"}
+    unit = {
+        "reliability": surv.Exponential.from_params([1e-9 / every]),
+        "repairability": "instant",
+        "preventive": {**task, "cost": 1.0},
+    }
+    rbd = RepairableRBD([("s", "c"), ("c", "t")], {"c": unit})
+    run = rbd.cost(
+        500.5 * every,
+        mc_samples=2,
+        seed=1,
+        control_variate=False,
+        engine=engine,
+    )
+    assert run.mean == 500.0
+
+
 @pytest.mark.parametrize("every", EVERY)
 @pytest.mark.parametrize("policy", ["block", "age", "level", "tests"])
 def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
