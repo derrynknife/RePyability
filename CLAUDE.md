@@ -1435,8 +1435,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   on the public forms. 0.21 and 0.22 deprecate nothing, so 0.22 and
   0.23 remove nothing (`NEXT_REMOVAL`, which
   `test_what_0_22_deprecates_goes_in_0_23` in `test_api_consistency.py`
-  reminds); a deprecation in 0.23's development goes in
-  `REMOVED_IN_0_24`. A new
+  reminds). 0.23 deprecates, for 0.24 to refuse (`REMOVED_IN_0_24`,
+  `test_what_0_23_deprecates_goes_in_0_24`), a life's times taken as
+  hours at stops on dates where it names no unit of time and no plan
+  runs it (`_shutdowns._Layout`), and a forecast's `calendar=` timed
+  from another day or plan than the forecast
+  (`_site_policy.on_a_forecast`). A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.

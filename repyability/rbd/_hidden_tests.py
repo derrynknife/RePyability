@@ -113,6 +113,7 @@ from ._measures import density, life_edges
 from ._model_utils import (
     before_nudge,
     distribution_name,
+    from_age,
     is_mixture,
     never_fails,
 )
@@ -269,13 +270,10 @@ class _Left:
         )
 
     def sf(self, x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        return np.clip(
-            _values(self.model.sf, self.down_for + x) / self.known, 0.0, 1.0
-        )
+        return from_age(self.model, self.down_for, self.down_for + x)[0]
 
     def cdf(self, x) -> np.ndarray:
-        return 1.0 - self.sf(x)
+        return from_age(self.model, self.down_for, self.down_for + x)[1]
 
     def in_progress(self, edges: np.ndarray) -> np.ndarray:
         return _cumulative(self.sf, edges)
@@ -1410,15 +1408,17 @@ def _walk(
     alive: Optional[Tuple[float, float]] = None,
     keep: int = 0,
     per: int = 1,
+    most: float = np.inf,
 ) -> _Cycle:
     """A cycle of a tested unit, lag by lag from the test that starts it
     (see the module docstring): of the units ``restart`` puts into
     service, or ``alive``, ``(age, weight)``, a unit working at the first
     test with probability ``weight`` times its survival to that age (from
     a state: on an age grid through it). It is followed until the unit has
-    surely failed; ``failures`` keeps the first ``keep`` lags'."""
+    surely failed, or for the ``most`` lags; ``failures`` keeps the first
+    ``keep`` lags'."""
     if isinstance(restart, _Starts) and len(restart.kinds) > 1:
-        return _walk_each(setup, restart, keep, per)
+        return _walk_each(setup, restart, keep, per, most)
     lags = 2 if restart is None else restart.lags
     p_list: List[float] = []
     fail_list: List[float] = []
@@ -1437,7 +1437,7 @@ def _walk(
             kept.append(failures)
         p_by[lag % per] += p
         failures_by[lag % per] += failures
-        if lag >= lags and p < NEGLIGIBLE:
+        if lag >= lags and p < NEGLIGIBLE or lag + 1 >= most:
             break
     failures_kept = np.zeros((keep, setup.steps + 1))
     if kept:
@@ -1451,7 +1451,9 @@ def _walk(
     )
 
 
-def _walk_each(setup: _Setup, starts: _Starts, keep: int, per: int) -> _Cycle:
+def _walk_each(
+    setup: _Setup, starts: _Starts, keep: int, per: int, most: float
+) -> _Cycle:
     """``_walk`` for units put into service in more than one way (over a
     time, or at one or another fixed time after a test): each kind's
     cycle, weighted and added (a cycle is linear in its start), so that
@@ -1460,7 +1462,9 @@ def _walk_each(setup: _Setup, starts: _Starts, keep: int, per: int) -> _Cycle:
     for parts in starts.kinds.values():
         kind = _Starts(setup, parts)
         share = kind.weight / starts.weight
-        cycle = [share * part for part in _walk(setup, kind, None, keep, per)]
+        cycle = [
+            share * part for part in _walk(setup, kind, None, keep, per, most)
+        ]
         if total is None:
             total = cycle
             continue
@@ -2378,9 +2382,8 @@ class TestedCurve:
         #: The chance that the unit in at 0, new, is dead on arrival.
         self.head_dead = head_dead
         self.timed = setup.timed
-        long_run = unit.long_run.rows
         #: Row 0 stands for the head (unused); rows 1 to ``computed``, then
-        #: the long run's by position.
+        #: the long run's by position, if it gets there.
         self.computed = len(rows.tested)
         empty = _Rows(
             np.zeros(1),
@@ -2390,7 +2393,8 @@ class TestedCurve:
             np.zeros(1),
             np.zeros(1),
         )
-        self.rows = _stacked(empty, rows, long_run)
+        then = [unit.long_run.rows] if settled else []
+        self.rows = _stacked(empty, rows, *then)
         self.settled = settled
         if settled:
             self.settle = self.first + self.computed * T
@@ -2943,17 +2947,22 @@ class TestedUnit:
         start = np.concatenate([[1.0 - working], geometric(working)])
         return start, regular
 
-    def _regular(self, keep: int = 0) -> _Cycle:
+    def _regular(self, keep: int = 0, most: float = np.inf) -> _Cycle:
         """The cycle from a test that finds a failure, with its first
         ``keep`` lags' failures; its ``fail`` counts the units dead on
-        arrival too."""
-        if self._cycle is None or len(self._cycle.failures) < keep:
+        arrival too. No more of it than its first ``most`` lags is worked
+        out: ``fail`` then ends with all that fail later."""
+        cycle = self._cycle
+        if cycle is None or len(cycle.failures) < keep:
             setup = self.setup
-            cycle = _walk(setup, setup.restart, keep=keep, per=self.per)
-            self._cycle = cycle._replace(
-                fail=_with_dead(setup, cycle.fail, setup.restart)
-            )
-        return self._cycle
+            cycle = _walk(setup, setup.restart, None, keep, self.per, most)
+            fail = _with_dead(setup, cycle.fail, setup.restart)
+            if len(cycle.p) < most:
+                self._cycle = cycle._replace(fail=fail)
+                return self._cycle
+            later = max(1.0 - setup.never - float(fail.sum()), 0.0)
+            cycle = cycle._replace(fail=np.append(fail, later))
+        return cycle
 
     @cached_property
     def _settled_chain(self) -> Tuple[_Rows, list]:
@@ -2997,13 +3006,12 @@ class TestedUnit:
         """
         setup = self.setup
         T = setup.interval
-        long_run = self.long_run
         first = float(base) + int(k0) * T
         k1 = int(k0) % self.per
         if start is not None and start[0] == "stationary":
             # Its last test was T - first before 0.
             phase = T - first
-            rows = long_run.rows
+            rows = self.long_run.rows
 
             def head(x):
                 s = phase + np.asarray(x, dtype=float)
@@ -3151,28 +3159,22 @@ class TestedUnit:
                 x, positions, first_lag=1, settled=self._settled_chain[1]
             )
         else:
+            # As far as the rows go: no more of a cycle is read.
+            n = count + 1
             if alive is not None:
                 first_cycle = _walk(
-                    setup, None, alive=(at_first, weight), keep=count + 1
+                    setup, None, (at_first, weight), keep=n, most=n
                 )
             else:
                 assert first_restart is not None
-                first_cycle = _walk(setup, first_restart, keep=count + 1)
+                first_cycle = _walk(setup, first_restart, keep=n, most=n)
                 first_cycle = first_cycle._replace(
                     fail=_with_dead(setup, first_cycle.fail, first_restart)
                 )
             head_rows = first_cycle.failures[0]
-            rows, bound = self._walk_rows(
+            rows, settle = self._walk_rows(
                 first_cycle, count, k1, pre, first_restart, never
             )
-            # From the first row whose bound, and the next ``per`` rows',
-            # is within ``SETTLED`` (once the first unit's repair is over).
-            after = 0 if first_restart is None else first_restart.lags
-            close = bound <= SETTLED
-            run = np.convolve(close, np.ones(self.per), "valid")
-            ready = np.flatnonzero(run >= self.per)
-            ready = ready[ready >= after]
-            settle = int(ready[0]) if ready.size else None
         if alive is None:
             assert head_rows is not None
             assert first_restart is not None
@@ -3245,17 +3247,25 @@ class TestedUnit:
         pre: float,
         first_restart: Optional[_Restart],
         never: np.ndarray,
-    ) -> Tuple[_Rows, np.ndarray]:
+    ) -> Tuple[_Rows, Optional[int]]:
         """The rows of the intervals after the first ``count`` tests, from
         the first unit's cycle (on the frame from the test before 0) and the
         cycles the tests that find failures start: those tests are a
-        renewal process on the tests (see the module docstring); and for
-        each row, a bound on how far it is from the long run's. ``never``
-        is the chance at each test that the first unit is in service and
-        one that never fails."""
+        renewal process on the tests (see the module docstring); and the
+        index of the row from which they are the long run's, if they get
+        there. ``never`` is the chance at each test that the first unit is in
+        service and one that never fails.
+
+        They have not got there while the first unit may still be working, or
+        in its repair: then no more of a later unit's cycle is needed than of
+        the first's, nor the long run."""
         setup, per, coverage = self.setup, self.per, self.coverage
         restart = setup.restart
-        cycle = self._regular(keep=count)
+        left_on = float(_padded(first_cycle.p, count + 1)[-1])
+        if first_restart is not None:
+            left_on += float(first_restart.pending(count))
+        going = left_on > SETTLED
+        cycle = self._regular(count, count + 1 if going else np.inf)
         n = count + 1
         fail0 = _padded(first_cycle.fail, n)
         fail0[0] += pre
@@ -3298,6 +3308,8 @@ class TestedUnit:
             inspected[1:],
             r[1:],
         )
+        if going:
+            return rows, None
         # How far each row can be from the long run's: what is left of the
         # first unit's cycle, the tests that found failures as far from
         # their long-run chance, each times what is left of its cycle that
@@ -3320,7 +3332,13 @@ class TestedUnit:
             + _lagged(gap, left, count)
             + settled.max() * tail[np.minimum(np.arange(n), whole)]
         )
-        return rows, bound[1:]
+        # From the first row whose bound, and the next ``per`` rows',
+        # is within ``SETTLED`` (once the first unit's repair is over).
+        after = 0 if first_restart is None else first_restart.lags
+        run = np.convolve(bound[1:] <= SETTLED, np.ones(per), "valid")
+        ready = np.flatnonzero(run >= per)
+        ready = ready[ready >= after]
+        return rows, int(ready[0]) if ready.size else None
 
 
 def kept_starts(unit: TestedUnit, plain: TestedCurve, at: float, stop: float):

@@ -45,11 +45,13 @@ from repyability.tests.accuracy.flown import (
     Use,
     chance_of_failing,
 )
+from repyability.tests.accuracy.repairable import TAKES
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
     drawn,
     problem,
+    within,
 )
 from repyability.tests.accuracy.unrepaired import (
     Diagram,
@@ -1044,7 +1046,7 @@ def with_repairs(rng, most=1):
         rates[name] = stages[name] / lasts
         if rng.random() < 0.75 or name == max(used):
             k = int(rng.integers(1, most + 1))
-            repairs[name] = (k, k / (lasts * 10 ** rng.uniform(-4, -0.3)))
+            repairs[name] = (k, k / (lasts * within(rng, TAKES)))
     models = {name: a_time(stages[name], rates[name]) for name in stages}
     legs, given = [], []
     for j, (lasting, diagram) in enumerate(zip(steps, diagrams)):

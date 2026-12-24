@@ -202,7 +202,7 @@ def _depends_from(
 def _later_end(layout: _Layout, end: float) -> float:
     from repyability.maintenance._shutdowns import _life_scale
 
-    pace = layout.pace() or 1.0
+    pace = layout.pace_on_dates()
     _, _, span = _life_scale(layout.part)
     return end + max(LATER_YEARS * pace, 3.0 * span)
 

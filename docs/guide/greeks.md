@@ -134,13 +134,12 @@ has the end of its range, or 1. No one step would do for every lever: 1% of
 a test interval moves the fiftieth test past the time asked, and a step
 small enough for that shows the last digits of a value worked out on a grid.
 
-With independent components it is the component's own chance of having
-failed (or of being down) that is moved, times its Birnbaum importance, so
-that the slope of a chance of one in a billion keeps its digits. A slope of
-less than about `1e-5` of the value for a change of the lever by its whole
-size is good to that rather than to 0.1%. Of several times asked for
-together, one whose small chance is lost beside the later ones is worked out
-again without them.
+With independent components it is the component's own chance of having failed
+(or of being down) that is moved, times its Birnbaum importance, so that the
+slope of a chance of one in a billion keeps its digits
+([Accuracy](../accuracy.md) says what a slope is measured against). Of several
+times asked for together, one whose small chance is lost beside the later ones
+is worked out again without them.
 
 Some slopes do not exist. The valves still in their first life are replaced
 at 80 days, all at once, and any change of the interval moves that day past

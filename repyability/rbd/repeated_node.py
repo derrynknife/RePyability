@@ -134,7 +134,7 @@ class RepeatedNode(LifeRoutes):
         """Mean lifetime (MTTF) of the node.
 
         Exact by default: the area under ``sf``, integrated by adaptive
-        Gauss-Legendre quadrature to about ``1e-10``, relative, and ``inf``
+        Gauss-Legendre quadrature, and ``inf``
         if the node may never fail (its model has units that never fail,
         and the node needs only them). ``method="simulate"`` estimates it
         instead, as the mean of ``mc_samples`` draws of ``random``.

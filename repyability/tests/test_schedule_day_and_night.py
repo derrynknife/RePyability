@@ -6,16 +6,20 @@ import json
 from datetime import datetime, timedelta
 
 import pytest
+import surpyval as surv
 
+from repyability import NonRepairable
 from repyability.schedule import (
     Continuous,
     DutyPlan,
     Rate,
+    Replaces,
     Roster,
     Runs,
     Shifts,
     Task,
     Usage,
+    task_value,
 )
 
 YEAR = ("2027-01-01", "2028-01-01")
@@ -244,3 +248,25 @@ def test_beside_the_other_parts():
     # Turns from 1 and 15 March, and the one that starts just then.
     assert f.by_period("month").usage["starts"] == (0.0, 0.0, 2.0)
     assert f.at("2027-03-29")["starts"] == 3.0
+
+
+def test_a_task_due_in_the_second_of_an_hour_that_comes_twice():
+    # Running without a stop from 6 Nov 2027: 24 h to midnight, and the
+    # clocks in Havana go back from 1:00 to 0:00, so 25.5 h are run at the
+    # second 0:30, and 24.5 h at the first.
+    plan = DutyPlan(Continuous(), time_zone="America/Havana")
+    usage = plan.forecast("2027-11-06", "2027-11-09", readings={"hours": 0.0})
+    part = NonRepairable(
+        surv.Weibull.from_params([100.0, 2.0]), unplanned_cost=900.0
+    )
+    for hours in 24.5, 25.5:
+        task = Task(
+            "new part",
+            every=Usage(hours, "hours"),
+            last_done_reading=0.0,
+            cost=100.0,
+        )
+        value = task_value(task, Replaces(part), usage)
+        assert value.model_times[0] == pytest.approx(hours)
+    second = datetime(2027, 11, 7, 0, 30, fold=1)
+    assert usage.model_time(second) == pytest.approx(25.5)

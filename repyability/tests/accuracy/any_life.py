@@ -12,7 +12,7 @@ import surpyval as surv
 from scipy import stats
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
-from repyability.tests.accuracy.repairable import SHAPES
+from repyability.tests.accuracy.repairable import SHAPES, TAKES
 from repyability.tests.accuracy.standard import Answer, drawn, within
 from repyability.tests.accuracy.systems import System
 from repyability.tests.accuracy.transform import Repaired, Shape, agreed
@@ -87,13 +87,13 @@ def one_unit(rng):
     """One unit from new or from an age: every value over time."""
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     model, life = a_life(rng, mean)
-    repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-5, 0))
+    repair, mend = a_repair(rng, mean * within(rng, TAKES))
     age = float(mean * rng.uniform(0.1, 1.5)) if rng.random() < 0.4 else 0.0
     rbd = RepairableRBD(
         [("s", "a"), ("a", "t")],
         {"a": {"reliability": model, "repairability": repair}},
     )
-    t = np.sort(mean * 10 ** rng.uniform(-4, 1.5, 6))
+    t = np.sort(mean * 10 ** rng.uniform(-4, 2, 6))
     unit = Repaired(life, mend, age)
     down, _, failures, downtime = agreed(
         unit.values(t), unit.values(t, other=True), rtol=1e-5
@@ -180,13 +180,13 @@ def one_unit_moved(rng):
     models, shapes = {}, {}
     for role, drawn_one in {
         "reliability": a_life(rng, mean, least=0.25),
-        "repairability": a_repair(rng, mean * 10 ** rng.uniform(-5, 0), 0.25),
+        "repairability": a_repair(rng, mean * within(rng, TAKES), 0.25),
     }.items():
         models[role], shapes[role] = drawn_one
     if not shapes["repairability"]:
         return
     age = float(mean * rng.uniform(0.1, 1.5)) if rng.random() < 0.3 else 0.0
-    t = np.sort(mean * 10 ** rng.uniform(-3, 1.2, 3))
+    t = np.sort(mean * 10 ** rng.uniform(-3, 2, 3))
 
     def down(shapes, other=False):
         """At the times, and up to each as a share of it."""
@@ -344,7 +344,7 @@ def a_tested_life(rng):
 
     # From new: the chance that each test puts in a new unit, and what each
     # unit put in has done by the end.
-    end = float(life.mean * 10 ** rng.uniform(-1.5, 1))
+    end = float(life.mean * 10 ** rng.uniform(-1.5, 2))
     count = int(end // every)
     by = _failed(life, every * np.arange(count + 2))
     found = np.diff(by, prepend=0.0)  # at its first test, its second, ...
@@ -436,7 +436,7 @@ def tested_systems(rng):
     names, edges, votes = SHAPES[shape]
     system = System(dict.fromkeys(names), edges, votes)
     chance_down = functools.partial(_chance_down, system.works, names)
-    every = float(1000 * 10 ** rng.uniform(-0.7, 0.7))
+    every = float(1000 * 10 ** rng.uniform(-2, 1))
     in_turn = rng.random() < 0.5
     end = float(every * rng.uniform(0.2, 12))
     nodes, lives, units, state, first = {}, {}, {}, {}, {}
@@ -567,13 +567,13 @@ def systems(rng):
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
         # (The narrower, the longer its waves take to work out.)
-        repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-4, 0), 0.25)
-        model, life = a_life(rng, mean, mend is not None, least=0.25)
+        repair, mend = a_repair(rng, mean * within(rng, TAKES))
+        model, life = a_life(rng, mean, mend is not None)
         nodes[name] = {"reliability": model, "repairability": repair}
         units[name] = Repaired(life, mend)
     nodes |= {vote: PerfectReliability for vote in votes}
     rbd = RepairableRBD(edges, nodes, k=votes)
-    end = float(1000 * 10 ** rng.uniform(-1.5, 0.5))
+    end = float(1000 * 10 ** rng.uniform(-1.5, 2))
     system = System(dict.fromkeys(names), edges, votes)
     given = {
         "RepairableRBD.point_unavailability": (
