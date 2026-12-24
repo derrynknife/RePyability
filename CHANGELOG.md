@@ -855,6 +855,11 @@ release between minors that only adds (0.19.1).
   converted to the life's unit share one cycle. A policy's `settings` have
   `improved`, the times its rule was made better, in place of `sweeps`,
   `converged`, `cost_rate_bounds` and `npv_bounds`.
+- **The age from which a rule replaces at an opportunity** is the one at which
+  keeping the part and replacing it cost the same, read between the steps of
+  the grid. It was the first step past it, so that a part just old enough was
+  kept, up to 0.6% dearer for one stop on a date of its own: the guide's annual
+  shut replaces from 87.96 days, not 88.375.
 - What a `UnitPlan` refuses names methods that a plan can reach
   (`diagram().availability()`, `diagram().cost()`), and `npv_distribution`'s
   refusal no longer says that `expected_npv` takes every plan it refuses. The
