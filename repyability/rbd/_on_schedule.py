@@ -219,13 +219,24 @@ class Late:
             starts.append(table.bends[0] + late[0])
             off = np.add.outer(table.bends[0] + mean, spread * _AROUND)
             around.append(off.ravel())
-            wide = width > _AS_ONE * table.end[0]
+            as_one = _AS_ONE * table.end[0]
+            wide = width > as_one
             each = np.zeros(len(width) + 2)
             each[1:-1][wide] = chances[wide] / width[wide]
-            edges.append(late)
-            density.append(np.diff(each))
-            once.append(middle[~wide])
-            chance.append(chances[~wide])
+            # (One that is cut short, as those put in before a time are, bends
+            # what follows as it ends too.)
+            last = np.abs(each[1:-1][wide][-1:]) * (late[-1] - late[0])
+            if np.any(last > _CLOSE * np.abs(total)):
+                starts.append(table.bends[0] + late[-1])
+            changes = np.diff(each)
+            edges.append(late[changes != 0.0])
+            density.append(changes[changes != 0.0])
+            # (Of the others, those that are as one together are taken so.)
+            narrow = ~wide & (chances != 0.0)
+            middle, share = middle[narrow], chances[narrow]
+            _, one = np.unique(np.floor(middle / as_one), return_inverse=True)
+            chance.append(np.bincount(one, share))
+            once.append(np.bincount(one, share * middle) / chance[-1])
         jumps = np.minimum(np.concatenate(starts), end)
         bends = np.clip(np.concatenate([jumps, *around]), 0.0, end)
         kept = (np.concatenate(one) for one in (edges, density, once, chance))
@@ -495,12 +506,16 @@ class OnSchedule(NamedTuple):
     ``repairs`` of the first failure of each; how many of those back from one
     are in the maintenance at their age (``under_way``), and how many wait
     after it for one that is not dead on arrival (``waiting``); and their
-    events (``counted``), worked out when they are first asked for."""
+    events (``counted``), worked out when they are first asked for. And what
+    they are worked out from: the ``unit`` put in and the ``first``, up at 0
+    (if one is)."""
 
     repairs: Following
     under_way: Following
     waiting: Following
     counted: Callable[[], Counted]
+    unit: Own
+    first: Optional[Own]
 
 
 def resolved(chain: Any, step: float) -> int:
@@ -542,12 +557,19 @@ def parted(
 
 
 def own(
-    cdf: Callable, splits, due: float, repair: tuple, step: float, end: float
+    cdf: Callable,
+    splits,
+    due: float,
+    repair: tuple,
+    step: float,
+    end: float,
+    known: Optional[Own] = None,
 ) -> Own:
     """The ``Own`` of a unit of life ``cdf`` (quantiles ``splits``) that comes
     to its age at ``due``, and of ``repair`` (its survival function and
     quantiles), to ``end`` at most: from ``unit_curve`` alone, on a grid of
-    ``step`` or less and its early grids, from when it can first fail."""
+    ``step`` or less and its early grids, from when it can first fail. Or what
+    is ``known`` of such a unit already, if that goes as far."""
     from ._point_availability import (
         First,
         _atoms,
@@ -565,6 +587,8 @@ def own(
     assert life.cdf is not None
     due = due - begin
     last = due + min(float(np.max(sf_splits, initial=0.0)), end)
+    if known is not None and known.failed.end[0] >= begin + last:
+        return known
     # ``due`` is on the grid's points or, within its first steps, on those of
     # the early grids that are fine enough beside it.
     steps = float(np.ceil(due / step - 1e-9))
@@ -611,6 +635,77 @@ def own(
     )
 
 
+def from_start(span: Any, number: float, table: Tables) -> tuple:
+    """``number`` times ``table`` from when ``span`` begins (see
+    ``summed``)."""
+    times = ((span.begins, 1.0),)
+    return span.due, times, span.later, number * span.numbers, table
+
+
+def from_0(table: Tables) -> tuple:
+    """``table`` from 0 (see ``summed``)."""
+    from ._point_availability import _Sum
+
+    return 0.0, ((_Sum(0.0), 1.0),), np.zeros(1), np.ones(1), table
+
+
+def summed(starts: list, end: float, since: float = -np.inf) -> Following:
+    """The sum up to ``end`` of a function (``Tables`` of one) from each of
+    ``starts`` (but those known to be at ``since`` or before): ``(due, sums,
+    later, numbers, table)``, so many ``later`` than ``due`` by each of some
+    times, and by a time that varies as ``sums`` say, ``(_Sum, 1.0)`` for its
+    distribution, or one's less another's, ``(_Sum, -1.0)``."""
+    exact: dict = {}
+    spread: dict = {}
+    for due, sums, later, numbers, table in starts:
+        if due + sums[0][0].least > end:
+            continue
+        known, laws = [], []
+        soonest = np.inf
+        for times, sign in sums:
+            atom, late, chances = times.parts()
+            if atom:
+                known.append((times.least, sign * atom))
+            if len(chances):
+                laws.append((times.least + late, sign * chances))
+                # (Later on there is more, beside which it is not.)
+                after = float(np.median(np.diff(late)))
+                if due == 0.0:
+                    first = np.cumsum(chances) > _FIRST
+                    after = min(after, float(late[1:][first][0]))
+                soonest = min(soonest, after)
+        if laws and len(sums) > 1:
+            # (What one sum leaves of another is a function of its own,
+            # so that a small one keeps its digits.)
+            for least, atom in known:
+                laws.append((np.full(2, least), np.array([atom])))
+            known = []
+        for least, atom in known:
+            each = exact.setdefault(id(table), (table, []))[1]
+            each.append(np.array([due + (least + later), numbers * atom]))
+        if laws:
+            each = spread.setdefault(id(table), (table, []))[1]
+            each.append((due + later, numbers, laws, soonest))
+    groups = []
+    for table, each in exact.values():
+        times, numbers = np.concatenate(each, axis=1)
+        order = np.argsort(times, kind="stable")
+        order = order[times[order] > since]
+        if len(order):
+            same = np.zeros(len(order), dtype=int)
+            groups.append((times[order], numbers[order], same, table))
+    for table, each in spread.values():
+        times = np.concatenate([one[0] for one in each])
+        numbers = np.concatenate([one[1] for one in each])
+        which = np.repeat(np.arange(len(each)), [len(one[0]) for one in each])
+        order = np.argsort(times, kind="stable")
+        late = Late(table, [one[2] for one in each])
+        least = np.array([one[3] for one in each])
+        tables = late.tables(least)
+        groups.append((times[order], numbers[order], which[order], tables))
+    return Following(groups)
+
+
 def on_schedule(
     chain: Any,
     follow: int,
@@ -620,6 +715,7 @@ def on_schedule(
     repair: Tuple[Callable, Any],
     step: float,
     end: float,
+    later: Optional[Own] = None,
 ) -> OnSchedule:
     """What follows from the units on schedule up to ``end``, those that
     ``chain`` (a ``ChainDips``) has the maintenance of, each reaching its age
@@ -629,84 +725,20 @@ def on_schedule(
     ``first`` is the life of the unit up at 0 (its CDF and quantiles; None
     for one put in at 0 or later, which is then like those put in after a
     maintenance), and ``new`` theirs. ``repair`` is the time of their
-    repairs, and ``step`` the grid's.
+    repairs, and ``step`` the grid's. ``later`` is what follows from one of
+    them, where that is known (see ``own``).
 
     A unit back from the one failure there has been since 0 comes to its age
     as the units on schedule do that have had as many maintenances before
     them, but later by the time from when the one that failed was put in to
     when it was back. That one may have been any of them (but for the first
     unit, if it was up at 0, whose failure is followed by itself)."""
-    from ._point_availability import _Sum
-
-    def summed(starts: list, since: float = -np.inf) -> Following:
-        """The sum of a function (``Tables`` of one) from each of ``starts``
-        (but those known to be at ``since`` or before): ``(due, sums, later,
-        numbers, table)``, so many ``later`` than ``due`` by each of some
-        times, and by a time that varies as ``sums`` say, ``(_Sum, 1.0)`` for
-        its distribution, or one's less another's, ``(_Sum, -1.0)``."""
-        exact: dict = {}
-        spread: dict = {}
-        for due, sums, later, numbers, table in starts:
-            if due + sums[0][0].least > end:
-                continue
-            known, laws = [], []
-            soonest = np.inf
-            for times, sign in sums:
-                atom, late, chances = times.parts()
-                if atom:
-                    known.append((times.least, sign * atom))
-                if len(chances):
-                    laws.append((times.least + late, sign * chances))
-                    # (Later on there is more, beside which it is not.)
-                    after = float(np.median(np.diff(late)))
-                    if due == 0.0:
-                        first = np.cumsum(chances) > _FIRST
-                        after = min(after, float(late[1:][first][0]))
-                    soonest = min(soonest, after)
-            if laws and len(sums) > 1:
-                # (What one sum leaves of another is a function of its own,
-                # so that a small one keeps its digits.)
-                for least, atom in known:
-                    laws.append((np.full(2, least), np.array([atom])))
-                known = []
-            for least, atom in known:
-                each = exact.setdefault(id(table), (table, []))[1]
-                each.append(np.array([due + (least + later), numbers * atom]))
-            if laws:
-                each = spread.setdefault(id(table), (table, []))[1]
-                each.append((due + later, numbers, laws, soonest))
-        groups = []
-        for table, each in exact.values():
-            times, numbers = np.concatenate(each, axis=1)
-            order = np.argsort(times, kind="stable")
-            order = order[times[order] > since]
-            if len(order):
-                same = np.zeros(len(order), dtype=int)
-                groups.append((times[order], numbers[order], same, table))
-        for table, each in spread.values():
-            times = np.concatenate([one[0] for one in each])
-            numbers = np.concatenate([one[1] for one in each])
-            which = np.repeat(
-                np.arange(len(each)), [len(one[0]) for one in each]
-            )
-            order = np.argsort(times, kind="stable")
-            late = Late(table, [one[2] for one in each])
-            least = np.array([one[3] for one in each])
-            tables = late.tables(least)
-            groups.append((times[order], numbers[order], which[order], tables))
-        return Following(groups)
-
-    def begin(span: Any, number: float, table: Tables) -> tuple:
-        """``number`` times ``table`` from when ``span`` begins."""
-        times = ((span.begins, 1.0),)
-        return span.due, times, span.later, number * span.numbers, table
-
-    unit = own(*new, min(chain.age, end), repair, step, end)
+    unit = own(*new, min(chain.age, end), repair, step, end, later)
     # (Those put in after the last maintenance followed are the grid's.)
     last = follow if follow < chain.count else follow + 1
     after = [chain.put_in_after(n) for n in range(0 if first else -1, last)]
-    failures = [begin(span, span.chance, unit.failed) for span in after]
-    repairs = [begin(span, span.chance, unit.repairing) for span in after]
+    failures = [from_start(span, span.chance, unit.failed) for span in after]
+    repairs = [from_start(span, span.chance, unit.repairing) for span in after]
     # Those back from a failure, and how many of them come to their age as the
     # n-th on schedule does (that failure being any one's before it).
     each = [
@@ -716,25 +748,25 @@ def on_schedule(
         (span, dead, span.chance * (n + (first is None)), unit.back)
         for n, (span, dead) in enumerate(each)
     ]
+    one = None
     if first is not None and chain.first_due > 0.0:
         due = min(chain.first_due, end)
         one = own(*first, due, repair, step, end)
-        at_0 = ((_Sum(0.0), 1.0),), np.zeros(1), np.ones(1)
-        repairs.append((0.0, *at_0, one.repairing))
+        repairs.append(from_0(one.repairing))
         for n, (span, dead) in enumerate(each):
             due = (n + 1) * chain.age
             spans = span._replace(due=due), dead and dead._replace(due=due)
             back.append((*spans, link ** (n + 1), one.back))
     begun, under_way, waiting = [], [], []
     for span, dead, number, table in back:
-        start = begin(span, number, table)
+        start = from_start(span, number, table)
         begun.append(start)
         under_way.append(
             (start[0], (*start[1], (span.ends, -1.0)), *start[2:])
         )
         if dead is None:
             continue
-        start = begin(dead, number, table)
+        start = from_start(dead, number, table)
         if dead.begins is not dead.ends:
             start = start[0], (*start[1], (dead.ends, -1.0)), *start[2:]
         else:
@@ -745,13 +777,14 @@ def on_schedule(
 
     @functools.cache
     def counted() -> Counted:
-        return Counted(
-            summed(begun), summed(failures, -np.inf if first else 0.0)
-        )
+        since = -np.inf if first else 0.0
+        return Counted(summed(begun, end), summed(failures, end, since))
 
     return OnSchedule(
-        summed(repairs),
-        summed(under_way),
-        summed(waiting),
+        summed(repairs, end),
+        summed(under_way, end),
+        summed(waiting, end),
         counted,
+        unit,
+        one,
     )

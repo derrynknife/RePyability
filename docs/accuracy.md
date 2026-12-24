@@ -136,7 +136,24 @@ problems, with a seed each, are part of the test suite.
 
 The check is a sample, and no proof. It cannot try every system in the range,
 so there may still be a miss that no problem has met. The promise covers those
-too.
+too. These are the places where it looks less, as a separate right answer takes
+too long to work out there:
+
+- **Large systems.** Most drawn systems have up to eight parts. Two problems
+  draw 30 to 60, all independent of each other.
+- **Repaired systems of parts that wear out sharply or fail very unevenly.**
+  Each part's life is drawn from the whole range, but in most problems of whole
+  repaired systems the spread of a life is 0.45 to 1, or a mixture of such lives
+  up to 3.
+- **Tasks and repairs that last longer than the time between tasks.** Tasks are
+  drawn up to one interval long, repairs up to three, and tests up to a
+  thirtieth of one.
+- **Far ahead.** Times are drawn up to 100 mean lives for parts, repaired
+  systems and missions, but up to about 30 for slopes and for a part replaced at
+  opportunities, 10 for missions with repairs, 4 for spares with time off, and 3
+  for campaigns.
+- **Dates.** On a calendar, tests are drawn up to five days long, and discount
+  rates between 5% and 20% a year.
 
 ## Is this number wrong?
 

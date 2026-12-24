@@ -919,6 +919,14 @@ release between minors that only adds (0.19.1).
   the age of 783 hours for 24, and upgraded at 807 hours as the first
   replacement ends, a part was given 52.7 hours of planned downtime in 2,000
   where 43.3 is right.
+- **A part guaranteed for a time whose units often fail just after it** has its
+  expected failures right: in 2,000 h, guaranteed for 1,000, a gamma life of
+  shape 0.111 gave 0.8749 for 0.8184, and a Weibull of shape 0.4 0.6330 for
+  0.6321.
+- **Small amounts keep their digits**: a discounted cost by category, component
+  and period is held to its own size (`expected_npv` gave 4.7610e-7 for
+  4.7737e-7 beside costs of thousands), and the failures by period of a part
+  just changed are counted from it (9.983e-13 for 1.0000e-12).
 - **What falls as a window ends is outside it in any unit of time**, in the
   exact methods as in the simulation: `expected_events`, `expected_cost`,
   `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
