@@ -785,8 +785,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   is replaced (taking the replacement's time), an inspection in a repair
   or replacement is not done, and a unit put into service starts at `y0`.
   Started from a state, the unit up at 0 is at its measured level (`y0`
-  if new; `_renewal`'s `level`, `LevelHead.level`), which the first
-  inspection reads from.
+  if new), which `LevelModel._head_levels` takes to the first inspection.
   The level's law between inspections is surpyval's
   (`level_at(..., given_survival=True)`), which the simulation draws by
   its quantile function; the grid of levels takes differences of
