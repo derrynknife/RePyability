@@ -71,8 +71,8 @@ NEVER = Time(np.zeros_like, np.zeros(0), np.ones_like)
 class Replacements(NamedTuple):
     """What a component's replacements follow: its life, its repair time and
     its maintenance time (None for maintenance in no time), its replacement
-    age (``inf`` for none), the mean length of its cycle, and the ``component``
-    itself."""
+    age (``inf`` for none), the mean length of its cycle, the ``component``
+    itself and its ``node``."""
 
     life: Time
     repair: Time
@@ -80,6 +80,7 @@ class Replacements(NamedTuple):
     age: float
     mean_cycle: float
     component: Any
+    node: Any
 
     @property
     def reaches(self) -> float:
@@ -91,7 +92,9 @@ def from_new(model: Replacements, end: float) -> np.ndarray:
     """The chances of 0, 1, 2, ... replacements by ``end`` of a unit put in at
     0."""
     return refined(
-        lambda m: _Unit(model, end, m).from_new(), *_steps(model, end)
+        lambda m: _Unit(model, end, m).from_new(),
+        *_steps(model, end),
+        model.node,
     )
 
 
@@ -108,7 +111,7 @@ def in_a_lead_time(
         size = max(len(used), len(found))
         return np.array([np.pad(x, (0, size - len(x))) for x in (used, found)])
 
-    used, found = refined(on, *_steps(model, lead))
+    used, found = refined(on, *_steps(model, lead), model.node)
     return used, found
 
 

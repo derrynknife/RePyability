@@ -1,6 +1,7 @@
 """The chances of so many replacements, from new and in a lead time in the long
 run, against closed forms: a small one is as close as a large one."""
 
+import warnings
 from math import comb, inf
 
 import mpmath as mp
@@ -9,7 +10,7 @@ import pytest
 import surpyval as surv
 
 from repyability import RepairableRBD
-from repyability.rbd import _renewals, _spares
+from repyability.rbd import _on_dates, _renewals, _spares
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -247,3 +248,30 @@ def test_a_life_that_ends_just_as_the_time_does_is_outside_it(life):
         assert runs["c"].mean == 6.0
     used, found = _renewals.in_a_lead_time(unit(fixed(life)), 7 * life)
     assert (surely(used), surely(found)) == (7, 6)
+
+
+@pytest.mark.parametrize(
+    "policy, module", [("age", _renewals), ("block", _on_dates)]
+)
+def test_a_grid_that_runs_out_says_so(policy, module, monkeypatch):
+    """Failures every two hours or so, repaired in minutes, on a grid that may
+    not be made fine enough for them: it warns, naming the component."""
+    spec = {
+        "reliability": W([2.0, 2.0]),
+        "repairability": E([10.0]),
+        "preventive": {
+            "policy": policy,
+            "interval": 7.0,
+            "duration": E([20.0]),
+        },
+    }
+    rbd = RepairableRBD([("s", "pump"), ("pump", "t")], {"pump": spec})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        close = rbd.spares_demand(100.0)["pump"]
+    for most in ("MOST_STEPS", "MOST_NEW"):
+        if hasattr(module, most):
+            monkeypatch.setattr(module, most, 1)
+    with pytest.warns(UserWarning, match="The spares of 'pump' are counted"):
+        rough = rbd.spares_demand(100.0)["pump"]
+    assert rough.mean == pytest.approx(close.mean, rel=1e-2)
