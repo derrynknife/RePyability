@@ -21,6 +21,9 @@ def dot(a, b) -> float:
 #: one: a week of 40 hours reaches 40 as it ends, however its hours round, and
 #: not as the next one starts.
 ROUNDED = 2.0**-41
+#: Times up to ``t * WITHIN`` are at the instant ``t`` (a time ``t`` is at the
+#: instant of any from ``t / WITHIN`` on).
+WITHIN = 1.0 + ROUNDED
 
 
 def running(steps: np.ndarray) -> np.ndarray:

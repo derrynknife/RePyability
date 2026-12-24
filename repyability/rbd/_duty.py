@@ -16,7 +16,7 @@ from typing import Any, Callable, Union
 import numpy as np
 
 from repyability.utils.checks import number_or_nan
-from repyability.utils.vectors import ROUNDED, running
+from repyability.utils.vectors import ROUNDED, WITHIN, running
 
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
@@ -263,7 +263,7 @@ class PlannedLife(ClockLife):
         time ``D(t)`` rounds to."""
         at = due(float(self.operating(t)))
         found = self.inverse(at)
-        return found if found > t else self.inverse(due(at))
+        return found if found > t * WITHIN else self.inverse(due(at))
 
     def operated_between(self, t0: float, t1: float) -> float:
         """``D(t1) - D(t0)``: the operating time run from ``t0`` to
