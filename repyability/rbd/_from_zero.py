@@ -15,6 +15,7 @@ its functions are the model's own.
 import copy
 import weakref
 from functools import lru_cache
+from inspect import signature
 from typing import Any
 
 import numpy as np
@@ -70,9 +71,9 @@ class _FromZero:
     #: The model's own class.
     _whole: Any = None
 
-    def _before(self, name: str, x: Any, value: float) -> Any:
+    def _before(self, name: str, x: Any, value: float, **how: Any) -> Any:
         """The model's own function ``name``, but ``value`` before 0."""
-        out = getattr(super(), name)(x)
+        out = getattr(super(), name)(x, **how)
         x = np.asarray(x, dtype=float)
         return np.where(x < 0.0, value, out)[()] if np.any(x < 0.0) else out
 
@@ -88,8 +89,12 @@ class _FromZero:
     def hf(self, x):
         return self._before("hf", x, 0.0)
 
-    def df(self, x):
-        return self._before("df", x, 0.0)
+    def df(self, x, continuous=False):
+        # (Only a model with a share f0 takes ``continuous``: it leaves that
+        # share out of the density at 0.)
+        takes = "continuous" in signature(self._whole.df).parameters
+        how = {"continuous": continuous} if takes else {}
+        return self._before("df", x, 0.0, **how)
 
     def qf(self, p):
         return np.maximum(super().qf(p), 0.0)  # type: ignore[misc]

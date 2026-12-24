@@ -26,6 +26,7 @@ from repyability import (
 )
 from repyability.maintenance import optimal_failure_finding_interval
 from repyability.rbd._from_zero import from_zero
+from repyability.rbd._measures import density
 from repyability.rbd._model_utils import model_mean
 from repyability.tests import catalogue
 
@@ -112,6 +113,18 @@ def test_each_kind_of_model_is_cut_at_zero(model):
         NonRepairableRBD.from_dict(rbd.to_dict()).reliabilities["a"],
     ):
         assert model_mean(again) == pytest.approx(mean, rel=1e-7)
+
+
+def test_a_share_dead_on_arrival_is_no_density_at_zero():
+    # Beside a share given (f0), the density at 0 is the life's there.
+    life = from_zero(
+        surv.Weibull.from_params([1000.0, 2.0], gamma=-300.0, f0=0.1)
+    )
+    x = np.array([0.0, 1.0, 500.0])
+    aged = x + 300.0
+    right = 0.9 * 2.0 * aged / 1e6 * np.exp(-((aged / 1000.0) ** 2))
+    np.testing.assert_allclose(density(life, x), right, rtol=1e-12)
+    np.testing.assert_allclose(life.df(x, continuous=True), right, rtol=1e-12)
 
 
 def test_a_model_that_starts_at_zero_is_left_as_it_is():
