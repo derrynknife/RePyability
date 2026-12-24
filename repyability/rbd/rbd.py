@@ -2359,14 +2359,19 @@ class RBD:
             )
 
     def _capacity_arrays(
-        self, arrays: Dict, size: int, own: Optional[Dict] = None
+        self,
+        arrays: Dict,
+        size: int,
+        own: Optional[Dict] = None,
+        failures: Optional[Dict] = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """The exact distribution of the system's capacity (see
         ``capacity.py``), given each node's probability of working as an
         array of length ``size``: the levels, and one row of probabilities
-        per level. ``own`` holds the distributions (levels, and one row per
-        level of ``size`` probabilities) of the nodes whose models give
-        them."""
+        per level. ``failures`` gives each node's probability of failing (one
+        less, by default), so that a small one keeps its digits. ``own``
+        holds the distributions (levels, and one row per level of ``size``
+        probabilities) of the nodes whose models give them."""
         own = own or {}
         self._require_capacity()
         if not self.structure_check["is_valid"]:
@@ -2395,8 +2400,11 @@ class RBD:
                 works = np.ones(size)
             else:
                 works = np.asarray(arrays[name], dtype=float)
+            fails = 1.0 - works
+            if failures is not None and name in arrays:
+                fails = np.asarray(failures[name], dtype=float)
             return _capacity.node_distribution(
-                self.capacity.get(name, np.inf), works, 1.0 - works
+                self.capacity.get(name, np.inf), works, fails
             )
 
         return _capacity.system_distribution(flow, component, size)

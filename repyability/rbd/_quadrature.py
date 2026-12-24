@@ -23,7 +23,16 @@ for a system of tens of components over years, and many times the cost of
 the curves themselves.
 """
 
-from typing import Callable, Dict, Hashable, List, Optional, Tuple
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    Hashable,
+    List,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -175,8 +184,8 @@ def refined(
     edges: np.ndarray,
     finest: np.ndarray,
     limit: int,
-    relative=(),
-    counts=(),
+    relative: Union[bool, Collection[Hashable]] = (),
+    counts: Collection[Hashable] = (),
 ) -> Tuple[np.ndarray, Dict[Hashable, np.ndarray]]:
     """The pieces between ``edges`` (from ``pieces``, with the ``finest``
     grid step in each) halved until ``estimate`` (the integrals of some
@@ -184,13 +193,15 @@ def refined(
     agrees with the sum on its halves, to ``TOLERANCE`` times its length,
     for every key: in the integrand's own units (a probability); or for the
     keys in ``relative`` (an unavailability, which can be far below the 1 an
-    availability is held to) and ``counts`` (expected events), relative to
-    the piece's own integral (or a millionth of their mean over all the
-    pieces, where it is next to 0), and for the ``counts`` only until the
-    piece is that step long. Returns
-    the edges of the pieces kept and the integrals on them, by key: the sums
-    on their halves, the closer. Raise ``TooMany`` if that is more than
-    ``limit`` pieces."""
+    availability is held to; True for all of them) and ``counts`` (expected
+    events), relative to the piece's own integral (or a millionth of their
+    mean over all the pieces, where it is next to 0), and for the ``counts``
+    only until the piece is that step long. Returns the edges of the pieces
+    kept and the integrals on them, by key: the sums on their halves, the
+    closer. Raise ``TooMany`` if that is more than ``limit`` pieces."""
+    everywhere = relative is True
+    if isinstance(relative, bool):
+        relative = ()
     edges = np.asarray(edges, dtype=float)
     if len(edges) < 2:
         return edges, {}
@@ -225,7 +236,7 @@ def refined(
             halves[key] = (pair[:n], pair[n:])
             together = pair[:n] + pair[n:]
             difference = np.abs(together - whole.get(key, np.zeros(n)))
-            if key in relative or key in counts:
+            if everywhere or key in relative or key in counts:
                 # Relative to the piece's own integral (to a millionth of
                 # the mean's, where it has next to none), so that a
                 # window's is as close as the whole's.
