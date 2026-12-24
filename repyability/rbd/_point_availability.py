@@ -1468,13 +1468,16 @@ def unit_curve(
         """The unit's curve on one grid."""
         if live is None:
             return _grid_curve(*unit, step, n, **arguments)
-        # (How fast it fails is worked out with the dead ones among them.)
-        given = {**arguments, "rates": True}
+        # How fast it fails is worked out with the dead ones among them: on
+        # early grids of their own, as one dead on arrival may be again within
+        # a step, however late the live ones fail.
+        given = {**arguments, "counts": True, "as_given": True}
+        del given["by_itself"]
         of_live = {
             **arguments,
             **live[1],
             "intensity": intensity
-            or (lambda: _grid_curve(*unit, step, n, **given)),
+            or (lambda: unit_curve(*unit, step, n, **given).intensity),
         }
         return _grid_curve(*live[0], step, n, **of_live)
 

@@ -448,6 +448,7 @@ def compared(unit: _Unit, t: np.ndarray, step: float):
             f"RepairableRBD.expected_events {field}",
             lambda f=field, on=seen: told(f, on),
             value[seen],
+            whole=t[seen] if field.endswith("downtime") else 1.0,
         )
 
 
