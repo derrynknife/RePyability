@@ -12,9 +12,10 @@ not, each to its own digits: neither is ever one less the other, and
 every sum is of positive terms. So:
 
 - a table keeps the log of the odds that it has happened, which holds the
-  digits of a small chance on either side, and the chance that it happens
-  at 0 (units dead on arrival) apart from them, so that a small chance of
-  its happening just after 0 keeps its digits too;
+  digits of a small chance on either side;
+- what happens at 0 (units dead on arrival) is kept, and worked out, apart
+  from what happens after it, so that a small chance of its happening just
+  after 0 keeps its digits too;
 - it keeps them against the log of the time since the last *break* (0, an
   offset, a fixed life, a sum of them), less that of the share of the time
   left to the next, in which a chance that rises as any power of the time,
@@ -34,14 +35,14 @@ range was left out), or one worked out from such a table.
 """
 
 import weakref
-from typing import Any, Callable, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 from scipy.special import expit
 
 from ._block_replacement import _values
 from ._mean_lifetime import _G7_W, _GK_W, _GK_X, model_breaks
-from ._model_utils import failure_time_scale, never_fails
+from ._model_utils import failure_time_scale, has_none_of, never_fails
 
 #: The degree of a cell's polynomial, and the points it goes through, of
 #: [-1, 1] (Chebyshev's, both ends among them).
@@ -118,9 +119,10 @@ class Tabulated:
     Parameters
     ----------
     chances : callable
-        For an array of times, the chances that it has happened by each
-        (at the instant of a jump, just after it) and that it happens
-        later, which add up to ``ever``. Only their ratio is kept.
+        For an array of times, the chances that it happens at 0, that it
+        happens after that by each (at the instant of a jump, just after
+        it), and that it happens later (:func:`apart`). They add up to
+        ``ever``, and only their ratios are kept.
     breaks : array_like
         The times at which its distribution may jump or bend: the first is
         the earliest at which it may happen.
@@ -129,8 +131,8 @@ class Tabulated:
     ever : float, optional
         The chance that it ever does, by default 1.
     least : tuple of float, optional
-        How far off each of ``chances`` may be, absolutely, by default 0:
-        a smaller one is taken as this.
+        How far off the last two of ``chances`` may be, absolutely, by
+        default 0: a smaller one is taken as this.
     settled : bool, optional
         Whether what ``chances`` rests on has settled, by default True. If
         not, the table takes a tenth of the cells: it cannot come to agree.
@@ -141,9 +143,8 @@ class Tabulated:
         The breaks, and the ends of the cells (the breaks among them).
     jumps, where : numpy.ndarray
         The chances of its happening at each of the instants ``where``.
-    rounding : float
-        How small a chance of its happening after 0 is not to be told beside
-        that of its happening at 0.
+    now : float
+        The chance of its happening at 0.
     settled : bool
         Whether every cell came to agree with what is worked out, and the
         two chances add up.
@@ -160,12 +161,9 @@ class Tabulated:
         settled: bool = True,
     ):
         self.ever, self.least, self.settled = ever, least, settled
-        dead, alive = (float(chance[0]) for chance in chances(np.zeros(1)))
-        self._at_once = dead / max(dead + alive, _NOTHING)
-        # A chance is known to its last digit, times the hazard that it is
-        # the exponential of (a Normal life's, of ending before 0).
-        self.rounding = _EPS * dead * (1.0 - np.log(max(dead, _NOTHING)))
-        least = (least[0] + self.rounding, least[1])
+        now, _, later = (float(chance[0]) for chance in chances(np.zeros(1)))
+        self._at_once = now / max(now + later, _NOTHING)
+        self.now = ever * self._at_once
         told = LEAST + 2.0 * np.array(least)
 
         def worked_out(cells):
@@ -176,13 +174,13 @@ class Tabulated:
             a, b, left, bend, _ = (row[:, None] for row in cells)
             since = _since((a + b + (b - a) * _POINTS) / 2.0, bend)
             t = left + since
-            both = np.reshape(chances(t.ravel()), (2, *t.shape))
-            left_out = np.abs(both.sum(axis=0) - ever)
+            parts = np.reshape(chances(t.ravel()), (3, *t.shape))
+            left_out = np.abs(parts.sum(axis=0) - ever)
             if np.any(left_out > _ADDS_UP * ever + told.sum()):
                 self.settled = False
             by, later = (
-                np.maximum(chance - before, small + _NOTHING)
-                for chance, before, small in zip(both, (dead, 0.0), least)
+                np.maximum(chance, small + _NOTHING)
+                for chance, small in zip(parts[1:], least)
             )
             odds = np.log(by) - np.log(later)
             # Where nothing is left that can be told a cell is flat.
@@ -299,13 +297,11 @@ class Tabulated:
 
     def chances(self, odds) -> np.ndarray:
         """The chances that log-odds as they are kept stand for, if it ever
-        happens: that it has, and that it has not (a row each)."""
-        out = (1.0 - self._at_once) * _chances(odds)
-        out[0] += self._at_once
-        return out
+        happens: that it has since 0, and that it has not (a row each)."""
+        return (1.0 - self._at_once) * _chances(odds)
 
     def at(self, t) -> np.ndarray:
-        """The chances that it has happened by ``t``, and that it happens
+        """The chances that it happens after 0 by ``t``, and that it happens
         later, if it ever does."""
         t = np.asarray(t, dtype=float)
         within = np.minimum(t, self.times[-1]).reshape(-1, 1)
@@ -314,9 +310,16 @@ class Tabulated:
         none = np.reshape([0.0, 1.0], (2,) + (1,) * t.ndim)
         return np.where(t < self._starts[0], none, out)
 
+    def parts(self, t) -> np.ndarray:
+        """The chances that it happens at 0, that it does after that by
+        ``t``, and that it happens later (a row each)."""
+        now = np.where(np.asarray(t) >= 0.0, self.now, 0.0)
+        return np.concatenate((now[None], self.ever * self.at(t)))
+
     def by(self, t) -> np.ndarray:
         """The chance that it has happened by ``t``."""
-        return self.ever * self.at(t)[0]
+        now, since, _ = self.parts(t)
+        return now + since
 
     def later(self, t) -> np.ndarray:
         """The chance that it happens, later than ``t``."""
@@ -365,6 +368,27 @@ def _first_cells(breaks, low, high) -> np.ndarray:
     return np.stack([x.ravel() for x in np.broadcast_arrays(*rows)])
 
 
+def apart(
+    chances: Callable, after: Optional[Callable] = None
+) -> Tuple[Callable, float]:
+    """The ``chances`` that something has happened by a time, and that it
+    happens later, as a :class:`Tabulated` takes them, and how far off that
+    of its happening after 0 is: nothing, given what works it out (``after``).
+    As a difference it is known to the last digit of the chance that it
+    happens at 0, times the hazard that this is the exponential of (a Normal
+    life's, of ending before 0)."""
+    now = float(chances(np.zeros(1))[0][0])
+
+    def parts(t):
+        by, later = chances(t)
+        since = by - now if after is None else after(t)
+        return np.stack((np.full_like(by, now), since, later))
+
+    if after is not None:
+        return parts, 0.0
+    return parts, _EPS * now * (1.0 - np.log(max(now, _NOTHING)))
+
+
 def _halved(cells) -> np.ndarray:
     """Each of the ``cells`` as its two halves, side by side."""
     a, b, left, bend, opens = cells
@@ -404,6 +428,17 @@ def tabulated_life(model) -> Tabulated:
     return life
 
 
+def _after_0(model) -> Optional[Callable]:
+    """The chance that a surpyval model's life ends by a time but not at 0,
+    to its own digits: its units' that are not dead on arrival. None for a
+    model with none that are, or one that they cannot be told apart in."""
+    if has_none_of(model, ("f0",)) or not has_none_of(model, ("hr",)):
+        return None
+    alive = model.with_params(model.params, f0=0.0)
+    share = 1.0 - float(model.f0) / float(model.lfp_p)
+    return lambda t: share * _values(alive.ff, t)
+
+
 def _life(model) -> Tabulated:
     """See ``tabulated_life``."""
     never = never_ends(model)
@@ -418,15 +453,16 @@ def _life(model) -> Tabulated:
         fails = _values(ff, t) if callable(ff) else 1.0 - works
         return fails, works - never
 
+    parts, off = apart(chances, _after_0(model))
     scale = failure_time_scale(model)
     scale = scale if 0.0 < scale < np.inf else 1.0
     return Tabulated(
-        chances,
+        parts,
         np.append(0.0, model_breaks(model)),
         scale * np.exp(-600.0),
         scale * np.exp(600.0),
         1.0 - never,
-        (0.0 if callable(ff) else _EPS, _EPS if never > 0.0 else 0.0),
+        (off if callable(ff) else off + _EPS, _EPS if never > 0.0 else 0.0),
     )
 
 
@@ -441,10 +477,10 @@ def over(
 ) -> np.ndarray:
     """The integrals over the times ``u`` in ``(low, high]`` at which
     ``first`` happens of the chances that ``second`` has happened by the
-    time ``at + rate * u``, and that it happens later: a row each, and a
-    column for each of ``low``, ``high`` and ``at``. What happens at given
-    instants is a sum, and what happens between them is worked out to within
-    ``_AGREE`` of itself, however small it is beside that sum.
+    time ``at + rate * u``, but not at 0, and that it happens later: a row
+    each, and a column for each of ``low``, ``high`` and ``at``. What happens
+    at given instants is a sum, and what happens between them is worked out
+    to within ``_AGREE`` of itself, however small it is beside that sum.
 
     Parameters
     ----------
@@ -465,9 +501,11 @@ def over(
         ]
         return np.concatenate(parts, axis=1)
     if rate == 0.0:
-        start, end = first.at(low), first.at(high)
-        chance = np.where(end[0] < 0.5, end[0] - start[0], start[1] - end[1])
-        return first.ever * chance * second.ever * second.at(at)
+        by, later = first.by(high), first.later(low)
+        chance = np.where(
+            by < 0.5, by - first.by(low), later - first.later(high)
+        )
+        return chance * second.ever * second.at(at)
     # What happens at an instant (from when a time is read as it).
     since = first._read_from
     then = (since > low[:, None]) & (since <= high[:, None])

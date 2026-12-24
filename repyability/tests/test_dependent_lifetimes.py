@@ -585,6 +585,17 @@ def test_how_fast_it_fails_just_after_it_may_fail_at_once():
     assert StandbyModel([PUMP] * 2).df(0.0) == 0.0
 
 
+def test_how_fast_it_fails_however_little_it_has_since_it_might_at_once():
+    # Half the units that run first are dead on arrival, and the rest last
+    # for ages. The spares run from 0, one of two or two of four, and fail
+    # by 0.3 with probability 3e-13: beside what failed at 0 that is lost.
+    lasting, spare = W([1e6, 3.0], f0=0.5), LN([6.0, 1.0])
+    x = np.array([0.3, 1.0, 3.0])
+    for units, k in (([lasting, spare], 1), ([lasting] * 2 + [spare] * 2, 2)):
+        rate = StandbyModel(units, k=k).df(x)
+        np.testing.assert_allclose(rate, 0.5 * spare.df(x), rtol=5e-5)
+
+
 def test_what_may_fail_at_one_given_instant_has_no_density():
     # Fixed lives: beside a pump, two in turn, and one whose spare may not
     # be switched in. A step function's lives are the same.
