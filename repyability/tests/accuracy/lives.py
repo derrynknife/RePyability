@@ -548,6 +548,7 @@ def replacements(
     every=None,
     unit=None,
     due=None,
+    agree=1e-6,
 ) -> tuple:
     """The expected number of failures up to ``until`` of a part replaced
     in no time whenever it fails and at the age ``every``, and of those
@@ -555,7 +556,7 @@ def replacements(
     the one in now is ``age`` old and working, or put in now if that is 0,
     and replaced after ``due`` more where that is not when it is ``every``
     old. ``until``, ``every`` and ``due`` (or ``every - age``) are whole
-    numbers of ``unit``s. Good to about 1e-6.
+    numbers of ``unit``s. Good to about ``agree``.
 
     A share dead on arrival is replaced at once, by a unit that may be
     dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
@@ -572,7 +573,7 @@ def replacements(
         inside = (now * numbers)[:, 1:] + (now * numbers)[:, :-1]
         return now[-1] * numbers[:, -1] + rate * part.step / 2 * inside.sum(1)
 
-    failures, planned = halved(work, each)
+    failures, planned = halved(work, each, agree)
     more = (failures + planned + (not age)) * dead / (1 - dead)
     return float(failures + more), float(planned)
 
