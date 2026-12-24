@@ -65,7 +65,6 @@ import numpy as np
 
 from repyability.rbd import _lagged
 from repyability.rbd import _point_availability as _grid
-from repyability.rbd import _standby_both
 from repyability.rbd._model_utils import never_fails
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.rbd._standby_cycle import (
@@ -75,7 +74,10 @@ from repyability.rbd._standby_cycle import (
     Waits,
     _values,
     in_repair,
+    mean_time,
+    switched,
     total,
+    unswitched,
 )
 from repyability.utils.wrappers import outside_level
 
@@ -246,10 +248,13 @@ def _summed(cells: _Cells, starts: np.ndarray, h: float) -> np.ndarray:
 class _Later:
     """What the later starts of a cycle add: ``read`` gives the probability
     that the pair is down after one, and its failures by then. Whether they
-    are ``over`` by the end."""
+    are ``over`` by the end, and then their ``last`` failures and all their
+    ``downtime``."""
 
     def __init__(self, read: _lagged.Read, over: bool):
         self.read, self.over = read, over
+        self.last = float(read.last[1])
+        self.downtime = float(read.integral()[0])
 
     def at(self, x: np.ndarray) -> np.ndarray:
         """Both at each time ``x``."""
@@ -385,22 +390,41 @@ class BothPair(Pair):
         return first + self.later.at(x)[0]
 
     def long_run(self) -> Optional[StandbyLongRun]:
-        """The pair's long-run values (``_standby_both``), which it settles
-        at; None where a cycle may last past ``horizon``, before which it
-        does not settle, or where they are refused."""
+        """The pair's long-run values, from its cycle (see
+        ``_standby_both``, whose own are closer); None where a cycle may last
+        past ``horizon``."""
         if never_fails(self.life) > 0.0:
             return StandbyLongRun(1.0, 0.0, 0.0, 0.0)
-        late = _values(self.repair, [1.0 - self.unit.rest], "qf")[0]
-        if self.switching > 0.0 and (
-            late > self.horizon or not self.later.over
-        ):
+        if self.switching <= 0.0:
+            return unswitched(self.life, self.repair)
+        late, soon = _values(self.repair, [1.0 - self.unit.rest, SOON], "qf")
+        if late > self.horizon or not self.later.over:
             return None
-        try:
-            return _standby_both.long_run(
-                self.life, self.repair, self.switching
-            )
-        except NotImplementedError:
-            return None
+        t = np.geomspace(max(soon, 1e-15 * late), late, _lagged.TABLE)
+        t = np.append(0.0, t)
+
+        def fails(x):  # in a first start, by parts
+            return self.unit.failures(x) * _values(self.repair, x, "df")
+
+        def down(x):
+            return self.unit.down(x) * _values(self.repair, x, "sf")
+
+        each = [
+            _grid._cell_integrals(f, t, self.splits) for f in (fails, down)
+        ]
+        failures = float(each[0].sum()) + self.later.last
+        hours = float(each[1].sum()) + self.later.downtime
+        # A failure of the pair is a start more; and the cycle ends as a
+        # switch is called on, which may fail.
+        more = (1.0 - self.switching) * switched(self.repair, self.switching)
+        units, hours, failures = more + [1.0 + failures, hours, failures]
+        time = mean_time(self.life) * units + hours
+        return StandbyLongRun(
+            availability=1.0 - hours / time,
+            failure_frequency=failures / time,
+            unit_failure_frequency=units / time,
+            unavailability=hours / time,
+        )
 
     def waits(self, step: float, end: float) -> Tuple[float, float]:
         """Its lives' guaranteed time (see ``_standby_cycle.Pair``): its
