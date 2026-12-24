@@ -464,6 +464,8 @@ def measures(mission: Mission, given: PhasedMission):
             options = (("change", change), ("kind", kind))
             right["differential_importance", options] = moved / moved.sum()
     for (method, options), values in right.items():
+        if not works and ("kind", "success") in options:
+            continue  # a share of nothing
         yield Answer(
             " ".join([SAID + method, *(str(v) for _, v in options)]),
             rows(names, getattr(given, method), **dict(options)),
@@ -974,6 +976,10 @@ def with_spares(rng, most=1):
         for name in (str(n) for n in rng.permutation(diagram.parts)):
             states = ["working", "standby", "guaranteed", "not_needed"]
             state = str(rng.choice(states, p=(0.4, 0.35, 0.1, 0.15)))
+            if state == "guaranteed" and stages[name] > 1:
+                # It ages all the same, which its stages cannot tell of one
+                # that is known not to fail.
+                state = "working"
             rate, more = rates[name], {}
             if most == 1 and rng.random() < 0.2:
                 rate *= 10 ** rng.uniform(-1, 1)
@@ -1197,7 +1203,8 @@ def simulations(rng):
     )
     steps = np.arange(mission.steps + 1)
     gone_on = 1 - mission.failing(mission.at(steps)).sum(0)
-    t, some = steps * mission.step, rng.integers(0, mission.steps + 1, 5)
+    t = np.minimum(steps * mission.step, given.duration)
+    some = rng.integers(0, mission.steps + 1, 5)
     yield fraction(
         SAID + "reliability_over_time",
         lambda: given.reliability_over_time(t[some], **options),
