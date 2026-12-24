@@ -558,6 +558,18 @@ def test_a_unit_kept_in_service_is_worked_out_over_a_horizon(more):
         assert report[name].route == routes.NUMERICAL
 
 
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"preventive": AGE}, {"preventive": BLOCK}],
+    ids=["no task", "age replacement", "block replacement"],
+)
+def test_a_unit_kept_in_service_is_not_followed_from_its_long_run(more):
+    # (It was given its long run after the upgrade, from the start on.)
+    rbd = one(upgrade=upgrade(replace_in_service=False), **more)
+    with pytest.raises(NotImplementedError, match="give its age now"):
+        rbd.point_availability([100.0], state="stationary")
+
+
 def test_a_unit_kept_in_service_with_tests_that_take_time_is_worked_out():
     rbd = one(
         repair="instant",
