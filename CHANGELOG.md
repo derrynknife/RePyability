@@ -938,6 +938,10 @@ release between minors that only adds (0.19.1).
   that often fail at once. With a Weibull life of 1,000 h and shape 12,
   replaced every 1,000 h, and repairs of half an hour, it gives 2.17e-7 at
   2,001 h for 1.50e-7.
+- The probability of being down of a unit replaced at an age soon after its
+  guaranteed life (an offset) is followed on steps that resolve the ages it
+  can fail at: a very small one, that takes several failures in turn, was up
+  to 0.3% off.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.
