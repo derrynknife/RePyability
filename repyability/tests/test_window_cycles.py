@@ -7,6 +7,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.stats import gamma, poisson
 
 from repyability import NonRepairable, NonRepairableRBD
@@ -197,6 +198,41 @@ def test_a_window_nearly_as_long_as_the_time_before_it():
     right = poisson.pmf(np.arange(len(P)), 0.002 * (1094.636 - 535.268))
     assert P[:, 0] == pytest.approx(right, abs=1e-5)
     assert P.sum() == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("stages", [0.12, 0.3, 0.5])
+def test_a_window_from_between_two_replacements_to_the_second(stages):
+    """New parts replaced 100 hours old, from 150 hours to 200. One planned
+    replacement and no failure in them is of a part put in at a failure since
+    50 hours, a hundred before the replacement. (One that fails a moment after
+    it is put in, as many do, has the next's a moment after the window.) Once
+    36% off, 3.1% and 0.17%."""
+    scale = 1000.0 / stages
+    part = NonRepairable(surv.Gamma.from_params([stages, 1.0 / scale]))
+
+    def alike(put_in):
+        failures = gamma.pdf(put_in, stages * np.arange(1, 400), scale=scale)
+        lasts = gamma.sf([100.0, 100.0 - put_in], stages, scale=scale)
+        return failures.sum() * lasts.prod()
+
+    closing = 100.0 - 10.0 ** -np.arange(-1.0, 8.0)
+    right, _ = quad(alike, 50.0, 100.0, points=closing, limit=500)
+    window = part.counts_by_window([150.0, 200.0], 100.0, resets=True)
+    assert table(window.windows[1])[0, 1] == pytest.approx(right, rel=1e-4)
+
+
+@pytest.mark.parametrize("policy", [{}, {"every": 500.0, "resets": True}])
+@pytest.mark.parametrize("stages", [0.12, 0.3])
+def test_a_window_to_two_guaranteed_lives(stages, policy):
+    """Lives of 100 hours and then a gamma's. No second failure is before 200
+    hours, so that from 150 to 200 there is one if the first is then. Once 15%
+    off, and 0.03%."""
+    scale = 1000.0 / stages
+    life = surv.Gamma.from_params([stages, 1.0 / scale], gamma=100.0)
+    windows = NonRepairable(life).counts_by_window([150.0, 200.0], **policy)
+    one = np.diff(gamma.cdf([50.0, 100.0], stages, scale=scale))
+    given = windows.windows[1].failure_probabilities
+    assert given == pytest.approx(np.append(1.0 - one, one), rel=1e-9)
 
 
 @pytest.mark.parametrize("shape", [0.4, 0.5, 1.0, 3.0])
