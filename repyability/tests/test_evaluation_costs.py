@@ -754,3 +754,28 @@ def test_a_life_that_is_not_steep_keeps_its_steps():
     assert (
         0.0 < _curves._steep_scale(slow) / 16.0 < _curves._up_scale(slow, None)
     )
+
+
+def test_reading_before_each_point_takes_its_rows_in_turn(monkeypatch):
+    # Of the starts of a standby pair's cycle, a row for each of hundreds of
+    # cells at hundreds of thousands of times, a score of copies at once
+    # took all the memory. The same values, to the last bit, however many
+    # rows are read at once.
+    from repyability.rbd import _lagged
+
+    rng = np.random.default_rng(5)
+    ends = np.append(0.0, np.geomspace(0.02, 9.0, 40))
+    values = np.cumsum(rng.random((40, 801)), axis=1)
+    whole = _lagged.While(values, ends, 0.01)
+    rows = []
+    read = _lagged._before
+    monkeypatch.setattr(
+        _lagged,
+        "_before",
+        lambda some, *args: rows.append(len(some)) or read(some, *args),
+    )
+    monkeypatch.setattr(_lagged, "TOGETHER", 3 * 801)
+    parts = _lagged.While(values, ends, 0.01)
+    assert max(rows) == 3
+    np.testing.assert_array_equal(parts.over, whole.over)
+    np.testing.assert_array_equal(parts.adds(ends), whole.adds(ends))
