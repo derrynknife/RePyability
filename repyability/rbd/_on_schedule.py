@@ -699,8 +699,8 @@ def summed(
                 # (Later on there is more, beside which it is not.)
                 after = float(np.median(np.diff(late)))
                 if due == 0.0:
-                    first = np.cumsum(chances) > _FIRST
-                    after = min(after, float(late[1:][first][0]))
+                    first = late[1:][np.cumsum(chances) > _FIRST]
+                    after = min(after, float(np.min(first, initial=np.inf)))
                 soonest = min(soonest, after)
         if laws and len(sums) > 1:
             # (What one sum leaves of another is a function of its own,
