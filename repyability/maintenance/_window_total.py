@@ -18,16 +18,21 @@ of each part's own amounts, and of the totals after each sum (``_kept``):
   left out (into ``precision``);
 - at most ``_MOST_TOTALS`` of the others are kept as they are. Past that,
   those in one cell of a grid are put together at their mean, weighted by
-  their chances, the cells as fine as leaves no more (``_cut``).
+  their chances, the cells as fine as leaves no more (``_cut``). They are as
+  wide as a share of the amount (and of ``_LITTLE`` of the range, for the
+  least): a percentile is to be right to a share of itself, and the grid
+  spans every amount there is any chance of, far past most of them.
 
-A sum takes every pair of amounts, so where a part has thousands of its own
-they are cut first to as many as make ``_MOST_PAIRS`` pairs with the totals
-so far (1,000 at least).
+A sum takes every pair of amounts, at most ``_MOST_PAIRS``: where the totals
+so far and a part's own make more, the totals are cut to as many as that
+leaves (``_FEWEST`` at least), and then the part's.
 
 ``moved`` is the furthest any total was moved, the steps added up. It is a
 bound, not an estimate: every total is within ``moved`` of the amount kept
 for it, so no percentile is off by more than that, and 0 says that every
-total was kept.
+total was kept. ``share`` is the same as a share of the amount (and the least
+of the range), so a percentile is off by no more than that share of itself:
+more than ``_CLOSE`` is warned of.
 
 The expected cost and the standard deviation are not the kept totals':
 means add, and so do independent parts' variances, so both are the parts'
@@ -35,6 +40,7 @@ own, as are the expected failures and planned replacements.
 """
 
 import math
+import warnings
 from dataclasses import dataclass
 from functools import reduce
 from typing import List, NamedTuple, Optional, Tuple
@@ -53,11 +59,19 @@ from repyability.maintenance._window_cost import (
 )
 from repyability.maintenance._window_outcomes import WindowCosts
 from repyability.rbd.results import _ResultMapping
+from repyability.utils.wrappers import outside_level
 
 #: The most distinct totals kept (see the module's docstring).
-_MOST_TOTALS = 5_000
+_MOST_TOTALS = 50_000
+#: The fewest they are cut to before a sum.
+_FEWEST = 5_000
 #: The most pairs of amounts in one sum (some 80 bytes each at its peak).
 _MOST_PAIRS = 5_000_000
+#: The share of the range below which the cells of a grid grow no finer.
+_LITTLE = 1e-3
+#: A percentile that may be further off than this share of itself, by the
+#: totals put together, is warned of.
+_CLOSE = 1e-3
 
 
 @dataclass
@@ -74,7 +88,7 @@ class TotalCostDistribution(_ResultMapping):
         The window's length.
     costs : numpy.ndarray
         The totals the window can have, cheapest first: every one, or, of
-        more than 5,000, close ones together at their mean (see
+        more than 50,000, close ones together at their mean (see
         ``moved``).
     cost_probabilities : numpy.ndarray
         The chance of each of ``costs``.
@@ -219,30 +233,37 @@ class TotalWindowCosts(_ResultMapping):
 
 class _Spend(NamedTuple):
     """A distribution of cost: the amounts, cheapest first, the chance of
-    each, and the furthest any was moved."""
+    each, and the furthest any was moved, in all and as a share of how far
+    it is above the least (and of ``little``)."""
 
     amounts: np.ndarray
     chances: np.ndarray
     moved: float
+    share: float
+    little: float
 
 
-def _kept(amounts, chances, moved: float = 0.0) -> _Spend:
-    """The amounts, moved by up to ``moved`` before, without the least
+def _kept(amounts, chances, moved=0.0, share=0.0, little=0.0) -> _Spend:
+    """The amounts, moved before as given, without the least
     likely, whose chances are together below ``_TAIL``, and at most
     ``_MOST_TOTALS`` of the others."""
     order = np.argsort(chances, kind="stable")
     few = np.searchsorted(np.cumsum(chances[order]), _TAIL)
     likely = np.sort(order[few:])
-    return _cut(_Spend(amounts[likely], chances[likely], moved), _MOST_TOTALS)
+    spend = _Spend(amounts[likely], chances[likely], moved, share, little)
+    return _cut(spend, _MOST_TOTALS)
 
 
 def _cut(spend: _Spend, most: int) -> _Spend:
     """At most ``most`` amounts: with more, those in one cell of a grid
     together at their mean, the grid as fine as leaves no more."""
-    amounts, chances, moved = spend
+    amounts, chances, moved, share, _ = spend
     if len(amounts) <= most:
         return spend
-    from_least = amounts - amounts[0]
+    above = amounts - amounts[0]
+    little = _LITTLE * above[-1]
+    # (Cells of one width here are each a share of the amount wide.)
+    from_least = np.log1p(above / little)
     width = from_least[-1] / (most - 1)
     cells = finer = np.zeros(1, dtype=int)
     while len(finer) <= most:
@@ -254,18 +275,31 @@ def _cut(spend: _Spend, most: int) -> _Spend:
     together = np.add.reduceat(chances, cells)
     means = np.add.reduceat(chances * amounts, cells) / together
     members = np.diff(np.append(cells, len(amounts)))
-    furthest = np.abs(amounts - np.repeat(means, members)).max()
-    return _Spend(means, together, moved + float(furthest))
+    by = np.abs(amounts - np.repeat(means, members))
+    return _Spend(
+        means,
+        together,
+        moved + float(by.max()),
+        share + float((by / (above + little)).max()),
+        max(spend.little, little),
+    )
 
 
 def _plus(a: _Spend, b: _Spend) -> _Spend:
     """What two independent parts cost together."""
+    a = _cut(a, max(_MOST_PAIRS // len(b.amounts), _FEWEST))
     b = _cut(b, _MOST_PAIRS // len(a.amounts))
     amounts, chances = _merged(
         np.add.outer(a.amounts, b.amounts).ravel(),
         np.multiply.outer(a.chances, b.chances).ravel(),
     )
-    return _kept(amounts, chances, a.moved + b.moved)
+    return _kept(
+        amounts,
+        chances,
+        a.moved + b.moved,
+        a.share + b.share,
+        max(a.little, b.little),
+    )
 
 
 def _total(
@@ -274,7 +308,17 @@ def _total(
     """The parts' costs in one window, added up."""
     spends = [_kept(d.costs, d.cost_probabilities) for d in found]
     spends.sort(key=lambda spend: len(spend.amounts))
-    costs, chances, moved = reduce(_plus, spends)
+    costs, chances, moved, share, _ = reduce(_plus, spends)
+    if share > _CLOSE:
+        warnings.warn(
+            f"Over the window of {found[0].window:g} from {found[0].start:g} "
+            f"the parts' costs make more totals than the {_MOST_TOTALS:,} "
+            f"kept, and a percentile may be up to {share:.2%} off (moved "
+            "says how far any total was put from its own). Round the parts' "
+            "prices to a common step, or add up fewer parts, for the exact "
+            "ones.",
+            stacklevel=outside_level(),
+        )
     errors = [d.standard_error for d in found if d.standard_error is not None]
     precisions = [d.precision for d in found if d.precision is not None]
     precision = None
@@ -317,12 +361,13 @@ def total_cost_by_window(
     in each window and over the whole span, planned replacements and
     failures alike.
 
-    Every total the parts can make is kept, up to 5,000 of them in a
-    window (fewer where two parts each have thousands of amounts of their
-    own). A dozen parts can make more, unless their prices have a large
-    step in common: those that lie closest together are then put at their
+    Every total the parts can make is kept, up to 50,000 of them in a
+    window (fewer where a part has hundreds of amounts of its own). A dozen
+    parts can make more, unless their prices have a large step in common:
+    those that lie closest together are then put at their
     mean, and ``moved`` is the furthest any was moved, so that no
-    percentile is off by more. How it is worked out: the
+    percentile is off by more; one that may be 0.1% off or more is warned
+    of. How it is worked out: the
     [maintenance guide](../guide/maintenance.md).
 
     Parameters

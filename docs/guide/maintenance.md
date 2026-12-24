@@ -1175,15 +1175,14 @@ is 9,010, as not every part has a bad year at once. (It can go the other
 way: over a month each part may be unlikely to fail, while one of them
 failing is not so unlikely.)
 
-Every total the parts can make is kept with its chance, up to 5,000 of them
-in a window (fewer where two parts each have thousands of amounts of their
-own). The larger the step the prices have in common, the fewer there are: a
-dozen parts priced in hundreds make 1,600 or so in a year. Priced in tens, or
-to the cent, they make more than 5,000, and then those lying closest together
+Every total the parts can make is kept with its chance, up to 50,000 of
+them in a window (fewer where a part has hundreds of amounts of its own). The larger the step the prices have in common, the fewer there are: a
+dozen parts priced in hundreds make 1,600 or so in a year. Priced to the
+cent they can make more than 50,000, and then those lying closest together
 are put at their mean: `moved` is the furthest any total was moved, a bound,
-so no percentile is off by more, and 0 says that every total was kept. For
-the dozen priced to the cent it was under 50 each month and 180 over the
-year, which had a standard deviation of 13,500. The mean and the standard
+so no percentile is off by more, and 0 says that every total was kept. For a
+dozen at odd prices it was 21 over a year that had a standard deviation of
+5,786. A warning says so where a percentile may be 0.1% off. The mean and the standard
 deviation come from the parts' own, whatever was moved. A part that was
 simulated makes the total's `method` `"simulated"`: its chances are estimates
 and so are the total's, which then has no `precision`, and a
