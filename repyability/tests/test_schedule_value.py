@@ -266,9 +266,12 @@ def test_a_part_dead_on_arrival_fails_the_day_it_is_put_in():
     ):
         np.testing.assert_allclose(given, right, rtol=1e-12, atol=1e-12)
 
+    # (Of the parts that work, some 1e-21 fail in the two weeks.)
     alone = failures_by_period(part, plant, age=0.0, **asked)
-    np.testing.assert_allclose(alone.expected_failures, dead * first)
-    np.testing.assert_allclose(alone.expected_npv, each * first)
+    np.testing.assert_allclose(
+        alone.expected_failures, dead * first, atol=1e-15
+    )
+    np.testing.assert_allclose(alone.expected_npv, each * first, atol=1e-15)
     np.testing.assert_allclose(alone.probability, 0.3)
 
 

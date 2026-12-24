@@ -38,6 +38,9 @@ TOLERANCE = 1e-3
 #: that.
 SMALLEST = 1e-12
 
+#: The same for a chance of being up, which is one less that of being down.
+SMALLEST_UP = 1e-9
+
 #: A simulated result is within this many of its own standard errors.
 STANDARD_ERRORS = 5.0
 
@@ -110,6 +113,13 @@ class Answer:
         """The analysis, without the field."""
         return self.result.partition(" ")[0]
 
+    @property
+    def least(self) -> float:
+        """The size that a smaller right answer is held to."""
+        if self.method.endswith("_availability"):
+            return SMALLEST_UP
+        return SMALLEST * self.whole
+
     def check(self) -> "Check":
         """Asks for the result and sets it against the right answer. (What
         numpy and SciPy say of their own arithmetic, an overflow, say, is no
@@ -163,7 +173,7 @@ class Check:
             size = np.asarray(self.standard_error, float)
         with np.errstate(invalid="ignore", divide="ignore"):
             apart = np.where(given == right, 0.0, np.abs(given - right))
-            off = apart / np.maximum(size, SMALLEST * self.answer.whole)
+            off = apart / np.maximum(size, self.answer.least)
         return float(np.where(np.isnan(off), np.inf, off).max(initial=0.0))
 
     @property

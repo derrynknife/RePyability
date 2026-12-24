@@ -7,9 +7,9 @@ age away (``_serviced_counts.ServicesAt``).
 event is. On dates that is not enough: one on the last day of a month the
 part does not run that day is at the time on its clock at which the next
 month starts, and it is the month's that its date is in. So each says how
-many of its times come before each edge (``_before``), and what money at
-each is worth (``_factors``), and the calendar's
-(``schedule._on_dates``) say both by date.
+many of its times come before each edge (``_before``), and the calendar's
+(``schedule._on_dates``) say it by date, and what money at each is worth
+(``_worth``).
 """
 
 from dataclasses import dataclass, field
@@ -53,10 +53,10 @@ class AtTimes:
         ``edges``."""
         return np.searchsorted(self.times, edges, side="left")
 
-    def _factors(self, factor: Callable) -> np.ndarray:
-        """The discount factor at each of the times, ``factor`` giving
-        that at a time on the part's clock."""
-        return factor(np.array(self.times))
+    def _worth(self) -> np.ndarray:
+        """What money at each of the times is worth now, where each has a
+        date."""
+        raise NotImplementedError
 
     def _bends(self) -> np.ndarray:
         """When the rate the part fails at changes for what is done, but as

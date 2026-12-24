@@ -632,7 +632,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   methods on `catalogue.campaign_kinds()` (`CAMPAIGN_CALLS`), and a new
   method needs a row in the capability matrix as `Campaign.method`.
   The simulation (`_campaign_runs.py`, `method="simulate"`) draws each
-  place's life given its age (`isf(u R(age))`) and each new unit's
+  place's life given its age and each new unit's (`_sampling.lives_left`)
   from one generator of the seed, in `play`'s order, so a change to that
   order changes seeded results. It keeps nothing on the campaign: the
   same seed draws the same campaigns for each of the three methods, and
@@ -768,13 +768,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   long-run means are that curve's means (three Gauss points between the
   times it bends at, `_within`) and its rate of failing is the curve's
   rate of change, so a change to how the failures are read between the
-  points goes into all three at once. New units' failures on the grid
-  come from `_Restart.failed` alone, for the walk and the exponential
-  chain both (a density linear across each cell against the life's CDF
-  integrated over each cell of ages; exact ages from a fixed time; a
-  finer grid over the first cells from where they start), and the
-  walk's survival at the tests after stands for the same units
-  (`_Survival`'s `spread`): `test_a_weibull_unit_in_its_repair_against_its_series`
+  points goes into all three at once. New units' failures on the grid,
+  and those of them that still work, come from `_Restart.failed` and
+  `_Restart.lasting` alone, for the walk and the exponential chain both
+  (`_Setup.put_in`: a density quadratic across each cell, which keeps its
+  probability, mean and spread, against the life's CDF, or its survival
+  function, integrated over each cell of ages; exact ages from a fixed
+  time; a finer grid over the first cells from where they start), and the
+  walk takes the same units on to the tests after (`_Restart.spread`):
+  `test_a_weibull_unit_in_its_repair_against_its_series`
   and its neighbours check them against a Weibull unit's series written
   out. How long a test and the repair after it take together is worked out
   as itself (`_two_times`, right to 2e-5 of itself in both tails), never
@@ -829,10 +831,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   every public method against the same system drawn without a junction.
 
 - **Identical components share one curve** (`_curves._availability_curves`,
-  `_curves._curve_twin`): a plain unit's curve follows from its life and repair
-  models and its state at 0 alone. Anything new that makes a unit's curve
-  depend on more (a schedule, a group, a coupling) must leave it out in
-  `_curves._plain_unit`, or two units would be given one curve that is only one's:
+  `_curves._curve_twin`): a unit's curve follows from its state at 0 and what
+  `_curves._rests_on` lists, its life and repair models, its schedule, its
+  tests and its upgrade, field by field, so that a new field counts at once.
+  Anything new that makes a unit's curve depend on more (a group, a
+  coupling, a calendar) must leave it out there or in `_curves._plain_unit`,
+  or two units would be given one curve that is only one's:
   `test_identical_components_share_one_curve` checks the shared curves
   against a curve each. The analyses that rebuild a diagram with a lever
   moved or models drawn rest on the same rule: within
@@ -1126,7 +1130,14 @@ and tested against: an offset fit's draws are its case bootstrap's).
   settled is folded into the first period on the side of each event that
   it is on in its own (`_windows._in_the_period`). A value at a time is the
   one just after what happens then: `_windows.at_instants` puts a time a
-  rounding before a date at which a curve may jump at it. So a test that
+  rounding before a date at which a curve may jump at it. It is only ever
+  moved on, never back, as dates are listed by sums of their own, some a
+  rounding before the one that the values go by; and a curve gives as such
+  dates only those that units may end at together (`may_jump`,
+  `_point_availability.ending_together`), not its quantiles. A curve that
+  starts a clock of its own (after an upgrade, or back from a repair) keeps
+  each time on the side of its dates that it is on here (`since_start`):
+  the difference, rounded, may not be. So a test that
   wants the value just before a date asks for `date * (1 - 2**-40)`, not
   for the float before it. `test_event_order.py` checks each in five units
   of time.
@@ -1147,6 +1158,26 @@ and tested against: an offset fit's draws are its case bootstrap's).
   over each cell is integrated against the unit's failures in it
   (`_tested_failures`, in groups with shared causes too). A new kind of date
   in the long run closes in on its own.
+- **A part's own windows say when its replacements fall due in one place**
+  (`maintenance/_window_cost.Due`): how many come before each of the
+  windows' edges, and when. What falls due at an edge is in the window that
+  starts there, unless the part's clock has stood there since before it (it
+  is not run then), which makes it the one that ends there
+  (`_Plan.stood`). The counts from there (`_window_cycles`, a unit under
+  minimal repair, the simulation's `_Within`) take `Due`'s times and edges,
+  and add none of their own.
+- **Spares used in a lead time are followed one replacement after another**,
+  in steps of time and with nothing taken from 1 (`rbd/_durations.py`):
+  units that are replaced as they fail, or at an age, in `_renewals.py`; a
+  fleet's that are block-replaced or tested on the same dates in
+  `_on_dates.py`, where a date's demands come at one instant and the first
+  finds the shelf as it was. A grid that is spent before every chance has
+  settled warns, naming the components (`_durations.refined`). `_spares.py`
+  says which one a component takes.
+- **A value next to nothing at a replacement age may be the grid's own**
+  (`_near_an_age.py`): the units that fail twice in a moment there are put a
+  step too soon or too late, and `point_unavailability` warns where that may
+  be more of the value than the accuracy standard allows.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
   in is worked out for those that work (`working`, `hazard_in`), and the
@@ -1581,6 +1612,16 @@ What remains:
   `SPREAD_LIMITS`, `RISE_LIMIT`). Drop it once the minimum surpyval's
   prediction settles, or warns, on its own. (0.33, 0.34 and its `dev` of 23
   Dec 2026 give the same numbers.)
+- **The density of a degradation process late in life** (SurPyval #2276).
+  surpyval takes the density of a gamma process's life, and of a destructive
+  test's, by a difference of the probability of failing alone, which has no
+  digits left once nearly every unit has failed: from a survival of about
+  1e-12 its density and hazard are 0 (0.0223 an hour is right at 3,000 h for
+  `GammaProcessModel(0.02, 2.0, 10.0)`). `_measures.density` takes those by
+  differences of its own, of whichever of the two is small
+  (`_degradation.density_by_differences`). Drop that function once the
+  minimum surpyval's density keeps its digits. (0.33, 0.34 and its `dev` of
+  23 Dec 2026 give the same numbers.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,

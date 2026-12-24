@@ -606,14 +606,14 @@ def _amounts(
 def _costs(plan: _Plan):
     """What each side (with the task, without it) costs as the part's time
     passes, but for what it costs at instants: in each stretch of it ending
-    at ``ends``."""
+    at ``ends``, whether or not its clock has stood there."""
     each = plan.event_cost
 
-    def with_task(ends: np.ndarray) -> np.ndarray:
+    def with_task(ends: np.ndarray, _=None) -> np.ndarray:
         failed = each * plan.with_events(ends)
         return failed + plan.off_cost * plan.with_off(ends)
 
-    def without(ends: np.ndarray) -> np.ndarray:
+    def without(ends: np.ndarray, _=None) -> np.ndarray:
         return each * plan.without_events(ends)
 
     return with_task, without

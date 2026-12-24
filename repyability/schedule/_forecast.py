@@ -46,7 +46,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
-from repyability.utils.vectors import just_after
+from repyability.utils.vectors import just_after, just_before
 from repyability.utils.wrappers import outside_level
 
 from . import _discount
@@ -214,72 +214,86 @@ def warn_rough(
 
 def _policy_costs(
     part, plan, age: float, planned: np.ndarray, ends: np.ndarray
-) -> Tuple[Callable[[np.ndarray], np.ndarray], float, ContextManager]:
+) -> Tuple[
+    Callable[[np.ndarray, np.ndarray], np.ndarray], float, ContextManager
+]:
     """What a part of ``age``, on a policy's ``plan``, is expected to cost in
-    each stretch of its time that ends at given times, but for those dead on
-    arrival at the start; and how far that by one of ``ends`` may be out.
-    ``planned`` are the plan's ``planned_times``. The costs' means alone, and
-    not their distributions (``cost_by_window``), as a present value asks for
-    them over hundreds of stretches at once; and within what they are asked
-    for, so that a curve they are read from is worked out once."""
+    each stretch of its time that ends at given times, where the clock has
+    stood or not (``_window_cost.Due``), but for those dead on arrival at the
+    start; and how far that by one of ``ends`` may be out. ``planned`` are the
+    plan's ``planned_times``. The costs' means alone, and not their
+    distributions (``cost_by_window``), as a present value asks for them over
+    hundreds of stretches at once; and within what they are asked for, so
+    that a curve they are read from is worked out once."""
     from repyability import NodeState
     from repyability.maintenance import AgePolicy, UnitPlan
-    from repyability.maintenance._window_cost import AGE, BLOCK
-    from repyability.maintenance._window_cycles import planned_before
+    from repyability.maintenance._window_cost import AGE, CALENDAR, Due
+    from repyability.maintenance._window_outcomes import window_costs
 
-    if plan.policy == AGE:
-        # (Its diagram's curve, at all the times at once.)
-        unit = UnitPlan(
-            part.reliability,
-            "instant",
-            (AgePolicy(plan.every, cost=part.cp),),
-        ).diagram()
-        state = {"unit": NodeState(age=age)} if age else None
+    if plan.policy == CALENDAR:
 
-        def of_unit(times: np.ndarray) -> np.ndarray:
-            by = unit.expected_events(times, state=state)
-            failed, due = by.node_failures["unit"], by.node_preventive["unit"]
-            return np.diff(part.cu * failed + part.cp * due, prepend=0.0)
+        def by_rule(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
+            return window_costs(
+                part,
+                np.append(0.0, times),
+                age=age,
+                calendar=plan.calendar,
+                stood=np.append(False, stood),
+                levels=RANGE_LEVELS,
+            ).mean
 
-        return of_unit, 0.0, unit._sharing_curves()
-    if plan.policy == BLOCK:
-        renewed = Renewed(part, age, planned)
-        first = plan.every - float(plan.since or 0.0)
-        # (Each brings those put in dead before one that works.)
-        each = part.cp + part.cu * renewed.dead
+        return by_rule, 0.0, nullcontext()
 
-        def costs(times: np.ndarray) -> np.ndarray:
-            by = [planned_before(t, first, plan.every) for t in times]
-            due = np.diff(by, prepend=0)
-            return part.cu * renewed.in_each(times) + each * due
+    renewed = Renewed(part, age, planned)
+    # (Each brings those put in dead before one that works.)
+    each = part.cp + part.cu * renewed.dead
+    if plan.policy != AGE:
+
+        def costs(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
+            due = Due.of(plan._replace(stood=stood), times)
+            made = np.diff(due.before, prepend=0)
+            return part.cu * renewed.in_each(due.edges) + each * made
 
         error = part.cu * renewed.error(float(ends[-1]))
         return costs, error, nullcontext()
+    # (Its diagram's curve, at all the times at once.)
+    unit = UnitPlan(
+        part.reliability,
+        "instant",
+        (AgePolicy(plan.every, cost=part.cp),),
+    ).diagram()
+    state = {"unit": NodeState(age=age)} if age else None
 
-    def by_rule(times: np.ndarray) -> np.ndarray:
-        return part.cost_by_window(
-            times, age=age, calendar=plan.calendar, levels=RANGE_LEVELS
-        ).mean
+    def of_unit(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
+        due = Due.of(plan._replace(stood=stood), times)
+        by = unit.expected_events(due.edges, state=state)
+        failed, made = by.node_failures["unit"], by.node_preventive["unit"]
+        cost = part.cu * failed + part.cp * made
+        # A diagram's windows leave out what is due as they end.
+        last = np.append(0.0, due.times)[due.before]
+        then = (due.before > 0) & (last == due.edges)
+        cost[then] += each * renewed.lasted(due.edges[then])
+        return np.diff(cost, prepend=0.0)
 
-    return by_rule, 0.0, nullcontext()
+    return of_unit, 0.0, unit._sharing_curves()
 
 
 def _failed_by(part, plan, age: float, ends: np.ndarray) -> np.ndarray:
     """The chance that a part replaced at an age, or on fixed times, fails at
     least once by each of ``ends``: until it does, its replacements fall on
     dates known from the start, whichever it is."""
-    from repyability.maintenance._window_cost import planned_times
-    from repyability.maintenance._window_cycles import _ONE, planned_before
+    from repyability.maintenance._window_cost import Due
 
-    since = min(age, plan.every) if plan.since is None else plan.since
-    first, every = plan.every - since, plan.every
-    # A replacement that only rounding tells from an end is at it.
-    k = np.maximum(np.rint((ends - first) / every), 0.0)
-    date = first + every * k
-    at = np.where(np.abs(ends - date) <= _ONE * every, date, ends)
-    done = [planned_before(end, first, every) for end in ends]
-    renewed = Renewed(part, age, planned_times(plan, float(ends[-1])))
-    return renewed.failed_by(at, done)
+    due = Due.of(plan, ends)
+    ends = _in_time(due.edges, due.stood)
+    return Renewed(part, age, due.times).failed_by(ends, due.before)
+
+
+def _in_time(ends: np.ndarray, stood: np.ndarray) -> np.ndarray:
+    """The operating times ``ends`` by which what falls at one is in the
+    period that ends there where the clock has ``stood`` at it, and else in
+    the next."""
+    return np.where(stood, ends, just_before(ends))
 
 
 def _as_they_cost(
@@ -308,22 +322,22 @@ def _accrued_npv(
     unit: str,
     discount: float,
     tolerance: float,
-    costs: Callable[[np.ndarray], np.ndarray],
+    costs: Callable[[np.ndarray, np.ndarray], np.ndarray],
     notes: List[str],
     cost_error: float = 0.0,
-    counted: Callable = lambda times, stood: times,
     jumps: np.ndarray = np.array([]),
     bends: np.ndarray = np.array([]),
 ):
     """The present value, in each period and in all, of a part's expected
     cost, which accrues as it runs: ``(by period, total, precision)``.
 
-    ``costs(ends)`` is the expected cost in each of the consecutive windows of
-    operating time ending at ``ends`` (increasing, from 0), so ``C(s)``, the
-    expected cost by the calendar time ``s``, is their sum to the operating
-    time the duty plan has run by ``s`` (as ``counted`` gives it, from that and
-    whether the meter has stood there since before ``s``: see
-    ``_window_cost.past_due``); it may jump at the operating times ``jumps``,
+    ``costs(ends, stood)`` is the expected cost in each of the consecutive
+    windows of operating time ending at ``ends`` (in order, from 0), what
+    falls at an end included where the clock has ``stood`` at it
+    (``_window_cost.Due``). So ``C(s)``, the expected cost by the calendar
+    time ``s``, is their sum to the operating time the duty plan has run by
+    ``s``, where it may stand since before ``s``; it may jump at the operating
+    times ``jumps`` (it stands nowhere that matters where there are none),
     and the rate it rises at change at ``bends``. Its present value is the
     diagram's (``_common._discounted_accrual``), each cost discounted from when
     it is expected to fall, each period's to within ``tolerance`` of itself.
@@ -340,11 +354,13 @@ def _accrued_npv(
     ends = np.asarray(seconds, float) / _YEAR_SECONDS
 
     def run(years: np.ndarray) -> np.ndarray:
-        """The operating time by ``years`` from the start."""
+        """The operating time by ``years`` from the start and, as its
+        imaginary part, whether the clock has stood there (1), which is
+        later than the moment it got to it (0)."""
         # (To the microsecond, a moment's own: the years round it.)
         t = usage._start_s + np.round(years * _YEAR_SECONDS, 6)
         model = np.maximum(usage._since_start(meter, t) / scale, 0.0)
-        return counted(model, usage._stood(meter, t))
+        return model + 1j * (_stood(usage, meter, t) & (jumps.size > 0))
 
     edges = np.append(0.0, ends)
 
@@ -358,9 +374,10 @@ def _accrued_npv(
         )
         where = np.ravel(where)
         begins, at = where[: edges.size], where[edges.size :]
-        cost, moving = np.zeros(knots.size), knots > 0.0
+        cost, moving = np.zeros(knots.size), knots != 0.0
         if moving.any():
-            cost[moving] = costs(knots[moving])
+            by = knots[moving]
+            cost[moving] = costs(by.real, by.imag > 0.0)
         out = np.zeros(at.size)
         for k in np.unique(period):
             its = period == k
@@ -395,6 +412,13 @@ def _accrued_npv(
             "most worked out."
         )
     return by_period, total, precision
+
+
+def _stood(usage: UsageForecast, meter: str, t: np.ndarray) -> np.ndarray:
+    """Whether ``meter`` has stood since the forecast's start or since before
+    each time ``t`` (seconds), so that what fell due at its reading is done:
+    nothing is, as the forecast starts."""
+    return usage._stood(meter, t) & (t > usage._start_s)
 
 
 def _instants(days, clock_: Clock, at) -> List[datetime]:
@@ -920,7 +944,7 @@ def failures_by_period(
     from repyability.maintenance._window_cost import (
         _check_part,
         _plan,
-        past_due,
+        counted,
         planned_times,
     )
     from repyability.maintenance._window_outcomes import window_costs
@@ -933,17 +957,17 @@ def failures_by_period(
         calendar, age = on_a_forecast(calendar, usage, seconds, ends, age)
         timed = _plan(part, every, resets, age, since_renewal, calendar)
 
-    def counted(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
-        """The windows' ends for periods that end at operating ``times``
-        (see ``past_due``)."""
-        return times if timed is None else past_due(timed, times, stood)
-
-    edges = counted(ends, usage._stood(meter, usage._start_s + seconds))
-    # cost_by_window takes increasing windows: a period with no operating
-    # time (a week the plant is shut) has nothing in it, but for what falls
-    # due as it starts.
-    asked = np.diff(edges, prepend=0.0) > 0.0
-    total_end = float(edges[-1]) if n else 0.0
+    # What falls due as the clock stops is done then, in the period it stops
+    # in; as one ends with the clock running, it is the next's.
+    stood = _stood(usage, meter, usage._start_s + seconds)
+    if does is not None:
+        stood[:] = False  # (the task's dates say which each of its is in)
+    # A period with no operating time (a week the plant is shut) has nothing
+    # in it, but for what falls due as it starts.
+    then = stood & ~np.append(False, stood[:-1])
+    runs_in = (operating > 0.0) | then
+    asked = runs_in.copy()
+    total_end = float(ends[-1]) if n else 0.0
     expected = np.zeros(n)
     planned = cost = low = high = in_period = dated = None
     ranges: Dict[str, np.ndarray] = {}
@@ -967,7 +991,7 @@ def failures_by_period(
         asked[:] = True
         windows = window_costs(
             part,
-            np.r_[0.0, edges],
+            np.r_[0.0, ends],
             every,
             resets=resets,
             age=age,
@@ -989,16 +1013,17 @@ def failures_by_period(
             + " is worked out on a grid, to within "
             f"{windows.precision:.2g}."
         )
-    elif total_end > 0.0:
+    elif total_end > 0.0 or (timed is not None and runs_in.any()):
         try:
             windows = window_costs(
                 part,
-                np.r_[0.0, edges[asked]],
+                np.r_[0.0, ends[asked]],
                 every,
                 resets=resets,
                 age=age,
                 since_renewal=since_renewal,
                 calendar=calendar,
+                stood=np.r_[False, stood[asked]],
                 levels=RANGE_LEVELS,
             )
         except (ValueError, NotImplementedError) as error:
@@ -1052,7 +1077,7 @@ def failures_by_period(
     else:
         policy, method, unplanned = "run to failure", "exact", True
     if policy == "run to failure":
-        by = np.r_[ends, total_end]
+        by = np.append(_in_time(ends, stood), total_end)
         if age == 0.0:
             # A new part dead on arrival fails as the forecast starts,
             # whenever the plant first runs.
@@ -1077,22 +1102,21 @@ def failures_by_period(
     else:
         # The chance of a failure by each period's end, under the policy:
         # cost_distribution over each span from the start.
-        probability = np.full(n, dead / (1.0 + dead))
-        dates = timed is not None and math.isfinite(timed.every)
-        if dates:
-            probability = _failed_by(part, timed, age, edges)
-        for i in range(0 if dates else n):
-            if ends[i] > 0.0:
-                # (With what falls due as the clock stops in the period.)
-                spread = part.cost_distribution(
-                    float(edges[i]),
-                    every,
-                    resets=resets,
-                    age=age,
-                    since_renewal=since_renewal,
-                    calendar=calendar,
+        assert timed is not None
+        if math.isfinite(timed.every):
+            probability = _failed_by(
+                part, timed._replace(stood=stood), age, ends
+            )
+        else:
+            probability = np.zeros(n)
+            for i in range(n):
+                ((by_then,),) = counted(
+                    part,
+                    [timed._replace(stood=np.array([False, stood[i]]))],
+                    np.array([0.0, ends[i]]),
+                    False,
                 )
-                probability[i] = _some(spread.failure_probabilities)
+                probability[i] = _some(by_then.P.sum(axis=1))
         total["probability"] = float(probability[-1]) if n else 0.0
     if meter == "hours":
         notes.append(
@@ -1125,25 +1149,25 @@ def failures_by_period(
             # distributions only repeat, at many times the work).
             cost_error, jumps = 0.0, np.array([])
             one_curve: ContextManager = nullcontext()
-            costs: Callable[[np.ndarray], np.ndarray]
+            costs: Callable[[np.ndarray, np.ndarray], np.ndarray]
             if dated is not None:
                 # The failures accrue as the part runs; the task's
                 # replacements are at its dates, added below.
                 with_task = dated.expected(part, age, total_end)
 
-                def costs(ends: np.ndarray) -> np.ndarray:
+                def costs(ends: np.ndarray, _) -> np.ndarray:
                     return part.cu * with_task.in_each(ends)
 
             elif timed is not None:
-                jumps = planned_times(timed, total_end)
+                jumps = planned_times(timed, total_end, bool(stood[-1]))
                 costs, cost_error, one_curve = _policy_costs(
-                    part, timed, working, jumps, edges[asked]
+                    part, timed, working, jumps, ends
                 )
 
             else:
                 alone = Renewed(part, age, np.array([]))
 
-                def costs(ends: np.ndarray) -> np.ndarray:
+                def costs(ends: np.ndarray, _) -> np.ndarray:
                     return part.cu * alone.in_each(ends)
 
                 # The counts are linear between their grid's points: how
@@ -1163,16 +1187,14 @@ def failures_by_period(
                     costs,
                     notes,
                     cost_error,
-                    counted,
                     jumps,
                     np.array([]) if dated is None else dated._bends(),
                 )
                 if timed is not None:
                     own = np.array(cost, float)
                     own[0] -= part.cu * at_start
-                    moves = np.diff(edges, prepend=0.0) > 0.0
                     accrues = np.zeros(n)
-                    accrues[moves] = costs(edges[moves])
+                    accrues[runs_in] = costs(ends[runs_in], stood[runs_in])
                     expected_npv = _as_they_cost(
                         own, accrues, expected_npv, seconds, discount
                     )
@@ -1222,11 +1244,13 @@ def failures_by_period(
 
             worth, counts = _discounted_runs(
                 part,
-                timed or _plan(part, None, None, age, None, at=dated),
+                (
+                    timed or _plan(part, None, None, age, None, at=dated)
+                )._replace(stood=np.r_[False, stood[asked]]),
                 usage,
                 meter,
                 unit,
-                np.r_[0.0, edges[asked]],
+                np.r_[0.0, ends[asked]],
                 _window_starts(usage, found, asked),
                 discount,
                 runs,
@@ -1352,17 +1376,13 @@ def _discounted_runs(
     base = float(usage._at_s(meter, usage._start_s, left=True))
     rate = _discount.continuous(discount) / _YEAR_SECONDS  # per second
 
-    def factor(y: np.ndarray) -> np.ndarray:
-        y = np.asarray(y, dtype=float)
+    def factor(y: np.ndarray, window: np.ndarray) -> np.ndarray:
+        # (Rounding may put one past the last reading.)
+        y = np.minimum(y, edges[-1])
         at = crossings(knots, values[0], base + y * scale)
-        # (A time in what ``past_due`` adds to the last window.)
-        at = np.where(np.isnan(at), usage._end_s, at)
-        # An operating time at a window's edge is counted in the window
-        # after it (as the simulation counts it): it falls once that
-        # window has started, and one due at once at the start.
-        window = np.searchsorted(edges, y, "right") - 1
-        window = np.where(y == 0.0, 0, window)
-        at = np.maximum(at, starts[np.clip(window, 0, len(starts) - 1)])
+        # One at an operating time that its window starts with falls once
+        # that has started, and one due at once at the start.
+        at = np.maximum(at, starts[window])
         return np.exp(-rate * (at - usage._start_s))
 
     found = _simulate(part, plan, edges, runs, seed, factor)

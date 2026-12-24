@@ -932,6 +932,10 @@ release between minors that only adds (0.19.1).
   due just as a run stops, is counted in that period. A part 44 h old, replaced
   every 40 h on weekday shifts of 8 h, is replaced twice in the first week and
   once in each after it; 0.22 gave once in the first too.
+- **A unit that may be dead on arrival, none of whose live ones can fail
+  before the last time asked for**, has its small chances of being down to
+  their digits: with 36% dead and repairs of 3.3 h on average, one of 1.5e-9
+  was 0.35% too large.
 - **`point_unavailability` close to a replacement age** warns where the few
   units that have failed twice by then are not followed closely enough: for
   units that wear sharply, after their second and later ages, and for those
@@ -942,6 +946,11 @@ release between minors that only adds (0.19.1).
   guaranteed life (an offset) is followed on steps that resolve the ages it
   can fail at: a very small one, that takes several failures in turn, was up
   to 0.3% off.
+- **A life that ends exactly as a mission does has failed**, in any unit of
+  time, in `PhasedMission` and `Campaign`, exact and simulated: a mission of
+  seven phases of 3,000 h on a part that lasts 21,000 h had a reliability of 0
+  in hours and of 1 in years (0.22), and a campaign's simulation counted its
+  last mission as completed.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.
@@ -997,6 +1006,9 @@ release between minors that only adds (0.19.1).
   54.5 h at 100 a time cost 900 over ten intervals in hours and 1,000 in years
   (0.22). A log's event at a period's end is likewise in the next period, and
   a value over time asked for a rounding before a date is the one just after
+  it, a diagram's as a repaired fault tree's or network's, and a unit's after
+  an upgrade: one tested every 0.7 h and upgraded at the third test was down
+  with a chance of 0.23 at its twelfth, 8.4 h, where the test has just renewed
   it.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
@@ -1998,6 +2010,15 @@ release between minors that only adds (0.19.1).
   life of steep infant mortality settle too: a gamma life of shape 0.111 and
   mean 1,000 h, 400 h old and so overdue for its replacement at 333 h, expects
   1.766 between 700 h and 1,000 h from now, which was 1.730.
+- **Lives that end just as a window does** (`counts_by_window`,
+  `cost_by_window`, `cost_distribution`, `failures_by_period`). What falls on
+  a window's end is in the next one for a part's own counts too: a part that
+  lasts 54.5 hours every time fails twice in 163.5 hours and four times in the
+  218 after them, whether run to failure, replaced at an age of 54.5 or on
+  fixed times that far apart. It was given 2.79 and 5.04 failures, 2.79 and
+  4.38, and 3 and 4. And a window that ends a moment after a planned
+  replacement has it: one of 8,760.000001 hours, with a replacement every
+  8,760, had none.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
@@ -2177,7 +2198,17 @@ release between minors that only adds (0.19.1).
   a small one as close as a large one. For swaps far shorter than the time
   between them the chances were wrong outright: of a part swapped every 7 hours
   of running, in 3 minutes on average, the chance that just 212 are used in
-  1,500 hours was given as 0.593, for 0.989.
+  1,500 hours was given as 0.593, for 0.989. Where the times cannot be told
+  finely enough for chances within 0.1%, a warning names the component.
+- `spares_demand` and `spares_stock` leave out a failure that falls just as the
+  time counted to ends, as the simulation does: a unit that lasts 1,000 hours
+  every time (`ExactEventTime`) uses 6 spares in 7,000. The seventh was counted
+  half the time.
+- `spares_front` and `spares_allocation` warn where a part's units are replaced
+  or tested on the same dates in every system. They take a base's demands as
+  coming one at a time, which holds too little for a date: of four pumps swapped
+  every 1,000 hours, a spare taking 500, two held leave 1.0 owed on average,
+  not the 0.54 they give.
 - **Units far older than their kind get to be.** What is left of a unit at an
   age was worked out over its chance of getting there, which a float cannot
   tell once the unit has spent some 710 of its cumulative hazard: the values

@@ -12,13 +12,23 @@ of what is left (``refined``).
 """
 
 import math
+import warnings
 from functools import partial
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 
 from repyability.rbd._common import _cdf, _sf_values
 from repyability.rbd._point_availability import _cells, _lattice, knots
+from repyability.utils.wrappers import outside_level
 
 #: Next to no chance: replacements are followed one after another until that
 #: of any more is below it.
@@ -34,6 +44,8 @@ TOO_MANY = (
 #: the error is several times less.
 CLOSE = 3e-4
 SEEN = 1e-11
+#: One that still moves by more than this share is not known to 0.1%.
+FAR = 1e-3
 
 
 class Time(NamedTuple):
@@ -134,11 +146,13 @@ def between(x: float, m: int) -> List[Tuple[int, float]]:
 
 
 def refined(
-    on: Callable[[int], np.ndarray], steps: int, most: int
+    on: Callable[[int], np.ndarray], steps: int, most: int, *nodes: Any
 ) -> np.ndarray:
     """The chances (along the last axis) that ``on`` gives from a grid, as its
     step goes to 0: from ``steps`` steps, and twice as many each time, until
-    they are ``CLOSE`` or the next would be more than ``most``."""
+    they are ``CLOSE`` or the next would be more than ``most``. Warn, of the
+    components ``nodes`` that they are of, where one is ``FAR`` from settled
+    then."""
     coarse = on(steps)
     best: Optional[np.ndarray] = None
     while True:
@@ -149,9 +163,24 @@ def refined(
         if best is not None:
             best, now = _alike(best, now)
             off = np.abs(now - best) / np.maximum(now, SEEN)
+            if off.max() > FAR and 2 * steps > most:
+                _say_far(nodes, now.flat[off.argmax()], off.max())
             if off.max() <= CLOSE or 2 * steps > most:
                 return now
         coarse, best = fine, now
+
+
+def _say_far(nodes: Sequence[Any], chance: float, off: float) -> None:
+    warnings.warn(
+        f"The spares of {' and '.join(map(repr, nodes))} are counted on a "
+        "grid that cannot be made fine enough for them, as their repairs or "
+        "planned work are so short beside the time counted: some chances of "
+        "a number of spares are not known to 0.1% (one of about "
+        f"{max(chance, SEEN):.2g} still moved by {off:.1%} as the step was "
+        "last halved). Count them by simulation (method='simulate'), over a "
+        "shorter time, or, where the work hardly matters, as work in no time.",
+        stacklevel=outside_level(),
+    )
 
 
 def _alike(a: np.ndarray, b: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

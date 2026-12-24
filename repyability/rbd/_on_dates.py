@@ -92,13 +92,14 @@ _LONGEST, _LONGER = 64, 1e-12
 class Block(NamedTuple):
     """What a component under block replacement replaces on: its life, its
     repair time and its block replacement's duration (None for one in no
-    time), its block interval, and the ``component`` itself."""
+    time), its block interval, the ``component`` itself and its ``node``."""
 
     life: Time
     repair: Time
     maintenance: Optional[Time]
     interval: float
     component: Any
+    node: Any
 
 
 class Tested(NamedTuple):
@@ -140,6 +141,7 @@ def in_a_lead_time(
             lambda m: _added_up(_block_windows(models, lead, m), fleet),
             fitting(STEPS, lead, every),
             _most_steps(models, lead),
+            *(model.node for model in models),
         )
     used, asked = found[:, : np.flatnonzero(found.max(axis=0) > LEAST)[-1] + 1]
     return used, asked / asked.sum(), float(asked.sum()) / every
@@ -599,7 +601,10 @@ def per_time(model: Block) -> float:
     """The replacements per unit of time in the long run of a unit whose
     repairs or block replacements take time."""
     used = refined(
-        lambda m: np.array([_settled(model, m).used]), STEPS, MOST_STEPS
+        lambda m: np.array([_settled(model, m).used]),
+        STEPS,
+        MOST_STEPS,
+        model.node,
     )
     return float(used[0]) / model.interval
 
@@ -637,6 +642,7 @@ def from_new(model: Block, end: float) -> np.ndarray:
         by_the_end,
         fitting(STEPS, end, model.interval),
         int(MOST_NEW * model.interval / end),
+        model.node,
     )
 
 

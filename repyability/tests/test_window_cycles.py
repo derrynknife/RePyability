@@ -7,10 +7,12 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.stats import gamma, poisson
 
-from repyability import NonRepairable
-from repyability.maintenance._window_cycles import Cycles
+from repyability import NonRepairable, NonRepairableRBD
+from repyability.maintenance._window_cost import AGE, Due, _Plan
+from repyability.maintenance._window_cycles import Cut, Cycles
 from repyability.tests.accuracy.lives import Life, counted
 
 #: The share of itself (or of 1e-12) a chance may be off by.
@@ -25,6 +27,70 @@ def close(given, right):
         out[tuple(slice(0, n) for n in table.shape)] = table
     off = np.abs(both[0] - both[1])
     return bool(np.all(off <= NEAR * np.maximum(both[1], 1e-12)))
+
+
+#: The hours in a unit of time.
+HOURS = {
+    "hours": 1.0,
+    "days": 24.0,
+    "weeks": 168.0,
+    "months": 730.5,
+    "years": 8766.0,
+}
+
+
+@pytest.mark.parametrize("hours", HOURS.values(), ids=HOURS)
+@pytest.mark.parametrize(
+    "life, every, resets, failures, planned",
+    [
+        (54.5, None, None, [2, 4], [0, 0]),
+        (54.5, 54.5, True, [2, 4], [0, 0]),
+        (54.5, 54.5, False, [2, 4], [2, 4]),
+        (100.0, 250.0, True, [2, 4], [0, 0]),
+        (100.0, 250.0, False, [2, 3], [1, 1]),
+        (100.0, 80.0, True, [0, 0], [3, 5]),
+        (100.0, 80.0, False, [0, 0], [3, 5]),
+    ],
+)
+def test_what_falls_on_a_window_s_end_is_in_the_next(
+    life, every, resets, failures, planned, hours
+):
+    """Parts that last the same time each, in windows that end as so many
+    lives do, 3 and 7: whichever side of the ends the sums and multiples of
+    the times round to. (At one instant a failure comes first: nothing is
+    then left to replace at an age, and on fixed times the new part is
+    replaced as well.) Once 2.5 and 4, or 3 and 4, in hours."""
+    part = NonRepairable(
+        surv.ExactEventTime.from_params([life / hours]),
+        planned_cost=1.0,
+        unplanned_cost=10.0,
+    )
+    policy = {}
+    if every is not None:
+        policy = {"every": every / hours, "resets": resets}
+    ends = np.array([3, 7]) * (life / hours)
+    got = part.counts_by_window(ends, **policy)
+    assert got.expected_failures == pytest.approx(failures, abs=1e-9)
+    assert got.expected_planned == pytest.approx(planned, abs=1e-9)
+
+
+def test_some_that_last_the_same_time_and_some_that_do_not():
+    """A part that fails at 100, or by chance before it: its first two windows
+    end at 100 and at 200, a whole life on, and all that got to 100 fail
+    there, in the second."""
+    chance = surv.Exponential.from_params([0.001])
+    life = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": surv.ExactEventTime.from_params([100.0]), "b": chance},
+    )
+    got = NonRepairable(life).counts_by_window([100.0, 200.0])
+    # By chance at 0.001 an hour throughout; and at an age of 100, as a part
+    # gets to with none in the 100 hours before: the first, or one put in
+    # after a chance failure in the first window.
+    some = 0.1 + np.array([0.0, 1.1 * math.exp(-0.1)])
+    assert got.expected_failures == pytest.approx(some, rel=1e-5)
+    first, second = (table(window)[:, 0] for window in got.windows)
+    assert close(first, poisson.pmf(np.arange(first.size), 0.1))
 
 
 def table(window) -> np.ndarray:
@@ -110,9 +176,13 @@ def test_the_chances_add_up(every, age, start):
     for length in (100.0, 150.0, 212.3):
         cycles = Cycles(life, every)
         cycles.span = start + length
+        due = Due.of(
+            _Plan(AGE, every, age, None), [0.0, start, start + length]
+        )
+        so_far = due.cut(age, 0, 1) if start else None
         for step in (2.0, 1.769, 0.995):
             h = cycles.step(step, (age, start, start + length))
-            P = cycles.counts(age, start, start + length, h)
+            P = cycles.counts(due.cut(age, 1, 2), h, so_far)
             assert P.sum() == pytest.approx(1.0, abs=1e-12)
             assert P.min() >= 0.0
 
@@ -121,10 +191,48 @@ def test_a_window_nearly_as_long_as_the_time_before_it():
     # (Their totals are followed on grids of nearly the same length.)
     cycles = Cycles(surv.Exponential.from_params([0.002]), math.inf)
     cycles.span = 1094.636
-    P = cycles.counts(585.783, 535.268, 1094.636, 3.2324)
+    before, after = 535.268, 1094.636
+    P = cycles.counts(
+        Cut(585.783, before, after), 3.2324, Cut(585.783, 0.0, before)
+    )
     right = poisson.pmf(np.arange(len(P)), 0.002 * (1094.636 - 535.268))
     assert P[:, 0] == pytest.approx(right, abs=1e-5)
     assert P.sum() == pytest.approx(1.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("stages", [0.12, 0.3, 0.5])
+def test_a_window_from_between_two_replacements_to_the_second(stages):
+    """New parts replaced 100 hours old, from 150 hours to 200. One planned
+    replacement and no failure in them is of a part put in at a failure since
+    50 hours, a hundred before the replacement. (One that fails a moment after
+    it is put in, as many do, has the next's a moment after the window.) Once
+    36% off, 3.1% and 0.17%."""
+    scale = 1000.0 / stages
+    part = NonRepairable(surv.Gamma.from_params([stages, 1.0 / scale]))
+
+    def alike(put_in):
+        failures = gamma.pdf(put_in, stages * np.arange(1, 400), scale=scale)
+        lasts = gamma.sf([100.0, 100.0 - put_in], stages, scale=scale)
+        return failures.sum() * lasts.prod()
+
+    closing = 100.0 - 10.0 ** -np.arange(-1.0, 8.0)
+    right, _ = quad(alike, 50.0, 100.0, points=closing, limit=500)
+    window = part.counts_by_window([150.0, 200.0], 100.0, resets=True)
+    assert table(window.windows[1])[0, 1] == pytest.approx(right, rel=1e-4)
+
+
+@pytest.mark.parametrize("policy", [{}, {"every": 500.0, "resets": True}])
+@pytest.mark.parametrize("stages", [0.12, 0.3])
+def test_a_window_to_two_guaranteed_lives(stages, policy):
+    """Lives of 100 hours and then a gamma's. No second failure is before 200
+    hours, so that from 150 to 200 there is one if the first is then. Once 15%
+    off, and 0.03%."""
+    scale = 1000.0 / stages
+    life = surv.Gamma.from_params([stages, 1.0 / scale], gamma=100.0)
+    windows = NonRepairable(life).counts_by_window([150.0, 200.0], **policy)
+    one = np.diff(gamma.cdf([50.0, 100.0], stages, scale=scale))
+    given = windows.windows[1].failure_probabilities
+    assert given == pytest.approx(np.append(1.0 - one, one), rel=1e-9)
 
 
 @pytest.mark.parametrize("shape", [0.4, 0.5, 1.0, 3.0])
