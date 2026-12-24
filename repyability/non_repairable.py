@@ -18,6 +18,7 @@ from repyability.rbd._model_utils import (
     life_functions,
     model_mean,
     never_fails,
+    reached,
 )
 from repyability.rbd._usage import first_clock_life
 from repyability.rbd.helper_classes import PerfectReliability, perfect_class
@@ -568,8 +569,7 @@ class NonRepairable:
         if not (is_number(age) and 0.0 <= float(age) < np.inf):
             raise ValueError(f"age must be a number, at least 0; got {age!r}.")
         age = float(age)
-        surviving = float(np.ravel(self.reliability_function(age))[0])
-        if not surviving > 0.0:
+        if not reached(self.reliability_function(age)):
             raise ValueError(
                 f"The life gives no chance of a unit working at age {age:g}."
             )
@@ -2701,6 +2701,8 @@ class NonRepairable:
         unit : str, optional
             With a site: the part's unit (``"days"``, ``"hours"``, or a meter
             of the plan such as ``"km"``), by default its model's label.
+            Where neither names one, stops on dates are refused, but with a
+            ``plan`` its ages are taken as hours of running, with a note.
         method : str, optional
             With a site: None (exact where the shuts allow), ``"exact"``,
             ``"sampling"`` or ``"averaged"``. With a calendar: ``"auto"``

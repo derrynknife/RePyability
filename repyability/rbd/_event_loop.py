@@ -389,8 +389,9 @@ def _aged_life(model, age: float, u: float) -> float:
         fails, works = (
             float(np.ravel(f(age))[0]) for f in (model.ff, model.sf)
         )
-        gone = np.array([fails + (1.0 - u) * works])
-        return max(float(failed_by(model.sf, model.ff, gone)[0]) - age, 0.0)
+        gone, left = np.array([[fails + (1.0 - u) * works], [u * works]])
+        ends = failed_by(model.sf, model.ff, gone, left)
+        return max(float(ends[0]) - age, 0.0)
     from surpyval.recurrent import conditional_gaps
 
     ratio = hazard_ratio(model)

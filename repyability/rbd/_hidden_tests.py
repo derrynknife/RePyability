@@ -27,7 +27,10 @@ probability ``sum_a alpha(a) R(a)``, and has failed ``s`` after it with
 probability ``sum_a alpha(a) sum_{d <= s} g(d) (R(a) - R(a + s - d))``, ``g``
 the test's time on the grid. Each part of a distribution goes to the two
 nearest grid points, its mean kept, and the error of a test's time taken
-so falls as ``h ** 2``. A
+so falls as ``h ** 2``. A unit goes through its tests in the same way
+whichever interval it is put into service in, so one unit's walk is followed
+(``_one_unit``), and those put in, over the intervals a repair may last and
+the points of each, are convolved with it (``_working``). A
 unit with an exponential life needs no ages: it is working, failed or in a
 repair at each test, and that chain is followed from test to test instead
 (``_Chain``).
@@ -88,7 +91,8 @@ failures then die out, and in the long run the unit is one of them.
 
 import math
 import weakref
-from functools import partial
+from functools import cached_property, partial
+from itertools import islice
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
@@ -1236,7 +1240,8 @@ class _Survival:
 
     def window(self, lo: int, hi: int) -> np.ndarray:
         if lo < self.lo or hi > self.lo + len(self.values):
-            stop = lo + 4 * (hi - lo)
+            # As far again as it has come, up to a few windows more.
+            stop = hi + min(self.count, 16 * (hi - lo))
             x = self.origin + self.h * np.arange(lo, stop)
             values = np.clip(_values(self.life.sf, x), 0.0, 1.0)
             if self.spread:
@@ -1273,19 +1278,6 @@ class _Cycle(NamedTuple):
     failures: np.ndarray
     p_by: np.ndarray
     failures_by: np.ndarray
-
-
-def _merge(lo_a: int, a: np.ndarray, lo_b: int, b: np.ndarray):
-    """Masses on the age grid from ``lo_a`` and ``lo_b``, added."""
-    if not a.size:
-        return lo_b, b
-    if not b.size:
-        return lo_a, a
-    lo = min(lo_a, lo_b)
-    out = np.zeros(max(lo_a + len(a), lo_b + len(b)) - lo)
-    out[lo_a - lo : lo_a - lo + len(a)] += a  # noqa: E203
-    out[lo_b - lo : lo_b - lo + len(b)] += b  # noqa: E203
-    return lo, out
 
 
 #: A convolution with an operand this short or shorter is worked out
@@ -1332,6 +1324,86 @@ def _trimmed(lo: int, ages: np.ndarray):
     return lo + first, ages[first:last]
 
 
+def _one_unit(setup: _Setup, start: float, spread: int, masses: bool):
+    """A unit working at a test at the age ``start``, followed through that
+    test and those after it: at each, the chance that it (and, for a unit
+    ``i`` steps younger, up to ``spread`` of them, that it) is working by
+    each point of the interval that follows, the test not counted, from
+    ``spread`` steps before the test on. Its ages may stand for ``masses``
+    on them (see ``_Survival``). It ends with the first test at which it has
+    surely failed."""
+    steps, g = setup.steps, setup.g
+    reach = len(g) - 1
+    lo = int(np.floor(start / setup.h))
+    survival = _Survival(setup, start - lo * setup.h, spread=masses)
+    ages = np.ones(1)
+    while True:
+        window = survival.window(lo - spread, lo + len(ages) + steps)
+        works = _correlate(window, ages)
+        yield works
+        if works[0] < NEGLIGIBLE:
+            return
+        lo, ages = _trimmed(
+            lo - reach + steps, np.maximum(_convolve(ages, g[::-1]), 0.0)
+        )
+        # What the trimming dropped, put back: the unit is somewhere.
+        ages = ages / float(ages.sum())
+
+
+def _working(
+    setup: _Setup,
+    restart: Optional[_Restart] = None,
+    alive: Optional[Tuple[float, float]] = None,
+):
+    """For each test of a cycle (see ``_walk``), the units working at it that
+    are by each point of the interval after it, the test not counted.
+
+    A unit put into service in one interval goes through its tests as one put
+    in as far into any other: what one unit does, from each point of an
+    interval on (``_one_unit``), is worked out once, and the units put in are
+    convolved with it, over the intervals and the points of each together."""
+    steps = setup.steps
+    first: List[np.ndarray] = [np.zeros((1, steps + 1))]
+    if alive is not None:
+        put_in, start, spread = np.array([[alive[1]]]), float(alive[0]), 0
+    elif restart is not None and restart.fixed_at is not None:
+        # All go in at one time after a test: their ages are exact.
+        put_in = restart.masses.sum(axis=1, keepdims=True)
+        start, spread = setup.interval - restart.fixed_at, 0
+    else:
+        assert restart is not None
+        # At their first test they are as they went in, over a time
+        # (``_Restart.later``), and masses on the ages from then on.
+        spread = int(np.flatnonzero(restart.masses.any(axis=0))[-1])
+        put_in, start = restart.masses[:, : spread + 1], setup.interval
+        later = np.array([restart.later(lag) for lag in range(restart.lags)])
+        in_service = setup.share * put_in.sum(axis=1, keepdims=True)
+        first.append(np.maximum(in_service - later, 0.0))
+    unit = _one_unit(setup, start, spread, masses=len(first) > 1)
+    if len(first) > 1:
+        next(unit)
+    # In turn, by as many of the unit's tests as intervals it may go in in;
+    # each adds to the tests after them too.
+    ahead = np.concatenate(first)
+    done = len(first)
+    yield ahead[:done]
+    ahead = ahead[done:]
+    size = max(len(put_in), 64)
+    from scipy.signal import fftconvolve
+
+    while True:
+        block = np.array(list(islice(unit, size)))
+        if not len(block):
+            break
+        found = fftconvolve(put_in, block, axes=(0, 1))
+        found = np.maximum(found[:, spread : spread + steps + 1], 0.0)
+        count = max(len(found), len(ahead))
+        ahead = _padded(ahead, count) + _padded(found, count)
+        yield ahead[: len(block)]
+        ahead = ahead[len(block) :]
+    yield ahead
+
+
 def _walk(
     setup: _Setup,
     restart: Optional[_Restart] = None,
@@ -1347,54 +1419,17 @@ def _walk(
     surely failed; ``failures`` keeps the first ``keep`` lags'."""
     if isinstance(restart, _Starts) and len(restart.kinds) > 1:
         return _walk_each(setup, restart, keep, per)
-    steps = setup.steps
-    g = setup.g
-    reach = len(g) - 1
-    lo, ages = 0, np.empty(0)
-    origin = 0.0
-    lags = 0 if restart is None else restart.lags
-    # A unit of one known age at a test (working there, or put into
-    # service at a fixed time before it) is followed on an age grid
-    # through that age; units put into service over a time are spread
-    # about the grid's ages (see ``_Survival``).
-    known = None
-    if alive is not None:
-        known = float(alive[0])
-        lags = max(lags, 2)
-    elif restart is not None and restart.fixed_at is not None:
-        known = setup.interval - restart.fixed_at
-    if known is not None:
-        start = int(np.floor(known / setup.h))
-        origin = known - start * setup.h
-    survival = _Survival(setup, origin, spread=known is None)
+    lags = 2 if restart is None else restart.lags
     p_list: List[float] = []
     fail_list: List[float] = []
     kept: List[np.ndarray] = []
     p_by = np.zeros(per)
-    failures_by = np.zeros((per, steps + 1))
-    # The units put into service over the interval before: their masses,
-    # and those still working by each point of this interval's grid, the
-    # test not counted (``_Restart.later``). They join the age walk at
-    # the test after.
-    fresh: Optional[Tuple[np.ndarray, np.ndarray]] = None
-    lag = 0
-    while True:
-        if lag == 1 and alive is not None:
-            lo, ages = _merge(lo, ages, start, np.array([float(alive[1])]))
-        failures = np.zeros(steps + 1)
-        p = 0.0
-        Q = None
-        if ages.size:
-            window = survival.window(lo, lo + len(ages) + steps)
-            Q = _correlate(window, ages)
-        if fresh is not None:
-            Q = fresh[1] if Q is None else Q + fresh[1]
-        if Q is not None:
-            p = float(Q[0])
-            failures = setup.failed_after(p - Q)
-        w = None
+    failures_by = np.zeros((per, setup.steps + 1))
+    rows = (row for rows in _working(setup, restart, alive) for row in rows)
+    for lag, works in enumerate(rows):
+        p = float(works[0])
+        failures = setup.failed_after(p - works)
         if restart is not None and lag < restart.lags:
-            w = restart.masses[lag]
             failures = failures + restart.failed(lag)
         p_list.append(p)
         fail_list.append(float(failures[-1]))
@@ -1404,27 +1439,7 @@ def _walk(
         failures_by[lag % per] += failures
         if lag >= lags and p < NEGLIGIBLE:
             break
-        # The ages at the next test.
-        if fresh is not None:
-            lo, ages = _merge(lo, ages, 0, fresh[0][::-1])
-        if ages.size:
-            lo, ages = lo - reach + steps, _convolve(ages, g[::-1])
-        fresh = None
-        if w is not None and known is None:
-            assert restart is not None
-            in_service = setup.share * float(w.sum())
-            working = np.maximum(in_service - restart.later(lag), 0.0)
-            fresh = (w, working)
-        elif w is not None and w.any():
-            lo, ages = _merge(lo, ages, start, np.array([float(w.sum())]))
-        ages = np.maximum(ages, 0.0)
-        total = float(ages.sum())
-        lo, ages = _trimmed(lo, ages)
-        if ages.size:
-            # What the trimming dropped, put back: the walk keeps its mass.
-            ages = ages * (total / float(ages.sum()))
-        lag += 1
-    failures_kept = np.zeros((keep, steps + 1))
+    failures_kept = np.zeros((keep, setup.steps + 1))
     if kept:
         failures_kept[: len(kept)] = kept
     return _Cycle(
@@ -1559,6 +1574,16 @@ class _Chain:
         tests' period, from the state ``x`` there, and the next test's
         state; ``lag``, the test's index from the test before 0, for the
         first unit's restart."""
+        (W, coef, *rest), after = self._to_the_next(x, position, lag)
+        failures = W * self.tf + coef @ self.rf
+        if self.first is not None and lag is not None:
+            if lag < self.first.lags:
+                failures = failures + self.rf0[lag]
+        return (W, coef, failures, *rest), after
+
+    def _to_the_next(self, x, position: int, lag: Optional[int] = None):
+        """``step`` without the interval's failures by each point of the
+        grid, of which the next test's state needs but the last."""
         W, fresh, missed = x[0], x[1], x[2]
         history = x[3:]
         full = bool(_full(self.per, self.coverage, np.array([position]))[0])
@@ -1566,17 +1591,16 @@ class _Chain:
         found = fresh * chance + (missed if full else 0.0)
         waiting = (0.0 if full else missed) + fresh * (1.0 - chance)
         coef = np.concatenate([[found], history])[: self.lags]
-        failures = W * self.tf + coef @ self.rf
+        failed = W * self.tf[-1] + float(coef @ self.rf[:, -1])
         working = W * self.kappa + float(coef @ self.a)
         inspected = 1.0 - float(coef[1:] @ self.pending[1:])
         if self.first is not None and lag is not None:
             if lag < self.first.lags:
-                failures = failures + self.rf0[lag]
+                failed += float(self.rf0[lag, -1])
                 working += float(self.a0[lag])
             inspected -= float(self.first.pending(lag))
-        row = (W, coef, failures, waiting, inspected, found)
-        nxt = np.concatenate([[working, failures[-1], waiting], coef[:-1]])
-        return row, nxt
+        after = np.concatenate([[working, failed, waiting], coef[:-1]])
+        return (W, coef, waiting, inspected, found), after
 
     def rows(self, x: np.ndarray, positions, first_lag=None, settled=None):
         """The rows from the state ``x`` at the first of the tests at
@@ -1619,8 +1643,9 @@ class _Chain:
         n = 2 + self.lags
         period = np.eye(n)
         for position in range(self.per):
-            columns = [self.step(period[:, i], position)[1] for i in range(n)]
-            period = np.array(columns).T
+            period = np.array(
+                [self._to_the_next(state, position)[1] for state in period.T]
+            ).T
         weights = np.concatenate([[1.0, 1.0, 1.0], self.pending[1:]])
         system = np.vstack([period - np.eye(n), weights])
         rhs = np.concatenate([np.zeros(n), [1.0]])
@@ -2261,12 +2286,6 @@ def _cycle_rows(
     inspected = 1.0 - coef[:, 1:] @ pend[1 : restart.lags]  # noqa: E203
     rows = _Rows(tested, coef, failures, missed, inspected, rate.copy())
     return rows, rate, lengths
-
-
-def _chain_rows(chain: _Chain) -> _Rows:
-    """An exponential life's long-run rows, by position, from its chain's
-    stationary state at a full test."""
-    return chain.long_run()[0]
 
 
 def _lagged(r: np.ndarray, kernel: np.ndarray, count: int) -> np.ndarray:
@@ -2936,12 +2955,17 @@ class TestedUnit:
             )
         return self._cycle
 
+    @cached_property
+    def _settled_chain(self) -> Tuple[_Rows, list]:
+        """An exponential life's long-run rows, by position, and its chain's
+        states at each (``_Chain.long_run``)."""
+        return _Chain(self.setup, self.coverage, self.per).long_run()
+
     @property
     def long_run(self) -> TestedLongRun:
         if self._long_run is None:
             if self.rate is not None:
-                chain = _Chain(self.setup, self.coverage, self.per)
-                rows = _chain_rows(chain)
+                rows = self._settled_chain[0]
             elif self.setup.never:
                 rows = _never_rows(self.setup, self.per)
             else:
@@ -3124,7 +3148,7 @@ class TestedUnit:
                 x = chain.state(float(chain.a0[0]), float(chain.rf0[0][-1]))
                 head_rows = chain.rf0[0]
             rows, settle = chain.rows(
-                x, positions, first_lag=1, settled=chain.long_run()[1]
+                x, positions, first_lag=1, settled=self._settled_chain[1]
             )
         else:
             if alive is not None:

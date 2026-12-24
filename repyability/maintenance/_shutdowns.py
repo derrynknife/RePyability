@@ -1388,6 +1388,11 @@ class _Layout:
                 )
         if self.now is not None:
             self.require_calendar("now= is a date")
+        if part is not None and plan is not None and self.unit is None:
+            self.notes.append(
+                "The part's life names no unit: its ages are taken as hours "
+                "of the plan's running (give unit= if they are not)."
+            )
         self._forecast_obj: Any = None
         self._forecast_end: Any = None
         self._first: Any = None
@@ -1434,8 +1439,9 @@ class _Layout:
     def require_calendar(self, what: str) -> None:
         """Refuse, for ``what`` is on the calendar, a part whose clock can't
         be put on it: its life names no unit, or one that is no time and no
-        plan drives."""
-        if self.part is None:
+        plan drives. (On a plan, one that names none is in the hours it runs,
+        as ``notes`` says.)"""
+        if self.part is None or self.plan is not None:
             return
         if self.unit is None:
             raise ValueError(
@@ -1443,7 +1449,7 @@ class _Layout:
                 "unit it was fitted in, such as 'days' or 'hours'), or a "
                 "model that carries it (surpyval's unit=)."
             )
-        if self.plan is None and self.unit_hours_or_none() is None:
+        if self.unit_hours_or_none() is None:
             raise ValueError(
                 f"{what}, but the part's life is in {self.unit_words()}: give "
                 "plan= to turn calendar time into its clock."

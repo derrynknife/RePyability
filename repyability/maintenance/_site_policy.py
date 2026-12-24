@@ -1148,11 +1148,12 @@ def _dated_grid_policy(layout: _Layout, rule: Dict[str, float], end: float):
     """A grid ``CalendarPolicy`` of a fixed rule over the real shuts to
     model time ``end`` (for a cost's spread, and diagrams)."""
     from repyability.maintenance import _replacement as R
+    from repyability.maintenance._horizon import site_step
 
     part = layout.part
     sf = R._survival(part)
     mean = R._mean(part, sf)
-    step = mean / R.STEPS_PER_LIFE
+    step = site_step(layout, mean)
     calendar = _dated_calendar(layout, end)
     failure, anytime = calendar._prices(part)
     with warnings.catch_warnings():

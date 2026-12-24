@@ -19,6 +19,7 @@ from repyability import (
     NonRepairableRBD,
     Opportunities,
     Opportunity,
+    PerfectReliability,
     RepairableRBD,
     Shocks,
     StandbyModel,
@@ -241,3 +242,28 @@ def test_what_a_warning_of_ages_kept_says_to_do():
     with pytest.warns(UserWarning, match="opportunity_policy_cost") as warned:
         _warn_not_threshold({3: [1, 2]})
     assert "next_replacement() and schedule()" in str(warned[0].message)
+
+
+def test_a_junction_left_out_is_named():
+    """All that was said was its name."""
+    life = W([10.0, 2.0])
+    voted = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
+        {"a": life, "b": life, "v": PerfectReliability},
+    )
+    works, fails = {"a": 0.9, "b": 0.8}, {"a": 0.1, "b": 0.2}
+    said = r"node_probabilities has no entry for \['v'\]: .* 1 for a junction"
+    for ask in (voted.system_probability, voted.system_capacity):
+        with pytest.raises(KeyError, match=said):
+            ask(works)
+    works["v"] = 1.0  # as it says
+    assert voted.system_probability(works) == pytest.approx(0.98)
+    with pytest.raises(KeyError, match="node_failures has .* 0 for a junct"):
+        voted.importance("birnbaum_importance", works, fails)
+    fails["v"] = 0.0
+    assert voted.importance("birnbaum_importance", works, fails)[
+        "a"
+    ] == pytest.approx(0.2)
+    with pytest.raises(KeyError, match="component_status has no entry for"):
+        voted.is_system_working({"a": True, "b": False}, "p")
+    assert voted.is_system_working({"a": True, "b": False, "v": True}, "p")

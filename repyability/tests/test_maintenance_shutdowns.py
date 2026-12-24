@@ -844,3 +844,13 @@ def test_a_stop_by_use_is_averaged_with_no_dates():
     )
     best = optimal_calendar_policy(textbook(), site, method="averaged")
     assert "stop: every 500 km" in best.route_text
+
+
+def test_a_plan_s_hours_are_taken_where_the_life_names_no_unit():
+    weekdays = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    site = dated_stops(None)
+    asked = dict(plan=weekdays, now=NOW, horizon="2029-02-11", discount=0.0)
+    found = optimal_calendar_policy(textbook(), site, **asked)
+    given = optimal_calendar_policy(textbook(), site, **asked, unit="hours")
+    assert found.cost == given.cost and not given.notes
+    assert "taken as hours of the plan's running" in found.notes[0]
