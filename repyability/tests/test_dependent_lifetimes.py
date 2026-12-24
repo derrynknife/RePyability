@@ -338,6 +338,22 @@ def test_two_operating_two_lives_at_a_time_or_a_place_at_a_time(units, s, p):
     assert pair.mean() == pytest.approx(places.mean(), rel=1e-5)
 
 
+def test_two_operating_that_end_faster_than_any_of_their_units():
+    # Late on all four must have run nearly as long as they ever do. Worked
+    # out apart, over which units have failed: one integral in another.
+    units = [
+        G([46.0, 0.1]),
+        G([0.3, 0.2]),
+        W([2000.0, 4.0]),
+        W([1200.0, 12.0]),
+    ]
+    x = [1000.0, 1700.0, 1900.0, 2200.0, 2300.0]
+    right = [0.93961456, 0.15327016, 3.4258169e-3, 3.6448045e-8, 2.1924553e-10]
+    np.testing.assert_allclose(
+        StandbyModel(units, k=2).sf(x), right, rtol=5e-5
+    )
+
+
 def test_two_operating_with_units_that_never_fail():
     # The arrangement never fails once two that never fail are running.
     lasting = surv.Weibull.from_params([100.0, 2.0], lfp_p=0.8)

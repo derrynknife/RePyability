@@ -268,6 +268,8 @@ def _horizon(horizon) -> float:
 #: what all the windows are.
 _DISCOUNT_TOLERANCE = 1e-8
 _DISCOUNT_ROUNDING = 1e-13
+#: What they may all have lost to rounding, stated with how far out they are.
+_DISCOUNT_LOST = 1e-12
 
 
 #: The most rounds of halving its pieces: a jump of the expected cost (a
@@ -393,7 +395,8 @@ def _discounted_accrual(
         found = np.concatenate([found[:, ~split], halves], axis=1)
         error = np.concatenate([error[~split], errors])
     present = settled + np.array([in_windows(row) for row in found])
-    return present, float(error.sum())
+    lost = _DISCOUNT_LOST * float(np.abs(present[0]).sum())
+    return present, float(error.sum()) + lost
 
 
 #: The most intervals of one schedule that a period common to several may
