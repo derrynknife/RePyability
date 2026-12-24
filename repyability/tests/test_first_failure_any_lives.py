@@ -1,0 +1,256 @@
+"""The first system failure of redundant units whose lives and repairs are
+followed over time (``_any_lives``), each coupling and each kind of start
+against another way to the same value: the exact chain of times that are
+made of stages, which the solver is not told of; plain integrals; and closed
+forms."""
+
+import math
+
+import numpy as np
+import pytest
+import surpyval as surv
+from scipy.integrate import dblquad
+
+from repyability import (
+    BetaFactor,
+    Cascade,
+    CCFGroup,
+    FunctionalDependency,
+    NodeState,
+    PerfectReliability,
+    RepairableRBD,
+    Shocks,
+)
+from repyability.rbd import _first_failure
+
+E = surv.Exponential.from_params
+W = surv.Weibull.from_params
+G = surv.Gamma.from_params
+LN = surv.LogNormal.from_params
+FIXED = surv.ExactEventTime.from_params
+
+#: What the values are held to, unless asked closer.
+RTOL = 1e-3
+
+
+def spec(life, repair, **more):
+    return {"reliability": life, "repairability": repair, **more}
+
+
+def beside(units, needed=1, **options):
+    """Units in parallel (``a``, ``b``, ...), so many of them needed."""
+    names = "abcd"[: len(units)]
+    return RepairableRBD(
+        [("s", n) for n in names] + [(n, "t") for n in names],
+        dict(zip(names, units)),
+        k={"t": needed} if needed > 1 else None,
+        **options,
+    )
+
+
+def two_pairs(units, dependencies):
+    """``a`` or ``b``, and then ``c`` or ``d``."""
+    edges = [("s", "a"), ("s", "b"), ("a", "m"), ("b", "m")]
+    edges += [("m", "c"), ("m", "d"), ("c", "t"), ("d", "t")]
+    components = {**dict(zip("abcd", units)), "m": PerfectReliability}
+    return RepairableRBD(edges, components, dependencies=dependencies)
+
+
+# -- couplings: the exact chain of stages, and the same not told of them -----
+
+U = spec(G([3, 0.01]), G([2, 0.2]))
+V = spec(G([2, 0.02]), E([0.1]))
+X = spec(E([0.005]), G([2, 0.3]))
+AT_RANDOM = spec(E([0.01]), E([0.2]))
+
+COUPLED = {
+    "two of three": lambda: beside([U, V, X], 2),
+    "one crew": lambda: beside([U, V, X], repair_crews=1),
+    "one crew, priorities": lambda: beside(
+        [{**U, "priority": 0}, {**V, "priority": 2}, {**X, "priority": 1}],
+        repair_crews=1,
+    ),
+    "alike, two crews": lambda: beside([V, V, V], repair_crews=2),
+    "a delay to each job": lambda: beside(
+        [U, V, X], repair_crews=1, crew_delay=E([0.5])
+    ),
+    "a call-out": lambda: beside(
+        [V, V, X],
+        repair_crews=1,
+        call_out={"when_waiting": 2, "delay": E([0.5])},
+    ),
+    "a repair in no time": lambda: beside(
+        [V, {**U, "repairability": FIXED([0.0])}]
+    ),
+    "runs on without another": lambda: two_pairs(
+        [U, V, X, V], [FunctionalDependency("c", ["a"], effect="runs")]
+    ),
+    "stops without another": lambda: two_pairs(
+        [U, V, X, V], [FunctionalDependency("c", ["a"], effect="stops")]
+    ),
+    "fails without another": lambda: two_pairs(
+        [U, V, X, V], [FunctionalDependency("c", ["a"], effect="fails")]
+    ),
+    "wears faster without the other": lambda: beside(
+        [U, V], dependencies=[Cascade("b", ["a"], 3.0)]
+    ),
+    "a shared cause": lambda: beside(
+        [AT_RANDOM, AT_RANDOM, U],
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+    ),
+    "shocks": lambda: beside(
+        [AT_RANDOM, AT_RANDOM, V],
+        2,
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(0.002, 0.6))],
+    ),
+    "a standby pair": lambda: beside([{**AT_RANDOM, "standby": {}}, U]),
+}
+STATES = {
+    "one crew": {"a": NodeState(alive=False)},
+    "a delay to each job": {
+        "a": NodeState(start_probability=0.9),
+        "b": NodeState(start_probability=0.7),
+    },
+}
+
+
+@pytest.mark.parametrize("case", sorted(COUPLED))
+def test_a_coupling_against_the_chain_of_its_stages(case, monkeypatch):
+    rbd, state = COUPLED[case](), STATES.get(case)
+    times = np.array([5.0, 50.0, 300.0, 1000.0])
+    exact = rbd.first_failure_sf(times, state=state, rtol=1e-6)
+    mean = rbd.mean_time_to_first_failure(state=state, rtol=1e-6)
+    monkeypatch.setattr(_first_failure, "_own_phases", lambda *args: None)
+    given = rbd.first_failure_sf(times, state=state)
+    off = np.abs(given - exact) / np.minimum(exact, 1.0 - exact)
+    assert off.max() <= RTOL
+    assert rbd.mean_time_to_first_failure(state=state) == pytest.approx(
+        mean, rel=RTOL
+    )
+
+
+# -- times near a repair's length: plain integrals ---------------------------
+
+
+def test_fixed_repairs_near_their_length():
+    # Both lives 1 - exp(-(x / 1000)^2), both repairs 8 h: the first two
+    # failures within 8 h of each other, integrated in 30 digits (what a
+    # third failure would add is 1e-8 of that).
+    rbd = beside([spec(W([1000.0, 2.0]), FIXED([8.0]))] * 2)
+    right = [2.55995904e-10, 4.09573787e-9, 9.89767604e-9, 1.97944675e-8]
+    given = 1.0 - rbd.first_failure_sf([4.0, 8.0, 10.0, 12.0])
+    np.testing.assert_allclose(given, right, rtol=2e-4)
+
+
+@pytest.mark.parametrize(
+    "repair", [W([8.0, 8.0]), LN([2.0, 2.0]), G([0.3, 0.03])]
+)
+def test_times_shorter_than_a_repair(repair):
+    # One fails at x and the other at y, before the first is back.
+    scale = 1e5
+
+    def both(t):
+        value, _ = dblquad(
+            lambda x, y: 8.0 * x * y / scale**4 * repair.sf(y - x),
+            0.0,
+            t,
+            0.0,
+            lambda y: y,
+            epsabs=0.0,
+            epsrel=1e-6,
+        )
+        return value
+
+    rbd = beside([spec(W([scale, 2.0]), repair)] * 2)
+    times = np.array([0.3, 3.0, 5.0, 8.0])
+    given = 1.0 - rbd.first_failure_sf(times)
+    np.testing.assert_allclose(given, [both(t) for t in times], rtol=RTOL)
+
+
+# -- closed forms ------------------------------------------------------------
+
+
+def test_from_ages_with_no_repair_in_time():
+    # Each has failed or not by its own life, from its age.
+    lives = [W([1000.0, 2.0]), LN([7.0, 0.5]), G([0.3, 1e-3])]
+    ages = [1500.0, 400.0, 20.0]
+    rbd = beside([spec(life, E([1e-12])) for life in lives], 2)
+    state = {n: NodeState(age=a) for n, a in zip("abc", ages)}
+    t = np.array([1e-3, 10.0, 300.0, 3000.0])
+    a, b, c = (
+        (life.ff(age + t) - life.ff(age)) / life.sf(age)
+        for life, age in zip(lives, ages)
+    )
+    fails = a * b + a * c + b * c - 2.0 * a * b * c
+    given = 1.0 - rbd.first_failure_sf(t, state=state)
+    np.testing.assert_allclose(given, fails, rtol=RTOL)
+
+
+def test_a_wear_out_pair_long_in_service():
+    # Early on each fails at the rate h(t) = b / e (t / e)^(b - 1), and the
+    # pair at 2 h(t)^2 E[Y]; long after, once in E[X]^2 / (2 E[Y]), beside
+    # which a life more or less (1.3e-3 of it) is little.
+    eta, shape = 50000.0, 1.5
+    life, repair = W([eta, shape]), LN([math.log(24.0), 0.6])
+    rbd = beside([spec(life, repair)] * 2)
+    x, y = life.mean(), repair.mean()
+    t = 1000.0
+    early = 2.0 * y * (shape / eta) ** 2 * t**2 / (2.0 * eta)
+    assert 1.0 - rbd.first_failure_sf(t) == pytest.approx(early, rel=0.03)
+    mean = rbd.mean_time_to_first_failure()
+    assert mean == pytest.approx(x * x / (2.0 * y), rel=2e-3)
+    # Within its bracket at every time.
+    times = [100.0, 1000.0, 8760.0, 87600.0]
+    bounds = rbd.first_failure_bounds(times)
+    given = rbd.first_failure_sf(times)
+    assert np.all(given >= bounds.lower - 1e-3 * (1.0 - bounds.lower))
+    assert np.all(given <= bounds.upper)
+
+
+def test_three_that_wear_out_against_their_bracket():
+    # Three of which one is enough, 8 h repairs: once too many phases.
+    rbd = beside([spec(W([1000.0, 2.0]), FIXED([8.0]))] * 3)
+    times = np.array([100.0, 1000.0, 5000.0])
+    given = 1.0 - rbd.first_failure_sf(times)
+    bounds = rbd.first_failure_bounds(times)
+    failures = 1.0 - bounds.lower
+    assert np.all(given <= failures * (1.0 + RTOL))
+    # (They hardly fail twice by then.)
+    np.testing.assert_allclose(given, failures, rtol=0.02)
+
+
+def test_two_that_load_each_other():
+    # A mixture of two Weibull lives beside an exponential one that cannot
+    # fail at first, each wearing faster once alone. (By quadrature over
+    # when the first of them fails.)
+    mixed = surv.MixtureModel.from_params(
+        surv.Weibull,
+        [[5503.287, 1.46265755], [1156.4147, 1.73950612]],
+        [0.17355705, 0.82644295],
+    )
+    late = E([0.001472906283140733], gamma=531.1235924384654)
+    rbd = beside(
+        [spec(mixed, E([1e-12])), spec(late, E([1e-12]))],
+        dependencies=[
+            Cascade("b", ["a"], 7.253375620200534),
+            Cascade("a", ["b"], 5.872143789269148),
+        ],
+    )
+    given = 1.0 - rbd.first_failure_sf(182.72608106167272)
+    assert given == pytest.approx(0.0034847902, rel=RTOL)
+
+
+# -- what a value rests on ----------------------------------------------------
+
+
+@pytest.mark.parametrize("unit", [1e-6, 1e6])
+def test_no_value_depends_on_the_unit_of_time(unit):
+    def values(unit):
+        life = W([1000.0 * unit, 2.0])
+        repair = LN([math.log(8.0 * unit), 0.5])
+        rbd = beside([spec(life, repair)] * 2)
+        times = np.array([10.0, 1000.0]) * unit
+        mean = rbd.mean_time_to_first_failure() / unit
+        return np.append(1.0 - rbd.first_failure_sf(times), mean)
+
+    np.testing.assert_allclose(values(unit), values(1.0), rtol=1e-5)

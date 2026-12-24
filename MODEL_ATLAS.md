@@ -512,8 +512,8 @@ left out here.
   a delay of a component's own before it asks for one (`repair_delay`). The
   crews' Markov chain needs exponential lives and repairs; otherwise the
   long-run values, the allocations with crews and the spares counts
-  refuse (the first failure is followed as phases while the chain is
-  small).
+  refuse (the first failure is followed over time while the redundant
+  part is small).
 - **Standby, load sharing and blocks of identical units that are not
   exponential in a repairable diagram** (but cold and warm pairs, which
   are numerical): their values over time and in the long run come from a
@@ -526,8 +526,8 @@ left out here.
   state; and the exact MTTF of a group that splits a probability of
   failing.
 - **Scheduled maintenance, inspections and maintenance groups in the
-  phased exact first-failure chain**: a fixed interval is no time a
-  chain's phases follow.
+  first failure's chain**, which follows the lives and repairs of units
+  that are run to failure.
 - **A life on the diagram's clock** (a covariate schedule, a duty plan or
   demand plan that changes over time, demands at set times beside a wear-out
   life): no long run, mean life or importance.
@@ -615,7 +615,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply; where each part is best repaired (LORA) | BlockSim spare pools; AWB; MIL-HDBK-338; MIL-STD-1390 | low to medium | small; large; large; large; large | **Built** (UC-140 to UC-144): `spares_stock`'s and a part's `emergency_time`, a part's `"modules"`, `cannibalise=`, `pools=` and `repair_levels` |
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
 | Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |
-| Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Drop** the exact route. Bounds and simulation exist and are documented |
+| Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Built** for general lives and repairs (UC-183), in redundant parts of a few units. **Drop** tests, maintenance and groups of units that wear: bounds and simulation exist and are documented |
 | Schedule candidates: financial years and quarters, an `.ics` feed, the dates when only some runs go ahead | Schedule README's own list | low | small each | **Built** financial periods (UC-78) and the dates (UC-10). **Dropped** the feed (Reliafy) |
 | Values on dates for missed tests and on-condition tasks; a part's failure costs for ever | Schedule README, "not built yet" | low to medium | medium | **Built** missed tests (UC-89), the value for ever (UC-87, UC-88) and on-condition on dates (UC-90) |
 
@@ -624,7 +624,7 @@ Expected by those users, but not RePyability's:
 | Asked for | Where | Wanted | Recommendation |
 |---|---|---|---|
 | Petri nets | IEC 62551; GRIF | low | **Drop.** The event loop and `MarkovComponent` answer the same questions. A net is a modelling language, not an analysis |
-| Semi-Markov models as a user input | IEC 61165 | low | **Drop.** Lives that are not exponential enter chains as phases already |
+| Semi-Markov models as a user input | IEC 61165 | low | **Drop.** Lives that are not exponential enter the first failure's chain as they are |
 | FMEA and FMECA worksheets, RPN, criticality matrices | MIL-STD-1629, RCM++, RWB, Item | high | **Reliafy.** They are records. The per-mode numbers exist |
 | RCM decision logic and task records | JA1011, RCM++ | high | **Reliafy.** RePyability keeps the four task calculations |
 | Failure-rate prediction handbooks (MIL-HDBK-217, Telcordia, NSWC) | RWB, Item | high | **Drop.** Data tables that give a rate, which a node already takes |

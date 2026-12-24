@@ -36,11 +36,13 @@ one component beside the identity for the rest. The equations of a step are
 solved by GMRES, from the states' shares of the chance as they are: a system
 that seldom fails comes to shares that do not change, and its later steps,
 each as long as it lasts, then take next to no work. A step is taken as long
-as no state's chance is off by more than a share of itself (``Level.step``)
-where the step begins, which is where such a polynomial is furthest off.
+as no place's chance is off by more than a share of itself (``Level.step``),
+anywhere in it: such a polynomial is off most where the step begins, by the
+jump there, and what a state is off by fades as fast as that state is left.
 
-``Level``s say how close the exponentials and the steps are: the values are
-worked out at one after another until two agree (``settled``).
+``Level``s say how close the exponentials and the steps are, and in how many
+pieces at least the ages before a jump are taken (a fixed repair's, say): the
+values are worked out at one after another until two agree (``settled``).
 """
 
 import functools

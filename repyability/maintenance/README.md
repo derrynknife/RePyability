@@ -7738,6 +7738,55 @@ coarsest grid's refusal.
     independent components; its answer is a `RepairableRBD`'s
     `first_failure_sf` with repairs far longer than the mission.
 
+### UC-183: "Our pumps wear out, and a repair takes what it takes. How likely is it that we lose both this year, and when will we first?"
+
+- **Status.** Built: `first_failure_sf` and `mean_time_to_first_failure` of
+  a `RepairableRBD` for lives and repairs of any kind, from new or from the
+  units' ages now, in redundant parts of a few units.
+- **Who asks, and why.** An engineer with two or three redundant units whose
+  lives are fitted Weibull's and whose repairs are a lognormal's from the
+  work orders. Availability is not the question: losing all of them once is
+  the accident. Told to take exponential lives instead, he gets a chance
+  that is far off for new units and for old ones; told to simulate, he needs
+  a thousand million histories to see a chance of 1e-5 to 1%.
+- **What they know.** Each unit's life and repair, as fitted; how old each
+  is, or since when it has been in the workshop; how many crews there are.
+- **What they want back.** The chance that the system has failed at all by a
+  time, however small, and the mean time until it does.
+- **How it is solved.** The states are those of the repair crews' chain,
+  while the system is up. How far each life and each repair under way has
+  gone is followed beside them: the one a unit has at the start by its own
+  distribution, and those that follow as sums of a few exponentials, as many
+  as make it as close as asked (`rbd/_exponentials.py`). Units that are
+  alike are counted. The equations are solved a step at a time, each as long
+  as the chances allow (`rbd/_any_lives.py`), at one level of closeness after
+  another until two agree.
+- **Today (by hand).** Two pumps, lives Weibull (50,000 h, shape 1.5), repairs
+  lognormal with a median of 24 h and a mean of 28.73 h. Early on a pump
+  fails at the rate `h(t) = 1.5 / 50000 (t / 50000)^0.5`, and the other
+  within its repair with the chance `28.73 h(t)`: by a year `28.73 (1.5 /
+  50000)^2 8760^2 / 50000 = 3.97e-5`, where 3.83e-5 is right, as a pump once
+  repaired is new again. Later on each fails once in 45,137 h, and the pair
+  once in `45137^2 / (2 x 28.73)` = 35.45 million hours; from new it takes
+  35.50 million. From today, with both pumps 40,000 h old, the year's chance
+  is 3.34e-4, and 8.76e-4 with one just gone to the workshop.
+- **Checks.** `test_first_failure_phases.py`: these numbers; fixed repairs
+  near their length, by plain integration; and repair crews, priorities,
+  shared causes, dependencies and starts of every kind against the exact
+  chains of times made of stages, which the solver is not told of.
+  `accuracy/chains.py`: random units of any life and repair beside one that
+  fails at random, by transforms; random systems of units that need others,
+  against every state of their stages; and closed forms.
+- **Learned / open questions.**
+  - What a value is held to is itself: a chance of 1e-9 is as close as one
+    of a half, since what is lost by a known life is worked out from its own
+    distribution and not as one less what is left.
+  - A few alike units go a long way (four in seconds); it is different ones
+    that multiply. The guide says which sizes work.
+  - Not taken: planned tasks and tests, common-cause and standby groups of
+    such units, and units dead on arrival in a redundant part. They are
+    simulated on request, and bracketed (`first_failure_bounds`).
+
 ### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
 
 - **Status.** Built: `Network.mean_availability_uncertainty`,

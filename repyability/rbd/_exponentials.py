@@ -120,18 +120,16 @@ def time_of(model, age: float = 0.0) -> Time:
     ends = np.asarray(knots(model), dtype=float) - age
     ends = ends[ends > 0.0]
     breaks = np.asarray(model_breaks(model), dtype=float) - age
-    over, left = partial(_cdf_values, model), partial(_sf_values, model.sf)
+    over: Callable = partial(_cdf_values, model)
+    left: Callable = partial(_sf_values, model.sf)
     never = never_fails(model)
     if age > 0.0:
         works = left(np.array([age]))[0]
         never = min(never / works, 1.0) if works > 0.0 else 0.0
-
-        def over(x):
-            return from_age(model, age, age + x)[1]
-
-        def left(x):
-            return from_age(model, age, age + x)[0]
-
+        over, left = (
+            lambda x: from_age(model, age, age + x)[1],
+            lambda x: from_age(model, age, age + x)[0],
+        )
     return Time(
         over,
         left,
