@@ -1400,6 +1400,18 @@ def a_spare(rng):
         more += first.at_once * spare.ahead(0.0)
         mean = (1 - first.at_once) * first.mean + ready * float(more)
     yield from compared("StandbyModel", model, t, works, fails, density, mean)
+    if not ageing and ready == 1:
+        # Or a part that wears through the one and then the other.
+        stages = [(2.0, first.model()), (1.0, spare.model())]
+        yield from compared(
+            "DegradingNode",
+            DegradingNode(stages),
+            t,
+            works,
+            fails,
+            density,
+            mean,
+        )
 
 
 def onward(values) -> np.ndarray:

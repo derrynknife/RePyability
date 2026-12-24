@@ -116,7 +116,7 @@ def some_lengths(rng, count, longest) -> List[float]:
     """The lengths of ``count`` phases of a mission, from a millionth of the
     ``longest`` mean life to five of them in all; now and then a phase of no
     length, for a check."""
-    whole = longest * 10 ** rng.uniform(-6, 0.7)
+    whole = longest * 10 ** rng.uniform(-6, 2)
     parts = rng.dirichlet(np.full(count, 0.7)) + 1e-4
     checks = rng.random(count) < 0.1
     if checks.all():
@@ -961,7 +961,7 @@ def with_spares(rng, most=1):
     diagram = a_diagram(rng, count)
     mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
     steps = some_steps(rng, phases)
-    step = mean * 10 ** rng.uniform(-4, 0.7) / sum(steps)
+    step = mean * 10 ** rng.uniform(-4, 2) / sum(steps)
     stages = {name: int(rng.integers(1, most + 1)) for name in diagram.parts}
     rates = {
         name: k / (mean * math.exp(rng.uniform(-1, 1)))
@@ -1008,7 +1008,7 @@ def with_repairs(rng, most=1):
     names = [f"c{i + 1}" for i in range(count)]
     mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
     steps = some_steps(rng, phases)
-    step = mean * 10 ** rng.uniform(-3, 1) / sum(steps)
+    step = mean * 10 ** rng.uniform(-3, 2) / sum(steps)
     diagrams = []
     for _ in steps:
         some = rng.choice(names, int(rng.integers(1, count + 1)), False)

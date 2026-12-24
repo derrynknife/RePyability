@@ -186,15 +186,15 @@ def proof_tested(which, repaired=-1, full=1) -> dict:
     }
 
 
-def drawn_rates(rng, count, most=2.0) -> np.ndarray:
+def drawn_rates(rng, count, most=10.0) -> np.ndarray:
     """Failure rates per hour: up to ``most`` failures a year, the time
     between proof tests, and down to one in ten thousand years."""
     return np.exp(rng.uniform(np.log(1e-4), np.log(most), count)) / YEAR
 
 
 def drawn_repairs(rng, count) -> np.ndarray:
-    """Mean repair times: from an hour to three months."""
-    return np.exp(rng.uniform(0.0, np.log(3 * MONTH), count))
+    """Mean repair times: from an hour to half a year."""
+    return np.exp(rng.uniform(0.0, np.log(6 * MONTH), count))
 
 
 class Known:

@@ -241,7 +241,7 @@ def how_many(rng):
     designed, parts = Designed(diagram), diagram.parts
     mean = 1000 * math.exp(rng.uniform(-1, 1))
     lives = {
-        part: a_life(rng, mean * math.exp(rng.uniform(-0.5, 0.5)), plain=True)
+        part: a_life(rng, mean * math.exp(rng.uniform(-0.5, 0.5)))
         for part in parts
     }
     together = [str(p) for p in parts[:2]] if rng.random() < 0.3 else []
@@ -249,7 +249,7 @@ def how_many(rng):
         lives[together[1]] = lives[together[0]]
     else:
         together = []
-    t = mean * 10 ** rng.uniform(-1.5, 0)
+    t = mean * 10 ** rng.uniform(-3, 0.5)
     q = {part: float(life.fails(t)) for part, life in lives.items()}
     most = {part: int(rng.integers(1, 5)) for part in parts}
     costs, needs, how, sure, designs = {}, {}, {}, {}, {}

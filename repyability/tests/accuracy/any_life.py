@@ -92,7 +92,7 @@ def one_unit(rng):
         [("s", "a"), ("a", "t")],
         {"a": {"reliability": model, "repairability": repair}},
     )
-    t = np.sort(mean * 10 ** rng.uniform(-3, 1.5, 6))
+    t = np.sort(mean * 10 ** rng.uniform(-4, 2, 6))
     unit = Repaired(life, mend, age)
     down, _, failures, downtime = agreed(
         unit.values(t), unit.values(t, other=True), rtol=1e-5
