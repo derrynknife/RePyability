@@ -36,9 +36,10 @@ one component beside the identity for the rest. The equations of a step are
 solved by GMRES, from the states' shares of the chance as they are: a system
 that seldom fails comes to shares that do not change, and its later steps,
 each as long as it lasts, then take next to no work. A step is taken as long
-as no place's chance is off by more than a share of itself (``Level.step``),
-anywhere in it: such a polynomial is off most where the step begins, by the
-jump there, and what a state is off by fades as fast as that state is left.
+as no place's chance, nor that the system has failed, is off by more than a
+share of itself (``Level.step``), anywhere in it: such a polynomial is off
+most where the step begins, by the jump there, and what a state is off by
+fades as fast as that state is left.
 
 ``Level``s say how close the exponentials and the steps are, and in how many
 pieces at least the ages before a jump are taken (a fixed repair's, say): the
@@ -69,8 +70,9 @@ from repyability.rbd._phase_type import NotSettled, Phases, Unaffordable
 #: states, each with its runs' terms, whose chances are followed.
 MOST_PLACES = 20_000
 MOST_STATES = 60_000
-#: The most steps taken.
-_STEPS = 5_000
+#: The most work done to follow them: in each round of the equations of a
+#: step, their states, and so many more for the round itself.
+_WORK, _ROUND = 2_000_000_000, 10_000
 #: The points of a step, and where in it how far off it is is looked at.
 _POINTS = 4
 _WITHIN = np.array([0.0, 0.25, 0.6, 0.9])
@@ -97,7 +99,8 @@ Kind = Tuple[int, int]
 class Level(NamedTuple):
     """How closely runs are followed: the exponentials to within ``tol``,
     written on pieces of so many ``points``, so many ``parts`` before a jump,
-    and each ``step`` to within that share of every place's chance."""
+    and each ``step`` to within that share of every place's chance, and of
+    that of a failure."""
 
     tol: float
     step: float
@@ -484,6 +487,7 @@ class AnyLives:
         self.at_start = float(sum(found.starts.values()))
         self.now, self.failed, self.over = 0.0, 0.0, not found.runs
         self.steps: List[_Step] = []
+        self.work = 0
         if found.runs:  # (none where it is down at the start)
             self._runs(last)
             self._lay_out()
@@ -779,6 +783,11 @@ class AnyLives:
                 known[:, i] = after[:, i]
         least = max(self.least, _NEXT * self.now)
         while True:
+            if self.work > _WORK:
+                raise Unaffordable(
+                    "Its lives are of so wide a spread, or its first failure "
+                    "is so far off, that it takes too many steps to follow"
+                )
             long, end = self.long, self.now + self.long
             stop = self.stops[0] if self.stops else math.inf
             if end >= stop or end + least >= stop:
@@ -788,7 +797,10 @@ class AnyLives:
             )
             known = self._known_at(at)
             chances, failed = self._stepped(long, known)
-            off = self._off(chances, long, known[1, :, :1])
+            off = max(
+                self._off(chances, long, known[1, :, :1]),
+                self._off_failing(chances, failed, long, known),
+            )
             room = self.level.step / max(off, 1e-300)
             if off <= self.level.step or long <= 2.0 * least:
                 break
@@ -813,11 +825,6 @@ class AnyLives:
         # (Before what happens at the very end of the step.)
         going = self._going(self.knows, known[1, :, -1:])[:, 0]
         self.over = bool(self.steps[-1].lasts[:, -1] @ going < _ENDED)
-        if len(self.steps) >= _STEPS:
-            raise Unaffordable(
-                f"Its first failure takes more than the {_STEPS:,} steps it "
-                "is followed for"
-            )
 
     def _take(self, chances: np.ndarray, failed: np.ndarray) -> None:
         self.chance, self.failed = chances[-1], float(failed[-1])
@@ -883,6 +890,7 @@ class AnyLives:
         at = self.layers[layer]
         by = 1.0 / (rate + long * self.decay[at])
         found = given * by
+        self.work += _ROUND + len(found)
         if self.within[layer] is None or long == 0.0 or not found.any():
             return found
         taken, put = self.within[layer]
@@ -903,6 +911,7 @@ class AnyLives:
             return y * every(np.where(np.isfinite(share), share, 1), groups)
 
         def moved(y: np.ndarray) -> np.ndarray:
+            self.work += _ROUND + len(y)
             return by * (long * (put @ (taken @ y)))
 
         # From the shares of the states now, which in the long run do not
@@ -957,6 +966,27 @@ class AnyLives:
         with np.errstate(divide="ignore", invalid="ignore"):
             share = off / there[:, live]
         return float(np.where(off > 0.0, share, 0.0).max(initial=0.0))
+
+    def _off_failing(self, chances, failed, long: float, known) -> float:
+        """The same of the chance that the system has failed by each time in
+        the step: at first that is far less than any place's, and as large
+        a share of theirs would be many times it."""
+        points, _, _, begins = radau(_POINTS)
+        x, share, _ = gauss()
+        ends = np.vstack([long * share, self._ending(known)])
+        ends = ends[self.fails[:, 1] + 1] * self._going(
+            self.others, known[1, :, 1:-1]
+        )
+        jump = begins @ chances - self.chance
+        fading = np.exp(-long * np.multiply.outer(x, self.decay)) * jump
+        off = np.sum(np.real(self.failing @ fading.T) * ends, axis=0)
+        close = _CLOSE * (abs(self.failing) @ np.abs(chances).max(axis=0))
+        off = np.maximum(
+            np.cumsum(np.abs(off)) - np.cumsum(close @ np.abs(ends)), 0.0
+        )
+        through = lagrange(np.append(0.0, points), x)
+        gone = np.append(self.failed, failed) @ through
+        return float((off / np.maximum(gone, _FAINT)).max())
 
     # -- the answers
 

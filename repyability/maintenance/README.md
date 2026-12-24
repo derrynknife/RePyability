@@ -7765,9 +7765,9 @@ coarsest grid's refusal.
 - **Who asks, and why.** An engineer with two or three redundant units whose
   lives are fitted Weibull's and whose repairs are a lognormal's from the
   work orders. Availability is not the question: losing all of them once is
-  the accident. Told to take exponential lives instead, he gets a chance
-  that is far off for new units and for old ones; told to simulate, he needs
-  a thousand million histories to see a chance of 1e-5 to 1%.
+  the accident. Told to take exponential lives instead, they get a chance
+  that is far off for new units and for old ones; told to simulate, they
+  need a thousand million histories to see a chance of 1e-5 to 1%.
 - **What they know.** Each unit's life and repair, as fitted; how old each
   is, or since when it has been in the workshop; how many crews there are.
 - **What they want back.** The chance that the system has failed at all by a

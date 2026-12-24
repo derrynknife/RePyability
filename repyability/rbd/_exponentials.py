@@ -26,10 +26,11 @@ They are found in three steps (``exponentials``).
   one starts where the model says that function may jump or bend, and the
   ages before it are at least so many pieces: a fixed time is that many. As
   what begins at 0 passes them all, no piece is longer than one after it: a
-  sharp end must arrive sharp. The model's distribution function is all that
-  is asked of it, never its density. A repair may rise within a piece, as a
-  fixed one does: what matters is what else fails in it, and the others'
-  lives are spread over far longer.
+  sharp end must arrive sharp. But it may rise within a piece that is a small
+  share of its age (``_SHARP``; a larger one for a repair, ``_BLUNT``), as a
+  fixed time does: what matters is what else happens in it, and the others'
+  lives are spread over far longer. The model's distribution function is all
+  that is asked of it, never its density.
 - **The few directions that matter.** Of the matrix's space, the directions
   are kept that what has begun comes to and that its end, or what is left
   of it, depends on (balanced truncation; B. C. Moore, *Principal component
@@ -76,8 +77,9 @@ from repyability.rbd._point_availability import knots
 _GAUSS = 16
 #: The most points the ages are written on: beyond, no fit is tried.
 MAX_POINTS = 1500
-#: How many pieces of the ages before it, for each part, a rise is within.
-_SHARP = 4
+#: How many pieces of the ages before it, for each part, a rise is within at
+#: least: a sharp one, and another.
+_SHARP, _BLUNT = 16, 4
 #: The chance that what ends begins again, as a share of the tolerance.
 _AGAIN = 0.1
 #: How many times as much may end soon past a ``last`` age as by it.
@@ -218,10 +220,10 @@ def _pieces(
     """The edges of the pieces of ages up to ``end``, and the cuts of them
     on each of which the chance ``over`` of having ended is a polynomial of
     degree ``count``, to within ``tol``, none (but by a break) shorter than
-    ``least``. A piece is one of these, or part of one; but unless a
-    ``sharp`` rise is to be followed as it is, none need be shorter than a
-    share of its age (``_SHARP`` for each of the ``parts``). The ages before
-    a break are so many ``parts`` at least."""
+    ``least``. A piece is one of these, or part of one; but none need be
+    shorter than a share of its age (for each of the ``parts``, ``_SHARP`` if
+    a rise is to be ``sharp``, or ``_BLUNT``). The ages before a break are so
+    many ``parts`` at least."""
     points = np.append(0.0, radau(count)[0])
     between = (np.arange(2 * count) + 0.5) / (2 * count)
     through = lagrange(points, between)
@@ -245,7 +247,7 @@ def _pieces(
     # From the last: none is longer than one after it.
     edges, shortest, must = [end], math.inf, set(cuts)
     for a, b in sorted(done, reverse=True):
-        enough = 0.0 if sharp else b / (_SHARP * parts)
+        enough = b / ((_SHARP if sharp else _BLUNT) * parts)
         shortest = min(shortest, max(b - a, enough))
         share = (edges[-1] - a) / shortest * (1.0 + 1e-9)
         if share >= 1.0 or a in must:

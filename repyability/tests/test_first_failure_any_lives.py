@@ -21,7 +21,7 @@ from repyability import (
     RepairableRBD,
     Shocks,
 )
-from repyability.rbd import _first_failure
+from repyability.rbd import _any_lives, _first_failure
 from repyability.tests.accuracy.chains import BesideOneAtRandom, Fixed
 from repyability.tests.accuracy.unrepaired import Life
 
@@ -235,6 +235,37 @@ def test_a_repair_of_little_spread(spread):
     np.testing.assert_allclose(given, right, rtol=2e-4)
 
 
+def test_a_guaranteed_life_that_then_fails_at_once():
+    # Its failure rate is without bound as the 300 h end, and each life
+    # after a repair has to come to them sharply. By 310 h the first of them
+    # alone may have ended, with the other down then or before it is back.
+    fails, mends = 1e-3, 0.1
+    life, repair = W([1000.0, 0.6], gamma=300.0), G([2.0, 0.1])
+    rbd = beside([spec(life, repair), spec(E([fails]), E([mends]))])
+
+    def lost(x, t):
+        both = fails + mends
+        down = fails / both * -math.expm1(-both * x)
+        later, _ = quad(
+            lambda y: fails * math.exp(-fails * y) * repair.sf(y), 0.0, t - x
+        )
+        return down + (1.0 - down) * later
+
+    t = 310.0
+    right, _ = quad(lambda p: lost(life.qf(p), t), 0.0, life.ff(t))
+    given = 1.0 - rbd.first_failure_sf(t)
+    assert given == pytest.approx(right, rel=RTOL)
+    # From the transforms of the accuracy problem.
+    mean = rbd.mean_time_to_first_failure()
+    pair = BesideOneAtRandom(
+        Life("weibull", (1000.0, 0.6), offset=300.0),
+        Life("gamma", (2.0, 0.1)),
+        fails,
+        mends,
+    )
+    assert mean == pytest.approx(pair.mean(), rel=RTOL)
+
+
 def test_a_chance_that_rests_on_the_longest_lives_is_refused():
     # At 141 mean lives it is 2.55e-11, most of it of one lognormal life in
     # the far tail, which no level's terms follow: they agree on 9.3e-12.
@@ -247,6 +278,15 @@ def test_a_chance_that_rests_on_the_longest_lives_is_refused():
     with pytest.raises(NotImplementedError, match="lives longer than") as e:
         rbd.first_failure_sf([1000.0, 274000.0])
     assert "method='simulate'" in str(e.value)
+
+
+def test_lives_that_take_too_much_work_are_refused(monkeypatch):
+    # (As those of a spread of 90 do, after a minute or so.)
+    monkeypatch.setattr(_any_lives, "_WORK", 10_000_000)
+    rbd = beside([spec(LN([7.0, 3.0]), LN([2.0, 0.5]))] * 2)
+    with pytest.raises(NotImplementedError, match="so wide a spread") as e:
+        rbd.mean_time_to_first_failure()
+    assert "first_failure_bounds" in str(e.value)
 
 
 # -- closed forms ------------------------------------------------------------
@@ -273,6 +313,34 @@ def test_from_ages_with_no_repair_in_time():
     )
     given = 1.0 - rbd.first_failure_sf(t, state=state)
     np.testing.assert_allclose(given, a * b, rtol=RTOL)
+
+
+def test_speeds_that_change_only_once_it_has_failed():
+    # The system needs all three, so it lasts as long as each in its own
+    # time, and by early times has hardly ever failed.
+    lives = {
+        "s": G([2.2, 0.0032]),
+        "a": G([3.3, 0.0072]),
+        "b": G([1.8, 0.0016]),
+    }
+    rbd = RepairableRBD(
+        [("in", "a"), ("a", "b"), ("b", "out")],
+        {
+            "s": {"reliability": lives["s"], "repairability": "instant"},
+            "a": spec(lives["a"], E([0.05])),
+            "b": spec(lives["b"], E([0.05])),
+        },
+        dependencies=[
+            FunctionalDependency("s", ["a"], effect="stops"),
+            FunctionalDependency("b", ["s"], effect="stops"),
+            Cascade("s", ["b"], 6.0),
+            Cascade(["b", "s"], ["a"], 4.4, k=2),
+        ],
+    )
+    t = np.array([5.0, 20.0])
+    right = -np.expm1(-sum(life.Hf(t) for life in lives.values()))
+    given = 1.0 - rbd.first_failure_sf(t)
+    np.testing.assert_allclose(given, right, rtol=RTOL)
 
 
 def test_a_wear_out_pair_long_in_service():

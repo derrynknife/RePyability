@@ -1178,11 +1178,12 @@ class BesideOneAtRandom:
         life = self.life.aged(self.begun) if self.begun else self.life
         return self._failed(s, life, marks)
 
-    def chances(self, t: float) -> np.ndarray:
+    def chances(self, t: float, count: int = 64) -> np.ndarray:
         """The chances that both have been down by ``t`` and that they have
-        not: their transforms summed back, each to within 2e-8 of what it is
-        at three times as long and, by its rounding, some 1e-12."""
-        k, digits = np.arange(64), 18.0
+        not: their transforms summed back over so many terms (``count``),
+        each to within 2e-8 of what it is at three times as long and, by its
+        rounding, some 1e-12."""
+        k, digits = np.arange(count), 18.0
         s = (digits + 2j * math.pi * k) / (2.0 * t)
         marks = t * np.linspace(0.0, 3.0, 13)
         ends, _, lasts = self._failed(s, self.life, marks)
@@ -1191,7 +1192,7 @@ class BesideOneAtRandom:
         terms = np.real(np.array([first / s, before]) + again * new)
         terms[:, 0] /= 2.0
         # Euler's: a mean of the last partial sums.
-        sums = np.cumsum(terms * (-1.0) ** k, axis=1)[:, 48:]
+        sums = np.cumsum(terms * (-1.0) ** k, axis=1)[:, -16:]
         shares = [math.comb(15, j) / 2.0**15 for j in range(16)]
         return math.exp(digits / 2.0) / t * (sums @ shares)
 
@@ -1247,20 +1248,21 @@ def first_failure_beside_one_at_random(rng):
         pair = replace(pair, begun=long * rng.uniform(), mending=True)
     rbd, state = pair.rbd(), pair.state()
     longest = max(life.mean, 1.0 / fails)
-    (t,) = unrepaired.drawn_times(rng, longest, 1, 1e-3, 100.0)
-    right = pair.chances(t)
+    off, size = math.inf, np.ones(2)
+    while np.any(off > 1e-4 * size):
+        # (The sums tell too little just past the end of a guaranteed life or
+        # of a fixed repair, where fewer of them give another answer.)
+        (t,) = unrepaired.drawn_times(rng, longest, 1, 1e-3, 100.0)
+        right = pair.chances(t)
+        off = np.abs(pair.chances(t, 48) - right)
+        # They do not tell less than some 1e-12.
+        size = np.maximum(right, 1e-8)
 
     def given():
         lasts = rbd.first_failure_sf(t, state=state)
         return [1.0 - lasts, lasts]
 
-    yield Answer(
-        "RepairableRBD.first_failure_sf",
-        given,
-        right,
-        # The sums do not tell less than some 1e-12.
-        size=np.maximum(right, 1e-8),
-    )
+    yield Answer("RepairableRBD.first_failure_sf", given, right, size=size)
     yield Answer(
         "RepairableRBD.mean_time_to_first_failure",
         lambda: rbd.mean_time_to_first_failure(state=state),

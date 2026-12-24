@@ -953,8 +953,8 @@ _ROUTES = {
     AS_CHAIN: "The Markov chain of the components' states (with the repair "
     "crews' queue), the states the system is down in made absorbing (as "
     "is a failure that a repair taking no time mends at once): "
-    "the survival probability by uniformization, or by doubling (to about "
-    "1e-13), and the mean time to absorption from one linear solve.",
+    "the survival probability by uniformization, or by doubling, and the "
+    "mean time to absorption from one linear solve.",
     AS_PHASES: "The Markov chain of the components' states (with the "
     "repair crews' queue), the states the system is down in made "
     "absorbing, each series factor of the structure on its own. How far "
@@ -973,8 +973,8 @@ _MAY_REFUSE = {
     "fastest rate, and is refused when they are too many (or the chain too "
     "large) for the times asked.",
     AS_PHASES: "the values are refused (NotSettled, a NotImplementedError) "
-    "when no two levels agree to rtol within the states that they may be "
-    "followed over, which grow with each level (a looser rtol takes them), "
+    "when no two levels agree to rtol within the states and the steps that "
+    "they may take, which grow with each level (a looser rtol takes them), "
     "and when a chance of lasting is so small that it comes of lives longer "
     "than any that are followed: method='simulate' estimates them, and "
     "first_failure_bounds brackets them.",
