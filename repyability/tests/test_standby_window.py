@@ -270,3 +270,31 @@ def test_a_steep_tail_is_read_between_the_grid_s_points():
     rbd = pair(life, repair, switching_probability=0.6)
     found = rbd.point_unavailability(t)
     assert found == pytest.approx(right, rel=5e-4, abs=0)
+
+
+@pytest.mark.parametrize("unit", [1.0, 1e-6])
+@pytest.mark.parametrize("shape", [0.3, 0.7, 1.0, 2.0])
+@pytest.mark.parametrize("switch", [1.0, 0.999, 0.95])
+def test_the_first_instants_asked_for_with_a_late_time(switch, shape, unit):
+    # So soon after 0 no repair is over, and the lives are a power of the
+    # time: one unit has failed by then with probability F, both with F^2
+    # times a ratio of gamma functions. Asked for with a late time, the
+    # curve read these on a line from 0 to its finest grid's first point:
+    # 3.8e-11 failures for 1.0e-10 at 4e-12 h.
+    life, repair = W([1000.0 * unit, shape]), LN([math.log(300 * unit), 0.5])
+    rbd = pair(life, repair, switching_probability=switch)
+    t = np.array([1e-14, 4e-12, 1e-9, 1e-5]) * unit
+    first = -np.expm1(-((t / (1000.0 * unit)) ** shape))
+    if shape < 1.0:
+        assert first[-1] < 1e-2
+    both = math.gamma(1 + shape) ** 2 / math.gamma(1 + 2 * shape) * first**2
+    events = rbd.expected_events(np.append(t, 5000.0 * unit))
+    units = events.node_corrective["p"][:-1]
+    near = first < 1e-3  # where a third failure is next to nothing
+    assert units[near] == pytest.approx(
+        (first + switch * both)[near], rel=1e-3, abs=0
+    )
+    down = rbd.point_unavailability(np.append(t, 5000.0 * unit))[:-1]
+    seen = near & (both > 1e-30)
+    right = (1.0 - switch) * first + switch * both
+    assert down[seen] == pytest.approx(right[seen], rel=1e-3, abs=0)
