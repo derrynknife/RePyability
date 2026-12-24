@@ -193,6 +193,9 @@ _CHAIN_VALUES = 2**24
 #: asked for of it).
 _DEAD_STEPS = 16
 _CHAIN_MOST = 2**14
+#: How closely such a grid reads what is left of a down time that a unit
+#: starts in, between its points, if it may (``_followed``).
+_START_CLOSE = 1e-8
 #: The parts a sum of those times is taken in, for what follows from the
 #: units put in as each maintenance is over: the shares of them that are over
 #: by the end of each. They are ever smaller towards both ends: as few as are
@@ -2934,6 +2937,23 @@ def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
     )
 
 
+def _followed(time: _Lasting) -> _Lasting:
+    """``time`` with its step halved until the cubic by the points about each
+    cell is, halfway across it, its chance of not being over (to
+    ``_START_CLOSE``), or as often as it may be (``_CHAIN_MOST``): one of
+    several kinds, as when the unit after another is put in, may change within
+    far less than all of it is spread over."""
+    while time.top / time.step < _CHAIN_MOST:
+        points = np.arange(0.0, time.top + 0.25 * time.step, 0.5 * time.step)
+        left = time.sf(points)
+        at, halfway = left[::2], left[3:-3:2]
+        read = (9.0 * (at[1:-2] + at[2:-1]) - at[:-3] - at[3:]) / 16.0
+        if np.max(np.abs(read - halfway), initial=0.0) <= _START_CLOSE:
+            break
+        time = time._replace(step=0.5 * time.step)
+    return time
+
+
 class ChainDips:
     """The preventive maintenance of a unit under age replacement whose
     units, one after another, each reach their replacement age ``age``
@@ -3013,6 +3033,8 @@ class ChainDips:
         # what is left of the first down time, and until a live unit is in.
         self.least, self._lasts = _lasting(sf, splits)
         self._begin, self._start = _lasting(*(start or (None, ())))
+        if self._start is not None:
+            self._start = _followed(self._start)
         self._dead: Optional[_Lasting] = None
         if until_live is not None and until_live.fixed is None:
             self._dead = _Lasting(
