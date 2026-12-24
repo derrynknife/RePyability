@@ -284,3 +284,16 @@ def test_a_unit_s_plan_is_valued_as_its_one_node_diagram():
     )
     expected = plan.expected_npv(300.0, discount_rate=1e-3, periods=3)
     assert answer["result"]["npv"] == expected.npv
+
+
+def test_a_refusal_says_what_a_request_can_ask_for():
+    # It names methods of the diagram, which a request does not have.
+    crewed = line(repair_crews=1)
+    answer = answered(ask(crewed, "expected_npv", {"horizon": 100.0}))
+    reason = answer["refused"]["reason"]
+    assert reason == answer["route"]["reason"]
+    assert "availability() or cost()" in reason
+    assert "ask for 'npv_distribution' or 'compare_npv'" in reason
+    assert "RepairableRBD.from_dict(...)" in reason
+    asked = {"horizon": 100.0, "mc_samples": 50, "seed": 1}
+    assert "result" in answered(ask(crewed, "npv_distribution", asked))

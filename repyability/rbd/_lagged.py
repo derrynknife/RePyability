@@ -309,18 +309,27 @@ def halved(grid: Grid, k: int) -> Grid:
 def kept(store, life, repair, key, work: Callable[[], Any]) -> Any:
     """What ``work()`` gives for a ``life``, a ``repair`` and a ``key``: once,
     in a ``store`` (a ``WeakKeyDictionary``) that keeps it while the models
-    live. It must not refer to them."""
+    live, with what ``work`` warned of, which is said each time it is asked
+    for. It must not refer to them."""
+    found = None
     try:
-        return store[life][repair][key]
+        found = store[life][repair][key]
     except (KeyError, TypeError):  # not kept yet, or not kept at all
         pass
-    found = work()
-    try:
-        of_life = store.setdefault(life, weakref.WeakKeyDictionary())
-        of_life.setdefault(repair, {})[key] = found
-    except TypeError:  # a model that is not weakly referenced
-        pass
-    return found
+    if found is None:
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            value = work()
+        found = value, [(one.message, one.category) for one in said]
+        try:
+            of_life = store.setdefault(life, weakref.WeakKeyDictionary())
+            of_life.setdefault(repair, {})[key] = found
+        except TypeError:  # a model that is not weakly referenced
+            pass
+    value, messages = found
+    for message, category in messages:
+        warnings.warn(message, category, stacklevel=outside_level())
+    return value
 
 
 class Read:
