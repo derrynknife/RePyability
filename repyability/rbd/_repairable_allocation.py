@@ -559,7 +559,7 @@ def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
         ),
         (
             rbd._tied_groups,
-            "copies beside components that stop or fail for want of others",
+            "copies beside components whose lives depend on others",
         ),
         (rbd._maintenance, "the diagram's maintenance groups"),
         (rbd._shutdowns, "the diagram's shutdowns"),
@@ -678,11 +678,10 @@ def _allocation_trains(rbd, trains, chosen) -> List[_Train]:
                 )
             if any(node in d.names() for d in rbd.dependencies):
                 raise NotImplementedError(
-                    f"Node {node!r} of train {name!r} needs another "
-                    "component or supplies one (the diagram's "
-                    "dependencies), which a copy of the train would have to "
-                    "take part in: leave it out of the train, or draw the "
-                    "train's copies and compare the designs."
+                    f"Node {node!r} of train {name!r} is in one of the "
+                    "diagram's dependencies, in which a copy of the train "
+                    "would have to take part: leave it out of the train, or "
+                    "draw the train's copies and compare the designs."
                 )
             if node in seen:
                 raise ValueError(

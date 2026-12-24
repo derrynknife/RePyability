@@ -19,6 +19,7 @@ from repyability import (
     MGL,
     AlphaFactor,
     BetaFactor,
+    Cascade,
     CCFGroup,
     DegradingNode,
     FaultTree,
@@ -1159,8 +1160,26 @@ def calendar_policy(life):
 
 
 def fed(effect, life, **options):
-    """a and b, each of lives ``life``, on a supply that is not drawn and is
-    slower to repair, whose loss has this ``effect`` on them; and c."""
+    """a and b, each of lives ``life``, on a supply whose loss has this
+    ``effect`` on them (see ``tied``)."""
+    fed = FunctionalDependency("supply", ["a", "b"], effect)
+    return tied([fed], life, **options)
+
+
+def loaded(life, **options):
+    """a and b, each of lives ``life`` that run faster while the other is
+    down, or while a supply is (see ``tied``)."""
+    cascades = [
+        Cascade("a", ["b"], 3.0),
+        Cascade("b", ["a"], 2.0),
+        Cascade("supply", ["a", "b"], 5.0),
+    ]
+    return tied(cascades, life, **options)
+
+
+def tied(dependencies, life, **options):
+    """a and b, each of lives ``life``, and c; and a supply that is not
+    drawn and is slower to repair; with their ``dependencies``."""
     return RepairableRBD(
         EDGES,
         {
@@ -1181,7 +1200,7 @@ def fed(effect, life, **options):
             "c": {"reliability": E([0.002]), "repairability": E([0.2])},
         },
         downtime_cost_rate=5.0,
-        dependencies=[FunctionalDependency("supply", ["a", "b"], effect)],
+        dependencies=dependencies,
         **options,
     )
 
@@ -2640,6 +2659,14 @@ def repairable_kinds():
             ),
             "dependents that fail, Weibull": fed("fails", W([100, 1.5])),
             "dependents that run on": fed("runs", W([100, 1.5])),
+            # Components that wear faster while others are down.
+            "failures that load others": loaded(
+                E([0.01]), capacity={"a": 4.0, "b": 6.0, "c": 9.0}
+            ),
+            "failures that load others, one repair crew": loaded(
+                E([0.01]), repair_crews=1
+            ),
+            "failures that load others, Weibull": loaded(W([100, 1.5])),
             # One crew, and a call-out crew once two jobs wait.
             "a call-out crew": RepairableRBD(
                 EDGES,

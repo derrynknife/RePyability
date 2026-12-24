@@ -1,26 +1,36 @@
-"""Functional dependencies: components that need others to work.
+"""Dependencies: components that need others to work, or that wear faster
+without them.
 
-A pump needs its power supply, and a sensor its network switch. A
+A pump needs its power supply, and a sensor its network switch: a
 [`FunctionalDependency`][repyability.FunctionalDependency] says so for a
 block diagram, wherever the components are drawn in it, and says what the
-loss of the trigger (the supply) does to its dependents (the pumps). These
-are the rules, which the structure, the exact methods and the simulations
-all take from here:
+loss of the trigger (the supply) does to its dependents (the pumps). A
+pump whose partner is down carries the whole flow, and a drive runs hot
+without its fan: a [`Cascade`][repyability.Cascade] says how much faster
+the lives of its dependents then run. These are the rules, which the
+structure, the exact methods and the simulations all take from here:
 
 - A component is *out* while it is down itself (failed, under repair, or off
   line for planned work), or while something it needs is out: fewer of a
-  dependency's triggers than it needs are not out. Through others too, and
-  round a ring: a component is out only for something that is down.
-- The system has a component only while it is not out. So a dependency is a
-  matter of structure: what a component needs is in series with it,
-  wherever it is drawn (``written``).
-- What becomes of a dependent while its trigger is out is the dependency's
-  ``effect``. It ``"runs"``: its life and its repairs go on as if the
-  trigger were there (the functional dependency gate of fault trees). It
-  ``"stops"``: its life stands still at the age it has, while a repair
-  under way goes on; one repaired meanwhile waits, as new. It ``"fails"``:
-  the same, but one that was running fails at the instant its trigger goes
-  out unplanned (``Ties.struck``), after it, and needs its own repair.
+  functional dependency's triggers than it needs are not out. Through
+  others too, and round a ring: a component is out only for something that
+  is down.
+- The system has a component only while it is not out. So a functional
+  dependency is a matter of structure: what a component needs is in series
+  with it, wherever it is drawn (``written``). A cascade puts nothing out.
+- What becomes of a dependent while its trigger is out is the functional
+  dependency's ``effect``. It ``"runs"``: its life and its repairs go on as
+  if the trigger were there (the functional dependency gate of fault
+  trees). It ``"stops"``: its life stands still at the age it has, while a
+  repair under way goes on; one repaired meanwhile waits, as new. It
+  ``"fails"``: the same, but one that was running fails at the instant its
+  trigger goes out unplanned (``Ties.struck``), after it, and needs its own
+  repair.
+- While a cascade's trigger is out, its dependents' lives run ``factor``
+  times as fast: an hour uses up ``factor`` hours of a life, whatever its
+  distribution, and what is used stays used. (An exponential life's failure
+  rate is ``factor`` times as high.) Several cascades multiply, and a life
+  that stands still stands still. Repairs go on as ever.
 - At one instant failures come first, then planned stops, then
   restorations, as everywhere: a dependent whose own failure is due at the
   instant its trigger is lost fails.
@@ -30,6 +40,7 @@ are of its own state: while it is out for its trigger alone it is not down,
 and that time is the trigger's.
 """
 
+import math
 from typing import (
     Any,
     Collection,
@@ -41,12 +52,13 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 from repyability.rbd.ccf import Shocks
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.rbd.shocks import places, written_shocks
-from repyability.utils.checks import is_whole, one_of
+from repyability.utils.checks import is_whole, one_of, positive
 
 #: What the loss of its trigger does to a dependent.
 EFFECTS = ("stops", "fails", "runs")
@@ -54,7 +66,79 @@ EFFECTS = ("stops", "fails", "runs")
 Edges = List[Tuple[Hashable, Hashable]]
 
 
-class FunctionalDependency:
+class _Dependency:
+    """What a functional dependency and a cascade have in common: the
+    ``triggers``, how many of them (``k``) must not be out for the
+    ``dependents`` to go on as ever, and what they do without."""
+
+    def __init__(
+        self, trigger: Any, dependents: Collection[Hashable], k: Optional[int]
+    ):
+        several = isinstance(trigger, (list, set, frozenset))
+        triggers = tuple(trigger) if several else (trigger,)
+        if isinstance(dependents, (str, bytes)) or not isinstance(
+            dependents, Collection
+        ):
+            raise ValueError(
+                "dependents must be a collection of component names, not one "
+                f"name: give [{dependents!r}]."
+            )
+        dependents = tuple(dependents)
+        for what, names in (("trigger", triggers), ("dependents", dependents)):
+            if not names:
+                raise ValueError(
+                    f"{what} names no component: name at least one."
+                )
+            if len(set(names)) != len(names):
+                raise ValueError(
+                    f"{what} names a component twice: {list(names)!r}."
+                )
+        own = [name for name in dependents if name in triggers]
+        if own:
+            raise ValueError(
+                f"Component {own[0]!r} is among both the triggers and the "
+                "dependents: a component does not depend on itself. Leave it "
+                "out of one."
+            )
+        if k is None:
+            k = len(triggers)
+        if not is_whole(k) or not 1 <= k <= len(triggers):
+            raise ValueError(
+                "k, how many of the triggers the dependents need, must be a "
+                f"whole number from 1 to {len(triggers)} (the triggers "
+                f"given), got {k!r}."
+            )
+        #: The components needed, one or several.
+        self.triggers = triggers
+        self.dependents = dependents
+        self.k = int(k)
+
+    def names(self) -> Tuple[Hashable, ...]:
+        """The components it names: the triggers, then the dependents."""
+        return (*self.triggers, *self.dependents)
+
+    @property
+    def _speed(self) -> float:
+        """How fast a dependent's life runs without the trigger."""
+        raise NotImplementedError
+
+    def _renamed(self, name) -> "_Dependency":
+        """It for components each called ``name`` of what it is here."""
+        raise NotImplementedError
+
+    def _written(self, what: str) -> str:
+        """It as given, with ``what`` its loss does."""
+        one = len(self.triggers) == 1
+        trigger = self.triggers[0] if one else list(self.triggers)
+        return (
+            f"{type(self).__name__}(trigger={trigger!r}, "
+            f"dependents={list(self.dependents)!r}, {what}"
+            + ("" if one else f", k={self.k}")
+            + ")"
+        )
+
+
+class FunctionalDependency(_Dependency):
     """Components that need another one to work: a power supply's loads.
 
     Give a diagram its dependencies as ``dependencies=[...]``. While the
@@ -142,91 +226,169 @@ class FunctionalDependency:
         effect: str = "stops",
         k: Optional[int] = None,
     ):
-        several = isinstance(trigger, (list, set, frozenset))
-        triggers = tuple(trigger) if several else (trigger,)
-        if isinstance(dependents, (str, bytes)) or not isinstance(
-            dependents, Collection
-        ):
-            raise ValueError(
-                "dependents must be a collection of component names, not one "
-                f"name: give [{dependents!r}]."
-            )
-        dependents = tuple(dependents)
-        for what, names in (("trigger", triggers), ("dependents", dependents)):
-            if not names:
-                raise ValueError(
-                    f"{what} names no component: name at least one."
-                )
-            if len(set(names)) != len(names):
-                raise ValueError(
-                    f"{what} names a component twice: {list(names)!r}."
-                )
-        own = [name for name in dependents if name in triggers]
-        if own:
-            raise ValueError(
-                f"Component {own[0]!r} is among both the triggers and the "
-                "dependents: a component does not need itself. Leave it out "
-                "of one."
-            )
+        super().__init__(trigger, dependents, k)
         one_of("effect", effect, EFFECTS)
-        if k is None:
-            k = len(triggers)
-        if not is_whole(k) or not 1 <= k <= len(triggers):
-            raise ValueError(
-                "k, how many of the triggers the dependents need, must be a "
-                f"whole number from 1 to {len(triggers)} (the triggers "
-                f"given), got {k!r}."
-            )
-        #: The components needed, one or several.
-        self.triggers = triggers
-        self.dependents = dependents
         self.effect = effect
-        self.k = int(k)
 
-    def names(self) -> Tuple[Hashable, ...]:
-        """The components it names: the triggers, then the dependents."""
-        return (*self.triggers, *self.dependents)
+    @property
+    def _speed(self) -> float:
+        return 1.0 if self.effect == "runs" else 0.0
 
-    def __repr__(self) -> str:
-        one = len(self.triggers) == 1
-        trigger = self.triggers[0] if one else list(self.triggers)
-        return (
-            f"FunctionalDependency(trigger={trigger!r}, "
-            f"dependents={list(self.dependents)!r}, effect={self.effect!r}"
-            + ("" if one else f", k={self.k}")
-            + ")"
+    def _renamed(self, name) -> "FunctionalDependency":
+        return FunctionalDependency(
+            [name(trigger) for trigger in self.triggers],
+            [name(dependent) for dependent in self.dependents],
+            self.effect,
+            self.k,
         )
 
+    def __repr__(self) -> str:
+        return self._written(f"effect={self.effect!r}")
 
-def as_dependencies(dependencies) -> List[FunctionalDependency]:
+
+class Cascade(_Dependency):
+    """Components that wear faster while another one is down: a pump that is
+    left to carry the whole flow, a drive without its fan.
+
+    Given to a [`RepairableRBD`][repyability.RepairableRBD] beside its
+    functional dependencies, as ``dependencies=[...]``. While the trigger is
+    out (down for any reason, or itself without something it needs), the
+    lives of its dependents run ``factor`` times as fast. They still work:
+    where they do not, that is a
+    [`FunctionalDependency`][repyability.FunctionalDependency]. The trigger
+    need not be drawn: a component whose loss does nothing else is given a
+    model, and named here.
+
+    Parameters
+    ----------
+    trigger : hashable, or list of hashable
+        The component whose loss the dependents feel, or a list of several
+        (see ``k``).
+    dependents : collection of hashable
+        The components whose lives it changes. Each is a life and a repair
+        of its own, and no more.
+    factor : float
+        How many times as fast their lives run while the trigger is out:
+        an hour then uses up ``factor`` hours of a life. More than 1 for
+        those that carry its load, and less than 1 for those that its loss
+        relieves.
+    k : int, optional
+        How many of the triggers keep the dependents at their own speed, of
+        a list of them; by default every one. Drives that run hot only once
+        both of their fans are down have ``trigger=["fan 1", "fan 2"],
+        k=1``.
+
+    Raises
+    ------
+    ValueError
+        If a component is named twice, ``dependents`` names none or is one
+        name, a component is its own trigger, ``factor`` is not a finite
+        number above 0, or ``k`` is not a whole number from 1 to the number
+        of triggers.
+
+    Notes
+    -----
+    The factor is on the *speed* of a life, which makes sense for any
+    distribution: what is used of a life stays used when the trigger is
+    back. An exponential life's failure rate is ``factor`` times as high
+    meanwhile. (A Weibull life of shape ``b`` that runs so from new has
+    ``factor ** b`` times its hazard at each age.) Factors of several
+    cascades on one component multiply.
+
+    Examples
+    --------
+    Two pumps, either of which is enough, each failing every 1,000 hours and
+    repaired in 50. One left alone fails three times as fast:
+
+    >>> import surpyval as surv
+    >>> from repyability import Cascade, RepairableRBD
+    >>> pump = {
+    ...     "reliability": surv.Exponential.from_params([1 / 1000]),
+    ...     "repairability": surv.Exponential.from_params([1 / 50]),
+    ... }
+    >>> edges = [("in", "a"), ("in", "b"), ("a", "out"), ("b", "out")]
+    >>> apart = RepairableRBD(edges, {"a": pump, "b": pump})
+    >>> pair = RepairableRBD(
+    ...     edges,
+    ...     {"a": pump, "b": pump},
+    ...     dependencies=[Cascade("a", ["b"], 3), Cascade("b", ["a"], 3)],
+    ... )
+    >>> round(8760 * apart.mean_unavailability(), 1)  # hours a year
+    19.9
+    >>> round(8760 * pair.mean_unavailability(), 1)
+    59.3
+    """
+
+    def __init__(
+        self,
+        trigger: Any,
+        dependents: Collection[Hashable],
+        factor: float,
+        k: Optional[int] = None,
+    ):
+        super().__init__(trigger, dependents, k)
+        self.factor = positive(factor, "factor")
+
+    @property
+    def _speed(self) -> float:
+        return self.factor
+
+    def _with_factor(self, factor: float) -> "Cascade":
+        """It with another factor."""
+        return Cascade(list(self.triggers), self.dependents, factor, self.k)
+
+    def _renamed(self, name) -> "Cascade":
+        return Cascade(
+            [name(trigger) for trigger in self.triggers],
+            [name(dependent) for dependent in self.dependents],
+            self.factor,
+            self.k,
+        )
+
+    def __repr__(self) -> str:
+        return self._written(f"factor={self.factor!r}")
+
+
+#: Either, as a diagram takes them.
+Dependency = Union[FunctionalDependency, Cascade]
+
+
+def as_dependencies(dependencies) -> List[Dependency]:
     """A diagram's ``dependencies`` as a list: none for None, and one for
     a single one."""
     if dependencies is None:
         return []
-    if isinstance(dependencies, FunctionalDependency):
-        return [dependencies]
+    if isinstance(dependencies, _Dependency):
+        return [dependencies]  # type: ignore[list-item]
     if isinstance(dependencies, (str, bytes)) or not isinstance(
         dependencies, Collection
     ):
         raise ValueError(
-            "dependencies must be a FunctionalDependency or a list of them, "
-            f"got {dependencies!r}."
+            "dependencies must be a FunctionalDependency, a Cascade or a "
+            f"list of them, got {dependencies!r}."
         )
     out = list(dependencies)
     for dependency in out:
-        if not isinstance(dependency, FunctionalDependency):
+        if not isinstance(dependency, _Dependency):
             raise ValueError(
-                "dependencies must hold FunctionalDependency objects, got "
-                f"{dependency!r}."
+                "dependencies must hold FunctionalDependency and Cascade "
+                f"objects, got {dependency!r}."
             )
     return out
 
 
+def functional(
+    dependencies: Iterable[Dependency],
+) -> List[FunctionalDependency]:
+    """Those of the ``dependencies`` that say what needs what."""
+    return [d for d in dependencies if isinstance(d, FunctionalDependency)]
+
+
 def by_dependent(
-    dependencies: Iterable[FunctionalDependency],
-) -> Dict[Hashable, List[FunctionalDependency]]:
+    dependencies: Iterable[Dependency],
+) -> Dict[Hashable, List[Dependency]]:
     """Each dependent's dependencies."""
-    needs: Dict[Hashable, List[FunctionalDependency]] = {}
+    needs: Dict[Hashable, List[Dependency]] = {}
     for dependency in dependencies:
         for dependent in dependency.dependents:
             needs.setdefault(dependent, []).append(dependency)
@@ -234,11 +396,11 @@ def by_dependent(
 
 
 def needed_by(
-    node: Hashable, needs: Dict[Hashable, List[FunctionalDependency]]
+    node: Hashable, needs: Dict[Hashable, List[Dependency]]
 ) -> List[Hashable]:
-    """Every component that ``node`` needs, through others too (itself, in
-    a ring of components that need each other), given each one's
-    ``needs``."""
+    """Every component that ``node`` depends on, through others too
+    (itself, in a ring of components that need each other), given each
+    one's ``needs``."""
     found: Dict[Hashable, None] = {}
     ahead = [node]
     while ahead:
@@ -263,7 +425,8 @@ class Written(NamedTuple):
 def written(
     edges: Iterable[Tuple[Hashable, Hashable]],
     drawn: Dict[Hashable, List[Hashable]],
-    needs: Dict[Hashable, List[FunctionalDependency]],
+    needs: Dict[Hashable, List[Dependency]],
+    beside: Iterable[Hashable] = (),
 ) -> Written:
     """The diagram with what each component ``needs`` (see
     ``by_dependent``) in series with it, wherever it is drawn (``drawn``:
@@ -276,7 +439,8 @@ def written(
     that need each other comes to an end. Several triggers of which fewer
     are needed are in parallel, joined by a vote. One not drawn that is
     never missed, as what needs it has enough without it, is put beside a
-    line that passes it by."""
+    line that passes it by, and so are those ``beside`` that are not drawn
+    yet, which nothing needs."""
     out = Written(list(edges), {}, {})
     taken = {node for edge in out.edges for node in edge}
     undrawn = {name for name, spots in drawn.items() if not spots}
@@ -333,27 +497,38 @@ def written(
             fed = cut_after(spot)
             last = supplied(spot, spot, node, {node})
             out.edges.extend((last, to) for to in fed)
-    for node in needs:
-        for spot in drawn.get(node, ())[:1]:
-            for trigger in needed_by(node, needs):
-                if trigger not in undrawn:
-                    continue
-                fed = cut_after(spot)
-                join = named(spot, "needs", 0, "of", (trigger,))
-                out.votes[join] = 1
-                out.edges.append((put(spot, spot, trigger, {node}), join))
-                out.edges.append((spot, join))
-                out.edges.extend((join, to) for to in fed)
+    unmissed = [
+        (spot, name, {node})
+        for node in needs
+        for spot in drawn.get(node, ())[:1]
+        for name in needed_by(node, needs)
+    ]
+    unmissed += [
+        (spot, name, set()) for spot, _ in out.edges[:1] for name in beside
+    ]
+    for spot, name, here in unmissed:
+        if name not in undrawn:
+            continue
+        fed = cut_after(spot)
+        join = named(spot, "needs", 0, "of", (name,))
+        out.votes[join] = 1
+        out.edges.append((put(spot, spot, name, here), join))
+        out.edges.append((spot, join))
+        out.edges.extend((join, to) for to in fed)
     return out
 
 
 class Need(NamedTuple):
-    """What a component needs: ``k`` of the components at the places
-    ``triggers``, or their loss has its ``effect``."""
+    """What a component depends on: ``k`` of the components at the places
+    ``triggers``. Without them it is out, if it ``needs`` them; it fails as
+    they are lost, if it ``fails`` with them; and its life runs at the
+    ``speed`` (0: it stands still)."""
 
     triggers: Tuple[int, ...]
     k: int
-    effect: str
+    needs: bool
+    fails: bool
+    speed: float
 
     def lost(self, out: Sequence[bool]) -> bool:
         """Whether too few of the triggers are not out."""
@@ -370,41 +545,39 @@ class Ties:
     def __init__(
         self,
         nodes: Sequence[Hashable],
-        dependencies: Sequence[FunctionalDependency],
+        dependencies: Sequence[Dependency],
         broken: Collection[Hashable] = (),
     ):
         self.nodes = tuple(nodes)
         named = [name for d in dependencies for name in d.names()]
         place = {n: i for i, n in enumerate(dict.fromkeys([*nodes, *named]))}
+        #: Those of the nodes that the dependencies name.
+        self.named = frozenset(named) & frozenset(nodes)
         #: Whether each one that is not among the nodes is down.
         self._others = [name in broken for name in list(place)[len(nodes) :]]
         self.needs: Dict[int, List[Need]] = {}
         for dependency in dependencies:
+            needs = isinstance(dependency, FunctionalDependency)
             need = Need(
                 tuple(place[trigger] for trigger in dependency.triggers),
                 dependency.k,
-                dependency.effect,
+                needs,
+                needs and dependency.effect == "fails",
+                dependency._speed,
             )
             for dependent in dependency.dependents:
                 self.needs.setdefault(place[dependent], []).append(need)
         #: The places of the components whose own lives depend on others.
         self.tied = tuple(
             i
-            for i, needs in sorted(self.needs.items())
-            if i < len(self.nodes) and any(n.effect != "runs" for n in needs)
+            for i, on in sorted(self.needs.items())
+            if i < len(self.nodes) and any(need.speed != 1.0 for need in on)
         )
 
     def key(self) -> tuple:
         """What tells these from others for the same nodes."""
-        needs = tuple((i, *needs) for i, needs in self.needs.items())
+        needs = tuple((i, *on) for i, on in self.needs.items())
         return needs, tuple(self._others)
-
-    def causes(self, members: Sequence[Hashable]) -> list:
-        """The causes its ``members`` share, as a common-cause group's
-        model gives them (``ccf.Shocks.causes``): none. A component's
-        failure takes the system down as it alone would, as those that fail
-        with it are out with it already."""
-        return []
 
     def out(self, down: Sequence[bool]) -> List[bool]:
         """Which are out, given which are ``down``: these, and then those
@@ -413,18 +586,20 @@ class Ties:
         found = True
         while found:
             found = False
-            for i, needs in self.needs.items():
-                if not out[i] and any(need.lost(out) for need in needs):
+            for i, on in self.needs.items():
+                if not out[i] and any(n.needs and n.lost(out) for n in on):
                     out[i] = found = True
         return out
 
     def speeds(self, out: Sequence[bool]) -> List[float]:
         """How fast each one's life runs while it is up, given which are
-        ``out``: 1, or 0 for one that stands still for want of a trigger."""
+        ``out``: 1 by itself, and 0 while it stands still for want of a
+        trigger."""
         speeds = [1.0] * len(self.nodes)
         for i in self.tied:
-            if any(n.effect != "runs" and n.lost(out) for n in self.needs[i]):
-                speeds[i] = 0.0
+            for need in self.needs[i]:
+                if need.speed != 1.0 and need.lost(out):
+                    speeds[i] *= need.speed
         return speeds
 
     def failing(self, before: Sequence[bool], out: Sequence[bool]) -> set:
@@ -434,7 +609,7 @@ class Ties:
             i
             for i in self.tied
             if any(
-                n.effect == "fails" and n.lost(out) and not n.lost(before)
+                n.fails and n.lost(out) and not n.lost(before)
                 for n in self.needs[i]
             )
         }
@@ -442,10 +617,9 @@ class Ties:
     def struck(self, first: Iterable[int], down: Sequence[bool]) -> List[int]:
         """Those that fail at the instant the ones at ``first`` do, the
         others being up or ``down``: these, and each that was running and
-        fails with a trigger that this takes out, one of those struck among
-        them. In the order they fail in, one after another, as the
-        simulation's queue takes them: of those due, the first in the
-        diagram's order."""
+        fails with a trigger that this takes out. In the order they fail
+        in, one after another, as the simulation's queue takes them: of
+        those due, the first in the diagram's order."""
         after = [bool(value) for value in down]
         now = self.out(after)
         speeds = self.speeds(now)
@@ -463,49 +637,55 @@ class Ties:
 
 
 def within(
-    node: Hashable, dependencies: Iterable[FunctionalDependency]
-) -> List[FunctionalDependency]:
+    node: Hashable, dependencies: Iterable[Dependency]
+) -> List[Dependency]:
     """The ``dependencies`` of a sub-system drawn in the place of ``node``,
     each of its components named ``(node, component)``."""
+    return [d._renamed(lambda name: (node, name)) for d in dependencies]
+
+
+def untied(dependencies: Iterable[Dependency]) -> List[Dependency]:
+    """The ``dependencies`` with every dependent's life running as ever
+    without its triggers, which ties no component to another."""
     return [
-        FunctionalDependency(
-            [(node, trigger) for trigger in d.triggers],
-            [(node, dependent) for dependent in d.dependents],
-            d.effect,
-            d.k,
+        (
+            FunctionalDependency(list(d.triggers), d.dependents, "runs", d.k)
+            if isinstance(d, FunctionalDependency)
+            else d._with_factor(1.0)
         )
         for d in dependencies
     ]
 
 
-def untied(
-    dependencies: Iterable[FunctionalDependency],
-) -> List[FunctionalDependency]:
-    """The ``dependencies`` with every dependent running on without what
-    it needs, which ties no component to another."""
-    return [
-        FunctionalDependency(list(d.triggers), d.dependents, "runs", d.k)
-        for d in dependencies
-    ]
-
-
-def tied(dependencies: Iterable[FunctionalDependency]) -> set:
-    """The components whose own lives depend on others: those that stop
-    or fail for want of a trigger."""
+def tied(dependencies: Iterable[Dependency]) -> set:
+    """The components whose own lives depend on others: those that stop,
+    fail or run at another speed without a trigger."""
     return {
         dependent
         for dependency in dependencies
-        if dependency.effect != "runs"
+        if dependency._speed != 1.0
         for dependent in dependency.dependents
     }
 
 
+def speed_range(
+    node: Hashable, dependencies: Iterable[Dependency]
+) -> Tuple[float, float]:
+    """The slowest and the fastest that the life of ``node`` may run, while
+    it runs."""
+    given = [d._speed for d in dependencies if node in d.dependents]
+    return (
+        math.prod(min(speed, 1.0) for speed in given if speed > 0.0),
+        math.prod(max(speed, 1.0) for speed in given),
+    )
+
+
 def clusters(
-    nodes: Sequence[Hashable], dependencies: Sequence[FunctionalDependency]
+    nodes: Sequence[Hashable], dependencies: Sequence[Dependency]
 ) -> List[Tuple[Hashable, ...]]:
     """The sets of ``nodes`` whose lives are tied together, each in the
-    diagram's order: a component that is ``tied`` with everything it needs,
-    through others too, and with any set they are in."""
+    diagram's order: a component that is ``tied`` with everything it
+    depends on, through others too, and with any set they are in."""
     sets: List[set] = []
     needs = by_dependent(dependencies)
     for node in tied(dependencies) & set(nodes):
@@ -519,20 +699,17 @@ def clusters(
     return sorted(members, key=lambda s: order[s[0]])
 
 
-def written_edges(
-    edges: Edges, dependencies: Sequence[FunctionalDependency]
-) -> Written:
+def written_edges(edges: Edges, dependencies: Sequence[Dependency]) -> Written:
     """A ``RepairableRBD``'s ``edges``, each of whose components is drawn
-    once, with its dependencies written in (see ``written``)."""
+    once, with its dependencies written in (see ``written``): what a
+    cascade alone names is of no use to the system, but is in it."""
     in_edges = {node for edge in edges for node in edge}
+    named = [name for d in dependencies for name in d.names()]
     return written(
         edges,
-        {
-            name: [name] if name in in_edges else []
-            for dependency in dependencies
-            for name in dependency.names()
-        },
-        by_dependent(dependencies),
+        {name: [name] if name in in_edges else [] for name in named},
+        by_dependent(functional(dependencies)),
+        [n for d in dependencies if isinstance(d, Cascade) for n in d.names()],
     )
 
 
@@ -546,6 +723,16 @@ def written_out(
     of a mission that takes them as working)."""
     nodes = dict(args["reliabilities"])
     dependencies = args["dependencies"] or []
+    for dependency in dependencies:
+        if isinstance(dependency, Cascade):
+            raise ValueError(
+                f"{dependency!r}: a NonRepairableRBD takes no Cascade, as "
+                "its components' lives are independent. Draw the system as "
+                "a RepairableRBD, whose first_failure_sf() is its "
+                "reliability (with repairs that take far longer than its "
+                "mission, where nothing is repaired); units that share one "
+                "load may be one LoadSharingModel node here."
+            )
     check_names(dependencies, nodes, "reliabilities")
     for dependency in dependencies:
         for name in dependency.names():
@@ -585,7 +772,7 @@ def written_out(
 
 
 def check_names(
-    dependencies: Sequence[FunctionalDependency],
+    dependencies: Sequence[Dependency],
     components: Dict[Any, Any],
     given_in: str,
 ) -> None:
@@ -596,8 +783,8 @@ def check_names(
             if name not in components:
                 raise ValueError(
                     f"{dependency!r}: {name!r} is not a component of the "
-                    f"diagram. Give its model in {given_in} (one that only "
-                    "supplies others need not be in an edge)."
+                    f"diagram. Give its model in {given_in} (one that others "
+                    "only depend on need not be in an edge)."
                 )
 
 
@@ -629,12 +816,12 @@ def more_than_a_unit(rbd, node: Hashable) -> Optional[str]:
 
 
 def check_tied(rbd) -> None:
-    """Refuse a component of a built ``RepairableRBD`` that stops or fails
-    for want of others and is more than a plain unit: what a life of its
-    own does then is what the rules say, and all they say."""
+    """Refuse a component of a built ``RepairableRBD`` whose life depends
+    on others and that is more than a plain unit: what a life of its own
+    does then is what the rules say, and all they say."""
     for dependency in rbd.dependencies:
         for node in dependency.dependents:
-            if dependency.effect == "runs" or node not in rbd.components:
+            if dependency._speed == 1.0 or node not in rbd.components:
                 continue
             what = more_than_a_unit(rbd, node)
             if what is None:
@@ -642,9 +829,15 @@ def check_tied(rbd) -> None:
             raise ValueError(
                 f"{dependency!r}: component {node!r} {what}, and only a "
                 "component with a life and a repair of its own, and no "
-                "more, is taken as stopping or failing for want of "
-                "another. Give the dependency effect='runs' (its life then "
-                "goes on without what it needs)."
+                "more, is taken as "
+                + (
+                    "stopping or failing for want of another. Give the "
+                    "dependency effect='runs' (its life then goes on without "
+                    "what it needs)."
+                    if isinstance(dependency, FunctionalDependency)
+                    else "wearing faster or slower while another is down. "
+                    "Leave it out of the cascade's dependents."
+                )
             )
 
 
@@ -673,14 +866,14 @@ def check_repaired(
 
 
 def check_capacities(
-    dependencies: Sequence[FunctionalDependency],
+    dependencies: Sequence[Dependency],
     given: Collection[Hashable],
     own: Collection[Hashable],
 ) -> None:
     """Refuse a trigger with a capacity, ``given`` in the diagram's
     ``capacity`` or its model's ``own``: written after what it supplies, it
     would limit what passes there."""
-    for dependency in dependencies:
+    for dependency in functional(dependencies):
         for trigger in dependency.triggers:
             if trigger not in given and trigger not in own:
                 continue

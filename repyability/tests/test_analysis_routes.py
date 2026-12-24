@@ -1780,11 +1780,14 @@ def test_the_readme_says_what_is_simulated():
             )
         ],
         "Components that stop or fail for want of others "
-        "(`FunctionalDependency`)": [
+        "(`FunctionalDependency`), or wear faster without them "
+        "(`Cascade`)": [
             (repairable[kind], name, route)
             for kind in (
                 "dependents that stop",
                 "dependents that fail, one repair crew",
+                "failures that load others",
+                "failures that load others, one repair crew",
             )
             for name, route in (
                 ("mean_availability", "exact"),
@@ -1798,7 +1801,11 @@ def test_the_readme_says_what_is_simulated():
             )
         ]
         + [
-            (repairable["dependents that fail, Weibull"], name, route)
+            (repairable[kind], name, route)
+            for kind in (
+                "dependents that fail, Weibull",
+                "failures that load others, Weibull",
+            )
             for name, route in (
                 ("mean_availability", "refused"),
                 ("point_availability", "refused"),

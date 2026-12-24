@@ -208,6 +208,10 @@ p = RegressionNode(unit, covariates=[1.0]).sf(50)
   `cs` and `mean()` raise `NotImplementedError`, and
   `mean(method="simulate", mc_samples=..., seed=...)` estimates its mean
   life.
+- Two or more different units, or some that are repaired, or a load that
+  falls on components elsewhere in the diagram: a `RepairableRBD` with
+  [`Cascade`s](dependencies.md#when-a-failure-loads-the-others) has a
+  numerical answer for a few of them, whatever their lives.
 - With no load effect the units neither share stress nor accelerate, and the
   group reduces exactly to `k`-out-of-`n` parallel.
 - The units must be AFT models (they need the time-scaling `phi(load)`);
