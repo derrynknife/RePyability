@@ -481,7 +481,16 @@ def ranges_of_any_lives(rng):
     rbd, own = plant.rbd(), functools.cache(plant.moved)
     quantity = str(rng.choice(["availability", "cost_rate"]))
     relative = float(rng.uniform(0.02, 0.5))
-    found = rbd.tornado(quantity=quantity, relative=relative)
+    try:
+        found = rbd.tornado(quantity=quantity, relative=relative)
+    except NotImplementedError as why:  # one of the lives it moves to
+        refused = why
+
+        def given():
+            raise refused
+
+        yield Answer(f"{SAID}tornado {quantity}", given, math.nan)
+        return
     yield from ends_of(found, quantity, own)
 
 
