@@ -132,6 +132,8 @@ class Clock:
         k = np.searchsorted(self.ran, ran - near)
         k = np.clip(k, 1, self.quarters.size - 1)
         into = (ran - self.ran[k - 1]) / (self.ran[k] - self.ran[k - 1])
+        # (As a quarter ends, if only rounding tells it from that.)
+        into = np.where(self.ran[k] - ran <= near, 1.0, into)
         into = np.clip(into, 0.0, 1.0) if self.into else 0.0
         at = self.plant.begin + k - 1 + into
         return np.where(ran > self.total + near, np.inf, at)
@@ -641,12 +643,25 @@ class Aged(Tasked):
         of, worth = self.asked.of(when), clock.worth_at(when)
         until = self.cells_ * self.every / self.steps
         failed, old = self.life.failed, self.old
+        # Of parts put in one after another at that age, those that fail.
+        lasts = float(self.life.lasts(self.every))
+        one = failed(self.every) * lasts ** np.arange(until // self.every + 3)
+        gone = np.r_[0.0, np.cumsum(one)]
 
         def first(t: np.ndarray) -> np.ndarray:
-            """The chance that the part in now has failed by ``t``: its
-            life's own, however few of its failures are in a cell."""
-            by = failed(np.minimum(old + t, self.every))
+            """The chance that a part has failed by ``t``: until one does
+            each is put in on a known date, so it is worked out at any time,
+            on either side of a date just beside it."""
+            whole, rest = np.divmod(old + t, self.every)
+            by = gone[whole.astype(int)] + lasts**whole * failed(rest)
             return (by - failed(old)) / self.life.lasts(old)
+
+        def after(t: np.ndarray) -> np.ndarray:
+            """The changes by ``t`` of the part put in at that failure, and of
+            those put in one after another from then."""
+            back = t[:, None] - self.every * np.arange(1, one.size)
+            by = np.where(back > 0, first(np.maximum(back, 0.0)), 0.0)
+            return by @ lasts ** np.arange(1, one.size)
 
         def work(times: int) -> np.ndarray:
             cells = self.cells_ * times
@@ -659,9 +674,9 @@ class Aged(Tasked):
             marks = marks[marks <= clock.total * (1 + 1e-12)]
             here = np.searchsorted(ends, marks[:-1] + 1e-9 * clock.total)
             money, rows = clock.worth(marks), []
-            own = np.diff(first(marks))
-            for by, more in (fails - part.now[0], own), (moved, 0.0):
-                each = np.diff(PchipInterpolator(grid, by)(marks)) + more
+            for by, own in (fails, first), (moved, after):
+                rest = PchipInterpolator(grid, by - own(grid))
+                each = np.diff(rest(marks)) + np.diff(own(marks))
                 for x in each, each * money:
                     rows.append(np.bincount(here, x, periods)[:periods])
             return np.array(rows)
@@ -1064,13 +1079,15 @@ def how_far_a_month_may_go(rng):
                 ),
             )
     if not part.in_place and not isinstance(part, Aged):
-        none = float(
-            _chances(part, one, one, fails[[one]], planned[[one]])[0].sum()
+        # (Each number of them added up: one less the chance of none is not 0
+        # where nothing runs.)
+        some = float(
+            _chances(part, one, one, fails[[one]], planned[[one]])[1:].sum()
         )
         yield Answer(
             f"failures_by_period probability_in_period, {part.named}",
             lambda: asked().probability_in_period[one],
-            1 - none,
+            some,
         )
 
 
