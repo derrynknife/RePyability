@@ -439,7 +439,7 @@ def when_it_gets_there(rng):
         # The stops either side, those before the forecast not known of.
         stops = plant.stops()
         since = plant.begin
-        if plant.read is not None and plant.readings:
+        if plant.read is not None:
             since = min(since, int(site.real_of(plant.read)))
         for x in asked:
             at = reached(x)
@@ -509,15 +509,19 @@ def _due(rng, plant: Plant, ask, meter: str):
     if meter == "starts":
         every, last = float(np.ceil(every)), float(np.floor(last))
     elif begun and rng.random() < 0.2:
-        # One is due just as it starts, so is late.
+        # One is due just as it starts, so is late (at a rate, a hair before:
+        # the walk's sum of it is not exact to the last digits).
         last = max(begun - every * int(rng.integers(1, 4)), 0.0)
+        if meter != "hours":
+            last = max(last - 1e-7, 0.0)
     elif plant.by_runs and meter == "hours" and rng.random() < 0.5:
         # Some are due just as runs stop: all, where they are all alike.
         stops = plant.stops()
         stops = stops[(stops > low) & (stops <= high)]
         if stops.size:
-            last = begun
-            every = float(gauge.at(rng.choice(stops)) - begun)
+            # (Without what the walk's own sum rounds off.)
+            last = round(float(begun), 7)
+            every = round(float(gauge.at(rng.choice(stops))) - last, 7)
             every /= int(rng.integers(1, 15))
     never = rng.random() < 0.3
     limit = Usage(every, meter, first=last + every if never else None)

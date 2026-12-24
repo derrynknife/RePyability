@@ -424,11 +424,14 @@ def expected_npv(
     inflation=None,
     retired=None,
     begun: Optional[Dict[Any, float]] = None,
+    shift: Any = 0.0,
 ) -> ExpectedNPV:
     """See ``RepairableRBD.expected_npv``. The work a component is down for
     at 0 (``state``) began, and was charged, before then: ``begun`` is what
     the work that begins at 0 itself costs, by component (None: the
-    system's) and category, which falls in the first period."""
+    system's) and category, which falls in the first period. ``shift`` is
+    how far from each period's end its values are worked out to (see
+    ``_plan_actual._shift``)."""
     if not isinstance(rate_sensitivity, (bool, np.bool_)):
         raise TypeError(
             "rate_sensitivity must be True or False (whether to work out "
@@ -470,7 +473,7 @@ def expected_npv(
     # Retired before the horizon, nothing is earned or spent after: every
     # value is worked out to the retirement, and stays there.
     stop = _retirement(retire_at, horizon)
-    ends = np.minimum(table_ends, stop)
+    ends = np.minimum(table_ends, stop) + shift
     if not earns:
         _requirements._require_costs(rbd)
     method = checks.structure_method(method)
@@ -492,7 +495,7 @@ def expected_npv(
                 return worth * _uptime(
                     rbd, ends, effective, working, broken, method, state
                 )
-            starts, stops, step_rates = schedule.steps(stop)
+            starts, stops, step_rates = schedule.steps(ends[-1])
             knots = np.unique(np.concatenate([ends, starts[1:]]))
             found = dict(
                 zip(

@@ -4416,10 +4416,10 @@ class RepairableRBD(RBD):
             do not cover (see ``node_availability``), or has hidden
             failures whose tests or repairs take time, or whose tests can
             miss a failure, with a life that is not a surpyval parametric
-            model with a density, repairs or tests that may never end, or a
-            test that can last as long as its interval; or, while a
-            component can wait for a repair crew, if the Markov chain does
-            not cover the components (a life
+            model with a density or a mixture of them, repairs or tests
+            that may never end, or a test that can last as long as its
+            interval; or, while a component can wait for a repair crew, if
+            the Markov chain does not cover the components (a life
             or repair that is not exponential, scheduled maintenance, an
             inspection or a common-cause group) or would have more than
             15,000 states: simulate it with ``availability``.
@@ -4705,12 +4705,13 @@ class RepairableRBD(RBD):
 
         The first failure has happened by ``t`` at least as often as the
         system is down at ``t`` (or at any time before), and no more
-        often than the expected number of system failures in ``[0, t)``
-        (plus the chance that it is down at the start). So, with ``Q``
+        often than the expected number of system failures in ``[0, t)``,
+        plus the chance ``D`` that ``state`` has it down already (none from
+        new: a unit dead on arrival is a failure at 0). So, with ``Q``
         the unavailability
         ([`point_unavailability`][repyability.RepairableRBD.point_unavailability])
         and ``W(t)`` the expected failures,
-        ``1 - Q(0) - W(t) <= R(t) <= 1 - Q(t)``. The bracket is tight
+        ``1 - D - W(t) <= R(t) <= 1 - Q(t)``. The bracket is tight
         where ``W(t)`` is well under 1 (a reliable system, a short
         mission) and says less as ``W(t)`` nears 1. Where the diagram can
         be down for planned work (maintenance, tests or shuts that take
@@ -4769,7 +4770,7 @@ class RepairableRBD(RBD):
         [`expected_events`][repyability.RepairableRBD.expected_events]
         is worked out: the area under the lower bound of
         [`first_failure_bounds`][repyability.RepairableRBD.first_failure_bounds],
-        ``max(0, 1 - Q(0) - W(t))``, integrated to where it reaches 0.
+        ``max(0, 1 - D - W(t))``, integrated to where it reaches 0.
 
         It is close to the mean where the system's failures are rare
         before its first one is likely, and says less otherwise. (The

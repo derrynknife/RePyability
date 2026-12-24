@@ -532,7 +532,20 @@ units never fail (a surpyval model with `p < 1`) sooner or later gets one of
 them, and is then up for good: its long-run availability is 1 and its
 failure frequency 0 (simulate `availability()` for the years before). The failure frequency is
 the Birnbaum/Vesely formula: each node's Birnbaum importance times its own
-failure frequency `1 / (MTTF + MTTR)`, summed. All of these accept
+failure frequency `1 / (MTTF + MTTR)`, summed.
+
+These take the components as independent, which chance makes them in the end
+however they started. Components whose cycles are made of **fixed times
+alone** (a life known exactly, with a repair of a fixed length or none) never
+lose step with each other, nor with tests or replacements on a calendar: two
+that both run 10 hours and take 2 to mend, side by side and new together, are
+down together for ever, 2 hours in 12. Their long-run values are then the
+average over every way they could be in step (up 0.972 of the time, where
+these two are up 0.833), and say so in a warning. Ask over a window instead,
+from the state they start in: `mission_availability`, or a simulation
+(`availability`) for the failures too.
+
+All of the values above accept
 `working_nodes`/`broken_nodes`, and `mean_availability` accepts
 `method="p"/"c"`:
 
@@ -791,7 +804,7 @@ A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place f
 
 ### Bounds where the exact values refuse
 
-Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large to follow as phases included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`: with `Q` the unavailability and `W(t)` the expected failures, `1 - Q(0) - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
+Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large to follow as phases included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
 
 ```python
 part = {

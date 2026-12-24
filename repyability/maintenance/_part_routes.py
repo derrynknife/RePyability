@@ -6,12 +6,12 @@ from functools import partial
 from typing import TYPE_CHECKING, Dict
 
 from repyability.maintenance._cycles import _require_cif
+from repyability.maintenance._life import _span
 from repyability.maintenance._opportunities import (
     _require_new_units_work,
     require_failure_price,
 )
 from repyability.maintenance._options import _require_closed_form
-from repyability.maintenance._replacement import _span
 from repyability.maintenance._window_cost import _check_part
 from repyability.rbd import routes as r
 

@@ -24,7 +24,9 @@ from repyability.maintenance import Restoration
 from repyability.schedule import (
     CalendarContext,
     Condition,
+    Continuous,
     DutyPlan,
+    HazardRatio,
     PackageTask,
     Recurrence,
     Services,
@@ -67,9 +69,10 @@ from repyability.tests.accuracy.schedules import (
     START,
     WALKED,
     a_choice,
+    a_quick_life,
 )
 from repyability.tests.accuracy.schedules import a_rule as by_date
-from repyability.tests.accuracy.schedules import in_place, offered
+from repyability.tests.accuracy.schedules import in_place, offered, run_through
 from repyability.tests.accuracy.standard import Answer, drawn
 
 BY_VISIT = (
@@ -90,20 +93,22 @@ STATUSES = [
 
 
 class Work(NamedTuple):
-    """A task of a package: what it costs, its hours of labour and those out
-    of use, and whether it is on a visit, by its number and the day it was
-    due."""
+    """A task of a package: its name, what it costs, its hours of labour and
+    those out of use, whether it is on a visit, by its number and the day it
+    was due, and the task it does the work of where both are at a stop."""
 
+    name: str
     cost: float
     labour: float
     out: float
     on: object
+    covers: tuple = ()
 
 
 def some_work(rng, name: str):
     """A random task as given, and as ``Work``: on every so many visits, or on
     those due on the dates of a rule."""
-    work = Work(*(float(rng.integers(1, 90)) for _ in range(3)), None)
+    work = Work(name, *(float(rng.integers(1, 90)) for _ in range(3)), None)
     kind, how = rng.choice(["nth", "days", "weekday"]), {}
     if kind == "nth":
         nth, first = (int(n) for n in rng.integers(1, 4, 2))
@@ -147,9 +152,14 @@ def attended(packages, tasks, together, last: int) -> np.ndarray:
                 here.setdefault(day, []).append((each.name, number, due))
     for day, visits in here.items():
         out, call, spent, labour = [], 0.0, 0.0, 0.0
-        for name, number, due in visits:
-            cost, hours, works = tasks[name]
-            done = [w for w in works if w.on(number, due)]
+        held = [
+            (name, [w for w in tasks[name][2] if w.on(number, due)])
+            for name, number, due in visits
+        ]
+        left = {n for _, works in held for w in works for n in w.covers}
+        for name, works in held:
+            cost, hours, _ = tasks[name]
+            done = [w for w in works if w.name not in left]
             call = max(call, cost)
             spent += sum(w.cost for w in done)
             labour += sum(w.labour for w in done)
@@ -164,6 +174,11 @@ def visits_of_packages(rng):
     becomes of each visit, held, covered, joined to another, done at a
     shutdown, put off, left out or late past its limit, and what the stops
     come to."""
+    for _ in range(4):
+        yield from _visits(rng)
+
+
+def _visits(rng):
     chance = random.Random(int(rng.integers(2**32)))
     duties = [by_visit.duty(chance) for _ in range(rng.integers(1, 3))]
     bare, packages, usage = by_visit.strategy(chance, duties)
@@ -189,6 +204,16 @@ def visits_of_packages(rng):
                 tasks=tuple(task for task, _ in works),
             )
         )
+    if rng.random() < 0.5:
+        # One of the first package's does the work of one of the last's.
+        *_, work = tasks[given[-1].name][2]
+        (own, *others), theirs = given[0].tasks, tasks[given[0].name][2]
+        covers = [work.name]
+        if rng.random() < 0.5:
+            covers = [(given[-1].name, work.name)]
+        own = replace(own, covers=covers)
+        given[0] = replace(given[0], tasks=(own, *others))
+        theirs[0] = theirs[0]._replace(covers=(work.name,))
     how, together = [("longest", max), ("sum", sum)][rng.integers(2)]
     last = int(rng.integers(40, by_visit.LAST + 1))
     ask = functools.cache(
@@ -289,6 +314,11 @@ def how_packages_meet(rng):
     """The same packages, each on its own clock: how often each two of them
     fall together, or in the window of the one with more visits, and how near
     they come."""
+    for _ in range(3):
+        yield from _meetings(rng)
+
+
+def _meetings(rng):
     chance = random.Random(int(rng.integers(2**32)))
     duties = [by_visit.duty(chance) for _ in range(rng.integers(1, 3))]
     made, packages, usage = by_visit.strategy(chance, duties)
@@ -364,6 +394,16 @@ def packages_searched_by_sets(rng):
     ``bound``, and where it is ``proven`` none costs less than it does."""
     rounds, jobs, may, lives = a_choice(rng, most=4)
     names = [job.name for job in jobs]
+    # One that may be moved no further goes in the packages that do not.
+    job, window = jobs[0].name, tuple(int(n) for n in rng.integers(4, 15, 2))
+    still = tuple(
+        one.name
+        for one in rounds
+        if one.name in may[job]
+        and (one.early <= window[0] and one.late <= window[1])
+    )
+    moves = bool(still) and rng.random() < 0.5
+    may[job] = still if moves else may[job]
     ways = math.prod(len(names) for names in may.values())
     asked: dict = {"tries": int(rng.integers(1, max(ways, 2)))}
     # The one that is held whatever is chosen, with a task of its own.
@@ -412,11 +452,22 @@ def packages_searched_by_sets(rng):
         asked["downtime_limit"] = limit
         allowed = [each for each in allowed if each[1].hours <= limit]
     if not allowed:
-        return  # (which it refuses)
+        # (Which it refuses: another is drawn.)
+        yield from packages_searched_by_sets(rng)
+        return
     right = min(value(found) for _, found in allowed)
     ours = [job for job in jobs if job.name != "Own"]
     theirs = [each for each in rounds if each.name != "Kept"]
     tasks, packages = offered(theirs, ours, may, lives)
+    if moves:
+        any_of_them = tuple(one.name for one in theirs)
+        tasks[0] = replace(tasks[0], window=window)
+        if set(still) == {
+            one.name
+            for one in theirs
+            if one.early <= window[0] and one.late <= window[1]
+        }:
+            tasks[0] = replace(tasks[0], packages=any_of_them)
 
     def ask():
         try:
@@ -466,6 +517,11 @@ def dates_of_a_rule(rng):
     """The dates of a rule of any kind, moved, left out, in a season, up to a
     day or so many of them: those in a period, the first from a day, which
     number one is, and the same rule written as text for a calendar."""
+    for _ in range(25):
+        yield from _dates(rng)
+
+
+def _dates(rng):
     days = the_days(14)
     rule = a_rule(rng, days, counted=True)
     start = int(rng.integers(0, 2500))
@@ -559,6 +615,11 @@ def tasks_where_whole_runs_are_lost(rng):
     """A task every so many hours that waits for a day of the week, on
     equipment whose runs each go ahead only by chance: it counts again from
     what the meter reads by then, as likely as not."""
+    for _ in range(4):
+        yield from _with_runs_lost(rng)
+
+
+def _with_runs_lost(rng):
     site = Site(ZONES[int(rng.integers(len(ZONES)))])
     given, week = some_shifts(rng)
     # (Not a half: many an hour is then as likely as not, to the last bit.)
@@ -635,6 +696,11 @@ def counted_from_when_it_was_due(rng):
     """A task every so many days, weeks or months with a window in days or as
     a share of that, last done early, late or in it: the next counts from when
     it was due, or from when it was done."""
+    for _ in range(15):
+        yield from _since_due(rng)
+
+
+def _since_due(rng):
     days = the_days(14)
     unit = str(rng.choice(["days", "weeks", "months"]))
     every = int(rng.integers(1, {"days": 200, "weeks": 30}.get(unit, 15)))
@@ -846,6 +912,96 @@ def what_a_service_leaves(rng):
             )
 
 
+@drawn("the hazard run through, from one service to the next")
+def a_service_overdue(rng):
+    """A unit repaired where it stands, whose hazard is so many times as high
+    once its service is overdue, by its last one as the task, or the effect,
+    says it: how often it fails, with the services and with none again."""
+    for _ in range(6):
+        yield from _overdue(rng)
+
+
+def _overdue(rng):
+    long = int(rng.integers(100, 900))
+    gap = int(rng.integers(20, min(long, 300)))
+    first = int(rng.integers(1, gap))
+    shifts, by_use = rng.random() < 0.5, rng.random() < 0.4
+    # (A last service some days ago, whose hours are known.)
+    ago = int(rng.integers(1, 100))
+    ran = np.ones(ago + long)
+    plan = DutyPlan(Continuous())
+    if shifts:
+        plan = DutyPlan(Shifts("Mon-Fri", "08:00", "16:00"))
+        dates = [START + timedelta(day - ago) for day in range(ran.size)]
+        ran = np.array([(day.weekday() < 5) / 3 for day in dates])
+    by = 24 * np.r_[0.0, np.cumsum(ran)]
+    done, by = float(by[ago]), by[ago:] - by[ago]
+    life = a_quick_life(rng, 24 * long * 10 ** rng.uniform(-1, 1))
+    age = done * float(rng.uniform(0.3, 4))
+    ratio = float(rng.choice([rng.uniform(1, 10), rng.uniform(0.2, 1)]))
+    after = 24 * gap * float(rng.uniform(0.1, 1.5))
+    usage, more, told = {}, {}, {}
+    every: object = Recurrence.every(gap, "days", START + timedelta(first))
+    how = str(rng.choice(["a date", "itself", "never", "nothing"]))
+    if how == "itself":
+        since = age * float(rng.uniform(0, 1))
+        told = {"since": since}
+    elif by_use:
+        # (Due at midnight, or as the last run before it stops.)
+        reads = float(rng.integers(5000, 50_000))
+        usage = {"readings": {"hours": reads}}
+        every = Usage(float(by[first] + done), "hours")
+        since = min(done, age)
+        more = {"last_done_reading": reads - done}
+        if how == "never":
+            every = Usage(
+                float(by[first] + done), "hours", first=reads + by[first]
+            )
+            since, more = age, {}
+    elif how == "a date":
+        since = min(done, age)
+        more = {"last_done": START - timedelta(ago)}
+        every = Recurrence.on(
+            [START + timedelta(day) for day in range(first, long, gap)]
+        )
+    else:
+        since = 0.0  # (taken as just done)
+    marks = [float(by[day]) for day in range(first, long, gap)]
+    if by_use and how != "itself":
+        each = float(by[first] + done)
+        marks = list(np.arange(float(by[first]), by[-1] - 1e-6, each))
+
+    def failures(marks) -> float:
+        """Those expected, from the last service and from each of the next."""
+        found, edges = 0.0, [0.0, *marks, float(by[-1])]
+        for k, (low, high) in enumerate(zip(edges, edges[1:])):
+            late = min(max(low + after - (0 if k else since), low), high)
+            a, b, c = (run_through(life, age + x) for x in (low, late, high))
+            found += b - a + ratio * (c - b)
+        return found
+
+    ask = functools.cache(
+        lambda: task_value(
+            Task("service", every=every, cost=0.0, **more),
+            Services(
+                in_place(life.model(), 1.0),
+                HazardRatio(ratio, overdue_after=after, **told),
+            ),
+            plan.forecast(START, START + timedelta(long), **usage),
+            unit="hours",
+            age=age,
+        )
+    )
+    for side, right in ("with", failures(marks)), ("without", failures([])):
+        yield Answer(
+            f"task_value failures_{side}, overdue",
+            functools.partial(
+                lambda side: ask().total[f"failures_{side}"], side
+            ),
+            right,
+        )
+
+
 @drawn(WALKED)
 def a_service_of_no_effect(rng):
     """A service said to do nothing to its unit, which it is worth minus its
@@ -917,6 +1073,11 @@ def dates_on_a_model_s_clock(rng):
     """The dates of a rule at a time of day, over a change of the clocks, in
     real time on a diagram's clock (a shutdown's, or a task's), and in what a
     part has run by then."""
+    for _ in range(4):
+        yield from _on_a_clock(rng)
+
+
+def _on_a_clock(rng):
     plant = Plant(rng)
     site, days = plant.site, the_days(14)
     rule = a_rule(rng, days)
@@ -955,23 +1116,23 @@ def dates_on_a_model_s_clock(rng):
     usage = functools.cache(plant.forecast)
     yield Answer(
         "CalendarContext.rule_times",
-        lambda: shaped(
+        lambda many=inside.size: shaped(
             CalendarContext(usage(), unit=unit).rule_times(
                 rule.given, at=clock
             ),
-            inside.size,
+            many,
         ),
         (inside - begin) / 4 / hours,
         1.0,
     )
     # What it has run: dates it stands still between are one.
-    inside = at[(at >= begin) & (at <= end)]
+    known = at[(at >= begin) & (at <= end)]
     until = last if at.size and at[-1] <= end else last - 1
     gauge = plant.gauges["hours"]
-    ran = np.asarray(gauge.at(inside) - gauge.at(begin)) / hours
+    ran = np.asarray(gauge.at(known) - gauge.at(begin)) / hours
     ran = ran[np.diff(ran, prepend=-1.0) > 1e-9]
     yield Answer(
-        "Opportunity.from_recurrence, in running hours",
+        "Opportunity.from_recurrence in running hours",
         lambda: shaped(
             (
                 Opportunity.from_recurrence(

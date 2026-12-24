@@ -45,9 +45,9 @@ def fitted(family: str):
 class OnAPath:
     """A Weibull life whose covariate ``z`` at the diagram's time is a line
     between ``values`` at ``times`` (``steps``: each held to the next), flat
-    past them. The covariate multiplies the hazard by ``exp(effect z)``
-    (``PH``), adds ``effect z`` to it (``AH``), or runs the clock that many
-    times as fast (``AFT``)."""
+    past them, or all of it again every ``period``. The covariate multiplies
+    the hazard by ``exp(effect z)`` (``PH``), adds ``effect z`` to it
+    (``AH``), or runs the clock that many times as fast (``AFT``)."""
 
     family: str
     scale: float
@@ -56,9 +56,11 @@ class OnAPath:
     times: np.ndarray
     values: np.ndarray
     steps: bool
+    period: float = math.inf
 
     def at(self, t):
         """The covariate at ``t``."""
+        t = np.mod(t, self.period)
         if not self.steps:
             return np.interp(t, self.times, self.values)
         place = np.searchsorted(self.times, t, "right") - 1
@@ -69,7 +71,11 @@ class OnAPath:
         (a row each), at ``age``, gathers by each of ``ends`` (a column
         each; those before it nothing), summed by Gauss's rule over the
         pieces between the ends and the path's bends."""
-        marks = np.unique(np.r_[ends, self.times[self.times <= ends[-1]]])
+        bends = self.times
+        if self.period < math.inf:
+            starts = np.arange(0, ends[-1], self.period)
+            bends = np.add.outer(starts, bends).ravel()
+        marks = np.unique(np.r_[ends, bends[bends <= ends[-1]]])
         x, w = np.polynomial.legendre.leggauss(6)
         low = np.maximum(marks[:-1], put_in[:, None])
         wide = np.maximum(marks[1:], put_in[:, None]) - low
@@ -121,21 +127,28 @@ class OnAPath:
 
 @drawn("each unit's hazard gathered along the path, in ever finer steps")
 def under_changing_covariates(rng):
-    """A unit whose load steps, or rises and falls, with the diagram's time,
-    each of its failures replaced: how often it fails over a window, and
-    whether it is down at the end."""
+    """A unit whose load steps, or rises and falls (at once at one time),
+    with the diagram's time, once or over and over, given by its points or as
+    a function of time, each of its failures replaced: how often it fails
+    over a window, and whether it is down at the end."""
     scale = float(1000 * 10 ** rng.uniform(-1, 1))
     family = str(rng.choice(["PH", "AH", "AFT"]))
     shape = float(rng.uniform(1.0, 5))
     effect = float(rng.uniform(0.2, 1.5))
     until = scale * float(10 ** rng.uniform(-0.3, 0.3))
-    # (A life under added hazards takes the package 0.2 s on a line.)
-    steps = family == "AH" or bool(rng.random() < 0.5)
+    steps = bool(rng.random() < 0.3)
     count = int(rng.integers(2, 6))
     times = np.r_[0.0, np.sort(rng.uniform(0.05, 1, count - 1)) * until]
     values = rng.uniform(0, 1.5, count)
+    if not steps:  # at once, or all but
+        jump = int(rng.integers(count))
+        after = times[jump] + float(rng.choice([0, 1e-7])) * until
+        times = np.insert(times, jump + 1, after)
+        values = np.insert(values, jump + 1, rng.uniform(0, 1.5))
+    again = not steps and rng.random() < 0.4
+    period = times[-1] * float(rng.uniform(1.05, 1.5)) if again else math.inf
     given = effect / scale if family == "AH" else effect
-    life = OnAPath(family, scale, shape, given, times, values, steps)
+    life = OnAPath(family, scale, shape, given, times, values, steps, period)
     mended = scale * float(10 ** rng.uniform(-3, -0.5))
     # (An age has no meaning on a clock whose speed changes.)
     aged = family != "AFT" and rng.random() < 0.5
@@ -143,8 +156,16 @@ def under_changing_covariates(rng):
     model = fitted(family).with_params([scale, shape, given])
     if steps:
         path: Any = surv.StepSchedule.from_changepoints(times, values[:, None])
+    elif rng.random() < 0.5:
+        path = CovariatePath.from_points(
+            times, values[:, None], period=period if again else None
+        )
     else:
-        path = CovariatePath.from_points(times, values[:, None])
+        path = CovariatePath.from_callable(
+            lambda t: np.interp(t, times, values),
+            breakpoints=times,
+            period=period if again else None,
+        )
     # (To 1e-5 where it is small: 150 runs show no less than 1/150.)
     failures, down = halved(
         lambda n: life.followed(until, mended, age, n), 32, 1e-3, 7, 0.01

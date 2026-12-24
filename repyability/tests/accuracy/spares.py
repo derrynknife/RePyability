@@ -436,6 +436,7 @@ def one_spare_for(life: Life, lead: float) -> tuple:
 
 
 @drawn("a chain of the unit's waits")
+@drawn_again
 def one_spare_for_one_unit(rng):
     """One unit of any life and one spare for it: how often a failure finds
     it on the shelf, and how long the shelf is empty."""

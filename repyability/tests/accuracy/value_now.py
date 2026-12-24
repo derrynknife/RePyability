@@ -21,7 +21,11 @@ import surpyval as surv
 
 from repyability import NodeState, PlanEvent, RepairableRBD
 from repyability.maintenance import AgePolicy, BlockPolicy, Prices, UnitPlan
-from repyability.tests.accuracy.lives import a_life, replacements
+from repyability.tests.accuracy.lives import (
+    a_life,
+    drawn_again,
+    replacements,
+)
 from repyability.tests.accuracy.money import (
     HOW,
     Pump,
@@ -257,7 +261,29 @@ class Plan:
             )
 
 
+def clear_of(until: int, step: float, *calendars) -> int:
+    """``until``, or the first step after it that no date of the
+    ``calendars``, ``(every, done)`` for one every so many steps and the last
+    so many before the plan, falls at but for its last digits: just before
+    the end to a computer, that one is in the plan."""
+
+    def just_before(end):
+        for every, done in calendars:
+            n, apart = np.arange(1, (end + done) // every + 2), every * step
+            for dates in (
+                n * apart - done * step,
+                (apart - done * step) + (n - 1) * apart,
+            ):
+                before = end * step - dates
+                if np.any((before > 0) & (before < 1e-9 * step)):
+                    return True
+        return False
+
+    return next(k for k in itertools.count(until) if not just_before(k))
+
+
 @drawn(STEPS)
+@drawn_again
 def a_part_on_a_plan(rng):
     """A part replaced in no time when it fails and, as planned, at an age
     or on dates, the first of them moved at times: its plan's value after
@@ -276,6 +302,7 @@ def a_part_on_a_plan(rng):
     rate, by_age = a_rate(rng), bool(rng.random() < 0.5)
     now = int(rng.integers(2, oldest - age + 1))
     until = now + int(rng.integers(1, 41))
+    until = clear_of(until, step, (every, age if by_age else 0))
 
     def rest(stories, t):
         (story,) = stories.values()
@@ -362,6 +389,8 @@ def a_system_on_a_plan(rng):
     system, step, rate = priced.system, priced.system.step, a_rate(rng)
     earned = priced.lost * float(10 ** rng.uniform(-1, 1))
     until = int(32 * 10 ** rng.uniform(-0.5, 0.5)) + 4
+    calendars = [u.replaced[0] for u in system.units.values() if u.replaced]
+    until = clear_of(until, step, *((every, 0) for every in calendars))
     now = int(rng.integers(2, until))
 
     def rest(stories, t):

@@ -207,30 +207,21 @@ class _Grids:
         self.shares = 2 ** max(
             0, int(np.ceil(np.log2(FINE_FIRST * first / self.reach)))
         )
-        self.b = self.b_switched = np.empty((4, 0))
+        self.once = _standby_warm._Halved(self.quadrature)
+        self.once_switched = _standby_warm._Halved(self.quadrature)
         # With a switch that can fail: what a unit that operates beside a
         # spare makes of the time, and a repair beside a spare that is stuck,
         # at the grid's points and at ``dormancy`` times each.
         self.waiting = _standby_warm._Waiting(life, dormancy, self.end)
         self.stuck = _Stuck(self.quadrature, dormancy)
-        self.beside = self.held = self.held_switched = np.empty((2, 0))
+        self.beside = _standby_warm._Halved(self.waiting)
+        self.held = _standby_warm._Halved(self.stuck)
+        self.held_switched = _standby_warm._Halved(self.stuck)
 
     def fine_steps(self, steps: int) -> int:
         """The fine grid's steps where the life's grid has ``steps``."""
         fine = self.end / steps / self.shares
         return int(np.ceil(self.reach / fine - 1e-9))
-
-    def _refined(
-        self, b: np.ndarray, x: np.ndarray, quadrature=None
-    ) -> np.ndarray:
-        """See ``_standby_warm._Grids._refined``."""
-        quadrature = quadrature or self.quadrature
-        if b.shape[1] != (len(x) + 1) // 2:
-            return quadrature.at(x)
-        out = np.empty((len(b), len(x)))
-        out[:, ::2] = b
-        out[:, 1::2] = quadrature.at(x[1::2])
-        return out
 
     def solution(self, steps: int) -> Optional[np.ndarray]:
         """The units' failures, the down time and the system's failures
@@ -244,11 +235,9 @@ class _Grids:
         size = steps + 1
         h = self.end / steps
         t = h * np.arange(size)
-        self.b = self._refined(self.b, t)
-        self.b_switched = (
-            self.b if d == 1.0 else self._refined(self.b_switched, d * t)
-        )
-        survival, _, fails, before = self.b
+        b = self.once.on(t)
+        b_switched = b if d == 1.0 else self.once_switched.on(d * t)
+        survival, _, fails, before = b
         length = fft.next_fast_len(2 * size, real=True)
 
         def transform(x: np.ndarray) -> np.ndarray:
@@ -413,8 +402,8 @@ class _Grids:
                 # A switch that fails: the spare waits on through a repair.
                 stuck = (1.0 - p) * convolved(beside_hat, slow_life_hat)
                 np.maximum(stuck, 0.0, out=stuck)
-                lost = dot(stuck, self.held[1])
-                lost += (1.0 - p) * dot(moved, self.held_switched[1])
+                lost = dot(stuck, held[1])
+                lost += (1.0 - p) * dot(moved, held_switched[1])
                 parts += [beside, stuck]
                 shared(stuck_all := stuck.copy(), (1.0 - p) * moved)
                 stuck_hat = transform(stuck_all)
@@ -441,13 +430,8 @@ class _Grids:
         weights = np.concatenate([survival, np.ones(m + 1)])
         if p < 1.0:
             weights = np.append(weights, survival)
-            self.beside = self._refined(self.beside, t, self.waiting)
-            self.held = self._refined(self.held, t, self.stuck)
-            self.held_switched = (
-                self.held
-                if d == 1.0
-                else self._refined(self.held_switched, d * t, self.stuck)
-            )
+            with_spare, held = self.beside.on(t), self.held.on(t)
+            held_switched = held if d == 1.0 else self.held_switched.on(d * t)
             with np.errstate(divide="ignore", invalid="ignore"):
                 slow_life_hat, slow_repair_hat = (
                     transform(
@@ -489,7 +473,7 @@ class _Grids:
         )
         # What the step to each ``d j h`` adds there, as itself, for
         # what the grid's points about it made of it.
-        there, there_before = self.b_switched[0], self.b_switched[3]
+        there, there_before = b_switched[0], b_switched[3]
         between = sum(
             share * np.stack([survival, before])[:, first + k]
             for k, share in enumerate(shares)
@@ -500,12 +484,12 @@ class _Grids:
             # Each switch that fails is a unit's failure and the system's,
             # and the time that the pair is then stuck.
             beside, stuck = others[:2]
-            outlives, both_last = self.beside
+            outlives, both_last = with_spare
             fails_to = (1.0 - p) * (dot(there, moved) + dot(outlives, beside))
             failures += fails_to
             units += fails_to
-            down_time += dot(self.held[0], stuck)
-            down_time += (1.0 - p) * dot(self.held_switched[0], moved)
+            down_time += dot(held[0], stuck)
+            down_time += (1.0 - p) * dot(held_switched[0], moved)
             time += dot(both_last, beside)
         return np.array([units, down_time, failures]) / (time + down_time)
 

@@ -76,9 +76,12 @@ class Stages:
         having lasted to ``age``. A stage is ``(route, stages left)``."""
         found = []
         never = self.never / (1 - self.at_once)
+        # (What every route's chance of lasting so long has in common, which
+        # is 0 to a computer after 700 mean stages, is left out.)
+        common = 0.0 if never else min(rate for _, _, rate in self.routes)
         for i, (share, k, rate) in enumerate(self.routes):
             for done in range(k if age else 1):
-                past = math.exp(-rate * age) * (rate * age) ** done
+                past = math.exp((common - rate) * age) * (rate * age) ** done
                 past *= (1 - never) * share / math.factorial(done)
                 found.append((past, (i, k - done)))
         if never:

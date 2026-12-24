@@ -22,9 +22,11 @@ from repyability import (
     PerfectUnreliability,
     PhasedMission,
     ProgrammeTask,
+    RegressionNode,
     RepeatedNode,
     StandbyModel,
 )
+from repyability.tests import catalogue
 
 E = surv.Exponential.from_params
 
@@ -416,7 +418,7 @@ def test_a_chance_of_failing_is_taken_afresh_in_each_mission():
     near(result, "completed_share", 1.0 + 0.3 * math.expm1(-0.5))
 
 
-def spared(*phases, spare):
+def spared(*phases, spare, **given):
     """The programme of a mission of ``phases`` a day, flown on a pump that
     fails once in 10 hours and a ``spare`` for it."""
     rbd = NonRepairableRBD(
@@ -424,15 +426,19 @@ def spared(*phases, spare):
         {"a": E([0.1]), "b": spare},
     )
     mission = PhasedMission.from_diagram(rbd, list(phases))
-    return MissionProgramme(mission, 1, 1, per=24.0)
+    return MissionProgramme(mission, 1, 1, per=24.0, **given)
 
 
-def test_a_spare_s_chance_of_failing_is_as_it_is_called_on():
-    # One that nothing calls on has not failed, whatever its chance: in each
-    # flight the pump fails with q, and then the spare with 0.3.
+@pytest.mark.parametrize("checks", [[], ["b"]])
+def test_a_spare_s_chance_of_failing_is_as_it_is_called_on(checks):
+    # One that nothing calls on has not failed, whatever its chance, and a
+    # check on the ground finds nothing: in each flight the pump fails with
+    # q, and then the spare with 0.3.
     chance = surv.FixedEventProbability.from_params(0.3)
     flight = MissionPhase("flight", 2.0, blocks={"b": "standby"})
-    result = spared(flight, spare=chance).simulate(960.0, seed=4)
+    look = ProgrammeTask("look", 1, "missions", checks=checks)
+    programme = spared(flight, spare=chance, tasks=[look])
+    result = programme.simulate(960.0, seed=4)
     expected = 40 * -math.expm1(-0.2) * 0.3
     near(result, "aborted", expected)
     error = result.spares.standard_errors["used"]["b"]
@@ -792,6 +798,8 @@ def lives_of_every_kind():
     wears, steady = surv.Weibull.from_params([30.0, 2.0]), E([1 / 25])
     modes = [[10.0, 1.0], [40.0, 3.0]]
     parallel = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    hard, loads = catalogue.weibull_aft(), [[1.0], [2.0]]
+    steps = surv.StepSchedule.from_changepoints([0.0, 12.0], loads)
     return {
         "mixture": surv.MixtureModel.from_params(
             surv.Weibull, modes, [0.3, 0.7]
@@ -803,6 +811,8 @@ def lives_of_every_kind():
         "dead on arrival": surv.Weibull.from_params([20.0, 2.0], f0=0.1),
         "hazard ratio": surv.Weibull.from_params([20.0, 2.0], hr=1.5),
         "one length": surv.ExactEventTime.from_params(21.0),
+        "regression": RegressionNode(hard, covariates=[2.0]),
+        "regression along steps": RegressionNode(hard, schedule=steps),
     }
 
 
@@ -816,11 +826,6 @@ def test_every_kind_of_life_is_drawn_as_it_is(kind, age):
         1,
         per=24.0,
     )
-    if age and kind in ("standby", "copies", "one length"):
-        # The life left to an old one has no formula to be drawn by.
-        with pytest.raises(NotImplementedError, match="start each of its"):
-            programme.simulate(192.0, seed=1)
-        return
     exact = programme.spares_demand(192.0).used["a"]
     spares = programme.simulate(192.0, mc_samples=8000, seed=11).spares
     error = spares.standard_errors["used"]["a"]

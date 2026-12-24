@@ -893,6 +893,40 @@ class Calendar:
             return last
         return (last - first) * len(dated) / (len(dated) - 1)
 
+    @property
+    def plan_start(self) -> Optional[float]:
+        """The first of the given dates (None: every opportunity is
+        periodic)."""
+        dates = [o.dates[0] for o in self.opportunities if not o.periodic]
+        return float(min(dates)) if dates else None
+
+    def _cycle(self, repeat: Optional[float]) -> Tuple[float, float]:
+        """The time after which the opportunities repeat, given dates
+        every ``repeat``, and how many fall in it."""
+        periods = [o.period or repeat or 1.0 for o in self.opportunities]
+        if not periods:
+            return 1.0, 0.0
+        cycle = float(_common_multiple(periods))
+        each = [1 if o.periodic else len(o.dates) for o in self.opportunities]
+        return cycle, sum(n * cycle / p for n, p in zip(each, periods))
+
+    def _times(
+        self, o, start: float, end: float, repeat: Optional[float]
+    ) -> np.ndarray:
+        """The times of opportunity ``o`` from ``start`` to ``end``, given
+        dates again every ``repeat`` (forward from the plan, not before
+        it; None: not again)."""
+        if o.periodic:
+            return o.times(start, end)
+        dates = np.asarray(o.dates, float)
+        if repeat is None:
+            return dates[(dates >= start) & (dates < end)]
+        first = max(math.floor((start - dates.max()) / repeat), 0)
+        last = math.ceil((end - dates.min()) / repeat)
+        shifts = np.arange(first, last + 1) * repeat
+        times = (dates[None, :] + shifts[:, None]).ravel()
+        return times[(times >= start) & (times < end)]
+
     def planned_cost(self, times, step: Optional[float] = None) -> np.ndarray:
         """The cheapest planned replacement at each of ``times``.
 
@@ -1029,17 +1063,7 @@ class _Grid:
                 )
 
     def _dates(self, o, start: float, end: float) -> np.ndarray:
-        if o.periodic:
-            return o.times(start, end)
-        dates = np.asarray(o.dates, float)
-        if self.repeat is None:
-            return dates[(dates >= start) & (dates < end)]
-        # Repeated forward from the plan, not before it.
-        first = max(math.floor((start - dates.max()) / self.repeat), 0)
-        last = math.ceil((end - dates.min()) / self.repeat)
-        shifts = np.arange(first, last + 1) * self.repeat
-        times = (dates[None, :] + shifts[:, None]).ravel()
-        return times[(times >= start) & (times < end)]
+        return self.calendar._times(o, start, end, self.repeat)
 
     def prices(self, start: int, n: int) -> Tuple[np.ndarray, np.ndarray]:
         """The cheapest planned price at grid times ``start`` to

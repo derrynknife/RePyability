@@ -1326,6 +1326,17 @@ answers back into dates is Reliafy's too.)
     about half a step a failure (1.7e-4 for this bearing at a step of a
     day). Renewing it half a step on average (as new or a step old, half
     each) makes the error second order (1.3e-7).
+  - **The grid finds the ages; what they cost is worked out apart**
+    (`_rule_cost.py`, `test_rule_cost.py`). A stop laid at the grid time
+    nearest it makes a part old enough, or too young, that is not: up to
+    0.6% of the cost at stops on real dates, and 0.36% for a life of shape
+    0.7, whose failures crowd the start of a step. A part's future depends
+    only on when it was put in, so a rule's cost is one equation in one
+    function of time, with the stops at their own times: exact to about a
+    part in a million, in hundredths of a second. The best rule is found
+    from each rule's own values (Howard's policy iteration) rather than by
+    sweeping the cycle until it settles: stops every 153 days for a part
+    that hardly wears took minutes, and take a tenth of a second.
   - At prices like these the annual shut does nearly all the work: the
     quarterly and weekly stops matter only for a unit a failure renewed
     early in the year, so a calendar with a dearer failure (40) is the
@@ -1647,14 +1658,11 @@ answers back into dates is Reliafy's too.)
     bounded search on the cost by quadrature (`age_replacement_value`'s);
     against running to failure, `cu (1 - r M) / M` with `M` to infinity.
     A non-parametric estimate is scanned on its own grid.
-  - **A calendar in model time**, periodic, short cycle: value iteration
-    over the cycle, each grid step discounted by `exp(-r step)` (or each
-    gap of the quadrature at `r`), from the last sweep's values less a new
-    part's, stopped by MacQueen's bounds: every path through a cycle is
-    discounted by the same `exp(-r L)`, so the fixed point lies in a known
-    band of the last sweep. `npv` is a new part's at time 0. The rule so
-    chosen is then priced undiscounted by relative value iteration with
-    its decisions fixed.
+  - **A calendar in model time**, periodic, short cycle: each rule's own
+    discounted values give the next (`_rule_cost.best_rule`), each grid
+    step discounted by `exp(-r step)` (or each gap of the quadrature at
+    `r`). `npv` is a new part's at time 0, and the rule so chosen is priced
+    undiscounted too.
   - **A site:** `discount=` with no horizon takes the exact routes
     discounted (the yearly rate as `ln(1 + d)` over the part's units a
     year), plain age replacement on any day by Fox's formula, and the
@@ -5157,8 +5165,8 @@ coarsest grid's refusal.
   - *The B-life* `inf {t : R(t) <= 1 - x/100}`: the phase whose start
     or span takes `R` past the target is found from `R` at the phases'
     starts and ends; a target passed in a step is that phase's start,
-    one passed within a phase is found there by Brent's method
-    (`_measures.invert_reliability`). A target below `R` at the
+    one passed within a phase is found there, from `1 - R` where that is
+    the smaller (`_measures.first_times`). A target below `R` at the
     mission's end is never reached (the mission does not lose that
     many), and is refused with what it does lose.
   - *The mean time to failure* of the missions that fail: `E[T | T <=
@@ -6413,6 +6421,11 @@ coarsest grid's refusal.
 - **Learned / open questions:**
   - *Two valuations an event.* A year of a plant's work orders is some
     hundreds, each as long as one `expected_npv`.
+  - *A date at the plan's very end* (monthly replacements over a year) is
+    outside the plan, but reckoned from a day in between it is another number
+    by its last digits, and could come to just before the end: one
+    replacement too many in the rest, here and in `plan_vs_actual`. The rest
+    now has it on the side of the end that the plan has it on.
 
 ### UC-133: "The pump's planned replacement is due in 200 hours. Do it now, do it then, put it off, or leave it out: what is each worth?"
 
@@ -7058,15 +7071,15 @@ coarsest grid's refusal.
   the target: the share of the missions flown, or completed, or of the time
   the fleet is to be fit.
 - **What they want back:** how many of each part to hold for the least
-  money, what that gives, and what no stock can better.
-- **How it is solved** (simulated, every stock on the same draws): with
-  every part at hand, is the target within reach? What is the fewest of
-  each part with the others at hand? No stock that meets the target has
-  fewer. From there the spare that the fleet waits for most for its price
-  is added, until the target is met. Then every stock that costs less, and
-  has no more of everything than one that has failed, is tried, nearest
-  first: with none left, the stock is the cheapest on these draws, and the
-  result says so.
+  money, what that gives, and what every part at hand would.
+- **How it is solved** (simulated, every stock on the same draws): do no
+  spares at all meet the target? With every part at hand, is it within
+  reach? What is the fewest of each part with the others at hand? No stock
+  that meets the target has fewer. From there the spare that the fleet waits
+  for most for its price is added, until the target is met. Then every stock
+  that costs less, and has no more of everything than one that has failed,
+  is tried, nearest first: with none left, the stock is the cheapest on
+  these draws, and the result says so.
 - **Today** (by hand): one aircraft that flies an hour every hour it can,
   its one part failing once in 100 hours and 300 hours to come. In the long
   run it is `RepairableRBD.spares_stock`'s shelf, a loss system of offered
@@ -7078,7 +7091,8 @@ coarsest grid's refusal.
 - **Checks:** that shelf in the simulation; one aircraft and a lead time of
   12 missions, followed over which of the last 12 failed; three parts with
   every stock up to 5 of each tried, at several prices and targets; the
-  search on made-up shares of up to four parts, against every stock.
+  search on made-up shares of up to four parts, against every stock; and a
+  part that fails in every flight, by hand.
 - **Learned / open questions:**
   - *The stock of each part is not found on its own.* With an engine at ten
     times the price of a pump, the cheapest stock can be more pumps and no
@@ -7088,6 +7102,14 @@ coarsest grid's refusal.
     more or fewer.
   - *Each stock is a simulation*, so a long programme with many parts takes
     a while.
+  - *One more spare can do harm*, though the search takes it to do none. A
+    part that fails in every flight, 10 hours to fit and one to come, leaves
+    an aircraft with flights due at 0 and 12 fit for 13 of 24 hours with no
+    spares, and for 4 with any: it then flies twice. And a spare may go to
+    an aircraft that stays down for another part, where the next could have
+    flown with it. Against the exact shares of small programmes, 7 targets
+    in 661 for the time fit are missed so, and none for the missions flown
+    (382) or completed (167).
 
 ### UC-160: "The duty pump has a standby, and we repair whichever is down. How much of the time is there no flow?"
 
@@ -7808,8 +7830,13 @@ coarsest grid's refusal.
   minutes to 100 lives; two lives in turn by hand, before any repair is over;
   the simulation; the long run. `accuracy/standby_pairs.py`: random pairs
   whose lives and repairs are up to 60 stages, some dead on arrival or never
-  failing, their switch failing or not, against every state followed.
+  failing, their switch failing or not, against every state followed; and
+  pairs whose lives have a guaranteed time, just after each multiple of it.
 - **Learned / open questions.**
+  - Lives with a guaranteed time start to fail together again after each
+    multiple of it, from nothing: each of those times needs a grid as fine as
+    the start of the first year does. With a fitter each and units dead on
+    arrival too this is not told apart, and it warns.
   - Following the time a repair has *left* loses no digits where a repair is
     long; the time it has run so far did.
   - The chance that a cycle ends must not be cut off at 0 where rounding

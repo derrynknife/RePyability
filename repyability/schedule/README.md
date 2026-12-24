@@ -1829,7 +1829,12 @@ in `test_schedule_forecast.py`.
   stretch was first a whole number of years, set against one before it: a
   monthly round on weekday shifts then looked settled 6e-4 out, both
   stretches being a week shorter than most. Set against every stretch, it
-  does not.
+  does not. Nor is every stretch followed enough: a first Monday of January
+  comes 364 days after the last for up to six years together, so a test on the
+  first Monday of a quarter looked settled after six or seven years, 0.17% out
+  at 8% a year and said to be within 2e-7 (the accuracy check found it). So the
+  last stretch is also set against how long as many dates take on average over
+  the 28 years after it, which `Task.due` alone gives.
 
 ### UC-122: "And the round that looks for a warning, for ever?"
 
@@ -2754,9 +2759,8 @@ in `test_schedule_forecast.py`.
     s)`, set back at each service), or, since UC-111, a **hazard ratio**
     while the service is overdue. A ramp is surpyval's
     `CovariatePath` (`SinceService.path()`), and each life is drawn
-    by surpyval's `qf_tvc`, where `Hf_tvc` along it reaches
-    `-log(1 - u)`, with no steps. A ramp
-    of slope 0 is the step it stays at.
+    where surpyval's `Hf_tvc` along it reaches `-log(1 - u)`, with no
+    steps. A ramp of slope 0 is the step it stays at.
 - **The answer, by hand:** the services are on 1 April, 1 July and 1
   October, 2,160, 4,344 and 6,552 h from the start (the forecast is
   8,760 h). Their present value is 800 × (1.07^(-90/365.25) +

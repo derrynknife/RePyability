@@ -413,8 +413,9 @@ def test_a_ramp_is_checked(serviced_life):
 def test_a_path_life_reaches_its_target_to_the_stated_accuracy(serviced_life):
     # Each life drawn along a ramp is where surpyval's own cumulative
     # hazard reaches -log(1 - u) to PATH_RTOL, from new and from a virtual
-    # age, across a service and past the last; and it is Newton's answer
-    # from the start to that accuracy.
+    # age, across a service and past the last; and it is scipy's root of it.
+    from scipy.optimize import brentq
+
     from repyability.rbd import _covariate_schedule as cs
 
     life = serviced_life.with_params([5000.0, 2.0, 1.0 / 4000.0])
@@ -428,20 +429,15 @@ def test_a_path_life_reaches_its_target_to_the_stated_accuracy(serviced_life):
         target = -np.log1p(-us)
         assert np.all(np.abs(H - target) <= cs.PATH_RTOL * target * 1.01)
         for u, x in zip(us[:5], lives[:5]):
-            exposure = -math.log1p(-u)
-
-            def H1(y):
-                return (
-                    float(life.Hf_tvc(np.array([age + y]), path)[0]) - before
+            right = brentq(
+                lambda y: float(
+                    life.Hf_tvc(np.array([age + y]), path, start=age)[0]
                 )
-
-            def h1(y):
-                row = ramp._row(t0 + y)
-                return float(life.hf(np.array([age + y]), row)[0])
-
-            newton = cs._solve(
-                H1, h1, exposure, 0.0, math.inf, x * 0.9, 5000.0, cs.PATH_RTOL
+                + math.log1p(-u),
+                0.0,
+                1e5,
+                xtol=1e-9,
             )
-            assert x == pytest.approx(newton, rel=1e-9)
+            assert x == pytest.approx(right, rel=1e-9)
     assert ramp.life_left(0.0, 0.0, 0.0) == 0.0
     assert ramp.life_left(0.0, 0.0, 1.0) == math.inf
