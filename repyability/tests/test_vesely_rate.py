@@ -331,3 +331,41 @@ def test_what_is_refused():
             with pytest.raises(routes.Refused, match=r"\(hf gives"):
                 system.vesely_rate(t)
         assert system.hf(50.0) > 0.0
+
+
+def test_a_system_all_but_never_up_has_no_rate():
+    """Three tested parts in series, before their first test: once one's
+    chance of being up is lost in the rounding of 1, so is the system's, and
+    its rate went off, to 0 or without bound. A small chance made of larger
+    ones is not lost."""
+    tests = {"interval": 100.0, "duration": "instant"}
+    lives = [surv.Gamma.from_params([2.0, 2.0]), E([0.4]), E([0.5])]
+    parts = {
+        name: {
+            "reliability": life,
+            "repairability": E([1.0]),
+            "inspection": tests,
+        }
+        for name, life in zip("abc", lives)
+    }
+    chain = [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")]
+    x = np.array([10.0, 20.0, 30.0, 40.0])
+    want = sum(life.hf(x) for life in lives)
+    drawn = RepairableRBD(chain, parts)
+    tree = FaultTree({"top": ("or", ["a", "b", "c"])}, parts)
+    for rate in (lambda x: drawn.vesely_rate(x=x), tree.vesely_rate):
+        with pytest.warns(UserWarning, match="lost in the rounding"):
+            given = rate(x)
+        np.testing.assert_allclose(given[0], want[0], rtol=1e-6)
+        assert np.isnan(given[1:]).all()
+        with pytest.warns(UserWarning, match="lost in the rounding"):
+            assert np.isnan(rate(30.0))
+    names = [str(n) for n in range(20)]
+    part = {"reliability": E([0.4]), "repairability": E([0.01])}
+    line = ["s", *names, "t"]
+    many = RepairableRBD(list(zip(line, line[1:])), dict.fromkeys(names, part))
+    assert many.point_availability(100.0) < 1e-30
+    np.testing.assert_allclose(many.vesely_rate(x=100.0), 20 * 0.4)
+    twice = RepairableRBD([("s", 1), (1, 2), (2, "t")], {1: many, 2: many})
+    with pytest.warns(UserWarning, match="lost in the rounding"):
+        assert np.isnan(twice.vesely_rate(x=100.0))

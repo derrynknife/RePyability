@@ -74,6 +74,20 @@ def test_run_to_failure_counts_the_time_to_replace():
     assert numbers.cost_rate == pytest.approx(900.0 / 510.0)
 
 
+def test_run_to_failure_of_a_part_that_may_never_fail_ends_up_working():
+    # Three parts in ten never fail, and the first of those to be put in
+    # stays: nothing more fails, however long the replacements before it.
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.7),
+        time_to_replace=surv.ExactEventTime.from_params([24.0]),
+        unplanned_cost=900.0,
+    )
+    numbers = run_to_failure(part)
+    assert numbers.mean_life == np.inf
+    assert numbers.availability == 1.0
+    assert numbers.failure_rate == numbers.cost_rate == 0.0
+
+
 def test_run_to_failure_without_a_cost_has_no_cost_rate():
     part = NonRepairable(surv.Exponential.from_params([0.002]))
     assert run_to_failure(part).cost_rate is None

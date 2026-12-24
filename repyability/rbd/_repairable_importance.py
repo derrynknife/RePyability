@@ -29,6 +29,7 @@ from repyability.rbd import (
     _crews,
     _curves,
     _importance_time,
+    _in_step,
     _long_run,
     _rates,
     _sensitivity,
@@ -815,6 +816,7 @@ def barlow_proschan_importance(
             state=state,
             causes=True,
         )
+        _in_step.warn_counts(rbd)
         caused = counts["caused"]
         parts = {
             key: np.asarray(caused.get(key, np.zeros(len(flat))), dtype=float)

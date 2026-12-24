@@ -1190,7 +1190,7 @@ def _twin(diagram) -> Tuple["RepairableRBD", List[str]]:
     ):
         # Its groups' chains cannot follow them over time (#158), or those
         # of the components its dependencies tie together: its components
-        # fail independently, and run on without what they need.
+        # fail independently, their lives running as ever.
         if twin.ccf_groups:
             changes.append("the common-cause groups")
         if twin._tied_groups:
@@ -1239,7 +1239,7 @@ def _twin_from(
 ) -> "RepairableRBD":
     """A system of this one's diagram with ``components`` (see
     ``_twin``); unless ``joint``, with no common-cause groups, and with
-    its dependencies' dependents running on."""
+    dependencies that change no life."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     args = diagram._init_args

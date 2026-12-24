@@ -66,6 +66,11 @@ from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
 #: values refuse, pointing to the simulation.
 MAX_STATES = 20_000
 
+#: The most repairs of a block a phase may have time for, one after another:
+#: carrying the chain through it takes as long as they are many (up to a
+#: minute for so many), and quicker ones are refused.
+MAX_MOVES = 1_000_000
+
 # A block's state in a phase, and the mark of one on standby in it that
 # has been started in it.
 FAILED, RUNNING, IDLE, PASSED, UNSEEN = range(5)
@@ -585,6 +590,27 @@ def _carry(generator, vector: np.ndarray, duration: float) -> np.ndarray:
     return np.clip(expm_multiply(generator * duration, vector), 0.0, None)
 
 
+def _require_followed(chain: _Phase, mission, j: int) -> None:
+    """Refuse a phase with a repair so quick that the chain would take
+    minutes, or never end, to be carried through it (``MAX_MOVES``)."""
+    quick = [
+        chain.blocks[i]
+        for i, rate in enumerate(chain.repair)
+        if (rate or 0.0) * chain.duration > MAX_MOVES
+    ]
+    if quick:
+        longest = max(phase.duration for phase in mission.phases)
+        raise ChainRefused(
+            f"The repairs of block {quick[0]!r} are too quick for the "
+            "mission's Markov chain to be followed through phase "
+            f"{mission.phases[j].name!r}, which has time for more than "
+            f"{MAX_MOVES} of them, one after another; it can be with a mean "
+            f"repair time of {1.01 * longest / MAX_MOVES:.3g} or more (give "
+            "that for a cautious answer: with slower repairs a mission is, "
+            "as a rule, likelier to fail)"
+        )
+
+
 def _listed(chain: _Phase, first: List[Any], mission, j: int):
     """The states reachable in the phase from ``first``, and the
     transpose of its generator over them (a failed mission's states are
@@ -621,6 +647,7 @@ def _listed(chain: _Phase, first: List[Any], mission, j: int):
                 cols += [k, k]
                 values += [flow, -flow]
         k += 1
+    _require_followed(chain, mission, j)
     size = len(states)
     generator = sparse.csr_matrix((values, (rows, cols)), shape=(size, size))
     return states, generator

@@ -47,10 +47,15 @@ phases are passed by then with no more probability than that (a time in
 the last phase stays in it, ending at its rate). A step in which the time,
 on average, ends before the step is half over is no phase of its own but
 goes with the one before: no phase is passed much faster than its step.
+
+A life that runs faster or slower while others are down (a diagram's
+``dependencies``) passes its phases so many times as fast meanwhile. The
+ages it comes to by a time are then so many times as large, or as small:
+its grid is that for them (``Grid.speeds``).
 """
 
 import math
-from typing import Callable, List, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -84,13 +89,16 @@ _ERLANG = 64
 class Grid(NamedTuple):
     """How finely a time is followed (see the module's notes): in steps of
     a ``level``th; for ages from ``first`` up to ``BAND`` times as long,
-    the longest of them ``last``; and with a life's early failures told
-    from its later ones to within ``rtol`` of the lives."""
+    the longest of them ``last``; with a life's early failures told from
+    its later ones to within ``rtol`` of the lives; and for a life that runs
+    at any speed between the two ``speeds``, by a clock that shows those
+    ages."""
 
     level: int
     first: float = math.inf
     last: float = math.inf
     rtol: float = 1e-3
+    speeds: Tuple[float, float] = (1.0, 1.0)
 
 
 class Phases(NamedTuple):
@@ -262,7 +270,8 @@ def approximate(
     def survival(x: np.ndarray) -> np.ndarray:
         return 1.0 - np.clip(cdf(x), 0.0, 1.0)
 
-    size, level = min(scale(model), grid.first), grid.level
+    slowest, fastest = grid.speeds
+    size, level = min(scale(model), slowest * grid.first), grid.level
     if life and never < 1.0:
         size = _early(cdf, size, grid.rtol)
         level = int(
@@ -270,7 +279,7 @@ def approximate(
             * _finer(
                 lambda x: (survival(x) - never) / (1.0 - never),
                 size,
-                BAND * grid.first,
+                BAND * fastest * grid.first,
             )
         )
     splits = np.asarray(knots(model)) - age
@@ -285,7 +294,9 @@ def approximate(
         lasts, ends = _stages(
             ages[: steps + 1], left[: steps + 1], survival, splits
         )
-        reached = len(lasts) if ended.any() else _reached(lasts, grid.last)
+        reached = (
+            len(lasts) if ended.any() else _reached(lasts, fastest * grid.last)
+        )
         if ended.any() and never > 0.0:
             # The rest never end: a phase of their own.
             lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)

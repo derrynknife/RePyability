@@ -12,8 +12,8 @@ exactly or numerically where it can be, and simulated on request:
   maintenance, inspections, spares, repair crews, and simulated histories.
 - ``FaultTree``, ``Network``, ``PhasedMission`` and ``EventTree``: the other
   ways to draw a system, and ``MarkovModel`` a system given by its states;
-  ``StandbyModel``, ``LoadSharingModel``, ``RepeatedNode`` and ``CCFGroup``
-  the dependencies within one.
+  ``StandbyModel``, ``LoadSharingModel``, ``RepeatedNode``, ``CCFGroup``,
+  ``FunctionalDependency`` and ``Cascade`` the dependencies within one.
 - ``stress_strength`` and ``stress_strength_over_time``: the chance a
   strength exceeds a stress (interference), exact or numerical.
 
@@ -130,7 +130,7 @@ from repyability.rbd.chunks import SimulationChunk
 from repyability.rbd.contracts import AvailabilityContract
 from repyability.rbd.degrading_node import DegradingNode
 from repyability.rbd.demand import DemandSchedule
-from repyability.rbd.dependencies import FunctionalDependency
+from repyability.rbd.dependencies import Cascade, FunctionalDependency
 from repyability.rbd.engines import warm_up
 from repyability.rbd.helper_classes import (
     PerfectReliability,
@@ -313,6 +313,7 @@ __all__ = [
     "Shocks",
     "shock_nodes",
     "FunctionalDependency",
+    "Cascade",
     "minimal_repair_time_to_nth_failure",
     "error_factor",
     "ComponentOption",
