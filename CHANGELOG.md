@@ -989,8 +989,11 @@ release between minors that only adds (0.19.1).
   0.6321.
 - **Small amounts keep their digits**: a discounted cost by category, component
   and period is held to its own size (`expected_npv` gave 4.7610e-7 for
-  4.7737e-7 beside costs of thousands), and the failures by period of a part
-  just changed are counted from it (9.983e-13 for 1.0000e-12).
+  4.7737e-7 beside costs of thousands), the failures by period of a part
+  just changed are counted from it (9.983e-13 for 1.0000e-12), and so are a
+  unit's under block replacement over a window far shorter than its interval
+  (1.23e-9 in the first 0.01 h for 1.23e-10: a Weibull life of 900 h and shape
+  2, replaced every 200 h).
 - **`failure_finding_window` leaves a test on the window's end to the next
   window**, in any unit of time: tested every month over seven it paid for
   seven tests, where six fall inside, and refused the times if their sum
@@ -999,6 +1002,10 @@ release between minors that only adds (0.19.1).
   test in `task_value`'s `unavailability_with`: tested every midnight on a
   plant that runs Monday to Friday, it was given Friday's 1.6% all weekend
   though Saturday's test had found what failed (0.22).
+- **A task by use that falls due in the hour that comes twice**, as the clocks
+  go back, is done in the one of the two that its use is reached in:
+  `task_value` and the counts by period had it done in the first, up to an
+  hour of running early (at 8.5 h for 9.5 on a night shift in Havana).
 - **What falls as a window ends is outside it in any unit of time**, in the
   exact methods as in the simulation: `expected_events`, `expected_cost`,
   `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
