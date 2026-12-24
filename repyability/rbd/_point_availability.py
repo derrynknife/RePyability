@@ -467,8 +467,10 @@ def _fine(repair: RepairScale, cdfs, step: float) -> float:
     failing = max(float(np.asarray(cdf(at))[0]) for cdf in cdfs)
     if not np.isfinite(repair.width) or not failing >= _LEAST:
         return np.inf
-    spread = 8.0 * _EARLY_ERROR * repair.width / (step * failing)
-    return min(spread, (repair.width / (_REPAIR_STEPS * step)) ** 2)
+    # (In turn: over no time at all, the product of two is below any float.)
+    spread = 8.0 * _EARLY_ERROR * repair.width / step / failing
+    steps = repair.width / step / _REPAIR_STEPS
+    return min(spread, steps * steps)
 
 
 def soon_step(
@@ -2756,11 +2758,17 @@ class _Sum(NamedTuple):
     @staticmethod
     def on(grids: list) -> "_Sum":
         """That of these ``by`` and ``left`` (``_Fine``), each read up to a
-        time (``(by, left, until)``, one after another); none, for one that
-        comes to its least exactly."""
+        time (``(by, left, until)``, one after another, but those the finer
+        ones before are read past); none, for one that comes to its least
+        exactly."""
         if not grids:
             return _Sum(0.0)
-        by, left, until = map(list, zip(*grids))
+        read = [
+            grid
+            for k, grid in enumerate(grids)
+            if grid[2] > max((one[2] for one in grids[:k]), default=0.0)
+        ]
+        by, left, until = map(list, zip(*read))
         return _Sum(0.0, _Nested(by, until), _Nested(left, until))
 
     def started(self, y: np.ndarray) -> np.ndarray:
