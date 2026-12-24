@@ -47,9 +47,10 @@ A component can be given as:
   what a repair waits for before work on it starts (`"repair_delay"`; see
   [below](#a-delay-before-the-repair-starts)),
   scheduled preventive replacement (`"preventive"`; see
-  [Costs](system-maintenance.md#preventive-maintenance)), for a component whose
+  [Maintaining a system](system-maintenance.md#preventive-maintenance)), for a component whose
   failures are hidden until a proof test finds them, periodic inspection
-  (`"inspection"`; see [Costs](system-maintenance.md#hidden-failures-and-inspection)),
+  (`"inspection"`; see [Maintaining a
+  system](system-maintenance.md#hidden-failures-and-inspection)),
   its place in the queue for a repair crew (`"priority"`; see
   [below](#repair-crews)), imperfect repair (`"repair"` and
   `"replace_after"`; see [below](#imperfect-repair)), and the share of the
@@ -231,7 +232,7 @@ def overhauled(duty):
     }})
 
 sixty, eighty = overhauled(0.6), overhauled(0.8)
-sixty._preventive["p"].interval              # -> 6666.67   hours on the calendar
+4000.0 / 0.6                                 # -> 6666.67   hours on the calendar
 round(sixty.mean_availability(), 5)          # -> 0.99403
 round(sixty.expected_cost_rate() * 8760)     # -> 26699   a year
 round(eighty.mean_availability(), 5)         # -> 0.99205
@@ -827,7 +828,7 @@ wear.first_failure_sf(             # array([0.9868, 0.8939, 0.6079])
 wear.mean_time_to_first_failure_bound()   # -> 20519.2 (simulated: about 40,000)
 ```
 
-The bracket is tight while `W(t)` is well under 1: at 1000 hours, a few parts in ten thousand; at 20,000 hours, where nearly one failure is expected, the lower bound says little and the upper bound, the unavailability, says less (the pair is rarely down, but often has been). The upper bound is 1 where the system can be down for planned work (maintenance, tests or shuts that take time), as it can then be down without having failed (`bounds.planned_outages`). `mean_time_to_first_failure_bound` integrates the lower bound to where it reaches 0: a lower bound of the mean, close where failures are rare before the first is likely. Where the first failure is exact, it lies within the bracket.
+The lower bound is close while `W(t)` is well under 1: at 1000 hours it is a few parts in ten thousand below the simulated value; at 20,000 hours, where about half a failure is expected, the lower bound says little, and the upper bound, the availability, says less (the pair is rarely down, but often has been). The upper bound is 1 where the system can be down for planned work (maintenance, tests or shuts that take time), as it can then be down without having failed (`bounds.planned_outages`). `mean_time_to_first_failure_bound` integrates the lower bound to where it reaches 0: a lower bound of the mean, close where failures are rare before the first is likely. Where the first failure is exact, it lies within the bracket.
 
 ## Expected events over a window (exact)
 
@@ -934,10 +935,10 @@ duo.first_failure_sf(1000.0)                                  # -> 0.2133   exac
 ```
 
 - **They take what `expected_failures` takes**, `state=` too, but for
-  components replaced or inspected on a calendar (block replacement, on
-  condition, planned shutdowns) or repaired as bad as old in repairs that
-  take time, and a few standby pairs and demands, whose failures are counted
-  but not followed at an instant. There they refuse, saying so: the
+  components replaced on a calendar (block replacement, on condition at
+  inspections, planned shutdowns) or repaired as bad as old in repairs that
+  take time, and some standby pairs, demands and upgraded parts, whose
+  failures are counted but not followed at an instant. There they refuse, saying so: the
   difference of `expected_failures` over a short window gives the rate, and
   the long-run values stand.
 - **A failure at an exact time has no rate**: a unit dead on arrival at the
@@ -1223,7 +1224,8 @@ station with maintenance.
   scrambled Sobol sequence rather than from random numbers: points that
   fill the parameters' range evenly, so the mean and the percentiles settle
   with fewer draws. Here 256 such draws put the mean availability within
-  about `1e-5` of where 20,000 put it, and 256 random draws `3e-4` away.
+  about `3e-5` of what many thousands settle on, and 256 random draws some
+  `3e-4` away.
   The non-repairable methods take it too.
 - **What the diagram refuses, the draws do.** Each draw's value is worked
   out as the diagram's own, so the uncertainty is refused where the value
@@ -2018,16 +2020,18 @@ renewed.system_uptime / (20 * five_years)         # -> 0.9757
 patched.system_uptime / (20 * five_years)         # -> 0.5264
 ```
 
+From many more simulations of the five years:
+
 | Repair | Up | Failures a year | Cost an hour |
 |---|---|---|---|
-| As new (`q = 0`) | 0.976 | 9.4 | 17.9 |
-| Kijima I, `q = 0.25` | 0.683 | 122 | 166 |
-| Kijima I, `q = 0.5` | 0.530 | 181 | 246 |
-| Minimal (`q = 1`) | 0.389 | 235 | 319 |
-| Kijima II, `q = 0.5` | 0.957 | 16.6 | 22.5 |
-| Kijima II, `q = 0.9` | 0.890 | 42.5 | 57.5 |
-| Kijima I, `q = 0.5`, replaced at the 2nd failure | 0.970 | 11.8 | 19.1 |
-| Kijima I, `q = 0.5`, replaced at the 4th failure | 0.961 | 15.3 | 22.8 |
+| As new (`q = 0`) | 0.975 | 9.5 | 18.4 |
+| Kijima I, `q = 0.25` | 0.680 | 123 | 167 |
+| Kijima I, `q = 0.5` | 0.527 | 182 | 247 |
+| Minimal (`q = 1`) | 0.387 | 236 | 320 |
+| Kijima II, `q = 0.5` | 0.957 | 16.5 | 22.3 |
+| Kijima II, `q = 0.9` | 0.890 | 42.5 | 57.6 |
+| Kijima I, `q = 0.5`, replaced at the 2nd failure | 0.970 | 11.8 | 19.3 |
+| Kijima I, `q = 0.5`, replaced at the 4th failure | 0.960 | 15.4 | 23.1 |
 
 Under Kijima I the virtual age only grows, so a unit that is never renewed
 fails ever more often; under Kijima II it settles. Replacing the unit
@@ -2074,9 +2078,9 @@ A spec with a fitted model takes no `"repair"` of its own, and is saved as
 the life and repair it is (a G1, ARA or ARI as the fitted model). A G1, ARA
 or ARI unit is taken only by the simulations (`availability`, `cost`,
 `simulate_timelines`, in Python): the exact methods refuse it, as for any
-imperfect repair but minimal repair, and each of its failures costs about
-60 to 140 microseconds more than a plain unit's, the price of stepping the
-fitted model. It may be started from its age (the time it has run since
+imperfect repair but minimal repair, and each of its failures takes some
+tenths of a millisecond to simulate, many times a plain unit's, the price of
+stepping the fitted model. It may be started from its age (the time it has run since
 new without a failure), not from a virtual age, and its preventive
 maintenance replaces it (a partial `"restoration"` is refused).
 
@@ -2242,11 +2246,11 @@ nested.availability(t_simulation=100.0, mc_samples=2_000, seed=0).availability[-
 
 The costs recurse too: a nested diagram's costs are counted in the outer
 one's, by category, each labelled with its path (`("pumps", "A")`), exactly
-and simulated (see [Costs](costs.md#a-subsystems-costs)). What does not
-recurse: its `spares_demand` and `spares_stock` refuse by default with a
-nested RBD, naming the components counted, and its levers and parameter
+and simulated (see [Costs](costs.md#a-subsystems-costs)). So do the spares: `spares_demand` and
+`spares_stock` count a nested diagram's components, each by its path (see
+[Spares](spares.md)). What does not recurse: its levers and parameter
 uncertainty are its own components' (a nested diagram's fits are not
-drawn). Count those with the nested diagram's own methods. In
+drawn). Take those from the nested diagram's own methods. In
 `expected_events` a nested node's failures and preventive actions are its
 system's failures and planned outages, as the simulation counts them for
 the node.
