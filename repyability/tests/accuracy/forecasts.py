@@ -10,11 +10,13 @@ worth what the days it can fall on are.
 """
 
 import dataclasses
+import datetime
 import functools
 import math
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+import surpyval as surv
 from scipy import stats
 from scipy.interpolate import PchipInterpolator
 
@@ -35,6 +37,7 @@ from repyability.schedule import (
     Shifts,
     Task,
     Usage,
+    UsageForecast,
     failures_by_period,
     task_value,
 )
@@ -65,7 +68,7 @@ from repyability.tests.accuracy.on_site import (
 )
 from repyability.tests.accuracy.repairable import a_life as staged_life
 from repyability.tests.accuracy.schedules import a_device, a_plan, costs, finds
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages
 from repyability.tests.accuracy.tended import (
     Service,
@@ -1284,3 +1287,65 @@ def what_a_test_on_shifts_costs_for_ever(rng):
         ],
         ", tested",
     )
+
+
+@problem("closed forms: a constant failure rate, and a service like the last")
+def due_on_the_edges():
+    """A part already past the age it is changed at, so changed as the
+    forecast starts; and a unit made as new every so many days, for ever,
+    whose services fall about each year's end."""
+    begin, days, rate = "2026-01-01", 90, math.log(1.1) / 365.25
+    fails, price, change = 1 / 400, 700.0, 600.0
+    part = NonRepairable(
+        surv.Exponential.from_params([fails]),
+        planned_cost=change,
+        unplanned_cost=price,
+    )
+    end = datetime.date(2026, 1, 1) + datetime.timedelta(days)
+    ask = functools.cache(
+        lambda: failures_by_period(
+            part,
+            UsageForecast.calendar(begin, end),
+            "month",
+            every=150.0,
+            resets=True,
+            age=150.0,
+            unit="days",
+            discount=0.1,
+        )
+    )
+    ends = np.array([0.0, 31.0, 59.0, 90.0])
+    worth = price * fails * -np.diff(np.exp(-rate * ends)) / rate
+    worth[0] += change
+    said = "failures_by_period "
+    yield Answer(
+        said + "expected_npv, changed at once",
+        lambda: ask().expected_npv,
+        worth,
+    )
+    yield Answer(said + "npv, changed at once", lambda: ask().npv, worth.sum())
+    unit = UnitPlan(
+        surv.Weibull.from_params([1000.0, 2.0]),
+        "instant",
+        imperfect_repair=ImperfectRepair(q=1.0),
+        prices=Prices(repair=500.0),
+    )
+    for every in (30, 90, 150, 300):
+        rule = Recurrence.every(every, "days", begin)
+        x = rate * every
+        each = 1000.0 * (1 - (1 + x) * math.exp(-x)) / (1000.0 * rate) ** 2
+        yield Answer(
+            f"task_value total.with_task_for_ever, every {every} days",
+            functools.partial(
+                lambda rule: task_value(
+                    Task("service", every=rule, cost=0),
+                    Services(unit, Restoration(0.0)),
+                    UsageForecast.calendar(begin, "2027-01-01"),
+                    unit="days",
+                    discount=0.1,
+                    for_ever=True,
+                ).total["with_task_for_ever"],
+                rule,
+            ),
+            each / -math.expm1(-x),
+        )
