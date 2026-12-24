@@ -235,7 +235,8 @@ def _point(
     times = nonnegative_times(x)
     working_nodes, broken_nodes = rbd._held_nodes(working_nodes, broken_nodes)
     horizon = float(times.max()) if times.size else 0.0
-    horizon *= 1.0 + ahead
+    # (A date a rounding after the last of them is at it: ``at_instants``.)
+    horizon = just_after(horizon * (1.0 + ahead))
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, curves, _ = _system_at(
         rbd, horizon, working_nodes, broken_nodes, method, states, value
@@ -249,7 +250,10 @@ def _point(
 def at_instants(curves, times: np.ndarray) -> np.ndarray:
     """``times`` as the values of ``curves`` there are read: just after what
     happens at the instant of each (see ``vectors.on_dates``)."""
-    stop = just_after(float(times.max())) if times.size else 0.0
+    # A curve with no jumps of its own to give gives its breaks, and with
+    # them the last time it is asked for, which is no date: so ask past what
+    # `on_dates` looks at.
+    stop = just_after(just_after(float(times.max()))) if times.size else 0.0
     jumps = [curve_jumps(c, 0.0, stop) for c in curves]
     return on_dates(times, np.concatenate([np.empty(0), *jumps]))
 

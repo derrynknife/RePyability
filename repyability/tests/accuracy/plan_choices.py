@@ -17,7 +17,13 @@ import numpy as np
 import surpyval as surv
 from scipy import special, stats
 
-from repyability.maintenance import AgePolicy, Inspection, Prices, UnitPlan
+from repyability.maintenance import (
+    AgePolicy,
+    BlockPolicy,
+    Inspection,
+    Prices,
+    UnitPlan,
+)
 from repyability.tests.accuracy.kept import Kept
 from repyability.tests.accuracy.lives import (
     Life,
@@ -615,3 +621,77 @@ def what_to_spend_to_be_sure(rng):
         level,
         standard_error=noise,
     )
+
+
+@drawn("its states followed a step at a time (kept.Kept)")
+def how_often_to_replace_to_be_down_less(rng):
+    """How long a unit replaced on fixed dates is down, and what replacing it
+    more often costs, at each interval that a search for the least to spend
+    tries."""
+    steps, runs = 240, 1000
+    mean = float(1000 * 10 ** rng.uniform(-1, 2))
+    step = few_digits(mean * float(10 ** rng.uniform(-0.3, 1)) / steps)
+    life = staged_life(rng, mean, most=4, one=True)
+    repair = a_time(rng, mean * float(10 ** rng.uniform(-3, 0)), 3, one=True)
+    unit = Unit(life, repair, (1, None))
+    tried = np.sort(rng.choice(np.arange(6, 121), 3, replace=False))[::-1]
+    price = an_amount(rng)
+
+    @functools.cache
+    def at(every: int) -> tuple:
+        """The time it is down and the replacements in the time, and how far
+        each goes from its mean."""
+        done = np.arange(every, steps, every)
+        kept, found = Kept(unit, np.ones(steps), done, step), []
+        for count in ("downtime", "preventive"):
+            each = float(kept.by_period([steps])[count][0])
+            square = float(kept.squares([steps], count)[0])
+            varies = math.sqrt(max(square - each**2, 0.0))
+            # (No less than what one run in all of them may bring.)
+            most = square / max(each, 1e-300)
+            varies = max(varies, most / math.sqrt(runs))
+            found += [each, varies / math.sqrt(runs)]
+        return tuple(found)
+
+    plan = UnitPlan(
+        life.model(),
+        repair.model(),
+        (BlockPolicy(int(tried[0]) * step, cost=price),),
+    )
+    ask = functools.cache(
+        lambda: plan.least_spend_for_downtime(
+            steps * step,
+            1e-9 * step,
+            level=0.9,
+            intervals={"unit": [int(every) * step for every in tried]},
+            mc_samples=runs,
+            seed=1,
+        )
+    )
+
+    def by_design(measure) -> np.ndarray:
+        """``measure`` of each design it gives, in the runs' errors."""
+        found = []
+        for design in ask().frontier:
+            every = design.intervals["unit"] or tried[0] * step
+            found.append(measure(design, at(round(every / step))))
+        return np.array(found)
+
+    first = at(int(tried[0]))
+
+    def down(design, right) -> float:
+        hours = design.planned["mean_hours"] + design.unplanned["mean_hours"]
+        return (hours - right[0]) / right[1]
+
+    def dearer(design, right) -> float:
+        more = design.spend / price - (right[2] - first[2])
+        return more / math.hypot(right[3], first[3])
+
+    said = "UnitPlan.least_spend_for_downtime "
+    for words, measure in (("mean, intervals", down), ("spend", dearer)):
+        yield Answer(
+            said + words,
+            functools.partial(by_design, measure),
+            0.0,
+            standard_error=1.0,
+        )

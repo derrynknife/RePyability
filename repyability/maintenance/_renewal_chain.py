@@ -26,15 +26,16 @@ carries all that came before it, so its counts are worked out through every
 earlier window, not from a part started afresh.
 
 **Numerically.** Every link is exact but for where in a cell its new parts
-are taken, the middle: right to the square of the step. All the windows are
-worked out on one grid and on one twice as fine, every chance taken from the
-two by Richardson's step, the grid halved until no chance differs between the
-two by more than ``TOLERANCE`` (``_two_grids``), or until the next would take
-too much work: the links are a number for each pair of events (at most
-``WORK`` of ``_two_grids``, some 6,300 events), and the counts take a
-multiplication a pair for each number of renewals and each way to split it
-(at most ``MOST_WORK``). The precision given says how close the last grid is;
-where the first two would pass either, the windows are refused.
+are taken, the middle: right to the square of the step or, where the chance
+that a new part has failed rises as a power ``a`` below 1 of its age at first
+(``_at_first``), to the step to the ``1 + a``. All the windows are worked out
+on a grid that is halved until every chance settles, those two errors taken
+off (``_window_cost.in_the_limit``), or until the next would take too much
+work: the links are a number for each pair of events (at most ``WORK`` of
+``_two_grids``, some 6,300 events), and the counts take a multiplication a
+pair for each number of renewals and each way to split it (at most
+``MOST_WORK``). A chance that is not sure then is warned of, and where the
+first two grids would pass either, the windows are refused.
 
 **A fleet's parts** of other ages differ in ``first`` alone: they share the
 links.
@@ -44,13 +45,10 @@ from typing import Callable, Iterator, List, Tuple
 
 import numpy as np
 
-from repyability.maintenance._two_grids import (
-    TOLERANCE,
-    WORK,
-    extrapolated,
-    refined,
-)
-from repyability.maintenance._window_cost import _Counted, windows
+from repyability.maintenance._dead_on_arrival import working
+from repyability.maintenance._decisions import _failed_at
+from repyability.maintenance._two_grids import WORK
+from repyability.maintenance._window_cost import _Counted, in_the_limit
 
 #: The most multiplications the counts may take on the last grid, some
 #: half a minute's.
@@ -58,6 +56,8 @@ MOST_WORK = 1.0e11
 #: The numbers of renewals stop when the chance of more is below this: a part
 #: that hardly ever fails is expected to fail so seldom, to its own digits.
 LEAST = 1e-20
+#: The share of a typical life that is a new part's first moment.
+_MOMENT = 1e-9
 
 
 class Chain:
@@ -118,17 +118,18 @@ def counted_chain(
     steps: np.ndarray,
     times: int,
     renewals: float,
-    whole: bool,
+    spans: List[Tuple[int, int]],
+    model,
     what: str,
 ) -> Iterator[List[_Counted]]:
-    """The counts in each window (and, with ``whole``, in all of them,
-    last), for each part in at the start: as ``_window_cost.counted``.
+    """The counts in each of the windows ``spans``, from one of their edges
+    to another, for each part in at the start: as ``_window_cost.counted``.
 
     ``chain(steps)`` is the chain on the grid of ``steps`` cells a piece,
     and how many of its events come before each of the windows' edges;
-    ``times`` are the planned renewals there can be, and ``renewals`` the
-    most expected of any part. ``what`` names what takes the work, for a
-    refusal."""
+    ``times`` are the planned renewals there can be, ``renewals`` the most
+    expected of any part, and ``model`` a new part's life. ``what`` names
+    what takes the work, for a refusal."""
     # The links are a number for each pair of events; the counts take every
     # number of renewals there can be, and the ways to split it there can
     # be, a multiplication a pair for each.
@@ -148,28 +149,32 @@ def counted_chain(
             "task less often; or, in model time, method='simulate'."
         )
 
-    def solve(steps: np.ndarray) -> List[List[np.ndarray]]:
-        found, ends = chain(steps)
+    def tables(m: int) -> List[np.ndarray]:
+        found, before = chain(2**m * steps)
         return [
-            [found.counts(k, low, high) for k in range(len(found.first))]
-            for low, high in windows(ends, whole)
+            found.counts(k, before[i], before[j])
+            for i, j in spans
+            for k in range(len(found.first))
         ]
 
-    def close(fine, coarse) -> bool:
-        return all(
-            _Counted(f, c).precision <= TOLERANCE
-            for one, other in zip(fine, coarse)
-            for f, c in zip(one, other)
-        )
-
-    fine, coarse = refined(solve, steps, close, work)
-    for one, other in zip(fine, coarse):
-        yield [_richardson(f, c) for f, c in zip(one, other)]
+    found = in_the_limit(
+        tables,
+        lambda m: work(2 ** (m + 1) * steps) > WORK,
+        (2.0, 1.0 + _at_first(model)),
+    )
+    parts = len(found) // len(spans)
+    for low in range(0, len(found), parts):
+        yield found[low : low + parts]
 
 
-def _richardson(fine: np.ndarray, coarse: np.ndarray) -> _Counted:
-    """Each chance by Richardson's step from the two grids. It can go below
-    0, by no more than the grids are apart, where a chance is next to none:
-    a chance lies in [0, 1], and 0 is then nearer it."""
-    fine, coarse = _Counted(fine, coarse).on_both_grids()
-    return _Counted(np.maximum(extrapolated(fine, coarse), 0.0), coarse)
+def _at_first(model) -> float:
+    """The power of its age that the chance that a new part, if it works as
+    it is put in, has failed rises as at first: 1, or the less where many
+    fail in their first moments."""
+    from repyability.rbd._model_utils import failure_time_scale
+
+    age = _MOMENT * failure_time_scale(model)
+    if not 0.0 < age < np.inf:
+        return 1.0
+    early, by = _failed_at(working(model), np.array([age, 2.0 * age]))
+    return min(float(np.log2(by / early)), 1.0) if early > 0.0 else 1.0

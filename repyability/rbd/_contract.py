@@ -501,7 +501,12 @@ def value_plan(spec: dict) -> dict:
     args: Tuple[Any, ...] = ()
     if analysis == "compare_npv":
         args = (_diagram(request["other"], "other"),)
-    route = rbd.analysis_routes()[analysis]
+    routes = rbd.analysis_routes()
+    route = routes[analysis]
+    asked = {name: routes[name].route for name in routes if name in ANALYSES}
+    reason = route.reason
+    if route.route == r.REFUSED:
+        reason = _from_a_request(reason, asked)
     answer: Dict[str, Any] = {
         "schema": SCHEMA,
         "analysis": analysis,
@@ -510,22 +515,35 @@ def value_plan(spec: dict) -> dict:
             "time": plain(getattr(rbd, "unit", None)),
             "money": "cost units",
         },
-        "route": {"route": route.route, "reason": route.reason},
+        "route": {"route": route.route, "reason": reason},
     }
     try:
         result = getattr(rbd, analysis)(*args, **kwargs)
     except (NotImplementedError, r.Refused) as error:
         answer["refused"] = {
-            "reason": str(error),
-            "routes": {
-                name: found.route
-                for name, found in rbd.analysis_routes().items()
-                if name in ANALYSES
-            },
+            "reason": _from_a_request(str(error), asked),
+            "routes": asked,
         }
     else:
         answer["result"] = plain(result)
     return _strict(plain(answer))
+
+
+def _from_a_request(said: str, routes: Dict[str, str]) -> str:
+    """A diagram's refusal of an analysis, with what to do from a request:
+    it may name methods of the diagram (``cost()``), which a request has not.
+    ``routes`` are the diagram's, by analysis."""
+    able = [
+        repr(name)
+        for name in ANALYSES
+        if routes.get(name, "refused") != "refused"
+    ]
+    ask = f"ask for {' or '.join(able)}, or " if able else ""
+    return (
+        f"{said} (From value_plan: {ask}load the request's diagram, "
+        "RepairableRBD.from_dict(...) or UnitPlan.from_dict(...).diagram(), "
+        "for the methods named here.)"
+    )
 
 
 def _service_answer(request) -> dict:

@@ -1966,16 +1966,27 @@ def on_a_calendar(rng, step, kind=None) -> Unit:
 
 
 def between_dates(steps, every, since=0):
-    """The ``steps`` that are none of a calendar's dates. (A date is a
-    number of intervals and a time a number of steps, which a computer may
-    round apart: such a time may be read as before the date.)"""
+    """The ``steps`` that are none of a calendar's dates, where something
+    changes too suddenly to have a rate."""
     steps = np.unique(steps)
     return steps[(steps > 0) & ((steps + since) % every > 0)]
 
 
+def and_a_date(steps, every, since=0):
+    """The ``steps``, and the calendar's date that comes next after the
+    middle one, ``since`` its last one. (A date is a number of intervals and
+    a time a number of steps, which a computer may round apart: they are one
+    instant.)"""
+    steps = np.unique(steps)
+    steps = steps[steps > 0]
+    date = -(-(int(np.median(steps)) + since) // every) * every - since
+    return np.union1d(steps, [date])
+
+
 def at_its_dates(diagram, every, dates):
     """A diagram asked at each of some ``dates`` alone, so many intervals of
-    ``every`` steps on: the last time asked, and the end of what counts."""
+    ``every`` steps on, or at a rounding before one: the last time asked,
+    and the end of what counts."""
     rbd, interval = diagram.rbd(), every * diagram.step
     steps = np.asarray(dates) * every
     at = diagram.chain().follow(
@@ -1983,7 +1994,7 @@ def at_its_dates(diagram, every, dates):
     )
     down = at.probability(lambda s: not diagram.working(s))
     events = functools.cache(rbd.expected_events)
-    for i, n in enumerate(dates):
+    for i, n in enumerate(dates * (1 - np.arange(len(dates)) % 2 * 4e-16)):
         yield Answer(
             SAID + "point_unavailability",
             lambda n=n: rbd.point_unavailability(n * interval),
@@ -2053,7 +2064,7 @@ def long_in_service_on_a_calendar(rng):
     diagram = Diagram([Alone("a", unit)], ONE, step=step)
     every = (unit.replaced or unit.tested)[0]
     since = int(rng.integers(1, every))
-    steps = between_dates(rng.integers(1, 4 * every, 5), every, since)
+    steps = and_a_date(rng.integers(1, 4 * every, 5), every, since)
     # (A thousand dates on, or as many as settle a unit that never fails.)
     began = 1000 * every + since
     asked = np.r_[began, began + steps]
@@ -2101,7 +2112,7 @@ def called_on_and_may_not_start(rng):
         Diagram([Now("a", unit, False, down, False, since, step)], ONE)
         for down in (None, 0.0)
     ]
-    steps = between_dates(rng.integers(1, 5 * every, 5), every, since)
+    steps = and_a_date(rng.integers(1, 5 * every, 5), every, since)
     share = np.array([chance, 1 - chance])
     each = []
     for diagram in ways:
@@ -2213,6 +2224,8 @@ def an_upgrade_among_its_plans(rng):
         lambda s: {"downtime": float(s[1] != "up")},
         {"upgrade": upgrade, "date": date},
     )
+    # (Just after a test that takes no time next to none are down, and a
+    # rounding later some 1e-15.)
     steps = between_dates(
         np.r_[rng.integers(1, 3 * at, 4), at, at + 1, 3 * at + 1], every
     )
@@ -2411,10 +2424,8 @@ def causes_and_tests_of_other_lengths(rng):
         options={"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]},
     )
     soon = offset + rng.integers(1, max(2, every // 20), 2)
-    times = between_dates(
-        np.r_[soon[:1], rng.integers(1, 6 * every, 2)], every
-    )
-    times = between_dates(times, every, every - offset)
+    times = and_a_date(np.r_[soon[:1], rng.integers(1, 6 * every, 2)], every)
+    times = and_a_date(times, every, every - offset)
     yield from shared.compared(diagram, times, tells=False)
 
 
@@ -2662,7 +2673,7 @@ def overhauled_but_not_as_new(rng):
         if on_dates:
             spans = float(rng.integers(5, 9))
             right = exact.on_dates(int(spans))
-            until = (spans - 1e-9) * every
+            until = spans * every
         else:
             spans = round(float(rng.uniform(5, 9)) * exact.cells) / exact.cells
             right, until = exact.on_its_age(spans), spans * every
@@ -2905,7 +2916,7 @@ def tested_for_ever_so_long(rng):
     unit = Unit(lengths(rng, mean), tested=(every, every, None, 1.0, 1))
     diagram = Diagram([Alone("a", unit)], ONE, step=step)
     since = int(rng.integers(1, every))
-    steps = between_dates(rng.integers(1, 5 * every, 5), every, since)
+    steps = and_a_date(rng.integers(1, 5 * every, 5), every, since)
     settled = math.ceil(40 * mean / step / every) * every + since
     long = np.r_[settled, settled + steps]
     at = diagram.chain().follow(long, step, diagram.schedule(long.max()))
@@ -3182,7 +3193,7 @@ def a_cause_and_a_repair_under_way(rng):
         },
     )
     soon = rng.integers(1, max(2, int(repair.mean)) + 1, 2)
-    times = between_dates(
+    times = and_a_date(
         np.r_[soon, rng.integers(1, 5 * every, 3)], every, since
     )
     yield from shared.compared(diagram, times, long_run=False, tells=False)
