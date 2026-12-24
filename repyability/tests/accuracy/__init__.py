@@ -22,6 +22,7 @@ FAMILIES = (
     "dynamic",
     "engines",
     "event_trees",
+    "failing_soon",
     "fault_trees",
     "forecasts",
     "large",

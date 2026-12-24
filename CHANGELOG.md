@@ -896,6 +896,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A unit replaced at an age whose new units often fail at once** (a gamma
+  life of shape 0.24, say) has its values right about each age: units that
+  had failed twice soon after the age before were taken to come to theirs
+  before it. Replaced every 5,936 h in no time, the replacements expected
+  just before 2, 3 and 4 ages were 0.9855, 1.9160 and 2.8243 for 0.9627,
+  1.8971 and 2.8104, and with repairs of 3 h the chance of being down 7 h
+  after the first age was 0.0111 for 0.0098. Such a unit is followed on a
+  finer grid, which takes up to a few seconds.
 - **A unit of a guaranteed or exactly known life that no task replaces**, put
   in late after a repair of varying length (down at first, dead on arrival,
   or, for an exact life, as every unit after the first is), has the right
