@@ -224,9 +224,9 @@ def _system_at(
     """The system's point availability over ``[0, horizon]``, as a function
     of the times (with ``value`` ``"down_at"`` its unavailability, and with
     ``"intensity"`` its failures per unit of time, as a curve's methods of
-    those names give them, and with ``"at_most"`` see ``_up_at_most``); the curves whose bends its integral's pieces
-    follow; and the crews' curve, where a component can wait for a crew
-    (else None)."""
+    those names give them, and with ``"at_most"`` see ``_up_at_most``); the
+    curves whose bends its integral's pieces follow; and the crews' curve,
+    where a component can wait for a crew (else None)."""
     _shutdowns.require_over_time(rbd)
     forced = working_nodes | broken_nodes
     counts = value == "intensity"
