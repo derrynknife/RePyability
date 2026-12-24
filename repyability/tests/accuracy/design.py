@@ -8,10 +8,10 @@ the latter)."""
 import itertools
 import math
 
-import mpmath
 from surpyval import Exponential
 
 from repyability import NonRepairableRBD, RepairableRBD
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 
 BRIDGE = [

@@ -448,11 +448,11 @@ def test_a_window_that_ends_as_a_diagram_s_life_does_leaves_it_out(end, shape):
         [("s", "part"), ("part", "t")],
         {"part": {"reliability": life, "repairability": FIXED([9 * end])}},
     )
-    x = [end, np.nextafter(end, np.inf)]
+    x = [end, end * (1.0 + 1e-11)]
     np.testing.assert_allclose(
         rbd.expected_failures(x), [wears.ff(end), 1.0], rtol=1e-9
     )
-    up = rbd.point_availability([np.nextafter(end, 0.0), end])
+    up = rbd.point_availability([end * (1.0 - 1e-11), end])
     np.testing.assert_allclose(up, [wears.sf(end), 0.0], atol=1e-9)
 
 
@@ -694,7 +694,7 @@ def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
             },
         )
         full = dates if len(spec) == 1 else dates[2::3]
-        before = np.nextafter(full, 0.0)
+        before = full * (1.0 - 2.0**-40)
         down = rbd.point_unavailability(full, state=at_first)
         np.testing.assert_allclose(down, 0.0, atol=1e-12)
         assert rbd.point_unavailability(before, state=at_first).min() > 1e-3
@@ -716,7 +716,7 @@ def test_a_group_that_is_tested_changes_at_its_tests(state, every):
     elif state == "long run":
         at_first = "stationary"
     dates = chain_due(first, every, np.arange(25.0))
-    before, after = np.nextafter(dates, 0.0), np.nextafter(dates, np.inf)
+    before, after = dates * (1.0 - 2.0**-40), dates * (1.0 + 2.0**-40)
     for length in (0.0, 0.05 * every):
         tests: dict = {"interval": every}
         if length:
@@ -1615,3 +1615,90 @@ def test_no_event_is_taken_before_the_last(name, unit):
         times.append(rbd.next_event()[0])
     assert len(times) > 60
     assert np.diff(times).min() == 0.0
+
+
+# -- a window that ends on a date, in any unit ------------------------------
+
+
+def alone_on_dates(kind, every, hour):
+    """A unit whose work falls every ``every`` hours, and what does: never
+    failing, its test or task taking 2 h, or in no time; or failing, of a
+    fixed life, replaced in no time."""
+    interval, two = every * hour, FIXED([2 * hour])
+    never = {"reliability": NEVER, "repairability": "instant"}
+    return {
+        "off for tests": (
+            {**never, "inspection": {"interval": interval, "duration": two}},
+            "node_inspections",
+        ),
+        "off for tasks": (
+            {
+                **never,
+                "preventive": {
+                    "interval": interval,
+                    "policy": "block",
+                    "duration": two,
+                },
+            },
+            "node_preventive",
+        ),
+        "tasks in no time": (
+            {**never, "preventive": {"interval": interval, "policy": "block"}},
+            "node_preventive",
+        ),
+        "a fixed life": (
+            {"reliability": FIXED([interval]), "repairability": "instant"},
+            "node_failures",
+        ),
+    }[kind]
+
+
+ALONE = ["off for tests", "off for tasks", "tasks in no time", "a fixed life"]
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("kind", ALONE)
+def test_what_falls_as_a_window_ends_is_outside_it_in_any_unit(kind, unit):
+    # The n-th falls as the window of n intervals ends: n - 1 are in it,
+    # though in most units of time n intervals added up round to either side
+    # of the window's end. The windows' own counts, their costs and the
+    # periods of a present value agree, and so does the simulation.
+    hour = 1.0 / UNITS[unit]
+    for every in (3000, 1100, 700, 130, 54.5):
+        spec, key = alone_on_dates(kind, every, hour)
+        priced = {**spec, "replace_cost": 1.0}
+        for work in ("preventive", "inspection"):
+            if work in spec:
+                priced[work] = {**spec[work], "cost": 1.0}
+        rbd = arrange("in series", priced)
+        ends = np.array([(n * every) * hour for n in (3, 7, 10, 13)])
+        whole = np.array([2.0, 6.0, 9.0, 12.0])
+        given = rbd.expected_events(ends)
+        np.testing.assert_allclose(getattr(given, key)["a"], whole, rtol=1e-9)
+        if kind.startswith("off"):
+            np.testing.assert_allclose(given.system_planned_outages, whole)
+        inside = rbd.expected_events_by_window(ends)
+        np.testing.assert_allclose(getattr(inside, key)["a"], [2, 4, 3, 3])
+        np.testing.assert_allclose(rbd.expected_cost(ends).mean, whole)
+        npv = rbd.expected_npv(ends[-1], discount_rate=0.0, periods=ends)
+        flows = np.zeros(4)
+        for row in npv.cash_flows:
+            flows[row["period"] - 1] -= row["present_value"]
+        np.testing.assert_allclose(flows, [2, 4, 3, 3])
+        for end, count in zip(ends, whole):
+            run = rbd.cost(end, mc_samples=2, seed=1, control_variate=False)
+            assert run.sample_mean == pytest.approx(count)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_a_value_at_a_date_is_the_one_just_after_it_in_any_unit(unit):
+    # Off line for 2 h from each date, and up just before it.
+    hour = 1.0 / UNITS[unit]
+    for every in (3000, 1100, 700, 130, 54.5):
+        spec, _ = alone_on_dates("off for tests", every, hour)
+        rbd = arrange("in series", spec)
+        dates = np.array([(n * every) * hour for n in range(1, 14)])
+        for at, up in ((0.0, 0.0), (1.9, 0.0), (2.0, 1.0), (-0.1, 1.0)):
+            np.testing.assert_allclose(
+                rbd.point_availability(dates + at * hour), up, atol=1e-9
+            )

@@ -118,6 +118,7 @@ from repyability.rbd._point_availability import (
     repair_scale,
     settled_within,
     since_block,
+    soon_step,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
@@ -2583,8 +2584,10 @@ def _followed_curve(
     # each multiple of a life's guaranteed time, by which no more units than
     # that can have failed: on the grid, the first two of these that there
     # are (the first alone, where no step has both).
-    fixed = repair_scale(repair_sf, point_knots(repair)).fixed
-    own = (age, fixed, guaranteed(life))
+    lasting = repair_scale(repair_sf, point_knots(repair))
+    if age is not None and age < horizon:
+        step = soon_step(up_cdf, lasting, step, horizon)
+    own = (age, lasting.fixed, guaranteed(life))
     bends = [t for t in own if t is not None and t > step]
     if bends:
         step = on_grid(step, *bends[:2])

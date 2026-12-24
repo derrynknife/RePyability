@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy.integrate import quad
+from scipy.linalg import expm
 
 from repyability import (
     BetaFactor,
@@ -21,7 +22,7 @@ from repyability import (
 )
 from repyability.rbd import _hidden_life
 from repyability.rbd import _hidden_tests as ht
-from repyability.rbd import _long_run, routes
+from repyability.rbd import _long_run, _requirements, routes
 from repyability.rbd._point_availability import (
     InspectionCurve,
     PartialTestCurve,
@@ -833,3 +834,67 @@ def test_one_unit_is_followed_however_many_intervals_repairs_last(monkeypatch):
     assert unit.setup.restart.lags > 500
     assert set(held) == {1} and len(held) < len(cycle.p) / 2
     assert cycle.fail.sum() == pytest.approx(1.0, rel=1e-12)
+
+
+@pytest.mark.parametrize("per", [1, 3])
+def test_a_curve_follows_cycles_only_as_far_as_it_reads_them(per, monkeypatch):
+    # Repeated tests of a unit that lasts some hundreds of them: over ten
+    # tests its values need ten lags of each cycle, and are those of a curve
+    # that goes on until the long run.
+    def unit():
+        return ht.TestedUnit(
+            W([100.0, 1.6]), E([2.0]), LN([-3.0, 0.4]), 1.0, 0.7, per
+        )
+
+    walked, walk = [], ht._walk
+
+    def counted(*args, **options):
+        walked.append(len(walk(*args, **options).p))
+        return walk(*args, **options)
+
+    x = np.linspace(0.0, 10.4, 500)
+    monkeypatch.setattr(ht, "_walk", counted)
+    short = unit().curve(10.4, 0.5, 0)
+    assert len(walked) == 2 and max(walked) <= 12
+    walked.clear()
+    whole = unit().curve(np.inf, 0.5, 0)
+    assert len(walked) == 2 and min(walked) > 200
+    assert whole.settled and not short.settled
+    np.testing.assert_allclose(short.down_at(x), whole.down_at(x), rtol=1e-11)
+    then = whole.events(x)
+    for name, count in short.events(x).items():
+        np.testing.assert_allclose(count, then[name], rtol=1e-11)
+
+
+def test_a_window_follows_its_own_tests_alone():
+    # A life and a repair of two stages each, tested every 50 h: its states
+    # (working in the first stage or the second, failed unseen, in the
+    # repair's first stage or second) followed by a chain. The unit is far
+    # from sure to have failed by 1,000 h, so what a cycle or the long run
+    # comes to after is not worked out.
+    ageing, mending, every = 0.002, 0.005, 50.0
+    rates = np.zeros((5, 5))
+    rates[0, 1] = rates[1, 2] = ageing
+    rates[3, 4] = rates[4, 0] = mending
+    rates -= np.diag(rates.sum(axis=1))
+    test = np.eye(5)
+    test[2] = np.eye(5)[3]
+    t, right = [30.0, 130.0, 480.0, 1010.0], []
+    for time in t:
+        state = np.eye(5)[0]
+        for _ in range(int(time // every)):
+            state = state @ expm(rates * every) @ test
+        right.append((state @ expm(rates * (time % every)))[2:].sum())
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Gamma.from_params([2.0, ageing]),
+                "repairability": surv.Gamma.from_params([2.0, mending]),
+                "inspection": {"interval": every},
+            }
+        },
+    )
+    np.testing.assert_allclose(rbd.point_unavailability(t), right, rtol=1e-5)
+    unit = _requirements._tested_unit(rbd, "a")
+    assert unit._cycle is None and unit._long_run is None

@@ -60,7 +60,8 @@ def averages(rates: np.ndarray, gains: np.ndarray) -> np.ndarray:
     Heyman's elimination): what is left goes where the state removed
     would have sent it, and gains what it would have gained there.
     Nothing is subtracted. States the chain leaves for good are left out
-    first."""
+    first, and moves next to none ever make, whose products would be 0."""
+    rates = np.where(rates > 1e-100 * rates.max(), rates, 0.0)
     count, label = connected_components(rates > 0, connection="strong")
     leaves = {
         label[i] for i, j in zip(*np.nonzero(rates)) if label[i] != label[j]

@@ -143,7 +143,7 @@ def test_a_module_changing_with_an_exact_node(parallel):
     assert run.conditional.modules == ("x",)
     # Each replacement before the end takes the system down if it is up
     # just before: always in parallel, if y is in series.
-    before = np.nextafter(250.0 * np.arange(1, 13), -math.inf)
+    before = 250.0 * np.arange(1, 13) * (1.0 - 1e-11)
     y_before = rbd.point_availability(before, working_nodes=["x"])
     if parallel:
         assert run.system_planned_outages / n == pytest.approx(11.0)

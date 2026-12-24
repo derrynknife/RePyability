@@ -104,8 +104,9 @@ two probabilities).
 
 A numerical one gives the chance of failing and the chance of working each
 to the [accuracy standard](../accuracy.md), or warns. The first question
-takes from some hundredths of a second to a few seconds (the longest are two
-units operating with spares that differ); it is then read from a table.
+takes from some hundredths of a second to a few seconds (some ten, for two
+units operating with three or more spares that all differ); it is then read
+from a table.
 
 An arrangement with no exact or numerical survival function is simulated
 where it is used. Its `sf`, `ff`, `cs` and `mean()` raise

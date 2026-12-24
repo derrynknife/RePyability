@@ -36,6 +36,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.vectors import just_after
 from repyability.utils.wrappers import outside_level
 
 from . import _discount
@@ -263,9 +264,10 @@ def _accrued_npv(
         out = np.zeros(at.size)
         for k in np.unique(period):
             its = period == k
-            first, last = begins[k], begins[k + 1]
+            # (What is due just as the forecast starts is the first's.)
+            first, last = begins[k] if k else -1, begins[k + 1]
             since = np.append(0.0, np.cumsum(cost[first + 1 : last + 1]))
-            # (A time at an end of its period may be rounded past it.)
+            # (A time as good as an edge's may read past it on the meter.)
             out[its] = since[np.clip(at[its], first, last) - first]
         return out[None, :]
 
@@ -1765,7 +1767,7 @@ def _history_events(rbd, ends, state, mc_samples, seed):
     starts = np.concatenate(([0.0], ends[:-1]))
 
     def binned(times) -> np.ndarray:
-        window = np.searchsorted(ends, times, side="right")
+        window = np.searchsorted(ends, just_after(times), side="right")
         return np.bincount(window[window < ends.size], minlength=ends.size)
 
     def tally(lines):

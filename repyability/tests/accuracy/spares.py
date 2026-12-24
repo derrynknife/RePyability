@@ -33,13 +33,14 @@ from repyability.tests.accuracy.lives import (
     in_a_row,
     integral,
 )
-from repyability.tests.accuracy.repairable import a_time
+from repyability.tests.accuracy.repairable import TAKES, a_time
 from repyability.tests.accuracy.shared import Asked, on_order_of
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
     drawn,
     problem,
+    within,
 )
 from repyability.tests.accuracy.systems import Unit
 
@@ -147,7 +148,7 @@ def used_by_a_time(rng):
     some of them, at an age: the spares used by a time, each part's own and
     those of all of them off one shelf."""
     mean = 1000 * 10 ** rng.uniform(-1, 2)
-    until = float(mean * 10 ** rng.uniform(-1.5, 0.6))
+    until = float(mean * 10 ** rng.uniform(-1.5, 2))
     fleet = int(rng.choice([1, 2, 5, 20]))
     specs, numbers = {}, []
     for i in range(int(rng.integers(1, 4))):
@@ -246,7 +247,7 @@ def used_with_time_off(rng):
     for failures nobody sees: the spares a fleet uses by a time."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
     step, steps = few_digits(mean / 32), int(rng.integers(8, 129))
-    short = mean * float(10 ** rng.uniform(-5, 0))
+    short = mean * within(rng, TAKES)
     kind = str(rng.choice(["mended", "on dates", "tested"]))
     every = int(rng.integers(4, 41))
     unit = Unit(a_time(rng, mean, most=4), a_time(rng, short, most=2))
@@ -364,7 +365,7 @@ def on_order(rng):
     before a demand, were the demand to go on while a repair waits."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
     life = a_time(rng, mean, most=4)
-    repair = a_time(rng, mean * float(10 ** rng.uniform(-5, 0)), most=2)
+    repair = a_time(rng, mean * within(rng, TAKES), most=2)
     if rng.random() < 0.4:
         repair = None
     unit = Unit(life, repair)
