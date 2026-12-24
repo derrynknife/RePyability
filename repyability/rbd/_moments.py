@@ -1077,6 +1077,11 @@ class Moments:
         return self._dates(lambda each: each.sharp)
 
     @functools.cached_property
+    def begins(self) -> float:
+        """When it first takes the grid's place."""
+        return float(self.spans(True).since.min())
+
+    @functools.cached_property
     def ends(self) -> np.ndarray:
         """When it stops to take the grid's place for one of the ways, or
         starts to other than at a moment."""

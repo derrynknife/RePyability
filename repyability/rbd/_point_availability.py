@@ -3896,8 +3896,11 @@ class UnitEvents:
         inside = np.minimum(x, self.times[-1])
         rate = np.empty(len(x))
         first = np.zeros(len(x), dtype=bool)
-        if self.arrivals is not None and self.soon is None:
-            first = inside < self.arrivals.until
+        if self.arrivals is not None:
+            until = self.arrivals.until
+            if self.soon is not None:
+                until = min(until, self.soon.begins)
+            first = inside < until
             if first.any():
                 rate[first] = self.arrivals.given().intensity(inside[first])
         if not first.all():
