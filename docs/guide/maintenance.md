@@ -263,9 +263,9 @@ the day, as dates turned into model time give) is laid at the grid time nearest
 it, within half a step, with a warning, to find the ages. What the ages cost is
 then worked out with every shut at its own time, so the cost is the policy's
 own: for this plant
-2.5272586 a year. With no replacement on any day, `method="integration"`
-finds the ages between the shuts in continuous time (2.5272583 a year here). A plan of given dates is extended past its
-last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
+2.5272583 a year. With no replacement on any day, `method="integration"`
+finds the ages between the shuts in continuous time, and gives the same here.
+A plan of given dates is extended past its last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
 replacement on any day). Both are solved, and `policy.determined_until` is the
 first time at which the two differ: the policy before it does not depend on
 what comes after the plan. If at some time the ages that replace are not all
@@ -829,16 +829,14 @@ What it cannot do, and says so:
   unit of a given frailty, so `RepairOrReplace` refuses it.
 - A model built with `from_params` (or restored from a file) has no
   covariance, so its results have no bands (`bands` is None and
-  `bounds` says why). surpyval has no bootstrap for this model.
+  `bounds` says why).
 - Undiscounted, a new unit's expected life can be infinite (a gamma
   frailty whose variance is large against the write-off's shape): keeping
   on repairing then has no long-run rate (`nan`, with a note); give a
   discount rate.
 - A unit's frailty is a plug-in: decide again as its history grows.
 
-surpyval's joint frailty model is new in 0.27 and experimental: its design
-is proposed, not yet settled, so names and defaults may change. Its
-baselines are Weibull only. `Repairable` refuses this model, because its
+surpyval's joint frailty model has Weibull baselines only. `Repairable` refuses this model, because its
 count of failures leaves out the write-offs.
 
 ## From the part's state: options, delays and renewals (`NonRepairable`)
@@ -958,8 +956,8 @@ its cost and chance, most likely first). How it is worked out:
   come beside twelve of those. Where the finest grid cannot follow one, a
   warning names the likeliest such, and how far off it may be.
 - **Many intervals:** the work goes with the failures there can be, not
-  with the planned replacements, so a part replaced every hour for 20,000
-  hours takes a fraction of a second.
+  with the planned replacements, so even a part replaced every hour for
+  20,000 hours takes a few seconds at most.
 - **`method="simulate"`** (with `mc_samples` and `seed`) draws the part's
   cycles instead, as a check; it reports `standard_error` for the mean.
 
@@ -1016,7 +1014,7 @@ of [`optimal_opportunity_policy`](#replacement-over-a-calendar-of-shuts-nonrepai
 worked out for the part, in place of `every` and `resets`: at each
 opportunity the part is replaced if it is at least that time's threshold
 age, at that opportunity's price, and a failure costs the part's
-`unplanned_cost`. The calendar's times are counted from now. Here, UC-7's
+`unplanned_cost`. The calendar's times are counted from now. Here, the
 best policy for the bearing, with a shut every 180 days, the next in 21
 (the bearing has no `opportunity_cost`, so a shut costs its
 `planned_cost`, 100):
@@ -1134,7 +1132,7 @@ and the planned replacements' own add up to 40, and the quarters' to 326.
 - **The units are independent**, so the fleet's distribution is theirs
   convolved. Units of one age are worked out once and put together by
   repeated squaring: the time goes with the number of different ages (a
-  second here), not of units.
+  few seconds here), not of units.
 - **What is kept.** A table starts at the least count that has a chance, not
   at 0: `failures` and `planned` say which counts the rows and columns of
   `probabilities` stand for. Each time units are added up, the counts at
@@ -1217,7 +1215,7 @@ plan.ratio, round(plan.interval, 1), round(plan.cost_rate, 3)   # -> (10, 29.9, 
 
 ## The four ways of managing a failure mode (`NonRepairable`)
 
-For one failure mode, four numbers sets compare the usual tasks: how often
+For one failure mode, four functions compare the usual tasks by how often
 it fails, what it costs a unit of time, and how much risk is left. All are
 exact, in the part's time unit.
 
