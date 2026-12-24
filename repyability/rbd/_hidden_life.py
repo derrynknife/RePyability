@@ -43,7 +43,7 @@ import numpy as np
 
 from repyability.utils.vectors import dot
 
-from ._measures import density
+from ._measures import density, life_edges
 from ._model_utils import distribution_name, never_fails
 from ._point_availability import Atoms, _events, chain_due
 from ._point_availability import knots as _model_knots
@@ -413,6 +413,18 @@ class TestedLife:
         nearest = 2.0**-24 * self.interval / self.pieces
         dead, by = _values(self.model.ff, np.array([0.0, nearest]))
         return 2.0 ** -np.arange(48.0 if by - dead > 1e-6 else 24.0, 0.0, -1.0)
+
+    def dates(self, start: float, stop: float, first: float) -> np.ndarray:
+        """The times in ``[start, stop]`` that are 0, a test, the first at
+        ``first`` (0 or before for one before 0), or an edge of the life
+        (``life_edges``) after either."""
+        last = max(math.floor((stop - first) / self.interval) + 1, 0)
+        tests = chain_due(first, self.interval, np.arange(last + 1))
+        starts = np.append(0.0, tests)
+        edges = life_edges(self.model)
+        after = np.append(0.0, np.empty(0) if edges is None else edges)
+        times = np.unique(np.add.outer(starts, after))
+        return times[(times >= start) & (times <= stop)]
 
     def knots(self, start: float, stop: float, offset: float) -> np.ndarray:
         """Test instants (at ``offset`` and every interval from it) in
@@ -806,6 +818,13 @@ class TestedLifeCurve:
             times = np.concatenate([head[head >= start], times])
         return np.unique(times)
 
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The tests in ``[start, stop]``, and where the lives of the units
+        that each puts in may end at once (see ``curve_jumps``): a value at a
+        test is the one at it, and not a rounding after it, by which a life
+        that fails without bound as it starts has lost some of its units."""
+        return self.life.dates(start, stop, self.first)
+
 
 class TestedLifeSteady:
     """A unit tested and renewed as in ``TestedLife``, in its long-run state
@@ -885,3 +904,7 @@ class TestedLifeSteady:
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         return self.life.knots(start, stop, -self.phase)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """As ``TestedLifeCurve`` has them."""
+        return self.life.dates(start, stop, self.first)
