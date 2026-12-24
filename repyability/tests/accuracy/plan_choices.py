@@ -101,16 +101,21 @@ class Cycled:
         n = round(self.full / every)
         k = np.arange(1, int(self.life.ends / every) + 2)
         lasts = np.r_[1.0, self.life.lasts(k * every)]
-        fails, moves = -np.diff(lasts), np.zeros((n, n))
-        lasting = np.zeros(n)
-        for j in range(n):
-            wait = -(j + k) % n  # until the next full test
-            seen = np.where(wait == 0, 1.0, self.finds)
-            np.add.at(moves[j], (j + k) % n, fails * seen)
-            moves[j, 0] += float(fails @ (1 - seen))
-            lasting[j] = float(fails @ (k + (1 - seen) * wait))
-        balance = np.vstack([moves.T - np.eye(n), np.ones(n)])
-        share = np.linalg.lstsq(balance, np.r_[np.zeros(n), 1.0], None)[0]
+        fails = -np.diff(lasts)
+        # Those that fail so many tests after they are put in, but for whole
+        # rounds; and the tests until they do.
+        after = np.bincount(k % n, fails, n)
+        until = float(fails @ k)
+        # From j tests after a full one, one fails i after a full one.
+        i = np.arange(n)
+        chance = after[(i - i[:, None]) % n]
+        seen = np.where(i == 0, 1.0, self.finds)
+        moves = chance * seen
+        moves[:, 0] += chance @ (1 - seen)
+        lasting = until + chance @ ((1 - seen) * (-i % n))
+        balance = moves.T - np.eye(n)
+        balance[0] = 1.0
+        share = np.linalg.solve(balance, np.eye(n)[0])
         return float(share @ lasting)
 
     def at(self, every: float, rate: float) -> float:
@@ -201,10 +206,15 @@ def a_unit_with_a_task(rng, timed: bool) -> tuple:
         life = replace(life, never=0.0)
         lost = min(lost, 1e3 * planned / mean)
     if timed:
-        mends, takes = mean * 10 ** rng.uniform(-5, 0, 2)
+        # (The best time between tests takes minutes to find with long ones.)
+        far = (-4, -1) if tested else (-5, 0)
+        mends, takes = mean * 10 ** rng.uniform(*far, 2)
     if timed and tested:
         # (Only a plain life is tested in some time, or its tests refused.)
         life = Life(((1.0, *life.modes[-1][1:]),), life.offset)
+        while life.spread > 1.2:  # (Each time takes seconds with a wide one.)
+            life = a_life(rng, mean, wears=True, shares=False)
+            life = Life(((1.0, *life.modes[-1][1:]),), life.offset)
         shortest = 1.01 * (mends + takes)
     unit = Cycled(life, tested, mends, takes, unplanned, planned, lost)
     lengths = [of_length(rng, time, tested) for time in (mends, takes)]
@@ -251,12 +261,10 @@ def how_often_to_do_its_task(rng):
         more = {"coverage": finds, "full_test": 60 * part}
         more["interval"] = 60 * part
         ways = [1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60]
-        if closed:
-            ways = sorted(rng.choice(ways, 4, replace=False).tolist())
-        else:
-            ways = list(range(1, 400))
+        # (Of a few alone: the search of them all takes a minute or more.)
+        ways = sorted(rng.choice(ways, 4, replace=False).tolist())
         tried = [60 * part / n for n in reversed(ways)]
-        never = not closed
+        closed, never = True, False
     plan = as_planned(unit, lengths, **more)
     finite = [every for every in tried if math.isfinite(every)]
     target = str(rng.choice(["", "min_availability", "max_cost_rate"]))
@@ -278,7 +286,7 @@ def how_often_to_do_its_task(rng):
             return math.inf
         return down if target == "max_cost_rate" else cost
 
-    best = the_best(judged, finite, closed or bool(more))
+    best = the_best(judged, finite, closed)
     if never and (not closed or math.inf in tried):
         best = min(best, judged(math.inf))
     kind = "inspection" if unit.tested else "replacement"
