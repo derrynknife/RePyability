@@ -144,7 +144,7 @@ def test_a_life_s_routes_follow_what_it_is_made_of():
         "repeated standby of units only simulated": refused,
         "repeated": ("exact", "numerical"),
         "repeated, of units only simulated": refused,
-        "sharing a load, closed form": ("exact", "exact"),
+        "sharing a load, closed form": ("exact", "numerical"),
         "sharing a load, alike": ("numerical", "numerical"),
         "sharing a load, different": refused,
         "degrading": ("numerical", "exact"),
