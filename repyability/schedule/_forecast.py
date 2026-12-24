@@ -265,7 +265,8 @@ def _accrued_npv(
             its = period == k
             first, last = begins[k], begins[k + 1]
             since = np.append(0.0, np.cumsum(cost[first + 1 : last + 1]))
-            out[its] = since[at[its] - first]
+            # (A time at an end of its period may be rounded past it.)
+            out[its] = since[np.clip(at[its], first, last) - first]
         return out[None, :]
 
     knots, values = usage._map(meter)
