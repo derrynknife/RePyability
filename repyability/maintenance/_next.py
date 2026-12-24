@@ -237,10 +237,9 @@ class _Life:
         )
         if math.isinf(served) and not self.rate > 0.0:
             # The limit as the discount falls to 0: see the module's notes.
-            from repyability.non_repairable import _from
+            from repyability.non_repairable import _works_at
 
-            surviving, _ = _from(self.part, age)
-            return self.part.cu * (1.0 - 1.0 / surviving)
+            return self.part.cu * (1.0 - 1.0 / _works_at(self.part, age))
         return price * kept + self.part.cu * failed - self.rate * served
 
     def _survival(self, ages) -> np.ndarray:
