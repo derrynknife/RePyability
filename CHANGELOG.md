@@ -874,6 +874,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **What falls as a window ends is outside it in any unit of time**, in the
+  exact methods as in the simulation: `expected_events`, `expected_cost`,
+  `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
+  that rounding put just before the end was counted: a unit replaced every
+  54.5 h at 100 a time cost 900 over ten intervals in hours and 1,000 in years
+  (0.22). A log's event at a period's end is likewise in the next period, and
+  a value over time asked for a rounding before a date is the one just after
+  it.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
   drawn faster: under additive hazards about 0.01 s a life where it was 0.1

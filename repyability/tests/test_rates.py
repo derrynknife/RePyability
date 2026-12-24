@@ -521,7 +521,7 @@ def test_jumps_at_block_replacements_that_take_time():
     )
     rate = rbd.availability_rate([3.0, 12.0])
     np.testing.assert_allclose(rate.jump_times, [5.0, 10.0])
-    before = rbd.point_availability(np.nextafter(rate.jump_times, -np.inf))
+    before = rbd.point_availability(rate.jump_times * (1.0 - 1e-11))
     after = rbd.point_availability(rate.jump_times)
     np.testing.assert_allclose(rate.jumps, after - before, atol=1e-9)
     np.testing.assert_allclose(sum(rate.node_jumps.values()), rate.jumps)
@@ -853,7 +853,7 @@ def test_the_rates_and_jumps_make_up_the_change():
     for lo, hi in zip(edges[:-1], edges[1:]):
         x = np.linspace(lo, hi, 4001)
         if hi < end:
-            x[-1] = np.nextafter(hi, -np.inf)
+            x[-1] = hi * (1.0 - 1e-11)
         rate = rbd.availability_rate(x).rate
         integral += np.sum(0.5 * (rate[1:] + rate[:-1]) * np.diff(x))
     change = rbd.point_availability(end) - rbd.point_availability(0.0)
@@ -978,9 +978,7 @@ def test_a_hidden_group_s_tests_split_its_jumps():
     staggered = tested([0.0, 5.0])
     rate = staggered.availability_rate(23.0)
     np.testing.assert_allclose(rate.jump_times, [5.0, 10.0, 15.0, 20.0])
-    before = staggered.point_availability(
-        np.nextafter(rate.jump_times, -np.inf)
-    )
+    before = staggered.point_availability(rate.jump_times * (1.0 - 1e-11))
     after = staggered.point_availability(rate.jump_times)
     np.testing.assert_allclose(rate.jumps, after - before, atol=1e-10)
     np.testing.assert_array_equal(rate.node_jumps["a"][[0, 2]], 0.0)
@@ -996,7 +994,7 @@ def test_a_hidden_group_s_tests_split_its_jumps():
     for lo, hi in zip(edges[:-1], edges[1:]):
         x = np.linspace(lo, hi, 801)
         if hi < end:
-            x[-1] = np.nextafter(hi, -np.inf)
+            x[-1] = hi * (1.0 - 1e-11)
         values = staggered.availability_rate(x).rate
         integral += np.sum(0.5 * (values[1:] + values[:-1]) * np.diff(x))
     jumps = rate.jumps[rate.jump_times < end].sum()

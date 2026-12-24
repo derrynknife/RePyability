@@ -693,7 +693,6 @@ class _Plan:
             t,
             np.array([self.horizon]),
             states,
-            self.start_state,
             self.money,
             self.valued,
         )

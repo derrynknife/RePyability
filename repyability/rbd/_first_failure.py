@@ -111,7 +111,7 @@ from repyability.utils.checks import (
     one_of,
     simulation_options,
 )
-from repyability.utils.vectors import dot
+from repyability.utils.vectors import dot, just_after
 
 #: The most steps uniformization takes, and the most work (steps times the
 #: chain's transitions) it does before the chain is given up on.
@@ -1496,7 +1496,8 @@ def first_failure_bounds(rbd, t, state=None) -> FirstFailureBounds:
     """See ``RepairableRBD.first_failure_bounds``."""
     times = nonnegative_times(t).ravel()
     scalar = np.ndim(t) == 0
-    failures = _expected_failures(rbd, times, state)
+    # (Those at ``t`` too, as its unavailability there has them.)
+    failures = _expected_failures(rbd, just_after(just_after(times)), state)
     down = np.asarray(
         rbd.point_unavailability(np.concatenate(([0.0], times)), state=state),
         dtype=float,

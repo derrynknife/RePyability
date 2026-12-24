@@ -951,14 +951,14 @@ def test_a_yearly_review_of_a_yearly_replacement():
 @pytest.mark.parametrize("policy", ["block", "age"])
 @pytest.mark.parametrize(
     "every, horizon, dates",
-    [(1 / 12, 1.0, 11), (0.7, 2.1, 3)],
-    ids=["at the end", "just before it"],
+    [(1 / 12, 1.0, 11), (0.7, 2.1, 2)],
+    ids=["at the end", "a rounding before it"],
 )
 def test_a_replacement_at_the_end_of_a_plan(policy, every, horizon, dates):
     # It cannot fail, so whenever the plan is reviewed what is left of it is
     # what it had to come: 100 on each of its dates. The twelfth month ends
-    # with the year, outside it; three times 0.7 is just before 2.1 to a
-    # computer, inside.
+    # with the year, outside it, and so does the third date of every 0.7
+    # with 2.1, though to a computer it is just before it.
     preventive = {"interval": every, "policy": policy, "cost": 100.0}
     part = RepairableRBD(
         LINE,

@@ -151,7 +151,7 @@ def test_theta_s_parts_add_up_to_the_system_s_rate_and_jumps():
     # The system's own jump, worked out apart: the point availability
     # either side of 80.
     either_side = rbd.point_availability(
-        np.array([np.nextafter(80.0, 0), 80.0])
+        np.array([80.0 * (1.0 - 2.0**-40), 80.0])
     )
     assert rate.jumps[0] == pytest.approx(np.diff(either_side)[0], rel=1e-9)
 

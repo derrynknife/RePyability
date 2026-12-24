@@ -35,6 +35,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.vectors import just_after
 
 from . import _discount
 from ._beyond import replaced_at_once
@@ -1729,7 +1730,7 @@ def _history_events(rbd, ends, state, mc_samples, seed):
     starts = np.concatenate(([0.0], ends[:-1]))
 
     def binned(times) -> np.ndarray:
-        window = np.searchsorted(ends, times, side="right")
+        window = np.searchsorted(ends, just_after(times), side="right")
         return np.bincount(window[window < ends.size], minlength=ends.size)
 
     def tally(lines):
