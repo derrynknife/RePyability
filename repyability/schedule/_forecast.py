@@ -202,6 +202,44 @@ def warn_rough(
         )
 
 
+def _policy_costs(
+    part, plan, age: float, planned: np.ndarray, ends: np.ndarray
+) -> Tuple[Callable[[np.ndarray], np.ndarray], float]:
+    """What a part of ``age``, on a policy's ``plan``, is expected to cost in
+    each stretch of its time that ends at given times, but for those dead on
+    arrival at the start; and how far that by one of ``ends`` may be out.
+    ``planned`` are the plan's ``planned_times``. The costs' means alone, and
+    not their distributions (``cost_by_window``), as a present value asks for
+    them over hundreds of stretches at once."""
+    from repyability.maintenance._age_means import AgeMeans
+    from repyability.maintenance._window_cost import AGE, BLOCK
+    from repyability.maintenance._window_cycles import planned_before
+
+    if plan.policy == AGE:
+        means = AgeMeans(part, plan.every, age, ends)
+        price = np.array([part.cu, part.cp])
+        return lambda times: price @ means(times), float(price @ means.error)
+    if plan.policy == BLOCK:
+        renewed = Renewed(part, age, planned)
+        first = plan.every - float(plan.since or 0.0)
+        # (Each brings those put in dead before one that works.)
+        each = part.cp + part.cu * renewed.dead
+
+        def costs(times: np.ndarray) -> np.ndarray:
+            by = [planned_before(t, first, plan.every) for t in times]
+            due = np.diff(by, prepend=0)
+            return part.cu * renewed.in_each(times) + each * due
+
+        return costs, part.cu * renewed.error(float(ends[-1]))
+
+    def by_rule(times: np.ndarray) -> np.ndarray:
+        return part.cost_by_window(
+            times, age=age, calendar=plan.calendar, levels=RANGE_LEVELS
+        ).mean
+
+    return by_rule, 0.0
+
+
 def _accrued_npv(
     usage: UsageForecast,
     seconds: np.ndarray,
@@ -1020,35 +1058,27 @@ def failures_by_period(
             # Run to failure, a window's expected cost is its expected
             # failures' (failures' exact counts, which cost_by_window's
             # distributions only repeat, at many times the work).
-            cost_error = 0.0
-            jumps = np.array([])
+            cost_error, jumps = 0.0, np.array([])
+            costs: Callable[[np.ndarray], np.ndarray]
             if dated is not None:
                 # The failures accrue as the part runs; the task's
                 # replacements are at its dates, added below.
                 with_task = dated.expected(part, age, total_end)
 
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * with_task.in_each(model_ends)
+                def costs(ends: np.ndarray) -> np.ndarray:
+                    return part.cu * with_task.in_each(ends)
 
             elif timed is not None:
                 jumps = planned_times(timed, total_end)
-
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cost_by_window(
-                        model_ends,
-                        every,
-                        resets=resets,
-                        age=working,
-                        since_renewal=since_renewal,
-                        calendar=calendar,
-                        levels=RANGE_LEVELS,
-                    ).mean
+                costs, cost_error = _policy_costs(
+                    part, timed, working, jumps, edges[asked]
+                )
 
             else:
                 alone = Renewed(part, age, np.array([]))
 
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * alone.in_each(model_ends)
+                def costs(ends: np.ndarray) -> np.ndarray:
+                    return part.cu * alone.in_each(ends)
 
                 # The counts are linear between their grid's points: how
                 # far that can be from the true count is in the precision.
