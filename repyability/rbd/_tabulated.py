@@ -434,12 +434,13 @@ def over(
     at,
     rate: float,
     before: bool = False,
-    beside=0.0,
 ) -> np.ndarray:
     """The integrals over the times ``u`` in ``(low, high]`` at which
     ``first`` happens of the chances that ``second`` has happened by the
     time ``at + rate * u``, and that it happens later: a row each, and a
-    column for each of ``low``, ``high`` and ``at``.
+    column for each of ``low``, ``high`` and ``at``. What happens at given
+    instants is a sum, and what happens between them is worked out to within
+    ``_AGREE`` of itself, however small it is beside that sum.
 
     Parameters
     ----------
@@ -450,25 +451,12 @@ def over(
     before : bool, optional
         Whether ``second`` counts as later where it happens at that very
         time, by default False.
-    beside : array_like, optional
-        What each integral is to be added to: it is worked out to within
-        ``_AGREE`` of the two together.
     """
     low, high, at = np.broadcast_arrays(low, high, at)
-    beside = np.broadcast_to(beside, (2, len(at)))
     if len(at) > _MANY:
         some = [slice(i, i + _MANY) for i in range(0, len(at), _MANY)]
         parts = [
-            over(
-                first,
-                second,
-                low[i],
-                high[i],
-                at[i],
-                rate,
-                before,
-                beside[:, i],
-            )
+            over(first, second, low[i], high[i], at[i], rate, before)
             for i in some
         ]
         return np.concatenate(parts, axis=1)
@@ -484,13 +472,12 @@ def over(
         time = np.where(time > 0.0, time * (1.0 - 4.0 * INSTANT), -1.0)
     out = second.ever * (np.where(then, second.at(time), 0.0) @ first.jumps)
     # And between them.
-    known = out + beside + LEAST
     pieces = _Pieces(first, second, low, high, at, rate)
     found = np.zeros_like(out)
     while len(pieces.row):
         terms = pieces.terms()
         kronrod, gauss = terms @ _GK_W, terms @ _G7_W
-        whole = known + found + pieces.summed(kronrod)
+        whole = LEAST + found + pieces.summed(kronrod)
         apart = np.abs(kronrod - gauss) > _AGREE * whole[:, pieces.row]
         again = apart.any(axis=0) & pieces.wide
         found += pieces.summed(np.where(again, 0.0, kronrod))
