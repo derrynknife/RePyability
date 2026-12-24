@@ -509,9 +509,8 @@ def _time_changed_over_time(rbd, node, kind: str) -> Tuple[str, str]:
 def _over_time(
     rbd,
     reason: str = (
-        "Each component's renewal equation solved on a grid (to about "
-        "1e-7), and the system exactly at its components' availabilities "
-        "at each time."
+        "Each component's renewal equation solved on a grid, and the "
+        "system exactly at its components' availabilities at each time."
     ),
     kind: str = "availability",
 ) -> "AnalysisRoute":
