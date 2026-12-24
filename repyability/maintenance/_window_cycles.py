@@ -55,7 +55,7 @@ import math
 from copy import copy
 from fractions import Fraction
 from functools import cached_property
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 from scipy import fft
@@ -441,9 +441,18 @@ class _Totals(NamedTuple):
     weights: np.ndarray
 
 
-def _followed(window: _Window, first: _First):
+def _once(failures: int) -> float:
+    """So many failures come in one way alone."""
+    return 1.0
+
+
+def _followed(
+    window: _Window, first: _First, ways: Callable[[int], float] = _once
+):
     """The ``_Totals`` of every number of failures in the window, but for
-    those that no failure and no part put in after one has a share in."""
+    those that no failure and no part put in after one has a share in. They
+    end once the chance of more, times the ``ways`` it is to be counted, is
+    next to none."""
     new, known = window.new, np.zeros(window.cells)
     if first.chain and first.replaced > 0.0:
         # The first failure of the parts put in from ``due`` on.
@@ -471,6 +480,7 @@ def _followed(window: _Window, first: _First):
                 if start:
                     likely += float(betainc(i, start, new.q))
             coming = bool(planned) and i == 0 and known.any()
+            likely *= ways(failed + i)
             if new.q == 0.0 or (likely < _LEAST and not coming):
                 break
             if i >= _MAX_COUNT:
@@ -602,11 +612,17 @@ class Cycles:
         return 1.0 / float(new.aged.lasts(cut.age))
 
     def counts(
-        self, cut: Cut, h: float, so_far: Optional[Cut] = None
+        self,
+        cut: Cut,
+        h: float,
+        so_far: Optional[Cut] = None,
+        ways: Callable[[int], float] = _once,
     ) -> np.ndarray:
         """``P[i, j]``: the chance of ``i`` failures and ``j`` planned
         replacements in the window ``cut`` has, which starts now or after
-        the time ``so_far``, on the grid of step ``h``."""
+        the time ``so_far``, on the grid of step ``h``: of as many failures
+        as have a chance worth following, for each of the ``ways`` that so
+        many of them are to be counted."""
         new = self.new(h)
         window = _Window(new, cut.length, self._reach)
         chance, ages = self._in_now(new, cut), None
@@ -620,7 +636,7 @@ class Cycles:
             # The known part's planned replacements, and no failure.
             lasts = first.lasted * float(new.lasts(cut.lengths[-1]))
             found.append((0, np.array([first.chain]), np.array([lasts])))
-        for some in _followed(window, first):
+        for some in _followed(window, first, ways):
             lasts = some.rows @ new.mean_lasts[: window.ages]
             found.append(
                 (
