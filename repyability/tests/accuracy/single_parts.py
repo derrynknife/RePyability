@@ -933,7 +933,9 @@ def replaced_next(rng):
         most = max([now, *before])
         if most > now or math.isinf(youngest):
             return most
-        return min(now, choices[name](age=youngest)[0])
+        # (An age is known to its rounding, in which a part whose failures
+        # start at a rate with no bound may come to cost much more.)
+        return min(now, choices[name](age=youngest * (1 + 1e-14))[0])
 
     yield Answer(
         f"{said}break_even_age, {name}", even, now, size=max(now, planned)
