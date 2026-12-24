@@ -163,14 +163,15 @@ class Repaired:
         unit time (but those at 0), the expected failures so far and the
         downtime so far.
 
-        Nothing happens in the first unit's ``wait``, so the times are
-        taken from its end: the values are smooth from there, as the
-        inversion needs. While hardly any have failed, a second failure is
-        left out, as the inversion loses the digits of so small a value.
+        Nothing happens in the first unit's ``wait``, unless it is dead on
+        arrival, so the times are taken from its end: the values are smooth
+        from there, as the inversion needs. While hardly any have failed, a
+        second failure is left out, as the inversion loses the digits of so
+        small a value.
         ``other`` works them out with other settings of the inversion:
         where the two do not agree, a value cannot be said here (see
         ``agreed``)."""
-        t = np.asarray(times, dtype=float) - self.life.wait(self.age)
+        t = np.asarray(times, dtype=float) - self._idle
         out = np.zeros((4, len(t)))
         failed = self._failed(t)
         for i in np.flatnonzero((t > 0) & (failed <= SOON)):
@@ -198,9 +199,8 @@ class Repaired:
     def _inverted(self, inversion: Inversion):
         """The ``values`` at an inversion's times."""
         s = inversion.s
-        first = inversion.transform(*self.life.points(self.age, inversion))
-        again = np.exp(-s * self.life.wait())
-        again = again * inversion.transform(*self.life.points(0.0, inversion))
+        first = self._ending(inversion, self.age, self._idle)
+        again = self._ending(inversion, 0.0, 0.0)
         lasts = 0.0 * s
         if self.repair:
             lasts = inversion.rest(*self.repair.points(0.0, inversion))
@@ -209,6 +209,20 @@ class Repaired:
         return np.array(
             [inversion.back(f) for f in (down, rate, rate / s, down / s)]
         )
+
+    @property
+    def _idle(self) -> float:
+        """The time from the start in which nothing can happen."""
+        dead = self.life.at_once and not self.age
+        return 0.0 if dead else self.life.wait(self.age)
+
+    def _ending(self, inversion: Inversion, age: float, idle: float):
+        """The transform of what is left, past the time ``idle``, of a unit
+        of ``age``: at once if it is dead on arrival, else after its wait."""
+        x, chance = self.life.points(age, inversion)
+        dead, chance[0] = chance[0], 0.0
+        wait = np.exp(-inversion.s * (self.life.wait(age) - idle))
+        return dead + wait * inversion.transform(x, chance)
 
     def _start(self):
         """The first unit's age past its offset, and the chance that it
@@ -222,7 +236,8 @@ class Repaired:
         """The first unit's chance of having failed by each ``t``."""
         start, share = self._start()
         law = self.life.law
-        failed = share * (law.cdf(start + t) - law.cdf(start))
+        past = np.maximum(t + self._idle - self.life.wait(self.age), 0.0)
+        failed = share * (law.cdf(start + past) - law.cdf(start))
         return np.where(
             t > 0, failed + (0 if self.age else self.life.at_once), 0
         )
