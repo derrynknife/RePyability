@@ -46,8 +46,6 @@ RATIO = 4
 #: A value that is as good as none.
 NONE = 1e-200
 
-_GL_X, _GL_W = np.polynomial.legendre.leggauss(4)
-
 #: A grid: its step, and its steps.
 Grid = Tuple[float, int]
 
@@ -355,16 +353,3 @@ class Read:
             after = end
         out[out <= 2.0 * NONE] = 0.0
         return out
-
-    def integral(self) -> np.ndarray:
-        """Each value's integral to the end of the last grid."""
-        total, begins = np.zeros(len(self.last)), 0.0
-        for end, read in self.parts:
-            inside = read.x[(read.x > begins) & (read.x < end)]
-            ends = np.concatenate([[begins], inside, [end]])
-            middle, half = 0.5 * (ends[1:] + ends[:-1]), 0.5 * np.diff(ends)
-            points = middle[:, None] + half[:, None] * _GL_X
-            each = self.at(points.ravel()).reshape(-1, *points.shape)
-            total += np.einsum("rpq,q,p->r", each, _GL_W, half)
-            begins = end
-        return total
