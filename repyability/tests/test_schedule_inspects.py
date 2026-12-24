@@ -645,10 +645,9 @@ def test_rounds_within_the_warning_count_in_the_work_and_are_refused():
     assert perf_counter() - started < 2.0
 
 
-def test_the_work_counts_the_ages_asked_about():
-    # _work is the count of the ages a pass asks the life about: counted by
-    # wrapping its distribution function, on grids with rounds within X of
-    # each other and without.
+def test_the_work_counts_the_ages_asked_about(monkeypatch):
+    # _work is the count of the ages a pass asks a life's chances at, on
+    # grids with rounds within X of each other and without.
     from repyability.maintenance import _inspection_window as window
 
     life = surv.Weibull.from_params([10.0, 2.0])
@@ -658,14 +657,24 @@ def test_the_work_counts_the_ages_asked_about():
     ):
         asked = []
 
-        def ff(ages):
-            asked.append(np.size(ages))
-            return life.ff(ages)
+        class Counted(window._Chances):
+            def by(self, at, s):
+                asked.append(np.size(at - s))
+                return super().by(at, s)
 
-        model = SimpleNamespace(sf=life.sf, ff=ff)
+            def fails_at_once(self, length):
+                asked.append(np.size(length))
+                return super().fails_at_once(length)
+
+            def lasts(self, ages):
+                asked.append(np.size(ages))
+                return super().lasts(ages)
+
         cuts, counts = window._cuts(rounds, 5.0, pf)
         edges = window._edges(cuts, counts)
-        window._solve(model, 1.0, rounds, 5.0, pf, 0.4, edges)
+        with monkeypatch.context() as patched:
+            patched.setattr(window, "_Chances", Counted)
+            window._solve(life, 1.0, rounds, 5.0, pf, 0.4, edges)
         assert sum(asked) == window._work(edges, rounds, pf)
 
 
@@ -852,3 +861,24 @@ def test_before_the_first_round_the_counts_are_the_life_s_own():
     np.testing.assert_allclose(
         solved.failures(edges), life.ff(edges), rtol=0.0, atol=1e-14
     )
+
+
+def test_a_forecast_with_no_inspection_in_it():
+    """The task's first date is after the forecast: the part runs to failure
+    with it or without, so it is worth nothing, to the last bit. (The two
+    sides were worked out apart, the one on a grid of 4,800 cells.)"""
+    days = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(
+        "2026-11-16", "2027-02-16"
+    )
+    later = Task(
+        "vibration round",
+        every=Recurrence.every(30, "days", "2027-03-01"),
+        cost=ROUND_COST,
+    )
+    life = surv.Gamma.from_params([0.4, 0.002])
+    does = Inspects(bearing(life), pf_interval=PF, detection_probability=P)
+    value = task_value(later, does, days, unit="hours", discount=0.07)
+    assert value.total["count"] == 0 and value.total["found"] == 0.0
+    assert value.total["without_task"] > 0.0
+    np.testing.assert_array_equal(value.with_task, value.without_task)
+    np.testing.assert_array_equal(value.value, 0.0)

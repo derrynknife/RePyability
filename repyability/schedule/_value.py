@@ -487,19 +487,23 @@ def _inspecting(
     # Inspections at one time on the part's clock (it did not run between
     # them) are one inspection of it: the first finds what there is.
     rounds, first = once_an_instant(times, window)
-    inspected = _inspected(part.reliability, age, rounds, window, pf, p)
-    error, period_error = inspected.cost_errors(failure_cost, found_cost)
+    left = kept = Renewed(part, age, np.array([])).in_each
+    found, errors = np.zeros(0), (0.0, 0.0)
+    if rounds.size:  # (Else the two sides are the same.)
+        inspected = _inspected(part.reliability, age, rounds, window, pf, p)
+        kept, found = inspected.in_each, inspected.found
+        errors = inspected.cost_errors(failure_cost, found_cost)
     return _Plan(
-        with_events=inspected.in_each,
-        without_events=Renewed(part, age, np.array([])).in_each,
+        with_events=kept,
+        without_events=left,
         event_cost=failure_cost,
         extra_seconds=done_s[first],
-        extra_amounts=found_cost * inspected.found,
-        error=np.array([error, 0.0]),
-        period_error=np.array([period_error, 0.0]),
+        extra_amounts=found_cost * found,
+        error=np.array([errors[0], 0.0]),
+        period_error=np.array([errors[1], 0.0]),
         dead_at_start=0.0 if age else dead_first(part),
         dead_seconds=done_s[first],
-        dead_then=dead_first(part) * inspected.found,
+        dead_then=dead_first(part) * found,
         bends=(np.append(times, times + pf), np.array([])),
         without_rate=failure_cost / _mean_life(part.reliability),
         with_words=(
@@ -512,7 +516,7 @@ def _inspecting(
         ),
         without_words=_run_to_failure_words(age, unit, failure_cost),
         notes=INSPECTED,
-        found=inspected.found,
+        found=found,
     )
 
 

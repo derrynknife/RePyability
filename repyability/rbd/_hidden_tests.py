@@ -277,9 +277,6 @@ class _Left:
     def cdf(self, x) -> np.ndarray:
         return from_age(self.model, self.down_for, self.down_for + x)[1]
 
-    def in_progress(self, edges: np.ndarray) -> np.ndarray:
-        return _cumulative(self.sf, edges)
-
     def tail(self) -> float:
         p = 1.0 - 1e-12 * self.known
         q = float(np.ravel(self.model.qf(np.array([p])))[0])
@@ -1263,7 +1260,7 @@ class _Setup:
     @property
     def test_integral(self) -> float:
         """``integral_0^T G(s) ds``."""
-        return float(self.interval - self.test.in_progress(self.grid)[-1])
+        return float(self.interval - self.test.in_progress(self.grid).sum())
 
 
 class _Survival:

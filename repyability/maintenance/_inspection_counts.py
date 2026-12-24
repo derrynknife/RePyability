@@ -162,7 +162,8 @@ def _chain(
 ) -> Chain:
     """The renewals of a part from ``ages`` old at the start (one of them
     or another: each its own part), on the cells between ``edges``."""
-    chances = _Chances(model, rounds, pf, p)
+    longest = float(max(ages) + edges[-1])
+    chances = _Chances(model, rounds, pf, p, longest)
     starts, size = len(ages), rounds.size + edges.size - 1
     links = np.zeros((starts + size, size))
     # Each part's start (put in ``age`` before it), then each event: when a
@@ -173,6 +174,8 @@ def _chain(
     scale = np.ones(starts + size)
     scale[:starts] = 1.0 / _survival_at(model, ages)
     failed = np.zeros(size, dtype=bool)
+    # What is told of the parts at the last cell's end, the next one's start.
+    told = np.empty(0)
     for e, (met, j) in enumerate(_in_order(rounds, edges)):
         n = starts + e
         if j is None:
@@ -180,7 +183,11 @@ def _chain(
             s[n], after[n] = rounds[met], met + 1
         else:
             a, b = edges[j], edges[j + 1]
-            links[:n, e] = chances.fails(met, a, b, s[:n], after[:n])
+            begun = np.append(told, chances.by(a, s[told.size : n]))
+            told = chances.by(b, s[:n])
+            links[:n, e] = chances.fails(
+                met, a, b, s[:n], after[:n], begun, told
+            )
             # The cell's own new parts, from its middle on.
             s[n], after[n] = 0.5 * (a + b), met
             links[n, e] = chances.fails_at_once(b - s[n])
