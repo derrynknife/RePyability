@@ -254,6 +254,67 @@ def test_a_test_many_intervals_on(t):
         assert found == pytest.approx(right, rel=1e-6)
 
 
+def test_an_interval_many_replacements_on():
+    # A unit of three stages, mended in two, and replaced at once every
+    # 3,358 h if it works: a chain of five states, whose first three become
+    # the first at each date. Its slope in the interval, 22 dates on.
+    fails, mends, every, t = 0.0021278, 0.0351434, 3358.0, 75489.8115
+    rates = np.diag([-fails] * 3 + [-mends] * 2)
+    rates += np.diag([fails] * 3 + [mends], 1)
+    rates[4, 0] = mends
+    renewed = np.diag([1.0, 1.0, 1.0, 1.0, 1.0])
+    renewed[:3, :3] = [[1, 0, 0]] * 3
+
+    def down(interval):
+        over = np.linalg.matrix_power(expm(rates * interval) @ renewed, 22)
+        return (over @ expm(rates * (t - 22 * interval)))[0, 3:].sum()
+
+    unit = {
+        "reliability": surv.Gamma.from_params([3.0, fails]),
+        "repairability": surv.Gamma.from_params([2.0, mends]),
+        "preventive": {
+            "policy": "block",
+            "interval": every,
+            "duration": "instant",
+        },
+    }
+    rbd = RepairableRBD(LINE, {"a": unit})
+    found = rbd.parameter_sensitivity(x=t)["a"]["preventive.interval"]
+    right = (down(every + 0.01) - down(every - 0.01)) / 0.02
+    assert found == pytest.approx(-right, rel=5e-4)
+
+
+def test_an_interval_that_does_not_matter():
+    # Two units with no memory, side by side. How often ``b`` is replaced, in
+    # no time, does not matter to it, nor when ``a`` is off for its own: a
+    # window holds as many of its replacements a little sooner or later.
+    def unit(fails, repair, takes):
+        return {
+            "reliability": E([fails]),
+            "repairability": repair,
+            "preventive": {
+                "policy": "block",
+                "interval": 14_508.0,
+                "duration": takes,
+            },
+        }
+
+    mended = surv.Gamma.from_params([2.0, 0.00708])
+    units = {
+        "a": unit(0.000318, mended, E([0.0046])),
+        "b": unit(0.00048, E([0.00979]), "instant"),
+    }
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], units
+    )
+    until = 183_515.0
+    down = rbd.mission_unavailability(until)
+    slopes = rbd.parameter_sensitivity(window=until)
+    for name in "ab":
+        moved = slopes[name]["preventive.interval"] * 14_508.0
+        assert abs(moved) < 1e-5 * down
+
+
 @pytest.mark.parametrize("t", [1.0, 10.0, 100.0])
 def test_a_shape_early_in_a_life(t):
     # F = 1 - exp(-(t / alpha)^beta): in beta, H log(t / alpha) exp(-H).

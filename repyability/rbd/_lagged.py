@@ -41,6 +41,9 @@ SOLUTIONS = 5
 #: Where a table of times that is read between has its points, each some
 #: thousandths past the one before.
 TABLE = 2**14
+#: The most values, of a row for each cell, that are read before each point at
+#: once: a score of arrays as large are held while they are.
+TOGETHER = 2**20
 #: A grid's end over that of the finer one before it.
 RATIO = 4
 #: A value that is as good as none.
@@ -153,7 +156,19 @@ def before(values: np.ndarray, ends: np.ndarray, h: float) -> np.ndarray:
     """The ``values`` (a row for each cell between ``ends``) before each point
     of their grid of steps of ``h``: on average over how long before the
     cell is (``Lag``), and at its middle where it is shorter than a step,
-    followed there between the points."""
+    followed there between the points. Each row is worked out by itself: so
+    many at a time as keep to ``TOGETHER`` values."""
+    count, points = values.shape
+    rows = max(TOGETHER // points, 1)
+    out = np.empty((count, points), order="F")
+    for i in range(0, count, rows):
+        some = slice(i, i + rows)
+        out[some] = _before(values[some], ends[i : i + rows + 1], h)
+    return out
+
+
+def _before(values: np.ndarray, ends: np.ndarray, h: float) -> np.ndarray:
+    """``before``, of all the rows at once."""
     from scipy.interpolate import CubicSpline
 
     out = Lag(ends[:-1], ends[1:], h).over(values)
@@ -211,7 +226,7 @@ def follow(
         return first + onto[:, ending] @ within.over(among)
     solve = np.linalg.inv(np.eye(len(onto)) - onto * lag.now)
     first, onto = solve @ first, solve @ onto
-    starts, integral = np.zeros((2, *first.shape))
+    starts, integral = np.zeros(first.shape), np.zeros(first.shape)
     starts[:, 0] = first[:, 0]
     for i in range(1, first.shape[1]):
         # (Its own value, 0 as yet, is what ``solve`` stands for.)

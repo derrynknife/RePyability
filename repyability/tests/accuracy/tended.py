@@ -189,18 +189,33 @@ class Tended:
         """The same of units put in evenly through cell ``i``."""
         low, high = self.at[i], self.at[i + 1]
         if self.serviced or (self.does and self.does.ratio != 1.0):
-            each = [
-                self.gone(low + share * (high - low), i, stop)
-                for share in POINTS.ravel()
-            ]
+            points = low + POINTS.ravel() * (high - low)
+            weights = np.full(points.size, 1 / points.size)
+            if self.life.offset:
+                points, weights = self._closing_in(low, high)
+            each = [self.gone(y, i, stop) for y in points]
             # (Close to the end of a cell a density may have no bound.)
-            each = np.mean(each, axis=0)
+            each = weights @ np.array(each)
             each[0] = failed_so_far(self.life, high - low) / (high - low)
             return each
         on = self.at[i + 1 : stop + 1]
         by = failed_so_far(self.life, on - low)
         by[1:] -= failed_so_far(self.life, on[1:] - high)
         return by / (high - low)
+
+    def _closing_in(self, low: float, high: float):
+        """Points from ``low`` to ``high``, and their weights, for units put
+        in evenly between them whose life is guaranteed for a time: apart at
+        those of which the time is up just at one of the edges, and closer
+        together before each, as many may fail in the first moments after."""
+        up = self.at - self.life.offset
+        ends = np.unique(np.r_[low, up[(up > low) & (up < high)], high])
+        x, w = np.polynomial.legendre.leggauss(8)
+        x, w = (1 + x) / 2, w / 2
+        wide = np.diff(ends)[:, None]
+        points = ends[1:, None] - wide * x**4
+        weights = wide * 4 * x**3 * w / (high - low)
+        return points.ravel(), weights.ravel()
 
     def in_place(self, stop: Optional[int] = None) -> "Found":
         """What becomes of it up to the edge ``stop`` where each failure is

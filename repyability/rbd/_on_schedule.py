@@ -41,8 +41,8 @@ import numpy as np
 #: The least steps an age has on a grid of a unit's own curve.
 _STEPS = 64
 #: How close ``Tables`` are to what they stand for between their times, as a
-#: part of it, or (for one next to nothing) of the largest values it is made
-#: of, whose last digits it is then.
+#: part of it (unless they are asked for closer), or (for one next to nothing)
+#: of the largest values it is made of, whose last digits it is then.
 _CLOSE = 1e-5
 _LAST_DIGITS = 1e-14
 #: How much sooner than the least step of its curve what is worked out of a
@@ -278,12 +278,12 @@ class Late:
                 out[2, at] += np.abs(value).sum(axis=1)
         return out
 
-    def tables(self, least: np.ndarray) -> Tables:
+    def tables(self, least: np.ndarray, within: float = _CLOSE) -> Tables:
         """It, read: on cells from each time it may jump at to the next, ever
         smaller towards them, and then halved until the cubic by a cell's ends
-        (their values and slopes) is what it is halfway, and rises as fast
-        there, or it is as short as
-        ``least`` (of each)."""
+        (their values and slopes) is what it is halfway, to this part of it
+        (``within``), and rises as fast there, or it is as short as ``least``
+        (of each)."""
         end = self.end
         # The cells' ends, by the gap (of ``k``, from ``low`` to ``high``)
         # they are in: read a hair within it.
@@ -324,7 +324,7 @@ class Late:
             # (A cubic is off by the fourth power of its cell: each half, kept,
             # by a 16th. But not one of other slopes than its own.)
             own = (ends[0] == s0) & (ends[1] == s1)
-            close = np.where(own, 16.0, 1.0) * _CLOSE * np.abs(v)
+            close = np.where(own, 16.0, 1.0) * within * np.abs(v)
             close += _LAST_DIGITS * (size + self.table.size[0])
             # (Its slope there too: a function may cross the cubic halfway.)
             slope = 1.5 * rise - 0.25 * (ends[0] + ends[1])
@@ -376,13 +376,15 @@ def sampled(
     least: float,
     size: float,
     whole: float = np.inf,
+    within: float = _CLOSE,
 ) -> list:
     """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
     times ever closer to them, and then at the thirds of what is between any
-    two of those that the cubic does not follow it between (see ``_CLOSE``),
-    unless that is ``least`` or less, or all but the times' own rounding. Of
-    a share of a ``whole``, what is left of it is followed as closely."""
+    two of those that the cubic does not follow it between (``within`` this
+    part of it), unless that is ``least`` or less, or all but the times' own
+    rounding. Of a share of a ``whole``, what is left of it is followed as
+    closely."""
     from scipy.interpolate import PchipInterpolator
 
     def wide(times: np.ndarray) -> np.ndarray:
@@ -404,7 +406,7 @@ def sampled(
             found = function(thirds.ravel())
             read = PchipInterpolator(times, values)(thirds.ravel())
             close = np.minimum(np.abs(found), np.abs(whole - found))
-            close = _CLOSE * close + _LAST_DIGITS * size
+            close = within * close + _LAST_DIGITS * size
             after = np.repeat(at + 1, 2)
             times = np.insert(times, after, thirds.ravel())
             values = np.insert(values, after, found)
@@ -523,14 +525,14 @@ class OnSchedule(NamedTuple):
     ``repairs`` of the first failure of each; how many of those back from one
     are in the maintenance at their age (``under_way``), and how many wait
     after it for one that is not dead on arrival (``waiting``); and their
-    events (``counted``), worked out when they are first asked for. And what
-    they are worked out from: the ``unit`` put in and the ``first``, up at 0
-    (if one is)."""
+    events (``counted``, as close as ``summed`` has them ``within``), worked
+    out when they are first asked for. And what they are worked out from: the
+    ``unit`` put in and the ``first``, up at 0 (if one is)."""
 
     repairs: Following
     under_way: Following
     waiting: Following
-    counted: Callable[[], Counted]
+    counted: Callable[..., Counted]
     unit: Own
     first: Optional[Own]
 
@@ -669,12 +671,18 @@ def from_0(table: Tables) -> tuple:
     return 0.0, ((_Sum(0.0), 1.0),), np.zeros(1), np.ones(1), table
 
 
-def summed(starts: list, end: float, since: float = -np.inf) -> Following:
+def summed(
+    starts: list,
+    end: float,
+    since: float = -np.inf,
+    within: float = _CLOSE,
+) -> Following:
     """The sum up to ``end`` of a function (``Tables`` of one) from each of
     ``starts`` (but those known to be at ``since`` or before): ``(due, sums,
     later, numbers, table)``, so many ``later`` than ``due`` by each of some
     times, and by a time that varies as ``sums`` say, ``(_Sum, 1.0)`` for its
-    distribution, or one's less another's, ``(_Sum, -1.0)``."""
+    distribution, or one's less another's, ``(_Sum, -1.0)``; what follows from
+    those is known to this part of it (``within``)."""
     exact: dict = {}
     spread: dict = {}
     for due, sums, later, numbers, table in starts:
@@ -721,7 +729,7 @@ def summed(starts: list, end: float, since: float = -np.inf) -> Following:
         order = np.argsort(times, kind="stable")
         late = Late(table, [one[2] for one in each])
         least = np.array([one[3] for one in each])
-        tables = late.tables(least)
+        tables = late.tables(least, within)
         groups.append((times[order], numbers[order], which[order], tables))
     return Following(groups)
 
@@ -796,9 +804,12 @@ def on_schedule(
         waiting.append(start)
 
     @functools.cache
-    def counted() -> Counted:
+    def counted(within: float = _CLOSE) -> Counted:
         since = -np.inf if first else 0.0
-        return Counted(summed(begun, end), summed(failures, end, since))
+        return Counted(
+            summed(begun, end, within=within),
+            summed(failures, end, since, within),
+        )
 
     return OnSchedule(
         summed(repairs, end),

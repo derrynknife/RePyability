@@ -110,6 +110,7 @@ from repyability.rbd._point_availability import (
     SwitchedCurve,
     SystemCurve,
     TimeChangedCurve,
+    Until,
     failed_at,
 )
 from repyability.rbd._point_availability import knots as point_knots
@@ -175,6 +176,15 @@ _GROUPS_OVER_TIME = (
 #: availability (see ``_point_availability``): the error falls as the
 #: square of the step, to about 4e-8 here in a mission average.
 _POINT_STEPS = 1000
+#: And of one put in between two replacements on dates: a value many dates on
+#: moves with how often they are by many times what this curve does, and so
+#: does its error.
+_BETWEEN_DATES_STEPS = 4000
+#: Over so much of the middle 80% of a life that is steep at 0, where that is
+#: more: a life of which most units fail almost at once and the rest last long
+#: (a Weibull's of a shape under 0.4, say) would need millions of steps of its
+#: median (see ``_steep_scale``).
+_STEEP = 16.0
 #: And over the ages at which it may fail, of one replaced at an age soon after
 #: a guaranteed life: but no more than so many times as fine, as one that may
 #: fail for so short a time has hardly ever failed more than once.
@@ -258,6 +268,28 @@ def _up_scale(model, age: Optional[float]) -> float:
     if age is not None:
         scale = age if not np.isfinite(scale) else min(scale, age)
     return float(scale)
+
+
+def _steep_scale(model) -> float:
+    """The width of the middle 80% of a life that is steep at 0, ever less
+    likely to end as it goes on: each tenth of the units takes longer to fail
+    than the tenth before it. 0 for any other life. However many of its units
+    fail soon after 0, the early grids follow them (see
+    ``_point_availability.unit_curve``), and it bends no more sharply later
+    than at ages as long."""
+    try:
+        with np.errstate(all="ignore"):
+            tenths = np.ravel(
+                np.asarray(
+                    before_nudge(model).qf(np.linspace(0.1, 0.9, 9)), float
+                )
+            )
+    except (AttributeError, *MODEL_ERRORS):  # no quantiles
+        return 0.0
+    width = float(tenths[-1] - tenths[0])
+    each = np.diff(tenths, prepend=0.0)
+    steep = np.isfinite(width) and np.all(each[1:] >= each[:-1])
+    return width if steep else 0.0
 
 
 def _settling(curves) -> Tuple[float, Optional[float]]:
@@ -2583,6 +2615,8 @@ def _unit_curve(
             pdf=lambda x: density(life, x),
         )
     scale = _up_scale(life, age)
+    if age is None and switch is None:
+        scale = max(scale, _steep_scale(life) / _STEEP)
     if first is not None and start is not None and start.own_life:
         # The grid follows the first life too, which may be the shorter.
         own, _ = _overrides.life_now(node, component, start)
@@ -2678,9 +2712,11 @@ def _followed_curve(
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     kept_at: Optional[float] = None,
+    steps: Optional[int] = None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
-    ``repair`` over ``[0, horizon]``: on a grid of ``_POINT_STEPS`` steps over
+    ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps
+    (``_POINT_STEPS``, if not given) over
     ``scale``, its typical up time (and ``_FAILING_STEPS`` over the ages it
     may fail at before it is replaced), until it has settled at
     ``long_run``, its long-run probability of being down (None: to the
@@ -2704,7 +2740,7 @@ def _followed_curve(
         horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
-        step = min(step, scale / _POINT_STEPS)
+        step = min(step, scale / (steps or _POINT_STEPS))
     if not np.isfinite(step):
         step = 1.0
     if age is not None:
@@ -2863,6 +2899,7 @@ def _new_unit_curve(
         counts=True,
         first=first,
         switch=switched,
+        steps=_BETWEEN_DATES_STEPS,
     )
     if curve.failed_curve is not None:
         curve.failed_curve.long_run_down = long_run
@@ -3322,14 +3359,17 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
     of the first unit put in from ``at`` on with the old life, plus the same
     with the new, from each time that unit may be put in (see
     ``_kept_in_service``). Before then it is down in both, which the two
-    cancel."""
+    cancel. And once no unit put in before ``at`` is left, the first two are
+    the same, and the last is all (``Until``). An upgrade to the life that it
+    has changes nothing."""
     plain = _unit_curve(
         before, node, horizon, counts=True, start=start, kept_at=at
     )
-    if not at < horizon:
+    lives = [rbd.components[node].reliability for rbd in (before, after)]
+    if lives[0] is lives[1] or not at < horizon:
         return plain
     starts = plain.first_since(at / WITHIN, horizon)
-    if not starts:
+    if all(one.time > horizon for one in starts):
         return plain
 
     def from_then(rbd) -> MixedCurve:
@@ -3337,10 +3377,13 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
         def new():
             return _unit_curve(rbd, node, horizon - at, counts=True)
 
-        parts = []
+        parts: list = []
         # What follows from a new unit, once a curve has it.
         follows = Later()
         for chance, time, later in starts:
+            if time > horizon:  # none is, by then
+                parts.append((chance, SteadyCurve(1.0)))
+                continue
             if later is None:
                 unit = new()
             else:
@@ -3356,7 +3399,21 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
             parts.append((chance, curve))
         return MixedCurve(parts)
 
-    return SwitchedCurve(plain, from_then(before), from_then(after))
+    # None of those put in before is up once it would have come to its age, nor
+    # in its maintenance once the longest is over.
+    schedule = before._preventive[node]
+    age, takes = float(schedule.interval), schedule.duration
+    due = age if start is None else _first_due(start, age)
+    gone = np.inf if due is None else max(at + age, due)
+    over = gone
+    if takes is not None:
+        ends = never_fails(takes) == 0.0
+        over += float(np.max(point_knots(takes))) if ends else np.inf
+    return SwitchedCurve(
+        Until(plain, gone, over),
+        Until(from_then(before), gone, over),
+        from_then(after),
+    )
 
 
 def _kept_timed_curve(rbd, node, horizon: float, start):

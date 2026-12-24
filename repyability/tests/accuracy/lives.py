@@ -596,7 +596,9 @@ def replacements(
         inside = (now * numbers)[:, 1:] + (now * numbers)[:, :-1]
         return now[-1] * numbers[:, -1] + rate * part.step / 2 * inside.sum(1)
 
-    failures, planned = halved(work, each, agree)
+    # (A density with no bound where an offset ends, between two points of
+    # the grid, settles slowly.)
+    failures, planned = halved(work, each, agree, most=10)
     more = (failures + planned + (not age)) * dead / (1 - dead)
     return float(failures + more), float(planned)
 

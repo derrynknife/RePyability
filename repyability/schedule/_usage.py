@@ -994,15 +994,12 @@ def _knots(lines, jumps, origin: datetime, span: float):
     for t, w in jumps:
         ja[:, np.searchsorted(u, s(t))] += w
     rate = running(dr)[:, :-1]
-    inc = rate * np.diff(u) / _HOUR_S
-    before = np.concatenate(
-        [np.zeros((3, 1)), running(inc + ja[:, :-1])], axis=1
-    )
-    after = before + ja
-    values = np.empty((3, 2 * len(u)))
-    values[:, 0::2] = before
-    values[:, 1::2] = after
-    return np.repeat(u, 2), values
+    # (One total of the jumps and what is run between them in turn, so that
+    # it is the same at both ends of a time that nothing is run in.)
+    steps = np.zeros((3, 2 * len(u)))
+    steps[:, 1::2] = ja
+    steps[:, 2::2] = rate * np.diff(u) / _HOUR_S
+    return np.repeat(u, 2), running(steps)
 
 
 def _value(t_knots, row, t, left: bool = False):

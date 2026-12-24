@@ -3,6 +3,7 @@
 import functools
 import itertools
 import math
+from statistics import NormalDist
 from typing import List
 
 import numpy as np
@@ -1133,12 +1134,13 @@ def outside_shocks(rng):
     if float(chances(1e9 * system.longest)[0]) > 1e-15:
         yield Answer(SAID + "mean shocks", rbd.mean, math.inf)
     else:
+        # Until both the shocks and the parts' own lives have ended it: parts
+        # that no shock fails may last long after those that one does.
         end = 50 / (rate * fails**size + lethal)
-        pieces = [x for x in system.pieces if x < end]
         yield Answer(
             SAID + "mean shocks",
             rbd.mean,
-            area(lambda x: chances(x)[0], [*pieces, end]),
+            area(lambda x: chances(x)[0], [*system.pieces, end]),
         )
 
 
@@ -1880,10 +1882,16 @@ def uncertain_numbers(rng):
         standard_error=lambda given: found().std / math.sqrt(4_000),
     )
 
-    # The share of them within the interval, by the numbers at its ends.
-    def held(number):
+    # The share of them within the interval, by the numbers at its ends. (An
+    # end that is the right one but for rounding has the right share: it
+    # cannot be read back where the number moves the reliability by no more
+    # than that, as where the part has all but surely failed.)
+    def held(number, share):
         ends = [float(moved(v)) for v in (-6.0, 6.0)]
         rising = ends[1] > ends[0]
+        z = NormalDist().inv_cdf(share if rising else 1 - share)
+        if math.isclose(number, float(moved(z)), rel_tol=1e-12):
+            return share
         low, high = -6.0, 6.0
         for _ in range(50):
             middle = (low + high) / 2
@@ -1897,7 +1905,7 @@ def uncertain_numbers(rng):
     if abs(float(moved(1.0)) / float(moved(-1.0)) - 1) > 1e-6:
         yield Answer(
             SAID + "sf_uncertainty interval",
-            lambda: [held(end) for end in found().interval(0.9)],
+            lambda: list(map(held, found().interval(0.9), (0.05, 0.95))),
             [0.05, 0.95],
             standard_error=math.sqrt(0.05 * 0.95 / 4_000),
         )

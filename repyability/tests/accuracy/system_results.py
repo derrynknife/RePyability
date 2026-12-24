@@ -691,7 +691,8 @@ def given_states(diagram, weighed, when, times):
 def averaged(chain, start, length, parts) -> dict:
     """``parts`` of the states' probabilities, averaged over a ``length``
     of time from ``start``: by Gauss and Legendre's rule on the later half
-    of it, on the later half of what is before that, and so on."""
+    of it, on the later half of what is before that, and so on; and then on
+    all that is left before them (a system that starts down is down then)."""
     nodes, weights = np.polynomial.legendre.leggauss(8)
     n, halves = len(chain.states), 24
     rates = chain.rates[:n, :n]
@@ -699,12 +700,21 @@ def averaged(chain, start, length, parts) -> dict:
         exponential(rates, length * (3 + node) / 4 / 2**halves)
         for node in nodes
     ]
+    first = [
+        exponential(rates, length * (1 + node) / 4 / 2**halves)
+        for node in nodes
+    ]
     total: dict = {}
-    for k in range(halves, -1, -1):
+
+    def add(each, k):
         found = parts(np.array([start @ passed for passed in each]))
         for key, values in found.items():
             share = weights @ values / 4 / 2**k
             total[key] = total.get(key, 0.0) + share
+
+    add(first, halves)
+    for k in range(halves, -1, -1):
+        add(each, k)
         each = [passed @ passed for passed in each]
     return total
 
@@ -953,22 +963,28 @@ def rates_of_change(diagram, times):
 
 def jumps(diagram, schedule, given):
     """How far the availability jumps at each test, and each unit's part in
-    it, the units independent."""
+    it, the units independent: a difference, measured by the chances of being
+    down just before it and just after."""
     chain, names = diagram.chain(), diagram.units
     dates = [due * diagram.step for due, _ in schedule]
-    parts = []
+    parts, size = [], []
     for n, (due, _) in enumerate(schedule):
+        sides = [
+            chain.follow([due], diagram.step, schedule[:done])
+            for done in (n, n + 1)
+        ]
         before, after = (
             {
                 name: at.probability(lambda s: name in diagram.up(s))[0]
                 for name in names
             }
-            for at in (
-                chain.follow([due], diagram.step, schedule[:done])
-                for done in (n, n + 1)
-            )
+            for at in sides
         )
         parts.append(shared_out(diagram, before, after))
+        down = (
+            at.probability(lambda s: not diagram.working(s)) for at in sides
+        )
+        size.append(math.fsum(chance[0] for chance in down))
 
     def listed(values):
         """Those given at the dates, and any at other times."""
@@ -976,7 +992,7 @@ def jumps(diagram, schedule, given):
         at = [found.pop(date, 0.0) for date in dates]
         return [*at, sum(map(abs, found.values()))]
 
-    size = [sum(map(abs, part.values())) for part in parts] + [1.0]
+    size.append(1.0)
     yield Answer(
         "RepairableRBD.availability_rate jumps",
         lambda: listed(given().jumps),
@@ -984,13 +1000,11 @@ def jumps(diagram, schedule, given):
         size=size,
     )
     for name in names:
-        own = np.array([part[name] for part in parts] + [0.0])
         yield Answer(
             "RepairableRBD.availability_rate node_jumps",
             lambda name=name: listed(given().node_jumps[name]),
-            own,
-            # A unit may take no part in a jump, but for its rounding.
-            size=np.maximum(np.abs(own), 1e-9 * np.array(size)),
+            [part[name] for part in parts] + [0.0],
+            size=size,
         )
 
 

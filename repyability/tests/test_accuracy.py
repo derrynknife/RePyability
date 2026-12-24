@@ -58,6 +58,25 @@ def test_every_result_is_checked_or_said_not_to_be():
     assert unchecked() in text, "The page lists others: write it again."
 
 
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # The cost dips many times along the tests' interval.
+        ("money.when_to_replace_or_test_one", 310017),
+        # A planned replacement that one run in a thousand misses.
+        ("money.what_the_runs_say", 300014),
+        # The best age is a hundredth of the time between failures.
+        ("single_parts.mended_or_replaced", 310002),
+        # A density with no bound, where no point of the grid is.
+        ("single_parts.the_next_one", 310017),
+    ],
+)
+def test_a_right_answer_that_was_wrong(name, seed):
+    for answer in PROBLEMS[name].answers(seed):
+        check = answer.check()
+        assert not check.missed, str(check)
+
+
 def test_a_miss_is_seen():
     # 0.2% off is a miss, and one that was warned of or refused is not.
     def warned():
@@ -162,3 +181,23 @@ def test_no_part_is_lost_in_a_long_run_over_many_stops():
         for cycles in (1, 81)
     )
     assert many == pytest.approx(one, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # A pair that starts down, for a millionth of the window it is asked
+        # of: over all of it, that is much of the time it is down.
+        ("system_results.importance_of_units", 350009),
+        # Parts that no shock fails, far outlasting those that one does.
+        ("diagrams.outside_shocks", 350017),
+        # A load that jumps at a time that no even step ends at.
+        ("paths_and_levers.under_changing_covariates", 350006),
+        # A share dead on arrival moved past the share that ever fails.
+        ("repairable_designs.one_against_another", 350007),
+    ],
+)
+def test_the_right_answers_that_were_not(name, seed):
+    for answer in PROBLEMS[name].answers(seed):
+        check = answer.check()
+        assert not check.missed, str(check)
