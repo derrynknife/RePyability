@@ -35,9 +35,10 @@ component of a group fails on its own at its own cause's rate, which is
 what ``failure_rates`` then holds.
 
 Where some components' lives depend on others (``ties``, a diagram's
-functional dependencies), one that stands still for want of what it needs
-does not fail, and a failure takes with it, in the same transition, those
-that fail with it: ``dependencies.Ties`` says which.
+``dependencies``), each fails at its rate times the speed its life runs at
+in the state (0 for one that stands still for want of what it needs), and
+a failure takes with it, in the same transition, those that fail with it:
+``dependencies.Ties`` says which.
 
 With a delay before a crew starts (``crew_delay``, or a call-out crew's
 own), a repair is followed in stages: the delay's, then the repair's, each
@@ -205,8 +206,8 @@ class CrewChain(NamedTuple):
 
     def failing(self) -> np.ndarray:
         """The rate at which each component (columns) fails on its own in
-        each state: its own cause's while it is up, unless it stands still
-        (``ties``)."""
+        each state: its own cause's while it is up, at the speed its life
+        runs at there (``ties``)."""
         sources, _, rates, whose = self.transitions
         out = np.zeros((len(self.states), len(self.nodes)))
         own = (self.strikes >= 0) & (whose < len(self.nodes))

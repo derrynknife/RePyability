@@ -389,8 +389,8 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
             else ""
         )
         + (
-            " A component that stops or fails for want of others does so "
-            "in the chain."
+            " A component whose life others change (dependencies) has its "
+            "rate in each state."
             if rbd._tied_groups
             else ""
         ),

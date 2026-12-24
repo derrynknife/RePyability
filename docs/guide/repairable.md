@@ -507,12 +507,14 @@ the simulations draw nothing for it, and the capacity analysis lets it pass
 whatever reaches it, up to a capacity if it is given one. It may take a
 repair model, never used, but no costs or maintenance.
 
-### Components that need others
+### Components that depend on others
 
 A pump is of no use without its power supply, or a sensor without its
 network. Say so with `dependencies=[FunctionalDependency("board", ["pump"],
 effect)]`, and whether a pump that loses its board stops with it, fails with
-it or runs on: [Components that need others](dependencies.md).
+it or runs on. Or it works on and wears faster, as when one pump of two is
+left with the whole flow: `dependencies=[Cascade("pump A", ["pump B"],
+factor)]`. Both are in [Components that depend on others](dependencies.md).
 
 ## Long-run availability and frequencies (exact)
 
@@ -1733,7 +1735,9 @@ it and wears faster until its partner is back. Give a component spec a
 `"load_sharing"` dict and the node becomes a group of identical units that
 share a load, each repaired on its own. Its `"reliability"` is a fitted
 accelerated-failure-time model with the load as its one covariate, as a
-non-repairable [`LoadSharingModel`](redundancy-models.md#load-sharing) takes:
+non-repairable [`LoadSharingModel`](redundancy-models.md#load-sharing) takes.
+(Units that differ, or a loss felt elsewhere in the diagram, are for a
+[`Cascade`](dependencies.md#when-a-failure-loads-the-others).)
 
 ```python
 x = np.array([50.0, 100.0, 150.0, 12.5, 25.0, 37.5])

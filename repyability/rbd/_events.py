@@ -1113,12 +1113,7 @@ class _TiedLives:
     def __init__(self, ties: "Ties", view: Dict[Hashable, bool], run: "_Run"):
         self.ties, self.view, self._run = ties, view, run
         #: The components a change of which may change one of these lives.
-        self.watched = frozenset(
-            ties.nodes[i]
-            for place, needs in ties.needs.items()
-            for i in (place, *(t for need in needs for t in need.triggers))
-            if i < len(ties.nodes)
-        )
+        self.watched = ties.named
         self._place = {ties.nodes[i]: i for i in ties.tied}
         self._lives: Dict[Hashable, _TiedLife] = {}
         self._out = self._outs()

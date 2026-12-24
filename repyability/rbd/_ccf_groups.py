@@ -674,8 +674,12 @@ def _groups_system(rbd, working, broken, method: str, states=None):
     ``_ccf_chain.GroupsSystem``), the groups from their members' states
     in ``states`` (#106)."""
     causes = [
-        _ccf_chain.causes(
-            group.model, group.members, _ccf_rates(rbd, group)[0]
+        (
+            []
+            if _tied_chain.is_tied(group)
+            else _ccf_chain.causes(
+                group.model, group.members, _ccf_rates(rbd, group)[0]
+            )
         )
         for group in rbd._joint_groups
     ]
@@ -974,7 +978,8 @@ def _ccf_outage_terms(
     (its Birnbaum importance then, over the groups' states); each cause
     strikes at its rate and takes the system down by failing the
     members it names that are up (the rise in the system's
-    unavailability with them down)."""
+    unavailability with them down); and a component that dependencies tie
+    to others, at the rate it fails at in each of their states."""
     _require_ccf_frequencies(rbd)
     _require_free_groups(rbd, working_nodes, broken_nodes)
     times, weights, inputs = _ccf_long_run(rbd, working_nodes, broken_nodes)
@@ -1011,7 +1016,12 @@ def _ccf_outage_terms(
             )
         terms.append((node, float(weights @ (importance * node_failures))))
         planned += float(weights @ (importance * node_planned))
-    for group in rbd._joint_groups:
+    for g, group in enumerate(rbd._joint_groups):
+        if _tied_chain.is_tied(group):
+            failing = _tied_chain.chain(rbd, group).failing()
+            by = weights @ evaluation.failures(g, failing)
+            terms += zip(group.members, by.tolist())
+            continue
         life, _ = _ccf_rates(rbd, group)
         for struck, rate in _ccf_chain.causes(
             group.model, group.members, life

@@ -137,6 +137,7 @@ Not yet single:
 | UC-173 | A tank (a stockpile, a buffer) between two stages: how much of the demand it saves when the first stage stops, how often it is empty or full, and what a bigger one would save | **Built**: `RepairableRBD.delivery(demand, t, storage=)`, simulated |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-181 | What a supply feeds, wherever it is drawn: how often is the system down when everything on a board stops with it, and what does the loss do to the pumps on it (nothing, a stop, a failure of their own)? | **Built**: `FunctionalDependency` (`dependencies=` of both block diagrams), exact through the structure, or as a chain for exponential components that stop or fail with it, and simulated |
+| UC-182 | One of two pumps is down and the other carries the whole flow; a drive runs hot without its fan: how often is the system down when the loss of one makes others wear faster? | **Built**: `Cascade` (`dependencies=` of a `RepairableRBD`), exact as a chain for exponential components, and simulated |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 | UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
 | UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
@@ -7660,6 +7661,62 @@ coarsest grid's refusal.
   system of ten subsystems that stop together, and random diagrams with
   random dependencies, each state's rules written out there a second time
   (`accuracy/tied.py`).
+
+### UC-182: "Either pump is enough, but one alone carries the whole flow and does not last as long. How safe is the pair, really? And what do the cooling fans do for us?"
+
+- **Status.** Built: `Cascade(trigger, dependents, factor)`, given to a
+  `RepairableRBD` among its `dependencies=[...]`.
+- **Who asks, and why.** An engineer whose diagram has the two pumps
+  independent, which is why it says so little time is lost. In the plant the
+  one that is left runs at full flow, and fails sooner just when it is
+  needed. The same goes for a drive whose fan has failed, or a switchboard
+  whose air conditioning is off: it still works, but not for as long. The
+  fan is in no diagram, as the system does not need it.
+- **What they know.** Which component's loss is felt by which others, and how
+  many times as fast those wear while it is down (from the maker's
+  temperature or load curves, or the failures counted when it was down).
+  Several may have to be down before it matters: two fans of which one is
+  enough.
+- **What they want back.** All that the diagram gives for components that
+  are independent, with this in it, and how much difference it makes.
+- **How it is solved.** An hour with the trigger down uses up `factor` hours
+  of a dependent's life, whatever its distribution, and what is used stays
+  used. For exponential lives the failure rate is `factor` times as high
+  meanwhile, and the components tied so are one Markov chain, as for a
+  functional dependency; other lives are simulated, each running at the
+  speed of the moment, and followed in phases to the first failure. The rules
+  are written once, in `rbd/dependencies.py`. The structure does not change:
+  what a cascade alone names is of no use to the system.
+- **Today (by hand).** *Two pumps*, each failing every 1,000 h and repaired
+  in 50, one left alone failing three times as fast: with both up as 1, one
+  is down `2 / 20 = 0.1`, and both `0.1 x 0.003 / 0.04 = 0.0075`. Both are
+  down 0.0075 / 1.1075 = 0.677% of the time, 59.3 h a year; as independent
+  pumps `(50 / 1050)^2`, 19.9 h. They are lost `0.1 / 1.1075 x 0.003 x 8760 =
+  2.37` times a year, and 0.79. The first time, from new, comes after
+  `(2 l + 3 l + m) / (2 l x 3 l)` = 4,167 h on average (`l` the rate of
+  failure, `m` of repair), and 11,500. *A drive and its fan*: the drive
+  fails every 2,000 h (40 h to repair) and five times as fast without its
+  fan, which fails every 5,000 h (100 h). With `A` and `B` the chance that
+  the drive is up with and without the fan, `(l + a + m) A - b B = m b / (a
+  + b)` and `(5 l + b + m) B - a A = m a / (a + b)`: up 0.960769 + 0.018196
+  = 0.978965 of the time, not 0.980392, and repaired 4.61 times a year, not
+  4.29. The first repair comes after 1,881 h on average, not 2,000.
+- **Checks.** `test_cascades.py`: these numbers; the times of each failure
+  with lives of fixed length, by hand, with a repair, planned work, a supply
+  of its own or a crew behind the loss; a load-sharing group's own answers;
+  capacities, costs, levers, saving. `accuracy/chains.py`: two published
+  load-sharing pairs whose lives are Weibull, and random pairs, one of them
+  of any life, to when both have failed, by quadrature; and random diagrams
+  with random cascades among their dependencies, exact and simulated, each
+  state's rates written out there a second time (`accuracy/tied.py`).
+- **Learned / open questions.**
+  - The factor is on the speed of the life and not on its hazard. They are
+    the same for exponential lives. For others the speed is what a
+    load-sharing group and the accelerated-life models fitted to test data
+    have, and it says what an hour under load leaves behind.
+  - A diagram without repairs takes no cascade, as its results are those of
+    independent components; its answer is a `RepairableRBD`'s
+    `first_failure_sf` with repairs far longer than the mission.
 
 ### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
 
