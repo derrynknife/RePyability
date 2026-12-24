@@ -10,6 +10,50 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+One standard of accuracy, and exact answers in many places that had only a
+simulation. What RePyability works out is now held to a written promise, on the
+new page [Accuracy](https://derrynknife.github.io/RePyability/accuracy/): over
+a stated range of problems it is within 0.1% of the right answer, or it comes
+with a warning, or it is refused. `python -m repyability.tests.accuracy` checks
+the package against answers worked out apart from it, in the same way before
+every release.
+
+New for systems: a whole system given by its states (`MarkovModel`), components
+that need others or wear faster while others are down (`FunctionalDependency`,
+`Cascade`), the first failure of redundant units, and standby pairs, of any
+lives and repairs, what is delivered against a demand that varies, with a tank
+between two stages, and repair crews that take time to come or work shifts. For
+missions: repairs while other blocks stand by, how sure an answer is, and a
+fleet on a programme of missions (`MissionProgramme`). For trees: dynamic gates
+over repaired events, error factors, how sure an event tree's frequencies are
+and what its outcomes cost. For safety functions: the highest SIL that the
+architecture allows, and the 1oo2D vote. For spares: where each part is best
+repaired, parts within parts, emergency orders, and bases that help each other
+out. For plans: what a plan is worth as events come in (`value_now`), and which
+of an asset's tasks to do together (`best_packages`). And schedules say much
+more: working days, several counters, first and last dates, units that take
+turns, runs and shutdowns by a rule, and the failures and costs by month of a
+part that is inspected, replaced or serviced.
+
+Results change. The check found many numbers that were off by more than 0.1%,
+nearly all of them for parts that can be dead on arrival, units tested or
+replaced on dates, tiny probabilities, and windows that end as something
+happens: each is under Fixed, with its numbers. What falls just on a window's
+end is outside it in every unit of time, and a time that only rounding tells
+from an event's is that instant. Slopes are taken one way in every class. Some
+seeded simulations change: those of campaigns, missions and a part's costs by
+window whose lives are Bayesian fits, mixtures or diagrams, and those where
+only rounding told two events apart (`engines.API` is 5).
+
+Values over time of units replaced at an age or on dates take a few times
+longer than in 0.22, the price of following each new unit closely. The best
+rules for replacing at opportunities, warm standby pairs, spares over several
+sites and net present values are quicker.
+
+0.23 removes nothing. It deprecates two things, refused from 0.24: stops on
+dates for a life that names no unit, and a forecast given a site's policy that
+was timed from another day.
+
 ### Added
 
 - **One written standard of accuracy, and a check against it.** The new page
@@ -796,13 +840,19 @@ release between minors that only adds (0.19.1).
   units, with a crew each): it too is followed by doubling the time. Ten
   years of units that fail once in a century and are mended in minutes was
   refused, after minutes of work.
-- `first_failure_sf` of units that wear answers at times it refused (2 of 3
-  units with a wearing life, at 1 and 5 hours): each time has a grid of its
-  own unless another is within a factor of 2 of it (it was 8), which kept the
-  later ones needlessly fine. Units far older than their lives, whose values it
-  could not settle, are worked out too: two pumps in parallel, each a Weibull
-  life of 1,000 hours (shape 2) and repaired in 10 hours, both 6,000 hours old,
-  have a chance of 0.0260 of being down together within 20 hours.
+- **The first failure of redundant units with lives and repairs of any
+  kind** (`first_failure_sf`, `mean_time_to_first_failure`) is worked out for
+  a redundant part of four such units, or a few more that are alike, with
+  exponential ones beside them, where two were the most. `first_failure_sf`
+  takes repairs a thousandth of the lives and shorter, which it often refused,
+  and units far older than their lives: two pumps in parallel, each a Weibull
+  life of 1,000 hours (shape 2) repaired at random in 10 hours on average, both
+  6,000 hours old, have a chance of 0.0260 of being down together within 20
+  hours. Each value is within `rtol` of itself, however small, where a chance
+  of failing under a thousandth of the largest asked for was held to that
+  thousandth's: of two of those pumps, new and repaired in 8 hours, 9.83e-9 by
+  10 hours, asked for with 1,000 hours, where it is 9.90e-9. What was given
+  before moves within `rtol`, but for what is under Fixed.
 - One-way networks with many terminals are exact in many cases that were
   refused as too large (UC-204); no value changes. A repaired network with
   capacities is simulated by its own loop, in Python, not as its block
@@ -905,6 +955,10 @@ release between minors that only adds (0.19.1).
   units of one constant failure rate replaced in no time. For others it can be
   several percent off where stock-outs are common, and only the result's
   `method` said so.
+- The counts under a calendar policy take about a third to a half of the time
+  they took, and a policy that replaces nothing by the last window's end is
+  worked out as run to failure (4.5 s to 0.06 for a gamma life of shape 0.12);
+  its windows then name no `kinds` of planned replacement.
 
 ### Deprecated
 
@@ -1735,18 +1789,22 @@ release between minors that only adds (0.19.1).
   | Two cold units of LogNormal(ln 1000, 1.5), `ff(20)` | 2.3e-3 | 3.0e-6 |
   | The same of LogNormal(6.9, 2.0), mean life | 16,892 | 14,664 |
 - **The first failure of redundant units whose lives or repairs are not
-  exponential.** `first_failure_sf` and `mean_time_to_first_failure` follow
-  such times as phases on finer and finer grids, until the values agree. Two
-  coarse grids could agree by accident (where many units fail early, or most
-  fail close together), and only the chance of having failed was held to
-  `rtol`, not the chance of not having. For two units side by side (repairs of
+  exponential.** In `first_failure_sf` and
+  `mean_time_to_first_failure` two coarse grids of the units' ages could agree
+  by accident (where many units fail early, or most fail close together), and
+  only the chance of having failed was held to `rtol`, not the chance of not
+  having. For two units side by side (repairs of
   1 h; lives of 10 h, and of 2 h for 40% of one unit's and 10 h for the rest)
   the chance of no failure in 400 h was given as 2.94e-4 and is 2.88e-4; for
   another pair the mean time was given as 32,612,350 h and is 32,759,977 h.
-  The grids are now sized by the lives, and both chances are held to `rtol`.
-  They take about as long as before (a set of 39 systems 154 s, for 162 s). A
-  redundant unit with a share dead on arrival, whose values never settled, is
+  A redundant unit with a share dead on arrival, whose values never settled, is
   refused by name.
+- **Tiny chances of lasting, from `first_failure_sf`.** Long after the mean
+  life, where most of what still lasts is one very long life (a lognormal's,
+  or that of a life that fails less and less), the value could be several
+  times too high with nothing said: 1.6e-10 at 141 mean lives of a lognormal
+  unit beside an exponential one, where it is 2.55e-11, and 9.29e-6 for 7.76e-6
+  with a gamma life. Such a chance is now right or refused.
 - `first_failure_sf` and `mean_time_to_first_failure` raised a `ValueError`
   about `crew_cost_rate` for a diagram with a nested `RepairableRBD`, a
   repair crew for every job and a `crew_cost_rate`.
@@ -2319,6 +2377,16 @@ release between minors that only adds (0.19.1).
 - **`point_unavailability`, `expected_events` and the like at a vanishingly
   short time** (under about 1e-154 of the unit of time) of a component that
   may be dead on arrival: some stopped with an `OverflowError`.
+- **Small chances under a calendar policy** (`calendar=` of
+  `cost_distribution`, `cost_by_window` and `counts_by_window`) are held to
+  0.1% of themselves, as under the other policies: the policy's grid is
+  halved until each has settled, where two grids were taken whatever they
+  gave. A part of a gamma life of shape 0.3 and mean 400 days, 30 days old,
+  which no shut every 180 days replaces, fails 14 times in 200 days with a
+  chance of 2.482e-6, not 2.474e-6, and 26 times with 2.734e-12, not
+  2.697e-12. An expected number of failures below 1e-13 is no longer 0: a
+  part of a Weibull life of shape 12 and scale 400 days, replaced at a free
+  stop every 30 days, fails 3.2e-14 times in 40 days.
 
 ## [0.22] - 2026-12-23
 

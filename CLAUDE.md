@@ -449,25 +449,29 @@ and tested against: an offset fit's draws are its case bootstrap's).
   (`_curves._to_the_first`). A state's calendar is the Python loop's alone;
   `test_moved_replacement.py` and `test_due_now.py` check the curves
   against it.
-- **The first failure's chain is the crews' chain with phases**
-  (`_first_failure._Absorbing`, on `_crew_chain._enumerate`): a rate
-  given to the chain is an exponential time's, or a time's
-  `_phase_type.Phases` (a mixture of Erlangs on a grid of ages; an
-  Erlang's own), and a state then carries each component's phase. There
-  is one builder: an exponential diagram is the case of one phase each,
-  and what the queue does (`failed`, `taken`) is the same for both, so a
-  change to the simulation's queue still goes into it once. Values with
-  phases that are not exact are extrapolated over the levels of
-  `_phase_type.LEVELS`, on grids sized by the times asked for and by the
-  lives (`_phase_type.Grid`), until three successive extrapolations agree
-  to `rtol` of the lesser of failing and not (`_phase_type.converged`: two
-  may agree by accident); `test_first_failure_phases.py` checks them
-  against chains by hand, the bracket and the simulation. Common-cause
-  groups go into it as into the crews' chain (`_crews._crew_causes`,
-  given the members' rates), and a standby group's own chain
-  (`_standby_chain`) beside it, the generators added over pairs of
-  states; `test_first_failure_groups.py` checks both against the
-  simulation.
+- **The first failure's chain is the crews' chain, with how far each life and
+  repair has gone beside it** (`_first_failure`, on `_crew_chain._enumerate`):
+  a time with stages of its own (exponential, Erlang) is its
+  `_phase_type.Phases`, and a diagram of these alone is solved in one matrix
+  (`_first_failure._Absorbing`). Any other life or repair is followed over
+  time by `_any_lives.AnyLives`: one under way at 0 by its own distribution,
+  each later one as a sum of a few exponentials (`_exponentials.exponentials`,
+  which nothing else takes), alike units counted (`_any_lives.places`). There
+  is one builder of the states, and what the queue does (`failed`, `taken`) is
+  the same for both, so a change to the simulation's queue still goes into it
+  once. Values are worked out at one of `_any_lives.LEVELS` after another
+  until two agree to `rtol` of the lesser of failing and not
+  (`_any_lives.settled`). A tiny chance of lasting may be that of a few long
+  lives, which their exponentials follow only so far: `AnyLives.tail` works
+  out how far off that leaves it, which must be within half of `rtol`, and
+  the level before is allowed what it is known to be off by.
+  `test_first_failure_phases.py` and `test_first_failure_any_lives.py` check
+  them against chains written out, integrals, the bracket and the simulation.
+  Common-cause groups go into it
+  as into the crews' chain (`_crews._crew_causes`, given the members' rates),
+  and a standby group's own chain (`_standby_chain`) beside it
+  (`_any_lives.beside`, or the generators added over pairs of states);
+  `test_first_failure_groups.py` checks both against the simulation.
 - **A cold standby pair of lives or repairs that are not exponential
   copies the same rules** (`_events._StandbyGroup`: a cold spare does not
   age and is switched in as new, a repaired unit fills the empty position
