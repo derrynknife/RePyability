@@ -249,6 +249,8 @@ def test_a_part_changed_as_each_week_ends(share, resets):
         every=40.0 * share,
         resets=resets,
         discount=0.2,
+        # (To closer than what is asked of it below: 0.001 by default.)
+        npv_tolerance=1e-6,
         seed=1,
         mc_samples=200,
     )
