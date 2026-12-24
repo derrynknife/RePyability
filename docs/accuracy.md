@@ -147,6 +147,10 @@ too long to work out there:
   most problems of whole repaired systems the spread of a life is 0.45 to 1, or
   it is a mixture of such lives, of a spread up to 3. Single units, and systems
   of two or three, are drawn over the whole range.
+- **Just by a replacement age.** Units that have failed twice by an age are not
+  followed as closely as the rest within a few steps of it (a step is a
+  thousandth of a typical life, or less) and of a repair or two after it. Where
+  they may matter, `point_unavailability()` warns.
 - **Work that takes long beside the time between tasks.** For units replaced on
   set dates or on condition, and for tested ones, tasks are drawn up to one
   interval long, repairs up to three, and tests up to a thirtieth of one.

@@ -1422,6 +1422,7 @@ def unit_curve(
     ``_kept_in_service``).
     """
     from ._dead_on_arrival import live_alone
+    from ._near_an_age import ages
     from ._sure_again import again_soon
 
     unit = up_cdf, up_splits, repair_sf, repair_splits
@@ -1479,6 +1480,14 @@ def unit_curve(
     curve = followed(step, n)
     curve.until_live = live[1]["until_live"] if live is not None else None
     arguments["successors"] = False
+    if age is not None and switch is None and not (alone or as_given):
+        curve.ages = ages(
+            up_cdf,
+            age,
+            age if first is None or first.due is None else first.due,
+            (maintenance_sf, maintenance_splits),
+            (repair_sf, repair_splits) if live is None else live[0][2:],
+        )
     # The down times whose units are put into service soon after 0: its
     # repairs, and what is left of the one it starts in.
     downs = [repair_scale(repair_sf, repair_splits)]
@@ -3894,6 +3903,9 @@ class GridCurve:
         #: The curve on a finer grid, from ``start`` to its end.
         self.early: Optional["GridCurve"] = None
         self.start = 0.0
+        #: What it does close to its replacement ages, where it is followed
+        #: less closely (``_near_an_age.Ages``; None: it has none).
+        self.ages: Any = None
 
     @property
     def later(self) -> Later:
