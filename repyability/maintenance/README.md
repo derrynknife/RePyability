@@ -755,23 +755,30 @@ from now to the end of each quarter, as Reliafy would turn them.)
     at time `s` is next replaced as planned at a time `pi(s)` the policy
     fixes (the first opportunity at which it is at least the threshold),
     so cycles differ by when they start.
-  - **How it is solved:** on a grid of half the policy's own step, the
-    expected renewals at each grid time are kept by the counts so far:
-    failures, and planned replacements by kind of opportunity (their
-    prices differ). The renewals of a count pass a planned replacement to
-    the count with one more of its kind, and their failures to the count
-    with one more failure, so the counts are taken in order, none needing
-    a sweep in time: a count's failures by cell are one convolution (FFT)
-    of its renewals for each value `pi(s)` takes, cut there. Before the
-    window nothing is counted, and the renewals are followed forward in
-    time (the renewal measure). A failure in a cell renews half at each
-    end of it (the trapezoidal rule), and a renewal at a grid time takes
-    half of each neighbouring cell's `pi`, so a threshold on a grid time
-    splits it; the error falls as the step squared. Worked out again on
-    the policy's step, the largest change of a probability (plus any
-    mass left out) is `precision`. Numerical; simulated with
-    `method="simulate"` (each cycle's planned time asked of the policy,
-    as a `RepairableRBD` asks it).
+  - **How it is solved:** on a grid of the policy's own step, the parts
+    put in about each grid time are kept by the counts so far: failures,
+    and planned replacements by kind of opportunity (their prices
+    differ). Those of a count pass their planned replacements to the
+    count with one more of its kind, and their failures to the count with
+    one more failure, so the counts are taken in order, none needing a
+    sweep in time: a count's failures by cell are one convolution of the
+    parts put in for each value `pi(s)` takes, cut there. Before the
+    window nothing is counted, and the parts are followed event by event.
+    A failure in a cell puts in half a part at each end of it (the
+    trapezoidal rule), and each half keeps its side of the grid time:
+    where a shut replaces a part of any age, one put in just before it is
+    replaced at it and one put in at it or just after waits for the next,
+    and more are put in before it, where the parts are old, than after.
+    (The two sides taken together, half of each, common counts were 0.1%
+    off.) Where a part put in later in a cell is too young for the shut
+    that one put in sooner is replaced at, the cell is cut there. (A cell
+    taken whole, by its middle, put the bearing's chance of two failures
+    and four shuts in two years 0.13% off.) The step is halved until each
+    chance settles, as under the other policies, and `precision` is
+    theirs. A policy that replaces nothing by the windows' end runs the
+    part to failure. Numerical; simulated with `method="simulate"` (each
+    cycle's planned time asked of the policy, as a `RepairableRBD` asks
+    it).
   - **The answer** (the policy worked out by `optimal_calendar_policy` for
     a shut every 180 days, the next in 21, at $100, a failure at $400):
 
@@ -797,14 +804,18 @@ from now to the end of each quarter, as Reliafy would turn them.)
     outcomes are one failure and five shut replacements ($900, 26%) and
     six shut replacements alone ($600, 22%); `outcomes()` lists them by
     kind of opportunity, `{"failures": 1, "planned": {"shut": 5}, ...}`.
-    About half a second a window.
+    Under half a second a window.
   - **Checks** (`test_maintenance_calendar_spread.py`): the figures by
     hand; an exponential life (no planned replacement pays, so the policy
     never replaces: Poisson failures in every window, within the
     precision); a part due at the next shut (`S(21)` of no event, then a
-    replacement there); the method's own simulation, and a one-component
-    `RepairableRBD` on the same policy simulated by its event loop (every
-    probability within four standard errors; seeds repeat); a calendar
+    replacement there); every chance over 400 days, down to 1e-12, to
+    0.1% of itself against each part put in followed on its own; a policy
+    that replaces at every stop against replacements on the stops' dates,
+    for a life that wears out and one of which a tenth fail early; the
+    method's own simulation, and a one-component `RepairableRBD` on the
+    same policy simulated by its event loop (every probability within
+    four standard errors; seeds repeat); a calendar
     of two kinds (each outcome priced by kind, the counts by kind adding
     up to the counts); the same probabilities in hours; JSON; refusals (a
     policy with `every`, one for another life; a policy worked out by

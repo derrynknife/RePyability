@@ -40,7 +40,8 @@ plus what the chances lack of 1 or have too much.
 **A calendar policy** (a ``CalendarPolicy``: at each opportunity, replace
 the part if it is at least that time's threshold age) prices its planned
 replacements by kind of opportunity and starts each cycle at a time of
-its own: ``_window_calendar`` works it out.
+its own: ``_window_calendar`` works it out, from the policy's own step on.
+One that replaces nothing by the last window's end runs the part to failure.
 
 **On condition** (``InspectionRounds``: inspections at given times find a
 warning that comes a given time before a failure, and the part is changed
@@ -1145,7 +1146,7 @@ class _Counter:
         if plan.policy == CALENDAR:
             from repyability.maintenance._window_calendar import grid_step
 
-            self.step = grid_step(plan.calendar) / 2.0
+            self.step = grid_step(plan.calendar)
             return
         if plan.policy == BLOCK:
             every, span = math.inf, min(float(np.max(self.due.runs)), span)
@@ -1219,26 +1220,51 @@ class _Counter:
         return _Counted(P, P)
 
     def _by_calendar(self, i: int, j: int) -> _Counted:
-        """Under a calendar policy: on grids of half the policy's step and
-        of its step (``_window_calendar``)."""
-        from repyability.maintenance._window_calendar import window_counts
+        """Under a calendar policy (``_window_calendar``): from its own grid
+        on, by the vector of planned replacements of each kind."""
+        from repyability.maintenance._window_calendar import (
+            Kinds,
+            Planned,
+            window_counts,
+        )
 
         first, last = (
             (float(self.edges[e]), bool(self.due.stood[e])) for e in (i, j)
         )
-        (fine, by_vector, dropped), (coarse, _, _) = (
-            window_counts(
-                self.life, self.plan.calendar, first, last, h, self.cache
+        kinds = self.cache.setdefault("kinds", Kinds())
+        # Each vector's column, in the order they are met, and the chance
+        # that the last grid left out.
+        columns: Dict[Tuple[int, ...], int] = {}
+        dropped = [0.0]
+
+        def table(h: float) -> np.ndarray:
+            if h not in self.cache:
+                policy, span = self.plan.calendar, float(self.edges[-1])
+                self.cache[h] = Planned(policy, h, kinds, span)
+            by_vector, dropped[0] = window_counts(
+                self.life, self.cache[h], first, last
             )
-            for h in (self.step, 2 * self.step)
+            for vector in by_vector:
+                columns.setdefault(vector, len(columns))
+            rows = max(column.size for column in by_vector.values())
+            P = np.zeros((rows, len(columns)))
+            for vector, column in by_vector.items():
+                P[:, columns[vector]] = column
+            return P
+
+        (found,) = in_the_limit(
+            lambda m: [table(0.5**m * self.step)],
+            lambda m: 2.0 ** (m + 1) * last[0] > _MAX_STEPS * self.step,
         )
-        kinds = self.cache["kinds"]
-        by_kind = _ByKind(
-            tuple(kinds.names),
-            tuple(kinds.prices),
-            {kinds.full(v): c for v, c in by_vector.items()},
-        )
-        return _Counted(fine, coarse, dropped, by_kind)
+        by_vector = {kinds.full(v): found.P[:, c] for v, c in columns.items()}
+        # ``P[i, j]``, of ``j`` planned replacements of any kind.
+        planned = np.array([sum(v) for v in columns])
+        fine, coarse = np.zeros((2, len(found.P), 1 + int(planned.max())))
+        for c, number in enumerate(planned):
+            fine[:, number] += found.P[:, c]
+            coarse[:, number] += found.coarse[:, c]
+        by_kind = _ByKind(tuple(kinds.names), tuple(kinds.prices), by_vector)
+        return _Counted(fine, coarse, dropped[0], by_kind, found.unsure)
 
 
 def windows(edges, whole: bool) -> list:
@@ -1289,13 +1315,32 @@ def _counted(
 
         yield from counted_serviced(part, plans, edges, whole)
         return
+    idle = plans[0].policy == CALENDAR and not _replaces(plans, edges)
+    if idle:
+        plans = [plan._replace(policy=RUN_TO_FAILURE) for plan in plans]
     cache: dict = {}
     counters = [_Counter(part, plan, edges, cache) for plan in plans]
     step = min(counter.step for counter in counters)
     for counter in counters:
         counter.step = step
     for i, j in windows(range(len(edges)), whole):
-        yield [counter(i, j) for counter in counters]
+        found = [counter(i, j) for counter in counters]
+        if idle:  # (No planned replacement of any kind.)
+            found = [
+                c._replace(by_kind=_ByKind((), (), {(): c.P[:, 0]}))
+                for c in found
+            ]
+        yield found
+
+
+def _replaces(plans: List[_Plan], edges: np.ndarray) -> bool:
+    """Whether a calendar policy replaces a part on any of ``plans`` in the
+    windows between ``edges``: where it does not, it runs them to failure."""
+    from repyability.maintenance._window_calendar import replaces
+
+    stood = plans[0].stood
+    last = float(edges[-1]), stood is not None and bool(stood[-1])
+    return any(replaces(plan.calendar, plan.age, last) for plan in plans)
 
 
 def histories(part, plan: _Plan, edges, n: int, seed, whole: bool):
