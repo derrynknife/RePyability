@@ -1123,8 +1123,7 @@ class MarkovModel(MarkovChain):
         )
         over_time = AnalysisRoute(
             routes.EXACT,
-            "The chain's matrix exponential, by doubling the time (to "
-            "about 1e-13 of each value).",
+            "The chain's matrix exponential, by doubling the time.",
         )
         first = AnalysisRoute(
             routes.EXACT,

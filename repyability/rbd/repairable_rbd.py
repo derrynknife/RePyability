@@ -2051,8 +2051,7 @@ class RepairableRBD(RBD):
         the probability of ``n`` or more by the horizon is that of their
         sum falling before it (a replacement at the horizon itself falls
         after it, as in the simulation). ``method="exact"`` works that out
-        on a grid, to about 1e-6 (each probability to about 1e-4 of itself
-        where nothing takes time), for components with corrective repair
+        on a grid, for components with corrective repair
         alone or under age replacement. Under block replacement, a unit's
         next replacement is at its failure or at the next block time,
         whichever comes first (a unit down then skips it), counted block
@@ -2272,11 +2271,11 @@ class RepairableRBD(RBD):
         in the runs instead: 200 runs of about 500 demands each, from new, at
         stocks 0, 1, ... until the fill rate and the time out of stock over
         them meet the targets (seeded, by default by 1, so the same at every
-        call), its values right to about 0.01. The result says so
+        call), its values estimates. The result says so
         (``method="simulated"`` and its ``reason``) and so does a warning,
         with the values at every stock tried (``simulated``).
 
-        The counts are worked out on a grid, to about 1e-6, for components
+        The counts are worked out on a grid, for components
         with corrective repair alone or under age replacement; and on its
         tests, for a component with hidden failures (from a random time,
         the next replacement is ``j`` tests on with probability ``P(C >=
@@ -2292,15 +2291,15 @@ class RepairableRBD(RBD):
         depends on where in the interval it starts: it is averaged over
         that, uniform on ``[0, T)`` from a random time, and as the
         replacements fall from a replacement (a failure, at the renewal
-        density, or a block replacement), on a grid of the interval, to
-        about 1e-6. With repairs or block replacements that take time, a
+        density, or a block replacement), on a grid of the interval.
+        With repairs or block replacements that take time, a
         unit down at a block time is not replaced there, and an interval
         need not start new: the demand is counted from a typical
         replacement in the long run, a failure at each phase of the
         interval or a block replacement, each followed block interval by
         block interval, the replacements before one as those after it,
         and from a random time by Campbell's formula; on grids of the
-        interval, extrapolated, to about 1e-6. A unit dead on arrival
+        interval, extrapolated. A unit dead on arrival
         fails as it is put in: with repairs and block replacements in no
         time, each replacement brings a geometric number more at its
         instant, which the lasting units' count is compounded with
@@ -4487,8 +4486,8 @@ class RepairableRBD(RBD):
         - **exponential lives and repairs** (or instant repairs), with any
           number of ``repair_crews``: the Markov chain of the components'
           states, with the states the system is down in made absorbing,
-          followed by uniformization, or by doubling the time (to about
-          1e-13). A failure repaired at once is the system's first where
+          followed by uniformization, or by doubling the time.
+          A failure repaired at once is the system's first where
           the system is down for that instant;
         - **any other lives and repairs** (Weibull, gamma, lognormal, a
           fitted model: anything with a distribution function), in the
@@ -4724,9 +4723,8 @@ class RepairableRBD(RBD):
         time), it can be down without having failed, so the upper bound
         is 1 (``planned_outages`` says so).
 
-        Each bound is as accurate as the values it comes from (the
-        expected failures to about 1e-7, the unavailability to about
-        4e-7). Where the first failure is exact, it lies within them.
+        Each bound is as accurate as the values it comes from. Where the
+        first failure is exact, it lies within them.
 
         Parameters
         ----------
@@ -4844,7 +4842,7 @@ class RepairableRBD(RBD):
         for a crew and the components are not independent: the system's
         point availability is then that of the crews' Markov chain (see
         ``mean_availability``), followed over time from its state at 0 by
-        uniformization, to about 1e-13; a nested RBD, which has crews of
+        uniformization; a nested RBD, which has crews of
         its own, enters through its own point availability. A standby
         group's comes from its units' chain in the same way, and a
         common-cause group's members' joint states from theirs (see
@@ -5137,7 +5135,7 @@ class RepairableRBD(RBD):
         replacement, a test, a down time from a known instant) and are at
         most a few steps of the finest grid the curves are worked out on,
         each halved until the quadrature on it agrees with that on its
-        halves, to about 1e-8: it takes little longer than the point
+        halves: it takes little longer than the point
         availability. That runs up to the time when the curves have all
         settled at their long-run values (or into repeating with their
         inspections and block replacements); past it, the integral is
@@ -5310,7 +5308,7 @@ class RepairableRBD(RBD):
         time-dependent form of the Birnbaum/Vesely formula, whose long-run
         rate is ``system_failure_frequency``. Each ``M_i`` follows from the
         component's renewal equation, solved on the same grid as its point
-        availability (see ``point_availability``), to about 1e-7; the
+        availability (see ``point_availability``); the
         integral is summed over the pieces ``mission_availability``
         integrates over, on each with the importance taken as the cubic
         through its values at the quadrature points, and extended exactly
@@ -5325,7 +5323,7 @@ class RepairableRBD(RBD):
         independent: the rate of system failures is then that of the crews'
         Markov chain in each of its states (a component up failing at its
         rate where it is critical), integrated over the chain's states over
-        time by uniformization, to about 1e-13 (see ``point_availability``).
+        time by uniformization (see ``point_availability``).
         A nested RBD, whose crews are its own, comes in beside them at its
         own rate of failing.
 
@@ -5408,7 +5406,7 @@ class RepairableRBD(RBD):
         mission_unavailability(t)``. Each component's failures, corrective
         and preventive actions and tests follow from its renewal equation,
         solved on the grid of its point availability (see
-        ``point_availability``), to about 1e-7, and its down time is the
+        ``point_availability``), and its down time is the
         integral of its unavailability. The maintenance due at exact times
         (at a replacement age, at block times) is counted exactly, and
         maintenance of several components due at the same time takes the
@@ -5780,8 +5778,8 @@ class RepairableRBD(RBD):
         ``integral from 0 to t of exp(-r s) dC(s)``, ``C`` the expected
         cost from new, worked out by parts, ``exp(-r t) C(t) + r *
         integral from 0 to t of exp(-r s) C(s) ds``, the integral by
-        Gauss-Kronrod quadrature on pieces halved until the total is
-        within 1e-8 of itself. It is the exact form of ``total_cost``'s
+        Gauss-Kronrod quadrature on pieces halved until the total has
+        settled. It is the exact form of ``total_cost``'s
         discounted value, which spends the long-run rate from the start:
         the early years, which count most, are those that differ from it.
         The acquisition cost, at the start, is not discounted.
@@ -9196,7 +9194,7 @@ class RepairableRBD(RBD):
         failures of an alternating renewal process of lives and repairs
         within an interval, and what a repair still going on at a block time
         carries into the next: they are computed numerically, with an error
-        falling as the square of the grid step (about 1e-6 or less). With
+        falling as the square of the grid step. With
         instant repair and replacement the unit is always up, and it fails
         ``M(T)`` times per interval, ``M`` the renewal function of its
         lives.
@@ -11895,8 +11893,7 @@ class RepairableRBD(RBD):
         the system's rate. A component's ``dA_i/dt`` is the rate of change
         of its point availability (see ``point_availability``), by
         differences on the grid that is worked out on, so the rates are
-        numerical: to about ``1e-5`` of their size, less at 0 where a
-        life's density is not smooth there. The down times kept off the
+        numerical. The down times kept off the
         grid (a repair or maintenance that starts at a known time) are
         differentiated on their own scale, however short, so the
         rates just after a scheduled event are as close.

@@ -655,12 +655,12 @@ def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
     so nothing is taken as a difference (from new, the length is
     ``G(0)`` itself)."""
     from repyability.maintenance._options import REACH, _discounted_length
-    from repyability.non_repairable import _from
+    from repyability.non_repairable import _works_at
 
     reach = REACH / rate
     out = np.zeros(np.size(ages))
     for i, b in enumerate(np.ravel(ages)):
-        alive, _ = _from(part, float(b))
+        alive = _works_at(part, float(b))
         if alive > 0.0:
             out[i] = alive * _discounted_length(part, float(b), reach, rate)
     return out
@@ -674,11 +674,11 @@ def run_to_failure_beyond(
     unit of operating time, and how far it may be from the true one:
     ``(value, error)``. ``duty`` is when the running falls (evenly
     without it)."""
-    from repyability.non_repairable import _from
+    from repyability.non_repairable import _works_at
     from repyability.rbd._model_utils import failure_time_scale, model_mean
 
     cu = float(part.cu)
-    R_age, _ = _from(part, age)
+    R_age = _works_at(part, age)
 
     def summed(n: int) -> float:
         u = np.linspace(0.0, end, n + 1)
