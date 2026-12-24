@@ -2051,7 +2051,8 @@ class RepairableRBD(RBD):
         the probability of ``n`` or more by the horizon is that of their
         sum falling before it (a replacement at the horizon itself falls
         after it, as in the simulation). ``method="exact"`` works that out
-        on a grid, to about 1e-6, for components with corrective repair
+        on a grid, to about 1e-6 (each probability to about 1e-4 of itself
+        where nothing takes time), for components with corrective repair
         alone or under age replacement. Under block replacement, a unit's
         next replacement is at its failure or at the next block time,
         whichever comes first (a unit down then skips it), counted block
@@ -2255,21 +2256,24 @@ class RepairableRBD(RBD):
         such unit meets ``1 / (1 + lambda L)`` of demands, not
         ``exp(-lambda L)``. Otherwise (repairs that take time, wear-out lives,
         schedules, tests, rates that differ within a part) it is an
-        approximation: within the shelf simulation's error where the lead
-        time is short of a life, and in every case checked short of the
-        simulated fill rate (on the side of holding more), by little for a
-        constant rate with repairs that take time but by much for wear-out
-        lives with a lead time of several lives and common stock-outs,
-        whose demands the waits put in step with the orders' arrivals (a
-        fill rate of 0.02 where the shelf meets 0.30). **So where each unit's
-        demand in a lead time is one or more on average** (a lead time of a
-        life or more), its lives are not at a constant rate (wear-out), and
-        stock-outs are common at the margin (one spare fewer leaves the shelf
-        empty a tenth of the time or more), the stock is found with the shelf
+        approximation, and says so with a warning: close where stock-outs
+        are rare, and several percent off where they are common. For
+        wear-out lives it is short of the shelf's fill rate (on the side of
+        holding more), by much with a lead time of several lives, whose
+        demands the waits put in step with the orders' arrivals (0.02 where
+        the shelf meets 0.30); for lives that fail early it can be past it
+        (0.70 where the shelf meets 0.67). ``method="simulate"``, over a
+        horizon of many lead times, runs the shelf itself. **So where each
+        unit's demand in a lead time is one or more on average** (a lead
+        time of a life or more), its lives are not at a constant rate
+        (wear-out), and stock-outs are common at the margin (one spare
+        fewer leaves the shelf empty a tenth of the time or more), the
+        stock is found with the shelf
         in the runs instead: 200 runs of about 500 demands each, from new, at
         stocks 0, 1, ... until the fill rate and the time out of stock over
         them meet the targets (seeded, by default by 1, so the same at every
-        call). The result says so (``method="simulated"`` and its ``reason``),
+        call), its values right to about 0.01. The result says so
+        (``method="simulated"`` and its ``reason``) and so does a warning,
         with the values at every stock tried (``simulated``).
 
         The counts are worked out on a grid, to about 1e-6, for components

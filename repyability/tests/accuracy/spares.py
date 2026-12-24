@@ -34,6 +34,7 @@ from repyability.tests.accuracy.lives import (
     integral,
 )
 from repyability.tests.accuracy.repairable import a_time
+from repyability.tests.accuracy.shared import Asked, on_order_of
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
@@ -384,7 +385,7 @@ def on_order(rng):
     others = a_fleet_of(fleet - 1, ever) if fleet > 1 else np.ones(1)
     rbd = in_series({"unit": unit.spec(1.0)})
     # (With stock-outs this rare, none of it is simulated.)
-    ask = functools.cache(
+    ask = on_order_of(
         lambda: rbd.spares_stock(lead, stockout_probability=1e-4, fleet=fleet)[
             "unit"
         ]
@@ -446,18 +447,17 @@ def one_spare_for_one_unit(rng):
     lead = mean * float(10 ** rng.uniform(-2, 0.3))
     met, empty = one_spare_for(life, lead)
     rbd = in_series({"unit": swapped(life.model())})
-    ask = functools.cache(
-        lambda: rbd.spares_stock(lead, fill_rate=0.5)["unit"]
-    )
+    # (An approximation but at a constant rate, which it warns of.)
+    ask = Asked(lambda: rbd.spares_stock(lead, fill_rate=0.5)["unit"])
     said = "RepairableRBD.spares_stock "
     yield Answer(
         said + "fill_rate_for one unit's one spare",
-        lambda: ask().fill_rate_for(1),
+        ask.of(lambda stock: stock.fill_rate_for(1)),
         met,
     )
     yield Answer(
         said + "stockout_probability_for one unit's one spare",
-        lambda: ask().stockout_probability_for(1),
+        ask.of(lambda stock: stock.stockout_probability_for(1)),
         empty,
     )
 

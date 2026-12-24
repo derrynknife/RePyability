@@ -494,7 +494,7 @@ def test_a_failure_rate_that_no_state_changes_is_a_constant_one():
         demand[:18], stats.poisson.pmf(n, 2.0), rtol=1e-6
     )
     long = alone(quick).spares_stock(300.0, fill_rate=0.9)["a"]
-    assert long.method == "approximate" and long.reason is None
+    assert long.method == "approximate" and "simulated" in long.reason
 
 
 def test_its_spares_on_one_shelf_with_another_s_and_in_a_sub_system():
