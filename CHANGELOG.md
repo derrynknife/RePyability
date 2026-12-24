@@ -637,6 +637,16 @@ release between minors that only adds (0.19.1).
   right first.
 - A repairable `MarkovComponent` can be a link or a node of a `Network`, down
   in its failed states and restored by its own transitions.
+- **Hidden failures of units some of which are dead on arrival or never
+  fail.** A tested component (`"inspection"`) whose life has a share dead on
+  arrival (`f0`) or a share that never fails (`lfp_p` below 1), or is a
+  `MixtureModel`, has its long-run values, its values over time and its
+  `spares_demand` worked out, whatever its tests and its repairs take. Where
+  they take time, and for a share that never fails, they were refused. A unit
+  that is upgraded, or whose life has a hazard ratio, is refused still.
+- The failures, replacements and costs of a part whose life is a
+  `StandbyModel` are counted over windows (`counts_by_window`,
+  `cost_by_window`, `cost_distribution`), which they were refused.
 
 ### Changed
 
@@ -802,6 +812,9 @@ release between minors that only adds (0.19.1).
   of its own (a `DegradingNode`, a `MarkovComponent` with a `capacity`, a
   diagram with capacities), carries what its model says; it was taken to
   carry any amount. `capacity={link: inf}` gives it no limit.
+- A network with a node's capacity, or with an element at several levels, is
+  saved as version 2 of its form, so that an earlier release refuses it
+  rather than reading it without them.
 
 ### Fixed
 
@@ -1608,9 +1621,6 @@ release between minors that only adds (0.19.1).
 - `state="stationary"` raised an `AttributeError` for a part with tests, whose
   repairs take no time, that an upgrade leaves in service. It gives the
   values.
-- `expected_events` and what rests on it left out a replacement that takes no
-  time and is due now (`since_scheduled` the whole interval, or `due_in=0`)
-  on a duty plan that starts with no duty, which the simulation did.
 - **A review on the day of a planned replacement.** `plan_vs_actual` took the
   state on the day a block replacement (or an inspection on condition) falls
   due as the state just after it, so that replacement was in neither the money
@@ -1729,6 +1739,85 @@ release between minors that only adds (0.19.1).
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
   link works.
+- **A life or a time that its model lets end before 0** (a negative offset, a
+  Normal) is read one way everywhere: a unit is dead on arrival with the
+  chance that the model gives it there, and a repair or a task takes no time.
+  Draws, a unit's mean life and long-run values averaged in the time below 0,
+  and the survival function did not: for `Weibull(1000, 2)` from -300 with a
+  mean repair of 10, the long-run unavailability was 0.01677 for 0.01653. The
+  exact values of block replacement, of replacement on condition and of hidden
+  failures refuse such a life, unless hardly any of its units would fail
+  before 0.
+- **A block task in no time done twice on one date.** A planned replacement
+  every 247.47301339000353 hours that takes no time was simulated, and paid
+  for, seven times by 6.5 intervals: at one of its dates the next came to the
+  same instant, by the last digit. It is done once on each date, at the
+  offset and a whole number of intervals.
+- **Bounds on the first failure of a system with units dead on arrival.**
+  `first_failure_bounds` and `mean_time_to_first_failure_bound` counted a
+  system that starts dead twice, as down at the start and as a failure there.
+  Two units in line, each dead on arrival 1 time in 4, were given a lower
+  bound of 0.125 on the chance of no failure just after the start, which is
+  0.5625, and one of 1.2 h on the mean time to the first, now 27.5 h; at 3
+  times in 10 the first was 0, and the second raised `OverflowError`. A
+  planned stop due at the start was taken for a failure, so that the lower
+  bound was 0 from then on. And at the start itself, a unit dead on arrival
+  and mended in no time was given a lower bound of 1.
+- **A part that cannot fail in its first inspections never failed.** A life
+  with an offset (`gamma`) of several inspection intervals, replaced on
+  condition, or once `older_than` an age at a shutdown, and started from a
+  state or first inspected sooner than an interval from the start, was taken
+  to have settled before it could fail: guaranteed for 1,000 hours and lasting
+  900 more on average, inspected every 100 and half an hour old, it had 0
+  failures and no downtime by 1,999 hours, with no warning, where 0.671
+  failures are right.
+- **Very small expected numbers of replacements** on condition, or once old
+  enough at a shutdown, were given as 0: 0 for 9.49e-13 by 30,000 hours, for a
+  part of which one unit in 1e12 gets to the age of its replacement, inspected
+  every 500.
+- **Tested units whose rate of failing has no bound as they start** (a gamma
+  or a Weibull shape well below 1) lost some of the failures of their first
+  moments. A unit of gamma shape 1/9 and a mean life of 1,000 h, tested every
+  500, fails 7.110e-4 times an hour in the long run, not 7.047e-4; and two
+  tested in turn were given a rate of 9.4e290 an hour for 5.53e-4.
+- **How often a cold standby pair with one repair crew fails in the long run**
+  was too low where the units' lives have an offset and then fail without
+  bound: 1.212e-6 an hour for 1.253e-6, for lives of 300 h and then
+  `Weibull(200, 0.6)`, mended in 50 h.
+- **A mission's block that is guaranteed past its life.** Exposed after a
+  phase that guarantees it, a block so old that next to none would be left
+  failed with a chance of 0 in `unreliability` and the phases' chances, where
+  `reliability` was right: 300 h into `Weibull(100, 4)`, an hour's chance of
+  failing was 0 for 0.662.
+- B-lives and the times to a reliability (`bx_life`, `time_to_reliability`,
+  `remaining_life`, `qf` and their uncertainties) of a diagram, a fault tree,
+  a network and a mission are found from the chance of having failed where
+  that is the smaller, and are the first time at which the level is reached:
+  - very small shares lost their digits: a unit of Weibull scale 1,000 h and
+    shape 1.5 reaches 1e-12 percent failed at 4.6416e-7 h, which was given as
+    4.6394e-7 (a mission's as 4.6369e-7);
+  - in a fault tree or a network whose lives are read off records
+    (`surpyval.KaplanMeier`), which fall in steps, a time could be given past
+    the step, or the next one: of ten units that failed at 1, 2, ... 10 h, 10%
+    have failed by 1 h (given as 1.5) and 90% by 9 h (given as 10);
+  - a level at which the reliability stays was refused: where half of the
+    units fail between 10 h and 20 h and the rest never do, half have failed
+    by 20 h;
+  - and `qf` of a diagram exactly half of whose units are dead on arrival
+    raised a `ValueError` ("math domain error").
+
+  `x` of `bx_life` keeps all of its digits, however small; a target of
+  `1 - x / 100` is rounded before RePyability is given it. Several shares at
+  once are found together, some five times quicker than one by one.
+- **A planned replacement at the very end of a plan.** `plan_vs_actual`
+  could count one in the rest of a plan that has it outside: reckoned from
+  the day of the review, its date came to just before the plan's end, by its
+  last digits. A part replaced every month (1/12 of a year) for 100, in a
+  plan of one year reviewed at 0.35 of it, was given 8 replacements to come,
+  not 7. The rest now has such a date on the side of the end that the plan
+  has it on.
+- `Recurrence.to_rrule()` of a rule of given dates with a `season` wrote the
+  dates out of the season too.
 
 ## [0.22] - 2026-12-23
 
