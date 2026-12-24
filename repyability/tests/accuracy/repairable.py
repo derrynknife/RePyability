@@ -486,6 +486,86 @@ def units_put_in_until_one_works(rng):
     yield from compared(system, times, long_run=how != 1)
 
 
+def a_model(rng, mean, spread, **shares):
+    """A life or a repair of a kind drawn, and its chances but for the
+    ``shares`` of units dead on arrival or that never fail."""
+    kind = rng.choice(["Weibull", "LogNormal", "Gamma", "Exponential"])
+    params = [1.0 / mean]
+    if kind == "Weibull":
+        shape = min(max(1.0 / spread, 0.45), 6.0)
+        params = [mean / math.gamma(1.0 + 1.0 / shape), shape]
+    elif kind == "LogNormal":
+        params = [math.log(mean) - 0.5 * spread**2, spread]
+    elif kind == "Gamma":
+        params = [max(spread, 0.2) ** -2, max(spread, 0.2) ** -2 / mean]
+    model = getattr(surv, kind).from_params
+    return model(params, **shares), model(params)
+
+
+@drawn("what has happened once by then: all but nothing has twice")
+def units_in_their_first_moments(rng):
+    """A unit asked about so soon after it is new that hardly any live one
+    has failed, and hardly any repair is over, however soon that is."""
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    dead, ever = 0.0, 1.0
+    if rng.random() < 0.7:
+        dead = within(rng, "share dead on arrival")
+    if rng.random() < 0.3:
+        ever -= within(rng, "share that never fails")
+    ever = max(ever, dead)
+    shares = {"f0": dead, "lfp_p": ever}
+    life, lasts = a_model(rng, mean, rng.uniform(0.1, 2.0), **shares)
+    takes = mean * within(rng, TAKES)
+    repair, over = a_model(rng, takes, rng.uniform(0.1, 3.0))
+    soon = min(float(lasts.qf(1e-6)), float(over.qf(1e-6)))
+    how = rng.choice(["varies", "fixed", "instant"], p=[0.7, 0.15, 0.15])
+    if how == "fixed":
+        repair = surv.ExactEventTime.from_params([takes])
+        soon = min(float(lasts.qf(1e-6)), 0.9 * takes)
+    elif how == "instant":
+        repair = "instant"
+        soon = float(lasts.qf(1e-6))
+    spec = {"reliability": life, "repairability": repair}
+    if rng.random() < 0.3:
+        every = mean * rng.uniform(0.1, 3.0)
+        spec["preventive"] = {"policy": "age", "interval": every}
+        soon = min(soon, 0.5 * every)
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    times = soon * 10.0 ** -rng.uniform(0.0, 12.0, 4)
+
+    def failed(t):
+        """The chance that a live unit put in at 0 has failed."""
+        return (ever - dead) * np.asarray(lasts.ff(t), dtype=float)
+
+    failures, down = dead + failed(times), dead + failed(times)
+    # (The time of its failure, a square, and what is left of the window.)
+    x, w = np.polynomial.legendre.leggauss(100)
+    x, w = 0.5 * (1.0 + x), 0.5 * w
+    at = np.outer(times, x**2)
+    downtime = times * (dead + failed(at) @ (2.0 * x * w))
+    if how == "instant":
+        # One after another is put in until one works.
+        down = downtime = 0.0 * times
+        failures = (dead + failed(times) / (1.0 - dead)) / (1.0 - dead)
+    asked = [functools.partial(rbd.expected_events, float(t)) for t in times]
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: [rbd.point_unavailability(float(t)) for t in times],
+        down,
+    )
+    yield Answer(
+        "RepairableRBD.expected_events node_failures",
+        lambda: [ask().node_failures["a"] for ask in asked],
+        failures,
+    )
+    yield Answer(
+        "RepairableRBD.expected_events node_downtime",
+        lambda: [ask().node_downtime["a"] for ask in asked],
+        downtime,
+        whole=times,
+    )
+
+
 @drawn(HOW)
 def units_rarely_inspected(rng):
     """Units replaced on condition, inspected no more than once in one to ten

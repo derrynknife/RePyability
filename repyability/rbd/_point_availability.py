@@ -1853,12 +1853,15 @@ def _grid_curve(
         stop, bent = int(np.rint(due / step)), None
         if 0 < stop < n and abs(stop * step - due) <= 1e-9 * step:
             # Its failures stop at its age, on a point of the grid: the
-            # repairs then under way are kept apart.
+            # repairs then under way are kept apart (those of failures since
+            # a grid's length before, at most: at one rate for as long as a
+            # far longer repair lasts, there would be far more of them than
+            # there are, and those would be lost in their rounding).
             bent = Stopped(
                 stop * step,
                 (mass1[stop - 1] + slopes1[stop - 1]) / step,
                 2.0 * slopes1[stop - 1] / step**2,
-                Remaining(repair_sf, repair_splits),
+                Remaining(repair_sf, np.minimum(repair_splits, t[-1])),
             )
         return GridCurve(
             step,
@@ -2403,16 +2406,29 @@ def nearest(times: np.ndarray, x: np.ndarray) -> np.ndarray:
     return np.searchsorted(0.5 * (times[:-1] + times[1:]), x)
 
 
+def _among(since: np.ndarray, own, x: np.ndarray, at) -> np.ndarray:
+    """``since``, the times ``x`` on another clock but for rounding: before,
+    at or after each of the times ``own`` there, in order, as ``x`` are
+    before, at or after ``at``, the same times on theirs. (At several that
+    are one time on theirs, they are at the last.)"""
+    after = np.searchsorted(at, x, side="right")
+    for near in (np.maximum(after - 1, 0), np.minimum(after, len(at) - 1)):
+        since = _beside(since, own[near], x, at[near])
+    return since
+
+
 def since_start(x: np.ndarray, start, lengths) -> np.ndarray:
-    """How long after ``start`` each time ``x`` is: before, at or after each
-    of ``lengths`` (in order) as ``x`` is before, at or after ``start`` and
-    that length together (the difference, rounded, may not be)."""
+    """How long after ``start`` (one time, or with one length one for each)
+    each time ``x`` is: before, at or after each of ``lengths`` (in order) as
+    ``x`` is before, at or after ``start`` and that length together (the
+    difference, rounded, may not be)."""
     since = np.asarray(x - start, dtype=float)
     lengths = np.asarray(lengths, dtype=float)
-    if not lengths.size:
-        return since
-    own = lengths[nearest(lengths, since)]
-    return _beside(since, own, x, start + own)
+    if lengths.size > 1:
+        return _among(since, lengths, x, start + lengths)
+    for own in lengths:
+        since = _beside(since, own, x, start + own)
+    return since
 
 
 def _nearest_block(
@@ -2471,9 +2487,10 @@ class _Passing:
         # Of units that come in a cell, how many have left by the ends of
         # the cell a lag later, and on average over it: the survival
         # function's moments over the cell of lags before that one (nothing
-        # is over before it starts) and over it.
-        p0, p1, p2 = np.column_stack([[1.0, 0.5, 1.0 / 3.0], moments[:, :-1]])
-        c0, c1, c2 = moments
+        # is over before it starts) and over it. (Those that come late in a
+        # cell leave up to one cell more later than the time is long.)
+        over = np.column_stack([[1.0, 0.5, 1.0 / 3.0], moments, np.zeros(3)])
+        (p0, p1, p2), (c0, c1, c2) = over[:, :-1], over[:, 1:]
         tilt = (p0 - 2.0 * p1) - (c0 - 2.0 * c1)
         self._kernels = np.array(
             [
@@ -6495,10 +6512,12 @@ class BackCurve(StartedBlockCurve):
         each of the new unit's ``exact_times`` as ``x`` is."""
         since = np.asarray(x - self.shift, dtype=float)
         own = self.tail.exact_times
-        if not own.size:
-            return since
-        own = own[nearest(own, since)]
-        return _beside(since, own, x, self._here(own))
+        return _among(since, own, x, self._here(own)) if own.size else since
+
+    @property
+    def later(self) -> Later:
+        """The new unit's (see ``GridCurve.later``)."""
+        return self.tail.later
 
     def first_since(self, since: float, end: float) -> list:
         """When the first unit from the time ``since`` on is put in (see

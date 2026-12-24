@@ -195,10 +195,9 @@ class Uniformized:
                 break
             if steps > budget:
                 raise NotImplementedError(
-                    "its rates are too far apart: following it from its "
-                    f"state at 0 until it settles takes more than {steps:,} "
-                    f"steps of its uniformized chain, at a rate of "
-                    f"{self.rate:.3g}"
+                    "its rates are too far apart for a chain of "
+                    f"{size:,} states: following it from its state at 0 "
+                    f"until it settles takes more than {steps:,} steps"
                 )
             # Keep it a distribution, against rounding over many steps.
             v = np.maximum(v, 0.0)

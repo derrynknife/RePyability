@@ -18,11 +18,13 @@ import scipy.stats as st
 import surpyval as surv
 from scipy.integrate import quad
 from scipy.linalg import expm
+from scipy.special import comb
 from scipy.special import gamma as gamma_function
 
 import repyability.rbd._point_availability as point_availability
 from repyability import DegradingNode, NodeState, RepairableRBD, StandbyModel
 from repyability.rbd import _curves
+from repyability.rbd._point_availability import since_start
 from repyability.tests.test_performance_equivalence import (
     instrument_air,
     repairable_rbds,
@@ -825,6 +827,87 @@ def test_later_maintenance_from_its_start(shape, rate):
             rtol=1e-6,
             atol=1e-15,
         )
+
+
+def test_later_maintenance_that_ends_abruptly():
+    # As above, in times uniform over [0, 2], whose sums' distribution is
+    # Irwin and Hall's. A time that is as likely to be at its longest as at
+    # any other is over up to a cell after that for the units that come late
+    # in a cell, without which 0.4% of them were lost each time.
+    def over(n, s):
+        """The chance that ``n`` such times come to ``s`` or less."""
+        x, k = np.clip(0.5 * s, 0.0, n)[:, None], np.arange(n + 1)
+        terms = (-1.0) ** k * comb(n, k) * np.maximum(x - k, 0.0) ** n
+        return terms.sum(axis=1) / math.factorial(n)
+
+    uniform = surv.Uniform.from_params([0.0, 2.0])
+    rbd = alone(unit(FIXED([20.0]), E([1.0]), preventive=age(10.0, uniform)))
+    after = np.array([0.1, 0.7, 1.3, 1.9, 2.5, 4.1, 5.9])
+    for n in (2, 3, 6):
+        down = np.zeros(len(after))
+        for m in range(1, n + 1):
+            since = 10.0 * (n - m) + after
+            before = over(m - 1, since) if m > 1 else 1.0
+            down += before - over(m, since)
+        np.testing.assert_allclose(
+            rbd.point_unavailability(10.0 * n + after), down, atol=1e-8
+        )
+
+
+@pytest.mark.parametrize("rate", [235.8, 23.58, 2.358])
+def test_maintenance_far_shorter_than_the_repair_at_first(rate):
+    # A unit under repair at 0, for an exponential time, and never failing
+    # before it is replaced, at an age of 500, in a gamma time: the n-th
+    # replacement starts once the repair, n ages and n - 1 of those times are
+    # over. The grid that follows the repair is wider than a time of a
+    # hundredth of an hour, which lost 8% of the units at each replacement.
+    mu, x = 0.0115, np.array([600.0, 1100.0, 1700.0, 2600.0])
+    rbd = alone(
+        unit(FIXED([1000.0]), E([mu]), preventive=age(500.0, GAMMA([2, rate])))
+    )
+    started = np.zeros(len(x))
+    for n in range(1, 6):
+        since, k = np.maximum(x - 500.0 * n, 0.0), 2 * (n - 1)
+        if n == 1:
+            started += -np.expm1(-mu * since)
+            continue
+        started += st.gamma.cdf(since, k, scale=1.0 / rate)
+        started -= (
+            (rate / (rate - mu)) ** k
+            * np.exp(-mu * since)
+            * st.gamma.cdf(since, k, scale=1.0 / (rate - mu))
+        )
+    state = {"c": NodeState(alive=False)}
+    given = [
+        rbd.expected_events(end, state=state).node_preventive["c"] for end in x
+    ]
+    np.testing.assert_allclose(given, started, rtol=1e-7)
+
+
+def test_the_instant_that_two_dates_a_rounding_apart_are():
+    # 518 is 45 after 473, and so is a date a rounding before 45: what
+    # happens at either has happened by then, whichever is the nearer.
+    a, b = np.nextafter(45.0, 0.0), 45.0
+    given = since_start(np.array([517.0, 518.0, 519.0]), 473.0, [a, b])
+    np.testing.assert_array_equal(given, [44.0, 45.0, 46.0])
+    # A unit upgraded at 473 as it is replaced, in 45 hours, is back at 518,
+    # and so is one whose replacement was under way: neither is down then.
+    rbd = alone(
+        unit(
+            W([1000.0, 4.257], f0=0.4),
+            FIXED([4.0]),
+            preventive=age(428.0, FIXED([45.0])),
+            upgrade={
+                "at": 473.0,
+                "reliability": W([1500.0, 1.45]),
+                "replace_in_service": True,
+            },
+        )
+    )
+    just_after = 518.0 * (1.0 + 1e-9)
+    at, after = rbd.point_unavailability([518.0, just_after])
+    np.testing.assert_allclose(at, after, rtol=1e-6)
+    assert at < 1e-3
 
 
 # -- Arguments ----------------------------------------------------------------

@@ -128,9 +128,11 @@ The [guide](guide/index.md) gives the rules of each kind of model.
 
 ## How it is checked
 
-The check is part of the package, so you can run it yourself:
+The check is part of the package, so you can run it yourself. (Some of the
+right answers are worked out with mpmath, which the `dev` extra installs.)
 
 ```bash
+pip install "repyability[dev]"
 python -m repyability.tests.accuracy
 ```
 

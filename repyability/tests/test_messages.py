@@ -327,15 +327,25 @@ def test_numpy_integers_are_seeds():
 # -- the stock with repair crews ----------------------------------------------
 
 
-def test_the_stock_with_crews_says_it_has_no_simulation():
+def test_the_stock_with_crews_says_how_to_choose_it():
     lives = {"reliability": E([0.01]), "repairability": E([0.5])}
     rbd = RepairableRBD(PAIR, {"a": lives, "b": lives}, repair_crews=1)
     with pytest.raises(NotImplementedError) as caught:
         rbd.spares_stock(100.0, fill_rate=0.9)
     message = str(caught.value)
-    assert "no simulation to fall back on" in message
+    assert "spares_stock(method='simulate', horizon=...)" in message
     assert "repair_crews=None" in message
     assert rbd.analysis_routes()["spares_stock"].reason == message
+    # And as it says.
+    simulated = rbd.spares_stock(
+        100.0,
+        fill_rate=0.9,
+        method="simulate",
+        horizon=1000.0,
+        mc_samples=200,
+        seed=1,
+    )
+    assert simulated["a"].method == "simulate"
 
 
 # -- apostrophes --------------------------------------------------------------

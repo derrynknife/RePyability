@@ -3,11 +3,13 @@ the accuracy standard (see ``docs/accuracy.md``).
 
 It runs every fixed problem, and the drawn ones for ``--drawn`` seeds from
 ``--seed`` on, and prints how far off each result was at its worst. It
-ends with an error if any result misses the standard, each miss with the
-problem and seed that show it.
+ends with an error if any result misses the standard: each miss is printed
+as it is found, with the problem and seed that show it.
 """
 
 import argparse
+import contextlib
+import os
 import pathlib
 import re
 import sys
@@ -34,6 +36,7 @@ def one(name, seed):
     try:
         for answer in load()[name].answers(seed or 0):
             check = answer.check()
+            assert check.off >= 0.0  # (it can be told how far off it is)
             error = 0.0 if check.simulated else None
             answer = replace(answer, given=None, standard_error=error)
             found.append((name, seed, replace(check, answer=answer)))
@@ -42,9 +45,21 @@ def one(name, seed):
     return found, []
 
 
+def _leave_some() -> None:
+    """Holds this process to half of the machine's memory (where the system
+    can): a problem that would take all of it then stops, and not the whole
+    check with it."""
+    with contextlib.suppress(ImportError, OSError, ValueError):
+        import resource
+
+        half = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 2
+        resource.setrlimit(resource.RLIMIT_AS, (half, half))
+
+
 def checked(problems, seeds, jobs=1):
     """The checks of all the ``problems``, the drawn ones for each of the
-    ``seeds``, in ``jobs`` processes; and those that were stopped."""
+    ``seeds``, in ``jobs`` processes; and those that were stopped. Each miss
+    is printed as it comes."""
     names, asked = zip(
         *(
             (each.name, seed)
@@ -52,12 +67,22 @@ def checked(problems, seeds, jobs=1):
             for seed in (seeds if each.is_drawn else (None,))
         )
     )
-    if jobs == 1:
-        parts = list(map(one, names, asked))
-    else:
-        with ProcessPoolExecutor(jobs) as pool:
-            parts = list(pool.map(one, names, asked))
-    return [[each for part in parts for each in part[i]] for i in (0, 1)]
+    found: list = []
+    stopped: list = []
+    with contextlib.ExitStack() as opened:
+        parts = map(one, names, asked)
+        if jobs > 1:
+            pool = ProcessPoolExecutor(jobs, initializer=_leave_some)
+            parts = opened.enter_context(pool).map(one, names, asked)
+        for checks, stops in parts:
+            found += checks
+            stopped += stops
+            missed = [each for each in checks if each[2].missed]
+            for word, those in (("MISSED", missed), ("STOPPED", stops)):
+                for name, seed, what in those:
+                    at = "" if seed is None else f" (seed {seed})"
+                    print(f"{word} in {name}{at}: {what}\n", flush=True)
+    return found, stopped
 
 
 def table(found) -> str:
@@ -185,10 +210,6 @@ def main(arguments=None) -> int:
     )
     print(f"{about} {time.perf_counter() - began:.0f} s.\n\n{table(found)}")
     missed = [each for each in found if each[2].missed]
-    for word, those in (("MISSED", missed), ("STOPPED", stopped)):
-        for name, seed, what in those:
-            at = "" if seed is None else f" (seed {seed})"
-            print(f"\n{word} in {name}{at}: {what}")
     print(said(found))
     if missed or stopped:
         print(f"\n{len(missed)} missed the standard.")

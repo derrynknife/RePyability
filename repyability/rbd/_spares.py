@@ -251,13 +251,12 @@ _SPARES_CREWS = (
     "the spares counts assume",
     "Count them by simulation: spares_demand(method='simulate').",
 )
-#: What the stock levels say then: they have no simulation of their own to
-#: point to (#232).
+#: What the stock levels say then.
 _STOCK_CREWS = (
     "the stock levels assume",
-    "spares_stock has no simulation to fall back on; the diagram without "
-    "the limit (repair_crews=None) gives the stock when a crew is always "
-    "free.",
+    "Choose them by simulation, over a window from new: "
+    "spares_stock(method='simulate', horizon=...). Or leave out the limit "
+    "(repair_crews=None), for the stock when a crew is always free.",
 )
 
 
@@ -482,11 +481,8 @@ def _replacements(rbd, node, long_run: bool = False):
     if they are not counted exactly. ``long_run``: for the counts in a
     lead time, which need a demand that goes on."""
     simulate = (
-        # The stock in a lead time has no simulation of its own to
-        # point to (#232).
-        "spares_stock has no simulation to count them by; "
-        "spares_demand(method='simulate') counts the spares used over a "
-        "window from new."
+        "choose its stock by simulation, over a window from new: "
+        "spares_stock(method='simulate', horizon=...)."
         if long_run
         else "count its spares by simulation: "
         "spares_demand(method='simulate')."

@@ -166,9 +166,12 @@ class Check:
         if self.refused:
             return 0.0
         right, size = self.answer.right, self.answer.size
-        given, right = np.broadcast_arrays(
-            np.asarray(self.given, float), np.asarray(right, float)
-        )
+        try:
+            given, right = np.broadcast_arrays(
+                np.asarray(self.given, float), np.asarray(right, float)
+            )
+        except ValueError:  # another number of them than there should be
+            return np.inf
         size = np.abs(right if size is None else size)
         if self.simulated:
             size = np.asarray(self.standard_error, float)

@@ -1217,7 +1217,7 @@ def _validate_units_group(node, spec: dict) -> Optional[Tuple[_Standby, Any]]:
     for refused, words in _NOT_FOR_UNITS:
         if spec.get(refused) is not None:
             raise ValueError(
-                f"Component {node!r} is {what}, which takes no {words} "
+                f"Component {node!r} is {what}, which does not take {words} "
                 f"({refused!r}) yet: leave it out"
                 + (
                     ", or draw each unit as a component of its own."

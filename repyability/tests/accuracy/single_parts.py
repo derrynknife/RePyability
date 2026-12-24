@@ -1687,7 +1687,8 @@ def hidden_until_a_test(rng):
 @drawn("a fine grid, a step at a time, halved until it settles")
 def hidden_over_a_window(rng):
     """A protective device tested on given days, whose failures a demand
-    may show too: what each test finds, and what a window costs."""
+    may show too: what each test finds, and what a window costs. (A test
+    as the window ends is the next window's.)"""
     life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
     step, _, age, until = on_a_grid(rng, life, 25)
     whole = round(until / step)
@@ -1711,9 +1712,11 @@ def hidden_over_a_window(rng):
         return np.r_[before[points * steps], down]
 
     *chances, down, worth = halved(work, 8, agree=1e-5, small=1e-9)
-    found = np.array(chances)[days - 1]
+    done = days[days < whole]
+    many = len(done)
+    found = np.array(chances)[done - 1]
     each = harm + repair * shows  # what a demand it meets failed costs
-    then = np.exp(-rate * tests)
+    then = np.exp(-rate * step * done)
     device = NonRepairable(life.model())
     right = {
         "failures_found": found.sum(),
