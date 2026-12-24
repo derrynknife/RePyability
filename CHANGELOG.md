@@ -874,6 +874,13 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A unit of a guaranteed or exactly known life that no task replaces**, put
+  in late after a repair of varying length (down at first, dead on arrival,
+  or, for an exact life, as every unit after the first is), has the right
+  values just after its first possible failure: with 1,000 h guaranteed and
+  repairs of 10 h on average, its chance of being down half an hour later was
+  3.1e-8 for 4.1e-9, and with a life of 1,000 h exactly it was down at 2,000 h
+  with a chance of 0.023 for none.
 - **An upgrade under age replacement** gives the right values at the very
   times that its new unit is back, comes to its age and is back from that,
   where these are known (it read those of an instant before, or something

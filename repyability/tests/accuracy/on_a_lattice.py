@@ -13,7 +13,7 @@ the answers taken on to where the steps are leading.
 
 import functools
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import numpy as np
 import surpyval as surv
@@ -100,15 +100,30 @@ class Time:
 
 
 @dataclass(frozen=True)
-class Kept:
-    """A unit of ``life`` replaced at the age ``at``, in a time ``takes``, and
-    repaired in ``repair``. ``start`` is None if it is new at 0, or
-    ``("up", its age, when its replacement is due)``, or ``(kind, how long it
-    has been down)``, ``kind`` ``"repair"`` or ``"replacement"``. From
-    ``upgrade``, ``(when, the life)``, units have another life, and the one
-    up then is replaced."""
+class Exact:
+    """A life that is over at the age ``ends``."""
 
-    life: Life
+    ends: float
+
+    def model(self):
+        """The surpyval model of this life."""
+        return surv.ExactEventTime.from_params([self.ends])
+
+    def failed(self, t) -> np.ndarray:
+        """The chance of having failed by age ``t``."""
+        return np.where(np.asarray(t) >= self.ends, 1.0, 0.0)
+
+
+@dataclass(frozen=True)
+class Kept:
+    """A unit of ``life`` replaced at the age ``at`` (``inf``: never), in a
+    time ``takes``, and repaired in ``repair``. ``start`` is None if it is
+    new at 0, or ``("up", its age, when its replacement is due)``, or
+    ``(kind, how long it has been down)``, ``kind`` ``"repair"`` or
+    ``"replacement"``. From ``upgrade``, ``(when, the life)``, units have
+    another life, and the one up then is replaced."""
+
+    life: Union[Life, Exact]
     at: float
     repair: Time
     takes: Time
@@ -119,11 +134,12 @@ class Kept:
         spec: Dict[str, Any] = {
             "reliability": self.life.model(),
             "repairability": self.repair.model(),
-            "preventive": {
+        }
+        if self.at < np.inf:
+            spec["preventive"] = {
                 "interval": self.at,
                 "duration": self.takes.model(),
-            },
-        }
+            }
         if self.upgrade:
             when, life = self.upgrade
             spec["upgrade"] = {"at": when, "reliability": life.model()}
@@ -140,7 +156,7 @@ class Kept:
             )
             return {"a": down}
         due = self.start[2]
-        moved = due != self.at - since
+        moved = due != self.at - since  # (never, if that is not)
         return {"a": NodeState(age=since, due_in=due if moved else None)}
 
     def values(self, t: np.ndarray, step: float) -> Dict[str, tuple]:
@@ -214,7 +230,7 @@ class _Lattice:
         """When a unit that has failed ``by`` each age, and is replaced at
         ``due``, fails and is replaced; and the ``VALUES`` that follow."""
         n, h = self.n, self.h
-        stop = min(round(due / h), n)
+        stop = int(min(np.round(due / h), n))
         t = h * np.arange(n + 1)
         failed, mean = by(t), _means(by, n, h)
         dead, sooner = float(failed[0]), np.arange(n) < stop
@@ -243,7 +259,8 @@ class _Lattice:
         planned = [
             left * np.append(np.zeros(stop), x)[:n] for x in (down, lasted)
         ]
-        before = failed[until] * (np.arange(n) > 0)
+        # (Those that fail at the time itself are not before it.)
+        before = by(t[until] * (1.0 - 1e-12)) * (np.arange(n) > 0)
         return ends, np.array(
             [
                 repairs[0] + planned[0],
@@ -272,7 +289,7 @@ class _Lattice:
             ]
         )
 
-    def follows(self, new: np.ndarray, life: Life, at: float) -> np.ndarray:
+    def follows(self, new: np.ndarray, life, at: float) -> np.ndarray:
         """The ``VALUES`` of the units put in, ``new`` of them at each step."""
         _, values = self.ends(life.failed, at)
         return np.array([_times(new, each) for each in values])
@@ -381,4 +398,31 @@ def upgraded_at_an_instant(rng):
     t = np.array([when, known, known + unit.at])
     t = np.append(t, [t[2] + unit.takes.fixed, when + 1, t[2] + 90])
     t = np.append(t, rng.integers(1, int(t.max()), 5))
+    yield from compared(unit, np.unique(t).astype(float), 1.0)
+
+
+@drawn(HOW)
+def put_in_late_and_guaranteed(rng):
+    """A unit that no task replaces, of a life guaranteed for a time, or over
+    at one: put in late, as a repair of any kind takes, as it is down at first
+    or may be dead on arrival (if guaranteed), or as those after it are. Its
+    values just after the first could fail, and as long again after."""
+    lasts = float(rng.integers(300, 1500))
+    dead = float(rng.choice([0.0, 0.0, 1e-3, rng.uniform(0.01, 0.5)]))
+    life: Union[Life, Exact] = Exact(lasts)
+    if rng.random() < 0.6:
+        wears = float(rng.uniform(1.0, 4.0))
+        life = weibull(1000.0, wears, offset=lasts, dead=dead)
+    repair = Time()
+    while repair == Time():
+        repair = a_time(rng, int(rng.choice([10, 30, rng.integers(10, 300)])))
+    unit, since = Kept(life, np.inf, repair, Time()), 0.0
+    if rng.random() < 0.7:
+        gone = float(rng.integers(0, 10))
+        unit = replace(unit, start=("repair", gone))
+    elif rng.random() < 0.5:
+        since = float(rng.integers(1, int(lasts)))
+        unit = replace(unit, start=("up", since, np.inf))
+    soon = np.append([0, 1, 2, 5], rng.integers(5, 200, 4))
+    t = np.add.outer([lasts - since, 2 * lasts - since], soon).ravel()
     yield from compared(unit, np.unique(t).astype(float), 1.0)
