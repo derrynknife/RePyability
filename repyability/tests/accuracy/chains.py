@@ -645,21 +645,59 @@ def unrepaired_parts_that_need_others(rng):
             for need in plant.needs
         ],
     )
-    t = unrepaired.drawn_times(rng, max(each.mean for each in lives.values()))
-    p = {name: life.lasts(t) for name, life in lives.items()}
-    q = {name: life.fails(t) for name, life in lives.items()}
-    works, fails = counted.chances(p, q)
+    longest = max(each.mean for each in lives.values())
+    t = unrepaired.drawn_times(rng, longest)
+
+    def each(t):
+        """The parts' chances of lasting past ``t`` and of failing by it."""
+        return (
+            {name: life.lasts(t) for name, life in lives.items()},
+            {name: life.fails(t) for name, life in lives.items()},
+        )
+
+    works, fails = counted.chances(*each(t))
     said = "NonRepairableRBD."
     yield Answer(said + "sf", lambda: rbd.sf(t), works)
     yield Answer(said + "ff", lambda: rbd.ff(t), fails)
-    critical = counted.birnbaum(p, q)
+    critical = counted.birnbaum(*each(t))
     yield Answer(
         said + "birnbaum_importance",
         diagrams.rows(plant.names, rbd.birnbaum_importance, t),
         [critical[name] for name in plant.names],
     )
-    density = sum(critical[n] * life.density(t) for n, life in lives.items())
-    yield Answer(said + "df", lambda: t * rbd.df(t), t * density)
+
+    def densities(t):
+        """What each part brings to the density."""
+        critical = counted.birnbaum(*each(t))
+        return np.array(
+            [critical[n] * life.density(t) for n, life in lives.items()]
+        )
+
+    later = t[t > 0]
+    yield Answer(
+        said + "df",
+        lambda: later * rbd.df(later),
+        later * densities(later).sum(0),
+    )
+    yield Answer(
+        said + "df at 0",
+        lambda: longest * rbd.df(0.0),
+        longest * sum(map(just_after_0, densities(longest * SOON))),
+    )
+
+
+#: Two times next to 0, as shares of a life.
+SOON = np.array([1e-150, 1e-300])
+
+
+def just_after_0(values) -> float:
+    """What a part's density comes to as the time falls to 0, from its
+    ``values`` at the times of ``SOON``, where it goes as a power of the
+    time: a number, or nothing, or infinity where it grows without end."""
+    later, sooner = values
+    if abs(sooner - later) <= 1e-6 * later:
+        return sooner
+    return math.inf if sooner > later else 0.0
 
 
 @drawn(BY_STATES + "; each estimate held to its own standard error")
