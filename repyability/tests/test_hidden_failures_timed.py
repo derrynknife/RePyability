@@ -833,3 +833,33 @@ def test_one_unit_is_followed_however_many_intervals_repairs_last(monkeypatch):
     assert unit.setup.restart.lags > 500
     assert set(held) == {1} and len(held) < len(cycle.p) / 2
     assert cycle.fail.sum() == pytest.approx(1.0, rel=1e-12)
+
+
+@pytest.mark.parametrize("per", [1, 3])
+def test_a_curve_follows_cycles_only_as_far_as_it_reads_them(per, monkeypatch):
+    # Repeated tests of a unit that lasts some hundreds of them: over ten
+    # tests its values need ten lags of each cycle, and are those of a curve
+    # that goes on until the long run.
+    def unit():
+        return ht.TestedUnit(
+            W([100.0, 1.6]), E([2.0]), LN([-3.0, 0.4]), 1.0, 0.7, per
+        )
+
+    walked, walk = [], ht._walk
+
+    def counted(*args, **options):
+        walked.append(len(walk(*args, **options).p))
+        return walk(*args, **options)
+
+    x = np.linspace(0.0, 10.4, 500)
+    monkeypatch.setattr(ht, "_walk", counted)
+    short = unit().curve(10.4, 0.5, 0)
+    assert len(walked) == 2 and max(walked) <= 12
+    walked.clear()
+    whole = unit().curve(np.inf, 0.5, 0)
+    assert len(walked) == 2 and min(walked) > 200
+    assert whole.settled and not short.settled
+    np.testing.assert_allclose(short.down_at(x), whole.down_at(x), rtol=1e-11)
+    then = whole.events(x)
+    for name, count in short.events(x).items():
+        np.testing.assert_allclose(count, then[name], rtol=1e-11)
