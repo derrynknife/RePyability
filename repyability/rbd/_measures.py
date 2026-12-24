@@ -629,17 +629,6 @@ def hazard_rate(density, sf) -> np.ndarray:
     )
 
 
-def mean_given_failure(
-    duration: float, failed: float, failing: float
-) -> float:
-    """The mean time to failure of the systems that fail by ``duration``,
-    ``E[T | T <= D] = D - (integral of F from 0 to D) / F(D)``, from the
-    integral of the probability of having failed, ``failed``, and that
-    probability at the end, ``failing``: from the failures alone, so that
-    a small one keeps its precision."""
-    return float(duration - failed / failing)
-
-
 def rate_parts(
     values: SystemValues,
     density_of: Callable[[Any, np.ndarray], np.ndarray],

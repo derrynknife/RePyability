@@ -157,13 +157,14 @@ class ChainValues(NamedTuple):
             np.reshape(np.clip(density, 0.0, None), shape),
         )
 
-    def failed_integral(self) -> float:
+    def failing_later(self) -> float:
         """The integral over the mission's time of the probability of
-        having failed: each phase's by the exponential of the generator
-        bordered by its start (``_integral``)."""
+        failing later in it: in each phase, of failing in it or after less
+        having failed in it, by the exponential of the generator bordered
+        by its start (``_integral``)."""
         total = 0.0
         for j, phase in enumerate(self.phases):
-            total += sum(self.failing[:j]) * phase.duration + _dead(
+            total += sum(self.failing[j:]) * phase.duration - _dead(
                 phase.states,
                 _integral(phase.generator, phase.vector, phase.duration),
             )
