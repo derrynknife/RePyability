@@ -63,6 +63,7 @@ from repyability.tests.accuracy.diagrams import (
 )
 from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.flown import Followed, Set, Stepped
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
     Aged,
@@ -262,6 +263,7 @@ class Held(System):
 
 
 @drawn("every state of the parts counted, each life's formula written out")
+@drawn_again
 def measures_with_parts_held(rng):
     """Every measure of a part's importance, some of the parts held working
     or failed."""

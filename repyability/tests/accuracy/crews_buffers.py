@@ -21,6 +21,7 @@ from repyability import (
     RepairableRBD,
 )
 from repyability.tests.accuracy import repairable
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.parts import (
     Change,
     Diagram,
@@ -1009,6 +1010,7 @@ def a_tank_between_two_stages(rng):
 
 
 @drawn("the line followed from event to event in exact fractions")
+@drawn_again
 def a_tank_followed_by_hand(rng):
     """Two stages of units of fixed lives and repairs, with a tank between
     them, against a demand in steps: one history, whole."""

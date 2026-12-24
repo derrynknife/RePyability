@@ -357,8 +357,8 @@ def halved(
 
 def drawn_again(problem: Callable) -> Callable:
     """A drawn problem that is drawn again, from the numbers that come next,
-    where a right answer of its own does not settle (``halved``): about one
-    in a hundred."""
+    where a right answer of its own does not settle (``halved``), about one
+    in a hundred, or where it has nothing to ask."""
 
     @functools.wraps(problem)
     def settled(rng):
@@ -367,8 +367,9 @@ def drawn_again(problem: Callable) -> Callable:
                 answers = list(problem(rng))
             except (ArithmeticError, np.linalg.LinAlgError):
                 continue
-            yield from answers
-            return
+            if answers:
+                yield from answers
+                return
 
     return settled
 

@@ -45,6 +45,7 @@ from repyability.tests.accuracy.flown import (
     Use,
     chance_of_failing,
 )
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.repairable import TAKES
 from repyability.tests.accuracy.standard import (
     SMALLEST,
@@ -577,6 +578,7 @@ def pairs(mission: Mission, given: PhasedMission) -> Answer:
 
 
 @drawn(HOW)
+@drawn_again
 def causes_of_failure(rng):
     """Which part's failing, within the phases, fails the mission."""
     plan = a_plan(rng, most=4)

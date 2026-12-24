@@ -14,6 +14,7 @@ from repyability import RepairableRBD
 from repyability.tests.accuracy import waves
 from repyability.tests.accuracy.any_life import a_shape
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.repairable import a_time
 from repyability.tests.accuracy.standard import Answer, drawn
 from repyability.tests.accuracy.systems import Stages
@@ -303,6 +304,7 @@ def warm_with_a_crew_each(rng):
 
 
 @drawn(HOW)
+@drawn_again
 def with_a_crew_s_delay(rng):
     """A pair whose crews take time to come before every repair: the first of
     its stages. In the long run, and a cold one over time."""
@@ -387,6 +389,7 @@ def just_after_each_guaranteed_time(rng):
 
 
 @drawn("Laplace transforms from the end of each repair on (waves)")
+@drawn_again
 def with_repairs_of_a_fixed_length(rng):
     """A cold pair, one repair at a time, each as long: at any time, and just
     after so many repairs or guaranteed times."""
