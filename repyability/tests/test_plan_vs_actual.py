@@ -1140,3 +1140,32 @@ def test_the_route_says_what_the_method_refuses(what):
         rbd.plan_vs_actual(logs, 100.0, 1000.0)
     route = rbd.analysis_routes()["plan_vs_actual"]
     assert (route.route, route.reason) == ("refused", str(refused.value))
+
+
+def test_a_late_period_s_work_is_worth_what_it_is():
+    # Planned work on dates, discounted hard: each period's, however little
+    # it is worth beside the first's.
+    pump = {
+        "reliability": E([1e-5]),
+        "repairability": "instant",
+        "replace_cost": 13_000.0,
+        "preventive": {
+            "interval": 900_000.0,
+            "policy": "block",
+            "duration": "instant",
+            "cost": 31.0,
+        },
+    }
+    ends = np.array([1.2e6, 3.4e6, 5.0e6])
+    plan = RepairableRBD(LINE, {"p": pump}).expected_npv(
+        5.0e6, discount_rate=5e-6, periods=ends
+    )
+    dates = 900_000.0 * np.arange(1, 6)
+    for period, dues in enumerate(([0], [1, 2], [3, 4]), 1):
+        (row,) = (
+            r
+            for r in plan.cash_flows
+            if (r["period"], r["category"]) == (period, "preventive")
+        )
+        right = -31.0 * np.exp(-5e-6 * dates[dues]).sum()
+        assert row["present_value"] == pytest.approx(right, rel=1e-6)
