@@ -78,6 +78,37 @@ def test_one_crew_just_after_each_guaranteed_time(life, repair, switches):
     )
 
 
+@pytest.mark.parametrize("repair", [(20.1, 0.5, 600), (148.4, 0.7, 700)])
+@pytest.mark.parametrize("switches", [1.0, 0.7])
+def test_repairs_that_outlast_the_guarantee(repair, switches, monkeypatch):
+    # What starts after one wait and what starts after another cancel in part
+    # (they were each cut off at 0, and the pair down 7% too often): the
+    # curve told apart or not is the same where it is smooth.
+    one, other, _, _ = models((300, 1.5, 500, 0), repair)
+    t, found = np.array([1450.0, 1950.0, 2200.0, 2400.0]), []
+    for least in (_standby_cycle.LEAST_STEPS, np.inf):
+        monkeypatch.setattr(_standby_cycle, "LEAST_STEPS", least)
+        rbd = the_diagram(one, other, 1, switching_probability=switches)
+        found.append(said(rbd, t))
+    assert found[0] == pytest.approx(found[1], rel=1e-5)
+
+
+@pytest.mark.parametrize("shape", [0.15, 0.5])
+def test_repairs_that_end_at_a_rate_with_no_bound(shape):
+    # Many repairs end just after the least that they take, where their density
+    # has no bound (the failures were not a number).
+    life = surv.Weibull.from_params([1000, 1.5], gamma=800.0, f0=0.2)
+    repair = surv.Gamma.from_params([shape, 1 / 100], gamma=1500.0)
+    lives = Shape(stats.weibull_min(1.5, scale=1000), 800.0, 0.2)
+    repairs = Shape(stats.gamma(shape, scale=100), 1500.0)
+    t = np.array([900.0, 1501.0, 1700.0, 2500.0, 3100.0])
+    right = np.array([waves.values(lives, repairs, 0.8, x) for x in t])
+    keep = np.isfinite(right).all(axis=1)
+    assert keep.sum() >= 3
+    rbd = the_diagram(life, repair, 1, switching_probability=0.8)
+    assert said(rbd, t[keep]) == pytest.approx(right[keep].T, rel=5e-4)
+
+
 def test_a_crew_each_the_first_time_that_both_are_down():
     for life, repair in (
         ((500, 1.0, 500, 0), (148.4, 0.7, 0)),

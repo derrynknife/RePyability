@@ -335,7 +335,9 @@ def guaranteed(rng, at_once: bool):
     kind, params, its = a_shape(rng, typical)
     wait = 0.0
     if rng.random() < 0.3:
-        wait = typical * float(rng.uniform(0.1, 3))
+        # Beside the repairs, or beside the lives' guarantee.
+        beside = typical if rng.random() < 0.5 else offset
+        wait = beside * float(rng.uniform(0.1, 3))
     repair = kind.from_params(params, **({"gamma": wait} if wait else {}))
     return life, Shape(law, offset, dead), repair, Shape(its, wait), mean
 

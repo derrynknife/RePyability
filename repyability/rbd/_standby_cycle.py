@@ -128,6 +128,9 @@ _PER_DECADE = 2
 NEAREST = 1e-7
 #: The least guaranteed time that is one, as a share of the longest lives.
 SLIGHT = 1e-12
+#: The share of the repairs ending in a cell that their density's quadrature
+#: may miss (see ``in_repair``).
+ROUGH = 1e-6
 #: The early grids of a curve (see ``follow_early``).
 _EARLY_RTOL = 1e-4
 _EARLY_ATOL = 1e-15
@@ -513,16 +516,32 @@ def in_repair(
     def edge(x):
         return failures(start + x) * _values(repair, start + x, "sf")
 
-    def density(x):
-        return failures(start + x) * _values(repair, start + x, "df")
+    def ending(x):
+        # (It has no bound where it is infinite: see below.)
+        density = _values(repair, start + x, "df")
+        return np.where(np.isfinite(density), density, 0.0)
 
     n, step, ends = len(t) - 1, t[1], edge(t)
-    mass = np.diff(ends) + _grid._cell_integrals(density, t, splits)
-    mean = (
-        np.diff(t * ends)
-        - _grid._cell_integrals(edge, t, splits)
-        + _grid._cell_integrals(lambda x: x * density(x), t, splits)
+    ended = _grid._cell_integrals(
+        lambda x: failures(start + x) * ending(x), t, splits
     )
+    placed = _grid._cell_integrals(
+        lambda x: x * failures(start + x) * ending(x), t, splits
+    )
+    # Where the quadrature does not give the repairs that end in a cell, their
+    # density having no bound as the first can: those, at their mean time.
+    _, over, place = _grid._cells(
+        lambda x: _values(repair, start + x, "ff"), t, splits
+    )
+    rough = np.abs(_grid._cell_integrals(ending, t, splits) - over) > (
+        ROUGH * over
+    )
+    rough[0] = False  # the failures start there
+    at = (t[:-1] + step * place)[rough]
+    ended[rough] = over[rough] * failures(start + at)
+    placed[rough] = at * ended[rough]
+    mass = np.diff(ends) + ended
+    mean = np.diff(t * ends) - _grid._cell_integrals(edge, t, splits) + placed
     position = np.full(n, 0.5)
     has = mass > 0.0
     position[has] = (mean[has] / mass[has] - t[:-1][has]) / step
@@ -738,7 +757,7 @@ class EarlyWaves:
 
     def _counted(self, x: np.ndarray, name: str, rate: float) -> np.ndarray:
         at_once = np.where(x > 0.0, getattr(self.pair, name), 0.0)
-        return self._sum(x, name) + at_once
+        return np.maximum(self._sum(x, name), 0.0) + at_once
 
     def grids(self) -> list:
         return [
@@ -888,7 +907,9 @@ def _level(
         for row, key in zip(rows, keys):
             if key in a:
                 row[:] = ((4.0 * b[key][::2] - a[key]) / 3.0)[:-1]
-        np.maximum(rows, 0.0, out=rows)
+        if len(keys) == 1:
+            np.maximum(rows, 0.0, out=rows)
+        # (Those of several waits may cancel: only their sum is a chance.)
         # What the pair does at 0 is its own (``Pair``).
         rows[:, 0] = 0.0
         values.append(rows)
