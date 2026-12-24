@@ -414,6 +414,25 @@ def test_a_life_that_cannot_be_drawn_is_refused_by_name():
     assert 0.0 < campaign.completion().campaign["x"] < 1.0
 
 
+def test_units_most_of_which_never_fail_are_drawn():
+    """A life with no median, as six in ten units never fail, was refused as
+    one that cannot be drawn."""
+    life = surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.4)
+    rbd = NonRepairableRBD([("s", "x"), ("x", "t")], {"x": life})
+    leg = Leg("leg", PhasedMission([("fly", 500.0, rbd)]), count=2)
+    campaign = Campaign([leg], {"m": {}, "old": {"x": 1000.0}})
+    done = campaign.completion(method="simulate", mc_samples=RUNS, seed=SEED)
+    # Of the old one's kind, those that fail and have not yet: 0.4 / e.
+    left = 0.4 * np.exp(-1.0) / (0.4 * np.exp(-1.0) + 0.6)
+    right = {
+        "m": 1.0 - 0.4 * -np.expm1(-1.0),
+        "old": 1.0 - left * -np.expm1(-3.0),
+    }
+    for member, exact in right.items():
+        assert campaign.completion().campaign[member] == pytest.approx(exact)
+        chance_agrees(exact, done.campaign[member], RUNS, member)
+
+
 @pytest.mark.parametrize("c", [1e-6, 1e6])
 def test_the_simulation_does_not_depend_on_the_unit(c):
     kit = {"engine": 1, "generator": 2}

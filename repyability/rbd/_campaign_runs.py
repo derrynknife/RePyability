@@ -78,7 +78,7 @@ def drawable(campaign) -> None:
     for node, model in campaign.components.items():
         try:
             drawn = _age_at(model, np.array([0.5]))
-            fine = drawn.size == 1 and bool(np.isfinite(drawn[0]))
+            fine = drawn.size == 1 and not math.isnan(drawn[0])
         except MODEL_ERRORS:
             fine = False
         if not fine:
