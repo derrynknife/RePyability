@@ -2390,6 +2390,8 @@ class PhasedMission:
         t = np.ravel(np.asarray(t, dtype=float))
         phases, ends = self._phase_of(t), self._raw_ends()
         out = {node: np.zeros(t.shape) for node in self.components}
+        if not out:
+            return out
         for j, (_, _, values) in enumerate(self._stretches()):
             inside = phases == j
             if not np.any(inside):
@@ -2476,6 +2478,8 @@ class PhasedMission:
         """
         self._require_failures()
         times = self._times(self.duration if x is None else x, "x")
+        if not self.components:
+            return {}
         lives = self._lives.values()
         return _barlow_proschan.shares_in_turn(
             self._stretches(),
@@ -2608,6 +2612,8 @@ class PhasedMission:
         if self._chained():
             found = self._chain_values().at(times)
             return found.curve, found.failed
+        if not self.components:  # nothing in it can fail
+            return np.ones(times.shape), np.zeros(times.shape)
         flat = np.ravel(times)
         phases = self._phase_of(flat)
         works, fails = np.empty((2, flat.size))

@@ -627,7 +627,7 @@ def test_take_overs_of_all_missions_follow_the_rule(edges, spares):
     cold = behaviour(BlockSetting(state="standby"))
     order = {n: Idle(cold, ready[n], start) for n in spares}
     now = PhasePlay(0, rbd, start, stop, times, order)
-    fail = _take_over(now, np.arange(size))
+    fail = _take_over(now, np.arange(size), size)
     when = {n: idle.when for n, idle in order.items()}
     works = rbd._set_structure().structure_function()
     for m in range(size):
@@ -1105,3 +1105,26 @@ def test_from_diagram_refuses_in_plain_words(aft):
         mission.reliability_over_time(2.0)
     with pytest.raises(ValueError, match="mc_samples"):
         mission.reliability_over_time(0.5, "exact", mc_samples=10)
+
+
+def test_a_mission_that_needs_none_of_its_blocks_always_succeeds():
+    # Nothing can fail it, so it lasts its planned 50 h, worked out or
+    # played.
+    life = surv.Exponential.from_params([0.001])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    rest = MissionPhase("rest", 50.0, {"a": "not_needed"})
+    mission = PhasedMission.from_diagram(rbd, [rest])
+    played = {"method": "simulate", "mc_samples": 20, "seed": 1}
+    for options in {}, played:
+        assert mission.reliability(**options) == 1.0
+        assert mission.unreliability(**options) == 0.0
+        assert mission.phase_failure_probabilities(**options) == {"rest": 0.0}
+        assert mission.expected_mission_time(**options) == 50.0
+        over = mission.reliability_over_time([0.0, 20.0, 50.0], **options)
+        assert np.all(over == 1.0)
+        assert mission.failure_drivers(**options).totals == {}
+    assert mission.reliability_interval(20, seed=0).estimate == 1.0
+    assert np.all(mission.df([10.0, 40.0]) == 0.0)
+    assert mission.barlow_proschan_importance() == {}
+    assert mission.importances().refused == {}
+    assert mission.summary().reliability == 1.0
