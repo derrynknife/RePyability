@@ -257,17 +257,29 @@ def test_dp_on_a_long_cycle_differences_a_long_horizon():
     )
 
 
-def test_dp_on_a_long_cycle_costs_what_a_whole_cycle_does():
-    # Stops every 41, 44 and 63 days come round in 113,652: over the few
-    # lives it was once taken from, the cost was 0.08% dearer.
-    periods, prices = (41, 44, 63), (6.0, 3.0, 0.2)
+LONG = NonRepairable(surv.Weibull.from_params([100.0, 1.5]))
+
+
+def long_calendar(*periods):
+    prices = (6.0, 3.0, 0.2)
     stops = [
         Opportunity(name, price, period=float(period))
         for name, period, price in zip("abc", periods, prices)
     ]
-    part = NonRepairable(surv.Weibull.from_params([100.0, 1.5]))
-    found = solve(part, Calendar(stops, 10.0, None), step=1.0, method="dp")
+    return Calendar(stops, 10.0, None), prices
+
+
+def test_dp_on_a_long_cycle_costs_what_a_whole_cycle_does():
+    # Stops every 25, 44 and 63 days come round in 69,300: over the few
+    # lives it was once taken from, the cost was up to 0.2% off.
+    periods = (25, 44, 63)
+    calendar, prices = long_calendar(*periods)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # all of the cycle: nothing to say
+        found = solve(LONG, calendar, step=1.0, method="dp")
     cycle = math.lcm(*periods)
+    assert found.settings["differenced_over"] == cycle
+    assert found.cost_rate_se is None
     each = np.full(cycle + 1000, math.inf)
     for period, price_ in zip(periods, prices):
         each[::period] = np.minimum(each[::period], price_)
@@ -277,6 +289,28 @@ def test_dp_on_a_long_cycle_costs_what_a_whole_cycle_does():
     assert found.cost_rate == pytest.approx(
         (new[0] - new[cycle]) / cycle, rel=1e-4
     )
+
+
+def test_a_mean_over_part_of_a_long_cycle_says_how_close_it_is(monkeypatch):
+    # Stops every 74, 87 and 95 days come round in 611,610, some 6,800 lives.
+    calendar, _ = long_calendar(74, 87, 95)
+    rule = {"a": 90.0, "b": 60.0, "c": 20.0}
+    with pytest.warns(UserWarning, match="two standard errors"):
+        found = solve(LONG, calendar, step=1.0, method="dp")
+    assert found.cost_rate_se > 0.0
+    monkeypatch.setattr(_replacement, "LIVES", 10_000.0)
+    whole = price(LONG, calendar, rule)
+    monkeypatch.setattr(_replacement, "LIVES", 1_000.0)
+    monkeypatch.setattr(_replacement, "MAX_CYCLE", 1_000)
+    with pytest.warns(UserWarning, match="may be off by about"):
+        part = price(LONG, calendar, rule)
+    assert part == pytest.approx(whole, rel=5e-3)
+
+
+def test_periods_nearly_in_step_are_said_to_be():
+    calendar, _ = long_calendar(30.0, 30.0001, 90.0)
+    with pytest.warns(UserWarning, match="nearly in step"):
+        price(LONG, calendar, {"a": 90.0, "b": 60.0})
 
 
 def test_integration_over_gaps_of_many_lives():

@@ -417,15 +417,15 @@ best.solver, best.long_run_route   # ('grid', 'averaged')
 round(best.cost, 2)                # -> 1.9   a year, after the window
 round(best.dated_cost, 2)          # -> 3.31  expected to 9 Sep 2028
 best.route_text.split(" Expected")[0]   # "Dated window to 9 Sep 2028, then the long-run average: $1.90 a year. Using the turnarounds on 3 Mar 2027 and 9 Sep 2028 as dated, then the recurring shuts' long-run average after 9 Sep 2028."
-best.rule.dated                    # [('2027-03-03', 'turnaround', 1532.6...), ('2028-09-09', 'turnaround', 794.3...)]
+best.rule.dated                    # [('2027-03-03', 'turnaround', 1533.8...), ('2028-09-09', 'turnaround', 796.6...)]
 str(best.next_replacement)         # 'At the turnaround, 3 Mar 2027, part 4,332 old'
 [k for d, k, a in best.schedule("2031-12-31")]
 # ['annual shut', 'turnaround', 'annual shut', 'annual shut', 'annual shut']   a bearing fitted today
 ```
 
 `best.rule.text` gives both phases: "To 9 Sep 2028: replace at the
-turnaround on 3 Mar 2027 if older than 1,533 hours; at the turnaround on
-9 Sep 2028 if older than 794.4 hours; ... After 9 Sep 2028: Replace at an
+turnaround on 3 Mar 2027 if older than 1,534 hours; at the turnaround on
+9 Sep 2028 if older than 796.6 hours; ... After 9 Sep 2028: Replace at an
 annual shut if older than 1,949 hours; ...". The long-run figure is the
 recurring shuts' own: the same site without the turnarounds gives $1.90 a
 year too. Were the turnarounds to go on every four years,
