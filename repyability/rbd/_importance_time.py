@@ -190,7 +190,8 @@ def _at(rbd, spec, times, working, broken, states, state) -> dict:
         if spec.name in _HELD:
             return _held(rbd, spec, working, broken, state, times=times)
         return _chain_measure(rbd, spec, working, broken, states, times=times)
-    horizon = float(times.max()) if times.size else 0.0
+    # (To where a value at one of them may be read: ``_windows._point``.)
+    horizon = _windows.just_after(float(times.max())) if times.size else 0.0
     forced = working | broken
     if rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
