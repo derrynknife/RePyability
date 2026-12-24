@@ -206,7 +206,7 @@ def test_periods_in_another_unit_still_share_a_cycle():
 
 
 def test_a_long_cycle_of_parts_replaced_like_clockwork():
-    # The stops fall together again only after 93,055 days, and all but few
+    # The stops fall together again only after 91,205 days, and all but few
     # parts are replaced every 148 days, at every fourth of one kind: the
     # cycle's end cuts one's service short, which is no change of the cost.
     # The cost of one part over its mean service (after a failure the next is
