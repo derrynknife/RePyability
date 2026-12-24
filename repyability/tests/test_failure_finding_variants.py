@@ -909,9 +909,13 @@ def test_never_testing_a_life_some_units_of_which_never_fail():
 
 @pytest.mark.parametrize("d", [-1.0, math.nan, math.inf, "8", None, True])
 def test_a_test_duration_that_is_no_time_is_refused(d):
-    with pytest.raises(ValueError, match="test_duration must be a finite number"):
+    with pytest.raises(
+        ValueError, match="test_duration must be a finite number"
+    ):
         failure_finding(trip(), 4380.0, test_duration=d)
-    with pytest.raises(ValueError, match="test_duration must be a finite number"):
+    with pytest.raises(
+        ValueError, match="test_duration must be a finite number"
+    ):
         optimal_failure_finding_interval(
             trip(), target_unavailability=0.01, test_duration=d
         )

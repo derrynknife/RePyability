@@ -558,7 +558,9 @@ def test_refusals(pump):
         Inspects(surv.Exponential.from_params([LAM]), pf_interval=PF)
     with pytest.raises(TypeError, match="pf_interval"):
         Inspects(bearing())
-    with pytest.raises(ValueError, match="pf_interval must be a finite number"):
+    with pytest.raises(
+        ValueError, match="pf_interval must be a finite number"
+    ):
         Inspects(bearing(), pf_interval=0.0)
     with pytest.raises(ValueError, match="detection_probability"):
         Inspects(bearing(), pf_interval=PF, detection_probability=0.0)
