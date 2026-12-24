@@ -45,7 +45,7 @@ from scipy.sparse import diags
 from scipy.special import expit as sigmoid
 from scipy.special import logit
 
-from repyability.rbd import bdd
+from repyability.rbd import _in_step, bdd
 from repyability.rbd import capacity as _capacity
 from repyability.rbd._least_cost import least_cost
 from repyability.rbd._units import diagram_unit, stamp_unit
@@ -643,13 +643,18 @@ def _carry_unit(cls) -> None:
 
 def _with_unit(method):
     """``method``, its result stamped with the diagram's unit (see
-    ``_carry_unit``)."""
+    ``_carry_unit``), and one call for a warning given once a call (see
+    ``_in_step``)."""
 
     @functools.wraps(method)
     def wrap(self, *args, **kwargs):
-        return stamp_unit(
-            method(self, *args, **kwargs), self.__dict__.get("unit")
-        )
+        call = _in_step.begin()
+        try:
+            return stamp_unit(
+                method(self, *args, **kwargs), self.__dict__.get("unit")
+            )
+        finally:
+            _in_step.end(call)
 
     return wrap
 

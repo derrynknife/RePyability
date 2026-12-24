@@ -805,6 +805,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- The long-run values of a `RepairableRBD` in which two or more components
+  have cycles made of fixed times alone (a life known exactly, with a fixed or
+  instant repair), or one does beside work done on a calendar, warn: such
+  components never lose step, and the number given is the average over every
+  way they could be in step. It was given with no word.
 - A unit already in service (a state's age) whose covariates change
   continuously on the diagram's clock (a surpyval `CovariatePath` as its
   `"covariates"`) can be simulated: it stopped with "The path starts at 0: it
