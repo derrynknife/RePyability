@@ -26,6 +26,7 @@ method, and puts the dates back.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -35,6 +36,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.wrappers import outside_level
 
 from . import _discount
 from ._beyond import replaced_at_once
@@ -171,9 +173,7 @@ def _tolerance(value) -> float:
     return float(value)
 
 
-def _worth_error(
-    discount: float, seconds: float, error: float, on_the_way: float
-) -> float:
+def _worth_error(discount: float, seconds: float, error, on_the_way):
     """How far a present value can be out where the expected cost it
     discounts can be out by ``error`` in all, ``seconds`` from the start,
     and by ``on_the_way`` at any time before: it weighs what accrues by
@@ -181,6 +181,24 @@ def _worth_error(
     much of the first and the rest of the second."""
     left = float(_discount.factor(discount, seconds / _YEAR_SECONDS))
     return left * error + abs(1.0 - left) * on_the_way
+
+
+#: The most a present value may be out, as a share of itself, unsaid.
+ROUGH = 1e-3
+
+
+def warn_rough(
+    what: str, value: float, error: float, asked: float, where: str
+) -> None:
+    """Say so where ``value`` may be out by more than ``ROUGH`` of itself,
+    or than was ``asked``; ``where`` is the field that has its error."""
+    if error > max(ROUGH, asked) * abs(value):
+        share = f" ({error / abs(value):.2g} of itself)" if value else ""
+        warnings.warn(
+            f"{what}, {value:.6g}, may be out by {error:.3g}{share}: see "
+            f"{where}.",
+            stacklevel=outside_level(),
+        )
 
 
 def _accrued_npv(
@@ -1068,6 +1086,13 @@ def failures_by_period(
         )
         total["expected_npv"] = npv
         total["npv_precision"] = npv_precision
+        warn_rough(
+            "The forecast's present value",
+            npv,
+            npv_precision,
+            npv_tolerance,
+            "npv_precision",
+        )
         notes.append(
             f"{_discount.words(given, usage.start, escalation)} The "
             "present values (expected_npv, npv) discount the expected "
@@ -1351,6 +1376,13 @@ def _for_ever(
     total["npv_beyond"] = beyond
     total["npv_for_ever"] = npv + beyond
     total["npv_precision_for_ever"] = precision + at_end * error
+    warn_rough(
+        "The present value for ever",
+        npv + beyond,
+        precision + at_end * error,
+        0.0,
+        "npv_precision_for_ever",
+    )
     total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
     per_year = duty.pace * _YEAR_SECONDS
     notes.append(

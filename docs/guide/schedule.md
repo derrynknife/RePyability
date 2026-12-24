@@ -1817,7 +1817,8 @@ before it: the forecast is taken further, with the duty and the task going
 on, until the dates cost the same a year wherever they are taken, and they
 then go on without end. The last date reached is in the notes, and how
 far the value can be out in `"npv_precision_for_ever"` (or
-`eac_for_ever["precision"]`). Nothing is simulated, so a service whose
+`eac_for_ever["precision"]`). Where that is more than 0.1% of what either side
+costs, a warning says so. Nothing is simulated, so a service whose
 failures have to be is refused.
 
 The duty must keep a steady pace past the forecast (no season, no part of the

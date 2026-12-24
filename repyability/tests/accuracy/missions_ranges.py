@@ -298,7 +298,7 @@ def _others(rng, times: Dict[str, Optional[Stages]]):
 def one_other_set_of_lives(rng):
     """A mission as ``standby_and_repair`` draws them, with one other life
     and repair for each block to draw from: every draw is the mission of
-    those."""
+    those. (One draw is as good as more: all of them are the same.)"""
     mission, steps = steady(rng)
     package = mission.package()
     other = copy.copy(mission)
@@ -310,33 +310,33 @@ def one_other_set_of_lives(rng):
     for b, time in other.repairs.items():
         if time:
             given[b]["repairability"] = [time.model()]
-    draws = {"uncertainty": given, "n_draws": 2, "seed": 0}
+    draws = {"uncertainty": given, "n_draws": 1, "seed": 0}
     length = sum(phase.steps for phase in mission.phases)
     own, drawn_ = [m.follow(np.r_[steps, length]) for m in (mission, other)]
     t, hours = np.asarray(steps) * mission.step, length * mission.step
 
-    def three(found):
-        """The mission's own value, then the two draws'."""
+    def both(found):
+        """The mission's own value, then the draw's."""
         return np.concatenate([[found.nominal], found.samples])
 
     def by_all(value):
-        return [value(own), value(drawn_), value(drawn_)]
+        return [value(own), value(drawn_)]
 
     yield Answer(
         "PhasedMission.sf_uncertainty",
-        lambda: three(package.sf_uncertainty(**draws)),
+        lambda: both(package.sf_uncertainty(**draws)),
         by_all(lambda f: f.works[-1]),
     )
     yield Answer(
         "PhasedMission.sf_uncertainty",
-        lambda: three(package.sf_uncertainty(t, **draws)),
+        lambda: both(package.sf_uncertainty(t, **draws)),
         by_all(lambda f: f.works[:-1]),
     )
 
     def in_phases():
         found = package.phase_failure_probabilities_uncertainty(**draws)
         return np.transpose(
-            [three(found[f"phase {j}"]) for j in range(len(mission.phases))]
+            [both(found[f"phase {j}"]) for j in range(len(mission.phases))]
         )
 
     yield Answer(
@@ -346,12 +346,12 @@ def one_other_set_of_lives(rng):
     )
     yield Answer(
         "PhasedMission.expected_mission_time_uncertainty",
-        lambda: three(package.expected_mission_time_uncertainty(**draws)),
+        lambda: both(package.expected_mission_time_uncertainty(**draws)),
         by_all(lambda f: hours - f.lost_time),
     )
     yield Answer(
         "PhasedMission.mean_time_to_failure_uncertainty",
-        lambda: three(package.mean_time_to_failure_uncertainty(**draws)),
+        lambda: both(package.mean_time_to_failure_uncertainty(**draws)),
         by_all(lambda f: hours - f.lost_time / f.lost[-1]),
     )
     # The time by which what the drawn missions have lost by a step (and

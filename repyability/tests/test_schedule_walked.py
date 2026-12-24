@@ -323,9 +323,12 @@ class Meter:
         if self.jumps:
             return k - 1
         a, b = self.reading[k - 1 : k + 1]
-        # (To a hundred-thousandth of a minute, as the sum above rounds: a run
-        # that stops at midnight does not stop the day before.)
-        return round(float(k - 1 + (x - a) / (b - a)), 5)
+        # (A hundred-thousandth of a minute from a whole one is it, as the sum
+        # above rounds: a run that stops at midnight does not stop the day
+        # before.)
+        at = float(k - 1 + (x - a) / (b - a))
+        whole = float(round(at))
+        return whole if abs(at - whole) <= 1e-5 else at
 
     def as_a_run_stops(self, rng):
         """What it adds up to by a minute at which a run stops, if one

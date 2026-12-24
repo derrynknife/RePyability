@@ -337,7 +337,11 @@ def over_time(system: Mended, steps, long_run=True):
         "mission_unavailability": at.count("downtime") / t,
         "expected_failures": at.count("failures"),
     }.items():
-        ask = functools.partial(getattr(network, name), t)
+        when = t
+        if name.endswith("_availability"):
+            # (One less the other: asked at one time.)
+            when, right = (x[len(t) // 2] for x in (t, right))
+        ask = functools.partial(getattr(network, name), when)
         yield Answer(SAID + name, ask, right)
     # The rate at which its states lead to a loss of the connection.
     n = len(chain.states)

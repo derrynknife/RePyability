@@ -9,6 +9,7 @@ and the mean number of failures are right to the plays' own standard
 error, which RePyability's own, where it simulates too, is added to."""
 
 import bisect
+import functools
 import heapq
 import itertools
 import math
@@ -334,18 +335,18 @@ def held(rng, rbd, played, until, names) -> list:
         )
     )
     said = "RepairableRBD."
+    events = functools.cache(lambda: rbd.expected_events(until))
     found = [
         Answer(
-            said + "mission_availability",
-            lambda: float(rbd.mission_availability(until)),
+            said + "expected_events system_downtime",
+            lambda: 1 - float(events().system_downtime) / until,
             up,
             standard_error=errors[0],
         ),
         Answer(
             said + "expected_events node_failures",
             lambda: math.fsum(
-                float(rbd.expected_events(until).node_failures[name])
-                for name in names
+                float(events().node_failures[name]) for name in names
             ),
             failures,
             standard_error=errors[1],

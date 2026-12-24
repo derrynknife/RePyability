@@ -12,9 +12,11 @@ precision given. The steps are doubled until that is within the
 tolerance, or until the next grid would take more than ``WORK``, when the
 precision says how close the last one is.
 
-The halving stops on the window's totals. Inside the window the two grids
-may be further apart than at its end, so what a period of it has is given
-a precision of its own (``period_gap``).
+Inside the window the two grids may be further apart than at its end: what
+a few units that can fail come to in all is right on a grid too coarse to
+say when. So the halving stops on the window's totals and on what any period
+of it has (``PERIOD``), which is given a precision of its own
+(``period_gap``).
 """
 
 from typing import Callable, Tuple, TypeVar
@@ -24,6 +26,9 @@ import numpy as np
 #: How close a model's numbers are worked out, as a share of each, by
 #: default.
 TOLERANCE = 1e-6
+#: How close what any one period of the window has is worked out, as a share
+#: of the whole window's.
+PERIOD = 1e-5
 #: Steps across the window at the coarsest grid.
 STEPS = 32
 #: The most work a grid may take, as each model measures it (UC-53: its

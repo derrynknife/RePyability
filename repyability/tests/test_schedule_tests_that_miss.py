@@ -456,3 +456,49 @@ def test_full_coverage_on_dates_is_dev_s():
         assert value.total[key] == pytest.approx(number, rel=0, abs=1.2e-9)
     found = np.asarray(value.found, float).tolist()
     assert found == as_recorded(_DEV["uc54 True found"])
+
+
+def _seldom_fails(fails, shown):
+    """A device of which one in ten can fail, at the rate ``fails``, and a
+    demand shows it: tested for ever, or never."""
+    return task_value(
+        Task(
+            "test", every=Recurrence.every(6, "months", "2027-01-01"), cost=1
+        ),
+        Finds(
+            NonRepairable(surv.Exponential.from_params([fails], lfp_p=0.1)),
+            demand_rate=shown,
+            consequence_cost=1000.0,
+            coverage=0.6,
+        ),
+        UsageForecast.calendar("2027-01-01", "2028-01-01"),
+        unit="years",
+        discount=0.03,
+        for_ever=True,
+    )
+
+
+@pytest.mark.parametrize("fails, shown", [(1.0, 10.0), (2.0, 20.0)])
+def test_a_device_that_seldom_can_fail_costs_when_it_does(fails, shown):
+    # What it is failed for in all is soon settled, on any grid; when it is
+    # takes a fine one, which a discount needs. Never tested, each cost comes
+    # a life and a wait for a demand after the last: a geometric sum.
+    value = _seldom_fails(fails, shown)
+    rate = np.log(1.03)
+    each = 0.1 * fails / (fails + rate) * shown / (shown + rate)
+    right = 1000.0 * each / (1.0 - each)
+    found = value.total["without_task_for_ever"]
+    assert found == pytest.approx(right, rel=1e-5)
+    assert value.total["npv_precision_for_ever"] < 1e-3 * right
+
+
+def test_a_value_worked_out_roughly_says_so(monkeypatch):
+    # With next to no work allowed, its grids are too coarse.
+    from repyability.maintenance import _two_grids
+
+    monkeypatch.setattr(_two_grids, "WORK", 1.0)
+    with pytest.warns(UserWarning, match="for ever without the task.*out by"):
+        total = _seldom_fails(2.0, 20.0).total
+    assert (
+        total["npv_precision_for_ever"] > 1e-3 * total["without_task_for_ever"]
+    )
