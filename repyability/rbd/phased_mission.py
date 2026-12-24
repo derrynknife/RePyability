@@ -74,7 +74,7 @@ from repyability.rbd import bdd, modular, routes
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
 from repyability.rbd._importances import with_importances
-from repyability.rbd._measures import Stretch, SystemValues
+from repyability.rbd._measures import Stretch, SystemValues, gained
 from repyability.rbd._mission_results import (
     MissionDrivers,
     MissionPhaseSummary,
@@ -990,7 +990,10 @@ class PhasedMission:
                 q.append(0.0)
             elif before_sf > 0.0:
                 p.append(np.minimum(sf[k] / before_sf, 1.0))
-                lost = np.maximum(ff[k] - before_ff, 0.0)
+                # (By whichever is the smaller: one guaranteed for long is
+                # of an age that next to none of its life's units reach.)
+                lost = gained((before_sf, before_ff), (sf[k], ff[k]))
+                lost = np.maximum(lost, 0.0)
                 q.append(np.minimum(lost / before_sf, 1.0))
             else:
                 p.append(0.0)

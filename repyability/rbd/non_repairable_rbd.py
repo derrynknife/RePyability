@@ -6690,9 +6690,9 @@ class NonRepairableRBD(RBD):
         """Whether the system fails in few enough ways for the
         cross-entropy method (see ``rare_event.choose``): at most
         ``rare_event.MIXTURE`` minimal cut sets, of components that are
-        each a distribution (or never or always fail), counted for a
-        diagram of at most 40 components, with no common-cause group whose
-        shared shocks fail several components at once."""
+        each a distribution or a mixture of one (or never or always fail),
+        counted for a diagram of at most 40 components, with no common-cause
+        group whose shared shocks fail several components at once."""
         from repyability.rbd import rare_event
 
         components = [n for n in self._components() if n not in self.in_or_out]
@@ -6702,7 +6702,7 @@ class NonRepairableRBD(RBD):
             model = self.reliabilities[node]
             if model in (PerfectReliability, PerfectUnreliability):
                 continue
-            if inverse_sampler(model) is None:
+            if inverse_sampler(model) is None and not is_mixture(model):
                 return False
         return len(self.get_min_cut_sets()) <= rare_event.MIXTURE
 

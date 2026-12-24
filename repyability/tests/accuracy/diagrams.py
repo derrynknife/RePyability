@@ -1400,6 +1400,18 @@ def a_spare(rng):
         more += first.at_once * spare.ahead(0.0)
         mean = (1 - first.at_once) * first.mean + ready * float(more)
     yield from compared("StandbyModel", model, t, works, fails, density, mean)
+    if not ageing and ready == 1:
+        # Or a part that wears through the one and then the other.
+        stages = [(2.0, first.model()), (1.0, spare.model())]
+        yield from compared(
+            "DegradingNode",
+            DegradingNode(stages),
+            t,
+            works,
+            fails,
+            density,
+            mean,
+        )
 
 
 def onward(values) -> np.ndarray:
@@ -1436,7 +1448,7 @@ def three_in_turn(rng):
         switching_probability=[once, twice],
         dormancy_factor=ageing,
     )
-    x, rest, weight = (values.ravel() for values in both_ends())
+    pieces_of = functools.cache(both_ends)
 
     def after(called, left):
         """The chance that the third unit lasts, called on at a time with
@@ -1446,8 +1458,10 @@ def three_in_turn(rng):
             [third.lasts(age), third.fails(age) + 1 / twice - 1]
         )
 
-    def chances(t):
-        """The chance of lasting to ``t``, and of not."""
+    def chances(t, each=1.0):
+        """The chance of lasting to ``t``, and of not: worked out on
+        smaller pieces until the two make up one."""
+        x, rest, weight = (values.ravel() for values in pieces_of(each))
         # The first fails at u. The second has died waiting, or it runs and
         # fails a share x of what is left later, or lasts.
         u, left = t * x, t * rest
@@ -1459,7 +1473,9 @@ def three_in_turn(rng):
         out[0] += once * second.lasts(aged + left)
         out[1] += (1 - once) * second.lasts(aged)
         out = (out * t * weight * first.density(u)).sum(1)
-        assert abs(out.sum() + first.lasts(t) - 1) < 1e-6
+        if abs(out.sum() + first.lasts(t) - 1) > 1e-6:
+            assert each > 0.05
+            return chances(t, each / 2)
         return out + [first.lasts(t), 0]
 
     t = drawn_times(rng, sum(life.mean for life in lives), 4, 1e-6, 10.0)

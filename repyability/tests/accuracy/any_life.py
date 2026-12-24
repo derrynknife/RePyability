@@ -94,7 +94,7 @@ def one_unit(rng):
         [("s", "a"), ("a", "t")],
         {"a": {"reliability": model, "repairability": repair}},
     )
-    t = np.sort(mean * 10 ** rng.uniform(-3, 1.5, 6))
+    t = np.sort(mean * 10 ** rng.uniform(-4, 1.5, 6))
     unit = Repaired(life, mend, age)
     down, _, failures, downtime = agreed(
         unit.values(t), unit.values(t, other=True), rtol=1e-5
@@ -137,6 +137,14 @@ def one_unit(rng):
             rbd.system_failure_frequency,
             1 / cycle,
         )
+        if 0.5 < life.law.std() / life.law.mean() < 1.2:
+            # Neither in step for long nor with ages of a thousand lives: it
+            # has settled by a hundred.
+            yield Answer(
+                "RepairableRBD.point_unavailability",
+                lambda: rbd.point_unavailability(100 * mean, state=state),
+                mend.mean / cycle,
+            )
 
 
 def numbers_of(model, shape):
@@ -157,7 +165,7 @@ def numbers_of(model, shape):
         found["f0"] = shape.at_once, lambda by: replace(
             shape, at_once=shape.at_once * (1 + by)
         )
-    if shape.never:
+    if shape.never > 0.01:  # and so cannot be moved past all of them
         found["lfp_p"] = 1 - shape.never, lambda by: replace(
             shape, never=1 - (1 - shape.never) * (1 + by)
         )
@@ -171,8 +179,8 @@ def one_unit_moved(rng):
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     models, shapes = {}, {}
     for role, drawn_one in {
-        "reliability": a_life(rng, mean),
-        "repairability": a_repair(rng, mean * 10 ** rng.uniform(-5, 0)),
+        "reliability": a_life(rng, mean, least=0.25),
+        "repairability": a_repair(rng, mean * 10 ** rng.uniform(-5, 0), 0.25),
     }.items():
         models[role], shapes[role] = drawn_one
     if not shapes["repairability"]:

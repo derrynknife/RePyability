@@ -116,7 +116,7 @@ def some_lengths(rng, count, longest) -> List[float]:
     """The lengths of ``count`` phases of a mission, from a millionth of the
     ``longest`` mean life to five of them in all; now and then a phase of no
     length, for a check."""
-    whole = longest * 10 ** rng.uniform(-6, 0.7)
+    whole = longest * 10 ** rng.uniform(-6, 2)
     parts = rng.dirichlet(np.full(count, 0.7)) + 1e-4
     checks = rng.random(count) < 0.1
     if checks.all():
@@ -464,6 +464,8 @@ def measures(mission: Mission, given: PhasedMission):
             options = (("change", change), ("kind", kind))
             right["differential_importance", options] = moved / moved.sum()
     for (method, options), values in right.items():
+        if not works and ("kind", "success") in options:
+            continue  # a share of nothing
         yield Answer(
             " ".join([SAID + method, *(str(v) for _, v in options)]),
             rows(names, getattr(given, method), **dict(options)),
@@ -961,7 +963,7 @@ def with_spares(rng, most=1):
     diagram = a_diagram(rng, count)
     mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
     steps = some_steps(rng, phases)
-    step = mean * 10 ** rng.uniform(-4, 0.7) / sum(steps)
+    step = mean * 10 ** rng.uniform(-4, 2) / sum(steps)
     stages = {name: int(rng.integers(1, most + 1)) for name in diagram.parts}
     rates = {
         name: k / (mean * math.exp(rng.uniform(-1, 1)))
@@ -974,6 +976,10 @@ def with_spares(rng, most=1):
         for name in (str(n) for n in rng.permutation(diagram.parts)):
             states = ["working", "standby", "guaranteed", "not_needed"]
             state = str(rng.choice(states, p=(0.4, 0.35, 0.1, 0.15)))
+            if state == "guaranteed" and stages[name] > 1:
+                # It ages all the same, which its stages cannot tell of one
+                # that is known not to fail.
+                state = "working"
             rate, more = rates[name], {}
             if most == 1 and rng.random() < 0.2:
                 rate *= 10 ** rng.uniform(-1, 1)
@@ -1008,7 +1014,7 @@ def with_repairs(rng, most=1):
     names = [f"c{i + 1}" for i in range(count)]
     mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
     steps = some_steps(rng, phases)
-    step = mean * 10 ** rng.uniform(-3, 1) / sum(steps)
+    step = mean * 10 ** rng.uniform(-3, 2) / sum(steps)
     diagrams = []
     for _ in steps:
         some = rng.choice(names, int(rng.integers(1, count + 1)), False)
@@ -1197,7 +1203,8 @@ def simulations(rng):
     )
     steps = np.arange(mission.steps + 1)
     gone_on = 1 - mission.failing(mission.at(steps)).sum(0)
-    t, some = steps * mission.step, rng.integers(0, mission.steps + 1, 5)
+    t = np.minimum(steps * mission.step, given.duration)
+    some = rng.integers(0, mission.steps + 1, 5)
     yield fraction(
         SAID + "reliability_over_time",
         lambda: given.reliability_over_time(t[some], **options),

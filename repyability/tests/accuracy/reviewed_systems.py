@@ -2080,3 +2080,30 @@ def carried_with_common_causes(rng):
     ):
         name = getattr(ask, "func", ask).__name__
         yield Answer("RepairableRBD." + name, rows(names, ask), right)
+
+
+@problem(
+    "closed form: e^-H, H the hazard of its life from one age to the other"
+)
+def guaranteed_until_it_is_old():
+    """A block that cannot fail for the first two to three of its mean
+    lives, and then can."""
+    life = surv.Weibull.from_params([100.0, 4.0])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    for sure in 200.0, 250.0, 300.0:
+        mission = PhasedMission.from_diagram(
+            rbd,
+            [
+                MissionPhase("test", sure, blocks={"a": "guaranteed"}),
+                MissionPhase("fly", 1.0),
+            ],
+        )
+        spent = ((sure + 1) / 100) ** 4 - (sure / 100) ** 4
+        yield Answer(
+            "PhasedMission.reliability", mission.reliability, math.exp(-spent)
+        )
+        yield Answer(
+            "PhasedMission.unreliability",
+            mission.unreliability,
+            -math.expm1(-spent),
+        )
