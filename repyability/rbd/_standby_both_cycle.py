@@ -57,6 +57,7 @@ to ``_lagged.RTOL`` of the pair's own values.
 """
 
 import math
+import warnings
 import weakref
 from typing import List, NamedTuple, Optional, Tuple
 
@@ -69,12 +70,16 @@ from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.rbd._standby_cycle import (
     Cycle,
     Pair,
+    Terms,
+    Waits,
     _values,
     in_repair,
     mean_time,
     switched,
+    total,
     unswitched,
 )
+from repyability.utils.wrappers import outside_level
 
 #: The first solution's cells of the time left (see ``_edges``): the ratio of
 #: each end to the one before, with more over the repairs, and over the
@@ -433,20 +438,43 @@ class BothPair(Pair):
             unavailability=hours / time,
         )
 
-    def cycle(self, t: np.ndarray, convolve, first: np.ndarray) -> Cycle:
-        step = t[1]
-        failing = in_repair(self.unit.failures, self.repair, t, self.splits)
-        failing += _grid._lattice(
-            *_grid._cells(lambda x: self.later.at(x)[1], t, self.splits)
+    def waits(self, step: float, end: float) -> Tuple[float, float]:
+        """Its lives' guaranteed time (see ``_standby_cycle.Pair``): its
+        repairs end as others start, so none of theirs is told apart. With
+        units dead on arrival its cycle does not tell that either, and it
+        warns."""
+        life = super().waits(step, end)[0]
+        if self.dead > 0.0 and 0.0 < life < end:
+            warnings.warn(
+                "The values over time of a cold standby pair with both units "
+                "repaired at once, of lives that have a guaranteed time and "
+                "units dead on arrival, may be some percent out just after "
+                f"each multiple of that time ({life:.6g}). Check them with a "
+                "simulation (availability()), or give the group one repair "
+                "crew.",
+                stacklevel=outside_level(),
+            )
+            life = 0.0
+        return life, 0.0
+
+    def cycle(self, on: Waits, first: Terms) -> Cycle:
+        alive, step, splits = on.key(1, 0), on.t[1], self.splits
+        start = on.after(alive)
+        failing = in_repair(
+            self.unit.failures, self.repair, on.t, splits, start
         )
+        later = on.measure(lambda x: self.later.at(x)[1], alive, splits)
+        failing += later[alive]
         # The pair comes back once for each failure but for what it is down:
         # that, on average over each cell, less what it was over the last.
-        cells = _grid._cell_integrals(self.down_in_cycle, t, self.splits)
+        cells = _grid._cell_integrals(
+            lambda x: self.down_in_cycle(start + x), on.t, splits - start
+        )
         back = failing - np.diff(np.append(cells, cells[-1]), prepend=0.0) / (
             step
         )
-        units = first + convolve(back, first)
+        units = total(first, on.times({alive: back}, first))
         # (Never clipped: every cycle ends once, however it is rounded.)
-        ready = units - failing
-        hat = _grid._survival_weights(self.down_in_cycle, t, self.splits)[2]
-        return Cycle(ready, ready, failing, units, hat)
+        ready = total(units, {alive: -failing})
+        hat = on.lasting(self.down_in_cycle, alive, splits)
+        return Cycle(ready, ready, {alive: failing}, units, hat)

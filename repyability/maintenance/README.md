@@ -7808,8 +7808,13 @@ coarsest grid's refusal.
   minutes to 100 lives; two lives in turn by hand, before any repair is over;
   the simulation; the long run. `accuracy/standby_pairs.py`: random pairs
   whose lives and repairs are up to 60 stages, some dead on arrival or never
-  failing, their switch failing or not, against every state followed.
+  failing, their switch failing or not, against every state followed; and
+  pairs whose lives have a guaranteed time, just after each multiple of it.
 - **Learned / open questions.**
+  - Lives with a guaranteed time start to fail together again after each
+    multiple of it, from nothing: each of those times needs a grid as fine as
+    the start of the first year does. With a fitter each and units dead on
+    arrival too this is not told apart, and it warns.
   - Following the time a repair has *left* loses no digits where a repair is
     long; the time it has run so far did.
   - The chance that a cycle ends must not be cut off at 0 where rounding
