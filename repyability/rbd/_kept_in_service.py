@@ -29,6 +29,8 @@ import numpy as np
 
 from repyability.utils.vectors import WITHIN
 
+from ._on_schedule import Life
+
 #: The CDF or the survival function of a time, and its quantiles.
 Time = Tuple[Callable, Any]
 
@@ -270,21 +272,21 @@ class Successors:
     ``_point_availability._grid_curve``).
 
     ``plan`` is what is followed by itself of the units on schedule (see
-    ``GridCurve.plan``); ``life`` the CDF of a unit put in, and its quantiles,
-    and ``first`` that of one up at 0 (None: none is); ``repair`` the survival
-    function of a repair, and its quantiles, and ``until_live`` what comes
-    after it where a unit may be dead on arrival (see ``_dead_on_arrival``:
-    the units here are the live ones). The grid has ``units`` put in after a
-    failure, and ``on_plan`` those on schedule, which fail an age later by
-    ``fails`` (and the first of all by ``first_fails``), and those ``held`` for
-    maintenance at their age (None: none)."""
+    ``GridCurve.plan``); ``life`` that of a unit put in (its CDF, quantiles
+    and density), and ``first`` that of one up at 0 (None: none is);
+    ``repair`` the survival function of a repair, and its quantiles, and
+    ``until_live`` what comes after it where a unit may be dead on arrival
+    (see ``_dead_on_arrival``: the units here are the live ones). The grid has
+    ``units`` put in after a failure, and ``on_plan`` those on schedule, which
+    fail an age later by ``fails`` (and the first of all by ``first_fails``),
+    and those ``held`` for maintenance at their age (None: none)."""
 
     def __init__(
         self,
         t: np.ndarray,
         plan: tuple,
-        life: Time,
-        first: Optional[Time],
+        life: Life,
+        first: Optional[Life],
         repair: Time,
         until_live: Any,
         units: np.ndarray,

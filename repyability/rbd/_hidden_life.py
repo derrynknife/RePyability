@@ -454,7 +454,8 @@ class TestedLifeCurve:
     service at 0 is up at ``x`` with probability ``initial(x)`` and has
     failed by ``x`` with ``initial_down(x)`` (worked out in its own right),
     at the rate ``initial_rate(x)``, since it was last known up (by default
-    it is new at 0, and fails then if it is dead on arrival). Each renewal at
+    it is new at 0, and fails then if it is dead on arrival), and is of
+    ``age`` then. Each renewal at
     a test starts a unit afresh, so the chance ``r_n`` of a renewal at the
     ``n``-th test is the chance that the first unit failed since the test
     before, plus the chance of a renewal at an earlier test ``j`` times
@@ -485,10 +486,15 @@ class TestedLifeCurve:
         initial_down: Optional[Callable] = None,
         initial_rate: Optional[Callable] = None,
         horizon: float = math.inf,
+        age: float = 0.0,
     ):
         model = life.model
         self.life = life
         self.horizon = horizon
+        edges = life_edges(model)
+        edges = np.empty(0) if edges is None else edges - age
+        #: When the unit in service at 0 may start to fail, or has.
+        self.edges = edges[edges > 0.0]
         self.interval = life.interval
         self.period = life.interval
         self.first = float(first)
@@ -816,14 +822,20 @@ class TestedLifeCurve:
             )
             head = self.first * head
             times = np.concatenate([head[head >= start], times])
-        return np.unique(times)
+        return np.unique(np.append(times, self._edges(start, stop)))
+
+    def _edges(self, start: float, stop: float) -> np.ndarray:
+        """``edges`` in ``[start, stop]``."""
+        return self.edges[(self.edges >= start) & (self.edges <= stop)]
 
     def may_jump(self, start: float, stop: float) -> np.ndarray:
         """The tests in ``[start, stop]``, and where the lives of the units
-        that each puts in may end at once (see ``curve_jumps``): a value at a
-        test is the one at it, and not a rounding after it, by which a life
-        that fails without bound as it starts has lost some of its units."""
-        return self.life.dates(start, stop, self.first)
+        that each puts in, and of that in service at 0, may end at once (see
+        ``curve_jumps``): a value at a test is the one at it, and not a
+        rounding after it, by which a life that fails without bound as it
+        starts has lost some of its units."""
+        dates = self.life.dates(start, stop, self.first)
+        return np.union1d(dates, self._edges(start, stop))
 
 
 class TestedLifeSteady:

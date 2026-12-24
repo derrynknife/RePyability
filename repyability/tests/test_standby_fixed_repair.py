@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
-from scipy import stats
+from scipy import special, stats
 
 from repyability.tests.accuracy import waves
 from repyability.tests.accuracy.standby_pairs import the_diagram
@@ -106,6 +106,26 @@ def test_as_each_repair_is_over(lasts, switches):
         E([1e-3]), fixed(lasts), 1, switching_probability=switches
     )
     assert rbd.point_unavailability(t) == pytest.approx(right, rel=6e-4)
+
+
+@pytest.mark.parametrize("shape", [0.4, 0.45])
+def test_a_repair_far_shorter_than_the_lives(shape):
+    # The pair is down after a failure with another within the repair ``r``:
+    # the units' failures an hour, times the area under F up to ``r`` (whose
+    # quadrature took too few pieces where F rises as steeply as this).
+    r, t, n = 0.01, 300.0, 200
+    life = W([1000, shape])
+    # (By a power series of F in (x / 1000) ** shape.)
+    k = np.arange(1, 9)
+    terms = -((-1.0) ** k) / special.factorial(k)
+    terms *= (r / 1000) ** (shape * k) / (shape * k + 1)
+    area = r * terms.sum()
+    # The failures an hour about t, from their own count.
+    rbd = the_diagram(life, fixed(r), 1)
+    about = t * np.exp(np.array([-1.0, 1.0]) / n)
+    count = np.diff(rbd.expected_events(about).node_corrective["pair"])
+    rate = count[0] / np.diff(about)[0]
+    assert rbd.point_unavailability(t) == pytest.approx(rate * area, rel=2e-4)
 
 
 def test_against_the_simulation_and_the_long_run():

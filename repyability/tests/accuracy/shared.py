@@ -35,6 +35,7 @@ from repyability.tests.accuracy.parts import (
     Struck,
     Timed,
     Together,
+    lasts,
 )
 from repyability.tests.accuracy.repairable import (
     FAR,
@@ -896,6 +897,11 @@ def replaced_on_condition(rng):
     k = int(rng.integers(2, 6))
     old = max(3, int(mean * 10 ** rng.uniform(-0.7, 0.3)))
     every = max(2, int(old * 10 ** rng.uniform(-0.8, 0.8)))
+    # (Not so seldom that one is all but sure to fail before the next: the
+    # chance of that is then too near 1 to say how old it is by.)
+    life = Stages(((1.0, k, k / mean),))
+    while lasts(life, old + every) < 1e-9 * lasts(life, old):
+        every //= 2
     if old % every == 0:
         old += 1
     time = None

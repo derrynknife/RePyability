@@ -456,7 +456,7 @@ class Usage:
 
     def _targets(self, last: Optional[float]) -> Iterator[float]:
         """The readings it falls due at after one last done at ``last``
-        (None or 0: never), each counted from the one before."""
+        (None or 0: never), one after another."""
         every = self._every_target(last)
         if self.count is None:
             return every
@@ -467,10 +467,10 @@ class Usage:
             yield from (x for x in self.readings if x > (last or 0.0))
             return
         base, index = self._from(last, False)
-        target = base + index * self.amount
+        # (Each from the first: a running sum drifts with the times in it.)
         while True:
-            yield target
-            target += self.amount
+            yield base + index * self.amount
+            index += 1
 
     def to_dict(self) -> dict:
         if self.readings:

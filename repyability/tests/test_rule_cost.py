@@ -4,6 +4,7 @@ from the end, each with its own steps (the accuracy standard's), and the
 best rule against a plain sweep over a fine grid."""
 
 import math
+import tracemalloc
 import warnings
 
 import numpy as np
@@ -12,6 +13,7 @@ import surpyval as surv
 from scipy import integrate
 
 from repyability import NonRepairable, Opportunities, Opportunity
+from repyability.maintenance import _rule_cost
 from repyability.maintenance._life import _age_where
 from repyability.maintenance._rule_cost import (
     AnyDay,
@@ -272,3 +274,40 @@ def test_a_cost_that_does_not_settle_says_so():
     shuts = [Opportunity("shut", every=300.0)]
     with pytest.warns(UserWarning, match="has not settled"):
         part.optimal_opportunity_policy(shuts)
+
+
+def test_a_long_rule_is_not_held_in_memory_whole(monkeypatch):
+    # Each part may fail at any of hundreds of pieces before its stop: over a
+    # long time, far more chances than are held at once, some of them at a
+    # time. What it costs does not depend on how many.
+    stops = [(19.0, 840.0, 64.0), (37.0, 864.0, 17.0), (7.0, 820.0, 103.0)]
+    rows = sorted(
+        (every * i, age, math.inf, price, f"every {every:g}", False)
+        for every, age, price in stops
+        for i in range(1, int(15_000 / every))
+    )
+    part, rule = NonRepairable(WEARING.model()), Rule.of(rows)
+    chances = _rule_cost._Equations(
+        part,
+        rule,
+        500.0,
+        15_000.0,
+        False,
+        0,
+        _rule_cost._undiscounted,
+        {},
+    )
+    many = sum(
+        some.moves.nnz
+        for _, some in chances._in_turn(chances.put_in, chances.side)
+    )
+    whole = cost_to(part, rule, 500.0, 15_000.0, age=30.0)
+    monkeypatch.setattr(_rule_cost, "AT_ONCE", 20_000)
+    tracemalloc.start()
+    some_at_a_time = cost_to(part, rule, 500.0, 15_000.0, age=30.0)
+    _, most = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert some_at_a_time.cost == pytest.approx(whole.cost, rel=1e-12, abs=0)
+    assert some_at_a_time.each == pytest.approx(whole.each, rel=1e-9)
+    # (A chance is a number and its place: 12 bytes.)
+    assert most < 12 * many

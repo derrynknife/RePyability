@@ -595,6 +595,34 @@ def test_the_first_moments_of_units_dead_on_arrival(repairs, t):
     assert rbd.point_unavailability(t) == pytest.approx(down, rel=1e-8)
 
 
+@pytest.mark.parametrize(
+    "dead, repairs", [(0.5, 10.0), (0.2, 7.0), (0.35, 30.0)]
+)
+def test_the_last_of_the_units_dead_on_arrival_are_back(dead, repairs):
+    # Down since 0 are those dead on arrival, and again each time one is put
+    # in: fewer and fewer, by a rate less than the repairs'. Here they are
+    # next to all that are down for over ten repairs, the last few of them on
+    # the grid's own steps once (0.13% too many).
+    rbd = alone(unit(W([3e3, 6.0], f0=dead), E([repairs])))
+    t = np.array([4.0, 8.0, 12.0, 16.0]) / (repairs * (1.0 - dead))
+    right = dead * np.exp(-repairs * (1.0 - dead) * t)
+    down = rbd.point_unavailability(np.append(t, 3e4))[:-1]
+    np.testing.assert_allclose(down, right, rtol=1e-4)
+
+
+@pytest.mark.parametrize("shape", [0.5, 0.7, 1.5])
+def test_the_first_moments_of_a_unit_replaced_at_an_age(shape):
+    # As one never replaced has them, and whatever else is asked for: down
+    # are those that have failed. (Asked for with a later time, half of them
+    # were missing at 1e-9 h, or there were many times as many.)
+    life = W([1000.0, shape])
+    replaced = {"interval": 500.0}
+    rbd = alone(unit(life, E([0.05]), preventive=replaced))
+    t = np.array([1e-10, 1e-8, 1e-6, 1e-4])
+    down = rbd.point_unavailability(np.append(t, 5000.0))[:-1]
+    np.testing.assert_allclose(down, life.ff(t), rtol=1e-4, atol=1e-18)
+
+
 def test_a_lifetime_known_exactly():
     # Failing at exactly 10 and repaired at rate 1: up to 10, then down
     # until the first repair ends (the next unit fails after 20).

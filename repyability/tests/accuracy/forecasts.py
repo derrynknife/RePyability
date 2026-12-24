@@ -1028,6 +1028,7 @@ def reached(values: np.ndarray, share: float, given: float) -> float:
 
 
 @drawn(FOLLOWED + "; today's money, played 100,000 times")
+@drawn_again
 def how_far_a_month_may_go(rng):
     """How many failures and new parts a month of the same parts may take at
     worst (in 19 cases of 20) and at best, and all the months, what they

@@ -1207,3 +1207,58 @@ def test_a_quantile_with_half_dead_on_arrival():
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": half})
     assert rbd.qf(0.5) == 0.0
     assert rbd.qf(0.75) == pytest.approx(1000 * np.log(2), rel=1e-9)
+
+
+def test_the_rate_soon_after_the_start_asked_with_late():
+    # A gamma life of shape 4 and exponential repairs: the availability falls
+    # at the life's density less those back, ``f(t) - r int f(u) exp(-r (t -
+    # u)) du``, worked out in 40 digits. Asked together with a late time, on
+    # its grid, it was of the wrong sign after an hour.
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Gamma.from_params([4, 0.004]),
+                "repairability": E([1 / 300.0]),
+            }
+        },
+    )
+    x = np.array([1.0, 3.1, 17.7, 5000.0])
+    right = [4.2460922538937725e-11, 1.2521740541890077e-9]
+    right.append(2.1716585073876124e-7)
+    falls = -rbd.availability_rate(x).rate
+    np.testing.assert_allclose(falls[:3], right, rtol=2e-4)
+
+
+@pytest.mark.parametrize("shape", [0.7, 1.5, 3.0])
+@pytest.mark.parametrize("takes", [0.01, 1.0, 50.0])
+def test_the_rate_just_after_a_repair_of_an_exact_time_is_over(shape, takes):
+    # Those that failed a repair time ago are back at the rate they failed at,
+    # which a steep life starts with no bound (it was 64% off soon after). A
+    # second failure is one of a pair of lives, a repair time after them.
+    life = W([1000.0, shape])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": life,
+                "repairability": surv.ExactEventTime.from_params(takes),
+            }
+        },
+    )
+    since = takes * np.array([1e-4, 1e-3, 1e-2, 0.1, 0.5])
+    again = [
+        quad(lambda u: life.df(u) * life.df(y - u), 0.0, y, points=[y / 2])[0]
+        for y in since
+    ]
+    right = life.df(since) - life.df(takes + since) - again
+    x = takes + since
+    for given in (
+        rbd.availability_rate(x).rate,
+        rbd.availability_rate(np.append(x, 5000.0)).rate[:-1],
+        np.array([rbd.availability_rate(t).rate for t in x]).ravel(),
+    ):
+        np.testing.assert_allclose(given, right, rtol=3e-4)
+    if shape > 1.0:
+        now = float(np.ravel(rbd.availability_rate(takes).rate)[0])
+        assert now == pytest.approx(-float(life.df(takes)), rel=1e-4)
