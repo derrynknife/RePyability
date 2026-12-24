@@ -81,6 +81,11 @@ class Replacements(NamedTuple):
     mean_cycle: float
     component: Any
 
+    @property
+    def reaches(self) -> float:
+        """The chance that a unit is replaced at the age."""
+        return _over(self.life, self.age) if self.age < np.inf else 0.0
+
 
 def from_new(model: Replacements, end: float) -> np.ndarray:
     """The chances of 0, 1, 2, ... replacements by ``end`` of a unit put in at
@@ -203,7 +208,7 @@ class _Unit:
             lambda t: model.life(np.minimum(t, model.age)), model.life.knots
         )
         none, chance, _ = failing.cells(points)
-        reaches = _over(model.life, model.age)
+        reaches = model.reaches
         within = model.age < end
         self.fails = _Law(
             failing.moves(points),
@@ -323,7 +328,7 @@ def _longer(model: Replacements, time: float) -> float:
     average."""
     from repyability.rbd._mean_lifetime import mean_lifetime
 
-    reaches = _over(model.life, model.age)
+    reaches = model.reaches
     parts = [
         (1.0, model.life, model.age),
         (1.0 - reaches, model.repair, np.inf),
