@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import (
     FaultTree,
@@ -282,6 +283,28 @@ def test_a_rare_failure_s_rate(rate):
     right = down / k - rate * down / k**2 + rate / k * math.exp(-k)
     found = repaired.parameter_sensitivity(x=1.0)["a"]
     assert found["reliability.failure_rate"] == pytest.approx(-right, rel=1e-8)
+
+
+@pytest.mark.parametrize("fails", [0.5, 0.999, 1.0 - 1e-9])
+def test_a_share_that_a_step_takes_past_1(fails):
+    # A new unit fails, ever, by a chance of p. A chain of those that will
+    # (up, or down), with p moved by an imaginary step for its slope.
+    rate, mend = 1e-3, 0.02
+    rbd = RepairableRBD(
+        LINE,
+        {
+            "a": {
+                "reliability": E([rate], lfp_p=fails),
+                "repairability": E([mend]),
+            }
+        },
+    )
+    t, by = np.array([20.0, 500.0, 3000.0]), 1e-30j
+    p = fails + by
+    chain = np.array([[-rate, rate], [mend * p, -mend]])
+    down = [(np.array([p, 0]) @ expm(chain * each))[1].imag for each in t]
+    found = rbd.parameter_sensitivity(x=t)["a"]["reliability.lfp_p"]
+    np.testing.assert_allclose(found, -np.array(down) / by.imag, rtol=1e-3)
 
 
 def test_a_lever_that_does_not_matter():
