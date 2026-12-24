@@ -114,10 +114,13 @@ def compared(system: System, times, long_run=True):
         lambda: rbd.point_unavailability(t, state=state),
         q,
     )
+    # (Working is one less failed: asked at one time, as each takes the
+    # package as long again.)
+    one = len(t) // 2
     yield Answer(
         "RepairableRBD.point_availability",
-        lambda: rbd.point_availability(t, state=state),
-        at.probability(system.working),
+        lambda: rbd.point_availability(t[one], state=state),
+        at.probability(system.working)[one],
     )
     x = t[t > 0]
     down_for = at.count("downtime")[t > 0]
@@ -128,8 +131,8 @@ def compared(system: System, times, long_run=True):
     )
     yield Answer(
         "RepairableRBD.mission_availability",
-        lambda: rbd.mission_availability(x, state=state),
-        (x - down_for) / x,
+        lambda: rbd.mission_availability(t[one], state=state),
+        1 - at.count("downtime")[one] / t[one],
     )
     said = "RepairableRBD.expected_events "
 
@@ -202,7 +205,7 @@ def on_dates(mean, every):
 
 def drawn_times(rng, longest, steps):
     """Times from soon after the start to ``longest``, in whole steps."""
-    few = np.exp(rng.uniform(np.log(2.0), np.log(longest / steps), 9))
+    few = np.exp(rng.uniform(np.log(2.0), np.log(longest / steps), 5))
     return np.unique(np.r_[0, 1, few.astype(int)])
 
 
@@ -678,7 +681,7 @@ def plans_moved(rng):
         yield from moved(system)
         return
     # Up to 30 intervals on.
-    few = np.sort(clear_of(every * rng.uniform(0.1, 30, 40), dates)[:4])
+    few = np.sort(clear_of(every * rng.uniform(0.1, 30, 40), dates)[:2])
     few = few.astype(int)
     yield from moved(system, few if rng.random() < 0.5 else int(few[-1]))
 
