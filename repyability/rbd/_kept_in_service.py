@@ -313,15 +313,15 @@ class Successors:
         # One may be put in at first, as a down time then is over.
         first = chain.sum_of(0, 0)
         first = Span(0.0, 1.0, first, first, none, none, np.ones(1))
-        starts = _from_then(first, since, end)
+        some = _from_then(first, since, end)
         before = _put_in_before(chain, since, end)
         for one in before:
             if one.over is not None:
-                starts += _from_then(one.over, since, end)
+                some += _from_then(one.over, since, end)
         bends = self._bends(before, since)
-        starts += self._repaired(before, bends, since, end)
-        starts += self._maintained(bends + chain.age, since, end)
-        starts = _together(starts)
+        some += self._repaired(before, bends, since, end)
+        some += self._maintained(bends + chain.age, since, end)
+        starts = _together(some)
         # (The one before it is out by its age. If one must be in by the end,
         # what the chances lack of 1 is their own error.)
         out = max(since + chain.age, chain.first_due)
