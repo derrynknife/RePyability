@@ -42,10 +42,10 @@ WITHIN = 1.0 + ROUNDED
 
 
 #: How far, as a share of itself, a window's end is taken before the instant
-#: it is at: past the last digits that a date worked out in a few steps can
-#: be out by (some 60 last bits), and no further, as a window that ends just
-#: after a unit can first fail has a small count, whose digits a longer step
-#: would take.
+#: it is at, and a time on to a date just after it: past the last digits that
+#: a date worked out in a few steps can be out by (some 60 last bits), and no
+#: further, as a value just after a unit can first fail, or is tested, is
+#: small, and a longer step would take its digits.
 _SHORT = 2.0**-47
 
 
@@ -69,7 +69,7 @@ def on_dates(times: np.ndarray, dates: np.ndarray) -> np.ndarray:
     to its last digit."""
     dates = np.append(np.sort(dates), np.inf)
     after = dates[np.searchsorted(dates, times, side="left")]
-    return np.where(after <= just_after(times), after, times)
+    return np.where(after <= times * (1.0 + _SHORT), after, times)
 
 
 def running(steps: np.ndarray) -> np.ndarray:
