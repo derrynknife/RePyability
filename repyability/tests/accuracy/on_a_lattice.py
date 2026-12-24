@@ -128,7 +128,7 @@ class Kept:
     repair: Time
     takes: Time
     start: Optional[tuple] = None
-    upgrade: Optional[Tuple[float, Life]] = None
+    upgrade: Optional[Tuple[float, Union[Life, Exact]]] = None
 
     def diagram(self) -> RepairableRBD:
         spec: Dict[str, Any] = {

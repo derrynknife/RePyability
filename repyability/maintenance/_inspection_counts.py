@@ -28,7 +28,7 @@ import numpy as np
 
 from repyability.maintenance._at_times import AtTimes, in_windows
 from repyability.maintenance._dead_on_arrival import working
-from repyability.maintenance._decisions import _number, _survival_at
+from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._inspection_window import (
     _Chances,
     _edges,
@@ -39,20 +39,21 @@ from repyability.maintenance._inspection_window import (
 )
 from repyability.maintenance._renewal_chain import Chain, counted_chain
 from repyability.maintenance._window_cost import _Counted
+from repyability.utils import checks
 
 
 def check_inspection(pf_interval, detection_probability, found_cost) -> None:
     """What an inspection for a warning is given by: its P-F interval, its
     chance of finding the warning and what a change on one costs."""
-    _number(pf_interval, "pf_interval", strict=True)
-    p = _number(detection_probability, "detection_probability")
+    checks.finite(pf_interval, "pf_interval", strict=True)
+    p = checks.finite(detection_probability, "detection_probability")
     if not 0.0 < p <= 1.0:
         raise ValueError(
             "detection_probability is a probability, more than 0 and "
             f"at most 1; got {detection_probability!r}."
         )
     if found_cost is not None:
-        _number(found_cost, "found_cost")
+        checks.finite(found_cost, "found_cost")
 
 
 @dataclass(frozen=True)

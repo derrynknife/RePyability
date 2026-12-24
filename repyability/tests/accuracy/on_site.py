@@ -9,6 +9,7 @@ walk; every zone's changes, and every time given here, fall on one.
 """
 
 import functools
+import math
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
@@ -164,7 +165,7 @@ class Gauge:
     that ``jumps`` adds all of a quarter's as it starts."""
 
     def __init__(self, added: np.ndarray, jumps: bool):
-        self.jumps, self.base = jumps, 0.0
+        self.jumps, self.base, self.added = jumps, 0.0, added
         self.sum = np.r_[0.0, np.cumsum(added)]
 
     def at(self, real, before: bool = False):
@@ -176,6 +177,13 @@ class Gauge:
             return self.base + np.interp(real, grid, self.sum)
         whole = np.ceil(real) if before else np.floor(real) + 1
         return self.base + self.sum[whole.astype(int)]
+
+    def ran(self, start: int, stop: int) -> float:
+        """What it adds from one real quarter to another, both whole, to the
+        last digit: two readings' difference is only as good as the larger
+        of them."""
+        more = int(self.jumps)
+        return math.fsum(self.added[start + more : stop + more])
 
     def reaches(self, reading: float) -> float:
         """The first real quarter at which it reads that."""

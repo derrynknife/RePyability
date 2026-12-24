@@ -10,6 +10,8 @@ from typing import Any, List, Optional
 
 import numpy as np
 
+from repyability.utils import checks
+
 from ._task import Task, _done_at
 
 
@@ -99,7 +101,6 @@ class Finds:
         from repyability.maintenance._decisions import (
             _check_protective,
             _coverage,
-            _number,
         )
         from repyability.non_repairable import NonRepairable
 
@@ -115,7 +116,7 @@ class Finds:
             "repair_cost",
             "duration",
         ):
-            _number(getattr(self, name), name)
+            checks.finite(getattr(self, name), name)
         _coverage(self.coverage)
         if not isinstance(self.demands_reveal, bool):
             raise ValueError(

@@ -390,11 +390,12 @@ def compared(mission: Mission, steps, b: str):
         package.expected_mission_time,
         length * mission.step - right.lost_time,
     )
-    yield Answer(
-        "PhasedMission.mean_time_to_failure",
-        package.mean_time_to_failure,
-        length * mission.step - right.lost_time / lost,
-    )
+    if lost:  # (Not of a mission that cannot fail.)
+        yield Answer(
+            "PhasedMission.mean_time_to_failure",
+            package.mean_time_to_failure,
+            length * mission.step - right.lost_time / lost,
+        )
     never = mission.holding(b, works=True).follow([length])
     gone = mission.holding(b, works=False).follow([length])
     yield Answer(

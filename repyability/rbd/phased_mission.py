@@ -44,6 +44,7 @@ import math
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Collection,
     Dict,
     Hashable,
@@ -2729,25 +2730,31 @@ class PhasedMission:
             )
             return float(np.mean(np.minimum(runs.time, self.duration)))
         if self._chained():
-            return self.duration - self._time_failed()
-        return self._integrated(failing=False)
+            # Those that get through it run it all.
+            works = self._exact(len(self.phases))[0]
+            return self.duration * works + self._failing_later()
+        return float(self._integrals(lambda works, _: [works])[0])
 
-    def _time_failed(self) -> float:
-        """How long the mission has been failed for by its end, on average:
-        the integral over its time of its exact unreliability."""
+    def _failing_later(self) -> float:
+        """The integral over the mission's time of the exact probability
+        that it fails later in it: how long the missions that fail run,
+        on average over all. It is found beside how long the mission has
+        been failed for, as that one's rounding is in it."""
         if self._chained():
-            return self._chain_values().failed_integral()
-        return self._integrated(failing=True)
+            return self._chain_values().failing_later()
+        _, fails = self._over_time(np.array([self.duration]))
+        both = self._integrals(lambda _, failed: [fails - failed, failed])
+        return float(both[0])
 
-    def _integrated(self, failing: bool) -> float:
-        """The integral over the mission's time of its exact reliability
-        (or, ``failing``, its unreliability), by adaptive Gauss-Legendre
+    def _integrals(
+        self, of: Callable[[np.ndarray, np.ndarray], List[np.ndarray]]
+    ) -> np.ndarray:
+        """The integrals over the mission's time of what ``of`` makes of its
+        exact reliability and unreliability, by adaptive Gauss-Legendre
         quadrature on pieces split at the phases' boundaries and the
         models' knots."""
         from repyability.rbd import _rates
 
-        if self.duration == 0.0:
-            return 0.0
         knots = np.concatenate(
             [np.empty(0)] + [life.knots() for life in self._lives.values()]
         )
@@ -2755,12 +2762,9 @@ class PhasedMission:
         edges = np.unique(
             np.concatenate([[0.0], [p.end for p in self.phases], inside])
         )
-        which = 1 if failing else 0
-        return float(
-            _rates.integral(
-                lambda t: self._over_time(np.asarray(t))[which][:, None],
-                edges,
-            )[0]
+        return _rates.integral(
+            lambda t: np.column_stack(of(*self._over_time(np.asarray(t)))),
+            edges,
         )
 
     def _require_lifetime(self, what: str) -> None:
@@ -2962,8 +2966,8 @@ class PhasedMission:
 
         A mission that succeeds has no time to failure, so the mission
         has no unconditional mean life; this is the mean over those that
-        fail, ``D - (integral of F from 0 to D) / F(D)``, ``F`` the
-        unreliability over the mission's time (see
+        fail, the integral of ``F(D) - F(t)`` from 0 to ``D`` over
+        ``F(D)``, ``F`` the unreliability over the mission's time (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]),
         integrated by adaptive Gauss-Legendre quadrature on pieces split
         at the phases' boundaries; with blocks on standby or repaired,
@@ -3013,12 +3017,8 @@ class PhasedMission:
     def _mean_failure(self) -> float:
         """The exact mean time to failure of the missions that fail; nan
         for a mission that cannot fail."""
-        _, failing = self._exact(len(self.phases))
-        if failing <= 0.0:
-            return math.nan
-        return _measures.mean_given_failure(
-            self.duration, self._time_failed(), failing
-        )
+        _, fails = self._exact(len(self.phases))
+        return self._failing_later() / fails if fails > 0.0 else math.nan
 
     def tornado(
         self,

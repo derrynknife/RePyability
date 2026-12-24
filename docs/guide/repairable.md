@@ -1941,7 +1941,8 @@ moves from a working state to a failed one, along its chain:
 used = line.spares_demand(8760.0, nodes=["pump"])["pump"]
 used.mean, used.std                      # -> (16.77, 4.05)
 used.stock(0.95)                         # -> 24
-line.spares_stock(500.0, nodes=["pump"], fill_rate=0.95)["pump"].stock  # -> 4
+stock = line.spares_stock(500.0, nodes=["pump"], fill_rate=0.95)["pump"]
+stock.stock, stock.exact                 # -> (4, False)   it warns of that
 ```
 
 In [`plan_vs_actual`](costs.md#a-plan-against-what-happened), a log says

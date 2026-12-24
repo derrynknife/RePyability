@@ -61,20 +61,6 @@ from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
 
-def _number(value, name: str, low: float = 0.0, strict: bool = False):
-    ok = (
-        checks.is_number(value)
-        and math.isfinite(float(value))
-        and (float(value) > low if strict else float(value) >= low)
-    )
-    if not ok:
-        bound = "more than" if strict else "at least"
-        raise ValueError(
-            f"{name} must be a number, {bound} {low:g}; got {value!r}."
-        )
-    return float(value)
-
-
 def _require_closed_form(part, what: str) -> None:
     part._require_costs()
     require_life(part, f"{what} needs")
@@ -304,15 +290,15 @@ def compare_replacement_options(
 ) -> ReplacementComparison:
     """The work of ``NonRepairable.compare_replacement_options``."""
     _require_closed_form(part, "compare_replacement_options")
-    age = _number(age, "age")
-    every = _number(every, "every", strict=True)
-    due_in = _number(due_in, "due_in", strict=True)
+    age = checks.finite(age, "age")
+    every = checks.finite(every, "every", strict=True)
+    due_in = checks.finite(due_in, "due_in", strict=True)
     if due_in > every:
         raise ValueError(
             f"due_in ({due_in:g}) must be at most every ({every:g}): the "
             "next planned replacement is within one interval."
         )
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     horizon = due_in + every
     from repyability.maintenance._skip import _warn_discounted_away
 
@@ -331,8 +317,8 @@ def compare_replacement_options(
             ("defer", f"defer by {delay:g}", due_in + float(delay), part.cp)
         )
     for name, time, price in _shuts(shuts):
-        time = _number(time, f"The time of {name!r}")
-        price = _number(price, f"The price of {name!r}")
+        time = checks.finite(time, f"The time of {name!r}")
+        price = checks.finite(price, f"The price of {name!r}")
         if time > horizon:
             raise ValueError(
                 f"{name!r} is at {time:g}, past the following planned "
@@ -426,18 +412,18 @@ def delay_effect(
     from repyability.non_repairable import _failing_chance
 
     _require_closed_form(part, "delay_effect")
-    age = _number(age, "age")
-    planned_in = _number(planned_in, "planned_in")
-    done_in = _number(done_in, "done_in")
+    age = checks.finite(age, "age")
+    planned_in = checks.finite(planned_in, "planned_in")
+    done_in = checks.finite(done_in, "done_in")
     if done_in < planned_in:
         raise ValueError(
             f"done_in ({done_in:g}) must not be before planned_in "
             f"({planned_in:g}): a delay moves the work later."
         )
-    weight = _number(weight, "the weight")
+    weight = checks.finite(weight, "the weight")
     if weight > 1.0:
         raise ValueError(f"The weight is a probability; got {weight!r}.")
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     _survival(part, age)  # refuses an age the life cannot be working at
     fail_planned = float(_failing_chance(part, age, planned_in))
     fail_done = float(_failing_chance(part, age, done_in))
@@ -529,8 +515,8 @@ class SlackEffect(_ResultMapping):
 def slack_effect(part, interval, slack) -> SlackEffect:
     """The work of ``NonRepairable.slack_effect`` (see there)."""
     _require_closed_form(part, "slack_effect")
-    interval = _number(interval, "interval", strict=True)
-    slack = _number(slack, "slack")
+    interval = checks.finite(interval, "interval", strict=True)
+    slack = checks.finite(slack, "slack")
     sf = part.reliability_function
     risk_on = 1.0 - float(np.ravel(sf(interval))[0])
     risk_at = 1.0 - float(np.ravel(sf(interval + slack))[0])
@@ -655,9 +641,9 @@ def renewal_forecast(
     from repyability.rbd.node_state import NodeState
 
     _require_closed_form(part, "renewal_forecast")
-    window = _number(window, "window", strict=True)
-    every = _number(every, "every", strict=True)
-    age = _number(age, "age")
+    window = checks.finite(window, "window", strict=True)
+    every = checks.finite(every, "every", strict=True)
+    age = checks.finite(age, "age")
     if not isinstance(resets, bool):
         raise TypeError(
             "resets must be True (each interval starts at the last "
@@ -674,7 +660,7 @@ def renewal_forecast(
         since = age
     else:
         since = age if since_renewal is None else since_renewal
-        since = _number(since, "since_renewal")
+        since = checks.finite(since, "since_renewal")
     if since >= every:
         raise ValueError(
             f"The part is {since:g} into an interval of {every:g}: a "
@@ -851,7 +837,7 @@ def age_replacement_value(
             f"age must be a finite number, more than 0; got {age!r}."
         )
     age = float(age)
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     cycle, length = _cycle_value(part, age, rate, part.cp, part.cu)
     if rate == 0.0:
         # Renewal reward: the cost of a cycle over its mean length.
@@ -876,7 +862,7 @@ FAILED_BY = 1e-12
 
 def discount_rate(value, name: str = "discount_rate") -> float:
     """A continuous discount rate per unit of time, at least 0."""
-    return _number(value, name)
+    return checks.finite(value, name)
 
 
 def _discounted_rates(cp, cu, ages, R, rate):
@@ -912,24 +898,13 @@ def _scale(part) -> float:
 
 def last_failure(part, chance: float, age: float = 0.0) -> float:
     """How long from now a part ``age`` old has failed by, but for a
-    ``chance`` of the units that ever do: doubled from the life's own
-    scale past it, then halved down to it."""
+    ``chance`` of the units that ever do."""
+    from repyability.rbd._point_availability import _inverted
+
     lasting = _survival(part, age)
     never = float(lasting(math.inf))
-
-    def failed(u: float) -> bool:
-        return float(lasting(u)) - never <= chance * (1.0 - never)
-
-    low, high = 0.0, _scale(part)
-    while not failed(high):
-        low, high = high, 2.0 * high
-    for _ in range(40):
-        middle = 0.5 * (low + high)
-        if failed(middle):
-            high = middle
-        else:
-            low = middle
-    return high
+    left = np.array([chance * (1.0 - never)])
+    return float(_inverted(lambda u: lasting(u) - never, left)[0])
 
 
 def _reach(part, rate: float) -> float:

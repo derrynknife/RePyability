@@ -198,6 +198,23 @@ def test_the_mean_time_to_failure_is_the_use_case_s():
     assert expected == pytest.approx(19.647026, abs=5e-7)
 
 
+@pytest.mark.parametrize("dead", [0.1, 0.3, 0.9])
+def test_missions_that_fail_as_they_start_fail_at_0(dead):
+    """Their mean time to failure came to -1e-16 or so, a difference of two
+    numbers that round apart."""
+    life = surv.Weibull.from_params([1e9, 3.0], f0=dead)
+    line = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": life, "b": life}
+    )
+    for lengths in ((0.1, 0.2, 0.7), (0.3, 0.6, 5.1), (1.1, 2.2, 3.3)):
+        mission = PhasedMission(
+            [(f"p{i}", each, line) for i, each in enumerate(lengths)]
+        )
+        assert mission.mean_time_to_failure() == 0.0
+        whole = sum(lengths) * (1.0 - dead) ** 2
+        assert mission.expected_mission_time() == pytest.approx(whole)
+
+
 def test_a_mission_that_cannot_fail_has_no_mean_time_to_failure():
     sure = NonRepairableRBD(
         [("s", "a"), ("a", "t")], {"a": PerfectReliability}
