@@ -1044,14 +1044,16 @@ planned replacements by kind (`outcomes()` gives `"planned": {kind:
 count}`; `kinds` and `kind_prices` name them). A part put in at time `s`
 is next replaced at a time the policy fixes, so the cycles differ by when
 they start and are not convolutions of one cycle's. Instead, on a grid of
-half the policy's step, the expected renewals at each time are kept by the
+the policy's own step, the parts put in about each time are kept by the
 counts so far (failures, and planned replacements by kind); each count's
-failures are a convolution of its renewals, cut at their planned times, so
-the counts are taken in order without a sweep in time, and before the
-window the renewals are followed forward uncounted. `precision` compares
-it with the policy's own step, as above (half a second a window for the
-bearing). A policy worked out by `method="integration"` has
-no grid, so it is simulated (`method="simulate"`).
+failures are a convolution of them, cut at their planned times, so the
+counts are taken in order without a sweep in time, and before the window the
+parts are followed uncounted. The step is halved until each chance settles,
+and `precision` says how close it is, as above (under half a second a window
+for the bearing). A policy that replaces nothing by the last window's end
+runs the part to failure, and is worked out as that. A policy worked out by
+`method="integration"` has no grid, so it is simulated
+(`method="simulate"`).
 
 **Inspected for a warning.** Some failures show first, a P-F interval
 before: a part found then is replaced at the planned price, and one missed

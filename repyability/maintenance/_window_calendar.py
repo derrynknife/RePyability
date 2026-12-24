@@ -10,40 +10,41 @@ cycles differ by when they start, so the counts are worked out by
 following the renewals in time rather than by convolving one cycle's
 distribution.
 
-**On a grid.** Time is laid on a grid of step ``h``, the policy's own
-step or a whole multiple of it, so the planned replacements fall on it. A
-failure in a cell ``(t_(c-1), t_c]`` renews the part half at each end of
-the cell (the trapezoidal rule in the measure, as ``_window_cost``'s
-convolutions), and counts in the window by the cell's share in it. A
-failure's renewal at a grid time stands for those in the two cells beside
-it: half takes the planned time of a unit put in in the middle of the cell
-before, half of one in the cell after, so a threshold that falls on a
-grid time splits its renewals rather than giving them all to one side. A
-planned replacement's is at that time, and takes the planned time of a unit
-put in then.
+**On a grid.** Time is laid on a grid of step ``h``, the policy's own step
+halved some number of times, so the planned replacements fall on it. A
+failure in a cell renews the part at a time in it, any as likely as another:
+half of a cell's failures put in a part at each end of it (the trapezoidal
+rule). Each half keeps the side of the grid time that it came from: at an
+opportunity that replaces a part of any age, one put in just before is
+replaced and one put in at it, or just after, waits for the next, and more are
+put in before it, where the parts are old, than after. Where a part put in
+later in a cell is too young for the opportunity that one put in sooner is
+replaced at, the cell is cut there, and each piece has a planned time of its
+own and its share of the cell's failures.
 
-**Before the window** nothing is counted: the renewals at each grid time
-before the window's start (the expected number there, the renewal
-measure) are followed forward in time, each passing on its failures (the
-half back to its own grid time by a geometric sum) and its planned
-replacement. What they pass into the window starts the counts.
+**Before the window** nothing is counted: the parts put in there are followed
+event by event, until what they put in is all inside it.
 
-**In the window** the expected renewals at each grid time are kept by
-the counts so far: the failures ``i`` and the planned replacements by
-kind ``J``. The renewals of ``(i, J)`` pass a planned replacement to
-``(i, J + 1 of its kind)`` and their failures to ``(i + 1, J)``, so each
-count's renewals are known once those with fewer events are: the counts
-are taken in that order, and none needs a sweep in time. A count's
-failures, by cell, are a convolution of its renewals with a new unit's
-chance of failing in each cell, cut at each renewal's planned
-replacement: ``pi(s)`` keeps one value over runs of ``s``, so one
-convolution (FFT) for each value. What a count does not pass on in the
-window (an event at or after its end) is its final chance. Counts whose
-renewals add up to less than ``_TAIL`` are dropped, into the precision.
+**In the window** the chance that a part is put in about each grid time is
+kept by the counts so far: the failures ``i`` and the planned replacements by
+kind ``J``. The parts of ``(i, J)`` pass their planned replacements to ``(i, J
++ 1 of its kind)`` and their failures to ``(i + 1, J)``, so all of a count's
+are known once those with fewer events are: the counts are taken in that
+order, and none needs a sweep in time. A count's failures, by cell, are a
+convolution of the parts put in with a new part's chance of failing in each
+cell, cut at their planned replacement: ``pi(s)`` keeps one value over runs of
+``s``, so one convolution for each value. The parts that get to the window's
+end are the count's chance. Counts whose parts add up to less than ``_TAIL``
+are dropped, into the precision.
 
-**Precision.** Worked out again on a grid twice as coarse: the largest
-change of any probability, plus the mass left out, is ``precision``, as
-for the other policies.
+**Precision.** The error of a chance falls as the square of the step, so it
+is taken from grids each half as coarse as the last until it settles, as for
+the other policies (``_window_cost.in_the_limit``).
+
+**Where nothing is replaced** by the end of the windows (``replaces``: the
+policy of a life whose hazard falls never replaces, and no other does before
+the first opportunity it uses), the part is run to failure, which has a
+grid of its own for a life that is steep at 0.
 """
 
 import math
@@ -51,9 +52,9 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 
-#: Counts whose renewals add up to less than this are dropped (into the
-#: precision).
-_TAIL = 1e-13
+#: Counts whose parts add up to less than this are dropped: a hundredth of the
+#: least that a chance is held to, 0.1% of 1e-12.
+_TAIL = 1e-17
 
 Counts = Tuple[int, Tuple[int, ...]]
 NONE: Counts = (0, ())
@@ -118,64 +119,65 @@ def _plus(J: Tuple[int, ...], k: int) -> Tuple[int, ...]:
     return tuple(out)
 
 
-class _Planned:
-    """When the renewals at each grid time are next replaced as planned:
-    after a failure, ``pi`` of a unit put in at the middle of the cell before
-    and of the cell after, each with half the weight (one entry where they
-    agree); after a planned replacement (``exact``), of one put in then.
-    Kept by grid time, for every window on one grid; ``known`` keeps
-    ``pi`` by the time a unit is put in, for every grid."""
+#: Where a part is put in about a grid time: for one that failed in the cell
+#: that ends there, as planned at it, or for one that failed in the next.
+BEFORE, AT, AFTER = range(3)
 
-    def __init__(self, policy, h: float, kinds: Kinds, known: dict):
+
+class Planned:
+    """When the parts put in about each time of a grid of step ``h``, before
+    ``span``, are next replaced as planned: arrays, in the order of the grid
+    times ``s`` and of the ``side`` of them, of the ``weight`` of those (of all
+    put in there) next replaced at the grid time ``at`` (-1 for never), and
+    its kind."""
+
+    def __init__(self, policy, h: float, kinds: Kinds, span: float):
         self.policy, self.h, self.kinds = policy, h, kinds
-        self.known = known
-        self.done = 0
-        self.source: List[int] = []
-        self.exact: List[bool] = []
-        self.weight: List[float] = []
-        self.planned: List[int] = []  # a grid time, or -1 for none
-        self.kind: List[int] = []
-
-    def _one(self, put_in: float) -> Tuple[int, int]:
-        if put_in not in self.known:
-            time, price, name = self.policy._next_planned(put_in, put_in)
-            if name is None or not math.isfinite(time):
-                self.known[put_in] = (math.inf, -1)
-            else:
-                k = self.kinds.kind(name, float(price))
-                self.known[put_in] = (time, k)
-        time, k = self.known[put_in]
-        if k < 0:
-            return -1, -1
-        return int(round(time / self.h)), k
-
-    def entries(self, n: int):
-        """``(source, exact, weight, planned, kind)`` arrays for the grid
-        times 0 to ``n``."""
-        for s in range(self.done, n + 1):
-            before = self._one((s - 0.5) * self.h)
-            after = self._one((s + 0.5) * self.h)
-            halves = [before] if before == after else [before, after]
-            for exact, ways in (
-                (False, halves),
-                (True, [self._one(s * self.h)]),
-            ):
-                for at, k in ways:
-                    self.source.append(s)
-                    self.exact.append(exact)
-                    self.weight.append(1.0 / len(ways))
-                    self.planned.append(at)
-                    self.kind.append(k)
-        self.done = max(self.done, n + 1)
-        source = np.array(self.source, dtype=np.int64)
-        keep = source <= n
-        return (
-            source[keep],
-            np.array(self.exact)[keep],
-            np.array(self.weight)[keep],
-            np.array(self.planned, dtype=np.int64)[keep],
-            np.array(self.kind, dtype=np.int64)[keep],
+        n = max(int(math.ceil(span / h - 1e-9)), 1)
+        # In cells: the opportunities, and when the youngest that each
+        # replaces were put in.
+        index = np.arange(int(math.ceil(span / policy.step)) + 1)
+        first, _ = policy._table.at(index)
+        used = first >= 0
+        opportunities = index[used] * policy.step / h
+        youngest = np.unique(opportunities - first[used] * policy.step / h)
+        youngest = youngest[(youngest > 0.0) & (youngest < n)]
+        cuts = np.union1d(np.arange(n + 1.0), youngest)
+        start, end = cuts[:-1], cuts[1:]
+        middle = 0.5 * (start + end)
+        cell, share = middle.astype(np.int64), end - start
+        # (All those put in between two of the youngest go together.)
+        ends = np.concatenate([[0.0], youngest, [n]])
+        failed = self._after(0.5 * (ends[:-1] + ends[1:]))
+        failed = failed[np.searchsorted(youngest, middle)]
+        # Planned replacements are at the opportunities alone.
+        planned = np.rint(opportunities).astype(np.int64)
+        planned = planned[planned <= n]
+        self.s = np.concatenate([cell, cell + 1, planned])
+        side = np.repeat(
+            [AFTER, BEFORE, AT], [cell.size, cell.size, planned.size]
         )
+        weight = np.concatenate([share, share, np.ones(planned.size)])
+        at, kind = np.vstack([failed, failed, self._after(planned)]).T
+        order = np.lexsort((side, self.s))
+        self.s, self.side, self.weight, self.at, self.kind = (
+            each[order] for each in (self.s, side, weight, at, kind)
+        )
+
+    def _after(self, put_in: np.ndarray) -> np.ndarray:
+        """``after`` for a part put in at each of an array of times, in
+        cells: a row for each."""
+        times = (put_in * self.h).tolist()
+        found = [self.after(t, t) for t in times]
+        return np.array(found, dtype=np.int64).reshape(-1, 2)
+
+    def after(self, put_in: float, now: float) -> Tuple[int, int]:
+        """The grid time a part put in at ``put_in`` is next replaced at, as
+        from ``now`` (-1 for never), and the kind."""
+        time, price, name = self.policy._next_planned(put_in, now)
+        if name is None or not math.isfinite(time):
+            return -1, -1
+        return int(round(time / self.h)), self.kinds.kind(name, float(price))
 
 
 def _shares(h: float, n: int, edge: float) -> np.ndarray:
@@ -190,214 +192,160 @@ def _shares(h: float, n: int, edge: float) -> np.ndarray:
 Edge = Tuple[float, bool]
 
 
+def _past(edge: Edge, h: float) -> float:
+    """The time that the planned replacements before an edge are before, on a
+    grid of step ``h``: one at the edge, but for rounding, is before it if it
+    is done by it, or after it."""
+    at, done = edge
+    return at + (1e-9 if done else -1e-9) * h
+
+
+def replaces(policy, age: float, last: Edge) -> bool:
+    """Whether the policy replaces a part ``age`` old now by the ``last``
+    edge, if it does not fail. (If not, nor any put in after it: at every
+    opportunity they are younger.)"""
+    time, *_ = policy._next_planned(-age, 0.0)
+    return time < _past(last, grid_step(policy))
+
+
 class _Window:
     """The counts between two edges on a grid of step ``h``."""
 
-    def __init__(self, life, planned: _Planned, first: Edge, last: Edge):
-        h = planned.h
-        self.life, self.h, self.kinds = life, h, planned.kinds
+    def __init__(self, life, planned: Planned, first: Edge, last: Edge):
+        self.life, self.h, h = life, planned.h, planned.h
         (start, _), (end, _) = first, last
-        # The planned replacements in it are from the one on and up to the
-        # other: one at an edge but for rounding is before it, or after.
-        self.first, self.last = (
-            at + (1e-9 if done else -1e-9) * h for at, done in (first, last)
-        )
-        # Grid times 0 .. n; cells 1 .. n + 1 (the last wholly after end).
-        self.n = n = int(math.ceil(end / h - 1e-9)) + 1
-        self.R = life.R(h * np.arange(n + 2))  # a new unit's, by cell
-        self.d = np.concatenate([[0.0], self.R[:-1] - self.R[1:]])
-        self.before_start = _shares(h, n + 1, start)
-        self.before_end = _shares(h, n + 1, end)
-        entries = planned.entries(n)
-        self.source, exact, self.weight, self.at, self.kind = entries
-        # Where each finds its renewals in a deposit: those after failures by
-        # grid time, and then those after planned replacements.
-        self.place = self.source + np.where(exact, n + 1, 0)
-        reach = np.maximum(self.at - self.source, 0)
-        self.chance = np.where(self.at >= 0, self._R(reach), 0.0)
-        # The grid times before the window's start: nothing counted yet.
-        self.uncounted = int(math.ceil(start / h - 1e-9))
+        self.first, self.last = _past(first, h), _past(last, h)
+        # Grid times 0 .. n, the last at the window's end or after it, and
+        # cells 1 .. n.
+        self.n = n = max(int(math.ceil(end / h - 1e-9)), 1)
+        self.R = life.R(h * np.arange(n + 1))  # a new part's, by cell
+        self.d = self.R[:-1] - self.R[1:]
+        self.before_start = _shares(h, n, start)[1:]
+        self.before_end = _shares(h, n, end)[1:]
+        # When the parts put in about each grid time are replaced (-1: not by
+        # the window's end), and their chance of getting to that.
+        these = slice(int(np.searchsorted(planned.s, n, "right")))
+        self.s, self.side = planned.s[these], planned.side[these]
+        self.weight, self.kind = planned.weight[these], planned.kind[these]
+        at = planned.at[these]
+        self.at = np.where(at * h < self.last, at, -1)
+        lasts = self.R[np.maximum(self.at - self.s, 0)]
+        to_the_end = self._to_the_end(self.R)[self.s]
+        self.chance = np.where(self.at < 0, to_the_end, lasts)
+        # Those replaced together, by when.
+        order = np.argsort(self.at, kind="stable")
+        times, begin = np.unique(self.at[order], return_index=True)
+        self.together = list(zip(times.tolist(), np.split(order, begin[1:])))
         self.deposits: Dict[Counts, np.ndarray] = {}
         self.final: Dict[Counts, float] = {}
         self.dropped = 0.0
 
-    def _R(self, m: np.ndarray) -> np.ndarray:
-        """A new unit's survival to ``m`` cells."""
-        m = np.asarray(m, dtype=np.int64)
-        out = np.empty(m.shape)
-        near = m < len(self.R)
-        out[near] = self.R[m[near]]
-        if (~near).any():
-            out[~near] = self.life.R(self.h * m[~near])
-        return out
+    def _to_the_end(self, lasts: np.ndarray) -> np.ndarray:
+        """The chance that a part put in at each grid time, which survives by
+        cell as ``lasts``, does to the window's end: on a line between the
+        grid times beside it."""
+        cells = np.arange(self.n, -1, -1)
+        last = self.before_end[-1]
+        before = lasts[np.maximum(cells - 1, 0)]
+        return last * lasts[cells] + (1.0 - last) * before
 
-    def _deposit(self, key: Counts, at, amount) -> None:
+    def _put_in(self, key: Counts) -> np.ndarray:
+        """The chance that a part is put in about each grid time (a row for
+        each side) with the counts ``key`` so far."""
         if key not in self.deposits:
-            self.deposits[key] = np.zeros(2 * (self.n + 1))
-        np.add.at(self.deposits[key], at, amount)
+            self.deposits[key] = np.zeros((3, self.n + 1))
+        return self.deposits[key]
 
-    def _end(self, key: Counts, amount: float) -> None:
-        self.final[key] = self.final.get(key, 0.0) + amount
+    def _fail(self, key: Counts, failed: np.ndarray) -> None:
+        """Puts in a part for each of the counts ``key`` that ``failed``, by
+        cell, half of a cell's at each end of it."""
+        one_more = (key[0] + 1, key[1])
+        shares = {one_more: self.before_end}
+        if key == NONE:  # (Those before the window are not counted.)
+            inside = self.before_end - self.before_start
+            shares = {NONE: self.before_start, one_more: inside}
+        for counts, share in shares.items():
+            half = 0.5 * failed * share
+            if half.any():
+                into = self._put_in(counts)
+                into[AFTER, :-1] += half
+                into[BEFORE, 1:] += half
 
-    def _planned_at(self, at: int, k: int, amount: float) -> None:
-        """An uncounted renewal's planned replacement at grid time ``at``:
-        before the window, in it, or after it."""
-        t = at * self.h
-        if t >= self.last:
-            self._end(NONE, amount)
-        elif t < self.first:
-            self._deposit(NONE, self.n + 1 + at, amount)
-        else:
-            self._deposit((0, (0,) * k + (1,)), self.n + 1 + at, amount)
-
-    # -- before the window: nothing counted, followed in time ------------
-
-    def _push(self, amount, s: int, surv, cap: int, reach, back: bool):
-        """The uncounted renewals ``amount`` at ``s``, whose cycle survives
-        by cell as ``surv``, pass on their failures up to a planned
-        replacement ``cap`` cells on (-1: none), which they reach with
-        the chance ``reach``; the half cell back to ``s`` only with
-        ``back``. Failures past the window are final."""
-        n = self.n
-        last = n + 1 - s if cap < 0 else min(cap, n + 1 - s)
-        if last < 1:
+    def _reach(self, key: Counts, at: int, kind: int, chance: float) -> None:
+        """Parts of the counts ``key`` get, with ``chance``, to their planned
+        replacement at the grid time ``at``, or to the window's end (-1)."""
+        if at < 0:
+            self.final[key] = self.final.get(key, 0.0) + chance
             return
-        d = surv[:last] - surv[1 : last + 1]
-        cells = slice(s + 1, s + last + 1)
-        pre = self.before_start[cells]
-        counted = self.before_end[cells] - pre
-        top = min(last, n - s)  # the cells whose right end is on the grid
-        for share, key in ((pre, NONE), (counted, (1, ()))):
-            half = 0.5 * amount * d * share
-            if not half.any():
-                continue
-            if key not in self.deposits:
-                self.deposits[key] = np.zeros(2 * (n + 1))
-            into = self.deposits[key]
-            into[s + 1 : s + top + 1] += half[:top]
-            if back or key != NONE:
-                into[s] += half[0]
-            into[s + 1 : s + last] += half[1:last]
-        after = float((d * (1.0 - self.before_end[cells])).sum())
-        # And the failures past the grid's last cell, before the cap.
-        after += float(surv[last]) - reach
-        self._end(NONE, amount * after)
-
-    def _before(self, first) -> None:
-        """The part in now, then the renewals before the window."""
-        surv1, cap, k, chance = first
-        if cap != 0:
-            self._push(1.0, 0, surv1, cap, chance, back=True)
-        if cap >= 0:
-            self._planned_at(cap, k, chance)
-        a = 0.5 * self.d[1]
-        for s in range(self.uncounted):
-            # Those after a failure first: some are replaced as planned then.
-            for place in (s, self.n + 1 + s):
-                m = self.deposits[NONE][place] if NONE in self.deposits else 0
-                if m == 0.0:
-                    continue
-                self.deposits[NONE][place] = 0.0
-                m /= 1.0 - a * self.before_start[s + 1]
-                for e in np.flatnonzero(self.place == place):
-                    share = m * self.weight[e]
-                    at = int(self.at[e])
-                    cap = at - s if at >= 0 else -1
-                    chance = self.chance[e]
-                    self._push(share, s, self.R, cap, chance, False)
-                    if at >= 0:
-                        self._planned_at(at, int(self.kind[e]), share * chance)
-
-    # -- in the window: by counts ---------------------------------------
+        if key != NONE or at * self.h >= self.first:
+            key = (key[0], _plus(key[1], kind))
+        self._put_in(key)[AT, at] += chance
 
     def _count(self, key: Counts) -> None:
-        """Pass on the renewals of ``key``: its planned replacements, its
-        failures, and what it does not pass on in the window."""
-        from scipy.signal import fftconvolve
+        """Passes on the parts put in with the counts ``key``: their failures,
+        and those that get to their planned replacements or to the end."""
+        from scipy.signal import convolve
 
-        m = self.deposits.pop(key)
-        total = float(m.sum())
+        put_in = self.deposits.pop(key)
+        total = float(put_in.sum())
         if total < _TAIL:
             self.dropped += total
             return
-        mass = m[self.place] * self.weight
-        counted = 0.0
-        planned = self.at >= 0
-        for k in np.unique(self.kind[planned]):
-            these = planned & (self.kind == k)
-            amount = np.bincount(
-                self.at[these], weights=mass[these] * self.chance[these]
-            )
-            inside = np.flatnonzero(amount)
-            inside = inside[inside * self.h < self.last]
-            if len(inside):
-                target = (key[0], _plus(key[1], int(k)))
-                self._deposit(target, self.n + 1 + inside, amount[inside])
-                counted += float(amount[inside].sum())
-        # Failures by cell: one convolution for each planned time.
-        cells = np.zeros(self.n + 2)
-        for at in np.unique(self.at):
-            these = (self.at == at) & (mass > 0.0)
-            if at >= 0:  # (One put in as it is due is replaced at once.)
-                these &= self.source < at
-            if not these.any():
+        put_in = put_in[self.side, self.s] * self.weight
+        failed = np.zeros(self.n)
+        for at, these in self.together:
+            these = these[put_in[these] > 0.0]
+            if not these.size:
                 continue
-            low = int(self.source[these].min())
-            high = self.n + 1 if at < 0 else min(int(at), self.n + 1)
-            if high <= low:
-                continue
-            sources = np.zeros(high - low)
-            np.add.at(sources, self.source[these] - low, mass[these])
-            part = fftconvolve(sources, self.d[: high - low + 1])
-            cells[low : high + 1] += np.maximum(part[: high + 1 - low], 0.0)
-        failed = cells * self.before_end
-        counted += float(failed.sum())
-        half = 0.5 * failed
-        self._deposit(
-            (key[0] + 1, key[1]), np.arange(self.n + 1), half[1:] + half[:-1]
-        )
-        self._end(key, max(total - counted, 0.0))
+            chance = float((put_in[these] * self.chance[these]).sum())
+            self._reach(key, at, int(self.kind[these[0]]), chance)
+            by = self.n if at < 0 else at
+            these = these[self.s[these] < by]  # (Or put in as it is due.)
+            one = self.side[these] == AT
+            for e in these[one].tolist():
+                s = int(self.s[e])
+                failed[s:by] += put_in[e] * self.d[: by - s]
+            these = these[~one]
+            if these.size:
+                low = int(self.s[these[0]])
+                sources = np.bincount(self.s[these] - low, put_in[these])
+                cells = convolve(sources, self.d[: by - low])[: by - low]
+                failed[low:by] += np.maximum(cells, 0.0)
+        self._fail(key, failed)
 
-    def run(self, first) -> None:
-        self._before(first)
+    def run(self, first: Tuple[int, int], lasts: np.ndarray) -> None:
+        """Follows the part in now, which survives by cell as ``lasts`` and is
+        next replaced at the ``first`` grid time, of its kind, and those
+        after it."""
+        at, kind = first
+        if at * self.h >= self.last:
+            at = -1
+        by = self.n if at < 0 else at
+        failed = np.zeros(self.n)
+        failed[:by] = lasts[:by] - lasts[1 : by + 1]
+        self._fail(NONE, failed)
+        chance = self._to_the_end(lasts)[0] if at < 0 else lasts[at]
+        self._reach(NONE, at, kind, float(chance))
+        # (Those before the window have no counts, event after event.)
         while self.deposits:
-            key = min(self.deposits, key=lambda c: (c[0], sum(c[1]), c[1]))
-            self._count(key)
+            self._count(
+                min(self.deposits, key=lambda c: (c[0], sum(c[1]), c[1]))
+            )
 
 
-def _first(life, policy, h: float, kinds: Kinds, n: int):
-    """The part in now: its survival by cell from 0, the cells to its
-    planned replacement (-1: none), its kind and its chance of reaching
-    it."""
-    time, price, name = policy._next_planned(-life.age, 0.0)
-    surv = life.S(h * np.arange(n + 2))
-    if name is None or not math.isfinite(time):
-        return surv, -1, -1, 0.0
-    cap = int(round(time / h))
-    return surv, cap, kinds.kind(name, float(price)), float(life.S(time))
-
-
-def window_counts(life, policy, first: Edge, last: Edge, h: float, cache):
-    """The chance of each count between two edges, on a grid of step
-    ``h`` (``cache`` keeps the planned times between windows): ``(P,
-    by_vector, dropped)``, ``P[i, j]`` the chance of ``i`` failures and
-    ``j`` planned replacements, ``by_vector`` each count of failures'
-    chance for each vector of planned replacements by kind (in the order
-    of ``cache["kinds"].names``), and the chance dropped."""
-    kinds = cache.setdefault("kinds", Kinds())
-    planned = cache.get(h)
-    if planned is None:
-        known = cache.setdefault("known", {})
-        planned = cache[h] = _Planned(policy, h, kinds, known)
+def window_counts(
+    life, planned: Planned, first: Edge, last: Edge
+) -> Tuple[Dict[Tuple[int, ...], np.ndarray], float]:
+    """The chance of each count between two edges, on the grid of
+    ``planned``: for each vector of planned replacements by kind (in the order
+    of ``planned.kinds``, up to the last it has any of) that of each number of
+    failures; and what was dropped."""
     window = _Window(life, planned, first, last)
-    window.run(_first(life, policy, h, kinds, window.n))
-    final = window.final
+    lasts = life.S(planned.h * np.arange(window.n + 1))
+    window.run(planned.after(-life.age, 0.0), lasts)
+    final = {key: chance for key, chance in window.final.items() if chance}
     rows = max(i for i, _ in final) + 1
-    vectors = sorted({kinds.full(J) for _, J in final})
-    by_vector = {J: np.zeros(rows) for J in vectors}
-    for (i, J), p in final.items():
-        by_vector[kinds.full(J)][i] += p
-    P = np.zeros((rows, max(sum(J) for J in vectors) + 1))
-    for J, column in by_vector.items():
-        P[:, sum(J)] += column
-    return P, by_vector, window.dropped
+    by_vector: Dict[Tuple[int, ...], np.ndarray] = {}
+    for (i, J), chance in sorted(final.items()):
+        by_vector.setdefault(J, np.zeros(rows))[i] = chance
+    return by_vector, window.dropped
