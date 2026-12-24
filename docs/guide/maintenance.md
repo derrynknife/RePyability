@@ -953,7 +953,10 @@ its cost and chance, most likely first). How it is worked out:
   moments (a Weibull shape well below 1) too. [Accuracy](../accuracy.md) says
   how close that is. What cannot happen has the chance 0. `precision` is the
   largest change of any probability at the last halving, plus any mass left
-  out.
+  out. Some chances turn on a very short time: with a planned replacement
+  every 100 hours, 1,200.01 hours leave half a minute for the failures that
+  come beside twelve of those. Where the finest grid cannot follow one, a
+  warning names the likeliest such, and how far off it may be.
 - **Many intervals:** the work goes with the failures there can be, not
   with the planned replacements, so a part replaced every hour for 20,000
   hours takes a fraction of a second.

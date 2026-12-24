@@ -549,3 +549,29 @@ def test_at_whole_multiples_of_a_guaranteed_life(sure, stages):
     right = gammainc(stages * k, by).sum(axis=1)
     found = NonRepairable(life).failures(at).expected_failures
     np.testing.assert_allclose(found, right, rtol=5e-5)
+
+
+@pytest.mark.parametrize("sure", [5.0, 97.0, 1000.0, 8000.0])
+@pytest.mark.parametrize("age", [0.0, 3.2345])
+@pytest.mark.parametrize("stages", [0.111, 0.2, 0.5])
+def test_just_after_whole_multiples_of_a_guaranteed_life(stages, age, sure):
+    # Many of the k-th failures come as soon as they can, faster than a grid
+    # sized by the life follows: as many gamma lives in a row, by hand.
+    life = surv.Gamma.from_params([stages, stages / 1000.0], gamma=sure)
+    k, since = np.arange(1, 400), np.array([1e-6, 0.01, 0.3, 2.0, 30.0])
+    at = (sure * np.arange(1, 5)[:, None] + since).ravel()
+    ran = np.maximum(np.round(at[:, None] - sure * k, 9), 0.0)
+    right = gammainc(stages * k, ran * stages / 1000.0).sum(axis=1)
+    found = NonRepairable(life).failures(at - age, age=age).expected_failures
+    np.testing.assert_allclose(found, right, rtol=1e-4)
+
+
+def test_just_after_a_guaranteed_life_with_units_dead_on_arrival():
+    # Each that lasts comes after 1/9 that do not.
+    given = {"gamma": 1000.0}
+    life = surv.Weibull.from_params([1000.0, 0.4], f0=0.1, **given)
+    lasting = surv.Weibull.from_params([1000.0, 0.4], **given)
+    at = np.array([1000.2, 2000.0, 2000.3, 2010.0, 3000.5])
+    live = NonRepairable(lasting).failures(at).expected_failures
+    found = NonRepairable(life).failures(at).expected_failures
+    assert found == pytest.approx((live + 0.1) / 0.9, rel=2e-5)

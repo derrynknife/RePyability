@@ -16,39 +16,65 @@ from typing import Any
 import numpy as np
 import surpyval as surv
 from scipy.special import comb, gammainc, gammaincc, gammaln
+from scipy.stats import binom
 
 from repyability import RepairableRBD
 from repyability.tests.accuracy.standard import Answer, drawn
 
 HOW = "sums of gamma lives, by how many failed and were replaced"
-_X, _W = np.polynomial.legendre.leggauss(80)
+_X, _W = np.polynomial.legendre.leggauss(30)
 _X, _W = (1.0 + _X) / 2.0, _W / 2.0
 
 
 @dataclass(frozen=True)
 class FailingSoon:
     """A gamma life of ``shape`` and ``rate``, new at 0 and replaced at
-    ``age``; a repair takes ``repair`` and a replacement ``replacing``."""
+    ``age``; a repair takes ``repair`` and a replacement ``replacing``.
+    A share ``dead`` of the units is dead on arrival."""
 
     shape: float
     rate: float
     age: float
     repair: float = 0.0
     replacing: float = 0.0
+    dead: float = 0.0
+
+    @property
+    def _same(self) -> float:
+        """How far apart rounding may put two times that are the same: what
+        falls at a time is not before it."""
+        return 1e-11 * self.age
+
+    def _ended(self, n: int, left: np.ndarray) -> np.ndarray:
+        """The chance that ``n`` lives one after another are over before each
+        of the times ``left``: so many of them of units not dead on arrival."""
+        if not self.dead:
+            return gammainc(n * self.shape, self.rate * np.maximum(left, 0.0))
+        live = np.arange(n + 1)
+        chances = binom.pmf(live, n, 1.0 - self.dead)
+        live, chances = live[chances > 1e-14], chances[chances > 1e-14]
+        # (The more of them, the less likely they are over.)
+        most = gammainc(
+            np.maximum(live, 1) * self.shape, 2.0 * self.rate * self.age
+        )
+        likely = (live == 0) | (most > 1e-14)
+        live, chances = live[likely], chances[likely]
+        over = np.maximum(left, 0.0)[..., None]
+        lives = np.maximum(live, 1) * self.shape
+        within = np.where(live > 0, gammainc(lives, self.rate * over), 1.0)
+        return np.where(left > self._same, within @ chances, 0.0)
 
     def _uncut(self, turns: int, t: np.ndarray) -> np.ndarray:
-        """The units put in by ``t``, were none replaced, each of the
+        """The units put in before ``t``, were none replaced, each of the
         ``turns`` following the last at any one of its units."""
         t = np.asarray(t, dtype=float)
-        out, n = (t >= 0.0).astype(float), 0
+        out, n = (t > self._same).astype(float), 0
         while True:
             n += 1
-            left = np.maximum(t - n * self.repair, 0.0)
-            more = comb(n + turns - 1, n) * gammainc(
-                n * self.shape, self.rate * left
-            )
+            ended = self._ended(n, t - n * self.repair)
+            more = comb(n + turns - 1, n) * ended
             out += more
-            if n > 5 and np.all(more <= 1e-17):
+            if n > 5 and np.all(more <= 1e-12):
                 return out
 
     def _cut(self, turns: int, t: float) -> float:
@@ -56,35 +82,44 @@ class FailingSoon:
         of them ends by ``t``, before twice the age."""
         out = float(self._uncut(turns, np.array(t)))
         past = t - self.repair - self.age
-        if past > 0.0:
-            # (Closer and closer to where as many are put in at once.)
-            before = past * _X ** (1.0 / self.shape)
-            weight = _W * before / (self.shape * _X)
-            life = self.rate * (self.age + past - before)
-            dense = np.exp(
-                (self.shape - 1.0) * np.log(life) - life - gammaln(self.shape)
-            )
-            dense = dense * self.rate * self._uncut(turns + 1, before)
-            out -= turns * float(weight @ dense)
-        return out
+        if past <= 0.0:
+            return out
+        # As many are put in at once at 0, and after each of the first repairs:
+        # closer and closer to each from after it.
+        starts = self.repair * np.arange(12.0 if self.repair else 1.0)
+        starts = starts[starts < past]
+        length = np.diff(np.append(starts, past))[:, None]
+        after = length * _X ** (1.0 / self.shape)
+        weight = _W * after / (self.shape * _X)
+        before = starts[:, None] + after
+        life = self.rate * (self.age + past - before)
+        dense = np.exp(
+            (self.shape - 1.0) * np.log(life) - life - gammaln(self.shape)
+        )
+        dense = dense * self.rate * self._uncut(turns + 1, before)
+        return out - turns * (1.0 - self.dead) * float(np.sum(weight * dense))
+
+    @property
+    def _reaches(self) -> float:
+        """The chance that a new unit comes to its age."""
+        comes = float(gammaincc(self.shape, self.rate * self.age))
+        return (1.0 - self.dead) * comes
 
     def put_in(self, t: float) -> float:
         """The units put in before ``t``, the first one too."""
         assert t < 2.0 * self.age
-        reaches = float(gammaincc(self.shape, self.rate * self.age))
         out, n = 0.0, 0
-        while t - n * (self.age + self.replacing) > 0.0:
+        while t - n * (self.age + self.replacing) > self._same:
             left = t - n * (self.age + self.replacing)
-            out += reaches**n * self._cut(n + 1, left)
+            out += self._reaches**n * self._cut(n + 1, left)
             n += 1
         return out
 
     def replaced(self, t: float) -> float:
         """The replacements before ``t``."""
-        if t <= self.age:
+        if t <= self.age + self._same:
             return 0.0
-        reaches = float(gammaincc(self.shape, self.rate * self.age))
-        return reaches * self.put_in(t - self.age)
+        return self._reaches * self.put_in(t - self.age)
 
     def failed(self, t: float) -> float:
         """The failures before ``t``: of those put in a repair later, all but
@@ -100,7 +135,7 @@ class FailingSoon:
                 return "instant"
             return surv.ExactEventTime.from_params([time])
 
-        life = surv.Gamma.from_params([self.shape, self.rate])
+        life = surv.Gamma.from_params([self.shape, self.rate], f0=self.dead)
         kept = {"interval": self.age, "duration": lasting(self.replacing)}
         spec = {
             "reliability": life,
@@ -121,6 +156,7 @@ def replaced_at_an_age(rng):
         age=age,
         repair=float(rng.choice([0.0, 0.0, rng.uniform(1e-4, 0.01) * age])),
         replacing=float(rng.choice([0.0, 0.0, rng.uniform(1e-4, 0.01) * age])),
+        dead=float(rng.choice([0.0, 0.0, rng.uniform(1e-3, 0.5)])),
     )
     each = age + unit.replacing
     soon = np.array([-1e-9, 1e-7, 1e-5, 1e-3, *rng.uniform(0.0, 0.02, 2)])

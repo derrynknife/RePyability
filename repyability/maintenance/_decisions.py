@@ -1729,27 +1729,24 @@ _EPS = float(np.finfo(float).eps)
 
 
 def _within_interval(
-    warning, func, a: float, tau: float, most: float, noise: float
+    knots, func, a: float, tau: float, most: float, noise: float
 ) -> float:
     """The mean of ``func(u)`` over ``u`` in [0, 1], the point ``a + tau
     u`` of an inspection interval, ``func`` between 0 and ``most``: on
-    pieces between the warning's quantiles, so an interval far longer
-    than the warnings keeps them, and never multiplied by ``tau``, so a
-    tiny one keeps its digits; each to 1e-14 of ``most``, which near
-    ``u = 0`` (``func`` near 0) a relative tolerance alone cannot meet,
-    and to the ``noise`` of the values ``func`` subtracts."""
+    pieces between ``knots``, the warning's quantiles, so an interval far
+    longer than the warnings keeps them, and never multiplied by ``tau``, so
+    a tiny one keeps its digits; to the ``noise`` of the values ``func``
+    subtracts."""
+    from repyability.rbd._mean_lifetime import _integrate
+
     if not most > 0.0:
         return 0.0
-    knots = np.ravel(np.asarray(warning.qf(_WARNING_KNOTS), dtype=float))
     with np.errstate(over="ignore"):  # a knot far past a tiny interval
-        inside = (knots[np.isfinite(knots)] - a) / tau
+        inside = (knots - a) / tau
     inside = inside[(inside > 0.0) & (inside < 1.0)]
     edges = np.unique(np.concatenate(([0.0], inside, [1.0])))
-    allowed = (1e-14 * most + noise) / (len(edges) - 1)
-    return sum(
-        quad(func, lo, hi, epsabs=allowed, epsrel=1e-12, limit=200)[0]
-        for lo, hi in zip(edges[:-1], edges[1:])
-    )
+    rtol = max(1e-12, noise / most)
+    return _integrate(func, edges, rtol, "the chance of a miss")
 
 
 def _power_of_q(p: float):
@@ -1763,19 +1760,32 @@ def _power_of_q(p: float):
 
 
 def _warning_cdf(warning):
-    """The warning model's CDF: its own where it has one (the digits of a
-    small chance kept), else one less its survival."""
-    own = getattr(warning, "ff", None)
-    if callable(own):
-        return lambda t: float(np.ravel(own(np.array([t])))[0])
-    return lambda t: 1.0 - float(np.ravel(warning.sf(np.array([t])))[0])
+    """The warning model's CDF, of times: its own where it has one (the
+    digits of a small chance kept), else one less its survival."""
+    if callable(getattr(warning, "ff", None)):
+        return lambda t: _failed_at(warning, t)
+    return lambda t: 1.0 - _survival_at(warning, t)
 
 
-def _miss(warning, tau: float, p: float) -> float:
+def _warning_knots(warning) -> np.ndarray:
+    """The quantiles that a warning model's integrals are split at, of the
+    warnings that ever end; none of a fixed warning."""
+    from repyability.rbd._model_utils import never_fails
+
+    if checks.is_number(warning):
+        return np.empty(0)
+    ends = _WARNING_KNOTS * (1.0 - never_fails(warning))
+    knots = np.ravel(np.asarray(warning.qf(ends), dtype=float))
+    return knots[np.isfinite(knots)]
+
+
+def _miss(warning, tau: float, p: float, knots=None) -> float:
     """The chance an inspection every ``tau``, finding a warning with
     probability ``p`` each time, misses it before the failure, worked out
     as itself (not one less the chance it is found, which would round a
-    small miss to 0), as a sum of parts none of which is subtracted."""
+    small miss to 0), as a sum of parts none of which is subtracted.
+    ``knots`` are the warning's (``_warning_knots``), for one asked of again
+    and again."""
     q = 1.0 - p
     power = _power_of_q(p)
     sf, mean, fixed = _warning_model(warning)
@@ -1794,27 +1804,29 @@ def _miss(warning, tau: float, p: float) -> float:
     from repyability.rbd._model_utils import never_fails
 
     cdf = _warning_cdf(warning)
+    knots = _warning_knots(warning) if knots is None else knots
     never = never_fails(warning)
     own = getattr(warning, "ff", None)
     own = own if callable(own) else None
     miss, k = 1.0 - float(sf(0.0)), 0
     while True:
         a, b = k * tau, (k + 1) * tau
-        if cdf(b) <= 0.5:
-            fa = cdf(a)
-            ended = cdf(b) - fa
+        by = float(cdf(b))
+        if by <= 0.5:
+            fa = float(cdf(a))
+            ended = by - fa
             # One less a survival (a model without its own CDF) is good
             # to a rounding of 1, a CDF to a rounding of its value.
-            noise = 4 * _EPS * (1.0 if own is None else cdf(b))
+            noise = 4 * _EPS * (1.0 if own is None else by)
             spread = _within_interval(
-                warning, lambda u: cdf(a + tau * u) - fa, a, tau, ended, noise
+                knots, lambda u: cdf(a + tau * u) - fa, a, tau, ended, noise
             )
         else:
             ra = float(sf(a))
             ended = ra - float(sf(b))
             spread = _within_interval(
-                warning,
-                lambda u: ra - float(sf(a + tau * u)),
+                knots,
+                lambda u: ra - sf(a + tau * u),
                 a,
                 tau,
                 ended,
@@ -2053,22 +2065,30 @@ def optimal_on_condition_interval(
         found_cost,
         failure_cost,
     )
-    _, onset, inspection, found, failed = inputs
+    p, onset, inspection, found, failed = inputs
     if not (inspection > 0.0 and failed > found):
         raise ValueError(
             "The cheapest interval needs an inspection_cost, and a "
             "failure_cost above the found_cost."
         )
     _, mean, fixed = _warning_model(pf_interval)
-    scale = mean
+    scale, knots = mean, _warning_knots(pf_interval)
 
     def rate(log_tau: float) -> float:
-        return _on_condition(
-            pf_interval, math.exp(log_tau), "cost", *inputs
-        ).cost_rate  # type: ignore[return-value]
+        tau = math.exp(log_tau)
+        miss = _miss(pf_interval, tau, p, knots)
+        return inspection / tau + onset * (
+            (1.0 - miss) * found + miss * failed
+        )
 
     grid = np.linspace(math.log(1e-3 * scale), math.log(30.0 * scale), 240)
-    values = np.array([rate(g) for g in grid])
+    # From the longest, to where the inspections alone cost more than the
+    # best so far: so does any shorter one.
+    values = np.full(grid.size, math.inf)
+    for i in reversed(range(grid.size)):
+        if inspection / math.exp(grid[i]) > values.min():
+            break
+        values[i] = rate(grid[i])
     i = int(np.argmin(values))
     if i == len(grid) - 1:
         return OnCondition(
@@ -2133,8 +2153,10 @@ def _on_condition_for_target(
             f"warnings too short to be found leave them at {floor:g}."
         )
 
+    knots = _warning_knots(pf_interval)
+
     def missed(tau: float) -> float:
-        return onset * _miss(pf_interval, tau, p)
+        return onset * _miss(pf_interval, tau, p, knots)
 
     def within(tau: float) -> bool:
         return missed(tau) <= limit

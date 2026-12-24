@@ -5283,18 +5283,21 @@ class SparesStock(_ResultMapping):
     sources : int or None
         How many units draw on the shelf: the fleet times the components
         (a part's members). None takes the demand as going on while a
-        repair waits, as the long-run values once did.
+        repair waits, as for units replaced or tested on the same dates,
+        whose demands come together.
     exact : bool
         Whether the values for a stock are exact: for units with a
         constant failure rate, the same for each, replaced in no time and
         on no schedule, the spares on order are those of a finite source
         (a machine-repairman model), exactly. Otherwise they are the
-        demand in a lead time reweighted as that model has it, an
+        demand in a lead time reweighted as that model has it (with
+        ``sources``; without, the demand as if it went on), an
         approximation: close where stock-outs are rare, and several percent
         off or more where they are common (see ``spares_stock``).
     method : str
         How the stock was found: ``"exact"``, ``"approximate"`` (the
-        reweighted demand) or ``"simulated"`` (the shelf in the runs,
+        demand in a lead time, see ``exact``) or ``"simulated"`` (the shelf in
+        the runs,
         where the approximation would hold more than needed: see
         ``spares_stock``).
     reason : str or None

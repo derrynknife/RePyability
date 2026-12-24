@@ -260,7 +260,8 @@ def replaced_units(rng):
             replaced=(every * int(rng.integers(1, 4)), time),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, on_dates(mean, every), 1))
+    times = drawn_times(rng, on_dates(mean, every), 1)
+    yield from compared(system, and_on_dates(rng, times, every))
 
 
 @drawn("the state's delay equations (by_age)")
@@ -334,6 +335,14 @@ def a_first_test(rng, every, soonest=1000):
     return int(every / min(every, soonest) ** rng.random())
 
 
+def and_on_dates(rng, times, every):
+    """The ``times``, and some of the dates of work done ``every`` so often:
+    a value there is the one just after it, and a window that ends there is
+    without it."""
+    dates = every * rng.integers(1, 2 + times[-1] // every, 3)
+    return np.union1d(times, dates)
+
+
 def and_after_tests(rng, times, tested):
     """The ``times``, and some soon after a test (``tested``: how often,
     and the first), where what a test and its repair take shows."""
@@ -365,9 +374,35 @@ def units_replaced_at_given_times(rng):
         )
     system = System(units, edges, votes)
     times = drawn_times(rng, 100 * mean, 1)
-    # Soon after some of the times too.
+    # Soon after some of the times too, and at some of them.
     soon = rng.choice(dates, 3) + rng.integers(1, 50, 3)
-    yield from compared(system, np.union1d(times, soon), long_run=False)
+    times = np.unique(np.r_[times, soon, rng.choice(dates, 2)])
+    yield from compared(system, times, long_run=False)
+
+
+@drawn(HOW)
+def units_replaced_again_soon(rng):
+    """Units replaced after a long wait and then again before the repairs
+    that were under way are over, asked soon after each."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    step, mean = 1 / 64, 1000 * np.exp(rng.uniform(-1, 1))
+    takes = mean * 10 ** rng.uniform(-3, -1.5)
+    wait = an_interval(rng, mean) / step
+    gaps = takes * rng.uniform(0.3, 6, rng.integers(1, 4)) / step
+    dates = np.cumsum([wait, *np.maximum(gaps, 1)]).astype(int)
+    units = {}
+    for name in names:
+        time = None
+        if rng.random() < 0.4:
+            time = a_time(rng, takes * 10 ** rng.uniform(-1, 0.3), 2, one=True)
+        units[name] = Unit(
+            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
+            a_time(rng, takes * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True),
+            replaced=(tuple(dates.tolist()), time),
+        )
+    soon = rng.choice(dates, 8) + takes * rng.uniform(0, 4, 8) / step
+    system = System(units, edges, votes, step=step)
+    yield from compared(system, np.unique(soon.astype(int)), long_run=False)
 
 
 @drawn(HOW)
@@ -404,7 +439,51 @@ def units_replaced_on_condition(rng):
             on_condition=(every, age, time),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, on_dates(mean, interval), 1))
+    times = drawn_times(rng, on_dates(mean, interval), 1)
+    yield from compared(system, and_on_dates(rng, times, interval))
+
+
+@drawn(HOW)
+def units_put_in_until_one_works(rng):
+    """Units repaired in no time, some of them dead on arrival, so that one
+    after another is put in until one works: as each fails, and as it is
+    replaced on dates, at given times or on condition, in no time or in a
+    drawn one."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    interval = 1 + an_interval(rng, mean)
+    gaps = [an_interval(rng, mean) for _ in range(rng.integers(1, 6))]
+    dates, how = np.cumsum(gaps).tolist(), rng.integers(3)
+    units = {}
+    for name in names:
+        time = None
+        if rng.random() < 0.6:
+            longest = interval * 10 ** rng.uniform(-4, -1)
+            time = a_time(rng, longest, 2, one=True)
+        own = mean * np.exp(rng.uniform(-0.5, 0.5))
+        life = a_life(rng, own, 4, one=True)
+        life = replace(life, at_once=rng.uniform(0.01, 0.5))
+        every = interval * int(rng.integers(1, 3))
+        planned = {"replaced": (every, time)}
+        if how == 1:
+            some = tuple(t for t in dates if rng.random() < 0.7)
+            planned = {"replaced": (some or (dates[0],), time)}
+        elif how == 2:
+            age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
+            age += age % every == 0
+            k = int(rng.integers(2, 5))
+            life = replace(life, routes=((1.0, k, k / own),), never=0.0)
+            while life.outlasts(age + every) <= 1e-9 * life.outlasts(age):
+                k, own = (k - 1, own) if k > 2 else (k, 2 * own)
+                life = replace(life, routes=((1.0, k, k / own),))
+            planned = {"on_condition": (every, age, time)}
+        units[name] = Unit(life, **planned)
+    system = System(units, edges, votes)
+    times = drawn_times(rng, on_dates(mean, interval), 1)
+    # At some of the times, and soon after them, too.
+    some = rng.choice(dates if how == 1 else interval * np.arange(1, 9), 3)
+    times = np.unique(np.r_[times, some, some + rng.integers(1, 50, 3)])
+    yield from compared(system, times, long_run=how != 1)
 
 
 @drawn(HOW)
@@ -443,7 +522,9 @@ def units_rarely_inspected(rng):
     times = drawn_times(rng, 100 * mean, step)
     # Soon after some of the inspections too.
     soon = every * rng.integers(1, 4, 3) + (every ** rng.random(3)).astype(int)
-    yield from compared(system, np.union1d(times, soon))
+    yield from compared(
+        system, and_on_dates(rng, np.union1d(times, soon), every)
+    )
 
 
 @drawn(HOW)

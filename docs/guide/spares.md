@@ -128,7 +128,8 @@ stock["pump"].fill_rate_for(26)       # -> 0.8942
 - **The lead time** is fixed: a supplier's delivery, or, for a repairable
   spare sent to a repair shop and back to the shelf, the shop's turnaround.
 - **A fleet** shares one store, its systems' independent demands adding
-  up.
+  up. Those replaced or tested on a calendar are so [on the same
+  dates](#a-fleets-stock-on-the-same-dates).
 
 ## Emergency orders
 
@@ -914,59 +915,70 @@ Two kinds of component replace on a calendar, and are counted their own way
   valves.spares_stock(26 * 7 * 24.0, fill_rate=0.95, fleet=50)["v"].stock   # -> 5
   ```
 
-A block-replaced component's stock is worked out too (#160). With its
-repairs and block replacements in no time, each block interval starts with
-a new unit, so the demand repeats every interval, and a lead time's is
-averaged over where in the interval it starts. Pumps swapped in no time
-every 1,000 hours of the calendar need more on the shelf than the 46 for
-pumps swapped at 1,000 hours of their age, as young pumps are swapped too:
+### A fleet's stock on the same dates
+
+The stock of such components is worked out too (#160), with the whole fleet
+on one calendar: its pumps are swapped, and its valves tested, on the same
+dates. Pumps swapped in no time every 1,000 hours of the calendar need far
+more on the shelf than the 46 for pumps swapped at 1,000 hours of their age:
 
 ```python
 swapped = dict(pump, repairability="instant",
                preventive={"interval": 1000.0, "policy": "block"})
 shelf = RepairableRBD(edges, {"pump": swapped, "seal": seal})
 stock = shelf.spares_stock(2016.0, fill_rate=0.95, fleet=20, nodes=["pump"])["pump"]
-stock.stock       # -> 52
-stock.fill_rate   # -> 0.9618
-stock.method      # -> 'approximate'
+stock.stock               # -> 67
+stock.fill_rate           # -> 0.9647
+stock.fill_rate_for(52)   # -> 0.3653
 ```
 
-Each pump's demand in the lead time is more than one and its life is not
-at a constant rate. Where stock-outs are also common one spare short, the
-stock is found with the shelf in the runs instead (`stock.method` is then
-`'simulated'`, `stock.reason` and a warning say why, and `stock.simulated` has every
-stock tried); here the long-run approximation stands.
+All 20 ask for a pump at once. The first finds the 40 on order that were
+swapped on the two dates in the 12 weeks before, and those that failed since;
+the last finds the 19 before it too.
 
-A demand finds at least two pumps of its own system on order: those swapped
-at the two block times in the 12 weeks before it. When repairs or block
-replacements take time, a pump down at a block time is not swapped there,
-and one still being repaired or swapped carries over into the next
-interval, which then need not start with a new pump. The demand is then
-counted from a typical replacement in the long run: a failure at some
-point of the interval, or a block replacement. The `calendar` pumps above,
-repaired in about 8 hours and swapped in about 4:
+These values are an approximation of another kind (`stock.method`, and a
+warning says so): what each demand finds is worked out date by date, but a pump
+that waits for its spare is taken to go on asking for more. So they err on the
+side of holding more: by little at a target like this one (the shelf simulated
+meets 0.966 with 67) and by more where stock-outs are common (0.386 with 52).
+
+Swapping the pumps in turn, each on dates of its own, spreads the demand. What
+one pump has on order then adds up as for any units, at a random time and as
+its own demand finds it (any target will do to ask for them):
+
+```python
+import functools
+import numpy as np
+
+alone = shelf.spares_stock(2016.0, fill_rate=0.999, nodes=["pump"])["pump"]
+found = functools.reduce(np.convolve, [alone.on_order] * 19, alone.on_order_at_demand)
+int(np.argmax(np.cumsum(found) >= 0.95)) + 1   # -> 52
+```
+
+When repairs or block replacements take time, a pump down at a block time is
+not swapped there, and one still being repaired or swapped carries over into
+the next interval, which then need not start with a new pump. The `calendar`
+pumps above, repaired in about 8 hours and swapped in about 4:
 
 ```python
 stock = calendar.spares_stock(2016.0, fill_rate=0.95, fleet=20, nodes=["pump"])["pump"]
-stock.stock       # -> 52
-stock.fill_rate   # -> 0.9684
+stock.stock       # -> 67
+stock.fill_rate   # -> 0.9699
 ```
-
-(the long-run approximation again, as above.)
 
 Their time out of service lowers their demand a little (1.160 replacements
 every 1,000 hours, against 1.165), and the same stock fills more of it.
 
-A fleet's systems are taken as on block schedules of their own, out of step
-with each other; two block-replaced components in one part are refused, as
-their block times keep step. A unit that can be dead on arrival fails as it
-is put in, so with repairs and block replacements in no time its
-replacements come several at one instant: each replacement of a unit that
-lasts brings a geometric number more, which the lasting units' count is
-compounded with (#322). A tested component's
-spares are counted whatever its tests and repairs take, and whether or not
-its tests can miss a failure: the replacements still fall on the tests that
-find failures (#159).
+- **Components that share a part** and one interval are on the same dates too,
+  and are counted so. Two on block schedules of different intervals are
+  refused, as their block times keep step with each other; two tested on
+  different dates are taken as independent.
+- **A unit dead on arrival** fails as it is put in, so with repairs and block
+  replacements in no time its replacements come several at one instant, each a
+  demand (#322).
+- **A tested component's** spares are counted whatever its tests and repairs
+  take, and whether or not its tests can miss a failure: the replacements still
+  fall on the tests that find failures (#159).
 
 ## How it is computed
 
@@ -998,32 +1010,7 @@ So each replacement's time follows from the one before, block interval by
 block interval, on a grid with the block times on it. A repair or
 replacement still going on at a block time carries the next unit's start
 past it, as in the simulation. A horizon on a block time is read just
-before it, where the replacements' distributions start afresh. In a lead
-time in the long run, with repairs and block replacements in no time, the
-failures within an interval are a renewal process from new; a lead time
-that runs past the interval's end adds the block replacement there and the
-count from new past it. Averaged over where the lead time starts, in
-exchanged order (over the phase, and over where the unit then in service
-started), this needs only sums over one grid of the interval. Before a
-replacement the count is that after one, as the times between replacements
-are stationary from one: after a failure, at the renewal density, or after
-a block replacement.
-
-With repairs or block replacements that take time, an interval need not start
-with a new unit, and the count is taken from a typical replacement in the long
-run (its Palm distribution): a failure at each point of the interval, weighted
-by the long-run failures there, or a block replacement, weighted by its chance
-an interval, the weights coming from intervals followed one after another until
-they settle. Each is followed block interval by block interval, all of them at
-once on one grid, which gives the chance that the `s`-th replacement after it
-falls within the lead time, `G_s(τ)`: the count before a replacement. From a
-random time, the chance of `s` or more is the long-run rate `λ` times the
-integral of `G_{s−1} − G_s` over the lead time (Campbell's formula). Only the
-life is rounded: the repairs and block replacements, often far shorter than an
-interval, are shared between the grid points either side of each value, keeping
-their mean. The grids are refined by halving the step and extrapolated, their
-error falling as its square, until two extrapolations agree. The `calendar`
-pumps' stock takes about 3 seconds.
+before it, where the replacements' distributions start afresh.
 
 With proof tests, every replacement falls on a test, and the count is that
 of a discrete renewal process on the tests. Tested and repaired in no time,
@@ -1031,18 +1018,37 @@ it is exact, with no grid: a unit renewed at a test is renewed again `k`
 tests later with probability `R((k − 1)τ) − R(kτ)`. With tests or repairs
 that take time, the chances of each cycle's length in tests come from the
 cycle followed test by test on a grid (see [tests and repairs that take
-time](system-maintenance.md#tests-and-repairs-that-take-time)). From a random time, the
-next replacement is `j` tests on with probability `P(C ≥ j) / S`, `C` being
-a cycle's length in tests and `S` its mean.
+time](system-maintenance.md#tests-and-repairs-that-take-time)). With tests
+that can miss a failure, but a full test every so often that finds every one, a
+cycle's length depends on where the test that starts it falls between the full
+tests: the replacements are a Markov renewal process over those places, counted
+the same way, each test's place known from the first's.
 
-With tests that can miss a failure, but a full test every so often that
-finds every one, a cycle's length depends on where the test that starts it
-falls between the full tests: the replacements are a Markov renewal
-process over those places, counted the same way, each test's place known
-from the first's. From a random time, its next test at each place as
-often, the next replacement ends the cycle then in progress; before a
-replacement, the cycles back are those of the process reversed, from each
-place in proportion to its share of the replacements.
+In a lead time in the long run, units on the same dates are taken together.
+Between the dates each goes its own way: in a window of time that opens at a
+given place in the interval they are independent, so what the fleet uses in it
+is what one unit does, added up. A random time's lead time is such a window,
+its place anywhere in the interval. The demands come of the same windows. Move
+the end of one on over some demands, however many: one of them finds just `k`
+on order if no more than `k` were used up to where it was and more than `k` up
+to where it is, and none does otherwise. So how many demands find `k` is a
+difference of two chances, and no demand of a date is taken as if it came
+alone.
+
+What one unit uses in a window depends on its place in the interval alone. For
+a tested unit it is the replacements at so many tests one after another, the
+first of which ends the cycle then in progress. For a block-replaced one it is
+counted on a grid of the interval. With its work in no time, each interval
+starts with a new unit, so the window is cut at its dates, each piece counted
+on its own. With work that takes time, intervals are followed one after another
+until each is as the one before, which gives where a unit is at any place, and
+its replacements are followed from there. Nothing is rounded to the grid: a
+life, or a repair far shorter than a step, moves what follows it on by the
+steps either side of it, in the shares that keep its mean. The error falls as
+the square of the step, so a grid of half the step and a third of what changed
+on it takes most of the error away; the step is halved until no chance moves by
+more than a few parts in ten thousand. The `calendar` pumps' stock takes a few
+seconds, the `shelf` pumps' a fraction of one.
 
 A [Markov component](repairable.md#markov-components)'s replacements are its
 chain's moves from a working state to a failed one. The chance of each number

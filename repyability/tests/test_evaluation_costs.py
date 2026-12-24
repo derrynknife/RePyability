@@ -13,6 +13,9 @@
   values: an interval search's evaluations are ten times faster.
 - A tested unit's walk convolves directly or by FFT without scipy's
   choosing each time.
+- A slope in a lever of a component outside a common-cause group takes the
+  group's states as the diagram has worked them out, and the curve of a
+  component replaced on a calendar is made once for its cycle.
 - Of interval plans as good, the search keeps the first it tried, and of
   plans that cost the same the most available, whatever the last bits of
   their values: identical members' plans no longer turn on them.
@@ -50,7 +53,9 @@ from repyability.rbd import (
     _intervals,
     _long_run,
     _ordered_bdd,
+    _point_availability,
     _windows,
+    repairable_rbd,
 )
 from repyability.rbd._mean_lifetime import (
     mean_lifetime,
@@ -297,6 +302,60 @@ def test_a_plan_keeps_its_groups_tables_and_its_copies_do_not():
     assert other.mean_availability() != pytest.approx(availability, rel=1e-6)
 
 
+def test_a_lever_of_another_component_leaves_a_group_s_states_as_they_are(
+    monkeypatch,
+):
+    group = two_out_of_three()
+    args = {**group._init_args}
+    args["edges"] = [("s", "d")] + [
+        ("d" if u == "s" else u, v) for u, v in args["edges"]
+    ]
+    pump = {"reliability": E([1e-3]), "repairability": E([0.1])}
+    args["components"] = {**args["components"], "d": pump}
+    rbd = RepairableRBD(**args)
+    worked_out = []
+    states = _ccf_groups._group_states
+    monkeypatch.setattr(
+        _ccf_groups,
+        "_group_states",
+        lambda *a, **k: worked_out.append(1) or states(*a, **k),
+    )
+    slopes = rbd.parameter_sensitivity()
+    assert worked_out
+    worked_out.clear()
+    lever = {("d", "reliability.failure_rate"): 1.0}
+    alone = rbd.parameter_sensitivity(unit_costs=lever)
+    assert not worked_out  # the diagram's own are kept
+    slope = alone["d"]["reliability.failure_rate"]
+    assert slope == slopes["d"]["reliability.failure_rate"]
+    # In series with the group: A (1 / (1 + l / m)), l its rate.
+    works = rbd.mean_availability()
+    assert slope == pytest.approx(-works / (0.1 + 1e-3), rel=1e-6)
+
+
+def test_a_settled_curve_is_made_once_for_its_cycle():
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params([500, 1.5]),
+                "repairability": E([0.5]),
+                "preventive": {
+                    "interval": 300.0,
+                    "policy": "block",
+                    "duration": E([1.0]),
+                },
+            }
+        },
+    )
+    curve = _long_run._settled_curve(rbd, "a")
+    assert _long_run._settled_curve(rbd, "a") is curve
+    times = np.linspace(0.0, 300.0, 50, endpoint=False)
+    up, down = _long_run._states_at(rbd, times)
+    np.testing.assert_array_equal(down["a"], curve.down_at(times))
+    np.testing.assert_array_equal(up["a"], curve.at(times))
+
+
 @pytest.mark.parametrize("n, m", [(3, 9), (64, 500), (65, 500), (400, 900)])
 def test_the_walk_s_convolutions_are_scipy_s(n, m):
     rng = np.random.default_rng(n + m)
@@ -428,6 +487,49 @@ def test_a_unit_left_as_it_is_has_its_curve_built_once(name, monkeypatch):
     apart = plain(call(three_units()))
     assert len(built) > curves
     assert kept == apart
+
+
+def test_a_repair_s_time_is_worked_out_once_for_every_lever_of_the_life(
+    monkeypatch,
+):
+    # The life's levers moved leave the repair the model it was: its chances
+    # at the grids' points and over their cells are worked out for the first
+    # curve (and for the repair's own levers), and kept for the call alone.
+    repair = surv.Gamma.from_params([2.5, 0.4])
+    asked = []
+    lasting = _curves._lasting
+
+    def counted(model, x):
+        if model is repair:
+            asked.append(np.size(x))
+        return lasting(model, x)
+
+    def moved():
+        asked.clear()
+        rbd = RepairableRBD(
+            [("s", "pump"), ("pump", "t")],
+            {
+                "pump": {
+                    "reliability": surv.Weibull.from_params([90.0, 1.8]),
+                    "repairability": repair,
+                }
+            },
+        )
+        before = sum(asked)
+        slopes = rbd.parameter_sensitivity(x=40.0)
+        return plain(slopes), sum(asked) - before
+
+    monkeypatch.setattr(_curves, "_lasting", counted)
+    kept, points = moved()
+    # Nothing is kept from one call to the next, or once it is over.
+    assert _point_availability._TIMES.get() is None
+    assert moved() == (kept, points)
+    monkeypatch.setattr(
+        repairable_rbd, "keeping_times", contextlib.nullcontext
+    )
+    apart, every = moved()
+    assert kept == apart
+    assert points < 0.35 * every
 
 
 def _as_json(call, rbd) -> str:

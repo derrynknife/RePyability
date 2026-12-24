@@ -21,6 +21,7 @@ from scipy import stats
 
 from repyability import PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.chain import exponential as moved_on
 from repyability.tests.accuracy.lives import (
     Life,
     a_gamma_life,
@@ -384,28 +385,170 @@ def on_order(rng):
     more = [float(seen.count(n)[0]) / cycle for n in range(most)]
     ever = -np.diff([1.0, *more, 0.0])
     others = a_fleet_of(fleet - 1, ever) if fleet > 1 else np.ones(1)
-    rbd = in_series({"unit": unit.spec(1.0)})
+    yield from ordered(
+        unit.spec(1.0), fleet, lead, added(others, ever), added(others, after)
+    )
+
+
+def ordered(spec, fleet: int, lead: float, usual, found, said=""):
+    """The spares on order for a fleet: the chances of each number at a random
+    time, and as a demand finds it."""
+    rbd = in_series({"unit": spec})
     # (With stock-outs this rare, none of it is simulated.)
     ask = on_order_of(
         lambda: rbd.spares_stock(lead, stockout_probability=1e-4, fleet=fleet)[
             "unit"
         ]
     )
-    for name, right in (
-        ("on_order", added(others, ever)),
-        ("on_order_at_demand", added(others, after)),
-    ):
-        seen_at = np.flatnonzero(right > SEEN)
+    for name, right in (("on_order", usual), ("on_order_at_demand", found)):
+        at = np.flatnonzero(right > SEEN)
 
-        def given(name=name, seen_at=seen_at):
-            found = np.zeros(len(seen_at) + max(seen_at) + 1)
-            those = np.asarray(getattr(ask(), name))[: len(found)]
-            found[: len(those)] = those
-            return found[seen_at]
+        def given(name=name, at=at):
+            return np.pad(getattr(ask(), name), (0, at.max() + 1))[at]
 
         yield Answer(
-            f"RepairableRBD.spares_stock {name}", given, right[seen_at]
+            f"RepairableRBD.spares_stock {name}{said}", given, right[at]
         )
+
+
+SAME = ", on the same dates"
+
+
+@problem("a Poisson number, and the units replaced on the dates before")
+def on_order_for_pumps_swapped_together():
+    """Twenty pumps of a constant failure rate, every one swapped every 1,000 h
+    in no time, and a spare that takes 300 h, two whole intervals, or 2,016 h.
+    A failure finds what a random time does; of a date's 20 swaps the first
+    finds those of the dates in the lead time before it (one just a lead time
+    before has come in), and each next one more."""
+    pumps, mean, every = 20, 5000.0, 1000.0
+    spec = swapped(exponential(mean).model())
+    spec["preventive"] = {"policy": "block", "interval": every}
+    for lead in (300.0, 2000.0, 2016.0):
+        fails = stats.poisson.pmf(np.arange(200), pumps * lead / mean)
+        whole, share = divmod(lead / every, 1)
+
+        def with_swaps(number):
+            return np.pad(fails, (number, 0))[:200]
+
+        dates = pumps * int(whole)
+        usual = (1 - share) * with_swaps(dates)
+        usual = usual + share * with_swaps(dates + pumps)
+        # (A date's demands, and the failures of an interval.)
+        before = dates if share else dates - pumps
+        found = sum(with_swaps(before + served) for served in range(pumps))
+        failures = pumps * every / mean
+        found = (found + failures * usual) / (pumps + failures)
+        yield from ordered(spec, pumps, lead, usual, found, SAME)
+
+
+@drawn("the units' states and the spares each uses, over a round of dates")
+def on_order_for_a_fleet_on_the_same_dates(rng):
+    """Units that wear out or not, each replaced on the same dates as the
+    others if it is up then, and down for a while each time or not at all: the
+    spares on order at a random time, and as a demand finds them, of a date's
+    demands one after another."""
+    every = 1000 * 10 ** rng.uniform(-1, 2)
+    stages = int(rng.choice([1, 2, 4]))
+    rate = float(stages * 10 ** rng.uniform(-1, 0.2) / every)
+    mends, swaps = (
+        (
+            float(every * 10 ** rng.uniform(-2.3, -0.7))
+            if rng.random() < 0.6
+            else None
+        )
+        for _ in range(2)
+    )
+    fleet, lead = int(rng.choice([2, 3, 5])), every * float(
+        rng.uniform(0.2, 2.5)
+    )
+    # A unit is at a stage of its life, being mended or being replaced; with
+    # no time for those it is at once at the first stage of its next life.
+    size, new = stages + 2, 0
+    failed = new if mends is None else stages
+    taken = new if swaps is None else stages + 1
+    moves, uses, on = np.zeros((3, size, size))
+    for stage in range(stages):
+        moves[stage, stage] = -rate
+        on[stage, taken] = 1.0
+    moves[np.arange(stages - 1), np.arange(1, stages)] = rate
+    uses[stages - 1, failed] = rate
+    for down, time in ((stages, mends), (stages + 1, swaps)):
+        if time is not None:
+            moves[down, [down, new]] = -1 / time, 1 / time
+    stays = np.diag(np.r_[np.zeros(stages), 1.0, 1.0])
+    # In the long run, just after a date: the round that repeats itself.
+    turn = moved_on(moves + uses, every) @ (stays + on)
+    begins = np.linalg.matrix_power(turn, 2**20)[new]
+    begins = begins / begins.sum()
+
+    def used_by_one(most: int):
+        """How many a unit uses in a lead time that starts a time after a date,
+        from each of some states (the last number: so many or more)."""
+        one, more = np.eye(most + 1), np.eye(most + 1, k=1)
+        more[-1, -1] = 1.0
+        rates = np.kron(one, moves) + np.kron(more, uses)
+        date = np.kron(one, stays) + np.kron(more, on)
+        round_ = moved_on(rates, every) @ date
+
+        def used(starts, since: float) -> np.ndarray:
+            now = np.pad(np.atleast_2d(starts), ((0, 0), (0, size * most)))
+            left = lead
+            if since + left >= every:
+                now = now @ moved_on(rates, every - since) @ date
+                left -= every - since
+                while left >= every:
+                    now, left = now @ round_, left - every
+            now = now @ moved_on(rates, left)
+            return now.reshape(len(now), most + 1, size).sum(axis=2)
+
+        return used
+
+    for most in (12, 24, 48):
+        used = used_by_one(most)
+        if used(begins, 0.0)[0, -1] < 1e-17:
+            break
+    x, w = np.polynomial.legendre.leggauss(24)
+    usual = np.zeros(fleet * most + 1)
+    found = np.zeros((fleet + 1) * most + 1)
+    # A demand finds as many before it, over the long run, as come after one:
+    # so those after a unit fails, at any time between the dates (split where
+    # the lead time takes in one date more, and closer just after a date), ...
+    ends = every * (1 - lead / every % 1)
+    for a, b in ((0.0, ends), (ends, every)):
+        cuts = a + (b - a) * np.array([0.0, 0.02, 0.2, 1.0])
+        for low, high in zip(cuts, cuts[1:]):
+            for at, share in zip(
+                low + (high - low) * (1 + x) / 2, w * (high - low) / 2
+            ):
+                now = begins @ moved_on(moves + uses, at)
+                any_, after = used([now, np.eye(size)[failed]], at)
+                others = a_fleet_of(fleet - 1, any_)
+                usual += share / every * added(others, any_)
+                fails = share * fleet * now[stages - 1] * rate
+                found[: len(usual)] += fails * added(others, after)
+    # ... and after each of those replaced on a date, the later ones of the
+    # same date first.
+    now = begins @ moved_on(moves + uses, every)
+    up = now[:stages].sum()
+    after, down = used([np.eye(size)[taken], now @ stays], 0.0)
+    for replaced in range(1, fleet + 1):
+        some = [up * after] * replaced + [down] * (fleet - replaced)
+        chance = math.comb(fleet, replaced) * added(*some)
+        for later in range(replaced):
+            found[later : later + len(chance)] += chance
+    spec = {
+        "reliability": surv.Gamma.from_params([stages, rate]),
+        "repairability": "instant",
+        "preventive": {"policy": "block", "interval": every},
+    }
+    if mends is not None:
+        spec["repairability"] = surv.Exponential.from_params([1 / mends])
+    if swaps is not None:
+        spec["preventive"]["duration"] = surv.Exponential.from_params(
+            [1 / swaps]
+        )
+    yield from ordered(spec, fleet, lead, usual, found / found.sum(), SAME)
 
 
 def one_spare_for(life: Life, lead: float) -> tuple:

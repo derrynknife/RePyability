@@ -558,6 +558,18 @@ def test_a_unit_kept_in_service_is_worked_out_over_a_horizon(more):
         assert report[name].route == routes.NUMERICAL
 
 
+@pytest.mark.parametrize(
+    "more",
+    [{}, {"preventive": AGE}, {"preventive": BLOCK}],
+    ids=["no task", "age replacement", "block replacement"],
+)
+def test_a_unit_kept_in_service_is_not_followed_from_its_long_run(more):
+    # (It was given its long run after the upgrade, from the start on.)
+    rbd = one(upgrade=upgrade(replace_in_service=False), **more)
+    with pytest.raises(NotImplementedError, match="give its age now"):
+        rbd.point_availability([100.0], state="stationary")
+
+
 def test_a_unit_kept_in_service_with_tests_that_take_time_is_worked_out():
     rbd = one(
         repair="instant",
@@ -1080,3 +1092,24 @@ def test_the_upgrade_takes_age_replacement_and_tests_together_with_none_else():
     assert math.isfinite(
         one(preventive=AGE, upgrade=upgrade()).mission_availability(500.0)
     )
+
+
+def test_a_tested_unit_kept_at_its_upgrade_does_not_depend_on_what_follows():
+    # The units put in after the later tests are followed with it, and there
+    # are none of them before: only rounding, which nothing may be measured by
+    # (it once made the unavailability 2% wrong, and its rate twice what it is,
+    # where values were asked for some tests later too).
+    G = surv.Gamma.from_params
+    rbd = one(
+        G([2.0, 0.00176]),
+        FIXED(67.0),
+        inspection={"interval": 958.0, "duration": FIXED(40.0), "offset": 597},
+        upgrade=upgrade(1583.0, G([2.0, 0.00116]), replace_in_service=False),
+    )
+    x = np.array([1000.0, 1500.0, 1650.0, 1700.0, 1800.0, 2000.0, 2300.0])
+    for value in (rbd.point_unavailability, rbd.failure_frequency):
+        alone = value(x)
+        for later in (3500.0, 4457.0, 9000.0):
+            np.testing.assert_allclose(
+                value(np.append(x, later))[:-1], alone, rtol=1e-9
+            )

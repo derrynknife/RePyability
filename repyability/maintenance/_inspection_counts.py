@@ -38,7 +38,7 @@ from repyability.maintenance._inspection_window import (
     _soon,
 )
 from repyability.maintenance._renewal_chain import Chain, counted_chain
-from repyability.maintenance._window_cost import _Counted
+from repyability.maintenance._window_cost import _Counted, windows
 from repyability.utils import checks
 
 
@@ -221,7 +221,8 @@ def counted_inspected(
         steps,
         times.size,
         renewals,
-        whole,
+        windows(range(edges.size), whole),
+        part.reliability,
         f"{times.size} inspections and {edges.size - 1} windows",
     )
 
