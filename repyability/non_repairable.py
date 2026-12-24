@@ -2701,8 +2701,9 @@ class NonRepairable:
         unit : str, optional
             With a site: the part's unit (``"days"``, ``"hours"``, or a meter
             of the plan such as ``"km"``), by default its model's label.
-            Where neither names one, stops on dates are refused, but with a
-            ``plan`` its ages are taken as hours of running, with a note.
+            Where neither names one, its times are taken as hours: of
+            running, with a ``plan``, with a note; else, given ``now``, with
+            a ``FutureWarning``, as 0.24 refuses them.
         method : str, optional
             With a site: None (exact where the shuts allow), ``"exact"``,
             ``"sampling"`` or ``"averaged"``. With a calendar: ``"auto"``
