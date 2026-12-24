@@ -1603,7 +1603,10 @@ def sensitivity(
                 def at(
                     v, which=..., lever=lever, quantity=quantity, parts=parts
                 ):
-                    args = lever.build(v)
+                    try:
+                        args = lever.build(v)
+                    except (ValueError, TypeError):  # past its range
+                        return None
                     return parts.at(lever.node, quantity, args, which)
 
                 mine = (lever.node, quantity)
