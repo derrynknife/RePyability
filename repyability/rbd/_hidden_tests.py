@@ -319,6 +319,12 @@ class _Spread:
     def tail(self) -> float:
         return self._tail
 
+    @cached_property
+    def bends(self) -> np.ndarray:
+        """Its quantiles (see ``_bends_of``)."""
+        quantiles = _inverted(self.sf, 1.0 - _KNOT_PROBABILITIES)
+        return quantiles[np.isfinite(quantiles)]
+
     @classmethod
     def of(cls, duration) -> "_Spread":
         """A ``_Duration`` (or ``_Left``) as one."""
@@ -400,6 +406,8 @@ def _bends_of(duration) -> np.ndarray:
     ``_Left`` or ``_Spread`` that is not fixed) is smooth: its quantiles."""
     if isinstance(duration, _Duration):
         return knots(duration.model)
+    if isinstance(duration, _Spread):
+        return duration.bends
     quantiles = _inverted(duration.sf, 1.0 - _KNOT_PROBABILITIES)
     return quantiles[np.isfinite(quantiles)]
 
