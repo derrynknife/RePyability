@@ -2744,11 +2744,17 @@ class _Sum(NamedTuple):
     @staticmethod
     def on(grids: list) -> "_Sum":
         """That of these ``by`` and ``left`` (``_Fine``), each read up to a
-        time (``(by, left, until)``, one after another); none, for one that
-        comes to its least exactly."""
+        time (``(by, left, until)``, one after another, but those the finer
+        ones before are read past); none, for one that comes to its least
+        exactly."""
         if not grids:
             return _Sum(0.0)
-        by, left, until = map(list, zip(*grids))
+        read = [
+            grid
+            for k, grid in enumerate(grids)
+            if grid[2] > max((one[2] for one in grids[:k]), default=0.0)
+        ]
+        by, left, until = map(list, zip(*read))
         return _Sum(0.0, _Nested(by, until), _Nested(left, until))
 
     def started(self, y: np.ndarray) -> np.ndarray:
