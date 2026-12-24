@@ -8,7 +8,6 @@ import math
 from dataclasses import dataclass, replace
 from typing import Dict, List
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy.special import ndtri
@@ -36,6 +35,7 @@ from repyability.tests.accuracy.diagrams import (
     simulated,
     times_for,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import (
     Answer,
     drawn,

@@ -15,7 +15,6 @@ import itertools
 import math
 from typing import Any, Dict, Hashable, Optional
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import linalg, stats
@@ -35,6 +34,7 @@ from repyability.schedule import DutySchedule
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import Chain, exponential
 from repyability.tests.accuracy.crews_buffers import Called, Hours
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.engines import loops
 from repyability.tests.accuracy.parts import (
     Alone,

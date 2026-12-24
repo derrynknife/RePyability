@@ -14,12 +14,12 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations, product
 from typing import Any, Callable, Dict, List, Set, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import special
 from scipy.optimize import brentq
 
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import within
 
 #: The kinds of life drawn, each from its spread and mean.
