@@ -557,12 +557,14 @@ class Ties:
         self._others = [name in broken for name in list(place)[len(nodes) :]]
         self.needs: Dict[int, List[Need]] = {}
         for dependency in dependencies:
-            needs = isinstance(dependency, FunctionalDependency)
+            effect = None  # (a cascade's dependents need nothing)
+            if isinstance(dependency, FunctionalDependency):
+                effect = dependency.effect
             need = Need(
                 tuple(place[trigger] for trigger in dependency.triggers),
                 dependency.k,
-                needs,
-                needs and dependency.effect == "fails",
+                effect is not None,
+                effect == "fails",
                 dependency._speed,
             )
             for dependent in dependency.dependents:

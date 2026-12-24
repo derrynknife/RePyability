@@ -1018,8 +1018,8 @@ def _ccf_outage_terms(
         planned += float(weights @ (importance * node_planned))
     for g, group in enumerate(rbd._joint_groups):
         if _tied_chain.is_tied(group):
-            failing = _tied_chain.chain(rbd, group).failing()
-            by = weights @ evaluation.failures(g, failing)
+            fails = _tied_chain.chain(rbd, group).failing()
+            by = weights @ evaluation.failures(g, fails)
             terms += zip(group.members, by.tolist())
             continue
         life, _ = _ccf_rates(rbd, group)
