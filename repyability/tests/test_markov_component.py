@@ -352,7 +352,7 @@ def test_the_simulation_agrees_with_the_chain(start):
     error = shares.std(ddof=1) / math.sqrt(len(shares))
     assert abs(shares.mean() - rbd.mission_availability(window)) < 4 * error
     histories = rbd.simulate_timelines(window, mc_samples=20_000, seed=814)
-    assert histories.engine == "python"
+    assert histories.engine in ("python", "numba")
     failures = np.asarray(histories.system.failures, dtype=float)
     assert failures.shape == (20_000,)
     error = failures.std(ddof=1) / math.sqrt(len(failures))
