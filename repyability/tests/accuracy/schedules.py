@@ -891,7 +891,11 @@ def tested_on_dates_for_ever(rng):
     """A protective device tested on its dates: what the tests, the repairs
     and the demands that meet it failed or off line come to."""
     if rng.random() < 0.5:
+        # (By month they spread as far as the standard goes: for ever, those
+        # that fail soonest at first take minutes.)
         life, asked = of_any_life(rng)
+        while life.spread > 1:
+            life, asked = of_any_life(rng)
         asked["demands_reveal"], age = False, float(rng.uniform(0, 500))
         age *= life.lasts(age) > 1e-6
         yield from ever(
