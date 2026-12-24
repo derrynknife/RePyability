@@ -889,7 +889,7 @@ pip install "repyability[fast]"
 
 `engine="auto"`, the default of `availability`, `cost` and `compare`, then
 compiles a run when the compiled engine simulates the system and the run is
-long enough to repay loading it: about a third of a second from numba's
+long enough to repay loading it: under a second from numba's
 cache. The first time on a machine (and after numba or RePyability is
 upgraded) numba has to compile the loop, which takes a few minutes:
 `"auto"` never starts that. Until the loop is in the cache it keeps to
