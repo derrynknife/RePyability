@@ -868,8 +868,10 @@ def common_causes(rng):
     yield Answer(SAID + "ff", lambda t=t: rbd.ff(t), fails)
     density = functools.partial(rising, system, weights)
     yield from densities(SAID + "df common cause", rbd, system, t, density)
-    # A ratio of smaller chances is not asked for.
+    # A ratio of smaller chances is not asked for, nor what follows from the
+    # failure of a member when none can have failed.
     some = (fails > 1e-12) & (np.min([*p.values()], axis=0) > 1e-9)
+    some &= first.fails(t) > 0
     if not some.any():
         return
     t, chance, works, fails = (

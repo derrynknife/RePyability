@@ -15,6 +15,7 @@ from repyability import (
 )
 from repyability.maintenance import _replacement
 from repyability.tests._priced import Calendar, Opportunity
+from repyability.tests._swept import swept
 
 
 def solve(part, calendar, **options):
@@ -251,4 +252,45 @@ def test_dp_on_a_long_cycle_differences_a_long_horizon():
     )
     assert abs(policy.cost_rate - sampled.cost_rate) < 4 * sampled.cost_rate_se
     times = np.array([10.0, 200.0, 450.0])
-    assert np.array_equal(policy._threshold(times), sampled._threshold(times))
+    np.testing.assert_allclose(
+        policy._threshold(times), sampled._threshold(times), rtol=1e-9
+    )
+
+
+def test_dp_on_a_long_cycle_costs_what_a_whole_cycle_does():
+    # Stops every 41, 44 and 63 days come round in 113,652: over the few
+    # lives it was once taken from, the cost was 0.08% dearer.
+    periods, prices = (41, 44, 63), (6.0, 3.0, 0.2)
+    stops = [
+        Opportunity(name, price, period=float(period))
+        for name, period, price in zip("abc", periods, prices)
+    ]
+    part = NonRepairable(surv.Weibull.from_params([100.0, 1.5]))
+    found = solve(part, Calendar(stops, 10.0, None), step=1.0, method="dp")
+    cycle = math.lcm(*periods)
+    each = np.full(cycle + 1000, math.inf)
+    for period, price_ in zip(periods, prices):
+        each[::period] = np.minimum(each[::period], price_)
+    new = swept(
+        lambda x: np.exp(-((x / 100.0) ** 1.5)), each, 1.0, 10.0, oldest=800.0
+    )
+    assert found.cost_rate == pytest.approx(
+        (new[0] - new[cycle]) / cycle, rel=1e-4
+    )
+
+
+def test_integration_over_gaps_of_many_lives():
+    # A stop every 200 mean lives or so: worked back through in pieces (one
+    # set of matrices for all of a gap would take some 3 GB each).
+    part = NonRepairable(surv.Weibull.from_params([10.0, 2.0]))
+    stops = [Opportunity("stop", 1.0, period=2000.0)]
+    found = solve(part, Calendar(stops, 10.0, None), method="integration")
+    step = 0.05
+    each = np.full(41_000, math.inf)
+    each[::40_000] = 1.0
+    new = swept(
+        lambda x: np.exp(-((x / 10.0) ** 2)), each, step, 10.0, oldest=60.0
+    )
+    assert found.cost_rate == pytest.approx(
+        (new[0] - new[40_000]) / 2000.0, rel=1e-4
+    )

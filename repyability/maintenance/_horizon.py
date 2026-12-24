@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 import warnings
 from datetime import timedelta
+from functools import partial
 from typing import Any, Dict, List, Tuple, cast
 
 import numpy as np
@@ -86,21 +87,21 @@ def backward(grid, ages, failure, n: int, beta):
     """The backward sweep over the first ``n`` steps of ``grid`` with
     nothing counted after them (``_replacement._sweep`` from zero
     values), each step discounted by ``beta`` (a number, or one a step):
-    each step's first replacing age index and kind, and the ages that
+    the age each step replaces from and its kind, and the ages that
     replace where they are no threshold's. The horizon route's sweep, on a
     site's real dates and in model time alike."""
     from repyability.maintenance import _replacement as R
 
     costs, kinds = grid.prices(0, n)
     first, ranges, _ = R._sweep(
-        np.zeros(ages.size + 1), costs, ages.p, failure, beta
+        np.zeros(ages.size + 1), costs, ages, failure, beta
     )
     return first, kinds, ranges
 
 
 def _grid_solve(layout: _Layout, end: float, discount: float):
-    """The backward sweep to model time ``end``: each step's first
-    replacing age index and kind, the ages that replace where they are no
+    """The backward sweep to model time ``end``: the age each
+    step replaces from and its kind, the ages that replace where they are no
     threshold's, and the grid."""
     grid, ages, _, step = _grid_setup(layout, end)
     n = max(int(math.ceil(end / step - 1e-9)), 1)
@@ -177,12 +178,12 @@ def _depends_from(
 ):
     """The model time from which the grid's decisions change when the
     horizon is moved later (None if none does)."""
+    from repyability.maintenance import _replacement as R
+
     later = _later_end(layout, end)
     first2, kinds2, *_ = _grid_solve(layout, later, discount)
     n = min(first.size, first2.size)
-    differ = np.flatnonzero(
-        (first[:n] != first2[:n]) | (kinds[:n] != kinds2[:n])
-    )
+    differ = R._differ(first[:n], kinds[:n], first2[:n], kinds2[:n])
     return None if differ.size == 0 else float(differ[0] * step)
 
 
@@ -270,6 +271,7 @@ class _Shuts:
             _age_where,
             _mean,
             _survival,
+            dead_cost,
         )
 
         self.sf = _survival(part)
@@ -284,7 +286,9 @@ class _Shuts:
         self.rhos = (
             np.zeros(self.gaps.size) if rhos is None else np.asarray(rhos)
         )
-        self.failure = failure
+        #: What each part put in costs first, for those dead on arrival.
+        self.dead = dead_cost(part, failure)
+        self.failure = failure + self.dead
         self._shapes: Dict[Tuple[float, float], object] = {}
         self._Gap = _Gap
 
@@ -298,7 +302,10 @@ class _Shuts:
 
     def solve(self):
         """Backward from ``end`` (nothing after it): each shut's threshold."""
-        from repyability.maintenance._integration import replaced_from
+        from repyability.maintenance._integration import (
+            replaced_from,
+            through,
+        )
 
         grid = self.grid
         after = np.zeros(grid.size)
@@ -308,19 +315,16 @@ class _Shuts:
         for k in range(self.gaps.size - 1, -1, -1):
             width = self.gaps[k]
             if width > 0.0:
-                shape = self._gap(width, float(self.rhos[k]))
-                g_nodes = shape.new_unit(after, grid)
-                w = shape.kept(g_nodes, after, grid)
+                gap = partial(self._gap, rho=float(self.rhos[k]))
+                first, w = through(gap, width, self.mean, after, grid)
             else:
-                shape, g_nodes, w = None, None, after
+                first, w = None, after
             if k == 0:
                 return
             i = k - 1  # the shut at the start of this gap
-            price = self.prices[i]
-            if shape is not None:
-                self.stretches[i] = replaced_from(
-                    shape, g_nodes, after, w, price, grid
-                )
+            price = self.prices[i] + self.dead
+            if first is not None:
+                self.stretches[i] = replaced_from(first, w, price, grid)
             elif (price + w[0] < w).any():
                 youngest = float(grid[np.argmax(price + w[0] < w)])
                 self.stretches[i] = [(youngest, math.inf)]
@@ -910,7 +914,7 @@ def model_horizon_policy(
     found = _model_cost(part, rule, failure, horizon, rate)
     later = horizon + R._settle(grid, ages) * step
     first2, kinds2, _ = _model_solve(ages, grid, failure, later, rate)
-    differ = np.flatnonzero((first != first2[:n]) | (kinds != kinds2[:n]))
+    differ = R._differ(first, kinds, first2[:n], kinds2[:n])
     until = float(differ[0] * step) if differ.size else horizon
     rates, spent = R._by_kind(grid.names, anytime, found, horizon)
     R._warn_not_threshold(ranges)

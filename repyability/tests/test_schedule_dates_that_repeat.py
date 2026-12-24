@@ -762,7 +762,8 @@ def test_dates_that_cost_the_same_have_settled_if_from_any_start(
         worth, edges, 0.0, np.zeros(2), np.arange(200) * _beyond._YEAR / 4
     )
     np.testing.assert_allclose(a_year, [12.0, 8.0], rtol=1e-12)
-    assert (error, share) == pytest.approx((12 * apart, apart), abs=1e-12)
+    np.testing.assert_allclose(error, [12 * apart, 0.0], atol=1e-12)
+    assert share == pytest.approx(apart, abs=1e-12)
 
 
 def test_the_answer_saves_as_plain_data():

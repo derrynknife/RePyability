@@ -168,13 +168,11 @@ in the diagram's order, and one that is dead on arrival fails before the next
 is in. Put in at a test, it waits for the next test to be found.
 
 The exact methods copy this order, over a window and in the long run: the
-repair crews' chain takes a strike of any number of members. They take times
-that only a computer's rounding tells apart as one instant, whatever the unit
-of time: three intervals of 2,000 h and two of 3,000 h both end at 6,000 h,
-but added up in years they differ in their last digit. A simulation takes each
-time as it is added up. So where the tasks of several components fall due
-together, simulate in a unit in which their intervals are whole numbers
-(here, hours).
+repair crews' chain takes a strike of any number of members.
+
+Both take times that only a computer's rounding tells apart as one instant,
+whatever the unit of time: three intervals of 2,000 h and two of 3,000 h both
+end at 6,000 h, but added up in years they differ in their last digit.
 
 ## Simulating to a tolerance
 
@@ -498,11 +496,10 @@ without the spread.
 What it gains depends on how much of the error the independent part makes.
 On the line above, most: 19 times. Where the modules' own failures make
 nearly all of it, next to none: on 150 units in a line (Weibull lives of
-20,000 to 94,500 hours) with the same pair of pumps, but for a
-switch that never fails, and a nested
+20,000 to 94,500 hours) with the same pair of pumps and a nested
 two-out-of-three group sharing a crew (lives of Weibull(400, 1.4), repairs
-of Weibull(25, 2)), 1.2 times over 5,000 hours, which does not repay the
-exact part's time against the compiled engine, even at 40 000 simulations.
+of Weibull(25, 2)), 1.2 times over 5,000 hours, which takes some 40 000
+simulations to repay the exact part's time against the compiled engine.
 Nor is that fixed cost repaid on a few units.
 
 ## Parallel runs

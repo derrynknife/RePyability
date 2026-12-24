@@ -75,6 +75,12 @@ chance of being down in the repair of a unit dead at 0, both known at any
 time), and the rest is followed on finer and finer grids near 0 until
 one more changes nothing (``follow_early``).
 
+**A repair of a fixed length** ``r`` has no density: ``(1 - G) dF`` is the
+life's own up to ``r``, and the cycles that a longer repair ends all do then,
+``F(r)`` of them. The grid's points fall on ``r`` (``_curves._pair_curve``),
+where the values bend. With units dead on arrival they jump, there and at
+each multiple of it, and are not worked out.
+
 **Lives with a guaranteed time** (an offset ``g``) start the same again and
 again: no unit fails before ``g``, no second one before ``2 g``, and so on,
 each time from nothing, and by then the pair may long be back from what
@@ -105,7 +111,7 @@ own, and the repair after each failed switch.
 import heapq
 import math
 import warnings
-from functools import partial
+from functools import cached_property, partial
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -116,6 +122,11 @@ from repyability.rbd._mean_lifetime import (
     RTOL,
     _integrate,
     model_knots,
+)
+from repyability.rbd._model_utils import (
+    has_density,
+    model_mean,
+    never_fails,
 )
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.utils.roots import last_within
@@ -128,6 +139,12 @@ _PER_DECADE = 2
 NEAREST = 1e-7
 #: The least guaranteed time that is one, as a share of the longest lives.
 SLIGHT = 1e-12
+#: Lives fail at a rate with no bound as they start if fewer than ``UNBOUNDED``
+#: times as many have in twice the time, a share ``EARLY`` of a typical life.
+EARLY, UNBOUNDED = 1e-4, 1.95
+#: The share of the repairs ending in a cell that their density's quadrature
+#: may miss (see ``in_repair``).
+ROUGH = 1e-6
 #: The early grids of a curve (see ``follow_early``).
 _EARLY_RTOL = 1e-4
 _EARLY_ATOL = 1e-15
@@ -202,14 +219,16 @@ def guaranteed(model) -> float:
     """The time that all of a ``model``'s units but those dead on arrival
     are sure to last (0 if there is none to speak of, or if it is never
     over)."""
-    dead = _values(model, [0.0], "ff")[0]
+    dead, dense = _values(model, [0.0], "ff")[0], has_density(model)
     late = float(np.max(_grid.knots(model), initial=0.0))
 
     def lasts(x: float) -> bool:
         # (Beside the units dead on arrival the first failures are lost in
         # rounding; in the density they are not.)
-        failed, density = (_values(model, [x], n)[0] for n in ("ff", "df"))
-        return not (failed > dead or density > 0.0)
+        return not (
+            _values(model, [x], "ff")[0] > dead
+            or (dense and _values(model, [x], "df")[0] > 0.0)
+        )
 
     if lasts(late) or not lasts(SLIGHT * late):
         return 0.0
@@ -422,10 +441,27 @@ class Pair(AtZero):
         ``step`` up to ``end`` has to tell apart: 0 for a life's after which
         next to none fail within the grid's first steps, and for a repair's
         that is short beside the life's (its end is followed on the grids
-        from the wait before it)."""
+        from the wait before it). A repair of a fixed length, after which a
+        pair that is down starts afresh, is told apart with no such life
+        too."""
         life = _told_apart(self.life, step)
-        repair = _told_apart(self.repair, step) if life > 0.0 else 0.0
+        if not has_density(self.repair):
+            repair = model_mean(self.repair)
+            repair = repair if repair >= LEAST_STEPS * step else 0.0
+        else:
+            repair = _told_apart(self.repair, step) if life > 0.0 else 0.0
         return life, repair if repair > SHORT_WAIT * life else 0.0
+
+    @cached_property
+    def at_once(self) -> bool:
+        """Whether its lives' density has no bound where they may first end:
+        twice as soon after it, more than half as many of them have."""
+        wait = guaranteed(self.life)
+        half = 0.5 * (1.0 + self.dead - never_fails(self.life))
+        middle = float(_values(self.life, [half], "qf")[0]) - wait
+        soon = wait + EARLY * middle * np.array([1.0, 2.0])
+        first, second = _values(self.life, soon, "ff") - self.dead
+        return bool(second < UNBOUNDED * first)
 
     def down(self, x: np.ndarray) -> np.ndarray:
         """The probability at each time ``x`` that the pair is down in the
@@ -456,6 +492,24 @@ class Pair(AtZero):
             ),
         )
 
+    def split(self, on: Waits) -> bool:
+        """Whether all that goes on until a repair is over is split there: up
+        to its fixed length and from then on, told apart on a grid."""
+        return (
+            on.key(0, 1) != (0, 0)
+            and not has_density(self.repair)
+            and self.at_once
+        )
+
+    def under_repair(self, on: Waits) -> Terms:
+        """A repair still on, begun about each point of a grid."""
+        if self.split(on):
+            always = on.lasting(np.ones_like, (0, 0), self.splits)
+            return total(always, {on.key(0, 1): -always[0, 0]})
+        return on.lasting(
+            lambda x: _values(self.repair, x, "sf"), (0, 0), self.splits
+        )
+
     def cycle(self, on: Waits, first: Terms) -> Cycle:
         """A cycle on a grid, ``first`` a life on it."""
         repair, splits, dead = self.repair, self.splits, self.dead
@@ -470,17 +524,33 @@ class Pair(AtZero):
             return _values(repair, x, "sf")
 
         # A unit dead on arrival fails at 0, the others after their wait.
-        alive = on.key(1, 0)
-        both = max(alive, on.key(0, 1), key=on.after)
+        alive, mended = on.key(1, 0), on.key(0, 1)
+        both = max(alive, mended, key=on.after)
+        again = total(
+            scaled(dead, on.measure(repaired, mended, splits)),
+            on.measure(lambda x: lived(x) * repaired(x), both, splits),
+        )
+        if both != alive and self.split(on):
+            # All that the repair makes of it changes as it is over: what goes
+            # on as if it were not, less that from then on.
+            failed = float(lived(np.array([on.after(both)]))[0])
+            ready = on.measure(lived, both, splits, failed)
+            return Cycle(
+                again,
+                ready,
+                total(first, scaled(-1.0, ready)),
+                first,
+                total(
+                    on.lasting(lived, alive, splits),
+                    scaled(-1.0, on.lasting(lived, both, splits)),
+                ),
+            )
         failing = total(
             on.at_once(dead * float(repairing(np.zeros(1))[0])),
             {alive: in_repair(lived, repair, on.t, splits, on.after(alive))},
         )
         return Cycle(
-            total(
-                scaled(dead, on.measure(repaired, on.key(0, 1), splits)),
-                on.measure(lambda x: lived(x) * repaired(x), both, splits),
-            ),
+            again,
             total(first, scaled(-1.0, failing)),
             failing,
             first,
@@ -507,22 +577,49 @@ def in_repair(
     """The failures of a unit, ``failures(x)`` expected by each time ``x``,
     that come while a repair begun at 0 goes on, the measure ``(1 - G) dM``,
     on the grid ``t`` of the time from ``start`` (before which there are
-    none): each cell's mass and mean, by parts (no density of the life)."""
+    none): each cell's mass and mean, by parts (no density of the life). A
+    repair with no density is of a fixed length: they come until it is
+    over."""
     splits = splits - start
+    if not has_density(repair):
+        fixed = model_mean(repair) - start
+        until = np.append(splits, fixed)
+        return _grid._lattice(
+            *_grid._cells(
+                lambda x: failures(start + np.minimum(x, fixed)), t, until
+            )
+        )
 
     def edge(x):
         return failures(start + x) * _values(repair, start + x, "sf")
 
-    def density(x):
-        return failures(start + x) * _values(repair, start + x, "df")
+    def ending(x):
+        # (It has no bound where it is infinite: see below.)
+        density = _values(repair, start + x, "df")
+        return np.where(np.isfinite(density), density, 0.0)
 
     n, step, ends = len(t) - 1, t[1], edge(t)
-    mass = np.diff(ends) + _grid._cell_integrals(density, t, splits)
-    mean = (
-        np.diff(t * ends)
-        - _grid._cell_integrals(edge, t, splits)
-        + _grid._cell_integrals(lambda x: x * density(x), t, splits)
+    ended = _grid._cell_integrals(
+        lambda x: failures(start + x) * ending(x), t, splits
     )
+    placed = _grid._cell_integrals(
+        lambda x: x * failures(start + x) * ending(x), t, splits
+    )
+    if not _values(repair, [start + step], "ff")[0] > 0.0:
+        # The first repairs end in a later cell, and their density may have no
+        # bound there. Where the quadrature does not give those that end in a
+        # cell, they are taken at their mean time.
+        _, over, place = _grid._cells(
+            lambda x: _values(repair, start + x, "ff"), t, splits
+        )
+        rough = np.abs(_grid._cell_integrals(ending, t, splits) - over) > (
+            ROUGH * over
+        )
+        at = (t[:-1] + step * place)[rough]
+        ended[rough] = over[rough] * failures(start + at)
+        placed[rough] = at * ended[rough]
+    mass = np.diff(ends) + ended
+    mean = np.diff(t * ends) - _grid._cell_integrals(edge, t, splits) + placed
     position = np.full(n, 0.5)
     has = mass > 0.0
     position[has] = (mean[has] / mass[has] - t[:-1][has]) / step
@@ -738,7 +835,7 @@ class EarlyWaves:
 
     def _counted(self, x: np.ndarray, name: str, rate: float) -> np.ndarray:
         at_once = np.where(x > 0.0, getattr(self.pair, name), 0.0)
-        return self._sum(x, name) + at_once
+        return np.maximum(self._sum(x, name), 0.0) + at_once
 
     def grids(self) -> list:
         return [
@@ -780,10 +877,7 @@ def _on_grid(pair: Pair, on: Waits) -> List[Terms]:
                 on.key(0, 1),
                 pair.splits,
             )
-            # A repair under way, begun about each point.
-            repairing = on.lasting(
-                lambda x: _values(pair.repair, x, "sf"), (0, 0), pair.splits
-            )
+            repairing = pair.under_repair(on)
     # From each state to each: a switch that fails ends in S a repair later.
     in_s, in_a = _states(
         on,
@@ -888,7 +982,9 @@ def _level(
         for row, key in zip(rows, keys):
             if key in a:
                 row[:] = ((4.0 * b[key][::2] - a[key]) / 3.0)[:-1]
-        np.maximum(rows, 0.0, out=rows)
+        if len(keys) == 1:
+            np.maximum(rows, 0.0, out=rows)
+        # (Those of several waits may cancel: only their sum is a chance.)
         # What the pair does at 0 is its own (``Pair``).
         rows[:, 0] = 0.0
         values.append(rows)
@@ -920,14 +1016,15 @@ def _in_turn(pair: Pair, waits, step: float) -> Tuple[List[Key], float]:
     ``FIRST_STEPS`` steps of ``step`` if they are more, and no more than
     ``MOST_STEPS`` steps."""
     life, repair = waits
-    more = [(1, 0)]
+    shortest = min(wait for wait in waits if wait > 0.0)
+    more = [(1, 0)] if life > 0.0 else []
     if repair > 0.0 and (
         repair > life or pair.dead > 0.0 or pair.switching < 1.0
     ):
         more.append((0, 1))
     keys: List[Key] = []
     ahead = [(0.0, (0, 0))]
-    while len(keys) < max(MOST_STARTS, FIRST_STEPS * step / life):
+    while len(keys) < max(MOST_STARTS, FIRST_STEPS * step / shortest):
         _, (i, j) = heapq.heappop(ahead)
         if (i, j) in keys:
             continue
@@ -951,7 +1048,8 @@ def follow_early(curve: PairCurve) -> None:
     first steps: its failures start from nothing, and after a unit dead on
     arrival it is back within a repair, which may be far shorter than a
     step. And, likewise, from each time at which its failures may start
-    again, with lives that have a guaranteed time (``EarlyWaves``). Each
+    again, with lives that have a guaranteed time or repairs of a fixed one
+    (``EarlyWaves``). Each
     level has a quarter of the step of the one before, and they go on until
     one more says what the last does, to ``_EARLY_RTOL`` or to a probability
     of ``_EARLY_ATOL``."""
@@ -960,7 +1058,7 @@ def follow_early(curve: PairCurve) -> None:
     step, n = float(curve.times[1]), len(curve.times) - 1
     waits = pair.waits(step, curve.end)
     keys: List[Key] = [(0, 0)]
-    if waits[0] > 0.0:
+    if any(waits):
         keys, end = _in_turn(pair, waits, step)
         blind = PairCurve(
             step, curve.down, curve.failures, curve.units, pair=pair
@@ -971,7 +1069,7 @@ def follow_early(curve: PairCurve) -> None:
         end = min(n * step, 0.25 * step * _grid._EARLY_STEPS)
     starts = np.array([i * waits[0] + j * waits[1] for i, j in keys])
     early = EarlyWaves(pair, starts, end)
-    if waits[0] > 0.0:
+    if any(waits):
         early.levels.append(_level(pair, step, n, waits, keys, end))
         curve.early = early
     for _ in range(_EARLY_GRIDS):
@@ -989,9 +1087,9 @@ def follow_early(curve: PairCurve) -> None:
             break
     if not early.levels:
         curve.early = None
-    if waits[0] > 0.0 and end < curve.end:
+    if any(waits) and end < curve.end:
         # Past the last of them the curve is as good as it is there.
-        last = starts[starts >= end - 1.5 * waits[0]]
+        last = starts[starts >= end - 1.5 * max(waits)]
         steps = np.unique(np.geomspace(1, FIRST_STEPS, 64).round())
         x = np.add.outer(last, curve.times[1] * steps).ravel()
         x = x[x < end]
@@ -1000,7 +1098,8 @@ def follow_early(curve: PairCurve) -> None:
         if np.any(apart > LATER_RTOL * values):
             warnings.warn(
                 "The values over time of a cold standby pair whose lives "
-                "have a guaranteed time may be out by up to "
+                "have a guaranteed time, or whose repairs a fixed one, may "
+                "be out by up to "
                 f"{np.max(apart / np.maximum(values, 1e-300)):.1e} (relative) "
                 f"just after each multiple of it past {end:.6g}. Check them "
                 "with a simulation (availability()).",

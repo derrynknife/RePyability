@@ -6,6 +6,7 @@ the RBD's own simulation."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.special import gammainc
 from scipy.stats import poisson
 
 from repyability import RepairableRBD
@@ -43,6 +44,19 @@ def test_constant_rates_and_instant_repair_give_poisson_demand(horizon, fleet):
         assert demand.stock(probability) == poisson.ppf(probability, mean)
     assert demand.covered(demand.stock(0.9)) >= 0.9
     assert demand.method == "exact" and demand.fleet == fleet
+
+
+def test_a_small_chance_keeps_its_digits_too():
+    # A life of two stages of 100 h: ``n`` failures or more by 400 h are
+    # ``2n`` stages or more of a Poisson process of mean 4. Down to one
+    # chance in 1e9, each is right to a millionth of itself.
+    life = surv.Gamma.from_params([2.0, 0.01])
+    pump = {"reliability": life, "repairability": "instant"}
+    found = single(pump).spares_demand(400.0)["c"].probabilities
+    n = np.arange(12)
+    right = poisson.pmf(2 * n, 4.0) + poisson.pmf(2 * n + 1, 4.0)
+    assert right[-1] < 2e-9
+    np.testing.assert_allclose(found[:12], right, rtol=1e-6)
 
 
 def machine_repairman(rate, lead, units, stock):
@@ -422,3 +436,37 @@ def test_a_common_cause_group_is_not_pooled():
     )
     with pytest.raises(NotImplementedError, match="common-cause group"):
         plant.spares_stock(100.0, fill_rate=0.9, parts=PART)
+
+
+def test_so_many_replacement_ages_of_parts_replaced_in_no_time():
+    # Over exactly k ages, one planned replacement at each but the last is
+    # the fewest there can be: every part before then has got to its age.
+    # By the age itself, a gamma part's failures are its stages' own.
+    for spread in (0.6, 3.0):
+        spec = {
+            "reliability": W([1000.0, spread]),
+            "repairability": "instant",
+            "preventive": {"interval": 700.0, "duration": "instant"},
+        }
+        lasts = np.exp(-(0.7**spread))
+        for ages in (1, 2, 3, 7):
+            used = single(spec).spares_demand(700.0 * ages)["c"]
+            assert used.probabilities[ages - 1] == pytest.approx(
+                lasts**ages, rel=1e-5
+            )
+            assert np.all(used.probabilities[: ages - 1] < 1e-15)
+    for shape in (0.111, 3.0):
+        spec["reliability"] = surv.Gamma.from_params([shape, shape / 700.0])
+        used = single(spec).spares_demand(700.0)["c"].probabilities
+        by = gammainc(shape * np.arange(1, 60), shape)
+        right = -np.diff(by, prepend=1.0)
+        seen = right > 1e-12
+        found = np.zeros(len(right))
+        found[: len(used)] = used[: len(right)]
+        np.testing.assert_allclose(found[seen], right[seen], rtol=5e-4)
+
+
+def test_more_replacements_than_are_followed():
+    worn = {"reliability": W([1.0, 3.0]), "repairability": "instant"}
+    with pytest.raises(NotImplementedError, match="by simulation instead"):
+        single(worn).spares_demand(5000.0)

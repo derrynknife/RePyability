@@ -161,10 +161,12 @@ _CHAIN_STEPS = 40
 _CHAIN_POINTS = 4096
 #: The finer grids from the least such a sum can be: each of the step of the
 #: one before it over ``_CHAIN_RATIO``, and ``_EARLY_STEPS`` steps long,
-#: until a maintenance is over within a step with a chance of at most
+#: until a maintenance is over within ``_CHAIN_FIRST`` steps, which a cubic
+#: may not follow the first small chances between, with a chance of at most
 #: ``_CHAIN_SOON`` (``_EARLY_GRIDS`` of them at most).
 _CHAIN_RATIO = 16
-_CHAIN_SOON = 1e-10
+_CHAIN_FIRST = 16
+_CHAIN_SOON = 1e-12
 #: The parts of a finer grid up to where it is read, from the one before it
 #: on: each to twice it (see ``_Nested.knots``).
 _HALVED = 2.0 ** np.arange(-4, 1)
@@ -183,9 +185,9 @@ _CHAIN_MOST = 2**14
 _CHAIN_PARTS = np.concatenate(
     [
         [0.0],
-        0.1 * 0.6 ** np.arange(50, 0, -1.0),
+        0.1 * 0.85 ** np.arange(157, 0, -1.0),
         np.linspace(0.1, 0.9, 33),
-        1.0 - 0.1 * 0.6 ** np.arange(1, 47),
+        1.0 - 0.1 * 0.85 ** np.arange(1, 145),
         [1.0],
     ]
 )
@@ -418,11 +420,11 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
     where the two are whole multiples of a time no shorter than half of
     ``step`` (else ``time`` alone)."""
     if other is not None and other > 0.0 and time > 0.0:
-        ratio = Fraction(other / time).limit_denominator(_COMMON)
-        common = time / ratio.denominator
+        less, more = sorted((time, other))
+        ratio = Fraction(more / less).limit_denominator(_COMMON)
+        common = less / ratio.denominator
         if (
-            ratio > 0
-            and abs(ratio.numerator * common - other) <= 1e-12 * other
+            abs(ratio.numerator * common - more) <= 1e-12 * more
             and common >= 0.5 * step
         ):
             return common / max(np.ceil(common / step), 1.0)
@@ -1301,7 +1303,8 @@ def unit_curve(
     repair time bends the curve at exactly that time
     (the first unit's repairs start to end), so the early grids have it
     on their points where it is longer than their step (but where a
-    replacement age falls within them, which they keep on theirs). For a
+    replacement age falls within them, which they keep on theirs, and it too
+    if they can: ``on_grid``). For a
     unit that starts down, what is left of that time is followed as a repair
     is: the new unit starts at its end.
 
@@ -1347,11 +1350,12 @@ def unit_curve(
     downs = [repair_scale(repair_sf, repair_splits)]
     # Whether the grid is to follow what a unit down at 0 does once back.
     again = False
-    # Where the early grids start: at 0, if one new then may be in a repair.
+    # Where the early grids start: at 0, if one new then may be dead on
+    # arrival (and in a repair, or replaced in no time: one that failed).
     begin, dead = 0.0, False
     if first is None:
         first = First(up_cdf, up_splits, age, stages=stages, pdf=up_pdf)
-        dead = live is not None and live[1]["until_live"].time is not None
+        dead = live is not None
     elif first.down_sf is not None and curve.plan is None:
         downs.append(repair_scale(first.down_sf, first.down_splits))
         again = True
@@ -1400,6 +1404,10 @@ def unit_curve(
         fixed = [down.fixed for down in downs if down.fixed is not None]
         if fixed and (limit is None or limit > n * finer):
             finer = on_grid(finer, *fixed)
+        elif len(fixed) == 1 and limit is not None:
+            # Both, if they can be, and as far.
+            end, finer = n * finer, on_grid(finer, limit, *fixed)
+            n = int(np.ceil(end / finer - 1e-9))
         step = finer
         last.early = followed(step, n)
         if last.failed_curve is not None:
@@ -1526,14 +1534,19 @@ def _grid_curve(
     else:
         assert first is not None
         first_cdf, first_splits = first.cdf, first.splits
-        if first.due is not None:
-            due = max(float(first.due), 0.0)
-            if due <= t[-1]:
-                assert first.cdf is not None
-                F_due = float(first.cdf(np.array([due]))[0]) if due else 0.0
-                first_cdf = _capped(first.cdf, due, F_due)
-                first_splits = np.append(np.asarray(first.splits), due)
-                first_due, first_survive = due, 1.0 - F_due
+        due = np.inf if first.due is None else max(float(first.due), 0.0)
+        if due <= t[-1]:
+            assert first.cdf is not None
+            F_due = float(first.cdf(np.array([due]))[0]) if due else 0.0
+            first_cdf = _capped(first.cdf, due, F_due)
+            first_splits = np.append(np.asarray(first.splits), due)
+            first_due, first_survive = due, 1.0 - F_due
+        if preventive > 0.0 and switch is None:
+            # Those put in after it come to their age, if it never does (or
+            # not on the grid): they are followed as those after one that
+            # all but never does.
+            first_due = min(due, 2.0 * float(t[-1]))
+            first_survive = max(first_survive, _LEAST)
 
     # The first unit's failure times: its lattice, and its cells with the
     # atoms of a lifetime that ends at a few exact times kept apart (dips),
@@ -2436,11 +2449,14 @@ class _Sum(NamedTuple):
     """How long some times come to together: the ``least`` they can and, by
     how much more it is, the chances that they are over by then (``by``) and
     that they are not (``left``), each kept as itself so that a small one
-    keeps its digits. (None: they come to the least exactly.)"""
+    keeps its digits. (None: they come to the least exactly.) ``before`` is
+    the sum of all of them but the last, on the same grids: what one less the
+    other comes to, however small, is then not lost in how they are read."""
 
     least: float
     by: Optional[_Nested] = None
     left: Optional[_Nested] = None
+    before: Any = None
 
     def started(self, y: np.ndarray) -> np.ndarray:
         """The chance that they are over ``y`` past the least."""
@@ -2475,6 +2491,16 @@ class Span(NamedTuple):
     later: np.ndarray
     until: np.ndarray
     numbers: np.ndarray
+
+    @property
+    def together(self) -> _Sum:
+        """``begins``, on the grids of ``ends``, for how much less likely the
+        one is than the other by a time. (Not for what that adds up to: read
+        as it is, each span's lack is the next one's.)"""
+        before = self.ends.before
+        if before is None or self.begins.by is self.ends.by:
+            return self.begins
+        return before
 
     def starts(self) -> np.ndarray:
         """The first time each can begin."""
@@ -2548,11 +2574,12 @@ class Spans:
         def under_way(span: Span, y: np.ndarray, z: np.ndarray):
             # Soon after it can begin few have, and later on few are not
             # over: from the small chances, whose digits are kept.
-            started = span.begins.started(y)
+            begins = span.together
+            started = begins.started(y)
             out = started - span.ends.started(z)
             late = started >= 0.5
             out[late] = span.ends.waiting(z[late])
-            out[late] -= span.begins.waiting(y[late])
+            out[late] -= begins.waiting(y[late])
             return out
 
         out = self._summed(x, under_way, lambda span: 0.0)
@@ -2830,30 +2857,33 @@ class ChainDips:
             step = max(step, widest / _CHAIN_MOST)
             most = max(most, int(2.0 * widest / step))
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
-        grids: list = [([], [], []) for _ in range(last + 1)]
+        grids: list = [([], [], [], [], []) for _ in range(last + 1)]
         for level in range(_EARLY_GRIDS + 1):
             sums = self._distributions(step, most, early=level > 0)
             for grid, of_step in zip(grids, sums):
                 for kept, each in zip(grid, of_step):
                     kept.insert(0, each)
-            ends = [time.sf(np.array([0.0, step])) for time in varying]
+            near = np.array([0.0, _CHAIN_FIRST * step])
+            ends = [time.sf(near) for time in varying]
             if max(float(at[0] - at[1]) for at in ends) <= _CHAIN_SOON:
                 break
             step /= _CHAIN_RATIO
-        self._sums = [
-            (
-                _Sum(0.0, _Nested(by, until), _Nested(left, until))
-                if by
-                else _Sum(0.0)
-            )
-            for by, left, until in grids
-        ]
+        self._sums = []
+        for by, left, until, *before in grids:
+            one = _Sum(0.0)
+            if by:
+                one = _Sum(0.0, _Nested(by, until), _Nested(left, until))
+            if before[0]:
+                sums = (_Nested(each, until) for each in before)
+                one = one._replace(before=_Sum(0.0, *sums))
+            self._sums.append(one)
 
     def _distributions(self, step: float, most: int, early: bool):
         """The chances ``by`` and ``left`` of each of ``_sums`` in turn, on a
         grid of ``step`` from the least it can be (nothing, for one that is
-        that exactly), and the time up to which they are read there: of all
-        of it (but what is past ``within``), in ``most`` cells or fewer; or,
+        that exactly), the time up to which they are read there, and those of
+        the sum before it (if that varies) on the same grid: of all of it
+        (but what is past ``within``), in ``most`` cells or fewer; or,
         ``early``, of its first ``_EARLY_STEPS`` steps alone, for the sums
         that may end in them."""
 
@@ -2881,23 +2911,34 @@ class ChainDips:
                 passing(self._start).none,
                 passing(self._start).first,
             )
+
+        def fine(none: float, first: int, coming: np.ndarray, cut) -> tuple:
+            """``by`` and ``left`` of a sum that is its least with the chance
+            ``none``, and the masses ``coming`` from the ``first`` cell on
+            (``cut`` short, by what is past the grid)."""
+            by = none + np.append(0.0, np.cumsum(coming[0]))
+            left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
+            if cut:
+                left += 1.0 - by[-1]
+            self._keep(2 * len(by))
+            start = first * step
+            return _Fine(start, step, by), _Fine(start, step, left)
+
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
+        before: tuple = ()
         for k in range(last + 1):
             if none == 1.0:
                 yield ()
             else:
-                by = none + np.append(0.0, np.cumsum(coming[0]))
-                if early and by[-1] < _NEVER:
+                if early and none + float(np.sum(coming[0])) < _NEVER:
                     return
-                left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
-                if first + coming.shape[1] >= reach():
-                    left += 1.0 - by[-1]  # the rest of it is past the grid
-                self._keep(2 * len(by))
-                start = first * step
-                fine = _Fine(start, step, by), _Fine(start, step, left)
-                yield (*fine, until)
+                cut = first + coming.shape[1] >= reach()
+                own = fine(none, first, coming, cut)
+                yield (*own, until, *before)
+                before = own
             if k == last:
                 return
+            alone, start, old = none, first, coming
             # The next sum is a time more.
             time = passing(self._turn(k))
             after = none * time.first
@@ -2919,6 +2960,9 @@ class ChainDips:
                 coming, first = self._wider(coming, first)
                 step *= 2.0
                 known.clear()
+                if before:
+                    old, start = self._wider(old, start)
+                    before = fine(alone, start, old, cut)
 
     def _keep(self, values: int) -> None:
         """Count what is kept, up to ``_CHAIN_VALUES``."""

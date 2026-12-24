@@ -8,6 +8,11 @@ from the models behind its availability and costs. (For systems that are
 flown on missions, so many a day, by whichever of a fleet is ready, see
 [mission programmes](programmes.md#the-spares-to-hold).)
 
+For a fleet at several [bases with a depot](#bases-and-a-depot),
+`spares_front` and `spares_allocation` give the stock of each site, and
+`repair_levels` [where each part is best
+repaired](#where-each-part-is-repaired).
+
 ## Demand over a horizon
 
 A pump that wears out (Weibull, MTTF 1,775 hours) and takes about 8 hours to
@@ -104,11 +109,13 @@ stock["pump"].fill_rate_for(26)       # -> 0.8942
   as the seals, it is exact (`exact` is True): one spare for one such
   unit with `λL = 0.3` meets `1 / 1.3 = 76.9%` of demands, where the
   demand going on would say `exp(-0.3) = 74.1%`. Otherwise, as for the
-  pumps, it is an approximation (`exact` is False): within the
-  simulated shelf's error where the lead time is short of a life, and
-  short of it (on the side of holding more) where stock-outs are common;
-  for wear-out lives and a lead time of several lives, by much. Check
-  those with `method="simulate"` (below).
+  pumps, it is an approximation (`exact` is False), which a warning and the
+  result's `reason` say. It is close where stock-outs are rare, and several
+  percent off where they are common: short of the shelf's fill rate (on the
+  side of holding more) for wear-out lives, by much with a lead time of
+  several lives, and past it for lives that fail early (0.70 where the shelf
+  meets 0.67). Get the shelf's own with `method="simulate"` (below), over a
+  horizon of many lead times.
 - **Poisson demand**, as the seals', would find the shelf as it is at a
   random time; with the waiting units, a demand comes less often while
   the shelf is empty, so its fill rate (0.9530) is a little more than one
@@ -851,11 +858,9 @@ opened.total_cost                           # -> 2557240
   of what equipment to buy (branch and bound) that ends only once no other
   choice can cost less.
 - **The spares** come from the backorders of [bases and a
-  depot](#bases-and-a-depot), an approximation. By those they are the ones
-  that cost the least, but for a part with modules, whose spares are found as
-  [above](#parts-within-parts): the least of every stock in 1,580 of 1,589
-  parts drawn, and in the others at most 6% more than it, of what the spares
-  and the waiting cost.
+  depot](#bases-and-a-depot), an approximation. By those they are the stock
+  that costs the least with the waiting it leaves, a part's modules weighed
+  with it: that search too ends only once no other stock can cost less.
 - **The price of waiting** is the diagram's `downtime_cost_rate` and the
   component's own `"downtime_cost"`. A system that waits for two parts is
   charged for each, so this is for a fleet that is seldom down. For a target
@@ -869,9 +874,10 @@ opened.total_cost                           # -> 2557240
   bases are refused: give the level found to `spares_front`.
 - **How long it takes.** A part with modules is weighed at every way its level
   and theirs go together (6 with one module, 14 with two, 36 with three),
-  each with its own stock: seconds for two bases, and about 15 for five bases
-  and one module. Leaving out a level that is out of the question saves the
-  most.
+  each with its own stock: a second or two with one module at up to five
+  bases, several seconds with two modules at two bases, and a minute or more
+  with three, or with two in a fleet whose parts fail ten times as often.
+  Leaving out a level that is out of the question saves the most.
 
 ## Block replacement and proof tests
 
@@ -928,7 +934,7 @@ stock.method      # -> 'approximate'
 Each pump's demand in the lead time is more than one and its life is not
 at a constant rate. Where stock-outs are also common one spare short, the
 stock is found with the shelf in the runs instead (`stock.method` is then
-`'simulated'`, `stock.reason` says why, and `stock.simulated` has every
+`'simulated'`, `stock.reason` and a warning say why, and `stock.simulated` has every
 stock tried); here the long-run approximation stands.
 
 A demand finds at least two pumps of its own system on order: those swapped
@@ -969,10 +975,13 @@ then repaired or maintained, and starts again as new: its replacements are
 a renewal process. Its `n`-th replacement comes after `n − 1` whole cycles
 (an up time, the smaller of its life and its replacement age, then a repair
 or maintenance time) and one more up time, so the probability of `n` or more
-by the horizon is that of their sum falling within it. `spares_demand`
-works that out on a grid, refined until the probabilities agree to about
-`1e-6`. The atoms (a replacement age, work in no time) are kept exact, and
-the count is over `[0, horizon)`, as the simulation counts: a replacement at
+by the horizon is that of their sum falling within it. Where its repairs
+and replacements take no time, they are the replacements of a [single
+part](maintenance.md) in a window, and `spares_demand` counts them as that
+does, each probability to about 0.01% of itself (in closed form at a
+constant failure rate). Otherwise it works them out on a grid, refined until
+the probabilities agree to about `1e-6`. The atoms (a replacement age, work
+in no time) are kept exact, and the count is over `[0, horizon)`, as the simulation counts: a replacement at
 the horizon itself falls after it, so that horizons one after another add
 up.
 

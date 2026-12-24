@@ -1,20 +1,41 @@
-"""Right answers for a cold standby pair whose lives have a guaranteed time,
-just after each multiple of it.
+"""Right answers for a cold standby pair with one repair crew whose lives or
+repairs cannot end before some time, just after each multiple of it.
 
-No unit fails before it has run for the guaranteed time ``g``, so what
-happens by ``t`` is a sum: what follows the ``n``-th life to end past its
-guarantee, for each ``n`` up to ``t / g``, which cannot start before ``n
-g``. Each of these is a convolution of densities and chances, whose Laplace
-transforms, with the factor ``exp(-n g s)`` taken out, are integrals over the
-time past the guarantees; ``transform.Inversion`` turns each back into a
-function of the time since ``n g``, and so keeps its digits as it starts.
+No unit fails before it has run for its guaranteed time ``g``, and no repair
+is over before its own, ``r`` (all of it, for a repair of a fixed length). So
+what happens by ``t`` is a sum: what follows after so many of the one wait and
+so many of the other, which starts no sooner than they are over, and is smooth
+from then on. Each part is a sum of products of densities and chances, whose
+Laplace transforms, with the factor ``exp(-w s)`` of its waits ``w`` taken
+out, are integrals over the time past them; ``transform.Inversion`` turns each
+back into a function of the time since, and so keeps its digits as it starts.
 """
+
+from typing import Dict, Tuple
 
 import numpy as np
 
 from repyability.tests.accuracy.transform import Inversion, Shape, agreed
 
 _POINTS, _WEIGHTS = np.polynomial.legendre.leggauss(12)
+
+#: Transforms by the waits they come after: so many lives' and repairs'.
+Parts = Dict[Tuple[int, int], np.ndarray]
+#: The most waits of a repair that are told apart. Where more are over, the
+#: bends that they make are slight.
+MOST = 12
+
+
+class Fixed:
+    """The law of a time past a guarantee that is all of it."""
+
+    @staticmethod
+    def cdf(t):
+        return np.where(np.asarray(t) >= 0, 1.0, 0.0)
+
+    @staticmethod
+    def sf(t):
+        return np.where(np.asarray(t) >= 0, 0.0, 1.0)
 
 
 def _steps(edges):
@@ -24,83 +45,192 @@ def _steps(edges):
     return points.ravel(), (half * _WEIGHTS).ravel()
 
 
-def _after(n: int, life: Shape, repair: Shape, switches: float, inversion):
-    """What follows the ``n``-th life past its guarantee, by the time since
-    ``n`` guarantees: the probability of being down after it, the downtime,
-    and the expected failures of the pair and of its units.
+def _sum(*terms: Parts) -> Parts:
+    out: Parts = {}
+    for each in terms:
+        for key, x in each.items():
+            out[key] = out[key] + x if key in out else x
+    return out
 
-    A unit is put to work with the other ready (``S``) or as the other's
-    repair starts (``A``). At the end of its life it is down for a repair
-    and works again (to ``S``) if the switch fails; the other takes over (to
-    ``A``) if it is ready and the switch works; and if the other is still in
-    repair the pair is down until that ends, and it works (to ``A``)."""
-    s, back = inversion.s, inversion.transform
-    g, dead = life.offset, life.at_once
-    fails = 1 - switches
 
-    def lasting(t):
-        return repair.law.sf(t - repair.offset)
+def _share(share: float, terms: Parts) -> Parts:
+    return {key: share * x for key, x in terms.items()}
 
-    def over(t):
-        return repair.law.cdf(t - repair.offset)
 
-    x, ends = Shape(life.law).points(0.0, inversion)
-    r, chance = Shape(repair.law).points(0.0, inversion)
-    r = r + repair.offset
-    repaired, repairing = back(r, chance), inversion.rest(r, chance) / s
-    alive = 1 - dead
-    lived = alive * back(x, ends)
-    ready = alive * back(x, ends * over(g + x))
-    failing = alive * back(x, ends * lasting(g + x))
-    # The repair outlasts the life, and ends past the guarantee.
-    late = r > g
-    taken = alive * back(r[late] - g, chance[late] * life.law.cdf(r[late] - g))
-    # Down while it does.
-    edges = np.exp(np.linspace(np.log(1e-9), np.log(inversion.until), 400))
-    wide = np.diff(edges) > inversion.follows
-    if wide.any():
-        begin = edges[:-1][wide][0]
-        even = np.arange(begin, inversion.until, inversion.follows)
-        kink = [abs(repair.offset - g)]
-        edges = np.unique(np.r_[edges[edges <= begin], even, kink])
-    t, w = _steps(edges)
-    waiting = alive * back(t, w * life.law.cdf(t) * lasting(g + t))
+def _product(one: Parts, other: Parts, last=None) -> Parts:
+    """``one`` and then ``other``: after all waits, or those of ``last``
+    alone."""
+    out: Parts = {}
+    for (i, j), x in one.items():
+        for (k, m), y in other.items():
+            key = i + k, j + m
+            if last is None or key == last:
+                out[key] = out[key] + x * y if key in out else x * y
+    return out
 
-    none = np.zeros_like(s)
-    in_s, in_a = none + 1, none
-    past_s, past_a = none, none
-    for k in range(n + 1):
-        if k:
-            past_s, past_a = in_s, in_a
-            in_s = fails * repaired * (past_s * lived + past_a * ready)
-            in_a = switches * (past_s * lived + past_a * ready)
-            in_a = in_a + past_a * taken
-        # Units dead on arrival, one after another.
-        in_s = in_s / (1 - fails * dead * repaired)
-        in_a = (in_a + switches * dead * in_s) / (1 - dead * repaired)
-    failed = dead * in_s + past_s * lived + past_a * ready
-    down = (fails * failed + dead * in_a) * repairing + past_a * waiting
-    pair = fails * failed + dead * in_a + past_a * failing
-    units = dead * (in_s + in_a) + (past_s + past_a) * lived
-    return [
-        inversion.back(each)[0]
-        for each in (down, down / s, pair / s, units / s)
-    ]
+
+class _Pair:
+    """The pair as its transforms at an ``inversion``'s ``s``. A unit is put to
+    work with the other ready (``S``) or as the other's repair starts (``A``).
+    At the end of its life it is down for a repair and works again (to ``S``)
+    if the switch fails; the other takes over (to ``A``) if it is ready and
+    the switch works; and if the other is still in repair the pair is down
+    until that ends, and it works (to ``A``)."""
+
+    def __init__(self, life: Shape, repair: Shape, wait: float, inversion):
+        g, r = life.offset, repair.offset
+        s = inversion.s
+        fixed = isinstance(repair.law, Fixed)
+        self.one = one = np.ones_like(s)
+        self.waits = g, wait
+        self.live = (int(g > 0), 0)
+        self.back = (0, int(wait > 0))
+        alive, dead = 1 - life.at_once - life.never, life.at_once
+
+        # The time past a wait, close to 0 and to where a time starts.
+        edges = np.r_[
+            0.0, np.geomspace(1e-60, 1e-9, 170), np.geomspace(2e-9, 1, 160)
+        ]
+        edges = edges * inversion.until
+        wide = np.diff(edges) > inversion.follows
+        if wide.any():
+            begin = edges[:-1][wide][0]
+            even = np.arange(begin, inversion.until, inversion.follows)
+            edges = np.r_[edges[edges <= begin], even]
+        apart = abs(r - g)
+        near = apart * (1 + np.r_[0, np.geomspace(1e-9, 1, 40)])
+        edges = np.unique(np.r_[edges, near[near < inversion.until]])
+        x, w = _steps(edges)
+
+        def over(values):
+            return inversion.transform(x, w * values)
+
+        def ended(t):
+            return repair.law.cdf(t - r)
+
+        def lasting(t):
+            return repair.law.sf(t - r)
+
+        lived, density = life.law.cdf, life.law.pdf(x)
+        if fixed:
+            y, chance = np.zeros(1), np.ones(1)
+        else:
+            y, chance = Shape(repair.law).points(0.0, inversion)
+        y = y + r - wait
+        mended = inversion.transform(y, chance)
+        if wait:
+            repairing = {(0, 0): one / s, self.back: -mended / s}
+        else:
+            repairing = {(0, 0): inversion.rest(y, chance) / s}
+        ends = {self.live: alive * over(density)}
+        if wait > g:
+            late = life.law.pdf(wait - g + x)
+            ready = {self.back: alive * over(late * ended(wait + x))}
+            failing = _sum(ends, _share(-1, ready))
+            taken = chance * lived(wait - g + y)
+            down = {
+                self.live: alive * over(lived(x)),
+                self.back: -alive
+                * over(lived(wait - g + x) * ended(wait + x)),
+            }
+            back = {self.back: alive * inversion.transform(y, taken)}
+        else:
+            ready = {self.live: alive * over(density * ended(g + x))}
+            failing = {self.live: alive * over(density * lasting(g + x))}
+            down = {self.live: alive * over(lived(x) * lasting(g + x))}
+            z = y + wait - g
+            taken = np.where(z > 0, chance * lived(z), 0.0)
+            back = {
+                self.live: alive * inversion.transform(np.maximum(z, 0), taken)
+            }
+        self.repair, self.repairing = {self.back: mended}, repairing
+        # Units dead on arrival fail at once, as the other's repair starts.
+        begun = {(0, 0): dead * one}
+        self.ends, self.ready = _sum(begun, ends), ready
+        self.failing = _sum(begun, failing)
+        self.taken = _sum(_share(dead, self.repair), back)
+        self.down = _sum(_share(dead, repairing), down)
+
+    def after(self, key) -> float:
+        return key[0] * self.waits[0] + key[1] * self.waits[1]
+
+    def values(self, switches: float, last):
+        """What the pair has done, after the waits of ``last``: the transforms
+        of the probability of being down, and of the failures of the pair and
+        of its units."""
+        fails, none = 1 - switches, 0 * self.one
+        s_to_s = _share(fails, _product(self.ends, self.repair))
+        s_to_a = _share(switches, self.ends)
+        a_to_s = _share(fails, _product(self.ready, self.repair))
+        a_to_a = _sum(_share(switches, self.ready), self.taken)
+        moves = s_to_s, s_to_a, a_to_s, a_to_a
+        ss, sa, as_, aa = (each.get((0, 0), none) for each in moves)
+        rest = [
+            {key: x for key, x in each.items() if key != (0, 0)}
+            for each in moves
+        ]
+        inverse = 1 / ((1 - ss) * (1 - aa) - sa * as_)
+        in_s: Parts = {}
+        in_a: Parts = {}
+        for key in _keys(self.waits, self.after(last)):
+            to_s, to_a = (
+                _sum(
+                    _product(in_s, rest[k], key),
+                    _product(in_a, rest[k + 2], key),
+                ).get(key, none)
+                for k in (0, 1)
+            )
+            if key == (0, 0):
+                to_s = to_s + 1
+            in_s[key] = (to_s * (1 - aa) + to_a * as_) * inverse
+            in_a[key] = (to_a * (1 - ss) + to_s * sa) * inverse
+        unswitched = _share(
+            fails, _sum(_product(in_s, self.ends), _product(in_a, self.ready))
+        )
+        down = _sum(
+            _product(unswitched, self.repairing), _product(in_a, self.down)
+        )
+        pair = _sum(unswitched, _product(in_a, self.failing))
+        units = _product(_sum(in_s, in_a), self.ends)
+        return [each.get(last, none) for each in (down, pair, units)]
+
+
+def _keys(waits, until: float):
+    """The numbers of waits that are over ``until`` then, in order."""
+    ranges = [range(int(until / w) + 2) if w > 0 else (0,) for w in waits]
+    keys = [(i, j) for i in ranges[0] for j in ranges[1]]
+
+    def after(key):
+        return key[0] * waits[0] + key[1] * waits[1]
+
+    return sorted(
+        (key for key in keys if after(key) <= until * (1 + 1e-14)),
+        key=lambda key: (after(key), key),
+    )
 
 
 def values(life: Shape, repair: Shape, switches: float, t: float):
     """At ``t``, of a pair with one repair crew: the probability of being
     down, the downtime so far, and the expected failures of the pair and of
-    its units (not a number where two settings of the inversion do not agree).
-    """
+    its units (not a number where two settings of the inversion do not
+    agree)."""
+    wait = repair.offset if t < MOST * repair.offset else 0.0
+    waits = life.offset, wait
 
     def summed(a: float, terms: int):
         out = np.zeros(4)
-        for n in range(int(t // life.offset) + 1):
-            since = t - n * life.offset
-            if since > 0 and (n or life.at_once):
-                inversion = Inversion([since], a, terms)
-                out += _after(n, life, repair, switches, inversion)
+        for key in _keys(waits, t):
+            since = t - key[0] * waits[0] - key[1] * waits[1]
+            if since <= 0:
+                continue
+            inversion = Inversion([since], a, terms)
+            pair = _Pair(life, repair, wait, inversion)
+            down, fails, units = pair.values(switches, key)
+            s = inversion.s
+            out += [
+                inversion.back(each)[0]
+                for each in (down, down / s, fails / s, units / s)
+            ]
         return out
 
     return agreed(summed(26.0, 60), summed(22.0, 80), 2e-4)
@@ -113,7 +243,7 @@ def both_down(life: Shape, repair: Shape, since: float) -> float:
 
     # Closer near both ends of a piece, where a density may have no bound
     # and a repair may be far shorter than the time since.
-    near = np.r_[np.geomspace(1e-60, 1e-12, 24), np.geomspace(1e-11, 0.5, 28)]
+    near = np.r_[np.geomspace(1e-60, 1e-12, 48), np.geomspace(1e-11, 0.5, 28)]
     x, w = _steps(np.r_[0.0, near])
     law, out = life.law, 0.0
     kink = min(repair.offset, since)

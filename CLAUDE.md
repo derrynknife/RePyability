@@ -785,8 +785,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   is replaced (taking the replacement's time), an inspection in a repair
   or replacement is not done, and a unit put into service starts at `y0`.
   Started from a state, the unit up at 0 is at its measured level (`y0`
-  if new; `_renewal`'s `level`, `LevelHead.level`), which the first
-  inspection reads from.
+  if new), which `LevelModel._head_levels` takes to the first inspection.
   The level's law between inspections is surpyval's
   (`level_at(..., given_survival=True)`), which the simulation draws by
   its quantile function; the grid of levels takes differences of
@@ -808,7 +807,8 @@ and tested against: an offset fit's draws are its case bootstrap's).
   result; its `NOT_YET` only shrinks), whose right answers never come from
   RePyability's own code: `chain.py` follows every state of a system of
   exponential stages, `transform.py` a repaired unit of any life,
-  `by_age.py` a unit replaced at an age. CONTRIBUTING's "The accuracy
+  `by_age.py` a unit replaced at an age, `on_a_lattice.py` one whose times
+  are of any kind. CONTRIBUTING's "The accuracy
   standard" has the rules.
 
 - **A `RepairableRBD`'s junctions are folded out of its structure.** A node
@@ -839,6 +839,19 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `test_every_diagram_s_tornado_over_time_is_the_same_kept`). A diagram
   handed curves keeps them for as long as it lives: it must be one the
   analysis rebuilds and drops, never one handed back to the caller.
+  Two models are the same by `NonRepairableRBD._same_model`, which goes by a
+  distribution's name and its parameters: a model of its own class that has a
+  name and no `params` (a `_repair_delay.DelayedRepair`) is compared there by
+  its parts, or two units that differ in them would share a curve.
+
+- **Whether components keep in step for ever is asked in one place**
+  (`rbd/_in_step.py`). The long-run values take the components as
+  independent, which chance makes them unless their cycles are of fixed times
+  alone. The long run's grid (`_long_run._long_run_cells`) asks there, and a
+  public call warns once: a new kind of cycle goes into `_keeps_step`, a new
+  calendar into `_on_calendar`. Over a window the events of a unit whose every
+  cycle lasts the same come at exact times
+  (`_point_availability.FixedCycleCurve`), counted with every other's.
 
 - **A plain unit's curve is its closed form, or its renewal grid with
   early grids.** A component with an exponential life and an exponential
@@ -1119,7 +1132,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   in the long run closes in on its own.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
-  in is worked out for those that work (`survival_in`, `hazard_in`), and the
+  in is worked out for those that work (`working`, `hazard_in`), and the
   dead ones, a geometric number of them, are added wherever a part is put in
   (`with_dead`, a simulation's `put_in`). A new policy or count goes through
   it.
@@ -1161,6 +1174,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   best, whatever it saves (`limit`: the least that acting so often can
   cost, from `acts`), then downhill from every dip. A new kind of plan
   gives its `acts`, or None, and is then looked at along all its range.
+
+- **What a rule of replacements at opportunities costs has one home**
+  (`maintenance/_rule_cost.py`): the cost from when each part is put in, the
+  opportunities at their own times and the parts of their own ages. The two
+  ways to look for the best rule (a grid of ages, `_replacement`; quadrature,
+  `_integration`) only decide the ages, and every rule is priced there, by
+  parts of a mean life and never by the shortest gap between opportunities.
+  `test_rule_cost.py` holds it to chains written out and to a plain sweep
+  (`tests/_swept.py`).
 - **A `SafetyFunction` (`repyability/rbd/safety_function.py`) is a
   builder with no mathematics of its own.** It draws the dangerous
   diagram (each channel its undetected failures, tested, in series with

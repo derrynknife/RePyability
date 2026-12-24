@@ -446,8 +446,11 @@ def test_each_draws_mttf_and_times_are_its_models():
     )
     assert t80.nominal == pytest.approx(fit.qf(0.2), rel=1e-9)
     b20 = rbd.bx_life_uncertainty(20, {"c": "fit"}, n_draws=300, seed=0)
-    np.testing.assert_array_equal(b20.samples, t80.samples)
-    assert b20.nominal == t80.nominal
+    # (Found from the share failed, 20 / 100, and not from 0.8: the two are
+    # rounded apart.)
+    assert b20.samples.tolist() == [one_node(m).bx_life(20) for m in drawn]
+    assert b20.nominal == rbd.bx_life(20)
+    np.testing.assert_allclose(b20.samples, t80.samples, rtol=1e-12)
     # The same draws as the reliability's.
     sf = rbd.sf_uncertainty(40.0, {"c": "fit"}, n_draws=300, seed=0)
     np.testing.assert_allclose(

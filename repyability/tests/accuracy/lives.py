@@ -548,6 +548,7 @@ def replacements(
     every=None,
     unit=None,
     due=None,
+    agree=1e-6,
 ) -> tuple:
     """The expected number of failures up to ``until`` of a part replaced
     in no time whenever it fails and at the age ``every``, and of those
@@ -555,7 +556,7 @@ def replacements(
     the one in now is ``age`` old and working, or put in now if that is 0,
     and replaced after ``due`` more where that is not when it is ``every``
     old. ``until``, ``every`` and ``due`` (or ``every - age``) are whole
-    numbers of ``unit``s. Good to about 1e-6.
+    numbers of ``unit``s. Good to about ``agree``.
 
     A share dead on arrival is replaced at once, by a unit that may be
     dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
@@ -572,7 +573,7 @@ def replacements(
         inside = (now * numbers)[:, 1:] + (now * numbers)[:, :-1]
         return now[-1] * numbers[:, -1] + rate * part.step / 2 * inside.sum(1)
 
-    failures, planned = halved(work, each)
+    failures, planned = halved(work, each, agree)
     more = (failures + planned + (not age)) * dead / (1 - dead)
     return float(failures + more), float(planned)
 
@@ -597,7 +598,7 @@ def counted(
         part = Replaced(life, end, whole * steps, every, age)
         return part.counts(start)
 
-    first = {at: p for at, p in table(each).items() if p > 1e-16}
+    first = {at: p for at, p in table(each).items() if p > 1e-24}
     size = tuple(max(at[k] for at in first) + 1 for k in (0, 1))
 
     def work(steps):
@@ -664,7 +665,7 @@ def with_the_dead(table: np.ndarray, dead: float, new: bool) -> np.ndarray:
     replacement and, if it is ``new``, at the start, each number ``k`` of
     them has the chance ``dead ** k (1 - dead)``, one unit at a time."""
     before = [np.ones(1)]
-    each = (1 - dead) * dead ** np.arange(math.ceil(-35 / math.log(dead)))
+    each = (1 - dead) * dead ** np.arange(math.ceil(-60 / math.log(dead)))
     for _ in range(sum(table.shape) - 1):
         before.append(np.convolve(before[-1], each))
     found = np.zeros((table.shape[0] + len(before[-1]), table.shape[1]))
@@ -720,7 +721,8 @@ def on_shuts(
     All that matters when a part is put in is where in the cycle that is.
     The cycle is cut into ``n`` cells, on which every time and age here must
     fall; a part is put in at a cell's edge (at a shut, or an age after
-    one) or, after a failure in a cell, at its middle."""
+    one) or, after a failure in a cell, at its middle. One dead on arrival
+    is a failure there and then, and the next is put in at the same place."""
     h = cycle / n
     at = np.arange(2 * n) / 2  # where it is put in, in cells
     lasts = np.full(len(at), math.inf)
@@ -749,7 +751,7 @@ def on_shuts(
     fails = then * life.failed(ends * h) + rate * failed[k]
     costs = paid * planned + unplanned * fails
     # From where one is put in to where the next is.
-    moves = np.zeros((2 * n, 2 * n))
+    moves = np.diag(np.full(2 * n, life.dead))
     for i, start in enumerate(at):
         edge = np.arange(int(start) + 1, start + ends[i], 1.0)
         ages = np.r_[0.0, edge - start, ends[i]]
