@@ -156,3 +156,58 @@ def test_the_long_run_of_a_density_with_no_bound(shape, switches):
     assert rbd.mean_unavailability() == pytest.approx(
         (down + more * repair) / cycle, rel=1e-6
     )
+
+
+def test_as_a_long_repair_starts_the_next_failures():
+    # Repairs of 600 h at least, and lives of 500: the first to fail, back
+    # after 1,100 h, may fail 500 h later with the other in repair until 1,700.
+    # By then the pair is down as soon as what its two lives and its repair
+    # took over their guarantees, each at a steady rate, is over, if the
+    # other failed before that repair ended.
+    life = surv.Exponential.from_params([1 / 20], gamma=500.0)
+    repair = surv.Exponential.from_params([1 / 5], gamma=600.0)
+    since = np.array([0.05, 0.3, 2.0])
+    right = [
+        integrate.quad(
+            lambda x: stats.expon.pdf(x, scale=5)
+            * stats.gamma.cdf(y - x, 2, scale=20)
+            * stats.expon.cdf(100 + x, scale=20),
+            0,
+            y,
+            epsabs=0,
+        )[0]
+        # Or it has been down all along: that life and repair are long.
+        + 4 / 3 * np.exp(-(500 + y) / 20)
+        for y in since
+    ]
+    found = the_diagram(life, repair, 1).point_unavailability(1600 + since)
+    assert found == pytest.approx(right, rel=2e-4)
+
+
+@pytest.mark.parametrize("switches", [1.0, 0.7])
+@pytest.mark.parametrize("crews", [1, 2])
+def test_told_apart_or_not_it_is_the_same_later(crews, switches, monkeypatch):
+    # Well after each time that failures start again, the curve is smooth.
+    one, other, _, _ = models((300, 2.0, 500, 0), (90.0, 1.0, 0))
+    t = np.array([700.0, 1350.0, 1900.0, 2400.0, 3700.0])
+    found = []
+    for least in (_standby_cycle.LEAST_STEPS, np.inf):
+        monkeypatch.setattr(_standby_cycle, "LEAST_STEPS", least)
+        rbd = the_diagram(one, other, crews, switching_probability=switches)
+        found.append(said(rbd, t))
+    assert found[0] == pytest.approx(found[1], rel=1e-5)
+
+
+@pytest.mark.parametrize(
+    "model, wait",
+    [
+        (surv.Weibull.from_params([300.0, 0.6], gamma=500.0), 500.0),
+        (surv.Weibull.from_params([300.0, 3.0], gamma=5.0, f0=0.3), 5.0),
+        (surv.Gamma.from_params([60.0, 0.05], f0=0.3), 0.0),
+        (surv.LogNormal.from_params([6.0, 0.1], f0=0.3), 0.0),
+        (surv.Weibull.from_params([300.0, 0.6]), 0.0),
+    ],
+)
+def test_a_life_that_starts_to_fail_gently_has_no_guaranteed_time(model, wait):
+    # Rounding hides its first failures beside those dead on arrival.
+    assert _standby_cycle._told_apart(model, 0.1) == pytest.approx(wait)

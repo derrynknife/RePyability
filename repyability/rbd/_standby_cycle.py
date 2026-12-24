@@ -206,7 +206,10 @@ def guaranteed(model) -> float:
     late = float(np.max(_grid.knots(model), initial=0.0))
 
     def lasts(x: float) -> bool:
-        return not _values(model, [x], "ff")[0] > dead
+        # (Beside the units dead on arrival the first failures are lost in
+        # rounding; in the density they are not.)
+        failed, density = (_values(model, [x], n)[0] for n in ("ff", "df"))
+        return not (failed > dead or density > 0.0)
 
     if lasts(late) or not lasts(SLIGHT * late):
         return 0.0
