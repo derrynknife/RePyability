@@ -440,7 +440,7 @@ def test_random_assets_against_every_strategy_walked(seed):
 
     for tries in (2000, max(len(ways) - 1, 1)):
         if not allowed:
-            with pytest.raises(ValueError, match="No "):
+            with pytest.raises(ValueError, match="No |none of the packages"):
                 best_packages(*arguments, **asked, tries=tries)
             continue
         right = min(map(value, allowed.values()))
