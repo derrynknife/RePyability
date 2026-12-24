@@ -24,6 +24,7 @@ FAMILIES = (
     "event_trees",
     "fault_trees",
     "forecasts",
+    "large",
     "levels",
     "markov_nodes",
     "mended",
