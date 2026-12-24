@@ -295,7 +295,7 @@ kept = RepairableRBD(edges, {"pump": stocked, "seal": seal})
 kept.availability(8760.0, mc_samples=2000, seed=1).mean_availability   # -> 0.9854
 ```
 
-The pumps' waits for a spare take the year's availability from 0.9937,
+The pumps' waits for a spare take the year's availability from 0.9957,
 with a pump always on hand, to 0.9854.
 
 - **The exact and numerical analyses refuse the node** (the long run,
@@ -1087,5 +1087,7 @@ used = paired.spares_demand(8760.0, fleet=20, method="simulate", seed=1)
 used["pump"].mean      # -> 90.80   simulated
 ```
 
-The stock needs the long run, which the simulations from new do not reach,
-so `spares_stock` has no simulated route: it refuses these components.
+The long-run stock of these components is refused too. Their stock over a
+horizon from new is simulated: `spares_stock(method="simulate", horizon=...)`
+takes a standby group, and a diagram with repair crews (see [how many to hold
+to be sure](#how-many-to-hold-to-be-sure)).
