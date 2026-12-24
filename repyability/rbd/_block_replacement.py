@@ -61,6 +61,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from ._from_zero import some_dead
 from ._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -206,7 +207,7 @@ class _Duration:
         return np.concatenate([[0.0], np.cumsum(cells)])
 
 
-def _check_life(life, node) -> None:
+def _check_life(life, node, interval: float) -> None:
     name = distribution_name(life)
     if name is None or name in (
         "ExactEventTime",
@@ -218,11 +219,11 @@ def _check_life(life, node) -> None:
             "surpyval parametric lifetime with a density; its reliability "
             f"model is not one. {_UNSUPPORTED}"
         )
-    if float(getattr(life, "f0", 0.0) or 0.0) > 0.0:
+    if some_dead(life, interval):
         raise NotImplementedError(
             f"Component {node!r}: some of its units are dead on arrival "
-            "(f0 > 0), which the exact block-replacement values do not "
-            f"cover. {_UNSUPPORTED}"
+            "(f0 > 0, or lives that would end before 0), which the exact "
+            f"block-replacement values do not cover. {_UNSUPPORTED}"
         )
 
 
@@ -462,7 +463,7 @@ class _Grid:
         longest: float = math.inf,
     ):
         if life_checked:
-            _check_life(life, node)
+            _check_life(life, node, interval)
         self.life, self.node = life, node
         self.switch: Optional[Tuple[float, "_Grid"]] = None
         self.fix = fix = _Duration(repair, "repair", node)
@@ -1284,7 +1285,7 @@ def plan_availability(
     def grid(own, taken, length: float, **others) -> _Grid:
         # Units of one life share their curve, over the longest stretch.
         if id(own) not in curves:
-            _check_life(own, node)
+            _check_life(own, node, length)
             curves[id(own)] = _new_unit_curve(own, repair, max(lengths), node)
         return _Grid(
             own, repair, taken, length, node, new=curves[id(own)], **others

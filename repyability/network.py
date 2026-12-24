@@ -104,6 +104,7 @@ from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import _paired
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._importances import with_importances
 from repyability.rbd._mean_lifetime import (
     mean_lifetime,
@@ -788,7 +789,7 @@ class Network:
                 "distribution or a FixedEventProbability), or be the "
                 f"probability that it has failed, got {model!r}."
             )
-        return model
+        return from_zero(model)
 
     # ------------------------------------------------------------------
     # Structure

@@ -104,6 +104,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from, _cdf_values
+from ._from_zero import some_before_zero
 from ._measures import density, life_edges
 from ._model_utils import (
     before_nudge,
@@ -197,6 +198,11 @@ def check(
         raise NotImplementedError(
             f"{where} do not cover units some of which {some} where {why}. "
             f"{instead}"
+        )
+    if some_before_zero(life, interval):
+        raise NotImplementedError(
+            f"{where} do not cover units dead on arrival because their life "
+            f"would end before 0. {instead}"
         )
     for model, what in ((repair, "repair"), (test, "test")):
         if model is None or distribution_name(model) == "ExactEventTime":

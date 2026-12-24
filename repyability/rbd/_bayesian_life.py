@@ -35,6 +35,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._from_zero import from_zero, mean_from_zero
 from ._life_routes import LifeRoutes
 from ._model_utils import is_bayesian_fit
 from ._sampling import RowSampler
@@ -56,15 +57,15 @@ _PREDICTIVES: "weakref.WeakValueDictionary[int, PosteriorPredictive]" = (
 
 def as_life(model: Any) -> Any:
     """``model``, but a surpyval Bayesian fit as its posterior predictive
-    (a ``PosteriorPredictive``): the same one for the same fit object, so
-    that blocks given one fit share one model (and, under parameter
-    uncertainty, one draw of its posterior), as blocks given one ordinary
-    fit do."""
+    (a ``PosteriorPredictive``), and one that may end before 0 cut there
+    (``from_zero``): the same one for the same object, so that blocks given
+    one fit share one model (and, under parameter uncertainty, one draw of
+    its posterior), as blocks given one ordinary fit do."""
     from ._usage import refuse_two_clocks
 
     refuse_two_clocks(model)
     if not is_bayesian_fit(model):
-        return model
+        return from_zero(model)
     life = _PREDICTIVES.get(id(model))
     if life is None or life.fit is not model:
         life = PosteriorPredictive(model)
@@ -324,7 +325,7 @@ class PosteriorPredictive(LifeRoutes):
         p : array_like
             The probabilities of failing.
         """
-        return self._fits("qf", p)
+        return np.maximum(self._fits("qf", p), 0.0)
 
     def mean(self) -> float:
         """The mean life of a new unit: the points' means averaged with
@@ -338,6 +339,9 @@ class PosteriorPredictive(LifeRoutes):
         if self.never_fails > 0.0:
             # (some units never fail)
             return float("inf")
+        if float(self._fits("qf", 0.0)) < 0.0 < float(self.ff(0.0)):
+            # Some units would fail before 0: dead on arrival.
+            return mean_from_zero(self)
         return float(self.fit.mean())
 
     def _draw(self, u: ArrayLike) -> np.ndarray:
@@ -360,7 +364,7 @@ class PosteriorPredictive(LifeRoutes):
         if not self.extras:
             with np.errstate(all="ignore"):
                 lives = self._family.qf(share, *params)
-            return np.asarray(lives, dtype=float).reshape(u.shape)
+            return np.maximum(lives, 0.0).reshape(u.shape)
         # The point's model, F = f0 + (p - f0) F0(x - gamma), inverted:
         # dead on arrival below f0, never failing from p, and otherwise
         # the base distribution's quantile past the offset.
@@ -377,7 +381,7 @@ class PosteriorPredictive(LifeRoutes):
                     share >= p, np.inf, gamma + self._family.qf(base, *params)
                 ),
             )
-        return np.asarray(lives, dtype=float).reshape(u.shape)
+        return np.maximum(lives, 0.0).reshape(u.shape)
 
     def random(self, size: int) -> np.ndarray:
         """Draw ``size`` lives of new units, from uniforms from numpy's

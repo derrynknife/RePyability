@@ -30,6 +30,7 @@ from repyability.rbd._degradation import (
     failure_from,
     is_degradation,
 )
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.utils.checks import no_distribution
 
@@ -75,7 +76,7 @@ def checked_override(node, own_model, override, label: Optional[str] = None):
 
     if label is None:
         label = f"The model given in the state of node {node!r}"
-    override = perfect_class(as_node(override))
+    override = from_zero(perfect_class(as_node(override)))
     if _repairable_life(own_model):
         if not _stateable(own_model.reliability):
             raise ValueError(

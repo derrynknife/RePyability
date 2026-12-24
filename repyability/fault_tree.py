@@ -75,6 +75,7 @@ from numpy.typing import ArrayLike
 
 from repyability import _ft_levels
 from repyability.rbd import _measures
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._importances import with_importances
 from repyability.rbd._model_utils import is_repaired
 from repyability.rbd._ordered_bdd import OrderedBDD
@@ -335,7 +336,7 @@ def _parse_event(name, model):
             "'repairability'), or the probability of each level its "
             f"component can be at (a dict of numbers), got {model!r}."
         )
-    return model
+    return from_zero(model)
 
 
 #: What a tree with dynamic gates gives (the rest is refused, saying so).

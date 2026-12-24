@@ -38,6 +38,7 @@ from repyability.rbd import _usage
 from repyability.rbd._bayesian_life import PosteriorPredictive, as_life
 from repyability.rbd._degradation import is_degradation
 from repyability.rbd._demands import LifeWithDemands
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import (
     by_functions,
     distribution_name,
@@ -103,7 +104,9 @@ def _check_exact(model: Any, saved: dict) -> None:
     kind = saved["kind"]
     pairs = []
     if kind == "surpyval":
-        pairs.append((model, type(surpyval.from_dict(saved["model"]))))
+        # (Given to a diagram, as this one was: cut at 0 if it needs be.)
+        loaded = from_zero(surpyval.from_dict(saved["model"]))
+        pairs.append((model, type(loaded)))
     elif kind in _WRAPPERS:
         pairs.append((model, _WRAPPERS[kind]))
     if kind == "load_sharing":

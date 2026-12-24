@@ -657,7 +657,7 @@ def condition_plan_availability(
     """
     from ._curves import _new_unit_curve
 
-    _check_life(life, node)
+    _check_life(life, node, max(lengths))
     # A new unit's curve, over the longest stretch.
     new = _new_unit_curve(life, repair, max(lengths), node)
     # The time each stretch's starting inspection looks ahead to: none at the

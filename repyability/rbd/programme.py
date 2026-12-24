@@ -39,6 +39,7 @@ from repyability.rbd import (
     routes,
 )
 from repyability.rbd._campaign_runs import _age_at
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._mission_settings import (
     Life,
     PhasedLife,
@@ -109,7 +110,7 @@ def _job_time(value: Any, what: str) -> Any:
             "surpyval distribution, such as surv.LogNormal.from_params("
             f"[1.0, 0.5])), got {value!r}."
         )
-    return value
+    return from_zero(value)
 
 
 @dataclasses.dataclass(frozen=True)

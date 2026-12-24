@@ -931,7 +931,7 @@ def _require_block_models(rbd, node) -> None:
             node,
         )
         return
-    _check_life(component.reliability, node)
+    _check_life(component.reliability, node, schedule.interval)
     _Duration(component.time_to_replace, "repair", node)
     _Duration(schedule.duration, "replacement", node)
 
