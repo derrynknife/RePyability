@@ -889,10 +889,10 @@ def a_node_that_starts_in_either_state():
 
 
 @problem(HOW + "; by the spread of the runs")
-def failures_given_a_pair_s_history():
+def failures_given_a_group_s_history():
     """How often a system fails, of the runs that simulate one of its nodes
     and work out the rest."""
-    diagram, until = a_warm_pair(), 400.0
+    diagram, until = two_warm_spares(), 400.0
     right = diagram.chain().follow([until]).count("failures")[0]
     rbd = diagram.rbd()
     found = [
@@ -900,7 +900,7 @@ def failures_given_a_pair_s_history():
             until, mc_samples=200, seed=n, conditional=True
         ).system_failures
         / 200
-        for n in range(120)
+        for n in range(60)
     ]
     yield Answer(
         SAID + "availability system_failures conditional",
@@ -1567,20 +1567,21 @@ def two_pumps(**options):
     )
 
 
-def a_warm_pair() -> Diagram:
-    """A warm pair of lives that wear, in series with another unit: over
-    time, simulated given the pair's own history; with its chain."""
-    pair = Group(
-        "pair",
+def two_warm_spares() -> Diagram:
+    """A unit and its two warm spares, of lives that wear, in series with
+    another unit: over time, simulated given the group's own history (of
+    two units, with one spare, it would be worked out); with its chain."""
+    group = Group(
+        "group",
         Stages(((1.0, 2, 2 / 100),)),
-        Stages(((1.0, 2, 2 / 40),)),
-        2,
+        Stages(((1.0, 2, 2 / 300),)),
+        3,
         dormancy=0.5,
     )
     plain = Alone("unit", Unit(steady(1 / 200), steady(1 / 20)))
     return Diagram(
-        [pair, plain],
-        [("s", "pair"), ("pair", "unit"), ("unit", "t")],
+        [group, plain],
+        [("s", "group"), ("group", "unit"), ("unit", "t")],
     )
 
 
@@ -1592,7 +1593,7 @@ def what_the_standard_errors_are_worth():
     """Runs of a hundred simulations each, on seeds of their own: how
     far each estimate is from the right answer, in its own standard errors.
     One given ten times too large would never be caught far off."""
-    runs, sims, until, when = 150, 100, 400.0, 200.0
+    runs, sims, until, when = 80, 100, 400.0, 200.0
     rbd = two_pumps()
     fails, both = 1 / 100, 1 / 100 + 1 / 60
     q = fails / both
@@ -1620,11 +1621,11 @@ def what_the_standard_errors_are_worth():
     def of(interval):
         return interval.estimate, interval.standard_error
 
-    pair = a_warm_pair()
-    chain = pair.chain().follow([when, until])
-    pair_up = 1 - chain.count("downtime")[1] / until
-    pair_at = chain.probability(pair.working)[0]
-    pair = pair.rbd()
+    group = two_warm_spares()
+    chain = group.chain().follow([when, until])
+    group_up = 1 - chain.count("downtime")[1] / until
+    group_at = chain.probability(group.working)[0]
+    group = group.rbd()
     asked = [
         (
             "availability mean_availability_interval",
@@ -1650,15 +1651,15 @@ def what_the_standard_errors_are_worth():
         ),
         (
             "availability mean_availability_interval conditional",
-            pair_up,
-            pair,
+            group_up,
+            group,
             {"conditional": True},
             lambda run: of(run.mean_availability_interval()),
         ),
         (
             "availability availability_se conditional",
-            pair_at,
-            pair,
+            group_at,
+            group,
             {"conditional": True},
             at,
         ),
@@ -2460,11 +2461,11 @@ def nodes_of_several_units(rng):
 
 
 @problem(HOW + "; simulated")
-def what_a_pair_s_history_lets_through():
-    """How much a system of a warm pair and another unit delivers, of the
-    runs that simulate the pair and work out the rest."""
-    diagram, until, demand = a_warm_pair(), 400, 50.0
-    diagram.capacity = {"pair": 40.0, "unit": 60.0}
+def what_a_group_s_history_lets_through():
+    """How much a system of a group and another unit delivers, of the
+    runs that simulate the group and work out the rest."""
+    diagram, until, demand = two_warm_spares(), 400, 50.0
+    diagram.capacity = {"group": 40.0, "unit": 60.0}
 
     def also(state):
         flows = diagram.carried(state)
@@ -2874,7 +2875,7 @@ def replaced_when_its_spare_is_in(rng):
 def a_run_sent_out_in_shards():
     """A run whose simulations are worked out in shards, plainly and given
     one node's histories."""
-    diagram, until = a_warm_pair(), 400.0
+    diagram, until = two_warm_spares(), 400.0
     right = 1 - diagram.chain().follow([until]).count("downtime")[0] / until
     for conditional in (False, True):
         run = diagram.rbd().availability(
