@@ -248,13 +248,11 @@ The nodes can change a route:
   no route.
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
-  are counted block interval by block interval (the stock too, #160: with
-  repairs and block replacements that take time, from a typical
-  replacement in the long run; refused for a unit dead on arrival while
-  they may take none, whose replacements can come several at one instant),
-  and with hidden failures on the tests that find them, whatever the tests
-  and repairs take (with tests that can miss a failure, over where each
-  cycle starts between the full tests). A Markov component's failures are
+  are counted block interval by block interval, and with hidden failures on
+  the tests that find them, whatever the tests and repairs take (with tests
+  that can miss a failure, over where each cycle starts between the full
+  tests). For the stock (#160), a fleet's units so replaced or tested are on
+  the same dates, and are counted together. A Markov component's failures are
   counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
