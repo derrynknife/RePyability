@@ -1808,15 +1808,19 @@ def _grid_curve(
         count, within = -1, float(t[-1])
         if first_survive > 0.0:
             assert first_due is not None
-            on_plan_for = within - (0.0 if as_new else first_due)
+            # (One put in after the first has failed may come to its age
+            # before the first would have, and is likelier to if that is old.)
+            soonest = first_due if as_new else min(first_due, limit)
+            likeliest = max(first_survive, 0.0 if as_new else preventive)
             count = 0
             if preventive > 0.0:
+                on_plan_for = within - (0.0 if as_new else soonest)
                 count = max(int(np.floor(on_plan_for / limit)) - as_new, 0)
             if 0.0 < preventive < 1.0:
-                ever = np.log(1e-15 / first_survive) / np.log(preventive)
+                ever = np.log(1e-15 / likeliest) / np.log(preventive)
                 count = min(count, int(max(ever, 0.0)))
             if not delays:
-                within -= first_due
+                within -= soonest
         chain = ChainDips(
             limit,
             preventive,
