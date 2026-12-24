@@ -901,7 +901,8 @@ def test_parts_renewed_at_one_test_come_back_one_at_a_time(arranged):
     else:
         edges = [("s", "a"), ("a", "b"), ("b", "t")]
         failures = 1.0 - (1.0 - dead) ** 2
-    by_a = failures / 2.0
+    # At 0 a fails before b: in series that is the system's failure.
+    by_a = 0.0 if arranged == "in parallel" else dead
     for k in (1, 2, 3):
         before, after = dead**k, dead ** (k + 1)
         if arranged == "in parallel":
@@ -1302,7 +1303,7 @@ def test_units_put_in_together_are_at_one_instant_in_any_unit(arranged, unit):
     parallel = arranged == "in parallel"
     down = {"a": dead, "b": dead}
     failures = dead**2 if parallel else 1.0 - (1.0 - dead) ** 2
-    by_a = failures / 2.0  # at 0, together
+    by_a = 0.0 if parallel else dead  # at 0, a before b
     for n in range(1, 13):  # every 54.5 h
         for name, other, every in (("a", "b", 3), ("b", "a", 2)):
             if n % every == 0:
