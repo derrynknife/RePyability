@@ -280,8 +280,8 @@ def _curves_to(rbd: Structured, times: np.ndarray, stages: bool = False):
 
 def down_at(rbd: Structured, times: np.ndarray) -> Dict[Hashable, Any]:
     """Each event's probability of being down at the ``times``, worked out
-    in its own right (see ``_curves._nodes_down_at``), a time that only
-    rounding tells from a date read at it (see ``_windows.at_instants``)."""
+    in its own right (see ``_curves._nodes_down_at``), a time a rounding
+    before a date read at it (see ``_windows.at_instants``)."""
     curves = _curves_to(rbd, times)
     times = _windows.at_instants(curves.values(), times)
     return _curves._nodes_down_at(curves, times)

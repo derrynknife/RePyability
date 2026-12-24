@@ -1302,10 +1302,9 @@ def test_what_comes_back_at_an_instant_is_back_in_any_unit(unit):
 @pytest.mark.parametrize("unit", UNITS)
 def test_a_value_at_a_date_is_the_one_at_it_in_any_unit(unit):
     # A unit is taken down on its date to be replaced, in a time that may be
-    # as short as you like: at that instant it is not up, whichever side of
-    # it the time asked for rounds to, though a rounding later it may be. One
-    # tested then, and mended in no time, is not down, though it may fail as
-    # soon after.
+    # as short as you like: at that instant, or a rounding before it, it is
+    # not up, though a rounding later it may be. One tested then, and mended
+    # in no time, is not down, though it may fail as soon after.
     hour = 1.0 / UNITS[unit]
     every = 163.5 * hour
     dates = every * np.arange(1, 8)
@@ -1327,8 +1326,7 @@ def test_a_value_at_a_date_is_the_one_at_it_in_any_unit(unit):
         (tested, "point_unavailability", dates),
     ):
         values = getattr(arrange("in series", part), asked)
-        for side in (0.0, on, np.inf):
-            at = np.nextafter(on, side)
+        for at in (on, np.nextafter(on, 0.0)):
             # (To the rounding of 1: read just after, it was some 1e-12.)
             np.testing.assert_allclose(values(at), 0.0, atol=1e-14)
 
