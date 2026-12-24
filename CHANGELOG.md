@@ -2169,8 +2169,9 @@ release between minors that only adds (0.19.1).
   own `mean()` of one is. With a chance of 0.1 and replacements of 2 h its
   long-run availability was 0.048, with a failure every 2.1 h; sooner or later
   a unit that never fails is in, so it is 1, with no failures and nothing to
-  pay. `spares_stock` refuses it, as it does any life that may never end;
-  `spares_demand` counts its spares over a window.
+  pay. `spares_stock`, `spares_front` and `spares_allocation` refuse it, as
+  they do any life that may never end; `spares_demand` counts its spares over a
+  window.
 - `run_to_failure` of a part some of whose units never fail gives an
   availability of 1, where it gave `nan`: sooner or later one of those is in.
 - `RepairableRBD.parameter_sensitivity` raised a `ValueError` ("`lfp_p` ... must
