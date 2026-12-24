@@ -267,3 +267,38 @@ def test_layer_and_input_checks():
     unpriced = NonRepairable(surv.Weibull.from_params([90.0, 3.0]))
     with pytest.raises(ValueError):
         optimal_layered_visits(unpriced, None)
+
+
+def test_a_search_follows_each_part_once(monkeypatch):
+    """A part most of whose failures come at once, beside one that wears
+    out: its count of failures takes long to work out, so every interval
+    of every ratio is read from one, and each choice costs what its visits
+    do worked out alone."""
+    light = NonRepairable(
+        surv.Gamma.from_params([0.4, 0.4 / 400.0]),
+        planned_cost=0.05,
+        unplanned_cost=1.0,
+    )
+    followed = []
+    follow = NonRepairable._followed
+    monkeypatch.setattr(
+        NonRepairable,
+        "_followed",
+        lambda part, *args: followed.append(part) or follow(part, *args),
+    )
+    plan = optimal_layered_visits(light, part(PUMP), visit_cost=5.0)
+    # (Once to search with, and once for what the best plan costs.)
+    assert len(followed) == 4
+    assert len(plan.by_ratio) == 12
+    for choice in plan.by_ratio:
+        assert math.isfinite(choice.interval)
+        assert choice.cost_rate == pytest.approx(
+            layered_cost_rate(
+                light,
+                part(PUMP),
+                choice.interval,
+                choice.ratio,
+                visit_cost=5.0,
+            ),
+            rel=1e-5,
+        )
