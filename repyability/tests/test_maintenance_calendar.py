@@ -236,8 +236,9 @@ def test_an_offset_off_the_grid_keeps_the_period():
     assert 0.1234 < moved.step / 2
     assert moved.cost_rate == pytest.approx(aligned.cost_rate, rel=1e-9)
     for one, other in zip(moved.schedule(), aligned.schedule(), strict=True):
-        assert one[:3] == other[:3]
-        assert one[3] == pytest.approx(other[3], rel=1e-9)
+        assert one[:2] == other[:2]
+        # (To the part of a step that the shut is moved by.)
+        assert one[2:] == pytest.approx(other[2:], rel=1e-4)
     shuts = moved.schedule(until=400.0)
     assert [t for t, _, _, _ in shuts] == [0.0, 180.0, 360.0]
     assert len({chance for _, _, _, chance in shuts}) == 1
@@ -262,7 +263,10 @@ def test_an_offset_of_whole_steps_shifts_the_policy():
     assert [t - offset for t, _, _, _ in moved] == pytest.approx(
         [t for t, _, _, _ in kept], abs=1e-9
     )
-    assert [(k, a) for _, k, a, _ in moved] == [(k, a) for _, k, a, _ in kept]
+    assert [k for _, k, _, _ in moved] == [k for _, k, _, _ in kept]
+    assert [a for _, _, a, _ in moved] == pytest.approx(
+        [a for _, _, a, _ in kept], rel=1e-7
+    )
     times = np.arange(0.0, 360.0, 7.0)
     np.testing.assert_allclose(  # to the next step of the grid
         shifted._threshold(times + offset),
@@ -560,8 +564,8 @@ def test_the_policy_does_not_depend_on_the_horizon():
         return first[third]
 
     long = year_three(20)
-    assert np.array_equal(year_three(10), long)
-    assert np.array_equal(year_three(40), long)
+    np.testing.assert_allclose(year_three(10), long, rtol=1e-9)
+    np.testing.assert_allclose(year_three(40), long, rtol=1e-9)
     # Five years: the end reaches back into year three, by a few days.
     short = year_three(5)
     finite = (short >= 0) & (long >= 0)
@@ -638,7 +642,9 @@ def test_a_repeated_plan_is_the_periodic_calendar():
     assert dated.settings["repeat"] == 1092.0
     # Repeated forward only: nothing at 0, before the plan.
     assert dated._threshold(0.0) == math.inf
-    assert dated._threshold(364.0) == periodic._threshold(364.0)
+    assert dated._threshold(364.0) == pytest.approx(
+        periodic._threshold(364.0), rel=1e-7
+    )
 
 
 def test_a_plan_says_until_when_its_tail_does_not_matter():
@@ -648,8 +654,11 @@ def test_a_plan_says_until_when_its_tail_does_not_matter():
     until = repeat.determined_until
     assert 0.0 < until <= PLAN.plan_end
     before = np.arange(0.0, until)
-    assert np.array_equal(
-        repeat._threshold(before), anytime._threshold(before)
+    np.testing.assert_allclose(
+        repeat._threshold(before),
+        anytime._threshold(before),
+        rtol=0.0,
+        atol=1.0,  # a step of the grid
     )
     assert repeat._threshold(until) != anytime._threshold(until)
     assert repeat.cost_rate == anytime.cost_rate

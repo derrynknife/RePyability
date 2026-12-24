@@ -1551,7 +1551,7 @@ and a demand then costs the consequence):
 partial = Finds(trip, demand_rate=0.5, consequence_cost=250_000.0,
                 repair_cost=3_000.0, coverage=0.9, duration=2 / 8766)
 worse = task_value(trip_test, partial, years, unit="years", discount=0.07)
-round(worse.total["value"], 2)  # -> 17401.14
+round(worse.total["value"], 2)  # -> 17401.15
 ```
 
 ### Is an inspection for a warning worth it?

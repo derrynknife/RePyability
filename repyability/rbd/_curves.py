@@ -85,6 +85,7 @@ from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
     failure_time_scale,
+    has_density,
     is_fixed_probability,
     model_mean,
     never_fails,
@@ -371,7 +372,9 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
     if not message and node in rbd._inspection:
         message = r.refusal(
-            partial(_requirements._require_tested_exact, rbd, node)
+            partial(
+                _requirements._require_tested_exact, rbd, node, window=True
+            )
         )
     upgraded = _requirements._upgrade_kind(rbd, node)
     if not message and upgraded is not None:
@@ -1648,6 +1651,15 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         step = min(step, scale / (_POINT_STEPS if alone else _BOTH_STEPS))
     if not np.isfinite(step):
         step = 1.0
+    if not has_density(repair) and model_mean(repair) > 0.0:
+        # The curve bends at a fixed repair time: on the grid, or on the finer
+        # ones near 0.
+        fixed = model_mean(repair)
+        step = (
+            on_grid(step, fixed)
+            if step <= fixed
+            else fixed * 2.0 ** math.floor(math.log2(step / fixed))
+        )
     switching = rbd._standby[node].switching_probability
     values: Optional[_standby_chain.StandbyLongRun]
     if alone:

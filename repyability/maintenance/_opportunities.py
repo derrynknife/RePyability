@@ -24,8 +24,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
-
 from repyability.maintenance import _calendar, _shutdowns
 from repyability.maintenance._calendar import PART, Opportunity, _price
 from repyability.rbd.results import _ResultMapping
@@ -722,24 +720,6 @@ def require_failure_price(part) -> None:
         )
 
 
-def _require_new_units_work(part) -> None:
-    """The policies follow each new unit from working, so a life with
-    units dead on arrival (more than rounding's) is refused, with how to
-    price them in: each replacement is followed at once by ``f0 / (1 -
-    f0)`` failures on average, whatever the policy."""
-    dead = 1.0 - float(np.ravel(part.reliability_function(0.0))[0])
-    if dead <= 1e-9:
-        return
-    after = f"{dead / (1.0 - dead):g}"
-    raise NotImplementedError(
-        f"A share of {dead:g} of the part's units is dead on arrival, which "
-        "the policies on opportunities do not cover. Price them in: give "
-        f"the life without them, and add {after} times the unplanned_cost "
-        f"to each of the part's prices, the unplanned_cost too ({after} "
-        "units fail at once after each replacement, on average)."
-    )
-
-
 def resolve(part, value, *, where=None, on_dates=False):
     """The part's prices laid on the opportunities: the solvers' own
     record (a ``Calendar`` in model time, a ``Shutdowns`` site on real
@@ -754,7 +734,6 @@ def resolve(part, value, *, where=None, on_dates=False):
     ``on_dates`` says an empty collection that names no clock is on real
     dates (the policy was given a site's arguments).
     """
-    _require_new_units_work(part)
     collection = as_opportunities(value)
     clock = collection._clock or ("dates" if on_dates else "model")
     if where is not None and not isinstance(where, str):

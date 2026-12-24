@@ -86,21 +86,21 @@ def backward(grid, ages, failure, n: int, beta):
     """The backward sweep over the first ``n`` steps of ``grid`` with
     nothing counted after them (``_replacement._sweep`` from zero
     values), each step discounted by ``beta`` (a number, or one a step):
-    each step's first replacing age index and kind, and the ages that
+    the age each step replaces from and its kind, and the ages that
     replace where they are no threshold's. The horizon route's sweep, on a
     site's real dates and in model time alike."""
     from repyability.maintenance import _replacement as R
 
     costs, kinds = grid.prices(0, n)
     first, ranges, _ = R._sweep(
-        np.zeros(ages.size + 1), costs, ages.p, failure, beta
+        np.zeros(ages.size + 1), costs, ages, failure, beta
     )
     return first, kinds, ranges
 
 
 def _grid_solve(layout: _Layout, end: float, discount: float):
-    """The backward sweep to model time ``end``: each step's first
-    replacing age index and kind, the ages that replace where they are no
+    """The backward sweep to model time ``end``: the age each
+    step replaces from and its kind, the ages that replace where they are no
     threshold's, and the grid."""
     grid, ages, _, step = _grid_setup(layout, end)
     n = max(int(math.ceil(end / step - 1e-9)), 1)
@@ -177,12 +177,12 @@ def _depends_from(
 ):
     """The model time from which the grid's decisions change when the
     horizon is moved later (None if none does)."""
+    from repyability.maintenance import _replacement as R
+
     later = _later_end(layout, end)
     first2, kinds2, *_ = _grid_solve(layout, later, discount)
     n = min(first.size, first2.size)
-    differ = np.flatnonzero(
-        (first[:n] != first2[:n]) | (kinds[:n] != kinds2[:n])
-    )
+    differ = R._differ(first[:n], kinds[:n], first2[:n], kinds2[:n])
     return None if differ.size == 0 else float(differ[0] * step)
 
 
@@ -270,6 +270,7 @@ class _Shuts:
             _age_where,
             _mean,
             _survival,
+            dead_cost,
         )
 
         self.sf = _survival(part)
@@ -284,7 +285,9 @@ class _Shuts:
         self.rhos = (
             np.zeros(self.gaps.size) if rhos is None else np.asarray(rhos)
         )
-        self.failure = failure
+        #: What each part put in costs first, for those dead on arrival.
+        self.dead = dead_cost(part, failure)
+        self.failure = failure + self.dead
         self._shapes: Dict[Tuple[float, float], object] = {}
         self._Gap = _Gap
 
@@ -316,7 +319,7 @@ class _Shuts:
             if k == 0:
                 return
             i = k - 1  # the shut at the start of this gap
-            price = self.prices[i]
+            price = self.prices[i] + self.dead
             if shape is not None:
                 self.stretches[i] = replaced_from(
                     shape, g_nodes, after, w, price, grid
@@ -910,7 +913,7 @@ def model_horizon_policy(
     found = _model_cost(part, rule, failure, horizon, rate)
     later = horizon + R._settle(grid, ages) * step
     first2, kinds2, _ = _model_solve(ages, grid, failure, later, rate)
-    differ = np.flatnonzero((first != first2[:n]) | (kinds != kinds2[:n]))
+    differ = R._differ(first, kinds, first2[:n], kinds2[:n])
     until = float(differ[0] * step) if differ.size else horizon
     rates, spent = R._by_kind(grid.names, anytime, found, horizon)
     R._warn_not_threshold(ranges)

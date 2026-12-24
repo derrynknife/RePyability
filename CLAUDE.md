@@ -1132,7 +1132,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   in the long run closes in on its own.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
-  in is worked out for those that work (`survival_in`, `hazard_in`), and the
+  in is worked out for those that work (`working`, `hazard_in`), and the
   dead ones, a geometric number of them, are added wherever a part is put in
   (`with_dead`, a simulation's `put_in`). A new policy or count goes through
   it.

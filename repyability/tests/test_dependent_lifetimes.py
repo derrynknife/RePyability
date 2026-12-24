@@ -11,6 +11,7 @@ the expected order statistics) and against a million simulated lifetimes
 from the model's own sampler.
 """
 
+import itertools
 import math
 import pickle
 import warnings
@@ -583,6 +584,59 @@ def test_how_fast_it_fails_just_after_it_may_fail_at_once():
     steep = StandbyModel([W([100.0, 0.5])] * 2)
     assert steep.df(0.0) == pytest.approx(math.pi / 400.0, rel=1e-5)
     assert StandbyModel([PUMP] * 2).df(0.0) == 0.0
+
+
+def test_how_fast_it_fails_however_little_it_has_since_it_might_at_once():
+    # Half the units that run first are dead on arrival, and the rest last
+    # for ages; half the spares called on do not start. One that runs from 0
+    # has failed by 0.5 with probability 1e-11, next to nothing beside the
+    # chance that all has failed at 0.
+    lasting = W([1e6, 3.0], f0=0.5)
+    spare, other = LN([6.0, 1.0]), LN([6.5, 1.0])
+    x = np.array([0.5, 1.0, 3.0])
+    a, b = spare.df(x), other.df(x)
+    for units, k, right in (
+        ([lasting, spare], 1, a / 4.0),
+        ([lasting] * 2 + [spare] * 2, 2, a * 3.0 / 8.0),
+        ([lasting] * 2 + [spare, other], 2, (a + b) * 3.0 / 16.0),
+    ):
+        rate = StandbyModel(units, k=k, start_probability=0.5).df(x)
+        np.testing.assert_allclose(rate, right, rtol=5e-5)
+
+
+def test_two_operating_some_dead_on_arrival_are_those_that_are_not():
+    # Over which are dead: the same of those left, that fails at once with
+    # fewer than two. One of the lives is all but fixed.
+    units = [
+        (surv.Weibull, [100.0, 12.0], 0.2),
+        (surv.LogNormal, [5.0, 0.5], 0.1),
+        (surv.Weibull, [150.0, 1.5], 0.05),
+        (surv.Gamma, [30.0, 0.2], 0.3),
+    ]
+    x = np.array([1e-4, 0.1, 3.0, 30.0, 100.0, 300.0])
+    right = np.zeros((3, len(x)))
+    for dead in itertools.product([False, True], repeat=4):
+        chance = np.prod(
+            [f if d else 1 - f for d, (*_, f) in zip(dead, units)]
+        )
+        left = [
+            life.from_params(params)
+            for d, (life, params, _) in zip(dead, units)
+            if not d
+        ]
+        if len(left) < 2:
+            right[0] += chance
+        elif len(left) == 2:
+            pair = KOutOfNSurvival(left, 2)
+            right += chance * np.stack([pair.ff(x), pair.sf(x), pair.df(x)])
+        else:
+            rest = StandbyModel(left, k=2)
+            right += chance * np.stack([rest.ff(x), rest.sf(x), rest.df(x)])
+    model = StandbyModel(
+        [life.from_params(params, f0=f) for life, params, f in units], k=2
+    )
+    got = np.stack([model.ff(x), model.sf(x), model.df(x)])
+    np.testing.assert_allclose(got, right, rtol=1e-4)
 
 
 def test_what_may_fail_at_one_given_instant_has_no_density():

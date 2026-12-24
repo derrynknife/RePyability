@@ -109,11 +109,13 @@ stock["pump"].fill_rate_for(26)       # -> 0.8942
   as the seals, it is exact (`exact` is True): one spare for one such
   unit with `λL = 0.3` meets `1 / 1.3 = 76.9%` of demands, where the
   demand going on would say `exp(-0.3) = 74.1%`. Otherwise, as for the
-  pumps, it is an approximation (`exact` is False): within the
-  simulated shelf's error where the lead time is short of a life, and
-  short of it (on the side of holding more) where stock-outs are common;
-  for wear-out lives and a lead time of several lives, by much. Check
-  those with `method="simulate"` (below).
+  pumps, it is an approximation (`exact` is False), which a warning and the
+  result's `reason` say. It is close where stock-outs are rare, and several
+  percent off where they are common: short of the shelf's fill rate (on the
+  side of holding more) for wear-out lives, by much with a lead time of
+  several lives, and past it for lives that fail early (0.70 where the shelf
+  meets 0.67). Get the shelf's own with `method="simulate"` (below), over a
+  horizon of many lead times.
 - **Poisson demand**, as the seals', would find the shelf as it is at a
   random time; with the waiting units, a demand comes less often while
   the shelf is empty, so its fill rate (0.9530) is a little more than one
@@ -932,7 +934,7 @@ stock.method      # -> 'approximate'
 Each pump's demand in the lead time is more than one and its life is not
 at a constant rate. Where stock-outs are also common one spare short, the
 stock is found with the shelf in the runs instead (`stock.method` is then
-`'simulated'`, `stock.reason` says why, and `stock.simulated` has every
+`'simulated'`, `stock.reason` and a warning say why, and `stock.simulated` has every
 stock tried); here the long-run approximation stands.
 
 A demand finds at least two pumps of its own system on order: those swapped
@@ -973,10 +975,13 @@ then repaired or maintained, and starts again as new: its replacements are
 a renewal process. Its `n`-th replacement comes after `n − 1` whole cycles
 (an up time, the smaller of its life and its replacement age, then a repair
 or maintenance time) and one more up time, so the probability of `n` or more
-by the horizon is that of their sum falling within it. `spares_demand`
-works that out on a grid, refined until the probabilities agree to about
-`1e-6`. The atoms (a replacement age, work in no time) are kept exact, and
-the count is over `[0, horizon)`, as the simulation counts: a replacement at
+by the horizon is that of their sum falling within it. Where its repairs
+and replacements take no time, they are the replacements of a [single
+part](maintenance.md) in a window, and `spares_demand` counts them as that
+does, each probability to about 0.01% of itself (in closed form at a
+constant failure rate). Otherwise it works them out on a grid, refined until
+the probabilities agree to about `1e-6`. The atoms (a replacement age, work
+in no time) are kept exact, and the count is over `[0, horizon)`, as the simulation counts: a replacement at
 the horizon itself falls after it, so that horizons one after another add
 up.
 
