@@ -12,6 +12,7 @@ from scipy.stats import poisson
 from repyability import RepairableRBD
 from repyability.rbd import _spares
 from repyability.rbd import routes as r
+from repyability.utils.vectors import convolved
 
 E, W, L = (
     surv.Exponential.from_params,
@@ -57,6 +58,15 @@ def test_a_small_chance_keeps_its_digits_too():
     right = poisson.pmf(2 * n, 4.0) + poisson.pmf(2 * n + 1, 4.0)
     assert right[-1] < 2e-9
     np.testing.assert_allclose(found[:12], right, rtol=1e-6)
+
+
+def test_a_long_sum_is_the_same_in_pieces():
+    # (9,000 products are still one thread's.)
+    a, b = (np.random.default_rng(n).random(n) for n in (20_000, 9_000))
+    for one, other in ((a, b), (b, a), (a[:3], b)):
+        np.testing.assert_allclose(
+            convolved(one, other), np.convolve(one, other), rtol=1e-13
+        )
 
 
 def test_a_stock_no_demand_ever_finds_enough_is_not_enough():

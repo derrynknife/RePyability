@@ -6,7 +6,8 @@ threads, which costs milliseconds a call (thousands of times one thread's
 microseconds) while the threads wake, the more so on a busy machine. A loop
 of such products, as the renewal sums make, then runs hundreds of times
 slower. ``dot`` sums the products in numpy's own loop instead, about as
-fast as one thread of BLAS at any length."""
+fast as one thread of BLAS at any length. ``np.convolve`` is such a loop too,
+which ``convolved`` keeps to shorter products."""
 
 import numpy as np
 
@@ -15,6 +16,20 @@ def dot(a, b) -> float:
     """``a @ b`` for two vectors of one length, off BLAS (see the module
     docstring)."""
     return float(np.einsum("i,i->", a, b))
+
+
+#: The longest products ``convolved`` makes, which one thread sums.
+_PIECE = 8_192
+
+
+def convolved(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``np.convolve(a, b)``, each term the sum of its own products, off
+    threaded BLAS: ``b`` in pieces that it leaves to one thread."""
+    out = np.zeros(len(a) + len(b) - 1)
+    for first in range(0, len(b), _PIECE):
+        part = np.convolve(a, b[first : first + _PIECE])
+        out[first : first + len(part)] += part
+    return out
 
 
 #: Running totals within this share of themselves (some 2,000 last bits) are

@@ -26,6 +26,7 @@ from repyability.rbd._model_utils import (
 from repyability.utils.checks import (
     number_or_nan,
 )
+from repyability.utils.vectors import convolved
 from repyability.value import _rates
 
 # The discount checks are the money module's (``repyability.value``),
@@ -190,7 +191,7 @@ def _product(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     and ``b`` for ``0, 1, 2, ...``, its negligible tail cut. Summed term by
     term, so that a small chance keeps its digits, and none stays none: by
     FFT each would have the rounding of the largest."""
-    out = np.convolve(a, b)
+    out = convolved(a, b)
     keep = np.nonzero(out > 1e-16)[0]
     return out[: keep[-1] + 1] if keep.size else np.ones(1)
 
