@@ -1112,10 +1112,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   fixed chance, which lost a tiny unavailability).
 - **What only rounding tells apart is one instant, and what falls as a
   window ends is outside it**, in the exact methods as in the simulation.
-  A diagram's windows enter at `_windows._window`, their ends as
-  `vectors.just_before` gives them (by some 60 last bits, not by
-  `ROUNDED`: a window that ends just after a unit can first fail has a
-  small count, whose digits a longer step takes), and a priced event is
+  A diagram's windows enter at `_windows._window`, where an end that is a
+  rounding after a date is put on it (`_counted_to`, `vectors.outside`:
+  the curves' breaks and atoms, the shutdowns and the upgrades say when)
+  and any other is left as it was asked, so that no digit of a small count
+  is lost and a window in which nothing runs counts 0; so a curve lists
+  its dates as the very floats that it counts them at. A priced event is
   put in its period by `vectors.just_after` (`value/_flows.Ledger`); a
   new analysis over windows goes through `_window`. Below it an event's
   time and an end are compared as floats, once: a curve's `atoms` give its

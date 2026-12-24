@@ -371,13 +371,18 @@ def apart(times: np.ndarray, end: float) -> np.ndarray:
 
 
 def sampled(
-    function: Callable, edges: np.ndarray, least: float, size: float
+    function: Callable,
+    edges: np.ndarray,
+    least: float,
+    size: float,
+    whole: float = np.inf,
 ) -> list:
     """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
     times ever closer to them, and then at the thirds of what is between any
     two of those that the cubic does not follow it between (see ``_CLOSE``),
-    unless that is ``least`` or less, or all but the times' own rounding."""
+    unless that is ``least`` or less, or all but the times' own rounding. Of
+    a share of a ``whole``, what is left of it is followed as closely."""
     from scipy.interpolate import PchipInterpolator
 
     def wide(times: np.ndarray) -> np.ndarray:
@@ -398,7 +403,8 @@ def sampled(
             thirds += times[at, None]
             found = function(thirds.ravel())
             read = PchipInterpolator(times, values)(thirds.ravel())
-            close = _CLOSE * np.abs(found) + _LAST_DIGITS * size
+            close = np.minimum(np.abs(found), np.abs(whole - found))
+            close = _CLOSE * close + _LAST_DIGITS * size
             after = np.repeat(at + 1, 2)
             times = np.insert(times, after, thirds.ravel())
             values = np.insert(values, after, found)
@@ -543,18 +549,21 @@ def resolved(chain: Any, step: float) -> int:
 
 
 def parted(
-    sf: Callable, splits, age: float
+    sf: Callable, splits, age: float, end: float
 ) -> Tuple[Tuple[Callable, Any], Optional[Tuple[Callable, Any]]]:
     """A down time in two, each a survival function and the times it changes
     quickly at: ``sf`` (quantiles ``splits``) brought smoothly to 0 from
     ``age`` to twice it, and the rest (None, where all but none last less
-    than ``age``)."""
+    than ``age``, or where none is over by ``end``, the last time asked for:
+    no unit is then back, and nothing changes once it is down)."""
     from ._point_availability import _NEVER
 
     q = np.asarray(splits, dtype=float)
     q = q[np.isfinite(q) & (q > 0.0)]
     if float(np.asarray(sf(np.array([age])))[0]) <= _NEVER:
         return (sf, q), None
+    if float(np.asarray(sf(np.array([end])))[0]) >= 1.0:
+        return (sf, np.empty(0)), None
 
     def left_out(s):
         u = np.clip(np.asarray(s, dtype=float) / age - 1.0, 0.0, 1.0)

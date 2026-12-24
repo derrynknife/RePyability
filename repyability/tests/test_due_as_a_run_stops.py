@@ -393,3 +393,26 @@ def test_the_first_moment_a_plan_reaches_its_hours():
     got = life.inverse(day + 0.7 * (3.0 + later))
     assert got == pytest.approx(27.0 + later, abs=1e-12)
     assert life.inverse(3 * day * (1 + 1e-9)) == math.inf
+
+
+@pytest.mark.parametrize("age", [44.0, 95.0])
+def test_a_part_past_its_age_is_replaced_at_once_and_then_as_runs_stop(age):
+    # Replaced as the forecast starts, and then at 40 h of running, as each
+    # week's run stops on Friday: twice in the first week, not twice in the
+    # second.
+    part = NonRepairable(
+        surv.Weibull.from_params([1e6, 8.0]),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+    )
+    weeks = DutyPlan(Shifts("Mon-Fri", "06:00", "14:00"))
+    found = failures_by_period(
+        part,
+        weeks.forecast("2027-01-04", "2027-02-01"),
+        "week",
+        every=40.0,
+        resets=True,
+        unit="hours",
+        age=age,
+    )
+    assert found.expected_planned == pytest.approx([2.0, 1.0, 1.0, 1.0])

@@ -7,6 +7,7 @@ import functools
 import itertools
 import math
 import warnings
+from dataclasses import replace
 
 import numpy as np
 
@@ -93,10 +94,15 @@ def down_as_given(diagram) -> float:
     )
 
 
+#: So many doublings of an hour, and nothing more is to happen.
+ENDLESS = 60
+
+
 def area_over_failures(diagram) -> float:
     """The area under ``1 - D - W(t)`` to where it reaches 0, ``D`` the
     chance that the system is down as it is given and ``W(t)`` the failures
-    expected by ``t``, those at 0 of units dead on arrival among them."""
+    expected by ``t``, those at 0 of units dead on arrival among them:
+    without end if it never does."""
     chain = diagram.chain()
     n = len(chain.states)
     up = 1 - down_as_given(diagram)
@@ -120,6 +126,8 @@ def area_over_failures(diagram) -> float:
     step = 1.0
     steps = [whole(exponential(rates, step), step)]
     while (row @ steps[-1])[n] < up:
+        if len(steps) > ENDLESS:
+            return math.inf
         steps.append(whole(steps[-1] @ steps[-1], 2.0 ** len(steps)))
     for _ in range(30 - len(steps)):
         step /= 2
@@ -281,6 +289,34 @@ def first_failures_of_other_lives(rng):
     diagram = of_other_lives(rng, most=3 if rng.random() < 0.2 else 2)
     times = drawn_times(rng, FAR, diagram.step)
     yield from first_failure(diagram, times, area=False)
+
+
+@drawn(HOW)
+def bounds_where_units_never_fail(rng):
+    """The bound on the mean time to the first failure of one or two units,
+    some of each never to fail, new or up at an age: they take the others'
+    places in the end, and the failures expected may never come to 1."""
+    diagram = of_other_lives(rng, most=2)
+    parts, state = [], {}
+    for part in diagram.parts:
+        # (Of one distribution: surpyval's mixtures have no such share.)
+        life = repairable.a_time(rng, part.unit.life.mean, 3, one=True)
+        life = replace(life, never=float(rng.uniform(0.05, 0.9)))
+        unit = replace(part.unit, life=life)
+        if rng.random() < 0.4:
+            age = float(rng.uniform(0, 2)) * life.mean
+            unit = replace(unit, age=age)
+            state[part.name] = NodeState(age=age)
+        parts.append(replace(part, unit=unit))
+    diagram = Diagram(
+        parts, diagram.edges, diagram.votes, diagram.step, state=state or None
+    )
+    rbd = diagram.rbd()
+    yield finite(
+        "RepairableRBD.mean_time_to_first_failure_bound, some never fail",
+        lambda: rbd.mean_time_to_first_failure_bound(state=diagram.state),
+        area_over_failures(diagram),
+    )
 
 
 # In the long run.

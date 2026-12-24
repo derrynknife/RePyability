@@ -23,6 +23,7 @@ from repyability import (
     NonRepairableRBD,
     PosteriorPredictive,
     RepairableRBD,
+    StandbyModel,
 )
 from repyability.maintenance import optimal_failure_finding_interval
 from repyability.rbd._from_zero import from_zero
@@ -113,6 +114,30 @@ def test_each_kind_of_model_is_cut_at_zero(model):
         NonRepairableRBD.from_dict(rbd.to_dict()).reliabilities["a"],
     ):
         assert model_mean(again) == pytest.approx(mean, rel=1e-7)
+
+
+@pytest.mark.parametrize("ratio", [None, 3.0])
+@pytest.mark.parametrize("t", [1e-3, 100.0, 900.0])
+def test_a_share_dead_beside_lives_that_end_before_zero(ratio, t):
+    """A cold spare after its unit, each dead on arrival with both chances
+    (and the hazard ratio on them): neither is counted twice."""
+    given = {} if ratio is None else {"hr": ratio}
+    life = surv.Weibull.from_params(
+        [1000.0, 2.0], gamma=-300.0, f0=0.1, **given
+    )
+    power = ratio or 1.0
+
+    def fails(t):
+        return 1.0 - weibull(t, 0.1) ** power
+
+    def rate(t):
+        return 2e-6 * (t + 300.0) * power * (1.0 - fails(t))
+
+    dead = fails(0.0)
+    later = quad(lambda x: rate(x) * (fails(t - x) - dead), 0.0, t)[0]
+    right = dead**2 + 2.0 * dead * (fails(t) - dead) + later
+    pair = StandbyModel([life, life], k=1)
+    assert pair.ff([t])[0] == pytest.approx(right, rel=1e-7)
 
 
 def test_a_share_dead_on_arrival_is_no_density_at_zero():

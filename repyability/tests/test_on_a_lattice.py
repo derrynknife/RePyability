@@ -541,3 +541,18 @@ def test_dead_on_arrival_and_no_live_one_fails():
     given = rbd.point_unavailability(times)
     right = dead * np.exp(-(1.0 - dead) * times / mean)
     np.testing.assert_allclose(given, right, rtol=3e-4, atol=1e-15)
+
+
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # Few are put in soon after an upgrade: by then as few are down.
+        ("kept_through_an_upgrade", 13),
+        # All that fail do so from 345 h to 366 h, at which they are replaced.
+        ("with_a_replacement_moved", 150003),
+    ],
+)
+def test_as_few_as_are_down(name, seed):
+    for answer in load()[f"on_a_lattice.{name}"].answers(seed):
+        check = answer.check()
+        assert not check.missed, check

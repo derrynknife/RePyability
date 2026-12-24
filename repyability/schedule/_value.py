@@ -1359,7 +1359,8 @@ def task_value(
         total["found"] = float(np.sum(plan.found))
     if plan.with_hidden is not None:
         starts_s = np.concatenate([[0.0], seconds[:-1]])
-        begun = np.searchsorted(done_s, starts_s, side="right")
+        # (The device's tests: several dates while its clock stands are one.)
+        begun = np.searchsorted(plan.extra_seconds, starts_s, side="right")
         for side, device, tests in (
             ("with", plan.with_hidden, begun),
             ("without", plan.without_hidden, np.zeros(n, int)),
