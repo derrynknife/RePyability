@@ -101,6 +101,9 @@ class ServicesAt(AtTimes):
         old, are overdue."""
         return ages + max(self.overdue_after - self.since, 0.0)
 
+    def _bends(self) -> np.ndarray:
+        return np.append(self.times, self._overdue())
+
     def _overdue(self) -> np.ndarray:
         """When a unit in since the last service, or since the start, is
         overdue, where the next service is later."""

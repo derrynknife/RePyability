@@ -3,6 +3,7 @@
 tried, and the search for the equipment to buy against every choice and an
 integer program. The published totals are in ``accuracy/spares_sites.py``."""
 
+import itertools
 import json
 import math
 
@@ -12,11 +13,17 @@ import surpyval as surv
 from scipy import optimize, sparse
 
 from repyability import RepairableRBD, RepairLevels
-from repyability.rbd import _repair_levels, routes
+from repyability.rbd import (
+    _cheapest_stock,
+    _echelons,
+    _repair_levels,
+    routes,
+)
 from repyability.tests.accuracy import load
 from repyability.tests.accuracy.spares_sites import (
     cheapest_stock,
     handled,
+    only_stock,
     two_levels,
 )
 
@@ -115,7 +122,9 @@ def test_the_spares_change_the_level():
         "discard",
         876 * 12_150,
     ):
-        stock = cheapest_stock([12, 8], 1 / 2000, PUMP, level, 200.0 * YEARS)
+        stock = cheapest_stock(
+            [12, 8], 1 / 2000, PUMP, {None: level}, 200.0 * YEARS
+        )
         assert found.alternatives["pump"][level] == pytest.approx(
             fixed + stock, rel=1e-9
         )
@@ -307,8 +316,6 @@ def bought(options, picks):
 
 
 def test_the_search_against_every_choice():
-    import itertools
-
     rng = np.random.default_rng(3)
     for _ in range(200):
         options, prices = options_drawn(
@@ -397,72 +404,303 @@ MOTOR = {
 
 
 @pytest.mark.parametrize("method", ["vari-metric", "metric"])
-def test_what_a_part_with_modules_costs(method):
-    """At each level the costs are those of the stock held: the
-    backorders the published equations give it, every one waited for
-    priced, and no spare more or less costing less."""
+@pytest.mark.parametrize("nearest", ["base", "depot"])
+def test_what_a_part_with_modules_costs(nearest, method):
+    """The costs are those of the stock held: the backorders the published
+    equations give it, every one waited for priced, and no spare more or
+    less costing less. The windings are best repaired at the ``nearest``
+    level that can: the bases cannot, or the depot is dear."""
     rate, worth = 1 / 2000, 200.0 * YEARS
-    closed = ["base_repair_time", "depot_repair_time"]
-    for module in closed:
-        spec = {**MOTOR["modules"]["winding"]}
-        if module == "base_repair_time":
-            del spec[module]
-        part = {**MOTOR, "modules": {"winding": spec}}
-        found = levels(
-            pumps(rate, downtime_cost_rate=200.0),
-            {"pump": part},
-            bases={"north": 5, "south": 3},
-            method=method,
-        )
-        winding = found.levels["pump", "winding"]
-        assert found.levels["pump"] == "base"
-        inside = {**spec}
-        if winding == "depot":
-            inside["base_repair_fraction"] = 0.0
-        unit = {**part, "modules": {"winding": inside}}
-        names = {None: "pump", "winding": ("pump", "winding")}
+    winding = dict(MOTOR["modules"]["winding"])
+    if nearest == "depot":
+        del winding["base_repair_time"]
+    else:
+        winding["depot_repair_cost"] = 3000.0
+    part = {**MOTOR, "modules": {"winding": winding}}
+    found = levels(
+        pumps(rate, downtime_cost_rate=200.0),
+        {"pump": part},
+        bases={"north": 5, "south": 3},
+        method=method,
+    )
+    assert found.levels == {"pump": "base", ("pump", "winding"): nearest}
+    names = {None: "pump", "winding": ("pump", "winding")}
+    held = {
+        name: [found.stock.depot_stock[key]]
+        + [found.stock.base_stock[base][key] for base in ("north", "south")]
+        for name, key in names.items()
+    }
+    inside = {**winding, "base_repair_fraction": float(nearest == "base")}
 
-        def cost(stock):
-            """Of a stock, ``{name: [depot, north, south]}``."""
-            short = two_levels(
-                [5, 3],
-                rate,
-                unit,
-                {name: (held[0], held[1:]) for name, held in stock.items()},
-                method,
-            )
-            spend = 60_000.0 * sum(stock[None]) + 8000.0 * sum(
-                stock["winding"]
-            )
-            return spend, worth * sum(short)
+    def cost(stock):
+        """What a stock costs to buy, ``{name: [depot, north, south]}``,
+        and what the waiting it leaves does."""
+        short = two_levels(
+            [5, 3],
+            rate,
+            {**part, "modules": {"winding": inside}},
+            {name: (kept[0], kept[1:]) for name, kept in stock.items()},
+            method,
+        )
+        spend = 60_000.0 * sum(stock[None]) + 8000.0 * sum(stock["winding"])
+        return spend, worth * sum(short)
 
-        held = {
-            name: [found.stock.depot_stock[key]]
-            + [
-                found.stock.base_stock[base][key]
-                for base in ("north", "south")
-            ]
-            for name, key in names.items()
-        }
-        spend, waiting = cost(held)
-        costs = found.part_costs
-        assert costs["pump"]["waiting"] == pytest.approx(waiting, rel=1e-9)
-        assert costs["pump"]["spares"] == 60_000.0 * sum(held[None])
-        assert sum(kinds["spares"] for kinds in costs.values()) == spend
-        assert found.stock.spend == spend
-        for name in held:
-            for site in range(3):
-                for change in -1, 1:
-                    other = {k: list(v) for k, v in held.items()}
-                    other[name][site] += change
-                    if other[name][site] >= 0:
-                        assert sum(cost(other)) >= spend + waiting
-        flow, needs = handled(
-            [5, 3], rate, unit, {None: "base", "winding": winding}
-        )
-        assert found.total_cost == pytest.approx(
-            YEARS * flow + 150_000.0 * len(needs) + spend + waiting, rel=1e-9
-        )
+    spend, waiting = cost(held)
+    costs = found.part_costs
+    assert costs["pump"]["waiting"] == pytest.approx(waiting, rel=1e-9)
+    assert costs["pump"]["spares"] == 60_000.0 * sum(held[None])
+    assert sum(kinds["spares"] for kinds in costs.values()) == spend
+    assert found.stock.spend == spend
+    for name, site, change in itertools.product(held, range(3), (-1, 1)):
+        other = {key: list(kept) for key, kept in held.items()}
+        other[name][site] += change
+        if other[name][site] >= 0:
+            assert sum(cost(other)) >= spend + waiting
+    flow, needs = handled(
+        [5, 3], rate, part, {None: "base", "winding": nearest}
+    )
+    assert found.total_cost == pytest.approx(
+        YEARS * flow + 150_000.0 * len(needs) + spend + waiting, rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_the_search_of_a_stock_against_every_count(seed):
+    """Costs drawn for every count of one to three things, whatever they
+    are, and bounds of each box of counts that are no more than the least
+    in it."""
+    rng = np.random.default_rng(seed)
+    for _ in range(20):
+        most = [int(n) for n in rng.integers(0, 5, int(rng.integers(1, 4)))]
+        prices = rng.uniform(0.0, 3.0, len(most))
+        costs = rng.uniform(0.0, 10.0, [n + 1 for n in most])
+        each = [price * np.arange(n + 1) for price, n in zip(prices, most)]
+        spend = sum(np.meshgrid(*each, indexing="ij"))
+        slack = float(rng.choice([0.0, 1.0, 5.0]))
+        asked = []
+
+        def beside(low, high):
+            asked.append((low, high))
+            box = tuple(slice(a, b + 1) for a, b in zip(low, high))
+            short = 0.0 if low == high else rng.uniform(0.0, slack)
+            alone, above = costs[box].min(), (costs + spend)[box].min()
+            return alone - short, above - spend[low] - short
+
+        found, counts = _cheapest_stock._least(prices, most, beside)
+        assert found == pytest.approx((costs + spend).min(), rel=1e-12)
+        assert (costs + spend)[counts] == pytest.approx(found, rel=1e-12)
+        assert len(asked) == len(set(asked))
+
+
+def search_of(unit, fleets, worth, method="vari-metric"):
+    """The curves of a pump with modules, and the search of its stock."""
+    fleets = np.array(fleets, float)
+    (part,) = _echelons._parts(
+        pumps(1e-3), fleets, {"pump": unit}, list(range(len(fleets)))
+    )
+    family = _echelons._curve(part, method)
+    return family, _cheapest_stock._Search(family, worth)
+
+
+def drawn_search(rng, method="vari-metric"):
+    """The search for a drawn pump with one or two modules at one or two
+    bases. A repair may take no time but the wait for a module, and a unit
+    always waited for may cost next to nothing or so much that the far
+    tails decide."""
+    bases, inside = int(rng.integers(1, 3)), int(rng.integers(1, 3))
+    unit = {
+        "price": float(rng.uniform(5.0, 40.0)),
+        "base_repair_fraction": float(rng.choice([0.0, 0.5, 1.0])),
+        "base_repair_time": float(rng.choice([0.0, 20.0])),
+        "depot_repair_time": float(rng.choice([0.0, 0.1, 80.0])),
+        "ship_time": float(rng.choice([0.0, 60.0])),
+        "demand_rate": 10 ** rng.uniform(-3.3, -2.0),
+        "modules": {
+            name: {
+                "price": float(rng.uniform(3.0, 15.0)),
+                "share": float(rng.uniform(0.3, 1.0)) / inside,
+                "base_repair_fraction": float(rng.choice([0.0, 0.5])),
+                "base_repair_time": 100.0,
+                "depot_repair_time": float(rng.uniform(50.0, 900.0)),
+                "ship_time": 100.0,
+            }
+            for name in range(inside)
+        },
+    }
+    worth = 10 ** rng.uniform(1.0, 9.0)
+    return search_of(unit, rng.integers(1, 9, bases), worth, method)
+
+
+def drawn_box(most, rng):
+    """The corners of a box of stocks, up to ``most`` of each thing: often
+    from none, where one more changes the most."""
+    low = tuple(int(rng.integers(0, n + 1) * rng.integers(0, 2)) for n in most)
+    return low, tuple(
+        int(rng.integers(a, min(a + 3, n) + 1)) for a, n in zip(low, most)
+    )
+
+
+def every_stock(low, high):
+    """Every stock in a box, from its corners."""
+    return itertools.product(*(range(a, b + 1) for a, b in zip(low, high)))
+
+
+@pytest.mark.parametrize("method", ["vari-metric", "metric"])
+@pytest.mark.parametrize("seed", range(12))
+def test_no_stock_costs_less_than_a_box_it_is_in(seed, method):
+    """What the bases' spares and waiting cost beside any stock in a box is
+    no less than the box's bound."""
+    rng = np.random.default_rng(seed)
+    _, search = drawn_search(rng, method)
+    for _ in range(5):
+        box = drawn_box(search.most, rng)
+        bound, _ = search.beside(*box)
+        least = min(search.beside(each, each)[0] for each in every_stock(*box))
+        assert bound <= least * (1.0 + 1e-12)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_what_the_depot_owes_over_a_box_of_its_stocks(seed):
+    """No stock in the box has fewer units owed, a variance less over that,
+    or more of them, than the box is given (to 1e-17 of a unit, a pipeline
+    going no further than chances of 1e-18); and the search goes on to
+    where none is owed, and no further."""
+    rng = np.random.default_rng(seed)
+    _, search = drawn_search(rng)
+    for _ in range(20):
+        box = drawn_box(search.most, rng)
+        given = search.owed(*box)
+        for stock in every_stock(*box):
+            owed = search.owed(stock, stock)
+            assert given.least <= owed.least * (1.0 + 1e-12) + 1e-17
+            assert owed.least <= given.most * (1.0 + 1e-12) + 1e-17
+            over = owed.variance - owed.least + 1e-12 * owed.variance
+            assert given.variance - given.least <= over + 1e-17
+    enough = (search.most[0], *(0 for _ in search.most[1:]))
+    assert search.owed(enough, enough).least == 0.0
+    if search.most[0]:
+        fewer = (search.most[0] - 1, *enough[1:])
+        assert search.owed(fewer, fewer).least > 0.0
+
+
+def check_a_base(family, search, base, there, here):
+    """However many units a base holds, no stock of the modules in the box
+    ``here``, with one of the depot's in the box ``there``, leaves it fewer
+    owed than the two boxes are given (to 1e-17 of a unit); and two boxes
+    of one stock are given its own."""
+    shelf = _cheapest_stock._Shelf(search, base, *there, search.owed(*there))
+    given = _echelons._backorders(shelf.pipeline(*here))[0]
+    alone = there[0] == there[1] and here[0] == here[1]
+    for units, *depot in every_stock(*there):
+        for held in every_stock(*here):
+            kit = family._kit(
+                [
+                    _echelons._Held(0.0, count, (each,) * len(search.own))
+                    for count, each in zip(depot, held)
+                ]
+            )
+            owed = kit.units.owed(units)[base]
+            size = max(len(owed), len(given))
+            more, less = (
+                np.pad(each, (0, size - len(each))) for each in (owed, given)
+            )
+            assert np.all(less <= more * (1.0 + 1e-9) + 1e-17)
+            if alone:
+                assert less == pytest.approx(more, rel=1e-9, abs=1e-17)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_what_a_base_owes_over_a_box_of_stocks(seed):
+    rng = np.random.default_rng(seed)
+    family, search = drawn_search(rng)
+    base = int(rng.integers(len(search.own)))
+    most = [table[base].shape[2] - 1 for table in search.waits]
+    for _ in range(3):
+        there, here = drawn_box(search.most, rng), drawn_box(most, rng)
+        check_a_base(family, search, base, there, here)
+    check_a_base(family, search, base, there[:1] * 2, here[:1] * 2)
+
+
+@pytest.mark.parametrize("changes", ["units", "at the depot", "at the base"])
+def test_a_base_that_waits_unevenly_over_a_box_of_stocks(changes):
+    """The wait for one module varies far more than a Poisson number does,
+    and with it how many units are owed, while the box goes from many of
+    something else owed to few: units at the depot, or another module at
+    either. How far that wait's variance goes towards a pipeline's is then
+    less, the more is owed: over its mean at the least, the box would be
+    given a tail millions of times too long."""
+    module = {
+        "price": 5.0,
+        "share": 0.5,
+        "base_repair_fraction": 0.0,
+        "base_repair_time": 0.0,
+        "ship_time": 0.0,
+    }
+    unit = {
+        "price": 20.0,
+        "base_repair_fraction": 0.5,
+        "base_repair_time": 0.0,
+        "depot_repair_time": 40.0,
+        "ship_time": 0.0,
+        "demand_rate": 0.0125,
+        "modules": {
+            "uneven": {**module, "depot_repair_time": 480, "ship_time": 480.0},
+            "other": {**module, "depot_repair_time": 120.0},
+        },
+    }
+    family, search = search_of(unit, [4], 100.0)
+    units, uneven, other = search.most
+    there, here = {
+        "units": (((0, uneven, other), (3, uneven, other)), ((8, 0), (8, 0))),
+        "at the depot": (
+            ((units, uneven, 0), (units, uneven, 8)),
+            ((8, 0), (8, 0)),
+        ),
+        "at the base": (
+            ((units, uneven, 0), (units, uneven, 0)),
+            ((8, 0), (8, 8)),
+        ),
+    }[changes]
+    check_a_base(family, search, 0, there, here)
+
+
+def test_the_spares_of_a_part_with_modules_are_the_cheapest():
+    """Parts whose cheapest stock marginal analysis stops short of, against
+    every stock tried (``stock_of_a_part_with_modules``)."""
+    problem = load()["spares_sites.stock_of_a_part_with_modules"]
+    for answer in problem.answers():
+        assert answer.given() == pytest.approx(answer.right, rel=1e-9)
+
+
+def test_a_module_is_held_in_place_of_a_part():
+    """Where a spare module at the depot saves holding a part there, the
+    two are changed together: 0.5% dearer otherwise."""
+    systems, rate, worth = [11, 8], 0.00105, 95.0
+    board = {
+        "price": 6.0,
+        "share": 0.87,
+        "base_repair_time": 210.0,
+        "depot_repair_time": 710.0,
+        "ship_time": 35.0,
+    }
+    part = {
+        "price": 6.4,
+        "base_repair_fraction": 0.5,
+        "base_repair_time": 16.0,
+        "depot_repair_time": 150.0,
+        "ship_time": 35.0,
+        "modules": {"board": board},
+    }
+
+    def cost(parts, boards):
+        stock = {None: (parts[0], parts[1:]), "board": (boards[0], boards[1:])}
+        short = two_levels(systems, rate, part, stock)
+        return 6.4 * sum(parts) + 6.0 * sum(boards) + worth * sum(short)
+
+    here, there = cost([4, 4, 3], [5, 0, 0]), cost([3, 4, 3], [6, 0, 0])
+    assert there < 0.996 * here
+    found = only_stock(systems, rate, worth, part)
+    assert found.alternatives["part", "board"]["base"] <= there * (1 + 1e-9)
 
 
 # -- what the result says ----------------------------------------------------

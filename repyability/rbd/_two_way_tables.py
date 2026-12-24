@@ -27,14 +27,16 @@ from scipy.stats import binom
 from ._block_replacement import _values
 from ._dependent_lifetimes import InTurnSurvival, TabulatedLife, _cdf
 from ._mean_lifetime import model_breaks
-from ._tabulated import Tabulated, never_ends, tabulated_life
+from ._tabulated import Tabulated, dead_apart, never_ends, tabulated_life
 
 #: How close the answers at two steps must come for the finer to be kept: it
 #: is many times closer still, as the error falls with the sixth power of the
 #: step.
-_WITHIN = 5e-4
+_WITHIN = 3e-4
 #: What is nothing beside a chance that is to be right to ``_WITHIN``.
 _NOTHING = 5e-15
+#: The least chance that a life has ended that is followed.
+_FIRST = 1e-14
 #: The least chance that a life lasts that is followed, one so small that
 #: its log need only be smooth, and what stands for none.
 _LEAST, _LOW, _TINY = 1e-20, 1e-30, 1e-300
@@ -54,9 +56,9 @@ class TwoWaySurvival(TabulatedLife):
     _little = 0.0
 
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
-        """The chances, for an array of times, that it has ended by each and
-        that it has not (a row each), and the times they were worked out
-        at."""
+        """The chances, for an array of times, that it ends at 0, that it
+        does after that by each and that it does not (a row each), and the
+        times they were worked out at."""
         raise NotImplementedError
 
     @property
@@ -74,12 +76,12 @@ class TwoWaySurvival(TabulatedLife):
                 np.all(np.abs(new - old) <= _WITHIN * new + _NOTHING)
                 and np.all(np.abs(new.sum(axis=0) - 1.0) <= _WITHIN)
                 # Nothing that ends is left at the last of the times.
-                and new[1, -1] - never <= _WITHIN * never + _NOTHING
+                and new[2, -1] - never <= _WITHIN * never + _NOTHING
             )
             if agreed:
                 break
         life = Tabulated(
-            lambda t: kept(t) - np.array([[0.0], [never]]),
+            lambda t: kept(t) - np.array([[0.0], [0.0], [never]]),
             self._breaks,
             times[times > 0.0][0],
             times[-1],
@@ -152,9 +154,11 @@ class LoadSharingSurvival(TwoWaySurvival):
     _last, _more, _near = 250.0, 60.0, 12.0
 
     def __init__(self, life, rates: Sequence[float], n: int, k: int):
-        self._unit, self._n, self._k = life, n, k
+        (self._unit, dead), self._n, self._k = dead_apart(life), n, k
         self._rates = np.asarray(rates, dtype=float)[: n - k + 1]
-        self._dead = float(_cdf(life, np.zeros(1))[0])
+        # Of the units told apart from those, some may still end by 0.
+        self._gone = float(_cdf(self._unit, np.zeros(1))[0])
+        self._dead = dead + (1.0 - dead) * self._gone
 
     @property
     def _breaks(self) -> np.ndarray:
@@ -167,29 +171,29 @@ class LoadSharingSurvival(TwoWaySurvival):
         dead = binom.pmf(np.arange(self._n + 1), self._n, self._dead)
 
         def chances(t):
-            out = np.zeros((2, len(t)))
+            out = np.zeros((3, len(t)))
             out[0] = dead[len(stages) :].sum()
             for chance, rate, group in zip(dead, self._rates, stages):
-                out += chance * _both(group(0.0, self._hazard(rate * t)))
+                out[1:] += chance * _both(group(0.0, self._hazard(rate * t)))
             return out
 
         return chances, ages / self._rates[0]
 
     def _hazard(self, age) -> np.ndarray:
         """The cumulative hazard of a unit alive at 0 by an ``age``."""
-        flat, dead = np.ravel(age), self._dead
+        flat, gone = np.ravel(age), self._gone
         with np.errstate(all="ignore"):
-            fails = (_cdf(self._unit, flat) - dead) / (1.0 - dead)
-            late = _values(self._unit.Hf, flat) + np.log1p(-dead)
+            fails = (_cdf(self._unit, flat) - gone) / (1.0 - gone)
+            late = _values(self._unit.Hf, flat) + np.log1p(-gone)
         early = -np.log1p(-np.minimum(fails, 0.5))
         return np.where(fails < 0.5, early, late).reshape(np.shape(age))
 
     def _aged(self, hazard) -> np.ndarray:
         """The age by which a unit alive at 0 comes to a ``hazard``."""
-        flat, dead = np.ravel(hazard), self._dead
+        flat, gone = np.ravel(hazard), self._gone
         age, early = np.empty(flat.shape), flat < 0.5
-        fails = dead - (1.0 - dead) * np.expm1(-flat[early])
-        lasts = (1.0 - dead) * np.exp(-flat[~early])
+        fails = gone - (1.0 - gone) * np.expm1(-flat[early])
+        lasts = (1.0 - gone) * np.exp(-flat[~early])
         with np.errstate(all="ignore"):
             age[early] = _values(self._unit.qf, fails)
             age[~early] = _values(self._unit.isf, lasts)
@@ -318,6 +322,11 @@ class ColdPairSurvival(TwoWaySurvival):
     unit is called on at 0, with the whole life of the first left to the
     other.
 
+    A unit that is dead on arrival comes to the same as one that does not
+    start: the next is called on. So those that run from 0 on are the first
+    two that begin, whichever they are, and what fails at 0, with fewer than
+    two, is kept apart from what fails after it.
+
     Parameters
     ----------
     models : sequence of lifetime models
@@ -337,26 +346,51 @@ class ColdPairSurvival(TwoWaySurvival):
     ):
         self.models = list(models)
         self._works = [1.0, 1.0, *switching]
-        self._begins = [1.0, 1.0, *starting]
+        self._starting = [1.0, 1.0, *starting]
+
+    @functools.cached_property
+    def _begins(self) -> List[float]:
+        """The chance that each unit starts and is not dead on arrival: one
+        that is comes to the same as one that does not start."""
+        lives = [tabulated_life(model) for model in self.models]
+        return [p * (1.0 - x.now) for p, x in zip(self._starting, lives)]
 
     @functools.cached_property
     def _lives(self) -> List[Tabulated]:
-        return [tabulated_life(model) for model in self.models]
+        """The lives of the units that begin so."""
+        return [tabulated_life(model).after_0() for model in self.models]
 
     @functools.cached_property
     def _never(self) -> List[float]:
-        return [never_ends(model) for model in self.models]
+        """The chance that each of those never ends."""
+        return [never_ends(life) for life in self._lives]
 
     @functools.cached_property
     def _in_turn(self) -> List[InTurnSurvival]:
-        """For each unit, how long it and those after it last one after
-        another, from when it starts."""
+        """For each unit, how long it, once it has begun, and those after it
+        last one after another."""
         return [
             InTurnSurvival(
-                self.models[i:], self._works[i + 1 :], self._begins[i + 1 :]
+                [life, *self.models[i:]], self._works[i:], self._starting[i:]
             )
-            for i in range(len(self.models))
+            for i, life in enumerate(self._lives, 1)
         ]
+
+    @functools.cached_property
+    def _first_two(self) -> Tuple[float, List[Tuple[float, int, int]]]:
+        """The chance that it fails at 0, and that of each two units being
+        those that run from then on: the ones before the second of them did
+        not begin."""
+        failed, two = 0.0, []
+        # The chances that no unit yet runs, and that one does.
+        none, one = 1.0, [0.0] * len(self.models)
+        for y, (s, p) in enumerate(zip(self._works, self._begins)):
+            failed += (none + sum(one)) * (1.0 - s)
+            two += [(chance * s * p, x, y) for x, chance in enumerate(one)]
+            one = [chance * s * (1.0 - p) for chance in one]
+            none, one[y] = none * s * (1.0 - p), none * s * p
+        two = [some for some in two if some[0] > 0.0]
+        return failed + none + sum(one), two
 
     @functools.cached_property
     def never_fails(self) -> float:  # type: ignore[override]
@@ -385,7 +419,7 @@ class ColdPairSurvival(TwoWaySurvival):
 
     @property
     def _little(self) -> float:  # type: ignore[override]
-        return _LEAST if self._smooth else 1e-3
+        return _FIRST if self._smooth else 1e-3
 
     def _lasts(self, i: int, t) -> np.ndarray:
         """The chance that the ``i``-th unit's life is over ``t``."""
@@ -449,30 +483,77 @@ class ColdPairSurvival(TwoWaySurvival):
         return np.log(t + self._pace[2])
 
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
-        lines, after = self._spaced(step), None
+        lines, after, begun = self._spaced(step), None, {}
         for i in range(len(self.models) - 2, 0, -1):
-            after = self._tables(lines, self._called(i, after, lines))
-        assert after is not None
-        out = self._lasts(0, lines) * self._alone(1, lines)
-        for at, chance in zip(self._lives[0].where, self._lives[0].jumps):
-            then = after[1](np.full_like(lines, at), np.maximum(lines - at, 0))
-            out += np.where(at <= lines, chance * then, 0.0)
-        for j, end in enumerate(lines[1:], 1):
-            _, x, width = self._half(end, lines)
-            for x, left in ((x, end - x), (end - x, x)):
-                out[:, j] += after[1](x, left) @ (self._density(0, x) * width)
-        return self._across(lines, out), lines
+            both = self._called(i, after, lines)
+            if any(y == i for _, _, y in self._first_two[1]):
+                begun[i] = self._tables(lines, both)[1]
+            if i > 1:
+                both = self._switched(i, both, after, lines)
+                after = self._tables(lines, both)
+        # The whole is steeper than any one life may be: it is worked out at
+        # more times wherever it is not read between two as it is there.
+        times, both = lines, self._whole(begun, lines, lines)
+        again = np.ones(len(lines) - 1, dtype=bool)
+        while again.any() and len(times) < 4 * len(lines):
+            u, read = self._log(times), self._across(times, both)
+            middle = np.exp((u[1:] + u[:-1]) / 2.0)[again] - self._pace[2]
+            new = self._whole(begun, middle, lines)
+            off = np.abs(read(middle) - new) > _WITHIN / 10.0 * new + _NOTHING
+            order = np.argsort(np.append(times, middle))
+            times = np.append(times, middle)[order]
+            both = np.append(both, new, axis=1)[:, order]
+            # Next, in the halves of the cells where it was not, and in
+            # those either side of them.
+            far = np.zeros(len(again) + 2, dtype=bool)
+            far[1:-1][again] = off.any(axis=0)
+            again = np.repeat(far[:-2] | far[1:-1] | far[2:], 1 + again)
+        read, failed = self._across(times, both), self._first_two[0]
+
+        def chances(t):
+            now = np.full((1, len(t)), failed)
+            return np.concatenate((now, (1.0 - failed) * read(t)))
+
+        return chances, times
+
+    def _whole(self, begun, times, lines) -> np.ndarray:
+        """The chances that the arrangement has failed by ``times``, and that
+        it works, if it does not fail at 0. Those once the second unit has
+        begun are read between ``lines`` by ``begun``, for each that may be
+        the second."""
+        out, two = np.zeros((2, len(times))), self._first_two[1]
+        for chance, x, y in two:
+            first, others = self._lives[x], self._in_turn[y]
+            both = np.stack((others.ff(times), others.sf(times)))
+            both *= self._lasts(x, times)
+            read = begun.get(y)
+            if read is None:  # no spare is left: it fails with the first
+                both[0] += first.by(times)
+                out += chance * both
+                continue
+            for at, then in zip(first.where, first.jumps):
+                left = np.maximum(times - at, 0.0)
+                then = then * read(np.full_like(times, at), left)
+                both += np.where(at <= times, then, 0.0)
+            for j, end in enumerate(times):
+                if end > 0.0:
+                    _, u, width = self._half(end, lines)
+                    for u, left in ((u, end - u), (end - u, u)):
+                        fails = self._density(x, u) * width
+                        both[:, j] += read(u, left) @ fails
+            out += chance * both
+        return out / max(sum(chance for chance, _, _ in two), _TINY)
 
     def _across(self, lines, both) -> Callable:
         """Reads the two chances ``both``, worked out at times ``lines``, or
         at those by whatever else."""
         u, little = self._log(lines), self._little
-        log = np.log(_hazard_of(both, _LOW) + little)
+        log = np.log1p(_hazard_of(both, _LOW) / little)
         kept = make_interp_spline(u, log, k=5 if self._smooth else 3)
 
         def read(t):
             log = kept(np.minimum(self._log(t), u[-1]))
-            return _both(np.maximum(np.exp(log) - little, 0.0))
+            return _both(little * np.maximum(np.exp(log) - 1.0, 0.0))
 
         return read
 
@@ -480,14 +561,14 @@ class ColdPairSurvival(TwoWaySurvival):
         """What reads the two chances ``both``, worked out at ``lines`` by
         ``lines``: at times by every line, and at pairs of times."""
         u, little = self._log(lines), self._little
-        log = np.log(_hazard_of(both, _LOW) + little)
+        log = np.log1p(_hazard_of(both, _LOW) / little)
         k = 5 if self._smooth else 3
         kept = RectBivariateSpline(u, u, log, kx=k, ky=k)
 
         def read(*times):
             r, e = (np.minimum(self._log(t), u[-1]) for t in times)
             log = kept(r, e, grid=False)
-            return _both(np.maximum(np.exp(log) - little, 0.0))
+            return _both(little * np.maximum(np.exp(log) - 1.0, 0.0))
 
         return self._across(lines, both), read
 
@@ -525,11 +606,10 @@ class ColdPairSurvival(TwoWaySurvival):
     def _called(self, i: int, after, lines) -> np.ndarray:
         """The chances that the arrangement has failed, and that it works, a
         time ``e`` after the unit still running fails (columns), ``r`` from
-        when the ``i``-th unit is called on (rows). ``after`` reads those of
-        the next (:meth:`_tables`), but for the last, after which it has
-        failed."""
-        r, e = lines[:, None], lines[None, :]
-        s, p, life = self._works[i], self._begins[i], self._lives[i]
+        when the ``i``-th unit begins (rows). ``after`` reads those of the
+        next, from when that is called on (:meth:`_tables`), but for the
+        last, after which it has failed."""
+        r, e, life = lines[:, None], lines[None, :], self._lives[i]
         out = np.zeros((2, len(lines), len(lines)))
         if after is None:
             out[0] = life.by(r + e)
@@ -562,13 +642,16 @@ class ColdPairSurvival(TwoWaySurvival):
                 out[:, :, j] += then[:, some:] @ density
                 then = after[1](far, near) * width
                 out[:, :, j] += then @ self._density(i, lines + far[:, None])
-        out += self._lasts(i, r + e) * self._alone(i + 1, lines)[:, None]
-        out *= s * p
-        if p < 1.0:
-            lost = np.array([1.0, 0.0])[:, None, None]
-            if after is not None:
-                lost = after[0](lines)
-            out += s * (1.0 - p) * lost
+        return out + self._lasts(i, r + e) * self._alone(i + 1, lines)[:, None]
+
+    def _switched(self, i: int, begun, after, lines) -> np.ndarray:
+        """The same from when the ``i``-th unit is called on, given those once
+        it has ``begun``: its switch may fail, or the next be called on."""
+        s, p = self._works[i], self._begins[i]
+        lost = np.array([1.0, 0.0])[:, None, None]
+        if after is not None and p < 1.0:
+            lost = after[0](lines)
+        out = s * p * begun + s * (1.0 - p) * lost
         out[0] += 1.0 - s
         return out
 
@@ -583,7 +666,7 @@ def _pace_of(life: Tabulated, t, smooth: bool) -> Tuple[np.ndarray, float]:
     any later time: what is left of the life of a unit that has been
     running may be as short as that. Nor is any line further from the next
     than when the life first has a chance of having ended."""
-    none, some = (1e-14, 1e-6) if smooth else (1e-5, 0.1)
+    none, some = (_FIRST, 1e-6) if smooth else (1e-5, 0.1)
     # Since it was seen to start, if it ever ends.
     at_once, never = life.by(np.zeros(1))[0], 1.0 - life.ever
     by, later = life.by(t) - at_once, life.later(t)

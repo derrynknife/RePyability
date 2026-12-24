@@ -124,6 +124,11 @@ class InspectionRounds(AtTimes):
         "since_renewal or calendar."
     )
 
+    def _bends(self) -> np.ndarray:
+        # (And so long after each that a part it was changed for would fail.)
+        times = np.array(self.times)
+        return np.append(times, times + self.pf_interval)
+
     def __post_init__(self) -> None:
         super().__post_init__()
         check_inspection(

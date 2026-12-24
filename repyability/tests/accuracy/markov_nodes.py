@@ -1,7 +1,6 @@
 """A ``MarkovComponent`` in a ``RepairableRBD``, against the matrix
 exponential and linear equations in 150 digits (``chains.States``)."""
 
-import functools
 import math
 
 import mpmath
@@ -17,6 +16,7 @@ from repyability.tests.accuracy.chains import (
     floats,
     shares_at,
 )
+from repyability.tests.accuracy.shared import on_order_of
 from repyability.tests.accuracy.spares import a_fleet_of, used
 from repyability.tests.accuracy.standard import Answer, drawn
 
@@ -211,7 +211,7 @@ def spares_of_states(rng):
     if max(random[-1], after[-1]) > 1e-9:
         return
     target = float(rng.uniform(0.5, 0.99))
-    ask = functools.cache(
+    ask = on_order_of(
         lambda: diagram.spares_stock(time, fill_rate=target)["node"]
     )
     for field, right in (

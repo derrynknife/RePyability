@@ -538,7 +538,6 @@ def _serviced_or_not(
         expected_serviced(found.part, age, side, window) for side in sides
     )
     errors = [side.cost_errors(a_failure, 0.0) for side in (kept, left)]
-    bends = [np.append(side.times, side._overdue()) for side in sides]
     dead = 0.0
     if age == 0.0:  # (Repaired in place, it is not dead again.)
         dead = (
@@ -556,7 +555,7 @@ def _serviced_or_not(
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
         dead_at_start=dead,
-        bends=(bends[0], bends[1]),
+        bends=(sides[0]._bends(), sides[1]._bends()),
         error=sum(error for error, _ in errors),
         period_error=sum(error for _, error in errors),
         without_rate=without_rate,

@@ -304,9 +304,14 @@ def test_modules_and_exact_nodes_dead_on_arrival():
     )
 
 
-#: A pair whose spare ages while it waits: its values over time are
-#: simulated, where a cold pair's are worked out.
-WARM_PAIR = {"units": 2, "dormancy_factor": 0.5}
+#: A pair whose values over time only a simulation gives, as these tests
+#: need of a module: its spare ages while it waits, and its switch can fail
+#: (without either, they are worked out).
+SIMULATED_PAIR = {
+    "units": 2,
+    "dormancy_factor": 0.5,
+    "switching_probability": 0.99,
+}
 
 
 def plant(**more):
@@ -336,7 +341,7 @@ def plant(**more):
     pair = {
         "reliability": W([500.0, 2.0]),
         "repairability": W([30.0, 1.5]),
-        "standby": WARM_PAIR,
+        "standby": SIMULATED_PAIR,
         "repair_cost": 50.0,
     }
     edges = [("s", "u0"), ("u0", "u1"), ("u1", "pair"), ("s", "u2")]
@@ -886,8 +891,9 @@ def test_the_routes_say_when_it_applies():
 def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
     """The issue's plant: a pair of pumps on standby (the module) before a
     valve; the pair rarely goes down in a window of 500. (Its spare
-    ages a thousandth as fast while it waits: next to a cold pair's
-    histories, but simulated, as ``WARM_PAIR`` is.)"""
+    ages a thousandth as fast while it waits, and its switch next to never
+    fails: next to a cold pair's histories, but simulated, as
+    ``SIMULATED_PAIR`` is.)"""
     from surpyval import LogNormal
 
     def unit(life):
@@ -896,7 +902,14 @@ def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
             "repairability": LogNormal.from_params([2.5, 0.5]),
         }
 
-    pair = {**unit(scale), "standby": {**WARM_PAIR, "dormancy_factor": 1e-3}}
+    pair = {
+        **unit(scale),
+        "standby": {
+            **SIMULATED_PAIR,
+            "dormancy_factor": 1e-3,
+            "switching_probability": 1.0 - 1e-9,
+        },
+    }
     return RepairableRBD(
         [("s", "pp"), ("pp", "v"), ("v", "t")],
         {"pp": pair, "v": unit(2000.0)},
@@ -999,7 +1012,7 @@ def test_the_delivered_fraction_is_taken_given_the_modules():
     pumps = {
         "reliability": W([8.0, 2.0]),
         "repairability": E([0.5]),
-        "standby": WARM_PAIR,
+        "standby": SIMULATED_PAIR,
     }
     names = [*line, "pumps"]
     rbd = RepairableRBD(

@@ -481,7 +481,10 @@ def test_failure_time_scale():
     # Some units never fail: the mean of those that fail, with the offset.
     lfp = W([100, 2], lfp_p=0.8, f0=0.1, gamma=5.0)
     assert failure_time_scale(lfp) == pytest.approx(93.6227, rel=1e-5)
-    assert math.isnan(failure_time_scale(StandbyModel([lfp, lfp])))
+    # Of two in turn, the pairs that fail do by 161.0 half the time (the
+    # median of 1.3 million of them, drawn).
+    pair = StandbyModel([lfp, lfp])
+    assert failure_time_scale(pair) == pytest.approx(161.0, abs=0.2)
 
 
 def test_cold_standby_when_the_mean_is_infinite(monkeypatch):

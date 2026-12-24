@@ -208,7 +208,7 @@ def _pipeline(mean: float, variance: float) -> np.ndarray:
     if variance > mean * (1.0 + 1e-12):
         p = mean / variance
         law, shape = stats.nbinom, (mean * p / (1.0 - p), p)
-    size = 16
+    size = 64
     while True:
         more = law.sf(np.arange(size), *shape)
         if more[-1] < _TAIL:
@@ -276,6 +276,28 @@ def _depot(part: _Part, method: str = "vari-metric") -> _Depot:
     return _Depot(demand, *_backorders(_pipeline(*pipeline)))
 
 
+def _own_and_share(
+    part: _Part, depot: _Depot, base: Union[int, List[int]]
+) -> Tuple[float, float]:
+    """The mean of a base's pipeline of a part with nothing owed it (its
+    own repairs, and its orders on their way), and its share of what the
+    depot owes. With the ``base`` a list, those of a pool, all
+    together."""
+    demand, fraction = part.demand[base], part.fraction[base]
+    own = float(
+        np.sum(
+            demand
+            * (
+                fraction * part.base_time[base]
+                + (1.0 - fraction) * part.ship_time[base]
+            )
+        )
+    )
+    if depot.demand <= 0.0:
+        return own, 0.0
+    return own, float(np.sum(demand * (1.0 - fraction))) / depot.demand
+
+
 def _base_pipeline(
     part: _Part,
     depot: _Depot,
@@ -288,20 +310,8 @@ def _base_pipeline(
     from the depot, delayed by the depot's backorders and by the modules
     its repairs wait for. With the ``base`` a list, those of a pool, the
     pipeline of them all together."""
-    demand, fraction = part.demand[base], part.fraction[base]
-    own = float(
-        np.sum(
-            demand
-            * (
-                fraction * part.base_time[base]
-                + (1.0 - fraction) * part.ship_time[base]
-            )
-        )
-    )
-    sources = []
-    if depot.demand > 0.0:
-        share = float(np.sum(demand * (1.0 - fraction))) / depot.demand
-        sources.append((share, *_owed(depot, depot_stock)))
+    own, share = _own_and_share(part, depot, base)
+    sources = [(share, *_owed(depot, depot_stock))]
     if part.waiting is not None:
         for one in np.atleast_1d(base):
             sources.append((1.0, *part.waiting.bases[one]))
@@ -588,7 +598,7 @@ class _Curve:
         self.depot = _depot(part, method)
         self.fleet: Optional["_Fleet"] = None
         self._more: Dict[int, List[np.ndarray]] = {}
-        self._owed: Dict[int, List[np.ndarray]] = {}
+        self._owed: Dict[int, List[Tuple[np.ndarray, np.ndarray]]] = {}
         self._holes: Dict[Tuple[int, int], np.ndarray] = {}
         self._joint: Optional[Tuple[Hashable, ...]] = None
         self.most = 8
@@ -602,13 +612,20 @@ class _Curve:
             )
         return self._more[depot_stock]
 
-    def owed(self, depot_stock: int) -> List[np.ndarray]:
-        """Each base's expected backorders at each stock of its own."""
+    def backorders(
+        self, depot_stock: int
+    ) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """The mean and variance of each base's backorders at each stock
+        of its own."""
         if depot_stock not in self._owed:
             self._owed[depot_stock] = [
-                _backorders(more)[0] for more in self.more(depot_stock)
+                _backorders(more) for more in self.more(depot_stock)
             ]
         return self._owed[depot_stock]
+
+    def owed(self, depot_stock: int) -> List[np.ndarray]:
+        """Each base's expected backorders at each stock of its own."""
+        return [mean for mean, _ in self.backorders(depot_stock)]
 
     def law(
         self,
@@ -659,7 +676,7 @@ class _Curve:
             self._losses,
             len(self.part.demand),
             self.most,
-            lambda depot_stock: self._shop_waits(depot_stock)[0],
+            lambda depot_stock: self.shop_waits(depot_stock)[0],
         )
 
     @functools.cached_property
@@ -712,7 +729,7 @@ class _Curve:
         held = self.held()
         return _at(self.owed(held.depot)[base], held.bases[base])
 
-    def _shop_waits(self, depot_stock: int) -> Tuple[float, float]:
+    def shop_waits(self, depot_stock: int) -> Tuple[float, float]:
         """The mean and variance of the units that wait for this module
         in the depot's own shop, which is owed its share of what the
         depot owes."""
@@ -725,14 +742,12 @@ class _Curve:
     def waits(self) -> _Waiting:
         """The units that wait for this module at the stock reached."""
         held = self.held()
-        pipelines = self.more(held.depot)
+        owed = self.backorders(held.depot)
         return _Waiting(
-            self._shop_waits(held.depot),
+            self.shop_waits(held.depot),
             tuple(
                 (_at(mean, stock), _at(variance, stock))
-                for stock, (mean, variance) in zip(
-                    held.bases, map(_backorders, pipelines)
-                )
+                for stock, (mean, variance) in zip(held.bases, owed)
             ),
         )
 
@@ -949,17 +964,17 @@ class _Family:
         self.part = part
         self.method = method
         self.fleet: Optional["_Fleet"] = None
-        self._modules = [_Curve(module, method) for module in part.modules]
+        self.modules = [_Curve(module, method) for module in part.modules]
         self._made: Dict[Tuple[_Held, ...], _Kit] = {}
         self._path: List[_Kit] = []
-        self.take((self._kit([curve.held() for curve in self._modules]), 0))
+        self.take((self._kit([curve.held() for curve in self.modules]), 0))
 
     def _kit(self, stocks: Sequence[_Held]) -> _Kit:
         """The kit of a stock of each module."""
         key = tuple(held._replace(loss=0.0) for held in stocks)
         if key not in self._made:
             kept = []
-            for curve, held in zip(self._modules, key):
+            for curve, held in zip(self.modules, key):
                 # A copy shares what its curve has worked out.
                 kept.append(copy.copy(curve))
                 kept[-1].hold({curve.part.name: held})
@@ -980,12 +995,12 @@ class _Family:
         yield from self._path
         while True:
             if self._path:
-                step = _next(self._modules)
+                step = _next(self.modules)
                 if step is None:
                     return
                 step[1].take(step[2])
             self._path.append(
-                self._kit([curve.held() for curve in self._modules])
+                self._kit([curve.held() for curve in self.modules])
             )
             yield self._path[-1]
 
@@ -1021,7 +1036,7 @@ class _Family:
                 kit.units.__dict__.pop("counts", None)
 
     def hold(self, stocks: Mapping[Hashable, _Held]) -> None:
-        kit = self._kit([stocks[curve.part.name] for curve in self._modules])
+        kit = self._kit([stocks[curve.part.name] for curve in self.modules])
         kit.units.hold(stocks)
         self.at = (kit, 0)
 

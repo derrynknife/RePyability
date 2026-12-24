@@ -418,7 +418,8 @@ def failure_time_scale(model) -> float:
     Its mean lifetime; or, when some of its units never fail (so that mean
     is infinite), the mean lifetime of the units that do fail: the same
     distribution with its offset and hazard ratio but without ``p`` and
-    ``f0``. NaN when neither is finite.
+    ``f0`` (for a life that is no one distribution, their median). NaN when
+    none of these is finite.
     """
     from ._from_zero import from_zero
 
@@ -432,11 +433,17 @@ def failure_time_scale(model) -> float:
         if np.isfinite(mean):
             return mean
     share = never_fails(model)
-    if 0.0 < share < 1.0 and callable(getattr(model, "qf", None)):
+    if 0.0 < share < 1.0:
         # The median life of the units that fail.
+        failed = 0.5 * (1.0 - share)
         try:
             with np.errstate(all="ignore"):
-                median = float(np.ravel(model.qf(0.5 * (1.0 - share)))[0])
+                if callable(getattr(model, "qf", None)):
+                    median = float(np.ravel(model.qf(failed))[0])
+                else:
+                    from ._measures import quantiles
+
+                    median = float(quantiles(model.sf, model.ff, failed))
         except MODEL_ERRORS:
             median = float("nan")
         if np.isfinite(median) and median > 0.0:

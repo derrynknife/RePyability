@@ -58,6 +58,11 @@ class AtTimes:
         that at a time on the part's clock."""
         return factor(np.array(self.times))
 
+    def _bends(self) -> np.ndarray:
+        """When the rate the part fails at changes for what is done, but as
+        it wears: at each of the times."""
+        return np.array(self.times)
+
     def _price(self, part) -> Optional[float]:
         """What a replacement at one of the times costs (None where nothing
         is replaced then)."""

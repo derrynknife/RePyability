@@ -421,23 +421,20 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # The first failure's bracket: the expected failures and the
     # unavailability, refused as either is.
     over_time = out["point_unavailability"]
-    give(
-        ("first_failure_bounds", "mean_time_to_first_failure_bound"),
-        (
-            window
-            if window.route == r.REFUSED
-            else (
-                over_time
-                if over_time.route == r.REFUSED
-                else dataclasses.replace(
-                    window,
-                    reason="Bounds on the first failure from the "
-                    "unavailability and the expected system failures: "
-                    + window.reason,
-                )
-            )
-        ),
-    )
+    bounds = window
+    if window.route != r.REFUSED:
+        bounds = over_time
+    if bounds.route != r.REFUSED:
+        bounds = dataclasses.replace(
+            window,
+            reason="Bounds on the first failure from the unavailability and "
+            "the expected system failures: " + window.reason,
+        )
+    give(("first_failure_bounds", "mean_time_to_first_failure_bound"), bounds)
+    # Its mean looks ahead with no end.
+    unsettled = r.refusal(partial(_requirements._require_tested_settle, rbd))
+    if unsettled and bounds.route != r.REFUSED:
+        out["mean_time_to_first_failure_bound"] = r.refused(unsettled)
     out["expected_cost"] = (
         r.refused(unpriced)
         if unpriced
@@ -678,6 +675,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     else ""
                 )
                 + (
+                    " The values for a stock are exact for units with one "
+                    "constant failure rate replaced in no time, and an "
+                    "approximation, which it warns of, for the others: "
+                    'method="simulate" runs the shelf.'
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "
@@ -741,11 +742,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             else r.AnalysisRoute(
                 r.NUMERICAL,
                 "Each part's costs at each level from its components' "
-                "long-run replacement rates, its spares those that save more "
-                "waiting than they cost by spares_front's backorders "
-                "(METRIC's approximation, or VARI-METRIC's); the cheapest "
-                "levels together, their equipment shared, by branch and "
-                "bound, which is exact.",
+                "long-run replacement rates, its spares the stock that "
+                "costs the least with the waiting it leaves, by "
+                "spares_front's backorders (METRIC's approximation, or "
+                "VARI-METRIC's); the cheapest levels together, their "
+                "equipment shared. Both searches are exact (branch and "
+                "bound).",
             )
         ),
     )

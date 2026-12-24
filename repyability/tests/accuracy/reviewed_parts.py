@@ -75,6 +75,7 @@ from repyability.tests.accuracy.lives import (
     replacements,
     summed,
 )
+from repyability.tests.accuracy.shared import on_order_of
 from repyability.tests.accuracy.single_parts import (
     SEEN,
     a_rate,
@@ -1065,7 +1066,7 @@ def a_shelf_for_parts_not_alike(rng):
         specs[f"part {i}"] = spec
     names = list(specs)
     rbd = RepairableRBD(list(zip(["s", *names], [*names, "t"])), specs)
-    ask = functools.cache(
+    ask = on_order_of(
         lambda: rbd.spares_stock(
             lead, stockout_probability=1e-4, parts={"shelf": names}
         )["shelf"]
@@ -1156,7 +1157,7 @@ def on_order_for_a_unit_down_at_times(rng):
             }
         },
     )
-    ask = functools.cache(
+    ask = on_order_of(
         lambda: rbd.spares_stock(lead, stockout_probability=1e-4)["unit"]
     )
     for name, right in (
@@ -2146,6 +2147,10 @@ def stops_by_use(rng):
 
         low = int(threshold * 256 / gap)
         share = threshold * 256 / gap - low
+        if share and low % 256 == 0:
+            # (Just past a whole number of gaps, no part put in at a stop is
+            # old enough at one that the ages just short of it replace.)
+            low, share = low + 1, share - 1.0
         return float((1 - share) * of(low) + share * of(low + 1))
 
     at = from_age()

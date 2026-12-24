@@ -5688,7 +5688,7 @@ class FaultTree:
         its diagram's (``_event_curves.Structured``), the groups' chains
         conditioned on module by module, and so are its measures at a
         time."""
-        from repyability.rbd import _curves
+        from repyability.rbd import _curves, _long_run
         from repyability.rbd import routes as r
 
         over = _curves._over_time(
@@ -5711,11 +5711,17 @@ class FaultTree:
                 "states.",
             )
         if "system_failure_frequency" not in out:
-            out["system_failure_frequency"] = r.AnalysisRoute(
-                r.EXACT,
-                "Each event's and each common cause's long-run failure "
-                "frequency times the Birnbaum importance of what it "
-                "fails, the groups conditioned on module by module.",
+            long_run = _long_run._long_run_route(self._repaired)
+            out["system_failure_frequency"] = (
+                long_run
+                if long_run.route == r.REFUSED
+                else dataclasses.replace(
+                    long_run,
+                    reason="Each event's and each common cause's long-run "
+                    "failure frequency times the Birnbaum importance of what "
+                    "it fails, the groups conditioned on module by module. "
+                    + long_run.reason,
+                )
             )
         if "failure_frequency" not in out:
             out["failure_frequency"] = dataclasses.replace(
