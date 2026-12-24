@@ -10,6 +10,11 @@ called that is now a property (``called``), arguments a method ignores
 replaced by another (``replaced``), or a choice made for the caller that
 it should make itself (``refuses_from``). 0.22 deprecates nothing.
 
+0.23 deprecates, for 0.24 to refuse, a life's times taken as hours where
+stops on dates (``now=``) are given for one that names no unit, or one in a
+unit that is no time with no ``plan=``; and a forecast's ``calendar=`` whose
+stops are timed from another day, or on another plan, than the forecast.
+
 0.21 deprecated nothing, so 0.22 removed nothing.
 What 0.20 deprecated went in 0.21 (``test_removed_in_0_21.py``): a price
 on an opportunity (``Opportunity(name, cost, ...)``, ``cost=``,

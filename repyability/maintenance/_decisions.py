@@ -975,8 +975,8 @@ def failure_finding(
     the device off line for a while (``test_duration``), and sees every
     failure, unless some are of a kind it misses (``coverage``) and wait
     for a demand to show them (``demands_reveal``). In the long run (see
-    the module's notes): exact, but numerical, to about one part in a
-    million, where demands show failures and the life is not exponential.
+    the module's notes): exact, but numerical where demands show failures
+    and the life is not exponential.
 
     Parameters
     ----------

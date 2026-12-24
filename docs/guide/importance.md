@@ -465,12 +465,12 @@ rate.node_rate["C"][0]   # -> -0.01199
 rate.node_rate["A"][0]   # -> -0.0022
 ```
 
-Early on, C pulls the system down five times as fast as A, since A and B
-back each other up. A component's rate is that of its point availability,
-by differences on the grid it is solved on, numerical to about `1e-5` of
-the rates; the down times kept off the grid (a repair or maintenance that
-starts at a known time, however short) are differentiated on their own
-scale, so the rate just after a scheduled event is as close.
+Early on, C pulls the system down five times as fast as A, since A and B back
+each other up. A component's rate is that of its point availability, by
+differences on the grid it is solved on; the down times kept off the grid (a
+repair or maintenance that starts at a known time, however short) are
+differentiated on their own scale, so the rate just after a scheduled event is
+as close.
 
 Where a scheduled event makes an availability jump (a block replacement or
 test that takes the component off line), the system's jumps are reported

@@ -64,6 +64,8 @@ from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     distribution_name,
     failure_time_scale,
+    from_age,
+    model_hazard,
     never_fails,
 )
 from repyability.rbd._point_availability import _cell_integrals, knots
@@ -147,15 +149,12 @@ class Aged:
 
     def __init__(self, model, age: float):
         self.model, self.age = model, float(age)
-        self._cdf = _cdf(model)
-        self.passed = float(self._cdf(np.array([self.age]))[0])
+
+    def sf(self, x):
+        return from_age(self.model, self.age, self.age + x)[0]
 
     def ff(self, x):
-        x = np.asarray(x, dtype=float)
-        left = 1.0 - self.passed
-        if left <= 0.0:
-            return np.ones(x.shape)
-        return (self._cdf(self.age + x) - self.passed) / left
+        return from_age(self.model, self.age, self.age + x)[1]
 
 
 def scale(model) -> float:
@@ -271,7 +270,8 @@ def approximate(
     cdf = _cdf(time)
     never = never_fails(model)
     if age > 0.0:
-        never = min(never / max(1.0 - time.passed, _TAIL), 1.0)
+        works = math.exp(-float(model_hazard(model, age)))
+        never = min(never / works, 1.0) if works > 0.0 else 0.0
 
     def survival(x: np.ndarray) -> np.ndarray:
         return 1.0 - np.clip(cdf(x), 0.0, 1.0)

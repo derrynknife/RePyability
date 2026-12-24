@@ -113,6 +113,7 @@ from ._measures import density, life_edges
 from ._model_utils import (
     before_nudge,
     distribution_name,
+    from_age,
     is_mixture,
     never_fails,
 )
@@ -269,13 +270,10 @@ class _Left:
         )
 
     def sf(self, x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        return np.clip(
-            _values(self.model.sf, self.down_for + x) / self.known, 0.0, 1.0
-        )
+        return from_age(self.model, self.down_for, self.down_for + x)[0]
 
     def cdf(self, x) -> np.ndarray:
-        return 1.0 - self.sf(x)
+        return from_age(self.model, self.down_for, self.down_for + x)[1]
 
     def in_progress(self, edges: np.ndarray) -> np.ndarray:
         return _cumulative(self.sf, edges)

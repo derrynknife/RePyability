@@ -1348,9 +1348,9 @@ class SafetyFunction:
         The dangerous diagram's
         [`mean_unavailability`][repyability.RepairableRBD.mean_unavailability]:
         the probability that the function is down, at each time of the
-        proof tests' period, averaged over it. It is exact (or numerical
-        to a stated accuracy) and holds whatever the rates and the
-        intervals: no ``lambda * T << 1`` is assumed.
+        proof tests' period, averaged over it. It is exact (or
+        numerical) and holds whatever the rates and the intervals: no
+        ``lambda * T << 1`` is assumed.
 
         Returns
         -------

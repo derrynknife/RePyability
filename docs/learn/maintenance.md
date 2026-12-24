@@ -406,11 +406,11 @@ shutdown for several parts, or with staggered block times.
 !!! note "Exact or simulated?"
     For age and block replacement, `expected_cost_rate`, `mean_availability`
     and the other long-run methods are exact. For block replacement they are
-    computed numerically, to about one part in a million: a repair can run
-    over a block time, and components replaced at the same times go down
-    together. The simulation (`availability` or `cost`) gives the spread over
-    a finite window. See [Costs](../guide/system-maintenance.md#preventive-maintenance) in
-    the user guide for every detail of the schedule.
+    computed numerically: a repair can run over a block time, and components
+    replaced at the same times go down together. The simulation (`availability`
+    or `cost`) gives the spread over a finite window. See
+    [Costs](../guide/system-maintenance.md#preventive-maintenance) in the user
+    guide for every detail of the schedule.
 
 ## Failures nobody sees
 

@@ -236,11 +236,10 @@ integrated as `mission_availability` integrates the availability, and a
 window of decades costs no more than a few years.
 
 A component with levels while it is up is at each with its share of its
-availability. A degrading component is in each stage with the probability
-its first unit is, by its age, or a unit put into service after a repair
-is, by its renewals (solved on the grid of its availability, to about
-`1e-7`); a degrading pump that starts new spends its first years at full
-output more than in the long run:
+availability. A degrading component is in each stage with the probability its
+first unit is, by its age, or a unit put into service after a repair is, by its
+renewals (solved on the grid of its availability); a degrading pump that starts
+new spends its first years at full output more than in the long run:
 
 ```python
 early = repaired.point_capacity([1000.0, 5000.0, 50000.0])
