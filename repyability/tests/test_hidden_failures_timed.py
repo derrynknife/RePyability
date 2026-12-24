@@ -963,7 +963,9 @@ def test_the_few_units_that_last_an_interval_keep_their_digits():
 
 
 @pytest.mark.parametrize("test", [None, X([0.7]), LN([-1.5, 0.4])])
-@pytest.mark.parametrize("repair", [E([500.0]), W([25.0, 1.5]), LN([1.0, 0.3])])
+@pytest.mark.parametrize(
+    "repair", [E([500.0]), W([25.0, 1.5]), LN([1.0, 0.3])]
+)
 @pytest.mark.parametrize("left", [0.0, 3.2123])
 def test_no_unit_is_lost_or_gained_at_a_test(left, repair, test):
     # Working at a test are those at the last and those put in since, less

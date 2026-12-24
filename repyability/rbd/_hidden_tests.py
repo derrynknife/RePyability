@@ -799,7 +799,7 @@ class _Restart:
         h, steps = setup.h, setup.steps
         begin = lag * self.T
         origin = max(self.shift - begin, 0.0)
-        if origin >= self.T:
+        if origin / h >= steps - 1e-9:  # (At its end, but for rounding.)
             return None
         first = int(np.ceil(origin / h - 1e-9))
         last = min(first + _NEAR, steps)
