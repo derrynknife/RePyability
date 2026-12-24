@@ -810,32 +810,32 @@ class Moments:
         those that come by one of the ways just after its start, after so
         many ``ages``, and just after as many units are dead on arrival; and
         how many are, by each point."""
-        apart, most, again = np.inf, 0, self.repeated
+        again, before, apart = self.repeated, np.ones(1), 0.0
         if again is not None and again.dead:
-            most = len(self._dead(each.way, ages)[0]) - 2
-            apart = again.time / self.step
-            left = max(self.end - each.first + self.step, self.reach)
-            lasts = min(self.reach + most * again.time, left)
-            each = each._replace(lasts=lasts)
-        grid = self._own_grid(each, ages)
+            before, apart = self._dead(each.way, ages)[0], again.time
+        grid = self._grid_to(
+            None, each.early(ages) + each.lasts, alone=again is not None
+        )
         rate = grid.read(each.way, ages if grid.spreads else 0, "rate")
         assert rate is not None
-        start = each.own_first + ages * each.own_every
-        at = np.arange(len(rate.values) - 1) + round(start / self.step)
-        since = at - (each.first + ages * each.every) / self.step
-        on = (at < size) & (since < each.lasts / self.step)
-        before = np.clip(np.floor(since / apart), 0, most)
-        if most:
-            since = since - before * apart
+        these = self.step * rate.values[1:]
         smooth = np.inf
         if self.unit.age is not None:
             smooth = 0.5 * self.unit.age.least / self.step
-        off = np.minimum(np.maximum(since, 1.0), smooth)
-        off = np.minimum(_OFF / off**2, 1.0)
+        start = each.first + ages * each.every
+        own = each.own_first + ages * each.own_every
         out, dead = np.zeros(size), np.zeros(size)
-        these = self.step * rate.values[1:]
-        out[at[on]] = each.chances[ages] * (these * off)[on]
-        dead[at[on]] = before[on]
+        for many, share in enumerate(before):
+            first = round((own + many * apart) / self.step)
+            at = np.arange(first, min(first + len(these), size))
+            since = at - (start + many * apart) / self.step
+            at = at[since < each.lasts / self.step]
+            if not at.size:
+                break
+            off = np.minimum(np.maximum(since[: len(at)], 1.0), smooth)
+            off = np.minimum(_OFF / off**2, 1.0)
+            out[at] += each.chances[ages] * share * these[: len(at)] * off
+            dead[at] = many
         return out, dead
 
     def _spans(self, own: bool) -> _Spans:

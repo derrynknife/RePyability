@@ -2571,6 +2571,11 @@ def known_states(rng):
         by_state(lambda: component().state_probabilities(times)),
         each,
     )
+    yield Answer(
+        said + "stage_probabilities",
+        lambda: component().stage_probabilities(times),
+        each[:works],
+    )
     up = each[:works].sum(0)
     down = each[works:].sum(0)
     yield Answer(
