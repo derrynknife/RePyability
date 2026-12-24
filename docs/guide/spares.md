@@ -930,7 +930,7 @@ stock.method      # -> 'approximate'
 Each pump's demand in the lead time is more than one and its life is not
 at a constant rate. Where stock-outs are also common one spare short, the
 stock is found with the shelf in the runs instead (`stock.method` is then
-`'simulated'`, `stock.reason` says why, and `stock.simulated` has every
+`'simulated'`, `stock.reason` and a warning say why, and `stock.simulated` has every
 stock tried); here the long-run approximation stands.
 
 A demand finds at least two pumps of its own system on order: those swapped

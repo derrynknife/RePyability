@@ -2265,13 +2265,15 @@ class RepairableRBD(RBD):
         (0.70 where the shelf meets 0.67). ``method="simulate"``, over a
         horizon of many lead times, runs the shelf itself. **So where each
         unit's demand in a lead time is one or more on average** (a lead
-        time of a life or more), its lives are not at a constant rate (wear-out), and
-        stock-outs are common at the margin (one spare fewer leaves the shelf
-        empty a tenth of the time or more), the stock is found with the shelf
+        time of a life or more), its lives are not at a constant rate
+        (wear-out), and stock-outs are common at the margin (one spare
+        fewer leaves the shelf empty a tenth of the time or more), the
+        stock is found with the shelf
         in the runs instead: 200 runs of about 500 demands each, from new, at
         stocks 0, 1, ... until the fill rate and the time out of stock over
         them meet the targets (seeded, by default by 1, so the same at every
-        call). The result says so (``method="simulated"`` and its ``reason``),
+        call), its values right to about 0.01. The result says so
+        (``method="simulated"`` and its ``reason``) and so does a warning,
         with the values at every stock tried (``simulated``).
 
         The counts are worked out on a grid, to about 1e-6, for components

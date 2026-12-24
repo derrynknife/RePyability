@@ -115,6 +115,20 @@ def of_other_lives(rng, least=1, most=3, stages=3) -> Diagram:
     return Diagram(parts, edges, votes, 1 / 64)
 
 
+def on_order_of(ask):
+    """A stock that ``ask`` gives, asked once and asked for what is on order.
+    That is worked out for any part, so a warning that the fill rate from it
+    is an approximation is no excuse for it, and is not passed on."""
+
+    @functools.cache
+    def asked():
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", "The stock of .* approximation")
+            return ask()
+
+    return asked
+
+
 class Asked:
     """What ``ask`` gives when it is asked once, for several answers: its
     refusal, or its value and the warnings that came with it, which ``of``

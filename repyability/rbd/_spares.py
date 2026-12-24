@@ -2638,20 +2638,23 @@ def spares_stock(
         mc_samples,
         seed,
     )
-    _say_approximate(rbd, out, {**{node: (node,) for node in chosen}, **pools})
+    _say_inexact(rbd, out, {**{node: (node,) for node in chosen}, **pools})
     return out
 
 
-def _say_approximate(
+def _say_inexact(
     rbd,
     out: Dict[Hashable, SparesStock],
     shelves: Dict[Hashable, Tuple[Hashable, ...]],
 ) -> None:
-    """Warn of the stocks that come from the approximation, with how to get
-    the shelf's own, and give that as each one's ``reason``."""
+    """Warn of the stocks that come from runs of the shelf, or from the
+    approximation: that with how to get the shelf's own, given as each one's
+    ``reason`` too."""
     from repyability.rbd import _shelves
 
     for name, members in shelves.items():
+        if out[name].method == "simulated":
+            warnings.warn(str(out[name].reason), stacklevel=outside_level())
         if out[name].method != "approximate":
             continue
         refused = _shelves.why_none(rbd, members)
@@ -2760,7 +2763,8 @@ def _simulated_long_run(
             stockout_probability=found.stockout_probability,
             method="simulated",
             reason=(
-                f"Each unit's demand in a lead time is {lives} on average "
+                f"The stock of {name!r} is estimated: each unit's demand in "
+                f"a lead time is {lives} on average "
                 f"(at least {LONG_LEAD:g}), its lives are not at a "
                 "constant rate, and stock-outs are "
                 "common at the margin: the long-run "
@@ -2768,7 +2772,9 @@ def _simulated_long_run(
                 "put the demands in step with the orders' arrivals. The "
                 f"stock is the shelf's in {found.n_simulations} runs of "
                 f"{found.horizon:.6g} (about {LONG_RUN_DEMANDS} demands "
-                "each, from new)."
+                "each, from new), its fill rate and stock-out probability "
+                "to about 0.01: use spares_stock(method='simulate') with a "
+                "longer horizon and more mc_samples for closer ones."
             ),
             simulated={
                 s: {
