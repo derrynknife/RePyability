@@ -544,8 +544,10 @@ that both run 10 hours and take 2 to mend, side by side and new together, are
 down together for ever, 2 hours in 12. Their long-run values are then the
 average over every way they could be in step (up 0.972 of the time, where
 these two are up 0.833), and say so in a warning. Ask over a window instead,
-from the state they start in: `mission_availability`, or a simulation
-(`availability`) for the failures too.
+from the state they start in: `mission_availability` for the time up and
+`expected_events` for the failures, which take each of these failures at its
+exact time. (Where a cycle lasts one of several fixed times, by chance, only
+the first failure is taken so, and they warn: count those by simulation.)
 
 All of the values above accept
 `working_nodes`/`broken_nodes`, and `mean_availability` accepts

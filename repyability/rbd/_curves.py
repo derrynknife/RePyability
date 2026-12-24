@@ -94,6 +94,7 @@ from repyability.rbd._point_availability import (
     BlockCurve,
     ExponentialCurve,
     First,
+    FixedCycleCurve,
     InspectionCurve,
     MinimalRepairCurve,
     MixedCurve,
@@ -2416,6 +2417,10 @@ def _unit_curve(
                 switch=switch,
             )
             return BackCurve(new, back, planned=start.maintenance)
+    if not (stages or unscheduled or first or switch):
+        fixed = _fixed_cycle_curve(life, repair, age, horizon, start)
+        if fixed is not None:
+            return fixed
     # Whether every unit put into service has the component's own life.
     alike = (
         first is None
@@ -2494,6 +2499,25 @@ def _unit_curve(
     if alike:
         curve.constant = _constant_rate(life)
     return curve
+
+
+def _fixed_cycle_curve(
+    life, repair, age: Optional[float], horizon: float, start
+) -> Optional[FixedCycleCurve]:
+    """The curve of a unit whose life and repair always last the same, its
+    replacement ``age`` (if any) one it never lives past; up at 0, new or at
+    an age. None for any other."""
+    lasts = _fixed_length(life)
+    instant = _repair_rate(repair) == np.inf
+    takes = 0.0 if instant else _fixed_length(repair)
+    if lasts is None or takes is None or (age is not None and age < lasts):
+        return None
+    if start is not None and (
+        not start.alive or start.own_life or start.due_in is not None
+    ):
+        return None
+    used = 0.0 if start is None else float(start.age)
+    return FixedCycleCurve(lasts, takes, lasts - used, horizon)
 
 
 def _followed_curve(
