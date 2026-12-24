@@ -71,6 +71,7 @@ reached after every step).
 import copy
 import functools
 import math
+import warnings
 from typing import (
     Any,
     Callable,
@@ -91,6 +92,7 @@ import numpy as np
 from repyability.rbd import _crews, _spares, _supply
 from repyability.rbd.results import SparesAllocation
 from repyability.utils.checks import is_number, one_of, whole_number
+from repyability.utils.wrappers import outside_level
 
 #: The methods: the pipeline's distribution at a base.
 METHODS = ("vari-metric", "metric")
@@ -1912,6 +1914,20 @@ def _modules(spec, part: _Part, sites) -> Tuple[_Part, ...]:
     return tuple(out)
 
 
+def _say_at_once(name) -> None:
+    """Warn that a part's units ask for spares on the same dates."""
+    warnings.warn(
+        f"Part {name!r} is replaced or tested on the same dates in every "
+        "system, so a base's systems ask for their spares all at once. Over "
+        "several sites they are taken to ask one at a time, at the long-run "
+        "rate, which holds too little for a date. spares_stock counts one "
+        "site's shelf for a fleet on the same dates. Where each system has "
+        "dates of its own, give the part's long-run rate as its "
+        "'demand_rate'.",
+        stacklevel=outside_level(),
+    )
+
+
 def _parts(
     rbd,
     fleets: np.ndarray,
@@ -1935,10 +1951,13 @@ def _parts(
         what = f"Part {name!r}:"
         nodes = drawn[name]
         if spec.get("demand_rate") is None:
-            rate = sum(
-                _spares.rate(_spares._replacements(rbd, node, True))
-                for node in nodes
-            )
+            units = [_spares._replacements(rbd, node, True) for node in nodes]
+            rate = sum(map(_spares.rate, units))
+            if (
+                any(map(_spares._dates, units))
+                and max(fleets) * len(nodes) > 1
+            ):
+                _say_at_once(name)
         else:
             rate = _number(spec["demand_rate"], f"{what} demand_rate", 0.0)
         quantity = whole_number(

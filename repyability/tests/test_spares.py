@@ -10,7 +10,7 @@ from scipy.special import gammainc
 from scipy.stats import poisson
 
 from repyability import RepairableRBD
-from repyability.rbd import _spares
+from repyability.rbd import _renewals, _spares
 from repyability.rbd import routes as r
 from repyability.utils.vectors import convolved
 
@@ -181,7 +181,7 @@ def test_age_replacement_counts_match_a_direct_simulation():
     args = (W([100.0, 2.5]), L([1.0, 0.6]), E([1 / 1.5]), 80.0)
     rng = np.random.default_rng(1)
     # From new over 500 hours.
-    exact = _spares.count(model, 500.0, "new")
+    exact = _spares.count(model, 500.0)
     counts = [len(renewal_demands(rng, *args, 500.0)) for _ in range(20_000)]
     simulated = np.bincount(counts, minlength=len(exact))[: len(exact)]
     np.testing.assert_allclose(simulated / len(counts), exact, atol=0.012)
@@ -191,14 +191,13 @@ def test_age_replacement_counts_match_a_direct_simulation():
     starts = rng.uniform(1_000.0, path[-1] - 200.0, 100_000)
     inside = np.searchsorted(path, starts + 150.0, side="right")
     inside -= np.searchsorted(path, starts, side="right")
-    exact = _spares.count(model, 150.0, "random")
+    exact, at_demand = _renewals.in_a_lead_time(model, 150.0)
     found = np.bincount(inside, minlength=len(exact))[: len(exact)]
     np.testing.assert_allclose(found / len(starts), exact, atol=0.01)
     at = np.arange(1_000, len(path))
     before = at - np.searchsorted(path, path[at] - 150.0, side="left")
-    exact = _spares.count(model, 150.0, "arrival")
-    found = np.bincount(before, minlength=len(exact))[: len(exact)]
-    np.testing.assert_allclose(found / len(at), exact, atol=0.01)
+    found = np.bincount(before, minlength=len(at_demand))[: len(at_demand)]
+    np.testing.assert_allclose(found / len(at), at_demand, atol=0.01)
 
 
 def test_the_exact_demand_agrees_with_the_rbd_s_simulation():
