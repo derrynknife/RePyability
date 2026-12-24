@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Hashable, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
-from scipy import optimize, special, stats
+from scipy import linalg, optimize, special, stats
 
 from repyability import (
     BetaFactor,
@@ -2853,6 +2853,155 @@ def sure_of_the_time_down(rng):
         )
 
 
+class Either:
+    """How the time down is spread where the system is any of a few, each
+    as likely: ``draws`` of them are drawn, and share the runs."""
+
+    def __init__(self, spreads, draws: int, n: int):
+        self.spreads, self.draws, self.n = spreads, draws, n
+        self.t = spreads[0].t
+
+    def within(self, x: float) -> float:
+        """The chance that it is down no longer than ``x``."""
+        return float(np.mean([each.within(x) for each in self.spreads]))
+
+    def luck(self, x: float) -> float:
+        """The standard error of the share of runs that are."""
+        shares = np.array([each.within(x) for each in self.spreads])
+        own = np.mean(shares * (1 - shares)) / self.n
+        return math.sqrt(own + shares.var() / self.draws)
+
+    @property
+    def moments(self) -> Tuple[float, float]:
+        """Its mean, and the standard deviation of runs that each drew a
+        system of its own and would leave the mean as uncertain."""
+        means, each = np.array([one.moments for one in self.spreads]).T
+        own = np.mean(each**2) / self.n + means.var() / self.draws
+        return float(means.mean()), math.sqrt(own * self.n)
+
+
+class Seen:
+    """How a time down is spread, of the many plays ``downs`` of a time
+    ``t``."""
+
+    def __init__(self, downs, t: float):
+        self.downs, self.t = np.sort(downs), t
+
+    def within(self, x: float) -> float:
+        """The share of them down no longer than ``x``."""
+        return np.searchsorted(self.downs, x, side="right") / len(self.downs)
+
+    @property
+    def moments(self) -> Tuple[float, float]:
+        """Their mean and their standard deviation."""
+        return float(self.downs.mean()), float(self.downs.std())
+
+
+def luck(spread, x: float, n: int) -> float:
+    """The standard error of the share of ``n`` runs that are down no longer
+    than ``x``."""
+    if isinstance(spread, Either):
+        return spread.luck(x)
+    share = spread.within(x)
+    return math.sqrt(share * (1 - share) / n)
+
+
+def kept_down(
+    rng, rbd, kind, every, of, horizon, level, n, options, worst_too=True
+):
+    """The least to spend by ``options``, the levers and what else is asked
+    for, to keep the time down of a bad run within a limit, or (with
+    ``worst_too``) the mean of the worst runs. ``every`` has each design's
+    cost, how its time down is spread, and, of a cost that is counted in
+    the runs, how much it differs from one to another; ``of(design)`` says
+    which one a design is."""
+    objective = str(rng.choice(["var", "cvar"])) if worst_too else "var"
+    middle = list(every)[int(rng.integers(1, len(every)))]
+    spread = every[middle][1]
+    if objective == "cvar":
+        limit = 1.1 * worst(spread, level)[0]
+    elif spread.within(0.0) < level + 0.03:
+        limit = root(lambda x: spread.within(x) - level - 0.03, 0.0, horizon)
+    else:
+        limit = 0.02 * horizon
+    # In hours, or in what they cost.
+    price = 1.0
+    if options.get("measure") == "cost":
+        price = rbd.downtime_cost_rate + options.get("value_rate", 0.0)
+    found = rbd.least_spend_for_downtime(
+        horizon,
+        limit * price,
+        level=level,
+        objective=objective,
+        mc_samples=n,
+        seed=int(rng.integers(2**31)),
+        **options,
+    )
+    said = f"{SAID}least_spend_for_downtime {kind}, "
+    margin = 1.645 * math.sqrt(level * (1 - level) / n)  # of its bound
+    sure = []
+    for cost, down, *about in every.values():
+        if objective == "var":
+            most = level + margin + 5 * luck(down, limit, n)
+            keeps = down.within(limit) > most
+        else:
+            tail, each = worst(down, level)
+            keeps = tail + 6.645 * each / math.sqrt(n) < limit
+        if keeps:
+            sure.append((cost, *about))
+    if sure:
+        least, *about = min(sure)
+        yield Answer(
+            said + "spend",
+            max(found.design.spend, least),
+            least,
+            standard_error=about[0] / math.sqrt(n) if about else None,
+        )
+    for design in found.frontier:
+        cost, down, *about = every[of(design)]
+        yield Answer(
+            said + "spend of a design",
+            design.spend,
+            cost,
+            standard_error=(
+                max(about[0] / math.sqrt(n), 1e-9 * abs(cost))
+                if about
+                else None
+            ),
+        )
+        middle_, each = down.moments
+        yield Answer(
+            said + "mean_hours",
+            design.unplanned["mean_hours"] + design.planned["mean_hours"],
+            middle_,
+            standard_error=max(each / math.sqrt(n), 1e-9 * horizon),
+        )
+        if price != 1:
+            yield Answer(
+                said + "mean_cost",
+                design.unplanned["mean_cost"],
+                price * design.unplanned["mean_hours"],
+            )
+        bad = design.estimate / price
+        if objective == "cvar":
+            tail, each = worst(down, level)
+            yield Answer(
+                said + "cvar",
+                bad,
+                tail,
+                standard_error=max(each / math.sqrt(n), 1e-9 * horizon),
+            )
+        elif down.within(0.0) < level - 5 * luck(down, 0.0, n):
+            # (Some times down may be had by many runs, all at once.)
+            ends = (down.within(bad * (1 + by)) for by in (-1e-9, 1e-9))
+            yield Answer(
+                said + "estimate",
+                np.clip(level, *ends),
+                level,
+                standard_error=max(luck(down, bad, n), margin / 1.645),
+            )
+
+
 @drawn("the time down's distribution, every state or every test followed")
 def sure_with_tests_and_crews(rng):
     """The least to spend on tests more often of a unit whose failures are
@@ -2919,66 +3068,244 @@ def sure_with_tests_and_crews(rng):
         def of(design):
             return design.crews - 1, design.copies["a"]
 
-    objective = str(rng.choice(["var", "cvar"]))
-    middle = list(every)[int(rng.integers(1, len(every)))]
-    if objective == "cvar":
-        limit = 1.1 * worst(every[middle][1], level)[0]
-    elif every[middle][1].within(0.0) < level + 0.03:
-        limit = root(
-            lambda x: every[middle][1].within(x) - level - 0.03, 0.0, horizon
-        )
-    else:
-        limit = 0.02 * horizon
-    found = rbd.least_spend_for_downtime(
-        horizon,
-        limit,
-        level=level,
-        objective=objective,
-        mc_samples=n,
-        seed=int(rng.integers(2**31)),
-        **options,
-    )
     kind = "tests" if "inspections" in options else "crews"
-    said = f"{SAID}least_spend_for_downtime {kind}, "
-    error = math.sqrt(level * (1 - level) / n)
-    sure = []
-    for way, (cost, down) in every.items():
-        if objective == "var":
-            if down.within(limit) > level + 6.645 * error:
-                sure.append(cost)
-        else:
-            tail, about = worst(down, level)
-            if tail + 6.645 * about / math.sqrt(n) < limit:
-                sure.append(cost)
-    if sure:
-        yield Answer(
-            said + "spend", max(found.design.spend, min(sure)), min(sure)
+    yield from kept_down(rng, rbd, kind, every, of, horizon, level, n, options)
+
+
+def called_out(rates, fee: float, rate: float, t: float):
+    """What a call-out crew costs by ``t``, on average and its standard
+    deviation: ``fee`` each time that it comes, and ``rate`` while it is
+    there, which is while both of two units, of these ``(failure, repair)``
+    ``rates``, are down with one crew of their own.
+
+    The powers of an amount that grows on the way from state to state are
+    three rows of blocks of one matrix's exponential."""
+    states = list(itertools.product((True, False), repeat=2))
+    moves, comes = np.zeros((2, 4, 4))
+    for i, state in enumerate(states):
+        for j, (fails, mended) in enumerate(rates):
+            then = (*state[:j], not state[j], *state[j + 1 :])
+            moves[i, states.index(then)] = fails if state[j] else mended
+    comes[:, 3] = moves[:, 3]
+    there = np.diag([0.0, 0.0, 0.0, rate])
+    moves -= np.diag(moves.sum(1))
+    none = np.zeros((4, 4))
+    grows = fee * comes + there
+    whole = linalg.expm(
+        t
+        * np.block(
+            [
+                [moves, grows, fee**2 * comes / 2],
+                [none, moves, grows],
+                [none, none, moves],
+            ]
         )
-    for design in found.frontier:
-        cost, down = every[of(design)]
-        yield Answer(said + "spend of a design", design.spend, cost)
-        middle_, about = down.moments
-        yield Answer(
-            said + "mean_hours",
-            design.unplanned["mean_hours"],
-            middle_,
-            standard_error=max(about / math.sqrt(n), 1e-9 * horizon),
+    )
+    mean, half = whole[0, 4:8].sum(), whole[0, 8:].sum()
+    return float(mean), math.sqrt(max(2 * half - mean**2, 0.0))
+
+
+@drawn("the time down's distribution, every state followed")
+def sure_with_a_call_out_crew(rng):
+    """The least to spend on a contract for a crew that comes when a job
+    waits, on a copy or on both, in hours down or in their cost."""
+    mean, level, n = a_mean(rng), float(rng.choice([0.8, 0.9])), 1_000
+    horizon = mean * float(rng.uniform(1, 5))
+    names, edges, _ = SHAPES[str(rng.choice(["series", "parallel"]))]
+    rates = {}
+    for name in names:
+        own = mean * float(10 ** rng.uniform(-0.3, 0.3))
+        rates[name] = 1 / own, 1 / (own * float(10 ** rng.uniform(-1, -0.2)))
+    fee, rate = float(rng.integers(1, 100)), float(rng.uniform(1, 9)) / mean
+    contract = {"when_waiting": 1, "fee": fee, "rate": rate}
+    lost = {"downtime_cost_rate": float(rng.uniform(1, 9))}
+    rbd = RepairableRBD(
+        edges,
+        {name: a_component(*rates[name]) for name in names},
+        repair_crews=1,
+        **lost,
+    )
+    places = System(dict.fromkeys(names), edges)
+
+    def works(up):
+        return places.works(set(up))
+
+    one = Crewed(
+        tuple(names),
+        tuple((rates[name][0], (name,)) for name in names),
+        {name: rates[name][1] for name in names},
+        1,
+    )
+    every = {
+        False: (0.0, TimeDown.of(one, works, horizon), 0.0),
+    }
+    cost, about = called_out([*rates.values()], fee, rate, horizon)
+    both = TimeDown(
+        [*rates.values()],
+        lambda state: works(n for n, up in zip(names, state) if up),
+        horizon,
+    )
+    every[True] = cost, both, about
+    options = {"call_out": contract}
+    if rng.random() < 0.5:
+        options |= {"measure": "cost", "value_rate": float(rng.uniform(0, 9))}
+    yield from kept_down(
+        rng,
+        rbd,
+        "call-out",
+        every,
+        lambda design: design.call_out is not None,
+        horizon,
+        level,
+        n,
+        options,
+    )
+
+
+def with_a_shelf(rng, life, mend, held: int, wait: float, t: float, plays):
+    """The times down by ``t`` of a unit whose every failure takes a spare
+    from a shelf that starts with ``held``: each is ordered again at once
+    and is in ``wait`` later, and a repair starts once it has its spare."""
+    now, down = np.zeros((2, plays))
+    due = np.zeros((plays, held))  # when each spare is on the shelf
+    while (now < t).any():
+        fails = now + life.rvs(plays, random_state=rng)
+        due = np.sort(np.column_stack([due, fails + wait]), axis=1)
+        back = np.maximum(fails, due[:, 0]) + mend.rvs(plays, random_state=rng)
+        due = due[:, 1:]
+        down += np.minimum(back, t) - np.minimum(fails, t)
+        now = back
+    return down
+
+
+def with_a_plan(rng, life, mend, every: float, takes: float, t: float, plays):
+    """The times down by ``t`` of a unit replaced at an age, which takes a
+    while, or mended when it fails before; and how many replacements each
+    play began."""
+    now, down, tasks = np.zeros((3, plays))
+    while (now < t).any():
+        fails = life.rvs(plays, random_state=rng)
+        planned = fails >= every
+        stops = now + np.minimum(fails, every)
+        back = stops + np.where(
+            planned, takes, mend.rvs(plays, random_state=rng)
         )
-        if objective == "cvar":
-            tail, about = worst(down, level)
-            yield Answer(
-                said + "cvar",
-                design.estimate,
-                tail,
-                standard_error=max(about / math.sqrt(n), 1e-9 * horizon),
+        down += np.minimum(back, t) - np.minimum(stops, t)
+        tasks += planned & (stops < t)
+        now = back
+    return down, tasks
+
+
+@drawn("played one event at a time, by the guide's words; simulated")
+def sure_with_spares_or_a_plan(rng):
+    """The least to spend on spares held, or on replacing a unit that wears
+    more often, for a unit of any life."""
+    mean, level, n = a_mean(rng), float(rng.choice([0.8, 0.9])), 1_000
+    horizon, plays = mean * float(rng.uniform(1, 8)), 100_000
+    price, lost = float(rng.integers(1, 100)), float(rng.uniform(1, 9))
+    spares = rng.random() < 0.5
+    shape = float(rng.uniform(0.7, 4) if spares else rng.uniform(1.5, 5))
+    life = stats.weibull_min(shape, scale=mean)
+    mend = stats.gamma(2, scale=mean * 10 ** rng.uniform(-2.5, -1) / 2)
+    unit = {
+        "reliability": surv.Weibull.from_params([mean, shape]),
+        "repairability": surv.Gamma.from_params([2, 1 / mend.kwds["scale"]]),
+    }
+    options: dict = {}
+    every: Dict[Any, tuple] = {}
+    if spares:
+        wait = mean * float(rng.uniform(0.1, 1.5))
+        first, most = int(rng.integers(0, 2)), 3
+        options["spares"] = {
+            "a": {
+                "price": price,
+                "lead_time": wait,
+                "max": most,
+                "stock": first,
+            }
+        }
+        for more in range(most + 1):
+            down = with_a_shelf(
+                rng, life, mend, first + more, wait, horizon, plays
             )
-        elif down.within(0.0) < level - 5 * error:
-            yield Answer(
-                said + "estimate",
-                down.within(design.estimate),
-                level,
-                standard_error=error,
+            every[first + more] = more * price, Seen(down, horizon)
+
+        def of(design):
+            return design.spares["a"]
+
+    else:
+        takes = float(mean * 10 ** rng.uniform(-3, -2))
+        ways = [mean * by for by in (2.0, 1.0, 0.6, 0.3)]
+        unit["preventive"] = {
+            "interval": ways[0],
+            "cost": price,
+            "duration": surv.ExactEventTime.from_params([takes]),
+        }
+        options["intervals"] = {"a": ways[1:]}
+        now = None
+        for way in ways:
+            down, tasks = with_a_plan(
+                rng, life, mend, way, takes, horizon, plays
             )
+            now = tasks if now is None else now
+            more = price * (tasks.mean() - now.mean())
+            about = price * (tasks.std() + now.std())
+            every[way] = more, Seen(down, horizon), about * (way != ways[0])
+
+        def of(design):
+            return design.intervals["a"] or ways[0]
+
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": unit}, downtime_cost_rate=lost)
+    if rng.random() < 0.5:
+        options["measure"] = "cost"
+    kind = "spares" if spares else "a plan"
+    yield from kept_down(rng, rbd, kind, every, of, horizon, level, n, options)
+
+
+@drawn("the time down's distribution, every state followed, for each model")
+def sure_of_models_that_are_not(rng):
+    """The least to spend on copies of a unit whose life may be any of three
+    models."""
+    mean, level, n = a_mean(rng), float(rng.choice([0.8, 0.9])), 1_000
+    horizon = mean * float(rng.uniform(1, 2.5))
+    mended = 1 / (mean * float(10 ** rng.uniform(-1, -0.2)))
+    lives = 1 / (mean * np.exp(rng.uniform(-0.7, 0.7, 3)))
+    draws, price = 250, float(rng.integers(100, 1000))
+    every = {
+        copies: (
+            copies * price,
+            Either(
+                [
+                    TimeDown([(fails, mended)] * (copies + 1), any, horizon)
+                    for fails in lives
+                ],
+                draws,
+                n,
+            ),
+        )
+        for copies in range(3)
+    }
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": a_component(1 / mean, mended)})
+    options = {
+        "redundancy": {"a": price},
+        "max_units": {"a": 2},
+        "uncertainty": {
+            "a": {"reliability": [steady(fails).model() for fails in lives]}
+        },
+        "n_draws": draws,
+    }
+    yield from kept_down(
+        rng,
+        rbd,
+        "uncertain lives",
+        every,
+        lambda design: design.copies["a"],
+        horizon,
+        level,
+        n,
+        options,
+        worst_too=False,
+    )
 
 
 @drawn("a renewal equation, its step halved until two agree")
