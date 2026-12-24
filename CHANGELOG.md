@@ -1934,6 +1934,15 @@ release between minors that only adds (0.19.1).
 - A phased mission whose repairs are too quick for its Markov chain to be
   followed (time for more than a million of them in a phase) is refused, saying
   what to give instead. It went on for minutes.
+- **The counts and costs of a window for lives that many fail of in their first
+  moments, and small chances** (`cost_distribution`, `cost_by_window`,
+  `counts_by_window`). A failure was placed at the middle of its step, so those
+  came late, and each chance was a difference of larger ones. For a gamma life
+  of shape 0.15 the expected cost of a short window long after the start was
+  0.3% low (0.6724 for 0.6744), and a part of `Weibull(1000, 0.5)` replaced at
+  500 h had a chance of 2.6e-6 that nothing was done to it from 300 h to 800 h,
+  which cannot be. Each chance is now a sum of chances, right to a share of
+  itself down to 1e-12, and what cannot happen has the chance 0.
 
 ## [0.22] - 2026-12-23
 
