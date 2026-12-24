@@ -64,6 +64,10 @@ STEPS, MOST_STEPS = 32, 2**17
 _Pair = Tuple[np.ndarray, np.ndarray]
 
 
+#: A life that no unit comes to the end of: one that the age alone ends.
+NEVER = Time(np.zeros_like, np.zeros(0), np.ones_like)
+
+
 class Replacements(NamedTuple):
     """What a component's replacements follow: its life, its repair time and
     its maintenance time (None for maintenance in no time), its replacement

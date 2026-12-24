@@ -80,6 +80,7 @@ from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import _on_dates, _renewals, _requirements, _tied_chain
 from repyability.rbd._common import (
     _cdf,
+    _fixed_length,
     _fleet,
     _fractions,
     _horizon,
@@ -108,7 +109,7 @@ from repyability.rbd._on_dates import (
     shares,
     takes_time,
 )
-from repyability.rbd._renewals import Replacements
+from repyability.rbd._renewals import NEVER, Replacements
 from repyability.rbd.results import (
     SparesDemand,
     SparesStock,
@@ -207,7 +208,7 @@ def count(model, end: float) -> np.ndarray:
         return _failures(model, "new", end)
     if isinstance(model, Tested):
         return _found_by(model, end)
-    if not takes_time(model):
+    if not takes_time(model) and model.life is not NEVER:
         from repyability.maintenance._window_cost import used_by
 
         age = isinstance(model, Replacements)
@@ -577,14 +578,15 @@ def _replacements(rbd, node, long_run: bool = False):
     mean_cycle = up + down
     if long_run and not (0.0 < mean_cycle < math.inf):
         raise _no_long_run(node)
-    return Replacements(
-        time_of(life),
-        time_of(repair),
-        None if maintenance is None else time_of(maintenance),
-        age,
-        mean_cycle,
-        component,
-    )
+    lasts, work = time_of(life), time_of(repair)
+    kept = None if maintenance is None else time_of(maintenance)
+    length = _fixed_length(life)
+    if length is not None and length <= age:
+        # A life that is always as long is an age that every unit is replaced
+        # at, and is on the grid: so one that ends just as the time counted to
+        # does is outside it.
+        age, lasts, kept = length, NEVER, work
+    return Replacements(lasts, work, kept, age, mean_cycle, component)
 
 
 def _tested_replacements(rbd, node, simulate: str, long_run: bool) -> "Tested":

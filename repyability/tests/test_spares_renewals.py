@@ -222,3 +222,28 @@ def test_an_order_that_comes_at_once():
     )
     stock = rbd.spares_stock(0.0, fill_rate=0.9)["c"]
     assert (stock.stock, stock.fill_rate) == (1, 1.0)
+
+
+@pytest.mark.parametrize("life", [1.0, 0.1, 1 / 3, 7.3, 24.0, 1e5 / 7])
+def test_a_life_that_ends_just_as_the_time_does_is_outside_it(life):
+    """A unit that always lasts as long: its seventh failure is no part of
+    seven lives, in any unit of time, nor of those and the six repairs
+    between; and from any other time, seven lives hold seven."""
+
+    def surely(chances):
+        found = int(np.argmax(chances))
+        rest = np.delete(chances, found)
+        assert chances[found] == pytest.approx(1.0, abs=1e-14)
+        assert rest.max(initial=0.0) < 1e-14
+        return found
+
+    for repair, end in (("instant", 7.0), (fixed(life / 4), 8.5)):
+        spec = {"reliability": fixed(life), "repairability": repair}
+        rbd = RepairableRBD([("s", "c"), ("c", "t")], {"c": spec})
+        assert surely(rbd.spares_demand(end * life)["c"].probabilities) == 6
+        runs = rbd.spares_demand(
+            end * life, method="simulate", mc_samples=2, seed=1
+        )
+        assert runs["c"].mean == 6.0
+    used, found = _renewals.in_a_lead_time(unit(fixed(life)), 7 * life)
+    assert (surely(used), surely(found)) == (7, 6)
