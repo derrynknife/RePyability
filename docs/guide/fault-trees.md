@@ -118,11 +118,11 @@ exact:
   of them has occurred, given the top event.
 
 A large tree has more cut sets than anyone reads, and often more than can be
-listed. `count=` keeps the most likely, and `max_order=` lists those of at most
-so many events (a cut set's *order*), here and in `minimal_cut_sets`. The
-larger ones are dropped while they are being put together, so the small ones
-come at once from a tree whose cut sets cannot all be listed, as here, with a
-million million and one:
+listed. `count=` keeps the most likely, once all of them have been listed.
+`max_order=` lists those of at most so many events (a cut set's *order*), here
+and in `minimal_cut_sets`. The larger ones are then dropped while they are being
+put together, so the small ones come at once from a tree whose cut sets cannot
+all be listed, as here, with a million million and one:
 
 ```python
 trains = [f"train {i}" for i in range(12)]
@@ -200,12 +200,12 @@ integrated).
 
 ## Common causes
 
-Redundant pumps of one design, in one room, also fail together: from one
-flood, one bad batch of seals, one maintenance error. `ccf_groups` (#184)
-declares such groups over basic events, with the
-[common-cause models](common-cause.md) a block diagram takes: a
-`BetaFactor` or `MGL` model splits each member's probability into the part
-that is its own and the shared causes that fail several members at once.
+Redundant pumps of one design, in one room, also fail together: from one flood,
+one bad batch of seals, one maintenance error. `ccf_groups` declares such
+groups over basic events, with the [common-cause models](common-cause.md) a
+block diagram takes: a `BetaFactor` or `MGL` model splits each member's
+probability into the part that is its own and the shared causes that fail
+several members at once.
 
 ```python
 from repyability import BetaFactor, CCFGroup
@@ -248,9 +248,9 @@ members, as the [models](common-cause.md#what-each-model-assigns) assign.
   `basis="rate"` splits the failure rate over a lifetime
   ([Over a lifetime](common-cause.md#over-a-lifetime)).
 - **Conversions keep them**: `to_rbd()` passes the groups to the diagram
-  and `from_rbd` takes the diagram's, refusing a group with a member that
-  cannot affect the system (it is no event of the tree, but the group's
-  shocks would still strike it) and dropping one whose members none can.
+  and `from_rbd` takes the diagram's, but for a group none of whose members
+  can affect the system. Where only some of them can, the others stay in the
+  tree as events, for the group's shared causes to strike.
 
 ## Importance measures
 
@@ -342,10 +342,12 @@ band.interval(0.9)                  # (2.6e-05, 0.00083)
   move the mean: give the event a distribution that stays within 0 and 1,
   `surv.Beta.from_params([a, b])` of the same mean.
 
-What the tree carries is what every `*_uncertainty` method draws from unless
-it is given another; it is saved with the tree and
-[written to Open-PSA](#exporting-to-open-psa), and `with_levers` keeps it but
-for the events it moves. A data table becomes both in two lines:
+What the tree carries is what every `*_uncertainty` method draws from unless it
+is given another; it is saved with the tree and [written to
+Open-PSA](#exporting-to-open-psa) (a distribution of surpyval's, as
+`error_factor` gives, is; one of SciPy's can be drawn from, but not saved), and
+`with_levers` keeps it but for the events it moves. A data table becomes both
+in two lines:
 
 ```python
 table = {"valve": (3e-4, 3), "switch": (1e-3, 10)}      # mean, error factor
@@ -903,12 +905,14 @@ powered.minimal_cut_sets()
 ```
 
 A tree with PAND, SPARE or SEQ gates gives the probability of its top event
-over time (`top_event_probability`, `ff`, `sf`) and of every gate
-(`gate_probabilities`), and simulated times to the top event (`random`); its
-other analyses (cut sequences, importance, the mean time to
-the top event, the conversion to a block diagram) are not available yet,
-and refuse, saying so. NOT gates and dynamic gates in one tree, and
-common-cause groups with dynamic gates, are refused.
+over time (`top_event_probability`, `ff`, `sf`, and `tornado` with each
+parameter moved) and of every gate (`gate_probabilities`), and simulated times
+to the top event (`random`, and `compare` for the difference of two trees' mean
+times, with `quantity="mean"` and `method="simulate"`); its other analyses (cut
+sequences, importance, the mean time to the top event, the conversion to a
+block diagram) are not available yet, and refuse, saying so. NOT gates and
+dynamic gates in one tree, and common-cause groups with dynamic gates, are
+refused.
 
 ## Dynamic gates over repaired events
 
@@ -987,7 +991,7 @@ each 2050. An AND gate would give 5.739e-05, the failures in the wrong
 order among them.
 
 **How it is worked out.** With exponential lives and repairs (or instant
-ones), and fixed probabilities beside them, the values are exact: the
+ones), and fixed probabilities beside them, nothing is simulated: the
 events under the smallest independent part of the tree with a dynamic gate
 are followed together, as a Markov chain of which are down, in what order,
 and which unit each SPARE gate runs on. The static gates above take that
@@ -1167,14 +1171,14 @@ reads.
 ## The model and its limits
 
 - **Gates.** OR, AND, VOTE, NOT and [level
-  gates](#components-that-wear-before-they-fail), exactly; PAND, SPARE and SEQ over
-  time, integrated where each is an independent module and simulated
-  otherwise; FDEP as its static equivalent. Spares shared between SPARE
-  gates are simulated. Over [repaired
-  events](#dynamic-gates-over-repaired-events) they come and go, exactly for
-  exponential lives and repairs and simulated for others. An event shared
-  with a SEQ gate, and a SPARE's spare or a SEQ's member forced by an FDEP,
-  are not supported.
+  gates](#components-that-wear-before-they-fail), exactly; PAND, SPARE and SEQ
+  over time, integrated where each is an independent module and simulated
+  otherwise; FDEP as its static equivalent. Spares shared between SPARE gates
+  are simulated. Over [repaired events](#dynamic-gates-over-repaired-events)
+  they come and go, exactly for exponential lives and repairs and simulated for
+  others. A member of a SEQ gate that is also in another SEQ gate or a SPARE's
+  spare, and a SPARE's spare or a SEQ's member forced by an FDEP, are not
+  supported.
 - **Independent basic events,** but for the events they share, their
   [common causes](#common-causes) and the [repair crews](#repair-crews) they
   wait for.
