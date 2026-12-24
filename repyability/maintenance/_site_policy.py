@@ -2014,4 +2014,46 @@ def on_dates(
     return grid, window, age
 
 
+def on_a_forecast(calendar, usage, seconds, ends, age: float):
+    """The policy given to a forecast on ``usage``, and the part's age, as
+    the counts by window take them: a ``ShutdownPolicy`` on its own grid,
+    where its clock is the forecast's (``seconds`` since the forecast's
+    start, ``ends`` on the part's clock), and its part's age where none is
+    given. Anything else passes through."""
+    if not isinstance(calendar, ShutdownPolicy):
+        return calendar, age
+    layout = calendar._layout
+    if layout.now is not None:
+        start = usage._origin + timedelta(seconds=usage._start_s)
+        moments = [
+            layout.clock.wall(
+                usage._clock.local_naive(start + timedelta(seconds=float(s)))
+            )
+            for s in np.append(0.0, seconds)
+        ]
+        apart = np.abs(layout.model_at(moments) - np.append(0.0, ends))
+        if apart.max() > 1e-6 * max(1.0, float(ends[-1])):
+            raise ValueError(
+                f"The policy's stops are timed from {layout.now}, on "
+                + ("its plan" if layout.plan is not None else "calendar time")
+                + f", and the forecast's from {usage.start:%Y-%m-%d} on its "
+                "own: work the policy out with now= the forecast's start and "
+                "plan= its duty plan (optimal_opportunity_policy), or "
+                "forecast from the policy's day on its plan."
+            )
+    grid, _, age = on_dates(
+        calendar,
+        None,
+        [float(ends[-1])],
+        None,
+        age,
+        site=None,
+        plan=None,
+        now=None,
+        readings=None,
+        many=True,
+    )
+    return grid, age
+
+
 _ONE_DAY = timedelta(days=1)

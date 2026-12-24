@@ -585,8 +585,12 @@ def failures_by_period(
     every, resets, since_renewal, calendar : optional
         A replacement policy, as
         [`NonRepairable.cost_by_window`][repyability.NonRepairable.cost_by_window]
-        takes it, in ``unit``; by default run to failure. A ``calendar``'s
-        times count from the forecast's start
+        takes it, in ``unit``; by default run to failure. A ``calendar``
+        is the policy of
+        [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy],
+        for stops in model time, whose times count from the forecast's
+        start, or on real dates, worked out from the forecast's day and
+        plan (its part's age is then the policy's where ``age`` is 0)
         ([`Opportunity.from_recurrence`][repyability.Opportunity.from_recurrence]
         lays dated shuts there).
     discount : float, optional
@@ -772,6 +776,7 @@ def failures_by_period(
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
     operating = np.diff(ends, prepend=0.0)
     n = len(ends)
+    from repyability.maintenance._site_policy import on_a_forecast
     from repyability.maintenance._window_cost import (
         _check_part,
         _plan,
@@ -785,6 +790,7 @@ def failures_by_period(
     timed = None
     if does is None and (every is not None or calendar is not None):
         _check_part(part)
+        calendar, age = on_a_forecast(calendar, usage, seconds, ends, age)
         timed = _plan(part, every, resets, age, since_renewal, calendar)
 
     def counted(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
