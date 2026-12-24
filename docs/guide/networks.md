@@ -294,10 +294,11 @@ standby.mean_unavailability()        # -> 1.8541e-05   0.02 times the line's
   mean time to its first loss: not `sf`'s, since an element can fail and
   be repaired while the others keep the terminals joined. They are worked
   out for elements in series, and otherwise from the Markov chain of the
-  elements' states, which takes lives and repairs that are not exponential
-  as phases. With more than a few of those the chain is too large, as for
-  the grid above, and they refuse: `method="simulate"` then reads each
-  simulated history's first loss. Both need every element repaired.
+  elements' states, with lives and repairs that are not exponential
+  followed over time: some ten seconds for the network above. What there is
+  to follow grows with each element, and where it is too much they refuse:
+  `method="simulate"` then reads each simulated history's first loss. Both
+  need every element repaired.
 - **Levers.** `levers()` lists the parameters of the elements' specs (their
   lives', repairs' and tests', named as a diagram's component's:
   `"reliability.failure_rate"`, ...), and `with_levers` sets them.

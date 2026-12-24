@@ -4495,16 +4495,18 @@ class RepairableRBD(RBD):
           the system is down for that instant;
         - **any other lives and repairs** (Weibull, gamma, lognormal, a
           fitted model: anything with a distribution function), in the
-          same chain, each followed as phases: a mixture of Erlangs on a
-          grid of ages, which converges to the time itself as the grid is
-          refined. It is made finer, and the values extrapolated, until
-          they agree to ``rtol``; an Erlang time (a gamma of whole shape)
-          has phases of its own and is exact. Times within a factor of 2
-          of each other share their chains. Each series factor of the
-          structure is chained alone, so what limits it is the largest
-          redundant part: two units that are not exponential, as a rule
-          (a few more over a short time), since the chain's states are
-          the product of its units' phases.
+          same chain, how far each has gone followed over time: a life
+          under way at the start by its own distribution, and every later
+          life and repair as a sum of a few exponentials. They are followed
+          closer and closer until two levels in a row agree to ``rtol``,
+          so a probability of failing of 1e-12 keeps its digits. A gamma
+          of whole shape (an Erlang) is a row of exponential times, and is
+          exact where every other life and repair is too. Each redundant
+          part of the structure is followed alone, so what limits it is the
+          largest: four alike units, or three different ones, each with a
+          repair of its own, take seconds. The guide's
+          [table](../guide/repairable.md#reliability-until-the-first-failure-exact)
+          has more.
 
         Common-cause groups and standby groups (load-sharing groups and
         blocks of identical units too) of units with exponential lives
@@ -4521,12 +4523,10 @@ class RepairableRBD(RBD):
         given for it couple it.
 
         Everything else (scheduled maintenance and tests of hidden
-        failures, whose fixed intervals no chain's phases follow; a
-        redundant part with units that may be dead on arrival;
+        failures; a redundant part with units that may be dead on arrival;
         common-cause or standby groups of units that are not exponential;
-        a coupled sub-system; a
-        chain of phases too large or that does not settle to ``rtol``)
-        refuses and points to
+        a coupled sub-system; a redundant part of too many states, or whose
+        levels do not agree to ``rtol``) refuses and points to
         ``method="simulate"``, which reads the first failures off
         [`simulate_timelines`][repyability.RepairableRBD.simulate_timelines]:
         the share of simulations with no failure by each time; and to
@@ -4561,12 +4561,10 @@ class RepairableRBD(RBD):
             With ``method="simulate"`` only: the engine, as for
             ``simulate_timelines``.
         rtol : float, optional
-            Where lives or repairs are followed as phases: the accuracy
-            of each value, as a share of the probability of failing by
-            then or of not failing, whichever is less, by default
-            ``1e-3`` (for a probability of failing under a thousandth of
-            the largest asked for, as a share of that thousandth). The
-            other routes are exact.
+            Where lives or repairs are not exponential and are followed over
+            time: how closely two levels agree on each value, as a share of
+            the probability of failing by then or of not failing, whichever
+            is less, by default ``1e-3``. The other routes are exact.
 
         Returns
         -------
@@ -4636,9 +4634,8 @@ class RepairableRBD(RBD):
         [`first_failure_sf`][repyability.RepairableRBD.first_failure_sf],
         which has the routes: exact for a series structure and for
         exponential lives and repairs (one linear solve over the Markov
-        chain's up states), the same solve with other lives and repairs
-        followed as phases (to ``rtol``; where the structure has several
-        series factors, the area under their product), and
+        chain's up states), followed over time to its end with other lives
+        and repairs (to ``rtol``), and
         ``method="simulate"`` for the rest, with
         [`mean_time_to_first_failure_bound`][repyability.RepairableRBD.mean_time_to_first_failure_bound]
         a lower bound without simulating.
@@ -4669,8 +4666,9 @@ class RepairableRBD(RBD):
             The confidence level of the simulated estimate's interval.
 
         rtol : float, optional
-            Where lives or repairs are followed as phases: the relative
-            accuracy of the mean, by default ``1e-3``.
+            Where lives or repairs are not exponential and are followed over
+            time: how closely two levels agree on the mean, as a share of
+            it, by default ``1e-3``.
 
         Returns
         -------

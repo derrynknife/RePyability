@@ -1373,6 +1373,18 @@ def test_the_readme_says_what_is_simulated():
             }
         },
     )
+    # Six units that wear, each in its own way, side by side.
+    crowd = RepairableRBD(
+        [("s", unit) for unit in "abcdef"]
+        + [(unit, "t") for unit in "abcdef"],
+        {
+            unit: {
+                "reliability": W([100.0 + i, 2.0]),
+                "repairability": W([10.0 + i, 2.0]),
+            }
+            for i, unit in enumerate("abcdef")
+        },
+    )
     claims = {
         "Sampled lifetimes or histories, and distributions or percentiles "
         "of an outcome over a window": [
@@ -1389,11 +1401,11 @@ def test_the_readme_says_what_is_simulated():
         "or standby groups of units that are not exponential, or with too "
         "many lives and repairs that are not exponential in one redundant "
         "part": [
-            (repairable[name], analysis, route)
-            for name in (
-                "maintained",
-                "inspected",
-                "instrument air",
+            (rbd, analysis, route)
+            for rbd in (
+                repairable["maintained"],
+                repairable["inspected"],
+                crowd,
             )
             for analysis, route in (
                 ("first_failure_sf", "refused"),
@@ -1409,9 +1421,8 @@ def test_the_readme_says_what_is_simulated():
                 "common cause, revealed",
                 "standby group",
                 "fitted life",
-                # Four units that wear: refused once asked for at a time
-                # their chain is too large for (its route may refuse).
                 "koon",
+                "instrument air",
             )
             for analysis in ("first_failure_sf", "mean_time_to_first_failure")
         ],

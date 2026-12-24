@@ -1,7 +1,8 @@
 """Systems given by their states and the rates between them, against the
-matrix exponential in 150 digits, closed forms and published examples; and
+matrix exponential in 150 digits, closed forms and published examples;
 diagrams whose components need others to work, against the states of their
-parts followed one by one."""
+parts followed one by one; and how long until systems of units of any lives
+and repairs first fail."""
 
 import math
 from dataclasses import dataclass, field, replace
@@ -9,11 +10,13 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import surpyval as surv
+from scipy import special
 
 from repyability import (
     Cascade,
     FunctionalDependency,
     MarkovModel,
+    NodeState,
     NonRepairableRBD,
     PerfectReliability,
     RepairableRBD,
@@ -22,7 +25,13 @@ from repyability.tests.accuracy import diagrams, tied, unrepaired
 from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import estimated
-from repyability.tests.accuracy.standard import Answer, drawn, often, problem
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    often,
+    problem,
+    within,
+)
 from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = "the matrix exponential, and linear equations solved, in 150 digits"
@@ -1024,3 +1033,296 @@ def a_memory_and_its_interfaces():
     )
     yield Answer("NonRepairableRBD.ff", lambda: rbd.ff(100.0), fails)
     yield Answer("NonRepairableRBD.sf", lambda: rbd.sf(100.0), 1 - fails)
+
+
+# How long until systems of units of any lives and repairs first fail.
+
+
+@drawn(BY_STATES + "; the diagram is not told that they have stages")
+def first_failure_of_lives_with_stages_unsaid(rng):
+    """Those systems, their parts' lives and repairs of one to three stages
+    each given as a mixture of two that are the same, which says nothing of
+    the stages: how long until the system first fails, from new or with a
+    part down."""
+    states = math.inf
+    while states > 400:  # Few enough for the chain of them all.
+        plant = tied.draw(rng)
+        if rng.random() < 0.5:
+            plant = tied.loaded(plant, rng)
+        plant = tied.generalised(plant, rng)
+        parts = {
+            name: replace(part, dead=0.0) for name, part in plant.parts.items()
+        }
+        plant = replace(plant, parts=parts)
+        states = math.prod(p.stages + p.mending for p in parts.values())
+
+    def unsaid(rate, stages):
+        return surv.MixtureModel.from_params(
+            surv.Gamma, [[stages, rate]] * 2, [0.5, 0.5]
+        )
+
+    # (One that may never fail has none that are found as it is.)
+    specs: Dict[Any, dict] = {name: {} for name in parts}
+    for name, part in parts.items():
+        if not part.sound:
+            specs[name]["reliability"] = unsaid(part.fails, part.stages)
+        if part.mends < math.inf:
+            specs[name]["repairability"] = unsaid(part.mends, part.mending)
+    rbd = plant.rbd(specs)
+    slow = [n for n in plant.names if parts[n].mends < math.inf]
+    down = tuple(slow[: rng.integers(0, 2)])
+    longest = max(part.stages / part.fails for part in parts.values())
+    step = longest / 1000
+    times = drawn_times(rng, 100 * longest, step)
+    first = plant.until_failure(down).follow(times, step)
+    given = {"state": tied.state(down)}
+    t = np.asarray(times) * step
+    yield Answer(
+        "RepairableRBD.first_failure_sf",
+        lambda: rbd.first_failure_sf(t, **given),
+        first.probability(lambda state: state is not None),
+    )
+    yield Answer(
+        "RepairableRBD.first_failure_sf failed",
+        lambda: 1.0 - rbd.first_failure_sf(t, **given),
+        first.probability(lambda state: state is None),
+    )
+    if not any(part.sound for part in parts.values()):
+        yield Answer(
+            "RepairableRBD.mean_time_to_first_failure",
+            lambda: rbd.mean_time_to_first_failure(**given),
+            plant.mean_until_failure(down),
+        )
+
+
+@dataclass(frozen=True)
+class Fixed:
+    """A repair that takes as ``long`` each time."""
+
+    long: float
+
+    def model(self):
+        return surv.ExactEventTime.from_params([self.long])
+
+    def aged(self, age: float) -> "Fixed":
+        return Fixed(self.long - age)
+
+
+def a_repair(rng, mean: float):
+    """A repair of the ``mean``, of any spread in the range."""
+    spread = within(rng, "spread of a repair or a task")
+    if spread == 0.0:
+        return Fixed(mean)
+    if spread < 0.1:
+        return unrepaired.Life("gamma", (spread**-2, spread**-2 / mean))
+    return unrepaired.a_life(rng, mean, plain=True)
+
+
+@dataclass(frozen=True)
+class BesideOneAtRandom:
+    """Two units, either of which is enough, each repaired on its own: one
+    of any ``life`` and any ``repair``, and one that ``fails`` and ``mends``
+    at constant rates. So whenever the first is back while the other is up,
+    all is as when both were new; and the transforms of the times until
+    then, and until both are down, give those of the first failure. At the
+    start the other is up, and the first has run (or been in repair, if
+    ``mending``) for so long as ``begun``."""
+
+    life: unrepaired.Life
+    repair: Any
+    fails: float
+    mends: float
+    begun: float = 0.0
+    mending: bool = False
+
+    def _over(self, time, what, marks):
+        """The mean of ``what`` (a row for each of an array of times) over a
+        life or a repair."""
+        if isinstance(time, Fixed):
+            return what(np.array([time.long]))[0]
+        ends = unrepaired.pieces(time)
+        marks = [x for x in (*marks, time.mean) if x < ends[-1]]
+        return unrepaired.area(
+            lambda x: (time.density(x) * what(x).T).T, [*ends, *marks], True
+        )
+
+    def _mended(self, s, repair, marks) -> tuple:
+        """From a ``repair`` of the first with the other up, transforms at
+        each ``s``: of the density of both being down, of that of all being
+        as new, and of the chance that neither has come."""
+        rate = s + self.fails
+        busy = self._over(
+            repair, lambda y: -np.expm1(-np.multiply.outer(y, rate)), marks
+        )
+        return busy * self.fails / rate, 1.0 - busy, busy / rate
+
+    def _failed(self, s, life, marks) -> tuple:
+        """The same from both up, with a ``life`` left to the first."""
+        both = self.fails + self.mends
+
+        def ends(x):
+            x = x[:, None]
+            down = -np.expm1(-both * x) * self.fails / both
+            on = np.exp(-s * x)
+            spent = -np.expm1(-s * x) / s
+            return np.stack([on * down, on * (1.0 - down), spent], axis=1)
+
+        down, up, spent = self._over(life, ends, marks)
+        lost, back, busy = self._mended(s, self.repair, marks)
+        spent = spent + life.never / s
+        return down + up * lost, up * back, spent + up * busy
+
+    def _started(self, s, marks) -> tuple:
+        if self.mending:
+            return self._mended(s, self.repair.aged(self.begun), marks)
+        life = self.life.aged(self.begun) if self.begun else self.life
+        return self._failed(s, life, marks)
+
+    def chances(self, t: float, count: int = 64) -> np.ndarray:
+        """The chances that both have been down by ``t`` and that they have
+        not: their transforms summed back over so many terms (``count``),
+        each to within 2e-8 of what it is at three times as long and, by its
+        rounding, some 1e-12."""
+        k, digits = np.arange(count), 18.0
+        s = (digits + 2j * math.pi * k) / (2.0 * t)
+        marks = t * np.linspace(0.0, 3.0, 13)
+        ends, _, lasts = self._failed(s, self.life, marks)
+        first, again, before = self._started(s, marks)
+        new = np.array([ends / s, lasts]) / (ends + s * lasts)
+        terms = np.real(np.array([first / s, before]) + again * new)
+        terms[:, 0] /= 2.0
+        # Euler's: a mean of the last partial sums.
+        sums = np.cumsum(terms * (-1.0) ** k, axis=1)[:, -16:]
+        shares = [math.comb(15, j) / 2.0**15 for j in range(16)]
+        return math.exp(digits / 2.0) / t * (sums @ shares)
+
+    def mean(self) -> float:
+        """The mean time until both are first down."""
+        if self.life.never:
+            return math.inf
+        s = np.array([1e-30 * self.fails])
+        ends, _, lasts = self._failed(s, self.life, ())
+        _, again, before = self._started(s, ())
+        return float((before + again * lasts / ends)[0])
+
+    def rbd(self) -> RepairableRBD:
+        constant = surv.Exponential.from_params
+        return RepairableRBD(
+            [("in", "a"), ("in", "b"), ("a", "out"), ("b", "out")],
+            {
+                "a": {
+                    "reliability": self.life.model(),
+                    "repairability": self.repair.model(),
+                },
+                "b": {
+                    "reliability": constant([self.fails]),
+                    "repairability": constant([self.mends]),
+                },
+            },
+        )
+
+    def state(self) -> Dict[str, NodeState]:
+        if self.mending:
+            return {"a": NodeState(alive=False, down_for=self.begun)}
+        return {"a": NodeState(age=self.begun)}
+
+
+@drawn(
+    "the transforms of the times between two instants at which all is as "
+    "new, each an integral, summed back by Euler's method (J. Abate and W. "
+    "Whitt, ORSA Journal on Computing 7(1), 1995, 36-43)"
+)
+def first_failure_beside_one_at_random(rng):
+    """Two units, either of which is enough, one of any life and any repair
+    and one that fails and is mended at random, from new, or with the first
+    of an age or in a repair: how long until both are down."""
+    share = "mean repair or task, as a share of the mean life"
+    life = replace(unrepaired.a_life(rng), at_once=0.0)
+    repair = a_repair(rng, life.mean * within(rng, share))
+    fails = 1.0 / (life.mean * 10.0 ** rng.uniform(-1.0, 1.0))
+    pair = BesideOneAtRandom(life, repair, fails, fails / within(rng, share))
+    if rng.random() < 0.3:
+        pair = replace(pair, begun=life.mean * rng.uniform(0.0, 1.5))
+    elif rng.random() < 0.3:
+        long = repair.long if isinstance(repair, Fixed) else repair.mean
+        pair = replace(pair, begun=long * rng.uniform(), mending=True)
+    rbd, state = pair.rbd(), pair.state()
+    longest = max(life.mean, 1.0 / fails)
+    off, size = math.inf, np.ones(2)
+    while np.any(off > 1e-4 * size):
+        # (The sums tell too little just past the end of a guaranteed life or
+        # of a fixed repair, where fewer of them give another answer.)
+        (t,) = unrepaired.drawn_times(rng, longest, 1, 1e-3, 100.0)
+        right = pair.chances(t)
+        off = np.abs(pair.chances(t, 48) - right)
+        # They do not tell less than some 1e-12.
+        size = np.maximum(right, 1e-8)
+
+    def given():
+        lasts = rbd.first_failure_sf(t, state=state)
+        return [1.0 - lasts, lasts]
+
+    yield Answer("RepairableRBD.first_failure_sf", given, right, size=size)
+    yield Answer(
+        "RepairableRBD.mean_time_to_first_failure",
+        lambda: rbd.mean_time_to_first_failure(state=state),
+        pair.mean(),
+    )
+
+
+@problem("closed form")
+def first_failure_of_two_alike():
+    """Two alike units that fail at random at a rate ``r`` each, either of
+    which is enough, and repairs of any kind, each unit with a crew of its
+    own. Both are up for ``1 / (2 r)`` on average, and then the other fails
+    within the repair, or else both are up again: ``1 / r + 1 / (2 r (1 -
+    E[exp(-r Y)]))`` until both are down, with repairs of a length ``Y``."""
+    for r in (1e-3, 1e-6):
+        for repair, lasts in (
+            # E[exp(-r Y)] of a fixed repair, and of two Gamma ones.
+            (surv.ExactEventTime.from_params([8.0]), math.exp(-8.0 * r)),
+            (surv.Gamma.from_params([0.5, 0.05]), (1.0 + r / 0.05) ** -0.5),
+            (surv.Gamma.from_params([30.5, 2.0]), (1.0 + r / 2.0) ** -30.5),
+        ):
+            unit = {
+                "reliability": surv.Exponential.from_params([r]),
+                "repairability": repair,
+            }
+            rbd = RepairableRBD(
+                [("in", "a"), ("in", "b"), ("a", "out"), ("b", "out")],
+                {"a": unit, "b": unit},
+            )
+            yield Answer(
+                "RepairableRBD.mean_time_to_first_failure",
+                rbd.mean_time_to_first_failure,
+                1.0 / r + 1.0 / (2.0 * r * (1.0 - lasts)),
+            )
+
+
+@problem("closed form")
+def first_failure_of_units_hardly_ever_repaired():
+    """Units whose repairs take a thousand million of their lives: a pair
+    has failed once both have, with the chance ``F_a F_b``; and a unit of a
+    Gamma life of shape ``k`` and rate ``g``, beside one that fails at a
+    rate ``r``, is outlived by it by ``(g / (g + r))^k / r`` on average."""
+    r, constant = 2e-3, surv.Exponential.from_params
+    t = np.array([1.0, 1000.0, 5000.0])
+    for k, g in ((0.12, 1e-4), (0.5, 1e-3), (3.3, 0.01), (90.5, 0.2)):
+        lives = {"a": surv.Gamma.from_params([k, g]), "b": constant([r])}
+        rbd = RepairableRBD(
+            [("in", "a"), ("in", "b"), ("a", "out"), ("b", "out")],
+            {
+                name: {"reliability": life, "repairability": constant([1e-12])}
+                for name, life in lives.items()
+            },
+        )
+        yield Answer(
+            "RepairableRBD.first_failure_sf failed",
+            lambda rbd=rbd: 1.0 - rbd.first_failure_sf(t),
+            special.gammainc(k, g * t) * -np.expm1(-r * t),
+        )
+        yield Answer(
+            "RepairableRBD.mean_time_to_first_failure",
+            rbd.mean_time_to_first_failure,
+            k / g + (g / (g + r)) ** k / r,
+        )

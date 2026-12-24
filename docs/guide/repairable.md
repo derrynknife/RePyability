@@ -772,7 +772,7 @@ takes: `"series"`, `"chain"` or `"phases"`):
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
 - **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A chain of up to 512 states (nine units, with a crew each) takes any rates and any time; a larger one is followed step by step, and refuses a time too long for its fastest rate. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
 
-- **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain, each followed as *phases*. A chain's states hold no clock, so a time that is not exponential is written as a run of exponential steps over a grid of ages, ending from each step with the chance the time ends in that stretch of ages (a mixture of Erlangs). As the grid is refined the phases' time converges to the time itself; the grid is made finer, and the values extrapolated, until they agree to `rtol`: by default 1e-3 of the probability of failing by each time, or of not failing by it, whichever is less (a probability of failing under a thousandth of the largest asked for is held to that thousandth's), and of the mean for `mean_time_to_first_failure`. Times within a factor of 2 of each other share their chains, so a few times near each other cost no more than one. A gamma life of whole shape (an Erlang) has phases of its own, and is exact.
+- **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain. A chain's states hold no clock, so how far each life and each repair under way has gone is followed beside them: one that a component has at the start by its own distribution, and each later one as a sum of a few exponentials that is as close to it as asked. They are followed closer and closer until two levels in a row agree to `rtol`: by default 1e-3 of each probability of failing by a time, or of not failing by it, whichever is less, and of the mean for `mean_time_to_first_failure`. All the times asked for are read from the same run. A gamma life of whole shape (an Erlang) is a chain's own already, and exact.
 
 ```python
 part = {
@@ -783,10 +783,24 @@ wear = RepairableRBD(
     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": part, "b": part}
 )
 wear.first_failure_sf([300.0, 1000.0, 2000.0])  # array([0.99927, 0.98477, 0.95649])
-wear.mean_time_to_first_failure()               # -> 35541
+wear.mean_time_to_first_failure()               # -> 35542
 ```
 
-Each series factor of the structure is chained on its own (the first failure of independent parts in series is the first of theirs), so what limits this route is the largest redundant part: the chain's states are the product of its units' phases, which is affordable for two units that are not exponential, and for a few more only over a short time. A chain too large, or values that do not settle to `rtol`, refuse, saying how far the values agreed (a looser `rtol` takes them); `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
+Each series factor of the structure is chained on its own (the first failure of independent parts in series is the first of theirs), and components that are alike are counted rather than told apart. So what limits this route is the largest redundant part, and how many of its components that are not exponential differ:
+
+| The redundant part | Time taken |
+|---|---|
+| Two units, alike or different | 1 s |
+| Three units, alike or different | 2 to 4 s |
+| Four units that are alike | 3 to 4 s |
+| Four different units | 7 to 21 s |
+| Three needed of five alike, or four of six | 5 to 12 s |
+| Two trains of six different components each, one in each train wearing out, the others exponential | 8 to 10 s |
+| Three trains of three different components each, one in each train wearing out, the others exponential | 16 to 23 s |
+
+Each unit here has a Weibull life and a lognormal repair of its own (the trains' repairs are exponential), and the times are one processor core's for three values of `first_failure_sf`, or for the mean. A coupling between the units (limited repair crews, dependencies) and lives of very wide spread take longer.
+
+A part too large refuses. So do values that do not settle to `rtol`, saying how far they agree (a looser `rtol` takes them); lives of so wide a spread that they would take minutes to follow; and a chance of lasting so tiny that it comes of a few lives far longer than the rest. `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
 
 Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain when their units have exponential lives and repairs, exactly: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state.
 
@@ -805,11 +819,11 @@ tied = RepairableRBD(     # the exponential pair above, a tenth of its failures 
 tied.mean_time_to_first_failure()   # -> 441.4 (650 without the common cause)
 ```
 
-A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (scheduled maintenance and tests, whose fixed intervals no chain's phases follow; a redundant part with units that may be dead on arrival; common-cause or standby groups of units that are not exponential; a coupled sub-system; a chain of phases too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
+A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place for these, its components each as `(node, component)`, so it takes the same route as the system drawn flat, unless something couples it (repair crews that jobs wait for, in it or beside it; common-cause, maintenance or shutdown groups in it) or it is given a state. Anything else (scheduled maintenance and tests; a redundant part with units that may be dead on arrival; common-cause or standby groups of units that are not exponential; a coupled sub-system; a redundant part too large) refuses and says why. `method="simulate"` then estimates it from simulated histories (the share with no failure by `t`; the mean needs a `t_simulation` and is a lower bound if some runs do not fail by then). Pass `state` to start from the plant as it is now, as `point_availability` does; a unit that is down is in a repair.
 
 ### Bounds where the exact values refuse
 
-Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large to follow as phases included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
+Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large for the exact values included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
 
 ```python
 part = {
