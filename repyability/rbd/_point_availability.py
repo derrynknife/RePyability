@@ -2363,6 +2363,22 @@ def last_test(
     return n, after
 
 
+def _tested_knots(
+    rate: float, first: float, interval: float, start: float, stop: float
+) -> np.ndarray:
+    """The tests in ``[start, stop]`` as ``last_test`` counts them (the first
+    at ``first`` and one every ``interval`` after it, and that before it),
+    and times between them no more than a quarter of ``1 / rate`` apart."""
+    pieces = max(1, int(np.ceil(4.0 * rate * interval)))
+    # (One more at each end: the divisions are rounded.)
+    lo = max(int(np.floor((start - first) / interval)) - 1, -1)
+    hi = int(np.floor((stop - first) / interval)) + 1
+    tests = chain_due(first, interval, np.arange(lo, hi + 1))
+    between = interval * (np.arange(pieces) / pieces)
+    times = (tests[:, None] + between[None, :]).ravel()
+    return times[(times >= start) & (times <= stop)]
+
+
 class _GridPart:
     """A curve's part on its grid, as ``_rates.differences`` takes a
     curve: its values (``at``), the times
@@ -5169,19 +5185,7 @@ class InspectionCurve:
         """The tests in ``[start, stop]``, and times between them close
         enough (``rate`` times the gap at most 1/4) for quadrature to be
         exact to rounding."""
-        pieces = max(1, int(np.ceil(4.0 * self.rate * self.interval)))
-        first = int(np.floor((start + self.phase) / self.interval))
-        last = int(np.floor((stop + self.phase) / self.interval))
-        times = (
-            self.interval
-            * (
-                np.arange(first, last + 1)[:, None]
-                + np.arange(pieces)[None, :] / pieces
-            )
-        ).ravel()
-        if self.phase:
-            times = times - self.phase
-        return times[(times >= start) & (times <= stop)]
+        return _tested_knots(self.rate, self.first, self.interval, start, stop)
 
 
 class PartialTestCurve:
@@ -5291,18 +5295,9 @@ class PartialTestCurve:
         """The tests in ``[start, stop]``, and times between them close
         enough (``rate`` times the gap at most 1/4) for quadrature to be
         exact to rounding (before the first test too)."""
-        pieces = max(1, int(np.ceil(4.0 * self.rate * self.interval)))
-        first = int(np.floor((start - self.offset) / self.interval))
-        last = int(np.floor((stop - self.offset) / self.interval))
-        times = (
-            self.offset
-            + self.interval
-            * (
-                np.arange(first, last + 1)[:, None]
-                + np.arange(pieces)[None, :] / pieces
-            )
-        ).ravel()
-        return times[(times >= start) & (times <= stop)]
+        return _tested_knots(
+            self.rate, self.offset, self.interval, start, stop
+        )
 
 
 class SteadyCurve:
