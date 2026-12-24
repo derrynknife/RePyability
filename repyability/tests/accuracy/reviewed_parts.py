@@ -1099,7 +1099,7 @@ def on_order_for_a_unit_down_at_times(rng):
     fails = many(rng, 0.1, 2) / every
     mends, swaps = (every * many(rng, 0.005, 0.2) for _ in range(2))
     lead = every * float(rng.uniform(0.2, 3.5))
-    most = 24  # (and the last stands for more)
+    most = 24  # (the last stands for so many or more, and is not asked for)
     # Up, being mended and being replaced, with each number used.
     states = np.array(
         [
@@ -1163,7 +1163,7 @@ def on_order_for_a_unit_down_at_times(rng):
         ("on_order", usual),
         ("on_order_at_demand", before / before.sum()),
     ):
-        at = np.flatnonzero(right > SEEN)
+        at = np.flatnonzero(right[:most] > SEEN)
 
         def given(name=name, at=at):
             those = np.asarray(getattr(ask(), name))
