@@ -440,6 +440,12 @@ def _percentile(values, probabilities, q: float) -> float:
     return float(values[min(k, len(values) - 1)])
 
 
+def _some(chances) -> float:
+    """The chance of one or more, from that of each number: a small one is
+    the sum of its own, not what is left of nearly 1."""
+    return float(np.sum(chances[1:]))
+
+
 def _count_chances(window) -> Dict[str, np.ndarray]:
     """The chance of each number, from 0, of a window's (a
     ``CostDistribution``'s) failures, of its planned replacements, and of
@@ -890,7 +896,7 @@ def failures_by_period(
             low[k], high[k] = (float(c) for c in w.percentiles)
             for key, value in _count_ranges(_count_chances(w)).items():
                 ranges[key][k] = value
-            in_period[k] = 1.0 - float(w.failure_probabilities[0])
+            in_period[k] = _some(w.failure_probabilities)
         total = {
             "expected_failures": float(whole.expected_failures),
             "expected_planned": float(whole.expected_planned),
@@ -949,7 +955,7 @@ def failures_by_period(
                     since_renewal=since_renewal,
                     calendar=calendar,
                 )
-                probability[i] = 1.0 - float(spread.failure_probabilities[0])
+                probability[i] = _some(spread.failure_probabilities)
         total["probability"] = float(probability[-1]) if n else 0.0
     if meter == "hours":
         notes.append(
