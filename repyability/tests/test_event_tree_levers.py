@@ -5,7 +5,6 @@ the levers listed, set, swung and compared."""
 
 import math
 
-import mpmath as mp
 import numpy as np
 import pytest
 import surpyval as surv
@@ -222,6 +221,7 @@ def test_a_rare_event_and_a_sure_one_keep_their_sensitivity(rate, t):
 
 
 def test_the_sensitivities_of_a_repaired_event_against_its_closed_form():
+    mp = pytest.importorskip("mpmath")
     lam, mu = 0.02, 0.5
     tree = EventTree(
         3.0,
@@ -258,6 +258,7 @@ def test_the_sensitivities_of_a_repaired_event_against_its_closed_form():
 
 
 def test_the_sensitivity_of_a_repaired_event_early_in_its_life():
+    mp = pytest.importorskip("mpmath")
     # A Weibull shape's: the probability of being down by t rises as
     # t ** beta, so its log moves by log(t / alpha) a unit of the shape,
     # which a large step does not follow. No second failure by t matters.
@@ -299,6 +300,7 @@ def test_a_life_with_a_median_of_about_one_unit_of_time(mu):
 def still_down(t, failing, lasting, ends):
     """The integral over the first failures before ``t``, ``failing(u)`` at
     ``u``, of ``lasting(s)`` at what has passed since."""
+    mp = pytest.importorskip("mpmath")
     return float(mp.quad(lambda s: failing(t - s) * lasting(s), [0, *ends, t]))
 
 
@@ -306,6 +308,7 @@ def test_a_slope_that_only_a_grid_gives_is_its_own_at_each_time():
     """A unit that wears out in thirty stages and is mended in minutes, down
     a while after its first failure. A rarer time asked with the others,
     whose slope the grid does not settle, leaves theirs alone."""
+    mp = pytest.importorskip("mpmath")
     stages, wear, mean = 30, 0.03, 0.15277508463367665
     unit = {
         "reliability": surv.Gamma.from_params([stages, wear]),
@@ -339,6 +342,7 @@ def test_a_small_chance_beside_far_larger_ones_keeps_its_slope():
     the chance of being down at 250 h is 6e-14. Asked for beside the chances
     up to 1,000 h it carries their rounding, a tenth of what 1% of the
     repair moves it by, so it is asked for again without them."""
+    mp = pytest.importorskip("mpmath")
     unit = {
         "reliability": surv.LogNormal.from_params([7.0, 0.2]),
         "repairability": surv.LogNormal.from_params([3.0, 1.0]),

@@ -12,7 +12,6 @@ import math
 from dataclasses import dataclass, replace
 from typing import Dict, Optional
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import stats
@@ -28,6 +27,7 @@ from repyability import (
 )
 from repyability.tests.accuracy import any_life
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import Answer, drawn, problem, within
 from repyability.tests.accuracy.unrepaired import a_life, area, pieces, when
 

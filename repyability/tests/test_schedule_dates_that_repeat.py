@@ -706,6 +706,7 @@ def test_a_year_of_first_mondays_is_not_always_52_weeks(to, a_year, rule):
 
 @pytest.mark.parametrize("seed", [20020, 20024])
 def test_quarterly_mondays_drawn(seed):
+    pytest.importorskip("mpmath")  # (accuracy.load() needs it)
     # Services that make a unit new on the first Monday of each quarter, a
     # year's cost and at a discount, against every state followed.
     for answer in load()["schedules.renewed_for_ever"].answers(seed):

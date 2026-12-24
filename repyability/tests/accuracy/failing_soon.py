@@ -1,0 +1,145 @@
+"""Units replaced at an age that often fail as soon as they are put in.
+
+Of a gamma life of a small shape many units fail at once, again and again,
+and those come to their age just after the ones on schedule do. The time that
+``n`` lives take together is a gamma one of ``n`` times the shape, so the
+units put in by any time are sums of its chances: over how many have failed
+and how many have been replaced, less the lives longer than the age. A
+repair and a replacement take a fixed time or none.
+
+``test_failing_soon.py`` holds it to a simulation written there.
+"""
+
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+import surpyval as surv
+from scipy.special import comb, gammainc, gammaincc, gammaln
+
+from repyability import RepairableRBD
+from repyability.tests.accuracy.standard import Answer, drawn
+
+HOW = "sums of gamma lives, by how many failed and were replaced"
+_X, _W = np.polynomial.legendre.leggauss(80)
+_X, _W = (1.0 + _X) / 2.0, _W / 2.0
+
+
+@dataclass(frozen=True)
+class FailingSoon:
+    """A gamma life of ``shape`` and ``rate``, new at 0 and replaced at
+    ``age``; a repair takes ``repair`` and a replacement ``replacing``."""
+
+    shape: float
+    rate: float
+    age: float
+    repair: float = 0.0
+    replacing: float = 0.0
+
+    def _uncut(self, turns: int, t: np.ndarray) -> np.ndarray:
+        """The units put in by ``t``, were none replaced, each of the
+        ``turns`` following the last at any one of its units."""
+        t = np.asarray(t, dtype=float)
+        out, n = (t >= 0.0).astype(float), 0
+        while True:
+            n += 1
+            left = np.maximum(t - n * self.repair, 0.0)
+            more = comb(n + turns - 1, n) * gammainc(
+                n * self.shape, self.rate * left
+            )
+            out += more
+            if n > 5 and np.all(more <= 1e-17):
+                return out
+
+    def _cut(self, turns: int, t: float) -> float:
+        """The same, with the lives longer than the age left out: up to one
+        of them ends by ``t``, before twice the age."""
+        out = float(self._uncut(turns, np.array(t)))
+        past = t - self.repair - self.age
+        if past > 0.0:
+            # (Closer and closer to where as many are put in at once.)
+            before = past * _X ** (1.0 / self.shape)
+            weight = _W * before / (self.shape * _X)
+            life = self.rate * (self.age + past - before)
+            dense = np.exp(
+                (self.shape - 1.0) * np.log(life) - life - gammaln(self.shape)
+            )
+            dense = dense * self.rate * self._uncut(turns + 1, before)
+            out -= turns * float(weight @ dense)
+        return out
+
+    def put_in(self, t: float) -> float:
+        """The units put in before ``t``, the first one too."""
+        assert t < 2.0 * self.age
+        reaches = float(gammaincc(self.shape, self.rate * self.age))
+        out, n = 0.0, 0
+        while t - n * (self.age + self.replacing) > 0.0:
+            left = t - n * (self.age + self.replacing)
+            out += reaches**n * self._cut(n + 1, left)
+            n += 1
+        return out
+
+    def replaced(self, t: float) -> float:
+        """The replacements before ``t``."""
+        if t <= self.age:
+            return 0.0
+        reaches = float(gammaincc(self.shape, self.rate * self.age))
+        return reaches * self.put_in(t - self.age)
+
+    def failed(self, t: float) -> float:
+        """The failures before ``t``: of those put in a repair later, all but
+        the first and those that followed a replacement."""
+        later = t + self.repair
+        return self.put_in(later) - 1.0 - self.replaced(later - self.replacing)
+
+    def diagram(self) -> RepairableRBD:
+        """It, as RePyability is given it."""
+
+        def lasting(time: float) -> Any:
+            if not time:
+                return "instant"
+            return surv.ExactEventTime.from_params([time])
+
+        life = surv.Gamma.from_params([self.shape, self.rate])
+        kept = {"interval": self.age, "duration": lasting(self.replacing)}
+        spec = {
+            "reliability": life,
+            "repairability": lasting(self.repair),
+            "preventive": kept,
+        }
+        return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+
+
+@drawn(HOW)
+def replaced_at_an_age(rng):
+    """The failures and the replacements just before, at and just after the
+    ages, where units often fail more than once within a step of them."""
+    age = float(rng.integers(500, 9000))
+    unit = FailingSoon(
+        shape=float(rng.uniform(0.2, 0.5)),
+        rate=float(10.0 ** rng.uniform(-2.5, 0.0)) / age,
+        age=age,
+        repair=float(rng.choice([0.0, 0.0, rng.uniform(1e-4, 0.01) * age])),
+        replacing=float(rng.choice([0.0, 0.0, rng.uniform(1e-4, 0.01) * age])),
+    )
+    each = age + unit.replacing
+    soon = np.array([-1e-9, 1e-7, 1e-5, 1e-3, *rng.uniform(0.0, 0.02, 2)])
+    if not unit.replacing:
+        # (What falls at a time is not before it.)
+        soon = np.append(soon, 0.0)
+    t = age + np.unique(soon) * age
+    t = np.concatenate([t, t + each])
+    given = unit.diagram().expected_events
+    before = t[t + unit.repair < 1.98 * age]
+    yield Answer(
+        "RepairableRBD.expected_events node_failures",
+        lambda: given(before).node_failures["a"],
+        np.array([unit.failed(x) for x in before]),
+    )
+    later = np.append(t[t > 1.5 * age], (t + each)[t > 1.5 * age])
+    later = later[later < 2.98 * age]
+    yield Answer(
+        "RepairableRBD.expected_events node_preventive",
+        lambda: given(later).node_preventive["a"],
+        np.array([unit.replaced(x) for x in later]),
+    )

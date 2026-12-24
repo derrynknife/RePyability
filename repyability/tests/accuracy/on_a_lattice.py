@@ -426,3 +426,30 @@ def put_in_late_and_guaranteed(rng):
     soon = np.append([0, 1, 2, 5], rng.integers(5, 200, 4))
     t = np.add.outer([lasts - since, 2 * lasts - since], soon).ravel()
     yield from compared(unit, np.unique(t).astype(float), 1.0)
+
+
+@drawn(HOW)
+def a_life_that_is_known(rng):
+    """A unit of a life that is over at one age, new, up at an age, or down
+    at first for a repair or for a task (that is next due once it has failed):
+    its values about when each of the first units fails, and is back."""
+    lasts = float(rng.integers(100, 1000))
+    unit = Kept(Exact(lasts), np.inf, Time(), Time())
+    while unit.repair == Time():
+        unit = replace(unit, repair=a_time(rng, int(rng.integers(5, 200))))
+    kind, since = str(rng.choice(["new", "up", "repair", "replacement"])), 0.0
+    if kind == "up":
+        since = float(rng.integers(1, int(lasts)))
+        unit = replace(unit, start=("up", since, np.inf))
+    elif kind != "new":
+        unit = replace(unit, start=(kind, float(rng.integers(0, 5))))
+    if kind == "replacement":
+        # (Never done but at 0: each fails before it is due.)
+        due = lasts + float(rng.integers(1, 500))
+        while unit.takes == Time():
+            takes = a_time(rng, int(rng.integers(10, 100)))
+            unit = replace(unit, at=due, takes=takes)
+    fails = np.arange(1, 4) * lasts - since
+    t = np.append(fails + 1, fails + rng.integers(5, 200, 3))
+    t = np.append(t, rng.integers(1, int(3.5 * lasts), 5))
+    yield from compared(unit, np.unique(t).astype(float), 1.0)

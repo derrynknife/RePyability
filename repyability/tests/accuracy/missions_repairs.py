@@ -12,7 +12,6 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Callable, Dict, FrozenSet, List, Optional, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
@@ -24,6 +23,7 @@ from repyability import (
     PhasedMission,
 )
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.repairable import a_time
 from repyability.tests.accuracy.standard import Answer, drawn, problem, within
 from repyability.tests.accuracy.systems import Stages

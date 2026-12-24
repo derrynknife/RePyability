@@ -444,6 +444,27 @@ def test_a_stage_far_shorter_than_its_neighbours(length):
     np.testing.assert_allclose(found, right, rtol=1e-5)
 
 
+def test_a_stage_that_may_never_end():
+    # Nine in ten come to the second stage, and stay in it for ever two times
+    # in ten: 0.18 are there, however many mean lives later.
+    a, ends, stays = 1e-3, 0.9, 0.2
+    first = Exponential.from_params([a], lfp_p=ends)
+    second = Exponential.from_params([a], lfp_p=1.0 - stays)
+    node = DegradingNode([(2, first), (1, second)])
+    t = np.array([1.0, 1000.0, 2e4, 7e4, 1e5, 1e6])
+    gone = np.exp(-a * t)
+    comes = ends * -np.expm1(-a * t)
+    right = np.array(
+        [
+            1.0 - ends + ends * gone,
+            stays * comes + ends * (1.0 - stays) * a * t * gone,
+        ]
+    )
+    found = node.stage_probabilities(t)
+    np.testing.assert_allclose(found, right, rtol=1e-6)
+    np.testing.assert_allclose(found.sum(axis=0), node.sf(t), rtol=1e-6)
+
+
 def test_a_late_stage_that_may_be_dead_on_arrival():
     # Four exponential stages alike, 30% of the last dead on arrival: a part
     # that has come to it is in it, or has failed at once, from when next to

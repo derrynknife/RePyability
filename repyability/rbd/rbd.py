@@ -3268,14 +3268,21 @@ class RBD:
         importance, current value, maximum and feasibility.
 
         It is solved with ``scipy.optimize.minimize`` (SLSQP), from the
-        point where every node costs the same, using exact gradients. The
-        system probability is handled on the log-odds scale, computed from
-        both ends of the exact engine, and the cost on a scale that grows
-        as evenly, so neither loses precision nor overflows, however near 0
-        or 1 the probabilities are.
-        The allocation returned meets the target. The solver's result is
-        stored on the RBD as ``res``, replacing any earlier one; its ``fun``
-        is the log of the total cost of the nodes allowed to change.
+        point where every node costs the same, using exact gradients, and
+        then by Newton's method to where every node improved pays one price
+        for the last it adds to the system's log-odds, and a node left as it
+        is would pay no less. The system probability is handled on the
+        log-odds scale, computed from both ends of the exact engine, and the
+        cost on a scale that grows as evenly, so neither loses precision nor
+        overflows, however near 0 or 1 the probabilities are.
+
+        The allocation returned meets the target, and no small change of it
+        is cheaper. Where parts side by side seldom work, improving fewer of
+        them by more can cost less than some for each: such allocations are
+        tried too, for as long as one is found that costs less. The solver's
+        result is stored on the RBD as ``res``, replacing any earlier one;
+        its ``fun`` is the log of the total cost of the nodes allowed to
+        change.
 
         Parameters
         ----------
@@ -3315,7 +3322,7 @@ class RBD:
         Warns
         -----
         UserWarning
-            If the solver stops before converging; the allocation returned
+            If the search stops before converging; the allocation returned
             still meets the target, but may not be the cheapest.
 
         References
@@ -3381,9 +3388,9 @@ class RBD:
         def probabilities(v: np.ndarray) -> tuple[Dict, Dict]:
             p = dict(current)
             q = {n: 1.0 - current[n] for n in self.nodes}
-            shrunk = gap * np.exp(-v)
+            gained, shrunk = -gap * np.expm1(-v), gap * np.exp(-v)
             for i, n in enumerate(free):
-                p[n] = maximum[n] - shrunk[i]
+                p[n] = current[n] + gained[i]
                 q[n] = (1.0 - maximum[n]) + shrunk[i]
             return p, q
 

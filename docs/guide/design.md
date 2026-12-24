@@ -543,7 +543,10 @@ three_in_series.cost_based_allocation(0.95, current, max_probabilities={"c": 0.9
   approach, raises `ValueError` with the reachable range.
 - At the optimum, every improved node buys system reliability at the same
   marginal cost per unit of its Birnbaum importance; a node not worth
-  improving is left as it is.
+  improving is left as it is. Where parts side by side seldom work (lines of
+  parts whose whole works one time in three, say), improving fewer of them by
+  more can cost less than some for each: such allocations are tried too, for
+  as long as one is found that costs less.
 - It stays exact at any size: the system probability is handled on the
   log-odds scale from both ends of the exact engine, with exact gradients.
 
@@ -916,8 +919,9 @@ repairs.mttr["pump1"]   # -> 0.738
 - The components allocated are those `availability_allocation` allocates,
   and `fixed` holds others. The result is an `AvailabilityAllocation` in
   which `mttf` and `mttr` apply together.
-- It is solved numerically (SLSQP with exact gradients) in a fraction of a
-  second for tens of components, and the design returned meets the target.
+- It is solved numerically (SLSQP with exact gradients, and Newton's method
+  to its end) in a fraction of a second for tens of components, and the design
+  returned meets the target.
 
 ## Reliability and redundancy together
 

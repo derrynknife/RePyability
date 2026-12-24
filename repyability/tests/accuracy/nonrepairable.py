@@ -2,11 +2,11 @@
 
 import itertools
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
 from repyability import NonRepairableRBD
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 
 
