@@ -5703,6 +5703,7 @@ class Network:
                 out[name] = r.refused(too_large)
             return
         from repyability.rbd._event_curves import intensity_routes
+        from repyability.rbd._long_run import _long_run_nodes
 
         out["point_availability"] = built(
             r.EXACT,
@@ -5742,16 +5743,21 @@ class Network:
         no_long_run = r.refusal(
             functools.partial(self._refuse_unrepaired, "mean_availability")
         )
-        out["mean_availability"] = AnalysisRoute(
+        long_run = _long_run_nodes(self._repaired)
+        out["mean_availability"] = r.with_nodes(
             r.EXACT,
             "The network's decision diagram over the elements' long-run "
             "availabilities, MTTF / (MTTF + MTTR).",
+            long_run,
+            "long-run values",
         )
-        out["mean_unavailability"] = AnalysisRoute(
+        out["mean_unavailability"] = r.with_nodes(
             r.EXACT,
             "The network's decision diagram over the elements' long-run "
             "unavailabilities, MTTR / (MTTF + MTTR), as a sum of products "
             "of its own.",
+            long_run,
+            "long-run values",
         )
         if no_long_run:
             for name in ("mean_availability", "mean_unavailability"):
