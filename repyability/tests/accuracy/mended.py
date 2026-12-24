@@ -451,7 +451,13 @@ def over_time(at, times, units, mean) -> np.ndarray:
     ends = [np.linspace(0, last, int(last / mean) + 2), times]
     for unit in units:
         whole = last - unit.begins
-        ends.append(unit.begins + whole * 2.0 ** -np.arange(0, 45, 1.5))
+        if whole > 0.0:
+            # (To where next to none of those failed by the end have.)
+            early = unit.life.ppf(1e-10 * unit.life.cdf(whole))
+            halved = math.log2(whole / max(early, 1e-60 * whole))
+            ends.append(
+                unit.begins + whole * 2.0 ** -np.arange(0, halved, 1.5)
+            )
     ends = np.unique(np.concatenate(ends))
     ends = np.append(0.0, ends[(ends > 0) & (ends <= last)])
     half = np.diff(ends)[:, None] / 2
