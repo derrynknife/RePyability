@@ -98,6 +98,7 @@ from repyability.rbd._point_availability import (
     First,
     FixedCycleCurve,
     InspectionCurve,
+    Later,
     MinimalRepairCurve,
     MixedCurve,
     OffLine,
@@ -3320,17 +3321,24 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
         return plain
 
     def from_then(rbd) -> MixedCurve:
-        new = _unit_curve(rbd, node, horizon - at, counts=True)
+        @functools.cache
+        def new():
+            return _unit_curve(rbd, node, horizon - at, counts=True)
+
         parts = []
+        # What follows from a new unit, once a curve has it.
+        follows = Later()
         for chance, time, later in starts:
-            unit = new
-            if later is not None:
+            if later is None:
+                unit = new()
+            else:
                 first = First(
-                    down_sf=later[0], down_splits=later[1], later=new.later
+                    down_sf=later[0], down_splits=later[1], later=follows
                 )
                 unit = _unit_curve(
                     rbd, node, horizon - time, counts=True, first=first
                 )
+            follows = unit.later
             # (What happens to it as to the component is at the same time.)
             curve = BackCurve(unit, time, False, clock=plain.exact_times)
             parts.append((chance, curve))
