@@ -1192,10 +1192,7 @@ def follow_early(curve: PairCurve) -> None:
         curve.early = early
         values = _said(curve, x)
         if np.all(abs(read - values) <= _EARLY_RTOL * values + _EARLY_ATOL):
-            early.levels.pop()
             break
-    if not early.levels:
-        curve.early = None
     if any(waits) and end < curve.end:
         # Past the last of them the curve is as good as it is there.
         last = starts[starts >= end - 1.5 * max(waits)]
