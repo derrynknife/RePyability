@@ -1673,8 +1673,10 @@ def warned_of_failure(rng):
         if rng.random() < 0.7:  # (one of these takes the package 10 s)
             return
     said = "optimal_on_condition_interval "
-    _, found = least(cost, 0.03 * warning.mean, 1e3 * warning.mean, points=150)
+    # (Any shorter, the inspections alone cost more than none being made.)
     never = onsets * harm
+    low = min(0.03 * warning.mean, look / never)
+    _, found = least(cost, low, 1e3 * warning.mean, points=150)
 
     def chosen():
         best = optimal_on_condition_interval(interval, **how).interval
@@ -2471,4 +2473,37 @@ def known_states(rng):
         lambda: draws().mean(),
         mean_life(chain),
         standard_error=lambda _: draws().std() / math.sqrt(2000),
+    )
+
+
+@drawn("closed form: so many gamma lives in a row, each after its own wait")
+@drawn_again
+def just_after_it_can_fail_again(rng):
+    """The failures of a part that cannot fail for a while after it is put in
+    and may well at once after that, by some moments after two, three and
+    more of those whiles: some dead on arrival, and from an age."""
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    stages = float(np.exp(rng.uniform(math.log(0.111), math.log(0.5))))
+    sure = float(mean * 10 ** rng.uniform(-1, 0.3))
+    dead = float(rng.uniform(0.01, 0.2)) if rng.random() < 0.3 else 0.0
+    age = float(sure * rng.uniform(0, 1)) if rng.random() < 0.4 else 0.0
+    model = surv.Gamma.from_params(
+        [stages, stages / mean], gamma=sure, **({"f0": dead} if dead else {})
+    )
+    whiles = rng.integers(1, 6, 6)
+    since = mean * 10 ** rng.uniform(-6, -1, 6)
+    order = np.argsort(sure * whiles + since)
+    whiles, since = whiles[order], since[order]
+    k = np.arange(1, 7)
+    ran = np.maximum(sure * (whiles[:, None] - k) + since[:, None], 0.0)
+    ran[whiles[:, None] < k] = 0.0
+    live = special.gammainc(stages * k, ran * stages / mean).sum(axis=1)
+    # (Each that works comes after the dead ones, and the first if it is new.)
+    right = (live + (0.0 if age else dead)) / (1 - dead)
+    yield Answer(
+        "NonRepairable.failures, just after it can fail again",
+        lambda: NonRepairable(model)
+        .failures(sure * whiles + since - age, age=age)
+        .expected_failures,
+        right,
     )

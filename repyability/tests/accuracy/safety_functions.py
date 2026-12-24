@@ -1356,7 +1356,9 @@ def a_channel_repaired_after_its_test(rng):
     tests, first, count = 1.0, 1, 100
     while not life.never:
         since = every * np.arange(first, first + count)[:, None] - takes
-        fine = np.where(since < 0, 1.0, life.lasts(np.maximum(since, 0.0)))
+        # (One back just as a test falls due comes after it, by the page.)
+        away = since < 1e-9 * every
+        fine = np.where(away, 1.0, life.lasts(np.maximum(since, 0.0)))
         each = fine @ chance
         tests, first = tests + each.sum(), first + count
         if first * each[-1] < 1e-9:

@@ -660,20 +660,20 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             else r.AnalysisRoute(
                 r.NUMERICAL,
                 "Each component's replacements, a renewal process, "
-                "counted on a grid: under block "
-                + (
-                    "replacement, averaged over where the lead time "
-                    "falls in the block interval (with repairs or "
-                    "block replacements that take time, from a typical "
-                    "replacement, a failure at each phase of the "
-                    "interval or a block replacement, in the long run)"
-                    if long_run_count
-                    else "replacement, from one block interval to the " "next"
-                )
-                + "; with hidden failures, on its tests: exactly, tested "
+                "counted on a grid: under block replacement, from one "
+                "block interval to the next; with hidden failures, on its "
+                "tests: exactly, tested "
                 "and repaired in no time by tests that find every "
                 "failure, and otherwise from the cycle between the tests "
                 "that find failures, followed test by test (#159)."
+                + (
+                    " In a lead time, units block-replaced or tested on "
+                    "the same dates, as a fleet's are, are counted "
+                    "together, over where the lead time falls between "
+                    "the dates."
+                    if long_run_count
+                    else ""
+                )
                 + (
                     " A Markov component's are counted along its own chain, "
                     "beside its state."

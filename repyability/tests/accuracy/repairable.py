@@ -381,6 +381,31 @@ def units_replaced_at_given_times(rng):
 
 
 @drawn(HOW)
+def units_replaced_again_soon(rng):
+    """Units replaced after a long wait and then again before the repairs
+    that were under way are over, asked soon after each."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    step, mean = 1 / 64, 1000 * np.exp(rng.uniform(-1, 1))
+    takes = mean * 10 ** rng.uniform(-3, -1.5)
+    wait = an_interval(rng, mean) / step
+    gaps = takes * rng.uniform(0.3, 6, rng.integers(1, 4)) / step
+    dates = np.cumsum([wait, *np.maximum(gaps, 1)]).astype(int)
+    units = {}
+    for name in names:
+        time = None
+        if rng.random() < 0.4:
+            time = a_time(rng, takes * 10 ** rng.uniform(-1, 0.3), 2, one=True)
+        units[name] = Unit(
+            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
+            a_time(rng, takes * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True),
+            replaced=(tuple(dates.tolist()), time),
+        )
+    soon = rng.choice(dates, 8) + takes * rng.uniform(0, 4, 8) / step
+    system = System(units, edges, votes, step=step)
+    yield from compared(system, np.unique(soon.astype(int)), long_run=False)
+
+
+@drawn(HOW)
 def units_replaced_on_condition(rng):
     """Units inspected at intervals, and replaced at an inspection that finds
     them likely to fail before the next, each in no time or in a drawn
