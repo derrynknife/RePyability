@@ -1698,6 +1698,19 @@ def a_run_in_pieces():
         run.mean_availability_interval(),
         1 - q**2 * down,
     )
+    # And one that goes on until it is as sure as it is asked to be.
+    run = rbd.availability(
+        until,
+        tolerance=0.004,
+        max_samples=20_000,
+        seed=7,
+        control_variate=False,
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability to a tolerance",
+        run.mean_availability_interval(),
+        1 - q**2 * down,
+    )
 
 
 def one_rule_each():

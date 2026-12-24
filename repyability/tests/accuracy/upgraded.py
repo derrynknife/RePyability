@@ -21,7 +21,7 @@ from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.parts import Timed
 from repyability.tests.accuracy.shared import a_mean, estimated, steady
 from repyability.tests.accuracy.standard import Answer, drawn, often
-from repyability.tests.accuracy.systems import Unit, is_planned
+from repyability.tests.accuracy.systems import Stages, Unit, is_planned
 
 HOW = repairable.HOW
 ONE: list = [("s", "a"), ("a", "t")]
@@ -133,21 +133,21 @@ def a_tested_plan(rng, every, kind):
     return Unit, {"tested": (every, first, lasts, found, full), "repair": mend}
 
 
-def compared(rng, rbd, t, down, counts):
+def compared(rng, rbd, t, down, counts, state=None):
     """What a unit does by the times ``t``, worked out and simulated,
     beside its chance of being ``down`` and its ``counts``."""
     yield Answer(
         SAID + "point_unavailability",
-        lambda: rbd.point_unavailability(t),
+        lambda: rbd.point_unavailability(t, state=state),
         down,
     )
     yield Answer(
         SAID + "point_availability",
-        lambda: rbd.point_availability(t),
+        lambda: rbd.point_availability(t, state=state),
         1 - np.asarray(down),
         size=1.0,
     )
-    events = functools.cache(lambda: rbd.expected_events(t))
+    events = functools.cache(lambda: rbd.expected_events(t, state=state))
     yield Answer(
         SAID + "expected_events system_planned_downtime",
         lambda: events().system_planned_downtime,
@@ -171,6 +171,7 @@ def compared(rng, rbd, t, down, counts):
             mc_samples=RUNS,
             seed=int(rng.integers(2**31)),
             control_variate=False,
+            state=state,
         )
         yield estimated(
             SAID + "availability mean_availability",
@@ -246,6 +247,18 @@ def upgraded_and_tested(rng, how, kept):
         lambda: rbd.failure_frequency(t),
         found.rows[:, :n] @ chain.rates[:n, n + chain.names["failures"]],
     )
+    # How fast it comes back, less how fast it goes down.
+    up = np.array([state[3][0] == "up" for state in chain.states])
+    moves = chain.rates[:n, :n] * (up[:, None] != up)
+    flows = found.rows[:, :n] @ np.column_stack(
+        [moves[:, up].sum(axis=1), moves[:, ~up].sum(axis=1)]
+    )
+    yield Answer(
+        SAID + "availability_rate rate",
+        lambda: rbd.availability_rate(t).rate,
+        flows[:, 0] - flows[:, 1],
+        size=flows.sum(axis=1),
+    )
     names = ("failures", "preventive", "inspections", "downtime")
     names += ("planned downtime", "planned outages")
     yield from compared(
@@ -305,11 +318,19 @@ def onwards(unit: ByAge, start, times):
 @drawn("the state's delay equations on either side of the upgrade (by_age)")
 def replaced_by_age_across_an_upgrade(rng):
     """A unit replaced at an age, upgraded at a time to another life, the
-    unit in service then replaced as at its age."""
+    unit in service then replaced as at its age: from new, and from a repair
+    that has gone on for some time and may do so past the upgrade."""
+    for found_down in (False, True):
+        yield from upgraded_by_age(rng, found_down)
+
+
+def upgraded_by_age(rng, found_down):
     mean = a_mean(rng)
     age = mean * 10 ** rng.uniform(-0.8, 0.5)
-    share = 10 ** rng.uniform(-3, 0)
+    share = 10 ** rng.uniform(-1 if found_down else -3, 0)
     repair = repairable.a_time(rng, mean * share, 2, one=True)
+    if found_down:
+        repair = Stages(((1.0, 3, 3 / (mean * share)),))
     time = None
     if rng.random() < 0.7:
         time = repairable.a_time(
@@ -320,10 +341,19 @@ def replaced_by_age_across_an_upgrade(rng):
         for m in (mean, mean * float(rng.uniform(1.2, 4)))
     )
     at = float(age * rng.uniform(0.1, 2.5))
+    if found_down:
+        at = min(at, float(repair.mean * rng.uniform(0.2, 1)))
     before = np.sort(at * rng.uniform(0.01, 1, 2))
     later = np.sort(age * 10 ** rng.uniform(-2, 0.4, 3))
     k, m = (equations(unit.life)[0].shape[0] for unit in (old, new))
-    own = onwards(old, None, np.r_[before, at])
+    state, first = None, None
+    if found_down:
+        down_for = float(repair.mean * rng.uniform(0.2, 1.5))
+        state = {"a": NodeState(alive=False, down_for=down_for)}
+        first = np.zeros(old.solved(age)[1].shape[1])
+        for chance, (_, left) in repair.begins(down_for):
+            first[k + repair.routes[0][1] - left] = chance
+    own = onwards(old, first, np.r_[before, at])
     # Those up are replaced: the rest go on with their repair or their task.
     here, busy = own[-1], own.shape[1] - k - len(COUNTS)
     up, start = here[:k].sum(), np.zeros(m + busy + len(COUNTS))
@@ -347,6 +377,7 @@ def replaced_by_age_across_an_upgrade(rng):
         np.r_[before, at + later],
         found[:, :busy].sum(axis=1),
         counts,
+        state,
     )
 
 
