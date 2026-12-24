@@ -1188,6 +1188,8 @@ class _Kind:
         """The kind's gaps in words, for the averaged route's statement."""
         layout = self.layout
         shut = self.shut
+        if shut.by_use and layout.now is None:
+            return f"{shut.name}: {shut.every.describe()}"
         if shut.by_use:
             stamps = [layout.origin] + layout.use_moments(
                 shut, layout.span_end()
@@ -1374,30 +1376,18 @@ class _Layout:
                         f"The {shut.name} has a calendar limit "
                         f"({shut.also_every}): give now= too."
                     )
-            elif (
-                part is not None
-                and not isinstance(shut.every, float)
-                and shut.every is not None
-                and self.unit_hours_or_none() is None
-                and plan is None
-            ):
-                if self.unit is None:
-                    raise ValueError(
-                        f"The {shut.name} is every {shut.every}, and the "
-                        "part's life names no unit: give unit= (the unit it "
-                        "was fitted in, such as 'days' or 'hours')."
-                    )
-                raise ValueError(
-                    f"The {shut.name} is every {shut.every}, but the part's "
-                    f"life is in {self.unit_words()}: give plan= to turn "
-                    "calendar time into its clock."
-                )
+            elif shut.every is None:
+                self.require_calendar(f"The {shut.name} is on dates")
+            elif not isinstance(shut.every, float):
+                self.require_calendar(f"The {shut.name} is every {shut.every}")
             if isinstance(shut.every, float) and self.now is not None:
                 raise ValueError(
                     f"The {shut.name} is every {_number(shut.every)} of the "
                     "part's units, which has no dates: give every as text "
                     "('30 days') to use it with now=."
                 )
+        if self.now is not None:
+            self.require_calendar("now= is a date")
         self._forecast_obj: Any = None
         self._forecast_end: Any = None
         self._first: Any = None
@@ -1440,6 +1430,24 @@ class _Layout:
                 f"drive (its meters are {', '.join(map(repr, meters))})."
             )
         return chosen, chosen, 1.0
+
+    def require_calendar(self, what: str) -> None:
+        """Refuse, for ``what`` is on the calendar, a part whose clock can't
+        be put on it: its life names no unit, or one that is no time and no
+        plan drives."""
+        if self.part is None:
+            return
+        if self.unit is None:
+            raise ValueError(
+                f"{what}, and the part's life names no unit: give unit= (the "
+                "unit it was fitted in, such as 'days' or 'hours'), or a "
+                "model that carries it (surpyval's unit=)."
+            )
+        if self.plan is None and self.unit_hours_or_none() is None:
+            raise ValueError(
+                f"{what}, but the part's life is in {self.unit_words()}: give "
+                "plan= to turn calendar time into its clock."
+            )
 
     def unit_hours_or_none(self) -> Optional[float]:
         """Hours in one of the part's units, None for a meter or no unit."""
@@ -2199,6 +2207,8 @@ def _long_run_discount(layout: _Layout, discount, method) -> Optional[float]:
             "on the real dates to then, through the plan, and its "
             "equivalent annual cost; or leave discount= out."
         )
+    if layout.unit is None:
+        layout.require_calendar("discount= is a yearly rate")
     if layout.pace() is None:
         raise ValueError(
             f"The part's clock ({layout.unit}) has no pace in time, so a "
