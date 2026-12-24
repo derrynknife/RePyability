@@ -152,6 +152,10 @@ rbd.mean_down_time()        # -> 22.77    0.2 * 72 + 8.37
   be [uncertain](#uncertain-component-models) and is saved with the diagram,
   as a repair is; [`UnitPlan`][repyability.UnitPlan] has it as
   `repair_delay=`.
+- **Down at the start.** A component that has just failed, or that may not
+  start (`NodeState`), has its whole delay ahead of it, and asks for a crew
+  when that is over. Before limited crews, one that has been down for a while
+  (`down_for`) is refused, as that does not say how far its repair is.
 - **Which part of the downtime it is.** The [availability by its named
   kinds](#availability-by-its-named-kinds) tells the delay from the repair.
 - **A planned task has no such delay**: it is planned, so what it needs is
@@ -787,7 +791,7 @@ A sub-system (a nested `RepairableRBD`) is drawn into the diagram in its place f
 
 ### Bounds where the exact values refuse
 
-Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large to follow as phases included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`: with `Q` the unavailability and `W(t)` the expected failures, `1 - Q(0) - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
+Two values worked out without simulating bracket the first failure wherever the expected events are (maintenance, tests, groups of units that wear, and redundant parts too large to follow as phases included). The system has failed by `t` at least as often as it is down at `t`, and no more often than its expected number of failures in `[0, t)`, plus the chance `D` that the `state` it starts from has it down already (none from new: a unit dead on arrival is a failure at 0). With `Q` the unavailability and `W(t)` the expected failures, `1 - D - W(t) <= R(t) <= 1 - Q(t)`. `first_failure_bounds` returns both, with the values they come from:
 
 ```python
 part = {

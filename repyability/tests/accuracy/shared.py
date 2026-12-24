@@ -43,7 +43,7 @@ from repyability.tests.accuracy.repairable import (
     drawn_times,
     on_dates,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import Answer, drawn, often, problem
 from repyability.tests.accuracy.systems import Stages, Unit
 
 HOW = repairable.HOW
@@ -892,8 +892,9 @@ def replaced_on_condition(rng):
         since = int(rng.integers(every))
         age = float(rng.integers(old + since + 1))
         state = {"unit": NodeState(age=age, since_scheduled=float(since))}
+    dead = float(rng.uniform(0.01, 0.5)) if rng.random() < 0.3 else 0.0
     unit = Unit(
-        Stages(((1.0, k, k / mean),)),
+        Stages(((1.0, k, k / mean),), at_once=dead),
         a_time(rng, mean * 10 ** rng.uniform(-4, -0.5), 2, one=True),
         replaced=(every, time),
         age=age,
@@ -1006,4 +1007,51 @@ def units_maintained_together(rng):
         sum(price[each] * at.count(each)[0] for each in price)
         + setup * at.count("stops")[0]
         + lost * at.count("downtime")[0],
+    )
+
+
+@drawn(HOW + "; and simulated")
+def groups_of_any_life(rng):
+    """Two or three units in one node, of any lives and repairs, some dead
+    on arrival or never to fail: all working, so many needed, or some of
+    them spares, cold or warm."""
+    units = int(rng.integers(2, 4))
+    spares = rng.random() < 0.5
+    k = int(rng.integers(1, units + (not spares)))
+    mean, most = a_mean(rng), 2 if units == 3 else 3
+    group = Group(
+        "group",
+        a_life(rng, mean, most),
+        a_time(rng, mean * 10 ** rng.uniform(-3, 0), 2),
+        units,
+        k,
+        float(rng.choice([0.0, rng.uniform(0.05, 1)])),
+        crews=int(rng.integers(1, units + 1)) if units == 2 else None,
+        **(
+            {}
+            if spares
+            else {
+                "pace": lambda s: 1.0,
+                "given": {"identical": {"units": units, "k": k}},
+            }
+        ),
+    )
+    options = {} if group.crews is None else {"repair_crews": group.crews}
+    edges = [("s", "group"), ("group", "t")]
+    diagram = Diagram([group], edges, step=1 / 16, options=options)
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
+    until = round(5 * mean / diagram.step)
+    at = diagram.chain().follow([until], diagram.step)
+    if not often(400 * at.count("failures")[0]):
+        return
+    seed = int(rng.integers(2**31))
+    run = Asked(
+        lambda: diagram.rbd().availability(
+            until * diagram.step, mc_samples=400, seed=seed
+        )
+    )
+    yield run.estimated(
+        "RepairableRBD.availability mean_availability",
+        lambda run: run.mean_availability_interval(),
+        1 - at.count("downtime")[0] / until / diagram.step,
     )

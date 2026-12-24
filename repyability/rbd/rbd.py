@@ -511,53 +511,54 @@ def minimal_cut_sets_from_path_sets(
     return _minimal_cut_sets(_shannon_plan(path_sets))
 
 
-def _capacity_number(node, value: Any, what: str) -> float:
-    """A capacity level, checked: a positive number (``inf`` for no limit),
-    as a float."""
+def _capacity_number(node, value: Any, what: str, kind: str = "node") -> float:
+    """A capacity level of a ``node``, or another ``kind`` of element,
+    checked: a positive number (``inf`` for no limit), as a float."""
     if isinstance(value, (bool, np.bool_)) or not isinstance(
         value, (int, float, np.integer, np.floating)
     ):
         raise ValueError(
-            f"The {what} of node {node!r} must be a number, got {value!r}."
+            f"The {what} of {kind} {node!r} must be a number, got {value!r}."
         )
     value = float(value)
     if not value > 0.0:
         raise ValueError(
-            f"The {what} of node {node!r} must be positive (inf for no "
+            f"The {what} of {kind} {node!r} must be positive (inf for no "
             f"limit), got {value!r}."
         )
     return value
 
 
-def _capacity_levels(node, levels: dict) -> dict:
-    """A node's capacity levels while it works, ``{level: probability}``,
-    checked: positive levels and probabilities adding up to 1. Returned in
-    increasing order of level, scaled to add up to 1 exactly."""
+def _capacity_levels(node, levels: Mapping, kind: str = "node") -> dict:
+    """The capacity levels of a ``node``, or another ``kind`` of element,
+    while it works, ``{level: probability}``, checked: positive levels and
+    probabilities adding up to 1. Returned in increasing order of level,
+    scaled to add up to 1 exactly."""
     if not levels:
         raise ValueError(
-            f"The capacity levels of node {node!r} are empty: give at least "
+            f"The capacity levels of {kind} {node!r} are empty: give at least "
             "one {level: probability}."
         )
     out = {}
     for level, probability in levels.items():
-        level = _capacity_number(node, level, "capacity level")
+        level = _capacity_number(node, level, "capacity level", kind)
         if isinstance(probability, (bool, np.bool_)) or not isinstance(
             probability, (int, float, np.integer, np.floating)
         ):
             raise ValueError(
-                f"The probability of capacity {level!r} of node {node!r} "
+                f"The probability of capacity {level!r} of {kind} {node!r} "
                 f"must be a number, got {probability!r}."
             )
         if not 0.0 < float(probability) <= 1.0:
             raise ValueError(
-                f"The probability of capacity {level!r} of node {node!r} "
+                f"The probability of capacity {level!r} of {kind} {node!r} "
                 f"must be in (0, 1], got {probability!r}."
             )
         out[level] = float(probability)
     total = sum(out.values())
     if abs(total - 1.0) > 1e-9:
         raise ValueError(
-            f"The probabilities of the capacity levels of node {node!r} "
+            f"The probabilities of the capacity levels of {kind} {node!r} "
             f"must add up to 1 (they are the levels it works at), got "
             f"{total!r}."
         )

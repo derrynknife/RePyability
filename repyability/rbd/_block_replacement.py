@@ -65,6 +65,7 @@ from ._model_utils import (
     MODEL_ERRORS,
     before_nudge,
     distribution_name,
+    is_mixture,
     model_mean,
     never_fails,
 )
@@ -142,7 +143,7 @@ class _Duration:
             self.fixed = 0.0
         elif distribution_name(model) == "ExactEventTime":
             self.fixed = float(np.ravel(model.params)[0])
-        elif distribution_name(model) is None:
+        elif distribution_name(model) is None and not is_mixture(model):
             raise NotImplementedError(
                 f"Component {node!r}: its {what} model is not a surpyval "
                 "parametric model, which the exact block-replacement values "

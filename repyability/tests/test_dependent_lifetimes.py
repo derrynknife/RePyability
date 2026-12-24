@@ -47,6 +47,8 @@ W, E = surv.Weibull.from_params, surv.Exponential.from_params
 LN = surv.LogNormal.from_params
 PUMP = W([100.0, 2.0])
 MILLION = 1_000_000
+#: No table may say that it did not settle, but where a test expects it.
+pytestmark = pytest.mark.filterwarnings("error:A life made of several")
 
 
 def agrees_with_simulation(model, n=MILLION, seed=7, sigmas=4.5):
@@ -282,8 +284,14 @@ def test_two_different_cold_units_operating(units, switching):
             surv.Weibull.from_params([800.0, 1.5], f0=0.3),
             surv.Gamma.from_params([2.0, 3e-3], f0=0.4),
         ],
+        [
+            surv.Gamma.from_params([0.2, 3e-4]),
+            surv.Gamma.from_params([6.0, 7.5e-3]),
+            LN([5.9, 1.5]),
+            LN([6.5, 0.9]),
+        ],
     ],
-    ids=["lognormals of spread 1.5", "dead on arrival"],
+    ids=["lognormals of spread 1.5", "dead on arrival", "a steep start"],
 )
 def test_two_operating_with_spares_that_differ(units):
     model = StandbyModel(units, k=2)
@@ -617,6 +625,8 @@ def test_times_of_any_shape_and_at_the_ends(build):
         assert np.shape(f(np.array([]))) == (0,)
         assert (found[2, 0], found[1, 0]) == ends
         assert np.isnan(found[1, 1]) and np.isfinite(found[2, 1])
+    # At 0 none has failed, exactly: each unit works when it starts.
+    assert (node.sf(0.0), node.ff(0.0)) == (1.0, 0.0)
 
 
 def test_a_repaired_part_of_exponential_stages_has_expected_failures():

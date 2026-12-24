@@ -18,7 +18,7 @@ whichever is the smaller and so keeps its digits
 
 import math
 import warnings
-from typing import Any, Callable, List, Mapping, Optional
+from typing import Any, Callable, List, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -37,7 +37,8 @@ SETTLED = 1e-3
 #: rounding, and that of a grid which follows the lever (the time of a
 #: replacement, say). A slope of no more is none.
 ROUNDING, ON_ITS_GRID = 1e-12, 1e-5
-#: The same of a value that is next to nothing, whatever the value.
+#: The same of a value that is next to nothing, whatever the value: the best
+#: that can be had of one worked out beside others far larger.
 NOTHING = 1e-15
 
 
@@ -87,14 +88,26 @@ def settled_slope(
     A slope's error is taken to be how far its extrapolation moved from the
     two slopes it is made of, or how far the slopes from the left and from
     the right stay from it as the step shrinks, whichever is more. Each of
-    the values keeps its surest slope, until that has settled or a smaller
-    step makes it no surer: that differences the value's own error, unless
-    the value jumps on the way, as where a test moves past the time asked,
-    and only a smaller step yet does not reach the jump. One that is not sure
-    in the end is nan: a jump at the very point leaves no slope there.
+    the values keeps its surest slope, until that has settled, or is sure
+    enough to give and no surer by a smaller step: that differences the
+    value's own error. One that is not sure enough goes on to the smallest
+    step, as the value may jump on the way or turn a corner, as where a test
+    moves past the time asked, and only a smaller step yet not reach it. One
+    that is not sure in the end is nan: a jump at the very point leaves no
+    slope there.
 
     C. J. F. Ridders, "Accurate computation of F'(x) and F'(x) F''(x)",
     Advances in Engineering Software 4(2), 1982."""
+    slope, doubt = _surest_slope(at, value, size, base, first, least)
+    return np.where(doubt <= NOTHING, slope, np.nan)
+
+
+def _surest_slope(
+    at, value, size, base, first, least
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The slopes that ``settled_slope`` finds, and the doubt left in each: 0
+    for one that has settled, or else how far its error is for a change of
+    the lever by the whole of its size."""
     base = np.asarray(base, dtype=float)
     size = np.asarray(size, dtype=float)
     whole = abs(base)
@@ -122,7 +135,7 @@ def settled_slope(
     slope, error = np.full(base.shape, np.nan), np.full(base.shape, np.inf)
     done, jumped = np.zeros(base.shape, bool), np.ones(base.shape, bool)
     coarser: List[np.ndarray] = []
-    was_two = was_turn = was_moved = np.zeros(base.shape)
+    was_two = was_turn = was_moved = blurred = np.zeros(base.shape)
     for k in range(MOST_STEPS):
         up, down, moved = sides(k)
         two = np.isfinite(up) & np.isfinite(down)
@@ -148,9 +161,14 @@ def settled_slope(
         # A value moves less by a smaller step, but over a jump, which was
         # in the slopes by the steps before, and may not have shown there.
         jumps = ~(moved <= was_moved / 2.0)
-        in_them = moved / (first * size * SMALLER ** (1 - k))
-        error = np.where(jumps & ~done, np.fmax(error, in_them), error)
+        before = first * size * SMALLER ** (1 - k)
+        error = np.where(jumps & ~done, np.fmax(error, moved / before), error)
+        # One that all at once stands still moved over a jump, or, where it
+        # had moved by no more than its last digits, has none left to move.
+        stands = (moved < was_moved / 1e3) & (was_moved < ON_ITS_GRID * whole)
+        blurred = np.fmax(blurred, np.where(stands, was_moved / before, 0.0))
         stuck = (two == was_two) & ~(surer | jumps | jumped)
+        stuck &= error * size <= ON_ITS_GRID * whole
         done |= (error <= SETTLED * abs(slope)) | stuck
         if k == 1 and (jumps & ~done).any():
             # By the last step too: a jump at the very point.
@@ -159,10 +177,47 @@ def settled_slope(
             break
         coarser, was_two, was_turn = finer, two, turn
         was_moved, jumped = moved, jumps
-    known = error <= SETTLED * abs(slope)
-    known |= error * size <= np.maximum(ON_ITS_GRID * whole, NOTHING)
     none = (abs(slope) <= error) | (abs(slope) * size <= least * whole)
-    return np.where(known, np.where(none, 0.0, slope), np.nan)
+    error = np.where(none, np.fmax(error, blurred), error)
+    known = error <= SETTLED * abs(slope)
+    known |= error * size <= ON_ITS_GRID * whole
+    return np.where(none, 0.0, slope), np.where(known, 0.0, error * size)
+
+
+def slopes_at(
+    at: Callable[[Any, Any], Optional[np.ndarray]],
+    value: float,
+    size: float,
+    base,
+    first: float = FIRST_STEP,
+    least: float = ROUNDING,
+) -> np.ndarray:
+    """``settled_slope`` of the values of a curve at several times:
+    ``at(v, which)`` gives those at the times ``which`` (an index of them,
+    ``...`` for all), worked out with no other time asked for.
+
+    A curve is followed as far as the last time asked for, so a small chance
+    long before it carries the rounding of the far larger ones after it,
+    which may be more than it moves by. The times whose slopes do not settle
+    are therefore asked for again without those whose do, until no more
+    settle."""
+
+    def surest(which, base):
+        return _surest_slope(
+            lambda v: at(v, which), value, size, base, first, least
+        )
+
+    slope, doubt = surest(..., base)
+    left = doubt > 0.0
+    while left.any() and not left.all():
+        again, still = surest(left, at(value, left))
+        surer = still < doubt[left]
+        slope[left] = np.where(surer, again, slope[left])
+        doubt[left] = np.where(surer, still, doubt[left])
+        if (still > 0.0).all():
+            break
+        left = doubt > 0.0
+    return np.where(doubt <= NOTHING, slope, np.nan)
 
 
 def warn_undefined(report: Mapping, times=None, name: str = "x") -> None:
@@ -190,8 +245,8 @@ def warn_undefined(report: Mapping, times=None, name: str = "x") -> None:
         if times is None
         else "as where a test, a replacement or a phase falls at that very "
         "time and any change moves it past (ask a little before or after "
-        "it), or the value is next to nothing beside the others' (ask for "
-        "that time alone)."
+        "it), or the value is so small that its last digits hide how far it "
+        "moves."
     )
     warnings.warn(
         f"There is no slope in {', '.join(lost)}, given as nan: smaller and "

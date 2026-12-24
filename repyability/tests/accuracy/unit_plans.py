@@ -41,7 +41,7 @@ from repyability.tests.accuracy.calendar import (
 )
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.forecasts import SINCE, Asked
-from repyability.tests.accuracy.kept import Kept
+from repyability.tests.accuracy.kept import Kept, lasted
 from repyability.tests.accuracy.lives import (
     a_life,
     few_digits,
@@ -920,12 +920,7 @@ def spread_over(ends, start, end, rate) -> np.ndarray:
 
 def a_length(rng, time: Stages, past: float = 0.0) -> float:
     """A time drawn, of some length, that has lasted ``past`` already."""
-    while True:
-        i = rng.choice(len(time.routes), p=[s for s, *_ in time.routes])
-        _, k, rate = time.routes[i]
-        found = float(rng.gamma(k, 1 / rate))
-        if found > past:
-            return found - past
+    return lasted(rng, replace(time, at_once=0.0, never=0.0), past)
 
 
 class Logged:
@@ -1149,6 +1144,12 @@ def spread(kept: Kept, ends, count: str) -> np.ndarray:
     if count == "planned downtime":
         count = "downtime"  # (no less than what is planned of it)
     varies = kept.squares(ends, count) - kept.by_period(ends)[count] ** 2
+    if count in ("failures", "corrective") and kept.unit.life.at_once:
+        # (How many dead ones come first varies, where that takes them as
+        # their average: some runs of our own.)
+        runs = kept.played(np.random.default_rng(1), PLAYED)
+        seen = runs.paid(ends, {"corrective": 1.0}, np.ones_like)
+        varies = np.maximum(varies, np.var(seen, axis=1))
     least = 1 / RUNS if "downtime" not in count else 0.0
     return np.sqrt(np.maximum(varies, 0.0) / RUNS + least**2)
 

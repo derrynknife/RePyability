@@ -1958,19 +1958,22 @@ class FirstFailureBounds(_ResultMapping):
 
     With ``F(t)`` the probability of a system failure by ``t`` (or of the
     system down at the start), ``W(t)`` the expected number of system
-    failures in ``[0, t)`` and ``Q(t)`` the probability that the system is
-    down at ``t``: ``max(Q(0), Q(s)) <= F(t) <= Q(0) + W(t)`` for each
-    ``s <= t`` given, so the reliability of the first failure,
-    ``1 - F(t)``, lies in ``[lower, upper]``. Each value is a float for
-    one time, or an array in the shape of the times given.
+    failures in ``[0, t)``, ``Q(t)`` the probability that the system is
+    down at ``t`` and ``D`` that it is down in the state it starts from
+    (none from new: a unit dead on arrival is a failure at 0):
+    ``max(Q(0), Q(s)) <= F(t) <= D + W(t)`` for each ``s <= t`` given, so
+    the reliability of the first failure, ``1 - F(t)``, lies in ``[lower,
+    upper]``. Each value is a float for one time, or an array in the shape
+    of the times given.
 
     Attributes
     ----------
     time : float or numpy.ndarray
         The times, from 0 (or from the state given).
     lower : float or numpy.ndarray
-        The lower bound of the reliability: ``max(0, 1 - Q(0) - W(t))``.
-        Close to the reliability while ``W(t)`` is well under 1.
+        The lower bound of the reliability: ``max(0, 1 - D - W(t))``
+        (at 0 itself, ``W`` counts the failures of that instant). Close to
+        the reliability while ``W(t)`` is well under 1.
     upper : float or numpy.ndarray
         The upper bound: ``1 - Q(s)`` at the largest unavailability at a
         time given up to ``t`` (and at 0). 1 where the system can be
@@ -6375,6 +6378,111 @@ class ValueNow(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ActionValue(_ResultMapping):
+    """What one choice about a component's next planned replacement is
+    worth: one of the ``actions`` of
+    [`NextActions`][repyability.NextActions].
+
+    Attributes
+    ----------
+    component : hashable
+        The component.
+    kind : str
+        ``"replace"`` (as planned), ``"now"``, ``"defer"`` or ``"skip"``.
+    due : float
+        When the component's next planned replacement is then due, on the
+        plan's clock: ``now`` for one done now, and for one left out, when
+        the one after it is.
+    npv : float
+        What the rest of the plan is then expected to be worth, a
+        replacement done now paid for: a present value as of the plan's
+        start.
+    saving : float
+        What it saves against replacing as planned: that value less the
+        plan's (above 0: worth more than the plan).
+    """
+
+    component: Hashable
+    kind: str
+    due: float
+    npv: float
+    saving: float
+
+
+@dataclass(frozen=True)
+class NextActions(_ResultMapping):
+    """What each component's next planned replacement is worth, done now,
+    when it is due, later or not at all: returned by
+    [`RepairableRBD.next_actions`][repyability.RepairableRBD.next_actions].
+
+    Each choice is valued to the plan's horizon with everything else as
+    planned. Amounts are present values as of the plan's start, costs
+    negative.
+
+    Attributes
+    ----------
+    now : float
+        The time of the choice, on the plan's clock.
+    horizon : float
+        The plan's horizon.
+    discount_rate : float
+        The continuous discount rate per unit time (0: undiscounted).
+    value_rate : float
+        The value earned per unit time while the system works (NaN with a
+        ``value_schedule``).
+    rest_npv : float
+        What the rest of the plan is worth as planned, as
+        [`ValueNow`][repyability.ValueNow] has it.
+    actions : dict
+        ``{component: (ActionValue, ...)}``: the choices for each component
+        in service that has a planned replacement, replacing as planned
+        first.
+    best : dict
+        ``{component: ActionValue}``: the one of each worth the most (on a
+        tie, the first).
+    states : dict
+        Each component's state now, by the history.
+    assumed : dict
+        What the history does not say and the plan has settled by now, as
+        [`ValueNow`][repyability.ValueNow] has it.
+    rate_basis : str
+        ``"nominal"`` or ``"real"``, as for ``ExpectedNPV``.
+    inflation : float or None
+        The continuous inflation per unit time real rates were made
+        nominal with; None when not given.
+    escalation : dict
+        Each stream's growth per unit time, as given (see
+        ``ExpectedNPV``); empty with none.
+    value_schedule : ValueSchedule or None
+        The value earned as steps, when given one (``value_rate`` is then
+        NaN); None for a single rate.
+    """
+
+    now: float
+    horizon: float
+    discount_rate: float
+    value_rate: float
+    rest_npv: float
+    actions: Dict[Hashable, Tuple[ActionValue, ...]]
+    best: Dict[Hashable, ActionValue]
+    states: Dict[Hashable, Any]
+    assumed: Dict[Hashable, str]
+    rate_basis: str = "nominal"
+    inflation: Optional[float] = None
+    escalation: Dict[Hashable, float] = field(default_factory=dict)
+    value_schedule: Any = None
+
+    def __repr__(self) -> str:
+        best = ", ".join(
+            f"{node!r}: {choice.kind!r}" for node, choice in self.best.items()
+        )
+        return (
+            f"NextActions(now={self.now:g}, horizon={self.horizon:g}, "
+            f"rest_npv={self.rest_npv:.6g}, best={{{best}}})"
+        )
+
+
+@dataclass(frozen=True)
 class NodeActionRates(_ResultMapping):
     """A component's actions per unit time in the long run: returned, one
     for each component, by
@@ -6697,6 +6805,16 @@ class ConditionalProbabilities(_ResultMapping):
     ``given_occurred[e] - given_not_occurred[e]``, the risk achievement
     worth ``given_occurred[e] / top`` and the risk reduction worth
     ``top / given_not_occurred[e]``.
+
+    A component at several levels is the exception. Its event
+    ``(component, level)`` is that it is at the level or worse: the two
+    numbers, and the two worths, are given that it is, and that it is not,
+    at the levels this leaves it in proportion to their probabilities.
+    Birnbaum's importance is of the level itself (Griffith, 1980), and not
+    their difference: the top event's probability with the component exactly
+    at the level, less that with it one level better, of the levels that the
+    tree asks about (see
+    [`birnbaum_importance`][repyability.FaultTree.birnbaum_importance]).
 
     Attributes
     ----------

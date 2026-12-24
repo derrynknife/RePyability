@@ -680,19 +680,25 @@ class Job:
         # Either each leaves the weekends out or none does: an interval of
         # weeks that counted again from a Saturday would never fall.
         self.weekends, self.rules = rng.random() < 0.7, []
+        self.resets = [None, None, None, True, False][int(rng.integers(5))]
+        counted = False if self.resets else None
         while len(self.rules) < many:
-            rule = a_rule(rng, days, ends=ends, least=least)
+            rule = a_rule(rng, days, ends=ends, least=least, counted=counted)
             if rule.kept[-7:].all() == self.weekends:
                 self.rules.append(rule)
         self.visits = None
         if rng.random() < 0.4:
             self.visits = some_visits(rng, days, not self.weekends)
-        self.resets = [None, None, None, True, False][int(rng.integers(5))]
         self.last = None
         if rng.random() < 0.6:
             self.last = int(rng.integers(500, 1100))
             if not self.weekends:
                 self.last -= max(days.weekday[self.last] - 4, 0)
+        self.first, self.all_of_them = None, many > 1 and rng.random() < 0.3
+        if self.last is None and ends and rng.random() < 0.4:
+            self.first = int(rng.integers(900, 1800))
+            if not self.weekends:
+                self.first -= max(days.weekday[self.first] - 4, 0)
         self.tolerance = int(rng.integers(0, 10))
         self.price = float(rng.integers(1, 5000))
         self.hours = float(rng.integers(1, 80)) / 4
@@ -701,6 +707,8 @@ class Job:
             name,
             every=first,
             also=also or None,
+            which="last" if self.all_of_them else "first",
+            first_due=None if self.first is None else days.date(self.first),
             last_done=None if self.last is None else days.date(self.last),
             visits=self.visits and self.visits.given,
             resets=self.resets,
@@ -711,7 +719,14 @@ class Job:
 
     def walked(self, start: int, end: int):
         return walked(
-            self.rules, self.resets, self.visits, start, end, self.last
+            self.rules,
+            self.resets,
+            self.visits,
+            start,
+            end,
+            self.last,
+            self.first,
+            self.all_of_them,
         )
 
 
@@ -726,9 +741,9 @@ def the_days(years: int) -> Days:
 
 @drawn(BY_DAY)
 def when_tasks_fall_due(rng):
-    """When tasks on one to three rules of any kind fall due and are done,
-    waiting for a visit or overdue, and what they come to in each week,
-    month, quarter or year."""
+    """When tasks on one to three rules of any kind, by the first of them or
+    the last, fall due and are done, waiting for a visit or overdue, and what
+    they come to in each week, month, quarter or year."""
     days = the_days(14)
     jobs = [Job(rng, days, name) for name in "abc"[: int(rng.integers(1, 4))]]
     start = int(rng.integers(1100, 1700))
@@ -930,7 +945,7 @@ def when_tasks_by_use_fall_due(rng):
             right,
             rounding(right),
         )
-    for _ in range(3):
+    for _ in range(12):
         yield from _by_use(rng, chance, duty, meters)
 
 

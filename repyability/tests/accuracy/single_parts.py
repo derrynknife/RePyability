@@ -954,7 +954,7 @@ def compared(result: str, ask, right: np.ndarray, costs: tuple, budget: float):
         result + " standard_deviation",
         lambda: ask().standard_deviation,
         spread,
-        size=max(spread, SEEN * costs[1]),
+        size=max(spread, math.sqrt(SEEN) * costs[1]),  # (of its square)
     )
     above = float(right[amounts > budget].sum())
     if above > SEEN:

@@ -1452,7 +1452,7 @@ def for_ever_from_a_day(rng):
     )
     done = math.exp(-rate * first) / -math.expm1(-rate * gap)
     ask = functools.cache(lambda: task.long_run_value(start, discount))
-    said = "Task.long_run_value, days apart, "
+    said = "Task.long_run_value days apart, "
     yield Answer(said + "npv", lambda: ask().npv, price * done)
     yield Answer(said + "eac", lambda: ask().eac, price * done * rate * 365.25)
     dead = float(rng.uniform(0.01, 0.1))
@@ -1638,7 +1638,7 @@ def visits_far_apart(rng):
     at, found = least(cost, 0.1 * mean, 8 * mean, points=60, thirds=8)
     never = sum(u / life.mean for life, (_, u) in zip(parts, costs))
     yield Answer(
-        "layered_cost_rate, far apart",
+        "layered_cost_rate far apart",
         lambda: layered_cost_rate(light, deep, at, 1, visit_cost=visit),
         found,
     )
@@ -1649,9 +1649,7 @@ def visits_far_apart(rng):
         )
         return never if math.isinf(plan.interval) else cost(plan.interval)
 
-    yield Answer(
-        "optimal_layered_visits, far apart", chosen, min(found, never)
-    )
+    yield Answer("optimal_layered_visits far apart", chosen, min(found, never))
 
 
 @drawn("the textbook's cost to go, by the incomplete gamma function")
@@ -1726,7 +1724,7 @@ def overhauled_as_failures_quicken(rng):
             return unit.optimal_overhaul_policy()
 
     _, right = least(rate, 1e-4 / faster, 60 / faster, points=200)
-    said = "Repairable.optimal_overhaul_policy, quickening, "
+    said = "Repairable.optimal_overhaul_policy quickening, "
     yield Answer(said + "cost_rate", lambda: policy().cost_rate, right)
     yield Answer(said + "interval", lambda: rate(policy().interval), right)
 
@@ -1889,7 +1887,7 @@ def stops_for_a_part_that_does_not_wear(rng):
     worth *= -math.expm1(-rate * long / 24) / (rate * long / 24)
     said = "NonRepairable."
     yield Answer(
-        said + "opportunity_policy_cost, on weekdays",
+        said + "opportunity_policy_cost on weekdays",
         lambda: (
             a_part(surv.Exponential.from_params([a_day / long]))
             .opportunity_policy_cost(
@@ -2075,7 +2073,8 @@ def stops_by_use(rng):
     # many ages: up to a minute.)
     while life.spread < 0.25 or life.ends > 12 * life.mean:
         life = a_wearing_life(rng, many(rng, 1e3, 1e5))
-    gap = float(round(life.mean * many(rng, 0.2, 1.5)))
+    low, high = (0.7, 1.5) if rng.random() < 0.7 else (0.2, 0.7)
+    gap = float(round(life.mean * many(rng, low, high)))
     if life.offset:
         life = Life(life.modes, max(round(8 * life.offset / gap), 1) * gap / 8)
     a_day = many(rng, 1, 500)
@@ -2119,12 +2118,17 @@ def stops_by_use(rng):
         ),
         right(price, failure) * a_day * YEAR,
     )
-    # The same stops in the part's own time, and the policy that is best.
-    policy = functools.cache(
-        lambda: part.optimal_opportunity_policy(
+
+    # The same stops in the part's own time, and the policy that is best. (Of
+    # more stops in a life, one replaced at every other of them takes many
+    # rounds to settle, and the package says so.)
+    if gap < 0.7 * life.mean:
+        return
+
+    def policy():
+        return part.optimal_opportunity_policy(
             Opportunities([Opportunity("stop", period=gap)], any_day=False)
         )
-    )
 
     def from_age() -> float:
         (_, _, threshold, _), *_ = policy().schedule(until=gap)

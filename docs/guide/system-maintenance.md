@@ -93,7 +93,9 @@ judges it (`cp=1000`, `cu=5000`), the pump is best replaced at 493 h.
 
 The next replacement alone can be brought forward, put off or left out, with
 the policy as it is: that is `due_in` in the component's state
-([From the plant as it is now](repairable.md#from-the-plant-as-it-is-now)).
+([From the plant as it is now](repairable.md#from-the-plant-as-it-is-now)), and
+`next_actions` says what each choice is worth
+([A plan's value kept current](costs.md#a-plans-value-kept-current)).
 
 ### Choosing the intervals
 
@@ -323,7 +325,7 @@ counted from now, and the unit's own curve runs to the first of them.
 A plan ends, so a diagram with one has no long run: `mean_availability`,
 `expected_cost_rate` and the other long-run methods refuse, saying to ask
 for a horizon or to give the component an interval, as do the spares
-counts, `plan_vs_actual` and `value_now` (whose rest from
+counts, and `plan_vs_actual`, `value_now` and `next_actions` (whose rest from
 today would count the times again), each saying what to run instead. The
 simulations replace at the
 times too (in Python: a compiled engine leaves a plan to it). Each time
@@ -995,7 +997,30 @@ valve(0.7).expected_events(10 * 8760.0).system_planned_outages   # -> 8.750
 `spares_demand` and `spares_stock` count such a valve's spares on the
 tests that find its failures (see [how spares are
 counted](spares.md#how-it-is-computed)). Only a test that can last as long
-as its interval stays simulated. A common-cause group's members' tests and
+as its interval stays simulated.
+
+The life may be a mixture, and some units may be dead on arrival (`f0`) or
+never fail (`lfp_p` below 1). A unit dead on arrival has failed as it is put
+into service, and the next test finds it. One that never fails is up but for
+its tests from when it is put in: over a window the values follow both, and
+in the long run the unit is one that never fails.
+
+```python
+fitted = surv.Weibull.from_params([150_000.0, 2.5], f0=0.02, lfp_p=0.9)
+some = RepairableRBD(
+    [("s", "v"), ("v", "t")],
+    {"v": {
+        "reliability": fitted,
+        "repairability": surv.ExactEventTime.from_params([24.0]),
+        "inspection": {"interval": 8760.0},
+    }},
+)
+some.mission_unavailability(87600.0)       # -> 0.01247   0.01016 with none dead on arrival
+some.spares_demand(87600.0)["v"].mean      # -> 0.1872
+some.mean_unavailability()                 # -> 0.0
+```
+
+A common-cause group's members' tests and
 repairs may take time too, of a fixed length or an exponential one (see
 [below](#common-cause-staggered-tests-and-test-coverage)).
 
@@ -1514,7 +1539,7 @@ rise by a third.
   others, a diagram with shutdowns nested in another, and with
   shutdowns the importance measures, capacities, the first failure,
   spares, allocations, parameter uncertainty, the interval searches,
-  `plan_vs_actual`, `value_now` and the crews' chain.
+  `plan_vs_actual`, `value_now`, `next_actions` and the crews' chain.
 
 ## Planned and unplanned downtime
 
