@@ -26,10 +26,13 @@ the part it puts in lasts: nothing is taken from anything, so a small chance
 keeps its digits, and what cannot happen has the chance 0.
 
 **What is in at the start** is known, the part in now or one its planned
-replacements alone have put in (``known``: its age, and the chance of it),
-or was put in after a failure, at any age below ``T`` (``ages``). Those ages
-are what the same sum gives for the window from now to the start, with the
-parts in at its end told apart by their age ``v`` and not by the counts.
+replacements alone have put in, or was put in after a failure, at any age
+below ``T`` (``ages``). Those ages are what the same sum gives for the window
+from now to the start, with the parts in at its end told apart by their age
+``v`` and not by the counts. When the parts known are replaced is the plan's
+to say, and which of the windows each time is in (``Cut``): one that is put in
+just as a window ends has run nothing by then, and many of a steep life fail
+in the first moments.
 
 **On the grid.** The grid's step ``h`` goes into ``T``, and its points are
 counted back from the window's end, so that every total, whatever the
@@ -59,6 +62,7 @@ from scipy.special import betainc, gammaln
 
 from repyability.maintenance._dead_on_arrival import working
 from repyability.maintenance._decisions import _failed_at, _survival_at
+from repyability.utils.vectors import just_before
 
 #: The numbers of failures are followed until the chance of more is below
 #: this.
@@ -67,17 +71,28 @@ _LEAST = 1e-16
 _MAX_COUNT = 5_000
 #: The most parts of a replacement age a time is looked for among.
 _COMMON = 5_000
-#: Two times this share of a step apart are one.
-_ONE = 1e-7
+#: Two times this share of a step apart are one: a sum of so many steps rounds
+#: by less.
+_ONE = 1e-9
+#: A chance of failing at one instant above this is one.
+_JUMP = 1e-12
 
 
-class Known(NamedTuple):
-    """The part in at a window's start, if no failure came before it: its
-    ``age``, and the ``chance`` that it was put in when it was, which times
-    the chance that a new one gets to that age is that of it being in."""
+class Cut(NamedTuple):
+    """A window, cut where the plan replaces the parts in it that do not fail.
+    The one in at its start was ``age`` old when its own time started, and is
+    in the window from ``start`` to ``end`` of that; each one after it, put in
+    new, is in it for one of ``lengths``."""
 
     age: float
-    chance: float
+    start: float
+    end: float
+    lengths: np.ndarray = np.empty(0)
+
+    @property
+    def length(self) -> float:
+        """The whole window's."""
+        return self.end - self.start + float(np.sum(self.lengths))
 
 
 class Ages(NamedTuple):
@@ -93,7 +108,9 @@ class _New:
     on the cells of a grid of step ``h`` over its ages: those below ``T``,
     or the first ``cells``."""
 
-    def __init__(self, model, T: float, h: float, cells: int):
+    def __init__(
+        self, model, T: float, h: float, cells: int, jumps: np.ndarray
+    ):
         from repyability.rbd._measures import guaranteed, life_edges
         from repyability.rbd._point_availability import knots
 
@@ -102,13 +119,15 @@ class _New:
         finite = math.isfinite(T)
         self.cells = round(T / h) if finite else cells
         # Where the life may start to fail, with no bound: it is integrated
-        # piece by piece closing in on those, and at its quantiles.
+        # piece by piece closing in on those, and at its quantiles (and where
+        # many fail at once).
         edges = life_edges(model)
-        self.starts = np.append(0.0, [] if edges is None else edges)
+        starts = np.append(0.0, [] if edges is None else edges)
         closing = np.append(0.0, h * 0.5 ** np.arange(45.0))
         self.splits = np.concatenate(
-            [knots(model), np.add.outer(self.starts, closing).ravel()]
+            [knots(model), jumps, np.add.outer(starts, closing).ravel()]
         )
+        self.marks = np.union1d(starts, jumps)
         self.p = float(self.lasts(T)) if finite else 0.0
         self.q = float(self.failed(T)) if finite else 1.0
         self.mean_failed, self.mean_lasts = self.by_ages(0.0, self.cells)
@@ -117,9 +136,9 @@ class _New:
 
     def _age(self, x) -> np.ndarray:
         """The age ``x`` or, apart from it by rounding alone, that at which
-        the life may start to fail: many may at once."""
-        for start in self.starts:
-            x = np.where(np.abs(x - start) <= _ONE * self.h, start, x)
+        the life may start to fail, or many fail at once."""
+        for mark in self.marks:
+            x = np.where(np.abs(x - mark) <= _ONE * self.h, mark, x)
         return x
 
     def lasts(self, x) -> np.ndarray:
@@ -137,7 +156,7 @@ class _New:
         ``first`` on, which may bend at ``least``."""
         from repyability.rbd._point_availability import _cell_integrals
 
-        edges = first + self.h * np.arange(cells + 1)
+        edges = self._age(first + self.h * np.arange(cells + 1))
         splits = np.append(self.splits, [least, self.T])
         # (Over each cell as wide as rounding leaves it, or a chance that
         # does not change from one to the next would seem to.)
@@ -195,6 +214,13 @@ class _New:
     def one_more(self, totals: np.ndarray) -> np.ndarray:
         """``totals`` with one more failure cycle after them."""
         cells = totals.size
+        ages = np.flatnonzero(self.shares[:cells])
+        if ages.size == 1:
+            # (All fail at one age, and all the totals are so much later: a
+            # transform's rounding would have some that cannot be.)
+            later = np.zeros(cells)
+            later[ages[0] :] = totals[: cells - ages[0]]
+            return self.shares[ages[0]] * later
         size = fft.next_fast_len(2 * cells, real=True)
         if self._spectrum[0] != cells:
             self._spectrum = (cells, fft.rfft(self.shares[:cells], size))
@@ -285,6 +311,7 @@ class _Window:
         planned replacement more, or less, would have room."""
         ages = self.whole - 1 - np.arange(self.cells)
         later = np.clip(later, -0.5 * chances, 0.5 * chances)  # (but rounding)
+        later[np.abs(later) <= _ONE * chances] = 0.0
         later[(ages % self.ages == 0) & (later > 0.0)] = 0.0
         later[((ages + 1) % self.ages == 0) & (later < 0.0)] = 0.0
         out = chances - np.abs(later)
@@ -309,27 +336,28 @@ class _First:
     planned replacement (``planned``) of a part put in after a failure; and
     of the part whose age is known, that it is replaced at ``due``
     (``replaced``, the chance), its failures among the others'. ``none`` is
-    the chance of no event."""
+    the chance of no event.
+
+    The ``chance`` is that the part known was put in when it was, which times
+    the chance that a new one gets to its age is that of it being in, and
+    ``lasted`` is that of the last one ``cut`` has."""
 
     def __init__(
-        self,
-        window: _Window,
-        known: Known,
-        ages: Optional[Ages],
+        self, window: _Window, cut: Cut, chance: float, ages: Optional[Ages]
     ):
-        new, w = window.new, window.length
-        age, chance = known
+        new, age = window.new, cut.age + cut.start
         self.failure = chance * window.fails(-age)
         self.planned = np.zeros(window.cells)
-        self.due = max(new.T - age, 0.0)
+        self.due = cut.end - cut.start
         #: The planned replacements in the window if nothing fails in it.
-        self.chain = planned_before(w, self.due, new.T)
-        self.replaced = chance * float(new.lasts(max(age, new.T)))
-        if math.isinf(new.T):
-            self.replaced = 0.0
-        self.none = 0.0
-        if not self.chain:
-            self.none = chance * float(new.lasts(age + w))
+        self.chain = len(cut.lengths)
+        self.replaced, self.none = 0.0, 0.0
+        if self.chain:
+            self.replaced = chance * float(new.lasts(max(age, new.T)))
+            self.lasted = self.replaced * new.p ** (self.chain - 1)
+        else:
+            self.lasted = chance
+            self.none = chance * float(new.lasts(cut.age + cut.end))
         if ages is not None:
             self._put_in(window, ages.put_in)
 
@@ -367,14 +395,6 @@ class _First:
         later[1] = 0.5 * (1.0 - part)
         self.failure += window.placed(failure, later * failure)
         self.planned += window.placed(planned, later * planned)
-
-
-def planned_before(edge: float, first: float, T: float) -> int:
-    """How many of the planned replacements at ``first``, ``first + T``,
-    ... come before ``edge``: one at the edge falls after it."""
-    if math.isinf(T):
-        return 0
-    return max(int(math.ceil((edge - first) / T - _ONE)), 0)
 
 
 class _Totals(NamedTuple):
@@ -431,16 +451,16 @@ def _followed(window: _Window, first: _First):
             i += 1
 
 
-def _common_step(step: float, T: float, times) -> float:
+def _common_step(step: float, least: float, T: float, times) -> float:
     """The greatest step up to ``step`` that goes into ``T`` and into each of
-    ``times`` that is a multiple of a share of ``T`` not far below it (up to
-    an eighth of ``step`` then)."""
+    ``times`` that is a multiple of a share of ``T``, where one of ``least``
+    or more does."""
     parts = 1
     for time in times:
         share = Fraction(time / T).limit_denominator(_COMMON)
         together = math.lcm(parts, share.denominator)
         alike = abs(float(share) * T - time) <= 1e-11 * (time + T)
-        if alike and T >= 0.125 * step * together:
+        if alike and T >= least * together:
             parts = together
     return T / (parts * math.ceil(T / (parts * step) - _ONE))
 
@@ -463,43 +483,61 @@ class Cycles:
         self.model, self.every, self.span = model, every, 0.0
         self._new: Dict[float, _New] = {}
 
-    def step(self, most: float, times=()) -> float:
+    def step(self, most: float, times=(), finest: float = math.inf) -> float:
         """The greatest step up to about ``most`` that goes into the
         replacement age, the guaranteed life and the ``times`` that matter,
-        where they have a common measure (or, run to failure, into the
-        guaranteed life). Many new parts may fail in the first moments after
-        a planned replacement, and where a window starts or ends just as
-        long after one as a part's own age, none of those may be counted on
-        the wrong side of it."""
+        where they have a common measure not far below it (or, run to
+        failure, into the guaranteed life). Many new parts may fail in the
+        first moments after a planned replacement, and where a window starts
+        or ends just as long after one as a part's own age, none of those may
+        be counted on the wrong side of it. Where many fail at once, at a time
+        that is on the grid too, the step may be as short as ``finest``."""
         from repyability.rbd._measures import life_edges
         from repyability.rbd._point_availability import on_grid
 
         edges = life_edges(self.model)
         sure = 0.0 if edges is None or not edges.size else float(edges[0])
+        times, least = [sure, *self.jumps, *times], 0.125 * most
+        if self.jumps.size:
+            least = min(least, finest)
         if math.isfinite(self.every):
-            return _common_step(most, self.every, [sure, *times])
+            return _common_step(most, least, self.every, times)
+        if self.jumps.size:
+            return _common_step(most, least, float(self.jumps[0]), times)
         return on_grid(most, sure)
 
-    def shortest(self, age: float, start: float, end: float) -> float:
+    @cached_property
+    def jumps(self) -> np.ndarray:
+        """The times at which many of a life that works as it is put in fail
+        at once, as all of one that is always the same do."""
+        from repyability.rbd._mean_lifetime import model_breaks
+
+        life, at = working(self.model), model_breaks(self.model)
+        return at[
+            _failed_at(life, at) - _failed_at(life, just_before(at)) > _JUMP
+        ]
+
+    def shortest(self, cut: Cut) -> float:
         """The shortest time that some chance of the window turns on: what
         whole intervals, and then guaranteed lives, leave of it (and of the
-        time to its end since the part in now was new), or pass it by."""
+        time to its end since the part known was new), or pass it by."""
         from repyability.rbd._measures import guaranteed
 
-        out = [end - start]
-        for time in (age + end, end - start):
+        last = cut.lengths[-1] if cut.lengths.size else cut.age + cut.end
+        out = [cut.length]
+        for time in (last, cut.length):
             for whole in (self.every, guaranteed(self.model)):
                 if 0.0 < whole < math.inf:
                     time = time % whole
                     out += [time, whole - time]
-        some = (time for time in out if time > 1e-12 * (age + end))
+        some = (time for time in out if time > 1e-12 * (last + cut.length))
         return min(some, default=math.inf)
 
     def new(self, h: float) -> _New:
         """A new part, on the grid of step ``h``."""
         if h not in self._new:
             cells = int(math.ceil(self.span / h)) + 2
-            self._new[h] = _New(self.model, self.every, h, cells)
+            self._new[h] = _New(self.model, self.every, h, cells, self.jumps)
         return self._new[h]
 
     @cached_property
@@ -516,44 +554,41 @@ class Cycles:
         rare = betainc(i, self.span // T + 1, fails) < _LEAST
         return (float(i[rare][0]) + 3.0) * T if rare.any() else math.inf
 
-    def _at(self, new: _New, age: float, start: float):
-        """The parts there can be in at ``start``, from one of ``age``
-        now."""
-        now = Known(age, 1.0 / float(new.lasts(age)))
-        if start == 0.0:
-            return now, None
-        window = _Window(new, start, self._reach)
-        first = _First(window, now, None)
+    def _at(self, new: _New, so_far: Cut) -> Tuple[float, Ages]:
+        """The parts there can be in once the time ``so_far`` from now is
+        over: the chance of the one known, and the others' ages."""
+        window = _Window(new, so_far.length, self._reach)
+        first = _First(window, so_far, self._in_now(new, so_far), None)
         put_in = np.zeros(window.ages)
         for some in _followed(window, first):
             if some.failures:
                 put_in += some.weights @ some.rows
-        known = Known(age + start, now.chance)
-        if first.chain:
-            # The last of the planned replacements, if nothing failed.
-            since = start - first.due - (first.chain - 1) * new.T
-            chance = first.replaced * new.p ** (first.chain - 1)
-            known = Known(min(since, new.T), chance)
-        return known, Ages(np.maximum(put_in, 0.0))
+        return first.lasted, Ages(np.maximum(put_in, 0.0))
+
+    @staticmethod
+    def _in_now(new: _New, cut: Cut) -> float:
+        """The chance of the part in now, which has lasted to its age."""
+        return 1.0 / float(new.lasts(cut.age))
 
     def counts(
-        self, age: float, start: float, end: float, h: float
+        self, cut: Cut, h: float, so_far: Optional[Cut] = None
     ) -> np.ndarray:
         """``P[i, j]``: the chance of ``i`` failures and ``j`` planned
-        replacements in ``[start, end)`` of a part of ``age`` now, on the
-        grid of step ``h``."""
+        replacements in the window ``cut`` has, which starts now or after
+        the time ``so_far``, on the grid of step ``h``."""
         new = self.new(h)
-        window = _Window(new, end - start, self._reach)
-        first = _First(window, *self._at(new, age, start))
+        window = _Window(new, cut.length, self._reach)
+        chance, ages = self._in_now(new, cut), None
+        if so_far is not None:
+            chance, ages = self._at(new, so_far)
+        first = _First(window, cut, chance, ages)
         found: List[Tuple[int, np.ndarray, np.ndarray]] = [
             (0, np.zeros(1, dtype=int), np.array([first.none]))
         ]
         if first.chain:
             # The known part's planned replacements, and no failure.
-            since = window.length - first.due - (first.chain - 1) * new.T
-            chance = first.replaced * new.p ** (first.chain - 1)
-            chance = chance * float(new.lasts(min(since, new.T)))
-            found.append((0, np.array([first.chain]), np.array([chance])))
+            lasts = first.lasted * float(new.lasts(cut.lengths[-1]))
+            found.append((0, np.array([first.chain]), np.array([lasts])))
         for some in _followed(window, first):
             lasts = some.rows @ new.mean_lasts[: window.ages]
             found.append(
