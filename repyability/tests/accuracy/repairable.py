@@ -370,14 +370,22 @@ def units_replaced_on_condition(rng):
             time = a_time(rng, longest, 2, one=True)
         every = interval * int(rng.integers(1, 3))
         age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
-        k = int(rng.integers(2, 5))
+        age += age % every == 0
+        k, own = int(rng.integers(2, 5)), mean * np.exp(rng.uniform(-0.5, 0.5))
+        life = Stages(
+            ((1.0, k, k / own),),
+            at_once=rng.uniform(0.01, 0.5) if rng.random() < 0.3 else 0.0,
+        )
+        # Its age is told by its chance of lasting to the next inspection,
+        # which a threshold within rounding of 1 has no digits of: a life of
+        # fewer stages, and then a longer one, until it has some.
+        while life.outlasts(age + every) <= 1e-9 * life.outlasts(age):
+            k, own = (k - 1, own) if k > 2 else (k, 2 * own)
+            life = replace(life, routes=((1.0, k, k / own),))
         units[name] = Unit(
-            Stages(
-                ((1.0, k, k / (mean * np.exp(rng.uniform(-0.5, 0.5)))),),
-                at_once=rng.uniform(0.01, 0.5) if rng.random() < 0.3 else 0.0,
-            ),
+            life,
             a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
-            on_condition=(every, age + (age % every == 0), time),
+            on_condition=(every, age, time),
         )
     system = System(units, edges, votes)
     yield from compared(system, drawn_times(rng, on_dates(mean, interval), 1))

@@ -60,7 +60,12 @@ from repyability.tests.accuracy.shared import (
     with_common_causes,
 )
 from repyability.tests.accuracy.single_parts import a_rate, hidden, prices
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    often,
+    problem,
+)
 from repyability.tests.accuracy.system_results import (
     importances,
     of_independent_units,
@@ -476,7 +481,16 @@ def ranges_of_any_lives(rng):
     rbd, own = plant.rbd(), functools.cache(plant.moved)
     quantity = str(rng.choice(["availability", "cost_rate"]))
     relative = float(rng.uniform(0.02, 0.5))
-    found = rbd.tornado(quantity=quantity, relative=relative)
+    try:
+        found = rbd.tornado(quantity=quantity, relative=relative)
+    except NotImplementedError as why:  # one of the lives it moves to
+        refused = why
+
+        def given():
+            raise refused
+
+        yield Answer(f"{SAID}tornado {quantity}", given, math.nan)
+        return
     yield from ends_of(found, quantity, own)
 
 
@@ -3154,6 +3168,9 @@ def runs_in_chunks(rng):
     ]
     rng.shuffle(chunks)
     down, cost = tended.rates("window", steps)
+    system = tended.priced.system
+    at = system.chain().follow([steps], system.step, system.schedule(steps))
+    outages = at.count("failures")[0] + at.count("planned outages")[0]
     said = f"{SAID}availability_from_chunks "
     whole = rbd.availability_from_chunks(chunks)
     yield Answer(said + "n_simulations", whole.n_simulations, 1000)
@@ -3161,11 +3178,12 @@ def runs_in_chunks(rng):
         chunks, control_variate=False, conditional=False
     )
     for how, found in (("", whole), ("their own", own)):
-        yield estimated(
-            f"{said}{how} mean_availability".replace("  ", " "),
-            found.mean_availability_interval(),
-            1 - down,
-        )
+        if how == "" or often(1000 * outages):
+            yield estimated(
+                f"{said}{how} mean_availability".replace("  ", " "),
+                found.mean_availability_interval(),
+                1 - down,
+            )
         yield estimated(
             f"{said}{how} cost".replace("  ", " "),
             found.cost.mean_interval(),
