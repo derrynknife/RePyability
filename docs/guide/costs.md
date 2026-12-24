@@ -267,7 +267,7 @@ costs.mean              # the expected cost of a window: exact here
 costs.cost_rate         # mean / t_simulation: tends to expected_cost_rate()
 costs.percentile(90)    # a planning budget: 9 windows in 10 cost less
 costs.std               # how much a window's cost varies
-costs.by_category       # mean split: repair, replace, preventive, inspection, component_downtime, system_downtime, setup
+costs.by_category       # mean split: repair, replace, preventive, inspection, component_downtime, system_downtime, setup, shutdown, crews, capital
 costs.by_component      # the part of mean each costed component accounts for
 ```
 
@@ -334,7 +334,7 @@ categories as the simulation:
 
 ```python
 window = plant.expected_cost(1000.0)
-window.mean           # -> 121155   cost() above estimates 121703 ± 1666
+window.mean           # -> 121155   the 500 simulations' own mean, above, is 120634 ± 1690
 window.by_category    # repair 45983.07, replace 28848.37, system_downtime 46323.67, the rest 0
 window.by_component   # {'A': 18183.47, 'B': 18183.47, 'C': 38464.5}
 window.cost_rate      # -> 121.16   per unit time, against 121.23 in the long run
@@ -828,24 +828,24 @@ then (up and replaced, or still in a repair or a replacement, which
 ends with the new life). With tests (`"inspection"`), the unit in
 service at the upgrade is replaced in no time, a unit failed unseen
 too (a test due then is not done), and the new unit is tested on the
-same calendar. With tests or repairs that take a fixed time, or tests
-that miss failures, it is replaced as the simulation replaces it: a unit
-off line for its test once the test is over, and one in a test that
-found it failed, or in its repair, once that is over. A unit that has
-failed unseen is replaced at the upgrade's time, even if it is then in a
-test that misses its failure. These are worked out over a horizon; tests or repairs of varying length are simulated.
-The other tasks are not taken with an upgrade yet.
+same calendar. With tests or repairs that take time, or tests that miss
+failures, it is replaced as the simulation replaces it: a unit off line
+for its test once the test is over, and one in a test that found it
+failed, or in its repair, once that is over. A unit that has failed
+unseen is replaced at the upgrade's time, even if it is then in a test
+that misses its failure. These are worked out over a horizon, whatever
+the length of the tests and repairs; only a unit tested at shutdowns at
+given times is simulated. The other tasks are not taken with an upgrade
+yet.
 
 By default the unit in service at the upgrade is replaced then. With
 `"replace_in_service": False` it stays until its next failure or due
 replacement (its age, its block time, or a test that finds it failed),
 and the unit put in then has the new life: a part bought now and fitted
-when the old one comes out. On its own, under age or block replacement,
-or with tests and repairs in no time that find every failure, its
-values over a horizon are worked out (each unit with the life in
-service when it is put in); with other tests it is simulated
-(`availability`, `cost`, `npv_distribution`, `compare_npv`), its values
-over a horizon refusing, saying so.
+when the old one comes out. Its values over a horizon are worked out
+too, each unit with the life in service when it is put in: on its own,
+under age or block replacement, or with tests, whatever time they and
+the repairs take and whether or not they miss failures.
 
 ```python
 newer = surv.Weibull.from_params([12000.0, 2.0])
