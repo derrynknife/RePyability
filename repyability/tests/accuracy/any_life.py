@@ -69,8 +69,7 @@ def a_life(rng, mean, at_once=True, never=True, least=0.1):
         given["f0"] = shares["at_once"]
     if shares.get("never"):
         given["lfp_p"] = 1 - shares["never"]
-    # (What is dead on arrival fails before the wait that Repaired leaves out.)
-    if rng.random() < 0.15 and not shares.get("at_once"):
+    if rng.random() < 0.15:
         shares["offset"] = given["gamma"] = float(mean * rng.uniform(0.05, 1))
     return kind.from_params(params, **given), Shape(law, **shares)
 
@@ -225,18 +224,18 @@ def one_unit_moved(rng):
     )
 
 
-def integrals(values, edges, rtol=1e-4):
+def integrals(values, edges, rtol=1e-4, most=math.inf):
     """The integral of each row of ``values(t)`` from the first of
     ``edges`` to the last: by Gauss's rule of 8 points on the pieces
     between them, each halved until its values are a polynomial that the
     rule integrates exactly, to ``rtol`` of the whole; not a number where
-    that takes too many of them."""
+    that takes more than ``most`` of them."""
     x, w = np.polynomial.legendre.leggauss(8)
     last = np.polynomial.legendre.legvander(x, 7)[:, 6:] * w[:, None] * 7.5
     pieces, done, taken = np.column_stack([edges[:-1], edges[1:]]), 0.0, 0
     while len(pieces):
         taken += len(pieces)
-        if taken > 40:
+        if taken > most:
             return np.full(np.shape(done), np.nan)
         half = 0.5 * np.diff(pieces, axis=1)
         at = values((pieces[:, :1] + half * (1 + x)).ravel())
@@ -606,15 +605,15 @@ def by_the_end(works, units, end) -> np.ndarray:
     pieces = np.unique(np.r_[end * np.linspace(0, 1, 9) ** 4, begins])
     dead = chance_down({n: u.life.at_once for n, u in units.items()})
 
-    def right(other):
-        downtime, failures = integrals(
-            functools.partial(values, other=other), pieces
-        )
+    def right(other, over=True):
+        totals = np.full(2, np.nan)
+        if over:
+            totals = integrals(
+                functools.partial(values, other=other), pieces, most=40
+            )
         now = values(np.array([end]), other)[0, 0]
         # (Those dead on arrival fail at 0, all at once.)
-        return [now, downtime / end, dead + failures]
+        return np.array([now, totals[0] / end, dead + totals[1]])
 
-    found = np.array(right(False))
-    if np.isnan(found).any():
-        return found
-    return agreed(found, right(True), rtol=1e-4)
+    found = right(False)
+    return agreed(found, right(True, np.isfinite(found).all()), rtol=1e-4)
