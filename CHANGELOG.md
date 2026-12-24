@@ -846,6 +846,11 @@ release between minors that only adds (0.19.1).
   converted to the life's unit share one cycle. A policy's `settings` have
   `improved`, the times its rule was made better, in place of `sweeps`,
   `converged`, `cost_rate_bounds` and `npv_bounds`.
+- What a `UnitPlan` refuses names methods that a plan can reach
+  (`diagram().availability()`, `diagram().cost()`), and `npv_distribution`'s
+  refusal no longer says that `expected_npv` takes every plan it refuses. The
+  warnings of opportunities off the grid, and of older ages kept, say what to
+  do.
 
 ### Fixed
 
@@ -1398,6 +1403,11 @@ release between minors that only adds (0.19.1).
     0.392 an hour; now every 16.2 h, at 0.0983. For 30% of units of
     Weibull(2,000 h, 2) and the rest of Weibull(20,000 h, 4), at the same
     prices: every 12,098 h, at 0.0442; now every 116 h, at 0.0173.
+  - A tested unit that is sure to work for a time was given a test interval far
+    from the best: its cost dips once for each number of tests that fill that
+    time, and the search stepped over the dips. For a mean life of 1,000 h after
+    2,493 h guaranteed, a test at 1.6, a failure at 1,000 and 119 an hour down:
+    every 34.8 h, at 0.919 an hour; now every 9.72 h, at 0.616.
   - Never replacing is `inf` where it is as good as any interval (for
     Weibull(1,000 h, 2) at 90 and 100 it was given as 886,227 h).
   - **Tests that cost more than they save are never made**: the interval
@@ -1919,6 +1929,11 @@ release between minors that only adds (0.19.1).
 - The availability over time of a unit whose life is a `DegradingNode` or a
   `StandbyModel` with a share that never fails is followed on a grid of its own
   life, not of the window: at 120 mean lives it was 0.5% out.
+- `RepairableRBD(repair_crews="one")` is refused naming the argument; it said
+  "invalid literal for int() with base 10".
+- A phased mission whose repairs are too quick for its Markov chain to be
+  followed (time for more than a million of them in a phase) is refused, saying
+  what to give instead. It went on for minutes.
 
 ## [0.22] - 2026-12-23
 
