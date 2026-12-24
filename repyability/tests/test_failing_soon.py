@@ -10,15 +10,17 @@ from repyability.rbd._point_availability import repair_scale, soon_step
 from repyability.tests.accuracy.failing_soon import FailingSoon
 
 
+@pytest.mark.parametrize("dead", [0.0, 0.3])
 @pytest.mark.parametrize("repair, replacing", [(0.0, 0.0), (40.0, 15.0)])
-def test_the_sums_against_a_simulation(repair, replacing):
-    unit = FailingSoon(0.3, 2e-4, 1000.0, repair, replacing)
+def test_the_sums_against_a_simulation(repair, replacing, dead):
+    unit = FailingSoon(0.3, 2e-4, 1000.0, repair, replacing, dead)
     rng, n = np.random.default_rng(3), 200_000
     times = np.array([600.0, 1010.0, 1700.0, 2100.0])
     failed, replaced = np.zeros((2, len(times), n))
     since, going = np.zeros(n), np.arange(n)
     while len(going):
         life = rng.gamma(unit.shape, 1.0 / unit.rate, len(going))
+        life[rng.random(len(going)) < unit.dead] = 0.0
         fails = life < unit.age
         ends = since[going] + np.minimum(life, unit.age)
         for k, t in enumerate(times):
