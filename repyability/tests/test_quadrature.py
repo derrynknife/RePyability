@@ -425,11 +425,11 @@ def test_the_chained_maintenance_counts_do_not_dip():
     # counts dipped by 1e-4 (#164). The cubic may still wiggle by its own
     # accuracy.
     chain = ChainDips(200.0, 0.6, E([1.0]).sf, [0.0, 1.0, 5.0, 20.0, 40.0], 3)
-    for total in chain.by:
+    for total in [chain.sum_of(n, 0).by for n in range(1, 5)]:
         cdf = total.at(np.linspace(0.0, total.end, 20001))
         assert cdf.min() >= 0.0 and cdf.max() <= 1.0
     x = np.linspace(380.0, 660.0, 20001)
-    counts = chain.before(x)
+    counts = chain.maintenance.before(x)
     assert np.diff(counts).min() > -1e-6
 
 

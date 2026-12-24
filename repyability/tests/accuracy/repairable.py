@@ -247,6 +247,69 @@ def replaced_units(rng):
     yield from compared(system, drawn_times(rng, on_dates(mean, every), 1))
 
 
+@drawn("the state's delay equations (by_age)")
+def replaced_units_at_work_at_first(rng):
+    """One or two units, each replaced at an age of its own, that start in a
+    repair or in a replacement that has taken some time, or new: how long each
+    takes is fixed or varies, and a share of some units is dead on
+    arrival."""
+    from repyability.tests.accuracy.by_age import ByAge, BySteps, compared
+
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    units, visits = {}, []
+    for name in names:
+        mean = 1000 * np.exp(rng.uniform(-0.5, 0.5))
+        life = a_life(rng, mean, one=True)
+        # In parts of the time that come to the exact times as floats do.
+        part = 2.0 ** np.round(np.log2(mean * 10 ** rng.uniform(-1, 0.5)) - 8)
+        at = int(rng.integers(180, 360))
+        works = []
+        fixed = rng.random(2) < 0.5
+        for each in fixed:
+            if each:
+                works.append(int(at ** rng.uniform(0, 1)))
+            elif fixed.any():
+                longest = 2 * part * at ** rng.uniform(0, 1)
+                works.append(a_time(rng, longest, 2, one=True))
+            else:
+                longest = mean * 10 ** rng.uniform(-5, -0.5)
+                works.append(a_time(rng, longest, 2, one=True))
+        if rng.random() < 0.3:
+            works[1] = 0 if fixed.any() else None
+        down, rest = None, 0.0
+        what = rng.choice(["repair", "task", "new"], p=[0.4, 0.4, 0.2])
+        work = works[what == "task"]
+        if what != "new" and work:
+            if isinstance(work, int):
+                down = str(what), int(rng.integers(0, work)) * part
+                rest = work * part - down[1]
+            else:
+                down = str(what), float(work.mean * rng.uniform(0, 2))
+        if fixed.any():
+            unit = BySteps(life, works[0], at, works[1], 0, down, part)
+        else:
+            unit = ByAge(life, works[0], at * part, works[1], down=down)
+        units[name] = unit
+        busy = [w * part if isinstance(w, int) else w.mean for w in works if w]
+        # When the first comes to the age, if the clock says, and others.
+        every = unit.every + busy[1] if works[1] else unit.every
+        visits.append((rest + unit.every, every, busy))
+    # Near the first few visits of the one replaced most often.
+    first, every, busy = min(visits, key=lambda visit: visit[1])
+    visit = first + every * rng.integers(0, 3, 4)
+    longest = 4 * every
+    t = np.r_[
+        longest * 10 ** rng.uniform(-4, 0, 4),
+        visit + rng.choice(busy, 4) * 10 ** rng.uniform(-2, 0.5, 4),
+        visit - rng.choice(busy, 4) * 10 ** rng.uniform(-2, 0.5, 4),
+        # (Where the clock ends all their times: the other reference counts
+        # what falls on a time as before it.)
+        visit[: 4 * all(isinstance(u, BySteps) for u in units.values())],
+    ]
+    t = np.unique(t[(t > 0) & (t < longest)])
+    yield from compared(units, edges, votes, t)
+
+
 def a_first_test(rng, every, soonest=1000):
     """When the first of the tests comes: at an interval, as often as not,
     or before it, as soon as that share of one after the start."""
