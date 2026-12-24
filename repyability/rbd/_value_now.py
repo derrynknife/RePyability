@@ -1,5 +1,7 @@
 """A plan's value kept current as events come in: what it is worth now, and
-what each thing that has happened did to it (``RepairableRBD.value_now``).
+what each thing that has happened did to it (``RepairableRBD.value_now``);
+and what each component's next planned replacement is worth, done at once,
+when due, later or not at all (``RepairableRBD.next_actions``).
 
 The value at a time is what has been spent and earned by then, plus what the
 rest of the plan is expected to be worth from the components' states then
@@ -8,7 +10,9 @@ rest of the plan is expected to be worth from the components' states then
 component is a ``_Component``, how it is at a time, and each ``PlanEvent``
 changes it. The plan is valued just before each event and just after it, and
 every line of the result is the difference of two values, one after the
-other, so the effects add up to the whole change whatever happened.
+other, so the effects add up to the whole change whatever happened. The
+options for a planned replacement are events that have not happened yet,
+valued the same way.
 
 What a history leaves open the plan settles (``_Component.by_plan``): a
 planned replacement that is overdue, and work that has gone on for longer
@@ -40,12 +44,14 @@ from repyability.rbd._common import _sf_values
 from repyability.rbd._events import due_on
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import (
+    ActionValue,
     ExpectedNPV,
+    NextActions,
     ValueChange,
     ValueNow,
     _ResultMapping,
 )
-from repyability.rbd.routes import AnalysisRoute, refusal, refused
+from repyability.rbd.routes import AnalysisRoute, Refused, refusal, refused
 from repyability.utils import checks
 
 #: What can happen, and what each event may say beside it.
@@ -76,8 +82,9 @@ _INSTEAD = (
 @dataclass(frozen=True)
 class PlanEvent(_ResultMapping):
     """One thing that has happened since a plan began: given, in a list,
-    to [`RepairableRBD.value_now`][repyability.RepairableRBD.value_now] as
-    the plan's history.
+    to [`RepairableRBD.value_now`][repyability.RepairableRBD.value_now] and
+    [`RepairableRBD.next_actions`][repyability.RepairableRBD.next_actions]
+    as the plan's history.
 
     Parameters
     ----------
@@ -489,11 +496,29 @@ def _require_followed(rbd) -> None:
             raise NotImplementedError(reason)
 
 
+def _require_choices(rbd) -> None:
+    """Raise if there is no planned replacement to do now, put off or leave
+    out, or a history does not say how the components are."""
+    if not rbd._preventive:
+        raise Refused(
+            "No component of this diagram has a planned replacement (a "
+            "'preventive' policy), so there is none to do now, put off or "
+            "leave out. value_now gives what the plan is worth now."
+        )
+    _require_followed(rbd)
+
+
 def routes(rbd, npv_route: AnalysisRoute) -> Dict[str, AnalysisRoute]:
-    """How ``value_now`` is worked out: as ``expected_npv`` is, where a
-    history says how the components are."""
-    why = refusal(partial(_require_followed, rbd))
-    return {"value_now": npv_route if why is None else refused(why)}
+    """How ``value_now`` and ``next_actions`` are worked out: as
+    ``expected_npv`` is, where a history says how the components are."""
+    out = {}
+    for name, check in (
+        ("value_now", _require_followed),
+        ("next_actions", _require_choices),
+    ):
+        why = refusal(partial(check, rbd))
+        out[name] = npv_route if why is None else refused(why)
+    return out
 
 
 def _events(rbd, history, now: float) -> List[PlanEvent]:
@@ -781,5 +806,68 @@ def value_now(rbd, history, now, horizon, **terms) -> ValueNow:
         states=rest.states,
         assumed=rest.assumed,
         rest=rest.rest,
+        **plan.money.stated(),
+    )
+
+
+def next_actions(
+    rbd, history, now, horizon, *, defer_by=(), **terms
+) -> NextActions:
+    """See ``RepairableRBD.next_actions``."""
+    _require_choices(rbd)
+    waits = np.atleast_1d(checks.real_array(defer_by, "defer_by"))
+    if waits.ndim != 1 or not np.all(np.isfinite(waits) & (waits > 0.0)):
+        raise ValueError(
+            "defer_by is how long to put a planned replacement off by, a "
+            f"number more than 0 or several; got {defer_by!r}."
+        )
+    plan = _Plan(rbd, history, now, horizon, **terms)
+    for event in plan.events:
+        plan.take(event, plan.components)
+    now = plan.now
+
+    def valued(kind: str, event: PlanEvent) -> ActionValue:
+        """The choice of ``event``, as if it happened now."""
+        node = event.component
+        chosen = {**plan.components, node: copy.copy(plan.components[node])}
+        cost = plan.take(event, chosen)[0]
+        npv = float(cost + plan.outlook(chosen, now).npv)
+        due = now if kind == "now" else chosen[node].due()
+        return ActionValue(node, kind, due, npv, npv - as_planned.npv)
+
+    actions: Dict[Hashable, Tuple[ActionValue, ...]] = {}
+    with rbd._sharing_curves():
+        as_planned = plan.outlook(plan.components, now)
+        for node, component in plan.components.items():
+            due = component.due()
+            if component.down is not None or not math.isfinite(due):
+                continue
+            overdue = _by(due, now)
+            due = now if overdue else due
+            choices = [ActionValue(node, "replace", due, as_planned.npv, 0.0)]
+            if not overdue:
+                choices.append(valued("now", PlanEvent(now, "replaced", node)))
+            choices += [
+                valued(
+                    "defer",
+                    PlanEvent(now, "rescheduled", node, due=due + wait),
+                )
+                for wait in waits.tolist()
+            ]
+            choices.append(valued("skip", PlanEvent(now, "skipped", node)))
+            actions[node] = tuple(choices)
+    return NextActions(
+        now=now,
+        horizon=plan.horizon,
+        discount_rate=plan.money.given_rate,
+        value_rate=plan.money.value_rate,
+        rest_npv=as_planned.npv,
+        actions=actions,
+        best={
+            node: max(choices, key=lambda choice: choice.npv)
+            for node, choices in actions.items()
+        },
+        states=as_planned.states,
+        assumed=as_planned.assumed,
         **plan.money.stated(),
     )

@@ -177,6 +177,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("value_now",),
             ),
             (
+                "What each next planned replacement is worth now",
+                ("next_actions",),
+            ),
+            (
                 "Simulated net present value (distribution)",
                 ("npv_distribution",),
             ),

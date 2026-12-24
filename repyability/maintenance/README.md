@@ -111,6 +111,7 @@ Not yet single:
 | UC-130 | The availability on the maker's sheet, on the engineer's and on the plant's own report: inherent, achieved and operational, for each component and the system, with the up and down times each is made of | **Built**: `RepairableRBD.availability_kinds`; exact or numerical, as the long run is |
 | UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
 | UC-132 | A plan part way through: what it is worth now, given what has happened, and what each failure, repair and planned replacement did to it, line by line, with the time in which nothing happened | **Built**: `RepairableRBD.value_now`, a history of `PlanEvent`s; exact or numerical, as `expected_npv` is |
+| UC-133 | What the next planned replacement is worth now, done at once, when due, later or not at all, in the plan's value from the state the history gives | **Built**: `RepairableRBD.next_actions(defer_by=)`; `NodeState(due_in=)`, a planned replacement moved, for every method that takes a state |
 | UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
 | UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
 | UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
@@ -6307,6 +6308,9 @@ coarsest grid's refusal.
     delay is over, by the event a job that waited for its spare already
     had. The crews' chain has no place for it, so such a diagram is
     simulated.
+  - *Down at the start*, just failed or as it did not start, the component
+    has its whole delay ahead of it and holds no crew yet, so more may be
+    down than there are crews: each asks for one as its delay ends.
 - **Decisions (defaults):**
   - *An input of the component's*, not of the crew's: it is what this
     component's repairs wait for, whoever does them.
@@ -6314,8 +6318,10 @@ coarsest grid's refusal.
     there; time it does lose is part of its `"duration"`.
   - *The spare first, then the delay, then the crew*, for a component with
     a shelf of spares too.
-  - *Refused:* a delay that may never end or that is a probability, and one
-    with no density that is not a fixed time (a non-parametric estimate).
+  - *Refused:* down for a while at the start before a limited crew, which
+    does not say whether it waits, asks or is being mended; a delay that may
+    never end or that is a probability; and one with no density that is not
+    a fixed time (a non-parametric estimate).
 - **Checks** (`test_repair_delay.py`, and
   `tests/accuracy/availability_kinds.py`): the sum's distribution against
   closed forms (two exponentials to 1 in 10^9, two gammas, shares with no
@@ -6407,6 +6413,73 @@ coarsest grid's refusal.
 - **Learned / open questions:**
   - *Two valuations an event.* A year of a plant's work orders is some
     hundreds, each as long as one `expected_npv`.
+
+### UC-133: "The pump's planned replacement is due in 200 hours. Do it now, do it then, put it off, or leave it out: what is each worth?"
+
+- **Status:** built: `RepairableRBD.next_actions(history, now, horizon,
+  defer_by=, ...)` (and `UnitPlan.next_actions`); on a component's state,
+  `NodeState(due_in=)`: when its next planned replacement is due, where that
+  is not when its policy has it.
+- **Who asks, and why:** the planner, each week, about the work that comes
+  next. `compare_replacement_options` answers it for a part alone, mended in
+  no time, to the following planned replacement. A component of a plant is
+  repaired in a time that costs money, may be backed up by another, and is
+  valued to the plan's horizon.
+- **What they know:** what UC-132 takes, and by how long the work could be
+  put off.
+- **What they want back:** for each component with a planned replacement
+  ahead, the plan's value if it is done now, when it is due, later, or not at
+  all, and what each is worth against doing it when due.
+- **The answer, by hand:** a part lasts anything from 0 to 1,000 hours, each
+  as likely; it is 600 hours old and is to be replaced at 800 for 100. A
+  failure costs 1,000, and there are 400 hours left to value. A new part
+  fails `exp(t / 1000) - 1` times on average in its first `t` hours (up to
+  1,000), so from now, failing at a rate of 1 / 400 an hour while it lasts:
+
+  | The replacement | Expected cost of the 400 hours | Worth |
+  |---|---|---|
+  | now | 100 + 1000 (e^0.4 - 1) = 591.82 | **+244.93** |
+  | when due, in 200 hours | 2500 (e^0.4 - e^0.2) + (1/2) (100 + 1000 (e^0.2 - 1)) = 836.76 | 0 |
+  | 100 hours late | 2500 (e^0.4 - e^0.1) + (1/4) (100 + 1000 (e^0.1 - 1)) = 1,017.93 | **-181.17** |
+  | not at all | 2500 (e^0.4 - 1) = 1,229.56 | **-392.81** |
+
+- **Today:** the diagram valued from a state in which the part is new (for
+  "now"); nothing for the other two, as a state had no place for a
+  replacement moved.
+- **How it is solved:** each choice is an event of UC-132 that has not
+  happened yet: its worth is the effect it would have if it were recorded
+  now, so what this says beforehand and what `value_now` says afterwards
+  agree. A replacement moved is a component's state with `due_in`, which
+  every method that takes a state takes: under age replacement the first
+  unit's replacement is due then; on a calendar the dates before it are left
+  out and those after it stay.
+- **Decisions (defaults):**
+  - *Moved once.* After it the policy goes on: an age from each new unit, a
+    calendar's dates where they were. So a date moved to before the
+    calendar's next one is two times in `due_in`: it, and the one that would
+    have come after the date it was moved from.
+  - *Due now and still to be done is a state*, apart from one just done: on a
+    calendar `since_scheduled` is the whole interval (0: just done), and one
+    moved to now has `due_in=0`. It is done at 0, where the component is up
+    then. So a plan reviewed on the day of a replacement
+    (`plan_vs_actual`) still has it to come, or, where its log has an outage
+    that starts that day, has it in the rest all the same: what falls at a
+    window's end is the next window's.
+  - *Left out* means the next one after it is done: a calendar's next date,
+    or for an age another interval on (as `skip_next_replacement` has it).
+  - *One component at a time*, the others as planned.
+  - *Each at the plan's price.* A price for doing it at a given time is
+    added by hand: it comes off the worth.
+- **Checks** (`test_next_actions.py`, `test_moved_replacement.py`,
+  `test_due_now.py`, and `tests/accuracy/value_now.py`): the part above; a
+  calendar's choices against `compare_replacement_options`, and leaving one
+  out, the next at another interval on, against `skip_next_replacement`;
+  `due_in` in the exact methods against closed forms, the diagram given every
+  date and the simulation; what is due now against a moment before; and each
+  choice's worth against `value_now` with that event recorded.
+- **Learned / open questions:**
+  - *Which set of moves is best for the whole plant* (work done together in
+    one stop) is a search over these, and no one has asked for it here.
 
 ### UC-140: "A pump takes three months to come, or three days if we pay for it. How often will we pay, what does that cost a year, and how many should we still hold?"
 

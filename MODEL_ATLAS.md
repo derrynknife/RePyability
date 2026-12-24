@@ -205,7 +205,7 @@ are the calendar side.
 | Structure | `StructureSummary`, `CoreStructure`, `RankedCutSet`, `PrimeImplicant`, `ConditionalProbabilities` |
 | Availability and outages | `AvailabilityResult`, `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes` (inherent, achieved and operational), `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
-| Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `ValueNow` and its `ValueChange`s, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
+| Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `ValueNow` and its `ValueChange`s, `NextActions` and its `ActionValue`s, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
 | Capacity | `CapacityDistribution`, `DemandSchedule`, `Delivery` |
 | Markov models | `ExpectedVisits`, `MarkovCost` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
@@ -249,14 +249,14 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 36 | 59 | 2124 | 829 | 641 | 269 | 199 | 186 |
-| `RepairableRBD` | 147 | 92 | 13524 | 1914 | 3996 | 2220 | 3385 | 2009 |
+| `RepairableRBD` | 147 | 93 | 13671 | 1914 | 4007 | 2220 | 3422 | 2108 |
 | `FaultTree` | 30 | 39 | 1170 | 273 | 253 | 71 | 409 | 164 |
 | `Network` | 20 | 51 | 1020 | 300 | 232 | 82 | 140 | 266 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 278 | 327 | 18875 | 3864 | 5281 | 2776 | 4292 | 2662 |
+| **All** | 278 | 328 | 19022 | 3864 | 5292 | 2776 | 4329 | 2761 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -275,13 +275,13 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3385 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3422 cells</summary>
 
 | Cells | Reason |
 |---|---|
+| 272 | This diagram has shutdowns, which … does not take in yet |
 | 268 | Component … is restored only partly by its preventive maintenance, so a task does not renew it |
 | 266 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
-| 264 | This diagram has shutdowns, which … does not take in yet |
 | 218 | Component … is repaired imperfectly, so a repair does not renew it |
 | 190 | Common-cause group … |
 | 119 | The diagram is too meshed to work out exactly |
@@ -315,26 +315,26 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 27 | Node … is a sub-system, whose parts are not weighed over echelons yet |
 | 25 | Component … is restored only partly by its preventive maintenance, so its replacements are not a renewal process of lives as new |
 | 25 | Component … is upgraded at a time, from which its units have another life, which its replacements are not counted across yet |
+| 25 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
 | 24 | This StandbyModel has no exact or numerical reliability |
 | 24 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
 | 22 | The preventive cost of component … is charged at events the simulated histories do not record |
-| 20 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
+| 18 | Component … is a nested RBD |
 | 18 | Component … is in common-cause group …, whose shocks fail it too, at a rate of their own, so its own life does not give its failures |
 | 18 | Component … is replaced, or inspected, on a calendar |
 | 17 | Component … is a block of identical units, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 17 | Component … is repaired imperfectly, and its fitted model's repairs are followed only by the simulation, failure by failure |
 | 16 | Component … is a load-sharing group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
-| 16 | Component … is a nested RBD |
+| 16 | Component … is repaired imperfectly |
+| 16 | Component … may have to wait for a repair crew |
 | 16 | This diagram has shutdowns, which stepping a simulation event by event does not take in yet |
 | 15 | Component … is a standby group |
-| 14 | Component … may have to wait for a repair crew |
+| 15 | Component … is on a duty plan that changes over time, counted from n, which the rest from today is not valued with yet |
 | 14 | The exact values cover a standby group only of units with exponential lives and repair times, which those of component … are not |
 | 14 | The exact values do not cover imperfect repair, which component … has |
 | 13 | Component … has planned replacements that take no time, which leave no mark in its log |
-| 13 | Component … is repaired imperfectly |
+| 13 | Component … is in a common-cause group, whose values from a current state are not worked out |
 | 13 | Shutdown … renews components opportunistically, each one only if it is old enough then, which ties its renewals to its age at each shut |
-| 12 | Component … is in a common-cause group, whose values from a current state are not worked out |
-| 12 | Component … is on a duty plan that changes over time, counted from n, which the rest from today is not valued with yet |
 | 12 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
 | 12 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
 | 10 | Component … is a block of identical units, whose units' failures depend on each other |
@@ -342,10 +342,12 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 10 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in |
 | 10 | Component … is replaced on condition, at inspections on a calendar that do not renew it |
 | 10 | Component … is tied to others by dependencies, whose states decide when it can fail |
+| 10 | Maintenance group … has a set-up cost, charged at each of its stops, which a history of its components' events does not tell apart |
 | 10 | Node … take their capacity from their models, which the simulation does not follow |
 | 10 | The exact values do not cover maintenance groups, which stop their members together |
 | 10 | With n repair crew for n components and their copies, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
 | 8 | A maintenance group's set-up cost is charged at events the simulated histories do not record |
+| 8 | Component … is restored only partly by its maintenance |
 | 8 | The inspection cost of component … is charged at events the simulated histories do not record |
 | 8 | … takes each part waited for as a system down, at the diagram's downtime_cost_rate, and this diagram can do without some of its parts |
 | 6 | A structure that is not a series follows the lives and repairs that are not exponential as phases, and the chain of components … would have more than the n states it is followed over |
@@ -355,10 +357,8 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 5 | Antithetic and common random numbers need every component's draws to be replayable |
 | 5 | Component … is renewed early at the stops of its maintenance group, which depend on the other members |
 | 5 | Component … is replaced at the times of a plan, not on a period, which its replacements are not counted for exactly yet |
-| 5 | Maintenance group … has a set-up cost, charged at each of its stops, which a history of its components' events does not tell apart |
 | 4 | A shard carries the system as JSON, and this one cannot be saved |
 | 4 | Component … is a standby pair whose lives or repairs are not exponential |
-| 4 | Component … is restored only partly by its maintenance |
 | 4 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
 | 4 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
 | 4 | The life of component … may never end, or has no mean, so its demand has no long run |
@@ -367,6 +367,8 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 3 | Component … is a block of identical units |
 | 3 | Component … is a load-sharing group |
 | 3 | Component … is called on at set times, or on a plan that changes |
+| 3 | Component … is replaced at the times of a plan, counted from n, which the rest from today is not valued with yet |
+| 3 | Component … is replaced on condition by its measured degradation level, which its log does not give |
 | 3 | Components … of maintenance group … are replaced on a clock, so their replacements can fall at the same instants and share a set-up, which the exact cost rate does not count |
 | 3 | The achieved availability is this diagram's with nothing to wait for, which is not worked out |
 | 2 | A structure that is not a series follows its lives as phases, which do not cover a life with a share of units dead on arrival, as component … has |
@@ -374,8 +376,8 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 2 | Component … degrades through stages, and its log does not say which it is in |
 | 2 | Component … has a repair_delay before it asks for one of the limited repair crews, which stepping a simulation event by event does not draw apart from the repair |
 | 2 | Component … is repaired as bad as old in repairs that take time |
-| 2 | Component … is replaced at the times of a plan, counted from n, which the rest from today is not valued with yet |
-| 2 | Component … is replaced on condition by its measured degradation level, which its log does not give |
+| 2 | Component … is replaced on a calendar policy, whose state its log does not give |
+| 2 | Component … is replaced on condition, by what each of its inspections finds, which a history of events does not follow |
 | 2 | No importance measure can be worked out here |
 | 2 | The exact values cover a block of identical units only of units with exponential lives and repair times, which those of component … are not |
 | 2 | The exact values cover a load-sharing group only of units with exponential lives and repair times, which those of component … are not |
@@ -385,8 +387,6 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 2 | The replacement cost of component … is charged at every so many of its tasks, which the histories do not count |
 | 2 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take the crews' delay before they start |
 | 1 | Component … is renewed at several shutdowns, whose renewals the long-run methods do not follow |
-| 1 | Component … is replaced on a calendar policy, whose state its log does not give |
-| 1 | Component … is replaced on condition, by what each of its inspections finds, which a history of events does not follow |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take a Markov component, which takes no crew and has a chain of its own |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies beside components that stop or fail for want of others |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies of the diagram's common-cause groups' members, which would join their groups |
@@ -597,7 +597,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | A fleet on a programme of missions. Built: the parts used by period when every mission is flown, the missions flown and completed with the turnaround, repairs, tasks, checks, crews and spares on order, and the spares to hold for a target (UC-152 to UC-155). Not built: taking parts from one grounded member for another, a mission put off or flown again, several kinds of mission, supply times that vary, how sure each value is from the fits | Sortie generation models (the US Air Force's LCOM) | medium | large | **Built** |
 | Event trees: uncertainty, sensitivity, tornado, `compare`, the importance measures and consequences (the risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Built**, on the fault tree's machinery |
 | Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Built**: `RepairableRBD.availability_kinds` and a component's `"repair_delay"` (UC-130, UC-131) |
-| A plan part way through: what it is worth now, and what each failure, repair and planned replacement did to that | The regular review of a plan that was signed off at a net present value | medium | medium | **Built**: `RepairableRBD.value_now` (UC-132), with no simulation, for units repaired as new and replaced at an age or on dates. Refused: hidden failures, standby groups, nested diagrams, Markov components, imperfect repair, replacement on condition, common-cause groups, limited crews |
+| A plan part way through: what it is worth now, what each failure, repair and planned replacement did to that, and what the next replacement is worth now, later or not at all | The regular review of a plan that was signed off at a net present value | medium | medium | **Built**: `RepairableRBD.value_now` and `next_actions` (UC-132, UC-133), with no simulation, for units repaired as new and replaced at an age or on dates. Refused: hidden failures, standby groups, nested diagrams, Markov components, imperfect repair, replacement on condition, common-cause groups, limited crews |
 | Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Built**: `architectural_sil` beside `sil_band`, and `SafetyFunction.architectural_constraints` for each vote and the SIL claimed |
 | 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Built**: `SafetyFunction(..., switching_efficiency=K)`, drawn in the two diagrams as the other votes are |

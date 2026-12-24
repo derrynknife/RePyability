@@ -23,6 +23,7 @@
         "compare_npv",
         "plan_vs_actual",
         "value_now",
+        "next_actions",
         "task_value"
       ]
     },
@@ -141,7 +142,7 @@
             },
             "now": {"type": "number", "minimum": 0},
             "history": {
-              "description": "value_now: what has happened, each event a PlanEvent's to_dict().",
+              "description": "value_now, next_actions: what has happened, each event a PlanEvent's to_dict().",
               "type": "array",
               "items": {
                 "type": "object",
@@ -166,6 +167,16 @@
                 "required": ["at", "what"],
                 "additionalProperties": false
               }
+            },
+            "defer_by": {
+              "description": "next_actions: how long to put a planned replacement off by, one or several.",
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0}
+                }
+              ]
             },
             "seed": {"type": ["integer", "null"]},
             "mc_samples": {"type": ["integer", "null"], "minimum": 1},

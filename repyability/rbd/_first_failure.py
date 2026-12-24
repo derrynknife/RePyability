@@ -47,13 +47,16 @@ groups, a coupled sub-system) is simulated on request:
 Wherever the expected events are worked out, the first failure is also
 bracketed (``first_failure_bounds``). With ``F(t)`` the probability that
 the system has failed by ``t`` (or was down at the start), ``Q(t)`` its
-unavailability and ``W(t)`` its expected failures in ``[0, t)``: a system
-down at ``s <= t`` has failed by ``t``, so ``F(t) >= Q(s)``; and the
-first failure is one of the failures counted, so ``F(t) <= Q(0) + W(t)``.
+unavailability, ``W(t)`` its expected failures in ``[0, t)`` and ``D`` the
+chance that it is down in the state it starts from (``_at_start``): a
+system down at ``s <= t`` has failed by ``t``, so ``F(t) >= Q(s)``; and
+one that was up at the start has as its first failure one of those
+counted, so ``F(t) <= D + W(t)``. ``Q(0)`` is no part of the second: a new
+unit that is dead on arrival fails at 0, and is counted there.
 The first holds only while every outage is a failure: a diagram that can
 be down for planned work (maintenance, tests or shuts that take time) can
 be down without having failed, and its upper bound is 1. The mean's lower
-bound is the integral of ``max(0, 1 - Q(0) - W(t))``.
+bound is the integral of ``max(0, 1 - D - W(t))``.
 """
 
 import math
@@ -1392,11 +1395,15 @@ def mean_time_to_first_failure(
 # -- the bracket -------------------------------------------------------------
 
 
-def _start_down(rbd, state) -> float:
-    """``Q(0)``: the probability that the system is down at the start."""
-    return float(
-        np.asarray(rbd.point_unavailability(np.array([0.0]), state=state))[0]
-    )
+def _at_start(rbd, state) -> Tuple[float, float]:
+    """``D``, the chance that the system is down in the state it starts
+    from, before anything happens at 0 (a new unit is found dead on
+    arrival, a stop is due), and its expected failures at 0."""
+    states = _curves._states(rbd, state)
+    start = _curves._nested_curve(rbd, 0.0, counts=True, start=states)
+    then = start.atoms(np.nextafter(0.0, 1.0))
+    down = float(start.down_at(np.zeros(1))[0]) - float(then.drop.sum())
+    return down, float(then.failure.sum() + then.arriving.sum())
 
 
 def _expected_failures(rbd, times: np.ndarray, state) -> np.ndarray:
@@ -1415,7 +1422,9 @@ def first_failure_bounds(rbd, t, state=None) -> FirstFailureBounds:
         dtype=float,
     ).reshape(times.size + 1)
     at_start, unavailability = float(down[0]), down[1:]
-    lower = np.clip(1.0 - at_start - failures, 0.0, 1.0)
+    given, begun = _at_start(rbd, state)
+    # (``W(0)`` counts none: at 0 itself, those of that instant.)
+    lower = np.clip(1.0 - given - np.maximum(failures, begun), 0.0, 1.0)
     planned = _unplanned.takes_planned_outages(rbd)
     if planned:
         upper = np.ones(times.shape)
@@ -1454,11 +1463,12 @@ _END_RTOL = 1e-6
 
 def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
     """``(low, high)``, within ``_END_RTOL`` of each other, with ``W(low) <
-    up <= W(high)``: where the lower bound ``up - W(t)`` reaches 0; ``(inf,
-    inf)`` if it never does. Searched for from 1 (whatever the unit of
-    time): down by powers of 2, ``_BATCH`` at a time; up by doubling one
-    at a time, as the expected events are worked out to the furthest time
-    asked; then on a geometric grid between the two found."""
+    up <= W(high)``: where the lower bound ``up - W(t)``, above 0 at the
+    start, reaches 0; ``(inf, inf)`` if it never does. Searched for from 1
+    (whatever the unit of time): down by powers of 2, ``_BATCH`` at a time;
+    up by doubling one at a time, as the expected events are worked out to
+    the furthest time asked; then on a geometric grid between the two
+    found."""
     low = high = 1.0
     if _expected_failures(rbd, np.array([1.0]), state)[0] < up:
         while _expected_failures(rbd, np.array([high]), state)[0] < up:
@@ -1470,10 +1480,7 @@ def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
             times = high * 2.0 ** -np.arange(_BATCH, 0, -1.0)
             short = _expected_failures(rbd, times, state) < up
             if not short.any():
-                high = times[0]
-                low = high
-                if high < 1e-300:
-                    return 0.0, 0.0
+                low = high = times[0]
                 continue
             k = int(np.sum(short))
             low = times[k - 1]
@@ -1489,14 +1496,13 @@ def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
 
 def mean_time_to_first_failure_bound(rbd, state=None) -> float:
     """See ``RepairableRBD.mean_time_to_first_failure_bound``."""
-    up = 1.0 - _start_down(rbd, state)
-    if up <= 0.0:
+    given, begun = _at_start(rbd, state)
+    up = 1.0 - given
+    if up <= begun:
         return 0.0
     low, high = _bound_ends(rbd, state, up)
     if not math.isfinite(high):
         return math.inf
-    if high == 0.0:
-        return 0.0
 
     def bound(x: np.ndarray) -> np.ndarray:
         # Always with ``high`` among the windows, so that every call sums

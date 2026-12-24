@@ -889,6 +889,18 @@ def test_a_name_of_a_link_and_a_node_is_the_link_s():
     assert limited.capacity_distribution().levels.tolist() == [0.0, 2.0]
 
 
+def test_a_saved_network_says_its_version_when_a_node_has_a_capacity():
+    links = {"a": ("s", "m", 0.1), "b": ("m", "t", 0.1)}
+    plain = Network(links, "s", "t", capacity={"a": 2, "b": 3})
+    assert "version" not in plain.to_dict()
+    saved = Network(links, "s", "t", capacity={"a": 2, "m": 1}).to_dict()
+    assert saved["version"] == 2
+    levels = Network.from_dict(saved).capacity_distribution().levels
+    assert levels.tolist() == [0.0, 1.0]
+    with pytest.raises(ValueError, match="later version"):
+        Network.from_dict({**saved, "version": 3})
+
+
 # -- elements held working or failed (UC-203) ---------------------------------
 
 

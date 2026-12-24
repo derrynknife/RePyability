@@ -66,9 +66,9 @@ from repyability.utils.checks import (
 #: repairs take time, or whose tests can miss a failure of a life that is
 #: not exponential, are found (#159).
 _TESTED_CYCLE = (
-    "hidden failures with tests or repairs that take time, or tests that "
-    "miss: the cycle from one test that finds a failure to the next, "
-    "followed test by test on a grid"
+    "hidden failures with tests or repairs that take time, tests that miss, "
+    "or units that never fail: the cycle from one test that finds a failure "
+    "to the next, followed test by test on a grid"
 )
 
 
@@ -743,6 +743,11 @@ def _unit_nodes(rbd) -> list:
     ]
 
 
+#: The share of a time within which two times on the long run's calendar are
+#: one.
+APART = 1e-12
+
+
 class _Cells(NamedTuple):
     """Cells over one ``period`` of what is done on a calendar, between
     ``edges``, on each of which everything is smooth, taken at as many
@@ -751,6 +756,15 @@ class _Cells(NamedTuple):
     edges: np.ndarray
     order: int
     period: float
+
+    @classmethod
+    def between(cls, edges: np.ndarray, order: int, period: float) -> "_Cells":
+        """The cells between ``edges``, in any order: those within ``APART``
+        of themselves are one, or a time between them could be one of them,
+        where a density may have no bound."""
+        edges = np.unique(edges)
+        apart = np.diff(edges, prepend=-1.0) > APART * edges
+        return cls(edges[apart], order, period)
 
     @property
     def middles(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -856,17 +870,13 @@ def _calendar_cells(rbd, blocks: list, units: Optional[list] = None) -> _Cells:
     edges = np.concatenate(pieces)
     if len(edges) > 4_000_000:
         too_long()
-    # Edges closer than rounding are one.
-    edges = np.unique(np.round(edges / period, 12)) * period
-    if not units and not blocks:
-        return _Cells(edges, 1, period)
     # Between its grid's points a profile bends with the repairs and the
     # replacements begun at exact times, as their distributions do (a test
     # of hours, say): three Gauss-Legendre points a cell, exact for the
     # profiles' linear grid values, and to the cell's sixth power for the
     # rest (two points, to its fourth, left a product of two units' repairs
     # 1e-8 off).
-    return _Cells(edges, 3, period)
+    return _Cells.between(edges, 3 if units or blocks else 1, period)
 
 
 def _block_profile(
@@ -906,7 +916,8 @@ class _OnCalendar:
     with the other nodes' (see ``_exact_terms``): its probabilities of
     being up and down at each time on its calendar, and its events there: a
     replacement at a block time that takes time, a test that takes time,
-    and a unit that a test in no time puts in dead on arrival."""
+    and a unit put in dead on arrival, by a test in no time or at a fixed
+    time after one."""
 
     settle, period = 0.0, None
 
@@ -921,7 +932,7 @@ class _OnCalendar:
 
     def atoms(self, stop: float) -> Atoms:
         rbd, node = self.rbd, self.node
-        planned, arriving = np.zeros(1), 0.0
+        planned, arriving = np.zeros(1), [(0.0, 0.0)]
         schedule: Any = rbd._inspection.get(node)
         if schedule is None:
             schedule = rbd._preventive.get(node)
@@ -932,20 +943,31 @@ class _OnCalendar:
         else:
             unit = _requirements._tested_unit(rbd, node)
             life = _requirements._tested_life(rbd, node)
-            if unit is not None and unit.setup.timed:
-                around = [
-                    unit.long_run.around(k) for k in range(unit.long_run.per)
-                ]
-                planned = np.array([b[1] - a[1] for a, b in around])
+            if unit is not None:
+                arriving = unit.long_run.arrivals()
+                planned = unit.long_run.stopped
             elif life is not None:
-                arriving = life.arriving
-        if not planned.any() and not arriving:
-            return Atoms.none()
-        k = np.arange(math.ceil((stop - schedule.offset) / schedule.interval))
-        times = schedule.offset + k * schedule.interval
-        zero = np.zeros(len(k))
-        planned = planned[k % len(planned)]
-        return Atoms(times, zero, planned, zero, planned, zero + arriving)
+                arriving = [(0.0, life.arriving)]
+        parts = [Atoms.none()]
+        if planned.any():
+            times = _each(schedule.offset, schedule.interval, stop)
+            falls = planned[np.arange(len(times)) % len(planned)]
+            zero = np.zeros(len(times))
+            parts.append(Atoms(times, zero, falls, zero, falls, zero))
+        period = schedule.interval * max(len(planned), len(arriving))
+        for at, dead in arriving:
+            if dead > 0.0:
+                times = _each(schedule.offset + at, period, stop)
+                zero = np.zeros(len(times))
+                parts.append(Atoms(times, zero, zero, zero, zero, zero + dead))
+        return Atoms(*(np.concatenate(each) for each in zip(*parts)))
+
+
+def _each(first: float, period: float, stop: float) -> np.ndarray:
+    """The times ``first``, and every ``period`` after, before ``stop``."""
+    return first + period * np.arange(
+        max(math.ceil((stop - first) / period), 0)
+    )
 
 
 def _exact_terms(
@@ -1129,12 +1151,7 @@ def _long_run_cells(rbd) -> Optional[_Cells]:
         cells.append(
             np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
         )
-    all_edges = np.unique(np.concatenate(cells))
-    # Edges closer than rounding are one, or a time between them could be
-    # one of them, where a density may have no bound.
-    apart = np.diff(all_edges, prepend=-1.0) > 1e-12 * all_edges
-    all_edges = all_edges[apart]
-    return _Cells(all_edges, 16, period)
+    return _Cells.between(np.concatenate(cells), 16, period)
 
 
 def _tested_profile(

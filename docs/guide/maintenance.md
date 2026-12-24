@@ -865,7 +865,10 @@ choice = bearing.compare_replacement_options(
 choice.best.name   # -> 'shut'
 ```
 
-For a new part this agrees with `skip_next_replacement`.
+For a new part this agrees with `skip_next_replacement`. For a unit whose
+repairs take time, one that is part of a system, or a plan valued to its end,
+`next_actions` asks the same of the plan's value
+([A plan's value kept current](costs.md#a-plans-value-kept-current)).
 
 **What does a delay cost?** `delay_effect(age, planned_in, done_in)` is the
 extra chance the part fails first, and the extra expected cost, if the

@@ -1,5 +1,6 @@
-"""A plan part way through: what it is worth now, and what each thing that
-has happened did to it.
+"""A plan part way through: what it is worth now, what each thing that has
+happened did to it, and what its next planned replacements are worth done at
+once, later or not at all.
 
 Each of these is money of two kinds. What has been spent and earned by a time
 is added up from the history, and what has happened to each unit by then is
@@ -16,8 +17,9 @@ from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Tuple
 
 import numpy as np
+import surpyval as surv
 
-from repyability import NodeState, PlanEvent
+from repyability import NodeState, PlanEvent, RepairableRBD
 from repyability.maintenance import AgePolicy, BlockPolicy, Prices, UnitPlan
 from repyability.tests.accuracy.lives import a_life, replacements
 from repyability.tests.accuracy.money import (
@@ -207,12 +209,59 @@ class Plan:
                 sizes.max(),
             )
 
+    def choices(self, said: str, events: list, now: int, wait: int, ask):
+        """What the next planned replacement of each unit is worth at
+        ``now``, after ``events``, put off by ``wait`` among the others (see
+        ``values``)."""
+        stories = copy.deepcopy(self.stories)
+        for t, *event in events:
+            self.happens(stories, t, *event)
+        given = functools.cache(
+            lambda: ask(
+                "next_actions",
+                self.history(events),
+                now * self.step,
+                self.until * self.step,
+                defer_by=wait * self.step,
+            )
+        )
+        for name, story in stories.items():
+            if story.down or not story.dates:
+                continue
+            due = max(story.dates[0], now)
+            chosen = [
+                None,
+                ("rescheduled", {"due": due + wait}),
+                ("skipped", {}),
+            ]
+            if due > now:
+                chosen.insert(1, ("replaced", {}))
+            found = []
+            for event in chosen:
+                own = copy.deepcopy(stories)
+                cost = self.happens(own, now, name, *event) if event else 0.0
+                found.append([cost, *self.ahead(own, now)])
+            worth = [math.fsum(amounts) for amounts in found]
+            sizes = [math.fsum(map(abs, amounts)) for amounts in found]
+            yield Answer(
+                said + "next_actions",
+                lambda name=name: [x.npv for x in given().actions[name]],
+                worth,
+                sizes,
+            )
+            yield Answer(
+                said + "next_actions best",
+                lambda name=name: given().best[name].npv,
+                max(worth),
+                max(sizes),
+            )
+
 
 @drawn(STEPS)
 def a_part_on_a_plan(rng):
     """A part replaced in no time when it fails and, as planned, at an age
     or on dates, the first of them moved at times: its plan's value after
-    each thing that has happened to it."""
+    each thing that has happened to it, and its next replacement's."""
     oldest = 0
     while oldest < 3:
         life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
@@ -285,6 +334,8 @@ def a_part_on_a_plan(rng):
         )
 
     yield from plan.values("UnitPlan.", events, now, ask)
+    wait = int(rng.integers(1, 2 * every))
+    yield from plan.choices("UnitPlan.", events, now, wait, ask)
 
 
 @dataclass(frozen=True)
@@ -305,7 +356,8 @@ class Begun(Unit):
 @drawn(HOW)
 def a_system_on_a_plan(rng):
     """A system's units mended or replaced on dates, in their own times:
-    its plan's value after each thing that has happened to them."""
+    its plan's value after each thing that has happened to them, and each
+    one's next replacement's."""
     priced = a_priced_system(rng, most=2, tested=False)
     system, step, rate = priced.system, priced.system.step, a_rate(rng)
     earned = priced.lost * float(10 ** rng.uniform(-1, 1))
@@ -383,6 +435,8 @@ def a_system_on_a_plan(rng):
         )
 
     yield from plan.values("RepairableRBD.", events, now, ask)
+    wait = int(rng.integers(1, 32))
+    yield from plan.choices("RepairableRBD.", events, now, wait, ask)
 
 
 def spanned(rate: float, start: float, end: float) -> float:
@@ -464,3 +518,58 @@ def a_pump_being_mended():
         [effects[::2].sum(), effects[1::2].sum()],
         size,
     )
+
+
+@problem("closed form: a life evenly spread, within one longest life")
+def a_part_due_in_200_hours():
+    """The use case's part: it lasts anything up to 1,000 hours, evenly, is
+    600 hours old and due at 800, planned for 100 and unplanned for 1,000,
+    with 400 hours left to value, at no discount or at 10% a year."""
+    most, planned, unplanned = 1000.0, 100.0, 1000.0
+    left = most - 600.0
+
+    def from_new(t, rate):
+        """What the failures of new parts cost over ``t``: they come at the
+        rate ``exp(t / most) / most``."""
+        grows = 1 / most - rate
+        return unplanned / most * math.expm1(grows * t) / grows
+
+    def kept(until, rate):
+        """The 400 hours' cost where the part is kept ``until`` then: it
+        fails evenly over the ``left`` that it can last, and is new."""
+        grows = 1 / most - rate
+        share = 1 / (most * grows)
+        failed = (1 - share) * spanned(rate, 0.0, until)
+        failed += share * math.exp(grows * 400) * spanned(1 / most, 0.0, until)
+        lasts = math.exp(-rate * until) * (1 - until / left)
+        then = planned + from_new(400 - until, rate)
+        return unplanned * failed / left + lasts * then
+
+    part = UnitPlan(
+        surv.Uniform.from_params([0.0, most]),
+        "instant",
+        tasks=(AgePolicy(interval=800.0, cost=planned),),
+        prices=Prices(replace=unplanned),
+    )
+    for rate in (0.0, math.log(1.1) / 8760):
+        # When due, now, 100 hours late, and not at all, by when it has
+        # failed.
+        gone = math.exp(-rate * 600)
+        right = [-gone * kept(until, rate) for until in (200, 0, 300, 400)]
+        for said, plan in (
+            ("UnitPlan.next_actions", part),
+            (
+                "RepairableRBD.next_actions",
+                RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": part}),
+            ),
+        ):
+            yield Answer(
+                said,
+                lambda plan=plan, rate=rate: [
+                    choice.npv
+                    for choice in plan.next_actions(
+                        [], 600.0, 1000.0, defer_by=100.0, discount_rate=rate
+                    ).actions["unit"]
+                ],
+                right,
+            )

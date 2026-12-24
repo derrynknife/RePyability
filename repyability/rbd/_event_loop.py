@@ -279,6 +279,11 @@ class _StreamedComponent:
         self._fails_next = True
         return self._repair.draw(), True
 
+    def repair_begun(self) -> float:
+        """A whole repair, just begun at the start from a state, and the
+        delay before it."""
+        return self._repair.draw()
+
     def delay(self) -> float:
         """How much of the repair just drawn is the delay before it (a
         spec's ``"repair_delay"``)."""
@@ -2126,7 +2131,14 @@ def _start_queue(
                 # crew (_simulation_states has checked that there are
                 # enough); one just beginning has the crews' delay and
                 # hours ahead of it.
-                first = crews.request(component_id, 0.0, first)
+                if first.preventive or component_id not in rbd._delays:
+                    first = crews.request(component_id, 0.0, first)
+                else:
+                    # It asks for a crew once its own delay is over.
+                    asks = crews.asks_at(component_id, source.delay(), first)
+                    if asks.time < t_simulation:
+                        event_queue.put(asks)
+                    first = None
             if not up:
                 # In a repair, or failed unseen; or in maintenance.
                 failed_at_start[component_id] = not start.maintenance
@@ -2284,6 +2296,10 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     if not start.alive:
         # Down: up again, as new, once its repair or maintenance is
         # done.
+        if _crews._delays_crews(rbd, node) and not start.maintenance:
+            # Just begun (``_crews.check_state``): its delay is apart from
+            # the work, which waits for a crew.
+            return False, Event(source.repair_begun(), node, True)
         model = (
             schedule.duration  # type: ignore[union-attr]
             if start.maintenance

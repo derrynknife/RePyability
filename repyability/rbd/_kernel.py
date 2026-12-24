@@ -377,19 +377,14 @@ def _task_due(r, policy, interval, phase):
     ``r``."""
     if policy == 1:
         return r + interval
-    if phase >= 0.0:
-        # On a shutdown's calendar: its first time, then every interval
-        # (as ``_Inspection.due`` with an offset).
-        k = np.floor((r - phase) / interval) + 1.0
-        due = phase + k * interval
-        if due > r:
-            return due
-        return phase + (k + 1.0) * interval
-    # The next multiple of the interval after r.
-    due = (np.floor(r / interval) + 1.0) * interval
+    # The next multiple of the interval, from a shutdown's first time (its
+    # ``phase``, or below 0 for none).
+    first = max(phase, 0.0)
+    k = np.floor((r - first) / interval) + 1.0
+    due = first + k * interval
     if due > r:
         return due
-    return due + interval
+    return first + (k + 1.0) * interval
 
 
 @njit(cache=True, inline="always")

@@ -11,6 +11,7 @@ from repyability import (
     ImperfectRepair,
     InspectionRounds,
     NonRepairable,
+    StandbyModel,
 )
 from repyability.maintenance import Prices, UnitPlan
 from repyability.maintenance._dead_on_arrival import with_dead
@@ -196,6 +197,19 @@ def test_an_inspected_part_new_at_the_weekend():
     assert worth.total["value"] == pytest.approx(-2.0, abs=1e-9)
 
 
+def test_an_inspected_part_whose_warning_always_shows():
+    """The round of the weekend changes it for certain, and what it puts in
+    may be dead too (its second day finds nothing new)."""
+    part = NonRepairable(
+        RANDOM.reliability, planned_cost=2.0, unplanned_cost=10.0
+    )
+    does = Inspects(part, pf_interval=1e6)
+    found = failures_by_period(does, PLANT, "day", task=WEEKEND)
+    new = 1 + (np.arange(14) >= 7)
+    lasts = (1 - DEAD) ** new * np.exp(-RATE * np.asarray(found.model_ends))
+    np.testing.assert_allclose(found.probability, 1 - lasts, atol=1e-9)
+
+
 @pytest.mark.parametrize("in_place", [False, True])
 def test_a_serviced_unit_new_at_the_start(in_place):
     """Replaced, the dead ones come one after another; repaired where it is,
@@ -248,3 +262,36 @@ def test_fixed_services_of_a_mixture():
     once = 2 * float(life.ff(20.0)) + float(life.ff(10.0))
     assert plan.expected_failures == pytest.approx(once, rel=0.02)
     assert plan.expected_failures > once
+
+
+def test_the_counts_of_a_standby_pair():
+    # Two units at random, one after the other: two Poisson events a life.
+    pair = StandbyModel([surv.Exponential.from_params([RATE])] * 2)
+    part = NonRepairable(pair)
+    found = part.counts_by_window([2000.0]).total.failure_probabilities
+    events = poisson.pmf(np.arange(40), RATE * 2000.0)
+    right = events[::2] + events[1::2]
+    assert found == pytest.approx(right[: len(found)], abs=1e-7)
+
+
+def test_the_counts_of_a_standby_pair_some_dead_on_arrival():
+    """Each unit is dead on arrival with a chance: of the pairs that work, a
+    share has both units to go and the rest the last."""
+    unit = surv.Exponential.from_params([RATE], f0=DEAD)
+    part = NonRepairable(StandbyModel([unit] * 2))
+    works = 1 - DEAD**2
+    last = 2 * DEAD * (1 - DEAD) / works
+    # The chance p(t) that the last unit runs: p' = rate (1 - p (2 - last)).
+    t, away = 2000.0, 2 - last
+    settled = 1 / away
+    lag = (last - settled) * -np.expm1(-RATE * away * t) / (RATE * away)
+    right = (RATE * (settled * t + lag) + DEAD**2) / works
+    found = part.counts_by_window([t]).total.expected_failures
+    assert found == pytest.approx(right, rel=1e-6)
+
+
+def test_a_standby_arrangement_only_simulated_is_refused():
+    lives = [surv.Weibull.from_params([1000.0 / k, 1.5]) for k in (1, 2, 3)]
+    part = NonRepairable(StandbyModel([lives[0]] * 3 + lives[1:], k=3))
+    with pytest.raises(NotImplementedError, match="Only simulations"):
+        part.counts_by_window([1000.0])
