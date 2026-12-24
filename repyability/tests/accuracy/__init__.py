@@ -62,7 +62,10 @@ FAMILIES = (
 
 
 def load() -> dict:
-    """Every problem, by name."""
+    """Every problem, by name. (All of them or none: without mpmath, which
+    many of their right answers take, it raises and says so.)"""
+    digits = importlib.import_module(f"{__name__}.digits")
+    digits.needed()
     for family in FAMILIES:
         importlib.import_module(f"{__name__}.{family}")
     from repyability.tests.accuracy.standard import PROBLEMS

@@ -6,7 +6,6 @@ left."""
 import math
 import warnings
 
-import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -44,6 +43,7 @@ def pair(edges, a, b=None, **more) -> NonRepairableRBD:
 def left(scale, shape, age, p) -> float:
     """The time from ``age`` by which a share ``p`` of Weibull units that
     have lasted to it have failed, in 60-digit arithmetic."""
+    mpmath = pytest.importorskip("mpmath")
     with mpmath.workdps(60):
         scale, shape, age, p = map(mpmath.mpf, (scale, shape, age, p))
         used = (age / scale) ** shape
@@ -52,6 +52,7 @@ def left(scale, shape, age, p) -> float:
 
 def mean_left(scale, shape, age) -> float:
     """The mean of what is left of a Weibull life at ``age``."""
+    mpmath = pytest.importorskip("mpmath")
     with mpmath.workdps(60):
         scale, shape, age = map(mpmath.mpf, (scale, shape, age))
         used = (age / scale) ** shape
@@ -211,6 +212,7 @@ def test_a_tiny_share_of_a_redundant_system_at_an_age():
 
 
 def test_what_fails_by_then_keeps_its_digits():
+    mpmath = pytest.importorskip("mpmath")
     life = surv.Weibull.from_params([1000.0, 2.0])
     x = np.array([1e-9, 1.0, 5000.0])
     for age in (10.0, 700.0, 3000.0, 30_000.0):

@@ -8,7 +8,6 @@ import math
 from fractions import Fraction
 from typing import Any, NamedTuple, Optional, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
@@ -21,6 +20,7 @@ from repyability.tests.accuracy import (
 )
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.diagrams import rows
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages
 

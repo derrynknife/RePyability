@@ -7,7 +7,6 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
@@ -20,6 +19,7 @@ from repyability import (
     RepairableRBD,
 )
 from repyability.tests.accuracy import diagrams, tied, unrepaired
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import estimated
 from repyability.tests.accuracy.standard import Answer, drawn, often, problem
@@ -30,7 +30,7 @@ SAID = "MarkovModel."
 
 #: Digits enough for a time of ``FOR_EVER``, by which any chain here has
 #: settled, to be doubled up to with a hundred left.
-DIGITS, FOR_EVER = 150, mpmath.mpf(10) ** 40
+DIGITS, FOR_EVER = 150, 10**40
 
 Move = Tuple[int, int]
 

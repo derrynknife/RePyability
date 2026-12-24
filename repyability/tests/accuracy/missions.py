@@ -6,7 +6,6 @@ import math
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
@@ -34,6 +33,7 @@ from repyability.tests.accuracy.diagrams import (
     simulated,
     table,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.fleets import Fleet, Flying
 from repyability.tests.accuracy.flown import (
     Followed,

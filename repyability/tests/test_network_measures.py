@@ -338,6 +338,7 @@ def test_the_measures_scale_with_the_unit(c):
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize("seed", [70009, 70037])
 def test_a_life_whose_chance_falls_by_a_digit_ends_the_shares(seed):
+    pytest.importorskip("mpmath")  # (accuracy.load() needs it)
     # Drawn networks with links that never matter, whose lives' chances of
     # having failed fall by their last digit somewhere: the pieces there were
     # halved for ever.
