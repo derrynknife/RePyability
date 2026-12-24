@@ -175,7 +175,8 @@ _HALVED = 2.0 ** np.arange(-4, 1)
 _CHAIN_VALUES = 2**24
 #: Of a sum of a unit's maintenance times and those until one that is not dead
 #: on arrival is in: the steps across what a repair's end is spread over, and
-#: the most across the wider of the two times.
+#: the most across the wider of the two times (or, of one alone, of what is
+#: asked for of it).
 _DEAD_STEPS = 16
 _CHAIN_MOST = 2**14
 #: The parts a sum of those times is taken in, for what follows from the
@@ -3001,8 +3002,11 @@ class ChainDips:
             if time is not None
         ]
         step, most = min(time.step for time in varying), _CHAIN_POINTS
+        widest = max(time.top for time in varying)
+        # (One that may be over far sooner than others, or than it is asked
+        # for, is followed on the finer grids until then.)
+        step = max(step, min(widest, self._within) / _CHAIN_MOST)
         if len(varying) > 1:
-            widest = max(time.top for time in varying)
             step = max(step, widest / _CHAIN_MOST)
             most = max(most, int(2.0 * widest / step))
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
@@ -3075,13 +3079,16 @@ class ChainDips:
 
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
         before: tuple = ()
+        # (Once some of a sum is past the grid, some of every later one is:
+        # also of one in wider cells, which may end short of its reach.)
+        cut = False
         for k in range(last + 1):
+            cut = cut or first + coming.shape[1] >= reach()
             if none == 1.0:
                 yield ()
             else:
                 if early and none + float(np.sum(coming[0])) < _NEVER:
                     return
-                cut = first + coming.shape[1] >= reach()
                 own = fine(none, first, coming, cut)
                 yield (*own, until, *before)
                 before = own
@@ -3097,6 +3104,7 @@ class ChainDips:
                 after = later
             none = none * time.none if none * time.none >= _NEVER else 0.0
             coming = after[:, : max(reach() - first, 1)]
+            cut = cut or first + coming.shape[1] >= reach()
             if early:
                 continue
             there = np.flatnonzero(np.abs(coming[0]) >= _NEVER)
