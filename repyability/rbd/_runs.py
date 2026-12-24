@@ -1764,12 +1764,14 @@ def _up_at_start(diagram, node, start) -> float:
 
 
 def _crew_free(diagram) -> "RepairableRBD":
-    """This system without its limit on repair crews: where every node
-    the crews serve is held (a conditional run's modules), they tie
-    nothing together, and the rest is worked out as if they were
-    unlimited (a nested RBD keeps its own). (None is paid: a conditional
-    run adds the crews' salaries itself.)"""
-    if not _crews._crews_limited(diagram):
+    """This system as a conditional run works it out given its modules:
+    without its limit on repair crews, where that ties nodes together.
+    Every node the crews serve is a module then, and held, so they tie
+    nothing, and the rest is worked out as if they were unlimited (a
+    nested RBD keeps its own). The crews of one standby group alone it
+    keeps, whose own chain counts them. (Either way the run adds the
+    crews' salaries itself.)"""
+    if not diagram._crews_couple():
         return diagram
     return _crews._unlimited(diagram)
 

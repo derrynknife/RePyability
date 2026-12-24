@@ -13,6 +13,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import NodeState, RepairableRBD
 from repyability.rbd import _compiled, _events
@@ -684,4 +685,38 @@ def test_a_long_repair_goes_on_past_the_times_due_in_it():
     periodic = {"interval": 10.0, "policy": "block"}
     np.testing.assert_allclose(
         got, unavailability(periodic, since_scheduled=0.0), rtol=1e-9
+    )
+
+
+@pytest.mark.parametrize("gap", [0.5, 5.0, 12.0])
+def test_replaced_again_while_the_repairs_go_on(gap):
+    # A life of two stages, followed from state to state (two stages left,
+    # one, in a repair): what is under way at the first of two dates is still
+    # going on at the second, and ends between the points of a grid made for
+    # the long time after it.
+    wears, mends = 0.0074, 0.563
+    rates = np.array(
+        [[-wears, wears, 0.0], [0.0, -wears, wears], [mends, 0.0, -mends]]
+    )
+    renewed = np.array([[1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Gamma.from_params([2.0, wears]),
+                "repairability": surv.Exponential.from_params([mends]),
+                "preventive": {
+                    "replace_at": [3300.0, 3300.0 + gap],
+                    "duration": "instant",
+                },
+            }
+        },
+    )
+    since = np.array([0.3, 1.0, 2.0, 4.0, 10.0])
+    state = np.array([1.0, 0.0, 0.0]) @ expm(3300.0 * rates) @ renewed
+    state = state @ expm(gap * rates) @ renewed
+    np.testing.assert_allclose(
+        rbd.point_unavailability(3300.0 + gap + since),
+        [(state @ expm(s * rates))[2] for s in since],
+        rtol=1e-4,
     )
