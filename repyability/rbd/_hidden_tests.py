@@ -150,6 +150,10 @@ MAX_RENEWAL_TESTS = 200_000
 #: How close the values over time must come to the long run's (a bound on
 #: the distance) to be taken to repeat them.
 SETTLED = 1e-12
+#: And how little of the first unit may be left by then, in service or failed
+#: unseen: in the long run there may be all but no unit as old as it is, whose
+#: tests and failures are then its own, however few.
+_GONE = 1e-16
 #: The steps of the grid up to an early first test, at least (within
 #: ``_MAX_STEPS`` an interval): a test's time of random length is taken as
 #: masses on the grid's points, which is as close as the steps are short
@@ -3339,7 +3343,7 @@ class TestedUnit:
         left_on = float(_padded(first_cycle.p, count + 1)[-1])
         if first_restart is not None:
             left_on += float(first_restart.pending(count))
-        going = left_on > SETTLED
+        going = left_on > _GONE
         cycle = self._regular(count, count + 1 if going else np.inf)
         n = count + 1
         fail0 = _padded(first_cycle.fail, n)
@@ -3408,9 +3412,11 @@ class TestedUnit:
             + settled.max() * tail[np.minimum(np.arange(n), whole)]
         )
         # From the first row whose bound, and the next ``per`` rows',
-        # is within ``SETTLED`` (once the first unit's repair is over).
+        # is within ``SETTLED`` (once the first unit's repair is over, and
+        # all but none of it is left).
         after = 0 if first_restart is None else first_restart.lags
-        run = np.convolve(bound[1:] <= SETTLED, np.ones(per), "valid")
+        near = (bound <= SETTLED) & (first_left <= _GONE)
+        run = np.convolve(near[1:], np.ones(per), "valid")
         ready = np.flatnonzero(run >= per)
         ready = ready[ready >= after]
         return rows, int(ready[0]) if ready.size else None
