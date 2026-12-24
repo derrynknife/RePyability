@@ -322,7 +322,9 @@ def _settling(
         apart[1] = 0.0
     error = (float(apart.sum()) + float(errors.max())) * left
     if rate:
-        error += spent.halved + float(off[0])
+        # (What is left is taken from what is followed, and so are its errors.)
+        followed = np.maximum(by[:, -1] - by[:, 0], 1e-300)
+        error += spent.halved * float(np.max(costs / followed)) + float(off[0])
     return costs, error, settled
 
 
