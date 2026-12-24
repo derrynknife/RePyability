@@ -93,7 +93,7 @@ def backward(grid, ages, failure, n: int, beta):
 
     costs, kinds = grid.prices(0, n)
     first, ranges, _ = R._sweep(
-        np.zeros(ages.size + 1), costs, ages.p, failure, beta
+        np.zeros(ages.size + 1), costs, ages, failure, beta
     )
     return first, kinds, ranges
 
@@ -270,6 +270,7 @@ class _Shuts:
             _age_where,
             _mean,
             _survival,
+            dead_cost,
         )
 
         self.sf = _survival(part)
@@ -284,7 +285,9 @@ class _Shuts:
         self.rhos = (
             np.zeros(self.gaps.size) if rhos is None else np.asarray(rhos)
         )
-        self.failure = failure
+        #: What each part put in costs first, for those dead on arrival.
+        self.dead = dead_cost(part, failure)
+        self.failure = failure + self.dead
         self._shapes: Dict[Tuple[float, float], object] = {}
         self._Gap = _Gap
 
@@ -316,7 +319,7 @@ class _Shuts:
             if k == 0:
                 return
             i = k - 1  # the shut at the start of this gap
-            price = self.prices[i]
+            price = self.prices[i] + self.dead
             if shape is not None:
                 self.stretches[i] = replaced_from(
                     shape, g_nodes, after, w, price, grid

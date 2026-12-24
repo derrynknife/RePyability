@@ -51,6 +51,7 @@ from repyability.maintenance._life import (
     _mean,
     _span,
     _survival,
+    dead_cost,
     never_failing,
 )
 from repyability.maintenance._rule_cost import (
@@ -145,7 +146,7 @@ def _step_on(periods, others, mean: float) -> float:
 def _sweep(
     values: np.ndarray,
     costs: np.ndarray,
-    p: np.ndarray,
+    ages: "_Ages",
     failure: float,
     beta: Any = 1.0,
 ):
@@ -165,19 +166,21 @@ def _sweep(
     """
     first = np.full(costs.size, -1.0)
     ranges: Dict[int, np.ndarray] = {}
-    v = values
+    # (Those dead on arrival come before each part put in.)
+    dead = dead_cost(ages.part, failure)
+    p, v = ages.p, values
     shifted = np.empty_like(values)
     betas = np.broadcast_to(np.asarray(beta, float), costs.shape)
     for n in range(costs.size - 1, -1, -1):
         shifted[:-1] = v[1:]
         shifted[-1] = v[-1]
         keep = p * shifted
-        keep += (1.0 - p) * (failure + 0.5 * (v[0] + v[1]))
+        keep += (1.0 - p) * (failure + dead + 0.5 * (v[0] + v[1]))
         if betas[n] != 1.0:
             keep *= betas[n]
         cost = costs[n]
         if cost < math.inf:
-            replace = cost + keep[0]
+            replace = cost + dead + keep[0]
             act = replace < keep
             if act.any():
                 i = np.flatnonzero(np.diff(act, prepend=False))
@@ -201,7 +204,7 @@ def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
     the age each step replaces from, its kind, and the ages that
     replace where they are not a threshold's (``_sweep``)."""
     costs, kinds = grid.prices(start, n)
-    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
+    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages, failure)
     return first, kinds, ranges
 
 
@@ -952,7 +955,7 @@ def _best_cycle(grid, ages, failure, start: int, rate: float):
     beta = math.exp(-rate * grid.step)
 
     def decide(after):
-        first, ranges, before = _sweep(after, costs, ages.p, failure, beta)
+        first, ranges, before = _sweep(after, costs, ages, failure, beta)
         last = first.copy()
         last[list(ranges)] = [edges[-1] for edges in ranges.values()]
         limits = np.concatenate([first, last])

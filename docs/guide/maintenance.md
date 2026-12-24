@@ -186,6 +186,10 @@ in the 4 h stop"), or, with `where=`, one that does not take that label
 down. (`Calendar`, `Shutdown` and `Shutdowns`, with the prices on the
 opportunities, went in 0.21: give the prices to the part.)
 
+A part may be dead on arrival (a life with `f0`): it fails as it is put in,
+at the `unplanned_cost`, and the next is put in, until one works. The policies
+count those failures, and their cost, at every replacement.
+
 - **What the policy does, and costs.** `replacement_rates` and `cost_rates`
   give, by kind, the replacements and the cost a unit of time in the long
   run; the costs sum to `cost_rate`. Here the annual shut does all the

@@ -42,6 +42,7 @@ from repyability.tests.accuracy.lives import (
     counted,
     drawn_again,
     edges,
+    few_digits,
     halved,
     integral,
     least,
@@ -1203,6 +1204,14 @@ def a_fleet_and_a_machine(rng):
         yield Answer(said + "percentiles", percentile, low)
 
 
+def some_dead(rng, life: Life) -> Life:
+    """The ``life``, one in four with a share of parts dead on arrival (of
+    one mode: surpyval's mixtures have none)."""
+    if len(life.modes) > 1 or rng.random() < 0.75:
+        return life
+    return Life(life.modes, life.offset, few_digits(rng.uniform(0.01, 0.4)))
+
+
 @drawn("a chain over where in the shuts' cycle each part is put in")
 def at_shuts(rng):
     """Replacing a part at shuts, cheaply, or on any day: what a rule costs
@@ -1236,6 +1245,7 @@ def at_shuts(rng):
         costs[also] = turnaround
         days.append(Opportunity(also, period=many * period, offset=4 * step))
     any_day = (ages[also], dearer) if also == "anytime" else None
+    life = some_dead(rng, life)
     part = NonRepairable(
         life.model(),
         planned_cost=dearer,
@@ -1263,17 +1273,17 @@ def at_shuts(rng):
 def best_age_at_shuts(rng):
     """The age to replace a part from at a shut, where shuts are all there
     is, and what that costs."""
-    # (Shuts far closer together, and a life of two modes or whose failures
-    # come ever slower, take the package a minute or more.)
+    # (Of one mode, so that the parts replaced are all those past an age.)
     mean = 1000 * 10 ** rng.uniform(-1, 2)
     life = a_life(rng, mean, wears=True, shares=False)
     life = Life(((1.0, *life.modes[-1][1:]),), life.offset)
-    period = life.mean * float(10 ** rng.uniform(-0.5, 0.3))
+    period = life.mean * float(10 ** rng.uniform(-1.3, 0.3))
     if life.offset:
         period = 8 * life.offset / max(1, round(8 * life.offset / period))
     unplanned = prices(rng)[1]
     price, dearer = np.sort(unplanned * 10 ** rng.uniform(-3, 0, 2))
     rate = a_rate(rng)
+    life = some_dead(rng, life)
     part = NonRepairable(
         life.model(),
         planned_cost=dearer,

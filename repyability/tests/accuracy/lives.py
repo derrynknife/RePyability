@@ -720,7 +720,8 @@ def on_shuts(
     All that matters when a part is put in is where in the cycle that is.
     The cycle is cut into ``n`` cells, on which every time and age here must
     fall; a part is put in at a cell's edge (at a shut, or an age after
-    one) or, after a failure in a cell, at its middle."""
+    one) or, after a failure in a cell, at its middle. One dead on arrival
+    is a failure there and then, and the next is put in at the same place."""
     h = cycle / n
     at = np.arange(2 * n) / 2  # where it is put in, in cells
     lasts = np.full(len(at), math.inf)
@@ -749,7 +750,7 @@ def on_shuts(
     fails = then * life.failed(ends * h) + rate * failed[k]
     costs = paid * planned + unplanned * fails
     # From where one is put in to where the next is.
-    moves = np.zeros((2 * n, 2 * n))
+    moves = np.diag(np.full(2 * n, life.dead))
     for i, start in enumerate(at):
         edge = np.arange(int(start) + 1, start + ends[i], 1.0)
         ages = np.r_[0.0, edge - start, ends[i]]

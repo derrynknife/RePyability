@@ -39,6 +39,7 @@ from repyability.maintenance._calendar import (
     Calendar,
     Opportunity,
 )
+from repyability.maintenance._dead_on_arrival import dead_first
 from repyability.maintenance._opportunities import require_failure_price
 from repyability.maintenance._shutdowns import (
     SlowSolverWarning,
@@ -858,6 +859,7 @@ class _Averaged:
             never_failing,
         )
 
+        self.dead_first = dead_first(part.reliability)
         self.sf = _survival(part)
         self.mean = _mean(part, self.sf)
         self.far = _age_where(self.sf, _TAIL, self.mean)
@@ -884,7 +886,8 @@ class _Averaged:
 
     def evaluate(self, a, a0):
         """The cycle's mean length, the chance each kind replaces, of any
-        other day, and of a failure."""
+        other day, and its failures: of the part, and of those dead on
+        arrival before it."""
         a = np.asarray(a, float)
         end = self.far
         if a0 is not None and math.isfinite(a0):
@@ -938,7 +941,8 @@ class _Averaged:
         planned = sum(by_kind) + anyday
         if self.never_fails and end >= self.far:
             length = math.inf  # one that never fails is kept for good
-        return length, np.array(by_kind), anyday, max(0.0, 1.0 - planned)
+        failed = max(0.0, 1.0 - planned) + self.dead_first
+        return length, np.array(by_kind), anyday, failed
 
     def rate(self, a, a0) -> float:
         length, by_kind, anyday, failed = self.evaluate(a, a0)
