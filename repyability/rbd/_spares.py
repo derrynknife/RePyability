@@ -1831,21 +1831,24 @@ def count(model, end: float, kind: str) -> np.ndarray:
         return _count_tails(model, end, kind, steps)
 
     steps = FIRST_STEPS
-    previous = tails_on(steps)
+    previous = tails = tails_on(steps)
+    change = np.zeros(len(tails))
     while steps < MAX_STEPS:
         steps *= 2
-        tails = tails_on(steps)
+        previous, tails = tails, tails_on(steps)
         size = max(len(previous), len(tails))
-        change = np.abs(
-            np.pad(tails, (0, size - len(tails)))
-            - np.pad(previous, (0, size - len(previous)))
+        change = np.pad(tails, (0, size - len(tails))) - np.pad(
+            previous, (0, size - len(previous))
         )
-        previous = tails
         # The error falls as the step squared: a quarter of what it was, so
         # about a third of the change.
-        if change.max(initial=0.0) <= 3.0 * TOLERANCE:
+        if np.abs(change).max(initial=0.0) <= 3.0 * TOLERANCE:
             break
-    tails = np.minimum.accumulate(np.clip(previous, 0.0, 1.0))
+    # And so a third of the change on: a small chance has a larger share of
+    # the error, and would keep it. (Not of a chance on one grid alone.)
+    both = min(len(previous), len(tails))
+    tails[:both] += change[:both] / 3.0
+    tails = np.minimum.accumulate(np.clip(tails, 0.0, 1.0))
     return -np.diff(np.concatenate(([1.0], tails, [0.0])))
 
 
