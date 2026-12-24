@@ -104,11 +104,13 @@ stock["pump"].fill_rate_for(26)       # -> 0.8942
   as the seals, it is exact (`exact` is True): one spare for one such
   unit with `λL = 0.3` meets `1 / 1.3 = 76.9%` of demands, where the
   demand going on would say `exp(-0.3) = 74.1%`. Otherwise, as for the
-  pumps, it is an approximation (`exact` is False): within the
-  simulated shelf's error where the lead time is short of a life, and
-  short of it (on the side of holding more) where stock-outs are common;
-  for wear-out lives and a lead time of several lives, by much. Check
-  those with `method="simulate"` (below).
+  pumps, it is an approximation (`exact` is False), which a warning and the
+  result's `reason` say. It is close where stock-outs are rare, and several
+  percent off where they are common: short of the shelf's fill rate (on the
+  side of holding more) for wear-out lives, by much with a lead time of
+  several lives, and past it for lives that fail early (0.70 where the shelf
+  meets 0.67). Get the shelf's own with `method="simulate"` (below), over a
+  horizon of many lead times.
 - **Poisson demand**, as the seals', would find the shelf as it is at a
   random time; with the waiting units, a demand comes less often while
   the shelf is empty, so its fill rate (0.9530) is a little more than one

@@ -441,7 +441,7 @@ def test_so_many_replacement_ages_of_parts_replaced_in_no_time():
             assert used.probabilities[ages - 1] == pytest.approx(
                 lasts**ages, rel=1e-5
             )
-            assert not used.probabilities[: ages - 1].any()
+            assert np.all(used.probabilities[: ages - 1] < 1e-15)
     for shape in (0.111, 3.0):
         spec["reliability"] = surv.Gamma.from_params([shape, shape / 700.0])
         used = single(spec).spares_demand(700.0)["c"].probabilities

@@ -157,6 +157,7 @@ counts are then Poisson in closed form) and an approximation otherwise.
 import dataclasses
 import functools
 import math
+import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
@@ -200,6 +201,7 @@ from repyability.utils.checks import (
     one_of,
 )
 from repyability.utils.vectors import dot
+from repyability.utils.wrappers import outside_level
 
 #: How closely the counts' probabilities are computed.
 TOLERANCE = 1e-6
@@ -2636,7 +2638,38 @@ def spares_stock(
         mc_samples,
         seed,
     )
+    _say_approximate(rbd, out, {**{node: (node,) for node in chosen}, **pools})
     return out
+
+
+def _say_approximate(
+    rbd,
+    out: Dict[Hashable, SparesStock],
+    shelves: Dict[Hashable, Tuple[Hashable, ...]],
+) -> None:
+    """Warn of the stocks that come from the approximation, with how to get
+    the shelf's own, and give that as each one's ``reason``."""
+    from repyability.rbd import _shelves
+
+    for name, members in shelves.items():
+        if out[name].method != "approximate":
+            continue
+        refused = _shelves.why_none(rbd, members)
+        reason = (
+            f"The stock of {name!r} is an approximation: units waiting for a "
+            "spare are taken to slow the demand as units of one constant "
+            "failure rate do. Where stock-outs are common, its fill rate and "
+            "stock-out probability can be several percent off, either way, "
+            "and more for lives that wear out. "
+        ) + (
+            "spares_stock(method='simulate'), over a horizon of many lead "
+            "times, runs the shelf itself."
+            if refused is None
+            else f"The shelf cannot be simulated for it, as {refused}: use a "
+            "higher target, where stock-outs are rare and it is close."
+        )
+        out[name] = dataclasses.replace(out[name], reason=reason)
+        warnings.warn(reason, stacklevel=outside_level())
 
 
 #: A long-run stock is simulated (``_simulated_long_run``) where each
@@ -2678,7 +2711,7 @@ def _simulated_long_run(
     time out of stock over them meet the targets. The result says so
     (``method``, ``reason``) and keeps every stock tried
     (``simulated``); one the shelf cannot be simulated for stays the
-    approximation, with the reason."""
+    approximation."""
     from repyability.rbd import _shelves
 
     flagged = {}
@@ -2698,16 +2731,6 @@ def _simulated_long_run(
         refused = _shelves.why_none(rbd, members)
         lives = f"{per_unit:.3g}"
         if refused is not None:
-            out[name] = dataclasses.replace(
-                out[name],
-                method="approximate",
-                reason=(
-                    f"Each unit's demand in a lead time is {lives} on "
-                    "average, where the long-run approximation holds more "
-                    "than needed, but the shelf cannot be simulated for "
-                    f"it, as {refused}."
-                ),
-            )
             continue
         rate = (
             float(

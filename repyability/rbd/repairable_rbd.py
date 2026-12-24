@@ -2256,15 +2256,16 @@ class RepairableRBD(RBD):
         such unit meets ``1 / (1 + lambda L)`` of demands, not
         ``exp(-lambda L)``. Otherwise (repairs that take time, wear-out lives,
         schedules, tests, rates that differ within a part) it is an
-        approximation: within the shelf simulation's error where the lead
-        time is short of a life, and in every case checked short of the
-        simulated fill rate (on the side of holding more), by little for a
-        constant rate with repairs that take time but by much for wear-out
-        lives with a lead time of several lives and common stock-outs,
-        whose demands the waits put in step with the orders' arrivals (a
-        fill rate of 0.02 where the shelf meets 0.30). **So where each unit's
-        demand in a lead time is one or more on average** (a lead time of a
-        life or more), its lives are not at a constant rate (wear-out), and
+        approximation, and says so with a warning: close where stock-outs
+        are rare, and several percent off where they are common. For
+        wear-out lives it is short of the shelf's fill rate (on the side of
+        holding more), by much with a lead time of several lives, whose
+        demands the waits put in step with the orders' arrivals (0.02 where
+        the shelf meets 0.30); for lives that fail early it can be past it
+        (0.70 where the shelf meets 0.67). ``method="simulate"``, over a
+        horizon of many lead times, runs the shelf itself. **So where each
+        unit's demand in a lead time is one or more on average** (a lead
+        time of a life or more), its lives are not at a constant rate (wear-out), and
         stock-outs are common at the margin (one spare fewer leaves the shelf
         empty a tenth of the time or more), the stock is found with the shelf
         in the runs instead: 200 runs of about 500 demands each, from new, at
