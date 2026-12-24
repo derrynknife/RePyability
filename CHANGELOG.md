@@ -545,9 +545,14 @@ release between minors that only adds (0.19.1).
   can fail included; a warm or hot pair with one repair at a time and a sure
   switch over time (UC-206); a warm or hot pair with a crew each over time
   (UC-114); and one whose switch can fail in the long run (UC-207): their
-  availability, their expected failures and the costs that rest on them. Where
-  a pair is all that limited crews work on, a delay before its repairs is taken
-  with them.
+  availability, their expected failures and the costs that rest on them. Two
+  pumps of `Weibull(1000, 2.5)` lives and `Weibull(300, 1.5)` repairs, the
+  spare ageing at half the rate, are up 97.35% of their first 2,500 hours with
+  a crew each and 96.24% with one; 0.22 refused both. Where a pair is all that
+  limited crews work on, a `crew_delay` before every repair is taken with them.
+  Still simulated over time, unless the units are exponential: a warm pair
+  whose switch can fail, more than two units, and lives or repairs of a fixed
+  length.
 - **`analysis_routes()` on a single part and on every life**:
   `NonRepairable`, `Repairable`, `RepairOrReplace` and the nodes that are
   lives (`StandbyModel`, `DegradingNode`, `LoadSharingModel`, ...) say how
@@ -1911,6 +1916,9 @@ release between minors that only adds (0.19.1).
   be in (0, 1]") for a component whose share that ever fails is within 1% of 1.
 - A diagram some of whose units never fail can be used as a life and simulated;
   a draw past its last failure raised a `ValueError`.
+- The availability over time of a unit whose life is a `DegradingNode` or a
+  `StandbyModel` with a share that never fails is followed on a grid of its own
+  life, not of the window: at 120 mean lives it was 0.5% out.
 
 ## [0.22] - 2026-12-23
 
