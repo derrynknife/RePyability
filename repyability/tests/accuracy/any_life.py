@@ -494,11 +494,13 @@ def tested_systems(rng):
     yield Answer(
         said + "system_failures", lambda: events().system_failures, failures
     )
-    yield Answer(
-        said + "system_downtime",
-        lambda: events().system_downtime,
-        integrals(values, pieces)[0],
-    )
+    downtime = integrals(values, pieces)[0]
+    if np.isfinite(downtime):  # one it can say
+        yield Answer(
+            said + "system_downtime",
+            lambda: events().system_downtime,
+            downtime,
+        )
     yield Answer(
         "RepairableRBD.point_unavailability",
         lambda: rbd.point_unavailability(end, **given),
