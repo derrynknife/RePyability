@@ -47,7 +47,7 @@ those of the units dead on arrival as they are put in.
 import math
 import weakref
 from functools import cached_property
-from typing import Any, List, Optional, NamedTuple, Tuple
+from typing import Any, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
