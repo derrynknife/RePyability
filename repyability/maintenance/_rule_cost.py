@@ -965,21 +965,24 @@ def best_rule(
 
     mean = _mean(part, _survival(part))
     ahead = max(1, math.ceil(mean / cycle))
-    best, least = None, math.inf
+    best, limits, least = None, None, math.inf
     tried: List[np.ndarray] = []
+
+    def one(given, other) -> bool:
+        return np.allclose(given, other, rtol=SAME, atol=SAME * mean)
+
     after = np.zeros(ages.size)
     for improved in range(MOST_RULES):
         for _ in range(ahead):
-            decided, limits, after = decide(after)
-        if any(
-            np.allclose(limits, then, rtol=SAME, atol=SAME * mean)
-            for then in tried
-        ):
+            decided, found, after = decide(after)
+        if limits is not None and one(found, limits):
+            return decided, improved  # by the best rule's own values
+        if any(one(found, then) for then in tried):
             break
-        tried.append(limits)
+        tried.append(found)
         cost, valued = priced(rule_of(decided))
         if cost < least:
-            best, least = decided, cost
+            best, limits, least = decided, found, cost
             if isinstance(valued, _Equations):
                 valued = valued.by_age(ages)
             after = valued
