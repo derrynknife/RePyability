@@ -150,13 +150,13 @@ slopes = plant.parameter_sensitivity(of="cost_rate")
 #     ('one', 'none'): 16.51, ('none', 'one'): -16.38}
 ```
 
-So 1% more failures while on one generator cost 0.165 an hour, and 1%
-faster repairs when both are down save 0.164. `of=` takes `"availability"`
-(the default), `"failure_frequency"`, `"cost_rate"` and
-`"mean_time_to_first_failure"`, and `x=` or `window=` the first three at a
-time or over a mission. `tornado` gives the value with each rate at its low
-and at its high, and `with_rates` a copy with some rates changed. With one
-team for both generators:
+So 1% more failures while on one generator cost 0.165 an hour, and 1% faster
+repairs when both are down save 0.164. `of=` takes `"availability"` (the
+default), `"failure_frequency"`, `"cost_rate"` and
+`"mean_time_to_first_failure"`, and `x=` or `window=` the first three at a time
+or over a mission. `tornado` gives the value (named by `quantity=`, with the
+same names) with each rate at its low and at its high, and `with_rates` a copy
+with some rates changed. With one team for both generators:
 
 ```python
 one_team = plant.with_rates({("none", "one"): 1 / 200})
