@@ -157,6 +157,7 @@ def live_alone(
     stages: Optional[Callable],
     age: Optional[float],
     end: float,
+    late: bool = False,
 ) -> Optional[Tuple[Unit, dict]]:
     """The unit whose life has the CDF ``up_cdf`` (quantiles ``up_splits``)
     and whose repair the survival function ``repair_sf`` (``repair_splits``),
@@ -164,12 +165,13 @@ def live_alone(
     those four, and what else is not as the unit has it. ``stages`` and
     ``age`` are as ``unit_curve`` has them, and ``end`` the last time asked
     for. (None, if it is never dead on arrival, or always; or if those put in
-    after 0 are at times that vary, which the grid follows.)"""
+    after 0 are at times that vary, which the grid follows, but for those that
+    first fail as ``late``: see ``_point_availability._starts_late``.)"""
     dead = float(np.asarray(up_cdf(np.zeros(1)))[0])
     if not 0.0 < dead < 1.0:
         return None
     fixed = fixed_time(repair_sf, repair_splits)
-    if age is None and not fixed:
+    if age is None and not fixed and not late:
         return None
     until_live = UntilLive(dead, repair_sf, repair_splits, fixed, end)
     repair = repair_sf, repair_splits
