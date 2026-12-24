@@ -905,6 +905,10 @@ def replaced_on_condition(rng):
     if rng.random() < 0.4:
         since = int(rng.integers(every))
         age = float(rng.integers(old + since + 1))
+        if (old + since - age) % every == 0:
+            # As old at an inspection as the threshold is worked out for,
+            # where only its rounding would say whether it is replaced.
+            age += -1.0 if age else 1.0
         state = {"unit": NodeState(age=age, since_scheduled=float(since))}
     dead = float(rng.uniform(0.01, 0.5)) if rng.random() < 0.3 else 0.0
     unit = Unit(

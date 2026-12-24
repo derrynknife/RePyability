@@ -789,6 +789,8 @@ def test_a_maintenance_shorter_than_a_step_is_differentiated_exactly(
     # its recovery from it, as fast as the maintenance is short. The whole
     # curve differenced over its grid's step smoothed the recovery over (a
     # percent off, #240); its dips are differentiated on their own scale.
+    # (On a grid as coarse as that, for a unit put in at a date too.)
+    monkeypatch.setattr(_curves, "_BETWEEN_DATES_STEPS", 1_000)
     rbd = maintained_briefly(policy)
     x = np.array([80.3, 81.0, 82.0, 160.6])
     rate = rbd.availability_rate(x).rate
@@ -796,6 +798,7 @@ def test_a_maintenance_shorter_than_a_step_is_differentiated_exactly(
     smoothed = _rates.differences(curve, x, 200.0)
     assert np.max(np.abs(smoothed / rate - 1.0)) > 0.005
     monkeypatch.setattr(_curves, "_POINT_STEPS", 16_000)
+    monkeypatch.setattr(_curves, "_BETWEEN_DATES_STEPS", 16_000)
     monkeypatch.setattr(block_replacement, "_MIN_STEPS", 32_000)
     monkeypatch.setattr(block_replacement, "_MAX_STEPS", 64_000)
     finer = rbd.availability_rate(x).rate

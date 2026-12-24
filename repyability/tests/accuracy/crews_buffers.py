@@ -683,6 +683,17 @@ def a_demand_that_varies(rng):
             mc_samples=RUNS,
             seed=int(rng.integers(2**31)),
         )
+        # How long the demand is met turns on the steps in which only some
+        # amounts meet it: on whether a unit fails in them.
+        fails = sum(
+            np.diff(at.count((name, "failures"))) for name in diagram.units
+        )
+        _, asks = in_steps(starts, asked, period, until)
+        turns = (min(amounts) < np.array(asks)) & (
+            np.array(asks) <= amounts[-1]
+        )
+        if np.any(turns) and not often(RUNS * np.sum(fails * turns)):
+            del right["met"], right["time_short"]
         yield from said_of_a_delivery(lambda: run, right, run.standard_errors)
 
 
