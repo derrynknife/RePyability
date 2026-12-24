@@ -60,6 +60,9 @@ _AROUND = np.array([-2.0, 0.0, 2.0])
 #: Two times are as one if this part of a function's end apart, or less: its
 #: integral has no digits left for its mean between them.
 _AS_ONE = 1e-7
+#: Starts that are as one some time after them are not sooner: they are told
+#: apart anew for the times up to one so many times shorter, and again.
+_SOONER = 1024.0
 #: The chance of a start so soon after the first that what follows from the
 #: ones put in at 0, or as a down time then is over, is not told from none.
 _FIRST = 1e-12
@@ -230,7 +233,9 @@ class Late:
     chances below 0): ``(late, chances)``, some of them together.
 
     Their sum is the mean of the function over the starts between each two
-    times, which its integral gives (but for two all but as one)."""
+    times, which its integral gives (but for two all but as one: beside the
+    time since the first start, for which each law is kept at some levels,
+    each for times ``_SOONER`` times shorter than the one before)."""
 
     def __init__(self, table: Tables, laws: list):
         self.table = table
@@ -238,20 +243,28 @@ class Late:
         self._of = _with_its_rate(value)
         self._integral = _with_its_rate(value.antiderivative())
         each = [self._weighed(law) for law in laws]
+        levels = [self._levels(law) for law in laws]
         #: Where each last changes, where it may jump (as the first starts),
         #: and that and where it bends most, around the mean start.
         self.end = np.array([one[0] for one in each])
-        self.jumps, self.bends, *kept = (
-            self._even([one[k] for one in each]) for k in range(1, 7)
+        self.jumps, self.bends = (
+            self._even([one[k] for one in each]) for k in (1, 2)
         )
-        self._edges, self._density, self._once, self._chance = kept
+        #: When the first of each starts, its levels, and which its first is.
+        self._start = np.array([min(at[0] for at, _ in law) for law in laws])
+        self._count = np.array([len(one) for one in levels])
+        self._level = np.cumsum(self._count) - self._count
+        self._edges, self._density, self._once, self._chance = (
+            self._even([kept[k] for one in levels for kept in one])
+            for k in range(4)
+        )
 
     def _weighed(self, law: List[Tuple[np.ndarray, np.ndarray]]) -> tuple:
-        """What is kept of one of the laws."""
+        """When what follows by one of the laws last changes, where it may
+        jump, and that and where it bends most."""
         table = self.table
         end = table.end[0] + max(late[-1] for late, _ in law)
         starts, around = [[end]], []
-        edges, density, once, chance = [], [], [], []
         for late, chances in law:
             width = np.diff(late)
             middle = 0.5 * (late[:-1] + late[1:])
@@ -262,15 +275,51 @@ class Late:
             starts.append(table.bends[0] + late[0])
             off = np.add.outer(table.bends[0] + mean, spread * _AROUND)
             around.append(off.ravel())
-            as_one = _AS_ONE * table.end[0]
+            wide = width > _AS_ONE * table.end[0]
+            # (One that is cut short, as those put in before a time are, bends
+            # what follows as it ends too.)
+            last = np.abs((chances[wide] / width[wide])[-1:])
+            if np.any(last * (late[-1] - late[0]) > _CLOSE * np.abs(total)):
+                starts.append(table.bends[0] + late[-1])
+        jumps = np.minimum(np.concatenate(starts), end)
+        bends = np.clip(np.concatenate([jumps, *around]), 0.0, end)
+        return end, jumps, bends
+
+    def _levels(self, law: List[Tuple[np.ndarray, np.ndarray]]) -> list:
+        """What is kept of one of the laws for any time (see ``_kept``), and
+        for those ever sooner after its first start, until none that start by
+        then are as one."""
+        first = min(late[0] for late, _ in law)
+        until = self.table.end[0]
+        levels = [self._kept(law, _AS_ONE * until)]
+        # (Those at one time are, however soon; and no two are told apart by
+        # less than the last digits of the times themselves.)
+        while _AS_ONE * until > np.spacing(first) and any(
+            np.any((width > 0.0) & (width <= _AS_ONE * until))
+            for width in (np.diff(late) for late, _ in law)
+        ):
+            until /= _SOONER
+            begun = [np.count_nonzero(late < first + until) for late, _ in law]
+            law = [
+                (late[: n + 1], chances[:n])
+                for n, (late, chances) in zip(begun, law)
+                if n
+            ]
+            levels.append(self._kept(law, _AS_ONE * until))
+        return levels
+
+    @staticmethod
+    def _kept(law: List[Tuple[np.ndarray, np.ndarray]], as_one: float):
+        """Of the starts of one of the laws: when their density changes, and
+        by how much, and, of those as one (``as_one`` apart or less), when
+        they are and their chance."""
+        edges, density, once, chance = [], [], [], []
+        for late, chances in law:
+            width = np.diff(late)
+            middle = 0.5 * (late[:-1] + late[1:])
             wide = width > as_one
             each = np.zeros(len(width) + 2)
             each[1:-1][wide] = chances[wide] / width[wide]
-            # (One that is cut short, as those put in before a time are, bends
-            # what follows as it ends too.)
-            last = np.abs(each[1:-1][wide][-1:]) * (late[-1] - late[0])
-            if np.any(last > _CLOSE * np.abs(total)):
-                starts.append(table.bends[0] + late[-1])
             changes = np.diff(each)
             edges.append(late[changes != 0.0])
             density.append(changes[changes != 0.0])
@@ -280,10 +329,7 @@ class Late:
             _, one = np.unique(np.floor(middle / as_one), return_inverse=True)
             chance.append(np.bincount(one, share))
             once.append(np.bincount(one, share * middle) / chance[-1])
-        jumps = np.minimum(np.concatenate(starts), end)
-        bends = np.clip(np.concatenate([jumps, *around]), 0.0, end)
-        kept = (np.concatenate(one) for one in (edges, density, once, chance))
-        return end, jumps, bends, *kept
+        return tuple(map(np.concatenate, (edges, density, once, chance)))
 
     @staticmethod
     def _even(rows: List[np.ndarray]) -> np.ndarray:
@@ -297,13 +343,18 @@ class Late:
         """What follows by the ``k``-th law at each time ``y``: it, the rate
         at which it changes, and the size of what it is the sum of."""
         out = np.zeros((3, len(y)))
+        since = np.maximum(y - self._start[k], np.finfo(float).tiny)
+        level = np.log(self.table.end[0]) - np.log(since)
+        level = np.clip(level // np.log(_SOONER), 0, self._count[k] - 1)
+        level = self._level[k] + level.astype(int)
         for start in range(0, len(y), _AT_ONCE):
             at = slice(start, start + _AT_ONCE)
+            row = level[at]
             for late, weights, of in (
                 (self._edges, self._density, self._integral),
                 (self._once, self._chance, self._of),
             ):
-                since, weight = y[at, None] - late[k[at]], weights[k[at]]
+                since, weight = y[at, None] - late[row], weights[row]
                 value, rate = weight * np.moveaxis(of(since), 2, 0)
                 out[0, at] += value.sum(axis=1)
                 out[1, at] += rate.sum(axis=1)
@@ -772,10 +823,11 @@ def summed(
             if len(chances):
                 laws.append((times.least + late, sign * chances))
                 # (Later on there is more, beside which it is not.)
-                after = float(np.median(np.diff(late)))
+                width = np.diff(late)
+                after = float(np.median(width))
                 if due == 0.0:
-                    first = late[1:][np.cumsum(chances) > _FIRST]
-                    after = min(after, float(np.min(first, initial=np.inf)))
+                    first = width[(np.cumsum(chances) > _FIRST) & (width > 0)]
+                    after = min(after, *first[:1])
                 soonest = min(soonest, after)
         if laws and len(sums) > 1:
             # (What one sum leaves of another is a function of its own,
