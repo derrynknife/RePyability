@@ -631,7 +631,8 @@ def a_tended(rng) -> Tended:
     at times replaced on dates or tested."""
     names, edges, votes = a_shape(rng, 1, 2)
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
-    step, units, paid = mean / 64, {}, {}
+    # (Exact in binary, so that a time on a date is on it.)
+    step, units, paid = few_digits(mean / 64), {}, {}
     set_ = names[int(rng.integers(len(names)))] if rng.random() < 0.7 else None
     for name in names:
         own = mean * float(10 ** rng.uniform(-0.3, 0.3))

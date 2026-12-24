@@ -32,6 +32,7 @@ from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.lives import (
     Life,
     a_life,
+    drawn_again,
     few_digits,
     halved,
     least,
@@ -148,7 +149,7 @@ def a_priced_system(rng, most: int = 3, tested: bool = True) -> Priced:
         # (Replaced on dates, one of two modes is refused.)
         one = many > 2 or kind == "on dates"
         life = a_time(rng, own, most=4 if many < 3 else 2, one=one)
-        short = own * float(10 ** rng.uniform(-4, -0.5))
+        short = own * float(10 ** rng.uniform(-5, 0))
         repair = a_time(rng, short, most=2, one=True)
         if kind == "mended":
             units[name] = Unit(life, repair if rng.random() < 0.8 else None)
@@ -254,7 +255,7 @@ def what_a_plan_saves(rng):
     time or in the long run."""
     priced = a_priced_system(rng, most=2)
     system, lost = priced.system, priced.lost
-    steps = int(32 * 10 ** rng.uniform(-1, 1.2)) + 1
+    steps = int(32 * 10 ** rng.uniform(-1, 2)) + 1
     over = steps if rng.random() < 0.5 else None
 
     def counted(system: System):
@@ -904,6 +905,7 @@ def a_pump_beside_another():
 
 
 @drawn("a renewal equation, its step halved until two agree")
+@drawn_again
 def a_unit_s_plan(rng):
     """One unit of any life, replaced in no time when it fails and at an
     age: its plan's cost over a time, in the long run, and now."""
@@ -911,10 +913,12 @@ def a_unit_s_plan(rng):
     life = a_life(rng, mean)
     planned, unplanned = prices(rng)
     unit = few_digits(mean / 16)
-    until = int(16 * 10 ** rng.uniform(-0.5, 0.8)) + 1
+    # (The widest lives take the smallest steps: those are not as far.)
+    far = 2 if life.spread < 1.5 else 0.8
+    until = int(16 * 10 ** rng.uniform(-0.5, far)) + 1
     every = None
     if rng.random() < 0.7:
-        every = int(rng.integers(1, 2 * until))
+        every = int(rng.integers(1, min(2 * until, 160)))
     bought, rate = an_amount(rng), a_rate(rng)
     tasks = ()
     if every:

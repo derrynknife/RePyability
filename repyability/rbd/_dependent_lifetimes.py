@@ -27,6 +27,7 @@ from typing import Any, List, Sequence, Tuple
 
 import numpy as np
 
+from repyability.utils.roots import last_within
 from repyability.utils.wrappers import outside_level
 
 from ._block_replacement import _values
@@ -39,7 +40,7 @@ from ._mean_lifetime import (
 from ._measures import density
 from ._tabulated import (
     INSTANT,
-    LEAST,
+    TOLD,
     Tabulated,
     never_ends,
     over,
@@ -141,6 +142,24 @@ class KOutOfNSurvival:
         )
 
 
+def _settled(table: Tabulated) -> Tabulated:
+    """The ``table``, with a warning if it did not settle."""
+    if not table.settled:
+        warnings.warn(
+            "A life made of several (units that take over from one another "
+            "or share a load, a repair after its delay) did not settle as it "
+            "was worked out: one of them is not smooth (it has steps or "
+            "noise or, with two units running and spares that differ, it "
+            "starts later than 0), or its ff and sf do not add up to 1. It "
+            "may be off by more than docs/accuracy.md allows: give smooth "
+            "ones, such as a surpyval distribution's, or check it against "
+            "draws (`random`).",
+            RuntimeWarning,
+            stacklevel=outside_level(),
+        )
+    return table
+
+
 class TabulatedLife:
     """A lifetime worked out as a table (``life``) the first time it is
     asked for: ``sf`` and ``ff`` read it, each to its own digits, and
@@ -160,21 +179,7 @@ class TabulatedLife:
     @functools.cached_property
     def life(self) -> Tabulated:
         """When it ends, if it ever does."""
-        life = self._ends()
-        if not life.settled:
-            warnings.warn(
-                "A life made of several (units that take over from one "
-                "another or share a load, a repair after its delay) did not "
-                "settle as it was worked out: one of them is not smooth (it "
-                "has steps or noise or, with two units running and spares "
-                "that differ, it starts later than 0). It may be off by "
-                "more than docs/accuracy.md allows: give smooth ones, such "
-                "as a surpyval distribution's, or check it against draws "
-                "(`random`).",
-                RuntimeWarning,
-                stacklevel=outside_level(),
-            )
-        return life
+        return _settled(self._ends())
 
     def sf(self, x, *args, **kwargs):
         return (self.never_fails + self.life.later(x))[()]
@@ -269,9 +274,11 @@ class InTurnSurvival(TabulatedLife):
         ever = 1.0 - self.never_fails
         return self._table(self._ended, last, self.calls, ever)
 
-    def _table(self, chances, m, calls, ever) -> Tabulated:
+    def _table(self, chances, m, calls, ever, low=None, off=0.0) -> Tabulated:
         """The table of something that the end of the ``m``-th unit may
-        bring about, or one of the ``calls`` up to its own."""
+        bring about, or one of the ``calls`` up to its own: from ``low`` on,
+        or from when the first unit may fail. The chance that it is later
+        may be ``off`` by so much, besides what the units' may."""
         call, life, wait = calls[-1], self._lives[m], self.dormancy
         breaks = [np.add.outer((1.0 - wait) * call.breaks, life.breaks)]
         breaks += [earlier.breaks for earlier in calls]
@@ -280,10 +287,10 @@ class InTurnSurvival(TabulatedLife):
         return Tabulated(
             chances,
             np.concatenate([np.ravel(x) for x in breaks]),
-            calls[0].times[0],
+            calls[0].times[0] if low is None else low,
             2.0 * max(call.times[-1], life.times[-1]),
             ever,
-            tuple(np.add(call.least, life.least)),
+            tuple(np.add(call.least, life.least) + [0.0, off]),
             call.settled and life.settled,
         )
 
@@ -293,13 +300,15 @@ class InTurnSurvival(TabulatedLife):
         called = np.stack((call.by(t), call.later(t)))
         if self.dormancy == 0.0:
             return 0.0 * called, called
-        died, alive = np.stack(
-            [
-                over(call, self._lives[m], low, high, 0.0, self.dormancy, True)
-                for low, high in ((-np.inf, t), (t, np.inf))
-            ],
-            axis=1,
-        )
+        # One integral runs through all the times: what lies between each of
+        # them and the next is worked out once.
+        ends, place = np.unique(t, return_inverse=True)
+        ends = np.concatenate(([-np.inf], ends, [np.inf]))
+        life, low, high = self._lives[m], ends[:-1], ends[1:]
+        parts = over(call, life, low, high, 0.0, self.dormancy, True)
+        by = np.cumsum(parts, axis=1)[:, place]
+        later = np.cumsum(parts[:, ::-1], axis=1)[:, -2::-1][:, place]
+        died, alive = np.stack((by, later), axis=1)
         return died, alive + self._never[m] * called
 
     def _next(self, m, call, t) -> np.ndarray:
@@ -344,11 +353,26 @@ class InTurnSurvival(TabulatedLife):
         for m, call in enumerate(self.calls, 1):
 
             def chances(t, call=call, m=m):
-                called = np.maximum(call.by(t), LEAST)
+                # Each over the two of them, however few are called on yet:
+                # what is dead on arrival is the same share of any.
+                ends = 1.0 - self._never[m]
                 ended, runs = over(call, self._lives[m], -np.inf, t, t, -1.0)
-                return ended / called, runs / called + self._never[m]
+                called = ended + runs
+                none = called == 0.0
+                called = np.where(none, 1.0, called)
+                runs = np.where(none, 1.0, runs / called)
+                return ends * ended / called, ends * runs + self._never[m]
 
-            tables.append(self._table(chances, m, [call], 1.0))
+            # From when enough are called on for their share to be told, and
+            # as far as one more is, beside those called on at 0.
+            low = last_within(
+                lambda t, call=call: call.by(t) <= TOLD,
+                call.times[0],
+                call.times[-1],
+            )
+            off = call.rounding / call.by(low) if call.rounding else 0.0
+            table = self._table(chances, m, [call], 1.0, low, off)
+            tables.append(_settled(table))
         return tables
 
     def running(self, m: int, t) -> np.ndarray:

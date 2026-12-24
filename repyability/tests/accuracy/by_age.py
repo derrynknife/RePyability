@@ -53,7 +53,8 @@ class ByAge:
     in the ``time`` given (None: at once), and ``parts`` of ``at`` old at the
     start, counted in parts of which ``at`` has ``whole``. None fails in the
     first ``safe`` parts of its life, whose stages come after them, but one
-    dead on arrival."""
+    dead on arrival. One that is ``down`` at the start is in a repair that
+    has lasted that long."""
 
     life: Stages
     repair: Stages
@@ -62,6 +63,14 @@ class ByAge:
     parts: int = 0
     whole: int = 1
     safe: int = 0
+    down: Optional[float] = None
+
+    @property
+    def state(self) -> Optional[NodeState]:
+        """How it is at the start (None: new)."""
+        if self.down is not None:
+            return NodeState(alive=False, down_for=self.down)
+        return NodeState(age=self.age) if self.parts else None
 
     @property
     def part(self) -> float:
@@ -139,7 +148,11 @@ class ByAge:
                 jumps[j] += share * (kept * sent - left)
                 share *= 0.0 if n else kept
 
-        if self.parts:
+        if self.down is not None:
+            # None is in at the start: one is put in as the repair ends.
+            left_in = expm(repairs * self.down) @ broken
+            jumps[0, k : k + m] = left_in / left_in.sum()
+        elif self.parts:
             # The one in at the start, known to be up at its age.
             old, due = self.parts, whole - self.parts
             now = np.zeros(size)
@@ -245,11 +258,6 @@ def replaced_by_age(rng):
     down."""
     names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
     units = {name: a_unit(rng) for name in names}
-    nodes = {name: unit.spec() for name, unit in units.items()}
-    nodes |= {vote: PerfectReliability for vote in votes}
-    rbd = RepairableRBD(edges, nodes, k=votes)
-    state = {n: NodeState(age=u.age) for n, u in units.items() if u.age}
-    state = state or None
     # (Each part of an age is followed with all those before it.)
     most = min(5000.0, *(16 * unit.part for unit in units.values()))
     t = most * 10 ** rng.uniform(-3.7, 0, 5)
@@ -258,7 +266,18 @@ def replaced_by_age(rng):
     visit = unit.at * rng.integers(1, 4, 3) - unit.age
     busy = unit.time.mean if unit.time else unit.repair.mean
     t = np.r_[t, visit + busy * 10 ** rng.uniform(-2, 0.5, 3)]
-    t = np.sort(t[(t > 0) & (t <= most)])
+    yield from compared(units, edges, votes, np.sort(t[(t > 0) & (t <= most)]))
+
+
+def compared(units, edges, votes, t):
+    """What a diagram of the ``units`` says of the times ``t``, beside their
+    delay equations."""
+    names = list(units)
+    nodes = {name: unit.spec() for name, unit in units.items()}
+    nodes |= {vote: PerfectReliability for vote in votes}
+    rbd = RepairableRBD(edges, nodes, k=votes)
+    state = {n: unit.state for n, unit in units.items() if unit.state}
+    state = state or None
     values = {name: unit.values(t) for name, unit in units.items()}
     system = System(dict.fromkeys(names), edges, votes)
     q = 0.0
@@ -285,3 +304,29 @@ def replaced_by_age(rng):
                 getattr(events, field)[name],
                 counts[count],
             )
+
+
+@drawn(HOW)
+def put_in_late(rng):
+    """A unit put in as late as a repair of varying length lasts, so that
+    what happens at an age comes as late: one down at first, or one of which
+    a share is dead on arrival. Its values about when one put in at once
+    comes to its age, and could first fail: before, when nothing is due yet,
+    and after."""
+    names, edges, votes = SHAPES["one"]
+    unit = a_unit(rng)
+    while unit.at > unit.offset + unit.life.mean:  # few would reach it
+        unit = a_unit(rng)
+    unit, late = replace(unit, parts=0), unit.repair.mean
+    if len(unit.life.routes) > 1 or rng.random() < 0.5:
+        known = rng.choice([0.0, rng.uniform(0.1, 2)])
+        unit = replace(unit, down=float(late * known))
+    else:
+        dead = float(rng.uniform(0.01, 0.45))
+        unit = replace(unit, life=replace(unit.life, at_once=dead))
+    again = 2 * unit.at + (unit.time.mean if unit.time else 0.0)
+    ages = np.array([unit.offset or unit.at] * 3 + [unit.at] * 3 + [again] * 2)
+    away = min(late, unit.at / 2) * 10 ** rng.uniform(-2, 0.7, 8)
+    t = np.sort(ages + away * [-1, 1, 1, -1, 1, 1, -1, 1])
+    t = t[(t > 0) & (t <= 16 * unit.part)]
+    yield from compared({names[0]: unit}, edges, votes, t)

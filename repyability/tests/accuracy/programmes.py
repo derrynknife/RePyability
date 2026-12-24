@@ -39,6 +39,7 @@ from repyability.tests.accuracy.flown import (
 from repyability.tests.accuracy.missions import (
     Block,
     Plan,
+    first_used,
     renamed,
     set_by_phase,
 )
@@ -66,21 +67,18 @@ class Flight:
     RePyability is given it. An age on a component's model is so many times
     as long as its ``clocks`` say (1 if they do not) on the life that the
     phases use it on. Those ``afresh`` fail with a chance that is each
-    mission's own."""
+    mission's own. ``names`` are its components, in the order of their first
+    use, which is that in which a member's are given spares."""
 
     phases: List[Phase]
     mission: PhasedMission
     clocks: Dict[str, float]
     afresh: set
+    names: List[str]
 
     @property
     def lasting(self) -> int:
         return sum(int(phase.lasting) for phase in self.phases)
-
-    @property
-    def names(self) -> List[str]:
-        """The components, in the order that a member's are given spares."""
-        return list(self.mission.components)
 
     def uses(self, name: str) -> List[Use]:
         return [phase.uses[name] for phase in self.phases]
@@ -105,8 +103,11 @@ class Flight:
             # It works and has run: as if it had been guaranteed till now.
             before = [Use(uses[0].life, run, sure=True)]
         part = Part([*before, *uses])
-        found = part.chances(len(part.uses) - 1, 1.0)
-        return found[len(before) :, 0].tolist()
+        found = part.chances(len(part.uses) - 1, 1.0)[len(before) :, 0]
+        for j in np.flatnonzero(np.isnan(found))[:1]:
+            # Older than any gets to be on the life of phase j, it fails.
+            found[j], found[j + 1 :] = part.alive[len(before) + j], 0.0
+        return found.tolist()
 
     def ways(self, units: Tuple[Optional[Unit], ...]):
         """How the mission can go for the ``units``, None for one that has
@@ -159,7 +160,7 @@ def a_flight(rng, size: int, lasts: List[int], mean: float, rare=0.0):
         }
         phases, mission = set_by_phase(rng, diagram, lasts, blocks)
         clocks = {name: block.clock for name, block in blocks.items()}
-        return Flight(phases, mission, clocks, chances)
+        return Flight(phases, mission, clocks, chances, first_used([diagram]))
     lives = {
         name: (
             chance_of_failing(float(10 ** rng.uniform(-6, -0.5)))
@@ -178,7 +179,8 @@ def a_flight(rng, size: int, lasts: List[int], mean: float, rare=0.0):
             renamed(a_diagram(rng, len(some)), sorted(map(str, some)))
         )
     plan = Plan(lives, lasts, diagrams)
-    return Flight(plan.mission().phases, plan.given(), {}, chances)
+    used = first_used(diagrams)
+    return Flight(plan.mission().phases, plan.given(), {}, chances, used)
 
 
 def an_age(rng, flight: Flight, name: str) -> int:

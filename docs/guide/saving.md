@@ -78,7 +78,9 @@ does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under
-`"type": "Network"`. An `EventTree` saves its initiating event, its
+`"type": "Network"` (one with a node's capacity, or an element at several
+levels, is version 2 of the form, which RePyability 0.22 and earlier do not
+read). An `EventTree` saves its initiating event, its
 headings (each fault tree as a `FaultTree` saves), its paths with their
 outcomes, the outcomes' consequences and the uncertainty it was given (with
 either of these two as version 2 of the form, which RePyability 0.22 and
@@ -186,7 +188,7 @@ maintenance or hidden failures):
 | `expected_failures`, `expected_events` | numerical | Each component's expected events from its renewal equation, on the grid of its availability (to about `1e-7`), and the system's failures by the time-dependent Birnbaum/Vesely formula; `expected_cost` prices them, numerically when anything is priced. |
 | `failure_frequency` | numerical | Each component's failures per unit of time where it is critical: its life's density for the units put into service at exact times, and its renewal equation's rate, on the grid of its availability, for the others (to about 1 part in 10,000). |
 | `maintenance_effect` | numerical | The diagram's and its run-to-failure twin's `expected_events` and `expected_cost` over a window (their long-run values with no window), the downtime split into planned and unplanned by each block's probability of having failed (all of a plain component's downtime); simulated, both from one seed, where the exact methods do not reach. |
-| `expected_npv`, `plan_vs_actual`, `value_now` | numerical | The expected events and time up of `expected_events` and `mission_availability`, priced and discounted, from new or from the states that a log or a history gives. |
+| `expected_npv`, `plan_vs_actual`, `value_now` | numerical | The expected events and time up of `expected_events` and `mission_availability`, priced and discounted, from new or from the states that a log or a history gives; `next_actions` is too, where a planned replacement is ahead. |
 | `availability` (with the capacity over time and the delivered fraction), `cost` | simulated | Discrete-event simulation. |
 | `compare` | numerical | The difference of the two designs' expected values: their MTTFs (`mean`), or a repairable system's mission availability and expected cost (#236); with `method="simulate"` (`control_variate=False` for a repairable one), both simulated with common random numbers. |
 | `spares_demand`, `spares_stock` | numerical | Each component's replacements, a renewal process, counted on a grid (to about `1e-6`); `spares_demand(method="simulate")` counts them in simulations instead. |

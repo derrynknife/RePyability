@@ -410,6 +410,28 @@ def test_a_bigger_tank_never_delivers_less():
     assert np.all(np.diff(got) > 0.0)
 
 
+def test_a_unit_dead_on_arrival_does_not_wait_to_be_used():
+    # The first stage is down for 5 hours, and the second has nothing to do.
+    # Half its units are dead as they are put in, each 2 hours to replace:
+    # one is found so at once and not when the flow is back, just as if the
+    # components aged all the while. (Those that live never fail here.)
+    works = line(
+        fixed(1e6, 5.0),
+        {
+            "reliability": surv.Weibull.from_params([1e6, 3.0], f0=0.5),
+            "repairability": after(2.0),
+        },
+        {"a": 1.0, "b": 1.0},
+    )
+    down = {"state": {"a": NodeState(alive=False, down_for=0.0)}}
+    waits, ages = (
+        held(works, 1.0, 10.0, down, n=200, size=0.0, idle_ageing=ageing)
+        for ageing in (False, True)
+    )
+    assert 0.0 < waits.shortfall < 10.0
+    assert waits.to_dict() == ages.to_dict()
+
+
 # --- As the rest -------------------------------------------------------------
 
 

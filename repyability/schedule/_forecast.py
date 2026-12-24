@@ -40,7 +40,7 @@ from . import _discount
 from ._beyond import replaced_at_once
 from ._does import Inspects, Replaces
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
-from ._on_dates import Renewed, on_dates
+from ._on_dates import Renewed, dead_first, on_dates
 from ._recurrence import Recurrence, _period
 from ._service import Serviced, Services, serviced
 from ._task import Task
@@ -778,6 +778,7 @@ def failures_by_period(
         past_due,
         planned_times,
     )
+    from repyability.maintenance._window_outcomes import window_costs
 
     # What the policy has due in operating time (with a task there is none,
     # and a policy given with one is refused below).
@@ -804,9 +805,15 @@ def failures_by_period(
     has_cost = getattr(part, "cu", None) is not None
     windows = None
     in_place = isinstance(does, Serviced) and does.in_place
+    # A new part dead on arrival fails as the forecast starts, whenever the
+    # plant first runs; ``working`` is the age of one known to work then.
+    dead, working = 0.0, age
+    if age == 0.0 and getattr(part, "reliability", None) is not None:
+        dead = dead_first(part)
+        working = np.nextafter(0.0, 1.0) if dead else age
+    if dead and n:
+        asked[0] = True
     if does is not None:
-        from repyability.maintenance._window_outcomes import window_costs
-
         dated = on_dates(
             does, task, usage, unit, age, ends, seconds, discount, notes
         )
@@ -838,8 +845,9 @@ def failures_by_period(
         )
     elif total_end > 0.0:
         try:
-            windows = part.cost_by_window(
-                edges[asked],
+            windows = window_costs(
+                part,
+                np.r_[0.0, edges[asked]],
                 every,
                 resets=resets,
                 age=age,
@@ -923,11 +931,12 @@ def failures_by_period(
     else:
         # The chance of a failure by each period's end, under the policy:
         # cost_distribution over each span from the start.
-        probability = np.zeros(n)
+        probability = np.full(n, dead / (1.0 + dead))
         for i in range(n):
             if ends[i] > 0.0:
+                # (With what falls due as the clock stops in the period.)
                 spread = part.cost_distribution(
-                    float(ends[i]),
+                    float(edges[i]),
                     every,
                     resets=resets,
                     age=age,
@@ -985,7 +994,7 @@ def failures_by_period(
                         model_ends,
                         every,
                         resets=resets,
-                        age=age,
+                        age=working,
                         since_renewal=since_renewal,
                         calendar=calendar,
                         levels=RANGE_LEVELS,
@@ -1015,14 +1024,17 @@ def failures_by_period(
                 counted,
                 jumps,
             )
-            if policy == "run to failure" and age == 0.0:
-                at_once = float(part.cu * alone.dead)
-                expected_npv[0] += at_once
-                npv += at_once
+            at_start = (
+                dead if dated is None else dated.dead_at_start(part, age)
+            )
+            expected_npv[0] += part.cu * at_start
+            npv += part.cu * at_start
             if dated is not None:
                 assert windows is not None
                 price = windows.total.planned_cost or 0.0
-                changes = price * with_task.found * dated.worth
+                # (Each brings those put in dead before one that works.)
+                each = price + part.cu * dead_first(part)
+                changes = each * with_task.found * dated.worth
                 expected_npv += np.bincount(
                     dated.periods, weights=changes, minlength=n
                 )
@@ -1192,6 +1204,7 @@ def _discounted_runs(
         # after it (as the simulation counts it): it falls once that
         # window has started, and one due at once at the start.
         window = np.searchsorted(edges, y, "right") - 1
+        window = np.where(y == 0.0, 0, window)
         at = np.maximum(at, starts[np.clip(window, 0, len(starts) - 1)])
         return np.exp(-rate * (at - usage._start_s))
 

@@ -53,7 +53,7 @@ the group's own.
 import bisect
 import copy
 import math
-from itertools import product
+from itertools import groupby, product
 from typing import (
     Any,
     Dict,
@@ -69,6 +69,7 @@ from typing import (
 import numpy as np
 import surpyval as surv
 
+from ._point_availability import chain_due, last_test
 from ._two_times import two_times
 
 #: The most states a group's chain may have.
@@ -347,12 +348,16 @@ def gth(flow: np.ndarray) -> np.ndarray:
 class ProofTest(NamedTuple):
     """A member's test: when, which member, and whether it is a full test
     (one that finds a failure it would otherwise miss). With ``kind``, the
-    end of one of its tests or repairs of a fixed length instead."""
+    end of one of its tests or repairs of a fixed length instead. The
+    member's tests are at ``first`` and one ``every`` so long after it (0:
+    this one alone, once a period; see ``_Calendar``)."""
 
     time: float
     member: int
     full: bool
     kind: int = TEST
+    first: float = 0.0
+    every: float = 0.0
 
 
 class Duration(NamedTuple):
@@ -1270,7 +1275,7 @@ def timed_events(
         for length, kind in ends:
             time = test.time + length
             time = time - period * math.floor((time - 1e-12 * period) / period)
-            out.append(ProofTest(time, test.member, True, kind))
+            out.append(test._replace(time=time, full=True, kind=kind))
     return sorted(out)
 
 
@@ -1284,6 +1289,93 @@ def started_ends(lefts: Optional[Dict[int, Left]]) -> List[ProofTest]:
         for member, left in (lefts or {}).items()
         if left.level == LEFT
     )
+
+
+def _by_time(events) -> List[Tuple[float, List[ProofTest]]]:
+    """``events``, in order, those at one time together."""
+    return [
+        (time, list(same))
+        for time, same in groupby(events, key=lambda event: event.time)
+    ]
+
+
+class _Schedule(NamedTuple):
+    """One member's tests, at ``first`` and one ``every`` so long after it,
+    or the ends of one kind of theirs, each the ``lengths`` after its test;
+    and at which of the ``marks`` of its group's period each test of one is
+    (see ``_Calendar``)."""
+
+    first: float
+    every: float
+    lengths: Tuple[float, ...]
+    marks: np.ndarray
+
+    def falls(self, n) -> np.ndarray:
+        """When the ``n``-th falls."""
+        at = chain_due(self.first, self.every, n)
+        for length in self.lengths:
+            at = at + length
+        return at
+
+
+class _Calendar:
+    """When the events of a group's period (its members' tests, and the ends
+    of those of a fixed length, see ``timed_events``) fall, period after
+    period: each at the time that its member's own calendar gives its test
+    (see ``chain_due``), and its length after it, to the last bit."""
+
+    def __init__(self, events, timings, period: float):
+        #: The period's marks: its events, those at one time together.
+        self.marks = _by_time(events)
+        own: Dict[tuple, Dict[int, int]] = {}
+        for mark, (time, same) in enumerate(self.marks, 1):
+            for event in same:
+                lengths: Tuple[float, ...] = ()
+                if event.kind != TEST:
+                    test, repair = timings[event.member]
+                    lengths = (test.fixed, repair.fixed)[: event.kind]
+                at = time - sum(lengths)
+                first, every = event.first, event.every
+                if not every:
+                    first, every = at, period
+                # (An end may be that of a test of the period before: it is
+                # then among the next one's marks, for its test.)
+                n = round((at - first) / every)
+                cycle, k = divmod(n, round(period / every))
+                key = (event.member, first, every, lengths)
+                own.setdefault(key, {})[k] = mark - cycle * len(self.marks)
+        self.schedules = [
+            _Schedule(
+                first, every, after, np.array([at[k] for k in range(len(at))])
+            )
+            for (_, first, every, after), at in own.items()
+        ]
+
+    def dates(self, cycle: int) -> List[float]:
+        """When each mark falls in the period ``cycle``, from 0: where
+        rounding tells its events apart, when the first of them does."""
+        out = np.full(len(self.marks), np.inf)
+        for schedule in self.schedules:
+            tests = len(schedule.marks)
+            later, place = np.divmod(schedule.marks - 1, len(self.marks))
+            n = np.arange(tests) + (cycle - later) * tests
+            np.minimum.at(out, place, schedule.falls(n))
+        return out.tolist()
+
+    def last(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """How many marks have been by each time ``x`` (one at ``x`` among
+        them), and the time since the last (with none, since 0)."""
+        count, since = np.zeros(len(x), dtype=int), np.array(x)
+        for schedule in self.schedules:
+            n = last_test(x, schedule.first, schedule.every)[0] - 1.0
+            # (That test's end may be to come: the one before's is not.)
+            n = np.where(x < schedule.falls(n), n - 1.0, n)
+            # (A test before the first may end after 0, in the long run.)
+            cycle, k = np.divmod(n.astype(int), len(schedule.marks))
+            mark = cycle * len(self.marks) + schedule.marks[k]
+            since = np.where(mark > count, x - schedule.falls(n), since)
+            count = np.maximum(mark, count)
+        return count, since
 
 
 def _shares(values: np.ndarray) -> np.ndarray:
@@ -1366,13 +1458,14 @@ class OverTime:
         self.period = period
         self._chain: Any = None
         self._tests: Optional[list] = None
+        self._calendar: Optional[_Calendar] = None
         self._timings: Optional[Sequence[Timing]] = None
         #: The events that happen once (the ends of repairs of a fixed
         #: length under way at 0).
         self._once: List[ProofTest] = []
-        #: The states just after each event up to ``settle``, and in the
-        #: period that repeats from then on, in its own time (see
-        #: ``_until_it_repeats``).
+        #: The states just after each event up to ``settle``, at the time it
+        #: falls at, and in the period that repeats from then on, in its own
+        #: time (see ``_until_it_repeats``).
         self._early: Any = None
         self._late: Any = None
         #: The chain's moves, labelled (see ``Move``), and the combination
@@ -1448,6 +1541,7 @@ class OverTime:
         out = cls(members, chain.combinations, 0.0, float(period))
         out._chain = chain
         out._tests = sorted(tests)
+        out._calendar = _Calendar(out._tests, timings, out.period)
         out._timings = timings
         out.moves = chain.moves
         out.combination = chain.combination
@@ -1478,8 +1572,8 @@ class OverTime:
         it comes from grew by over the one before. So the share of itself
         that a period changes a state by, at the most, never grows from one
         period to the next: once it falls no further, it is rounding."""
-        assert self._tests is not None
-        times, states = [np.array([0.0])], [v]
+        assert self._tests is not None and self._calendar is not None
+        times, states = [0.0], [v]
         cycle, least, still = 0, math.inf, 0
         while True:
             now = cycle * self.period
@@ -1511,12 +1605,20 @@ class OverTime:
                         "simulation, with availability() or cost()."
                     )
             if early:
-                times.append(marks[1:] + (now - at))
+                falls = {
+                    time + now: date
+                    for (time, _), date in zip(
+                        self._calendar.marks, self._calendar.dates(cycle)
+                    )
+                }
+                # (What happens once does so at its own time.)
+                for time in (marks[1:] + (now - at)).tolist():
+                    times.append(falls.get(time, time))
                 states += vectors[1:]
             v, once = end, once[len(due) :]
             cycle += 1
         self.settle = now
-        self._early = np.concatenate(times), states
+        self._early = np.array(times), states
         self._late = marks, vectors
         return v
 
@@ -1528,33 +1630,33 @@ class OverTime:
         not follow the chain from the start again."""
         chain = self._chain
         times, vectors = [now], [v]
-        k = 0
-        while k < len(events):
-            at = events[k].time
-            v = chain._advance(v, now, at)
-            while k < len(events) and events[k].time == at:
-                v = chain.tested_at(v, events[k])
-                k += 1
-            now = at
-            times.append(at)
+        for time, same in _by_time(events):
+            v = chain._advance(v, now, time)
+            for event in same:
+                v = chain.tested_at(v, event)
+            now = time
+            times.append(time)
             vectors.append(v)
         return np.array(times), vectors
 
     def _from_marks(self, x: np.ndarray, times: np.ndarray, vectors):
         """The chain's states at the times ``x``, each followed from the
-        last mark at or before it (see ``_marked``), or from the time
-        before it, where that is later."""
+        last mark at or before it (see ``_marked``)."""
+        marks = np.maximum(np.searchsorted(times, x, side="right") - 1, 0)
+        return self._followed(marks, x - times[marks], times, vectors)
+
+    def _followed(self, marks, since, times: np.ndarray, vectors):
+        """The chain's states a time ``since`` after each of ``marks``, with
+        no event between, each followed from the time before it after the
+        same mark."""
         chain = self._chain
-        out = np.empty((len(x), chain.size))
-        order = np.argsort(x, kind="stable")
-        ordered = x[order]
-        marks = np.maximum(
-            np.searchsorted(times, ordered, side="right") - 1, 0
-        )
+        out = np.empty((len(marks), chain.size))
+        order = np.argsort(since, kind="stable")
         for mark in np.unique(marks):
-            rows = order[marks == mark]
+            rows = order[marks[order] == mark]
+            start = float(times[mark])
             out[rows] = chain._advance_many(
-                vectors[mark], float(times[mark]), x[rows]
+                vectors[mark], start, start + since[rows]
             )
         return out
 
@@ -1562,13 +1664,16 @@ class OverTime:
         """Each of the chain's states' probability (columns) at each time
         ``x`` (rows): at a test's time, after it."""
         x = np.asarray(x, dtype=float).ravel()
-        if self._tests is None:
+        if self._calendar is None:
             return _shares(self._chain.values(x))
         values = np.empty((len(x), self._chain.size))
         early = x < self.settle
         values[early] = self._from_marks(x[early], *self._early)
-        phase = np.mod(x[~early] - self.settle, self.period)
-        values[~early] = self._from_marks(phase, *self._late)
+        count, since = self._calendar.last(x[~early])
+        marks = np.where(
+            count > 0, (count - 1) % len(self._calendar.marks) + 1, 0
+        )
+        values[~early] = self._followed(marks, since, *self._late)
         return _shares(values)
 
     def long_run(self, times) -> np.ndarray:
@@ -1620,14 +1725,14 @@ class OverTime:
         ``ProofTest`` (with their times in the first period's, where the
         schedule repeats from)."""
         out: dict = {}
-        if self._tests is None:
+        if self._calendar is None:
             return out
-        cycles = int(np.floor(stop / self.period)) + 1
-        for cycle in range(cycles):
-            for test in self._tests:
-                time = test.time + cycle * self.period
+        for cycle in range(int(np.floor(stop / self.period)) + 1):
+            for time, (_, tests) in zip(
+                self._calendar.dates(cycle), self._calendar.marks
+            ):
                 if 0.0 < time <= stop:
-                    out.setdefault(time, []).append(test)
+                    out.setdefault(time, []).extend(tests)
         return out
 
     def tested(self, values: np.ndarray, tests) -> np.ndarray:

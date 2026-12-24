@@ -2144,9 +2144,9 @@ class NonRepairable:
             If an argument is out of range, a cost the policy needs is not
             given, or the part takes time to replace.
         NotImplementedError
-            If the life has no survival function in closed form, or, by
-            default, for a calendar policy worked out by integration
-            (simulate it).
+            If the life has no survival function in closed form (but a
+            ``StandbyModel``'s is worked out), or, by default, for a
+            calendar policy worked out by integration (simulate it).
 
         Examples
         --------

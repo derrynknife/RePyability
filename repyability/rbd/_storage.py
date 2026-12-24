@@ -287,10 +287,10 @@ def followed(
         edge = np.divide(
             room, np.abs(rate), np.full(n, np.inf), where=rate != 0.0
         )
+        # (A unit dead on arrival is so whether or not its stage waits.)
         when = changes[place]
-        due = np.divide(
-            when - reached, pace, np.full(up.shape, np.inf), where=pace > 0.0
-        )
+        never = np.where(when > reached, np.inf, 0.0)
+        due = np.divide(when - reached, pace, never, where=pace > 0.0)
         cut = cuts[piece + 1] - now
         lasts = np.minimum(np.minimum(edge, due.min(axis=1)), cut)
 
