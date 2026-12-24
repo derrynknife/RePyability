@@ -785,8 +785,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   is replaced (taking the replacement's time), an inspection in a repair
   or replacement is not done, and a unit put into service starts at `y0`.
   Started from a state, the unit up at 0 is at its measured level (`y0`
-  if new; `_renewal`'s `level`, `LevelHead.level`), which the first
-  inspection reads from.
+  if new), which `LevelModel._head_levels` takes to the first inspection.
   The level's law between inspections is surpyval's
   (`level_at(..., given_survival=True)`), which the simulation draws by
   its quantile function; the grid of levels takes differences of
@@ -808,7 +807,8 @@ and tested against: an offset fit's draws are its case bootstrap's).
   result; its `NOT_YET` only shrinks), whose right answers never come from
   RePyability's own code: `chain.py` follows every state of a system of
   exponential stages, `transform.py` a repaired unit of any life,
-  `by_age.py` a unit replaced at an age. CONTRIBUTING's "The accuracy
+  `by_age.py` a unit replaced at an age, `on_a_lattice.py` one whose times
+  are of any kind. CONTRIBUTING's "The accuracy
   standard" has the rules.
 
 - **A `RepairableRBD`'s junctions are folded out of its structure.** A node
@@ -1132,7 +1132,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   in the long run closes in on its own.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
-  in is worked out for those that work (`survival_in`, `hazard_in`), and the
+  in is worked out for those that work (`working`, `hazard_in`), and the
   dead ones, a geometric number of them, are added wherever a part is put in
   (`with_dead`, a simulation's `put_in`). A new policy or count goes through
   it.

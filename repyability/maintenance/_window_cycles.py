@@ -1,0 +1,500 @@
+"""How many failures and planned replacements a part has in a window, run to
+failure or replaced at an age (UC-8 and UC-98 of this package's
+``README.md``): the chance of each pair of numbers.
+
+A new part fails at an age below ``T`` (chance ``q = F(T)``) or is replaced
+at ``T`` (chance ``p = R(T)``); run to failure is ``T`` infinite. A planned
+cycle has a fixed length, so the time that ``i`` failure cycles and ``j``
+planned ones take is the failure cycles' total plus ``j T``, whatever their
+order: the ``C(i + j, j)`` orders share one distribution. So the totals of
+``1, 2, ...`` failure cycles are worked out once each, and a number of
+planned replacements only says where they are read.
+
+**From the start of the window.** Its first event is a failure or a planned
+replacement. ``A_1`` is when it is a failure, and ``A_i`` the ``i``-th
+failure's time with every failure since then and no planned replacement
+counted; ``D_0`` is when it is a planned replacement, and ``D_i`` the same
+for ``i`` failures after it. With ``U`` the last renewal's time, had there
+been no planned replacement but the first, ``j`` more leave the part in at
+the window's end ``v = W - U - j T`` old, which it is if ``0 <= v < T``::
+
+    P(i, j) = C(i - 1 + j, j) p^j int A_i(dU) R(v)          (first a failure)
+            + C(i + j - 1, i) p^(j - 1) int D_i(dU) R(v)    (``j - 1`` more)
+
+Each is a sum of positive terms, the chance of a renewal and the chance that
+the part it puts in lasts: nothing is taken from anything, so a small chance
+keeps its digits, and what cannot happen has the chance 0.
+
+**What is in at the start** is known, the part in now or one its planned
+replacements alone have put in (``known``: its age, and the chance of it),
+or was put in after a failure, at any age below ``T`` (``ages``). Those ages
+are what the same sum gives for the window from now to the start, with the
+parts in at its end told apart by their age ``v`` and not by the counts.
+
+**On the grid.** The grid's step ``h`` goes into ``T``, and its points are
+counted back from the window's end, so that every total, whatever the
+planned replacements after it, leaves an age on a point. A total is kept as
+its chance in each cell. A failure cycle is a new part's, its failures in
+each cell shared between the cell's two ends so as to keep their mean
+(``_New.shares``): the shares are differences of the life's means over the
+cells, which are integrals as exact as the life is, however steeply it
+starts. So a sum of cycles has the right chance and the right mean, and is
+spread by a share of ``h ** 2`` too much; the error of every chance falls as
+``h ** 2`` or, for the first moments of a life whose density has no bound
+at 0, nearly so. The first event of a known part is exact, and so is that
+none comes.
+
+``_window_cost._Counter`` halves the step until that error is small against
+every chance.
+"""
+
+import math
+from fractions import Fraction
+from functools import cached_property
+from typing import Dict, List, NamedTuple, Optional, Tuple
+
+import numpy as np
+from scipy import fft
+from scipy.special import betainc, gammaln
+
+from repyability.maintenance._dead_on_arrival import working
+from repyability.maintenance._decisions import _failed_at, _survival_at
+
+#: The step is halved until a chance changes by no more than this share of
+#: itself, or of ``SMALL``.
+CLOSE = 1e-4
+SMALL = 1e-11
+#: The numbers of failures are followed until the chance of more is below
+#: this.
+_LEAST = 1e-16
+#: The most failures in a window the numerical route follows.
+_MAX_COUNT = 5_000
+#: The most parts of a replacement age a time is looked for among.
+_COMMON = 5_000
+#: Two times this share of a step apart are one.
+_ONE = 1e-7
+
+
+class Known(NamedTuple):
+    """The part in at a window's start, if no failure came before it: its
+    ``age``, and the ``chance`` that it was put in when it was, which times
+    the chance that a new one gets to that age is that of it being in."""
+
+    age: float
+    chance: float
+
+
+class Ages(NamedTuple):
+    """The other parts there can be in at a window's start: ``put_in``, the
+    chance that one was put in, after a failure, so long before it (by the
+    cells of the grid)."""
+
+    put_in: np.ndarray
+
+
+class _New:
+    """A new part under age replacement at ``T`` (``inf``: run to failure),
+    on the cells of a grid of step ``h`` over its ages: those below ``T``,
+    or the first ``cells``."""
+
+    def __init__(self, model, T: float, h: float, cells: int):
+        from repyability.rbd._measures import aged, life_edges
+        from repyability.rbd._point_availability import knots
+
+        self.model, self.T, self.h = working(model), T, h
+        self._aged = aged(model)
+        finite = math.isfinite(T)
+        self.cells = round(T / h) if finite else cells
+        self.p = float(self.lasts(T)) if finite else 0.0
+        self.q = float(self.failed(T)) if finite else 1.0
+        # Where the life is integrated piece by piece: at its quantiles, and
+        # closing in on where it may start to fail with no bound.
+        edges = life_edges(model)
+        starts = np.append(0.0, [] if edges is None else edges)
+        closing = np.append(0.0, h * 0.5 ** np.arange(45.0))
+        self.splits = np.concatenate(
+            [knots(model), np.add.outer(starts, closing).ravel()]
+        )
+        self.mean_failed, self.mean_lasts = self.by_ages(0.0, self.cells)
+        self.shares = self._shares()
+        self._spectrum = (0, np.empty(0))
+
+    def lasts(self, x) -> np.ndarray:
+        """The chance that a new part gets to the age ``x``, unreplaced."""
+        return _survival_at(self.model, self._aged(x))
+
+    def failed(self, x) -> np.ndarray:
+        """The chance that a new part fails by the age ``x``, unreplaced."""
+        return _failed_at(self.model, self._aged(x))
+
+    def means(self, chance, first: float, cells: int) -> np.ndarray:
+        """The mean of a ``chance`` by age over each of so many cells from
+        ``first`` on."""
+        from repyability.rbd._point_availability import _cell_integrals
+
+        edges = first + self.h * np.arange(cells + 1)
+        splits = np.append(self.splits, self.T)
+        # (Over each cell as wide as rounding leaves it, or a chance that
+        # does not change from one to the next would seem to.)
+        return _cell_integrals(chance, edges, splits) / np.diff(edges)
+
+    def by_ages(
+        self, first: float, cells: int
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The mean chances, over each of so many cells of ages from
+        ``first`` on, that a new part has failed by then, replaced at ``T``
+        if it has not, and that it has not."""
+        failed, lasts = np.full(cells, self.q), np.full(cells, self.p)
+        young = cells
+        if math.isfinite(self.T):
+            # (Past ``T`` neither changes.)
+            young = min(
+                int(math.ceil((self.T - first) / self.h - _ONE)), cells
+            )
+        for out, chance in ((failed, self.failed), (lasts, self.lasts)):
+            out[:young] = self.means(
+                lambda x: chance(np.minimum(x, self.T)), first, young
+            )
+        return failed, lasts
+
+    def in_at(self, first: float, cells: int) -> np.ndarray:
+        """The mean chance that a new part is in at those ages."""
+        return self.means(
+            lambda x: np.where(x < self.T, self.lasts(x), 0.0), first, cells
+        )
+
+    def _shares(self) -> np.ndarray:
+        """The failures of a new part as chances at the grid's points, each
+        cell's shared between its ends so that their mean age is kept: a
+        cell's mean chance of having failed is the share of its start, and
+        what is left of its end's is the end's. (As a share of ``q``.)"""
+        failed = np.append(0.0, self.mean_failed)
+        lasts = np.append(1.0, self.mean_lasts)
+        if math.isfinite(self.T):
+            failed, lasts = np.append(failed, self.q), np.append(lasts, self.p)
+        gained = between((failed[:-1], lasts[:-1]), (failed[1:], lasts[1:]))
+        return gained / self.unit
+
+    @property
+    def unit(self) -> float:
+        """What each failure cycle's chances are kept divided by: those of
+        many cycles of a rare failure would underflow."""
+        return self.q if self.q > 0.0 else 1.0
+
+    def one_more(self, totals: np.ndarray) -> np.ndarray:
+        """``totals`` with one more failure cycle after them."""
+        cells = totals.size
+        size = fft.next_fast_len(2 * cells, real=True)
+        if self._spectrum[0] != cells:
+            self._spectrum = (cells, fft.rfft(self.shares[:cells], size))
+        together = fft.rfft(totals, size) * self._spectrum[1]
+        return fft.irfft(together, size)[:cells]
+
+    def fails_between(self, start: np.ndarray, end: np.ndarray) -> np.ndarray:
+        """The chance that a new part fails between two ages."""
+        before, by = (np.minimum(x, self.T) for x in (start, end))
+        return between(
+            (self.failed(before), self.lasts(before)),
+            (self.failed(by), self.lasts(by)),
+        )
+
+
+def between(before, by) -> np.ndarray:
+    """The rise of a chance from one of its values to a later one, each given
+    with what is left of it, ``(failed, left)``: from the first where it is
+    under a half, as a small one keeps its digits, and else the second."""
+    (failed, left), (failed_by, left_by) = before, by
+    return np.maximum(
+        np.where(failed_by <= 0.5, failed_by - failed, left - left_by), 0.0
+    )
+
+
+def orders(cycles, chosen, p: float, log_more: float) -> np.ndarray:
+    """``C(cycles, chosen) p^(cycles - chosen) exp(log_more)``, for an array
+    of ``cycles``: the ways to place the failures among them, each with the
+    chance of its planned replacements."""
+    planned = cycles - chosen
+    if p == 0.0:
+        return np.where(planned == 0, math.exp(log_more), 0.0)
+    ways = gammaln(cycles + 1.0) - gammaln(chosen + 1.0)
+    ways = ways - gammaln(planned + 1.0)
+    return np.exp(ways + planned * math.log(p) + log_more)
+
+
+class _Window:
+    """The grid over a window of ``length``, its points counted back from its
+    end: its first cell may be cut ``short``. Only the first ``cells`` of all
+    it has (``whole``) are followed, where the totals end long before it does
+    (``reach``)."""
+
+    def __init__(self, new: _New, length: float, reach: float):
+        self.new, self.length, h = new, length, new.h
+        self.whole = max(int(math.ceil(length / h - _ONE)), 1)
+        self.short = length - (self.whole - 1) * h
+        self.cells = min(
+            self.whole, int(math.ceil(min(reach, length) / h)) + 1
+        )
+        self.ends = self.short + h * np.arange(self.cells)
+        self.starts = np.append(0.0, self.ends[:-1])
+        #: The ages there can be at the end, in cells.
+        self.ages = new.cells if math.isfinite(new.T) else self.whole
+
+    def by_age(self, totals: np.ndarray) -> Tuple[int, np.ndarray]:
+        """``totals`` by the age (a column a cell) that they, and each number
+        of planned replacements after them (a row, the first of them given),
+        leave the part in at the end."""
+        back = self.whole - self.cells
+        first, skipped = divmod(back, self.ages)
+        rows = -(-(skipped + self.cells) // self.ages)
+        out = np.zeros(rows * self.ages)
+        out[skipped : skipped + self.cells] = totals[::-1]
+        return first, out.reshape(rows, self.ages)
+
+
+class _First:
+    """The first event of a window, by cell: a failure (``failure``) or a
+    planned replacement (``planned``) of a part put in after a failure; and
+    of the part whose age is known, that it is replaced at ``due``
+    (``replaced``, the chance), its failures among the others'. ``none`` is
+    the chance of no event."""
+
+    def __init__(
+        self,
+        window: _Window,
+        known: Known,
+        ages: Optional[Ages],
+    ):
+        new, w = window.new, window.length
+        age, chance = known
+        self.failure = chance * new.fails_between(
+            age + window.starts, age + window.ends
+        )
+        self.planned = np.zeros(window.cells)
+        self.due = max(new.T - age, 0.0)
+        #: The planned replacements in the window if nothing fails in it.
+        self.chain = planned_before(w, self.due, new.T)
+        self.replaced = chance * float(new.lasts(max(age, new.T)))
+        if math.isinf(new.T):
+            self.replaced = 0.0
+        self.none = 0.0
+        if not self.chain:
+            self.none = chance * float(new.lasts(age + w))
+        if ages is not None:
+            self._put_in(window, ages.put_in)
+
+    def _put_in(self, window: _Window, put_in: np.ndarray) -> None:
+        """The first events of the parts ``put_in`` before the start."""
+        new, cells, m = window.new, window.cells, put_in.size
+        # Over a cell of ages at the start, the mean chance of having failed
+        # by each of the window's points (those of the ages so many cells
+        # on), and of not having.
+        failed, lasts = new.by_ages(window.short, m + cells)
+        now = new.mean_failed[:m], new.mean_lasts[:m]
+        self.failure[0] += put_in @ between(now, (failed[:m], lasts[:m]))
+        self.none += put_in @ new.in_at(window.length, m)
+        if cells > 1:
+            each = slice(0, m + cells - 2)
+            by = slice(1, m + cells - 1)
+            fails = between(
+                (failed[each], lasts[each]), (failed[by], lasts[by])
+            )
+            size = fft.next_fast_len(m + fails.size, real=True)
+            together = fft.rfft(put_in[::-1], size) * fft.rfft(fails, size)
+            later = fft.irfft(together, size)[m - 1 : m + cells - 2]
+            self.failure[1:] += np.maximum(later, 0.0)
+        if new.p > 0.0:
+            # Those that last are replaced as they reach ``T``: a cell of
+            # ages is a cell from the start, which two of the window's share.
+            due = np.zeros(max(new.cells, cells) + 1)
+            due[new.cells - m : new.cells] = new.p * put_in[::-1]
+            part = window.short / new.h
+            self.planned += part * due[:cells]
+            self.planned[1:] += (1.0 - part) * due[: cells - 1]
+
+
+def planned_before(edge: float, first: float, T: float) -> int:
+    """How many of the planned replacements at ``first``, ``first + T``,
+    ... come before ``edge``: one at the edge falls after it."""
+    if math.isinf(T):
+        return 0
+    return max(int(math.ceil((edge - first) / T - _ONE)), 0)
+
+
+class _Totals(NamedTuple):
+    """The totals of the cycles that end in the window: after ``failures``
+    failures and at least ``planned`` planned replacements (the first event,
+    if it is one), by the age they leave (``rows``, one for each further
+    number of planned replacements from ``more`` on), and the ``weights`` of
+    those rows: their orders."""
+
+    failures: int
+    planned: int
+    totals: np.ndarray
+    more: np.ndarray
+    rows: np.ndarray
+    weights: np.ndarray
+
+
+def _followed(window: _Window, first: _First):
+    """The ``_Totals`` of every number of failures in the window, but for
+    those that no failure and no part put in after one has a share in."""
+    new = window.new
+    known = np.zeros(window.cells)
+    if first.chain and first.replaced > 0.0:
+        # The first failure of the parts put in from ``due`` on.
+        # (Times apart by rounding alone are one: many may fail at once.)
+        ages = [x - first.due for x in (window.starts, window.ends)]
+        ages = [np.where(x > _ONE * new.h, x, 0.0) for x in ages]
+        known = first.replaced * new.fails_between(*ages) / new.unit
+    either = [(0, first.failure)]
+    if new.p > 0.0:
+        either.append((1, first.planned))
+    for planned, totals in either:
+        # Cycles after the first event: ``i`` of them fail.
+        failed, i = 1 - planned, 0
+        while True:
+            start, rows = window.by_age(totals)
+            more = start + np.arange(len(rows))
+            log_unit = i * math.log(new.unit)
+            weights = orders(i + more, i, new.p, log_unit)
+            yield _Totals(failed + i, planned, totals, more, rows, weights)
+            # The chance of so many failures: the last cycle but the planned
+            # ones after it is one. Where the totals have all ended long
+            # before the window does, a binomial's tail.
+            by = np.cumsum(rows.sum(axis=1)[::-1])[::-1]
+            likely = float(by[0])
+            if i:
+                ended = orders(i - 1 + more, i - 1, new.p, log_unit)
+                likely = float(ended @ by)
+                if start:
+                    likely += float(betainc(i, start, new.q))
+            coming = bool(planned) and i == 0 and known.any()
+            if new.q == 0.0 or (likely < _LEAST and not coming):
+                break
+            if i >= _MAX_COUNT:
+                raise _too_many()
+            totals = new.one_more(totals)
+            if coming:
+                totals = totals + known
+            i += 1
+
+
+def _common_step(step: float, T: float, times) -> float:
+    """The greatest step up to ``step`` that goes into ``T`` and into each of
+    ``times`` that is a multiple of a share of ``T`` not far below it (up to
+    an eighth of ``step`` then)."""
+    parts = 1
+    for time in times:
+        share = Fraction(time / T).limit_denominator(_COMMON)
+        together = math.lcm(parts, share.denominator)
+        alike = abs(float(share) * T - time) <= 1e-11 * (time + T)
+        if alike and T >= 0.125 * step * together:
+            parts = together
+    return T / (parts * math.ceil(T / (parts * step) - _ONE))
+
+
+def _too_many() -> NotImplementedError:
+    return NotImplementedError(
+        f"More than {_MAX_COUNT} failures in the window are likely: the "
+        "numerical route stops there. Use method='simulate'."
+    )
+
+
+class Cycles:
+    """The cycles of parts of one life under age replacement at ``every``
+    (``inf``: run to failure): ``counts`` in a window, on a grid of about a
+    given step. ``span`` is the latest a window may end, on the longest of
+    the parts' clocks: set it before the first count."""
+
+    def __init__(self, model, every: float):
+        self.model, self.every, self.span = model, every, 0.0
+        self._new: Dict[float, _New] = {}
+
+    def new(self, step: float, times=()) -> _New:
+        """A new part, on the grid of the greatest step up to about ``step``
+        that goes into the replacement age, the guaranteed life and the
+        ``times`` that matter, where they have a common measure (or, run to
+        failure, into the guaranteed life). Many new parts may fail in the
+        first moments after a planned replacement, and where a window starts
+        or ends just as long after one as a part's own age, none of those
+        may be counted on the wrong side of it."""
+        from repyability.rbd._measures import life_edges
+        from repyability.rbd._point_availability import on_grid
+
+        edges = life_edges(self.model)
+        sure = 0.0 if edges is None or not edges.size else float(edges[0])
+        if math.isfinite(self.every):
+            h = _common_step(step, self.every, [sure, *times])
+        else:
+            h = on_grid(step, sure)
+        if h not in self._new:
+            cells = int(math.ceil(self.span / h)) + 2
+            self._new[h] = _New(self.model, self.every, h, cells)
+        return self._new[h]
+
+    @cached_property
+    def _reach(self) -> float:
+        """How long the totals of the most failures there can be may last:
+        ``i`` of them no longer than ``i`` intervals, and the first event's."""
+        T = self.every
+        if math.isinf(T):
+            return math.inf
+        # The chance of ``i`` failures or more is at most that of ``i``
+        # before one more planned replacement than the span has room for.
+        i = np.arange(1, _MAX_COUNT + 1)
+        fails = float(_failed_at(working(self.model), T))
+        rare = betainc(i, self.span // T + 1, fails) < _LEAST
+        return (float(i[rare][0]) + 3.0) * T if rare.any() else math.inf
+
+    def _at(self, new: _New, age: float, start: float):
+        """The parts there can be in at ``start``, from one of ``age``
+        now."""
+        now = Known(age, 1.0 / float(new.lasts(age)))
+        if start == 0.0:
+            return now, None
+        window = _Window(new, start, self._reach)
+        first = _First(window, now, None)
+        put_in = np.zeros(window.ages)
+        for some in _followed(window, first):
+            if some.failures:
+                put_in += some.weights @ some.rows
+        known = Known(age + start, now.chance)
+        if first.chain:
+            # The last of the planned replacements, if nothing failed.
+            since = start - first.due - (first.chain - 1) * new.T
+            chance = first.replaced * new.p ** (first.chain - 1)
+            known = Known(min(since, new.T), chance)
+        return known, Ages(np.maximum(put_in, 0.0))
+
+    def counts(
+        self, age: float, start: float, end: float, step: float
+    ) -> np.ndarray:
+        """``P[i, j]``: the chance of ``i`` failures and ``j`` planned
+        replacements in ``[start, end)`` of a part of ``age`` now."""
+        new = self.new(step, (age, start, end))
+        window = _Window(new, end - start, self._reach)
+        first = _First(window, *self._at(new, age, start))
+        found: List[Tuple[int, np.ndarray, np.ndarray]] = [
+            (0, np.zeros(1, dtype=int), np.array([first.none]))
+        ]
+        if first.chain:
+            # The known part's planned replacements, and no failure.
+            since = window.length - first.due - (first.chain - 1) * new.T
+            chance = first.replaced * new.p ** (first.chain - 1)
+            chance = chance * float(new.lasts(min(since, new.T)))
+            found.append((0, np.array([first.chain]), np.array([chance])))
+        for some in _followed(window, first):
+            lasts = some.rows @ new.mean_lasts[: window.ages]
+            found.append(
+                (
+                    some.failures,
+                    some.planned + some.more,
+                    some.weights * lasts,
+                )
+            )
+        failures = 1 + max(i for i, _, _ in found)
+        planned = 1 + max(int(j[-1]) for _, j, _ in found)
+        P = np.zeros((failures, planned))
+        for i, j, chances in found:
+            P[i, j] += np.maximum(chances, 0.0)
+        return P[: np.flatnonzero(P.any(axis=1))[-1] + 1]

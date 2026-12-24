@@ -149,8 +149,10 @@ def test_one_kind_every_t_days_is_the_calendar_policy_at_the_next_shut():
         part, Calendar([Opportunity("m", 1.0, period=30.0)], anytime=None)
     )
     assert best.cost_rate == pytest.approx(old.cost_rate, rel=1e-12)
+    # (478.2537 by value iteration on a grid of a day and of half a day, the
+    # age where keeping and replacing cost the same read between its points.)
     assert best.rule.thresholds["monthly stop"][0] == pytest.approx(
-        479.1, abs=0.05
+        478.254, abs=0.05
     )
     assert best.route_text.startswith("Exact long-run average: $1.27 a year.")
     assert "repeats every 30 days" in best.route_text
@@ -222,7 +224,10 @@ def test_a_use_on_the_lifes_own_meter_is_exact_whatever_the_duty():
     two = optimal_calendar_policy(gearbox, depot, plan=rostered, **road)
     assert one.route == two.route == "exact"
     assert one.cost_rate == pytest.approx(two.cost_rate, rel=1e-12)
-    assert one.rule.thresholds["service"][0] == pytest.approx(89_000.0)
+    # (88,878.0 by value iteration at steps of 300 and 150 km.)
+    assert one.rule.thresholds["service"][0] == pytest.approx(
+        88_878.0, rel=1e-5
+    )
     # Only the dates differ.
     assert one.schedule("2027-12-31") != two.schedule("2027-12-31")
 
@@ -403,9 +408,13 @@ def test_early_decisions_do_not_depend_on_a_horizon_past_five_years():
         for end in ("2036-11-16", "2046-11-16")
     )
     early = ten.schedule("2031-11-16")
-    assert early and early == twenty.schedule("2031-11-16")
-    first_years = [row for row in ten.rule.by_period[:5]]
-    assert first_years == twenty.rule.by_period[:5]
+    late = twenty.schedule("2031-11-16")
+    assert early and [row[:2] for row in early] == [row[:2] for row in late]
+    assert [row[2] for row in early] == pytest.approx([r[2] for r in late])
+    for one, other in zip(ten.rule.by_period[:5], twenty.rule.by_period[:5]):
+        assert one[:2] == other[:2] and one[2].keys() == other[2].keys()
+        for name, ages in one[2].items():
+            assert ages == pytest.approx(other[2][name], rel=1e-6)
     assert "depend on where the horizon ends" in ten.route_text
 
 
@@ -737,3 +746,101 @@ def test_sampling_and_a_rule_by_quadrature():
     )
     # UC-13: every annual shut costs 25.48 over ten years.
     assert every_annual.cost_rate * 3640 == pytest.approx(25.48, abs=0.01)
+
+
+# ---------------------------------------------- a life that names no unit
+
+
+def dated_stops(any_day):
+    return Shutdowns(
+        [Shutdown("stop", dates=["2027-09-03", "2028-01-16"], replace_cost=1)],
+        any_day=any_day,
+    )
+
+
+UNPLACED = {
+    "on dates": (dated_stops(None), {}),
+    "on dates, by quadrature": (
+        dated_stops(None),
+        {"failure_timing": "exact"},
+    ),
+    "to a horizon": (
+        dated_stops(None),
+        {"horizon": "2029-02-11", "discount": 0.0},
+    ),
+    "to a horizon, by quadrature": (
+        dated_stops(None),
+        {
+            "horizon": "2029-02-11",
+            "discount": 0.1,
+            "failure_timing": "exact",
+        },
+    ),
+    "to a horizon, any day": (
+        dated_stops(4),
+        {"horizon": "2029-02-11", "discount": 0.0},
+    ),
+    "every so often": (
+        Shutdowns([Shutdown("stop", every="4 weeks", replace_cost=1)]),
+        {},
+    ),
+    "averaged": (
+        Shutdowns(
+            [
+                Shutdown(
+                    "stop", Recurrence.yearly(month=3, day=1), replace_cost=1
+                )
+            ]
+        ),
+        {"method": "averaged"},
+    ),
+    "no stops": (Shutdowns([], any_day=1), {}),
+    "no stops, discounted": (Shutdowns([], any_day=1), {"discount": 0.1}),
+}
+
+
+@pytest.mark.parametrize("kind", UNPLACED)
+def test_dates_need_the_life_s_unit_on_every_route(kind):
+    # How long a unit of the life is, is not guessed (it was taken as an
+    # hour, or ended in an AssertionError).
+    site, asked = UNPLACED[kind]
+    part, asked = textbook(), {"now": NOW, **asked}
+    rule = {name: 300.0 for name in site.names} or {"any other day": 300.0}
+    for ask in (
+        lambda **more: optimal_calendar_policy(part, site, **asked, **more),
+        lambda **more: calendar_policy_cost(part, site, rule, **asked, **more),
+        lambda **more: optimal_next_replacement(
+            part, 9.0, site=site, now=NOW, **more
+        ),
+    ):
+        with pytest.raises(ValueError, match="names no unit: give unit="):
+            ask()
+        with pytest.raises(ValueError, match="life is in km: give plan="):
+            ask(unit="km")
+    # A label on the model does.
+    labelled = NonRepairable(
+        surv.Weibull.from_params([1000.0, 2.5], unit="days"),
+        planned_cost=1,
+        unplanned_cost=5,
+    )
+    given = optimal_calendar_policy(part, site, **asked, unit="days")
+    assert optimal_calendar_policy(
+        labelled, site, **asked
+    ).cost == pytest.approx(given.cost, rel=1e-12)
+
+
+def test_a_discount_a_year_needs_the_life_s_unit():
+    with pytest.raises(ValueError, match="discount= is a yearly rate"):
+        optimal_calendar_policy(
+            textbook(), Shutdowns([], any_day=1), discount=0.1
+        )
+
+
+def test_a_stop_by_use_is_averaged_with_no_dates():
+    # Every 500 km of the life's own meter: nothing needs a day to count
+    # from.
+    site = Shutdowns(
+        [Shutdown("stop", every=Usage(500, "km"), replace_cost=1.0)]
+    )
+    best = optimal_calendar_policy(textbook(), site, method="averaged")
+    assert "stop: every 500 km" in best.route_text

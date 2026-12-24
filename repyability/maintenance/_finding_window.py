@@ -77,6 +77,7 @@ from ._decisions import (
     _survival_at,
 )
 from ._two_grids import (
+    PERIOD,
     STEPS,
     TOLERANCE,
     extrapolated,
@@ -89,6 +90,8 @@ MAX_TESTS = 2000
 #: The least steps after a test, or from when a device can first fail, to
 #: the next edge of the grid.
 _LEAST = 2
+#: How many nodes' survival values are worked out in one call.
+_ROWS = 64
 _TINY = float(np.finfo(float).tiny)
 
 
@@ -153,10 +156,21 @@ def _solve(
     for i in range(nodes.size):
         m = int(stretch[i])
         value = float(alone[i])
+        row = i % _ROWS
+        if row == 0:
+            # The chance that a device put in at each test, and at each
+            # node, before these nodes survives to them.
+            at = nodes[i : i + _ROWS, None]
+            tested = int(stretch[i : i + _ROWS][-1])
+            if tested:
+                of_tests = survival(np.maximum(at - inside[:tested], 0.0))
+            if reveal > 0.0 and i + at.size > 1:
+                before = nodes[: i + at.size - 1]
+                of_nodes = survival(np.maximum(at - before, 0.0))
         if m > 0:
-            value -= dot(mass[:m], survival(nodes[i] - inside[:m]))
+            value -= dot(mass[:m], of_tests[row, :m])
         if reveal > 0.0 and i > 0:
-            value -= dot(flow[:i], survival(nodes[i] - nodes[:i]))
+            value -= dot(flow[:i], of_nodes[row, :i])
             # This node's own half step of the integral.
             value /= 1.0 + 0.5 * reveal * step[i] * (1.0 - dead)
         down[i] = min(max(value, 0.0), 1.0)
@@ -421,8 +435,10 @@ def _hidden(
     def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), tests, fine, coarse)
         total = float(solved.failed_time(np.array([window]))[0])
-        return solved.time_error <= tolerance * total and (
-            solved.found_error <= tolerance * float(solved.found.sum())
+        return (
+            solved.time_error <= tolerance * total
+            and solved.found_error <= tolerance * float(solved.found.sum())
+            and solved.period_error <= max(tolerance, PERIOD) * total
         )
 
     fine, coarse = refined(

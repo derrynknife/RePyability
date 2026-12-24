@@ -519,7 +519,7 @@ def failure_time_scale(model) -> float:
     Its mean lifetime; or, when some of its units never fail (so that mean
     is infinite), the mean lifetime of the units that do fail: the same
     distribution with its offset and hazard ratio but without ``p`` and
-    ``f0``. NaN when neither is finite.
+    ``f0``, or, of any other model, their median. NaN when none is finite.
     """
     from ._from_zero import from_zero
 

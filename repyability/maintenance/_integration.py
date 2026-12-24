@@ -42,6 +42,7 @@ from repyability.maintenance._life import (
     _age_where,
     _mean,
     _survival,
+    dead_cost,
     never_failing,
 )
 from repyability.maintenance._replacement import (
@@ -60,6 +61,9 @@ from repyability.maintenance._rule_cost import (
 NODES = 32
 #: And a mean life, at least.
 NODES_A_MEAN = 100
+#: The mean lives a piece of a longer gap lasts at most: its matrices grow
+#: as the square of it.
+PIECE = 4.0
 #: Points of the age grid the cost to go is kept on, at least (more where
 #: the shortest gap needs them: the spacing is a whole fraction of it).
 AGES = 801
@@ -200,6 +204,21 @@ class _Gap:
             q, lasting, later = self._kept(ages)
         middle = self.failure + 0.5 * (g_nodes[:-1] + g_nodes[1:])
         return q @ middle + lasting * np.interp(later, grid, after)
+
+
+def through(gap, width: float, mean: float, after, grid):
+    """Back through a gap of ``width`` from the cost to go ``after`` at its
+    end, in equal pieces of at most ``PIECE`` mean lives (``gap`` gives the
+    ``_Gap`` of a width): the first piece, with ``G`` at its nodes and the
+    cost to go at its end; and ``W`` at its start."""
+    pieces = math.ceil(width / (PIECE * mean))
+    shape = gap(width / pieces)
+    w = after
+    for _ in range(pieces):
+        after = w
+        g_nodes = shape.new_unit(after, grid)
+        w = shape.kept(g_nodes, after, grid)
+    return (shape, g_nodes, after), w
 
 
 class _OpportunityTable:
@@ -379,24 +398,23 @@ def integrated_policy(
             f"{oldest:g} need {points}: use method='dp'."
         )
     grid = np.arange(points) * spacing
+    # What each part put in costs first, for those dead on arrival.
+    dead = dead_cost(part, failure)
     shapes: Dict[float, _Gap] = {}
 
     def gap(width):
         key = round(width, 9)
         if key not in shapes:
-            shapes[key] = _Gap(width, sf, mean, grid, failure, rate)
+            shapes[key] = _Gap(width, sf, mean, grid, failure + dead, rate)
         return shapes[key]
 
     def decide(after):
         stretches: list = [None] * times.size
         for k in range(times.size - 1, -1, -1):
-            shape = gap(gaps[k])
-            g_nodes = shape.new_unit(after, grid)
-            w = shape.kept(g_nodes, after, grid)
-            stretches[k] = replaced_from(
-                shape, g_nodes, after, w, prices[k], grid
-            )
-            after = np.minimum(w, prices[k] + w[0])
+            first, w = through(gap, gaps[k], mean, after, grid)
+            price = prices[k] + dead
+            stretches[k] = replaced_from(first, w, price, grid)
+            after = np.minimum(w, price + w[0])
         limits = np.array([ages[i][0] for ages in stretches for i in (0, -1)])
         return stretches, limits, after
 
@@ -457,10 +475,12 @@ def integrated_policy(
     return policy._bind(table, names, None, oldest)
 
 
-def replaced_from(shape, g_nodes, after, w, price, grid):
+def replaced_from(first, w, price, grid):
     """The ages from and until which replacing at an opportunity (at
     ``price``) beats keeping the part, ``W(a) > price + W(0)``: a pair for
-    each stretch of them, by bisection between the age grid's points."""
+    each stretch of them, by bisection between the age grid's points
+    (``first`` and ``w`` are ``through``'s)."""
+    shape, g_nodes, after = first
     replace = price + w[0]
     act = replace < w
     edges = []

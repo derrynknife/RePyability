@@ -421,23 +421,26 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # The first failure's bracket: the expected failures and the
     # unavailability, refused as either is.
     over_time = out["point_unavailability"]
-    give(
-        ("first_failure_bounds", "mean_time_to_first_failure_bound"),
-        (
-            window
-            if window.route == r.REFUSED
-            else (
-                over_time
-                if over_time.route == r.REFUSED
-                else dataclasses.replace(
-                    window,
-                    reason="Bounds on the first failure from the "
-                    "unavailability and the expected system failures: "
-                    + window.reason,
-                )
+    bounds = window
+    if window.route != r.REFUSED:
+        bounds = over_time
+    if bounds.route != r.REFUSED:
+        bounds = dataclasses.replace(
+            window,
+            reason="Bounds on the first failure from the unavailability and "
+            "the expected system failures: " + window.reason,
+        )
+    give(("first_failure_bounds", "mean_time_to_first_failure_bound"), bounds)
+    # Its mean looks ahead with no end.
+    unsettled = r.refusal(partial(_requirements._require_tested_settle, rbd))
+    if bounds.route != r.REFUSED:
+        out["mean_time_to_first_failure_bound"] = (
+            r.refused(unsettled)
+            if unsettled
+            else dataclasses.replace(
+                bounds, may_refuse=_first_failure.mean_bound_may_refuse(rbd)
             )
-        ),
-    )
+        )
     out["expected_cost"] = (
         r.refused(unpriced)
         if unpriced
@@ -678,6 +681,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     else ""
                 )
                 + (
+                    " The values for a stock are exact for units with one "
+                    "constant failure rate replaced in no time, and an "
+                    "approximation, which it warns of, for the others: "
+                    'method="simulate" runs the shelf.'
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "

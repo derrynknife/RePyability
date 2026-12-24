@@ -474,7 +474,12 @@ def when_to_replace_or_test_one(rng):
     if not tested:
         lasted = (1 - life.dead) * life.mean
         never = 0.0 if life.never else unplanned / lasted
-    tried = [never, least(cost, max(1e-3 * mean, 1.01 * off), life.ends)[1]]
+    # (Of tests at a small price, the best may be closer together: about
+    # where each costs what is lost while a failure waits for it.)
+    low = max(1e-3 * mean, 1.01 * off)
+    if tested:
+        low = min(low, 0.5 * math.sqrt(planned * mean / lost))
+    tried = [never, least(cost, low, life.ends)[1]]
     if life.offset > off:
         tried.append(cost(life.offset))
     kind = "inspection" if tested else "replacement"

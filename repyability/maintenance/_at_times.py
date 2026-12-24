@@ -58,7 +58,7 @@ class AtTimes:
         that at a time on the part's clock."""
         return factor(np.array(self.times))
 
-    def bends(self) -> np.ndarray:
+    def _bends(self) -> np.ndarray:
         """When the rate the part fails at changes for what is done, but as
         it wears: at each of the times."""
         return np.array(self.times)

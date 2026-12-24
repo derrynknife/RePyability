@@ -5125,7 +5125,7 @@ class SparesDemand(_ResultMapping):
     fleet : int
         How many systems use them, each from new.
     method : str
-        ``"exact"``, worked out to about 1e-6, or ``"simulate"``, the
+        ``"exact"``, worked out to about 1e-6 or better, or ``"simulate"``, the
         fractions of simulations.
     members : tuple or None
         The components whose spares a part pools (see ``spares_demand``'s
@@ -5290,16 +5290,16 @@ class SparesStock(_ResultMapping):
         on no schedule, the spares on order are those of a finite source
         (a machine-repairman model), exactly. Otherwise they are the
         demand in a lead time reweighted as that model has it, an
-        approximation: close where stock-outs are rare, and short of the
-        fill rate for wear-out lives with a lead time of several lives
-        (see ``spares_stock``).
+        approximation: close where stock-outs are rare, and several percent
+        off or more where they are common (see ``spares_stock``).
     method : str
         How the stock was found: ``"exact"``, ``"approximate"`` (the
         reweighted demand) or ``"simulated"`` (the shelf in the runs,
         where the approximation would hold more than needed: see
         ``spares_stock``).
     reason : str or None
-        Why it was simulated, or why it could not be.
+        Why it was simulated, or what is approximate and how to get the
+        shelf's own values.
     simulated : dict or None
         With ``method="simulated"``, the ``fill_rate`` and
         ``stockout_probability`` simulated at each stock tried, by stock

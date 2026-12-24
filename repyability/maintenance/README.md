@@ -147,6 +147,7 @@ Not yet single:
 | UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
 | UC-207 | A spare that ages as it waits, a fitter for each unit, and a changeover that does not always work: how much of the time there is no flow, and how often it stops | **Built**: `RepairableRBD.mean_unavailability`, `system_failure_frequency`, `expected_cost_rate`, numerical, in the long run |
 | UC-114 | Two pumps installed together, the spare turning over, and a fitter for each: what does the first year look like? | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a warm or hot pair with a crew each and a sure switch |
+| UC-115 | The spare is on the shelf, and the workshop turns a pump round in twelve days, always: when in the first year are we without flow? | **Built**: the same methods, numerical, for a cold pair with `repair_crews=1`, a repair of a fixed length and no units dead on arrival |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -665,22 +666,25 @@ from now to the end of each quarter, as Reliafy would turn them.)
     cycles and *j* planned ones take the failure cycles' total plus *jT*
     whatever their order: the chance of *(i, j)* is a binomial count of
     orders times the chance that the failure cycles' total, shifted by
-    *jT*, ends before the window's end with the next cycle running past
-    it. The totals' distributions are convolutions of the failure cycle's,
-    worked out on a grid (exact cell increments, the trapezoidal rule in
-    the measure, error falling as the step squared), sized from the
-    lives' spread, never in absolute time. Run to failure is *T*
-    infinite.
+    *jT*, ends when it does and the part it puts in lasts to the window's
+    end, added up over when (`_window_cycles.py`). Every term is a chance,
+    so a small one keeps its digits and what cannot happen has none. The
+    totals are convolutions of the failure cycle, on a grid sized from the
+    lives' spread, never in absolute time: each cell's failures are shared
+    between its ends so as to keep their mean age, and the error falls as
+    the step squared. (Put at the cells' middles, the first failures of a
+    life with a shape below 1 came half a step late, and common counts were
+    out by up to 1%.) Run to failure is *T* infinite.
   - **Block replacement.** The planned replacements fall at fixed times,
     so their number is known, and between them the part runs to failure
     from new: the failures are a sum of independent counts, one for each
     stretch (the first from the part's age), and their distribution is the
     stretches' convolved. The times need not be evenly apart:
     `replace_at=` takes them (the schedule README's UC-105).
-  - **Precision.** Worked out again on a grid twice as coarse; the
-    largest change of any probability, plus the mass the counts leave
-    out, is reported as `precision` (1e-9 to 3e-6 for the bearing; about
-    three times the true error, which the exponential checks measure).
+  - **Precision.** The step is halved until each chance, by Richardson's
+    step from two grids, changes by no more than 1e-4 of itself (of 1e-11,
+    for one below it); the largest change, plus the mass the counts leave
+    out, is reported as `precision`.
   - **Simulated** (`method="simulate"`, seeded): the part's cycles drawn
     from its life, each count's share of the simulations.
 - **As built** (the bearing, 224 days old, the next shut in 21 days):
@@ -1536,7 +1540,7 @@ answers back into dates is Reliafy's too.)
   - Example 2, a monthly stop every 30 days, no other day: the same
     as UC-13's `Calendar([Opportunity("m", 1, period=30)],
     anytime=None)`: **0.0034635 a day** ($1.27 a year), replace at a stop
-    once **479.1 days** old. Averaged (one kind, equal gaps): 0.0034628,
+    once **478.3 days** old. Averaged (one kind, equal gaps): 0.0034628,
     within 0.02% (see *Learned*).
   - UC-13's quarterly (91 days, 3) and annual (364 days, 1) shuts at a
     failure price of 20, laid from 16 November 2026: route 1,
@@ -1558,8 +1562,8 @@ answers back into dates is Reliafy's too.)
     (the quarterly shut falls 84 to 98 days apart, the annual 364 or 371).
     Averaged long run: **$1.90 a year** after the window (the recurring
     shuts' own figure); in the window replace at the turnaround of 3
-    March 2027 if older than 1,544 h and at that of 9 September 2028 if
-    older than 798.5 h; after it at the annual shut if older than 1,949
+    March 2027 if older than 1,533 h and at that of 9 September 2028 if
+    older than 794.4 h; after it at the annual shut if older than 1,949
     h; the part in service next at the turnaround of 3 March 2027, 4,332
     h old; $3.31 expected to 9 September 2028. To 16 November 2036 at 7%:
     $12.30, the turnaround of 3 March 2027 next, then the annual shuts,
@@ -1570,7 +1574,7 @@ answers back into dates is Reliafy's too.)
     2.2), failure 40,000, the service every 15,000 km or 6 months at 9,000,
     any other day 14,000, the odometer at 212,000 km): route 1 whatever
     the 6-month limit, which never bites at 37.5 days a service; replace
-    at a service once 89,000 km old, $26,113 a year; services on 18
+    at a service once 88,878 km old, $26,113 a year; services on 18
     December 2026, 25 January, 3 March, 10 April, 17 May 2027 (every 37.5
     days). At 50 km a day the 6-month limit always bites, and the
     services repeat every 9,131 km in the gearbox's clock: still route 1.
@@ -1737,7 +1741,7 @@ answers back into dates is Reliafy's too.)
   horizon's EAC a year 4.0275 at 10 years, 4.1521 at 20, 4.2100 at 50,
   4.21625 at 100, 4.2164614 at 200 and 4.2164617 at 307 (the ready
   horizon), against the exact 4.2164617 (gaps 4.5%, 1.5%, 0.15%, 5e-5,
-  6e-8, 3e-11); the threshold at the first stop 419.125 days from 50
+  6e-8, 3e-11); the threshold at the first stop 418.85 days from 50
   years on (410.4 at 10 years, where the end is a part's life away).
 - **Today:** the Weibull(1000 h, 2.5) bearing at `cp = 1`, `cu = 5`:
   493.0 h undiscounted; 493.2 h at 5% a year and 493.4 h at 10%, the
@@ -1766,7 +1770,7 @@ answers back into dates is Reliafy's too.)
   replacement's discounted choices against present values from the
   density; the `FutureWarning` with its ready horizon.
 - **Learned / open questions:** the exact EAC of the 28-day stop is
-  4.2165 a year, not the 4.202 once quoted; its threshold 419.1 days. A
+  4.2165 a year, not the 4.202 once quoted; its threshold 418.8 days. A
   site's horizon lays the shuts on a grid sized from the life alone, the
   exact route's on the shuts, so the two differ by about 1.5e-5 there.
   Not yet discounted: the repairable unit's overhaul, failure-limit and
@@ -6000,10 +6004,11 @@ coarsest grid's refusal.
     unlikely).
   - *The cut is needed unless the prices have a large step in common.* A
     dozen parts priced in hundreds have 1,649 likely totals over a year,
-    and none is moved. Priced in tens they pass 5,000 (`moved` 174), and to
-    the cent 60,000: kept to 5,000, `moved` was 180, on a standard
-    deviation of 13,500; kept to 60,000 it was 11, and no percentile
-    differed by more than 13.
+    and none is moved. Priced to the cent they have 60,000 or more. Up to
+    50,000 are kept, those past that put together in cells a share of the
+    amount wide: in cells all as wide, a low percentile was 0.5% off, as the
+    cells span every total there is any chance of. A percentile that may be
+    0.1% off is warned of.
   - *A sum takes every pair of amounts.* Two parts of dozens of failures
     each at awkward prices have thousands of amounts of their own, and
     their 25 million pairs took 2 GB: the second's are cut first, so that a
@@ -7915,7 +7920,7 @@ coarsest grid's refusal.
     takes it just below: a share of 0.00006 a cycle grew to 0.8% in 90
     lives.
   - A fixed life or repair time is refused (its failures fall at exact
-    times), and simulated.
+    times), and simulated. (A fixed repair with one fitter: UC-115.)
 
 ### UC-206: "Our spare pump is piped in and turning over, so it wears too, and we have one fitter. What does the first year look like?"
 
@@ -8022,6 +8027,35 @@ coarsest grid's refusal.
     halving does not see as it should.
   - A life that cannot end before some time, a switch that can fail, and fixed
     times are as in UC-206.
+
+### UC-115: "The workshop takes twelve days to turn a pump round, every time, one at a time. We have one spare on the shelf. When in the first year are we without flow?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a cold
+  `"standby"` pair with `repair_crews=1` and a repair of a fixed length (an
+  `ExactEventTime`, or a fixed `crew_delay` and one).
+- **Who asks, and why.** Whoever has a turn-round time from a contract and no
+  spread for it. A repair drawn about the same mean says something else: the
+  pair is down as a second pump fails within the twelve days, never after them.
+- **What they know, and want back.** As in UC-205, the repair one number.
+- **How it is solved.** As with any repair, one at a time (`_standby_cycle`): a
+  repair is only asked for its distribution. What changes at its end changes
+  all at once, so the grid's points fall there; and where many units fail soon
+  after they start, what follows each end is told apart on a grid of its own,
+  as what follows the lives' guaranteed time is.
+- **Today** (by hand). Pumps that fail every 1,000 h at a steady rate, 288 h a
+  repair. Until 288 h no repair is over: the pair is down at `t` with the
+  chance of two failures in turn, `1 - e^-x (1 + x)`, `x = t / 1000`: 0.0341 at
+  288 h.
+- **Checks.** `test_standby_fixed_repair.py`: by hand; the Laplace transforms
+  of what follows each repair (`accuracy/waves.py`); the simulation; the long
+  run by its own quadrature. `accuracy/standby_pairs.py`: random pairs, repairs
+  from a hundred-thousandth of a life to three.
+- **Learned / open questions.**
+  - What goes on until the end of a repair, taken as what always goes on less
+    what does from then on, keeps the end sharp but cancels: an outage of 1e-12
+    was lost in it. It is only done where the lives' density has no bound.
+  - Units dead on arrival make the pair's values jump at every multiple of the
+    repair: refused, and simulated. So are a fitter each and an ageing spare.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 

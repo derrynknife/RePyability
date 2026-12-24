@@ -50,7 +50,12 @@ from repyability.tests.accuracy.calendar import (
     the_days,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.lives import Replaced, a_life, halved
+from repyability.tests.accuracy.lives import (
+    Replaced,
+    a_life,
+    drawn_again,
+    halved,
+)
 from repyability.tests.accuracy.on_site import (
     BEFORE,
     DAY,
@@ -714,6 +719,7 @@ def _a_part(rng, **more) -> Tasked:
 
 
 @drawn(FOLLOWED)
+@drawn_again
 def failures_in_each_month(rng):
     """The failures of a part that runs to failure, or is replaced,
     inspected or serviced on dates, in each month (or week, or quarter) of a
@@ -859,6 +865,7 @@ def _of(asked, name, rows, one: int, whole: bool, words: str):
 
 
 @drawn(FOLLOWED)
+@drawn_again
 def what_a_task_on_a_part_is_worth(rng):
     """What it is worth to replace a part, inspect it for a warning or
     service it on dates, by month (or week, or quarter) and in all, in

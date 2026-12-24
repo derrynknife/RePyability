@@ -80,11 +80,12 @@ from repyability.rbd._level_replacement import level_model
 from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
-from repyability.rbd._measures import density
+from repyability.rbd._measures import density, guaranteed
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
     failure_time_scale,
+    has_density,
     is_fixed_probability,
     model_mean,
     never_fails,
@@ -372,7 +373,9 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
     if not message and node in rbd._inspection:
         message = r.refusal(
-            partial(_requirements._require_tested_exact, rbd, node)
+            partial(
+                _requirements._require_tested_exact, rbd, node, window=True
+            )
         )
     upgraded = _requirements._upgrade_kind(rbd, node)
     if not message and upgraded is not None:
@@ -1649,6 +1652,15 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         step = min(step, scale / (_POINT_STEPS if alone else _BOTH_STEPS))
     if not np.isfinite(step):
         step = 1.0
+    if not has_density(repair) and model_mean(repair) > 0.0:
+        # The curve bends at a fixed repair time: on the grid, or on the finer
+        # ones near 0.
+        fixed = model_mean(repair)
+        step = (
+            on_grid(step, fixed)
+            if step <= fixed
+            else fixed * 2.0 ** math.floor(math.log2(step / fixed))
+        )
     switching = rbd._standby[node].switching_probability
     values: Optional[_standby_chain.StandbyLongRun]
     if alone:
@@ -2567,13 +2579,15 @@ def _followed_curve(
         step = min(step, scale / _POINT_STEPS)
     if not np.isfinite(step):
         step = 1.0
-    # A fixed repair time bends the curve at that time: on the grid, as
-    # the replacement age is (the age alone, where no step has both).
+    # The curve bends at the replacement age, at a fixed repair time and at
+    # each multiple of a life's guaranteed time, by which no more units than
+    # that can have failed: on the grid, the first two of these that there
+    # are (the first alone, where no step has both).
     fixed = repair_scale(repair_sf, point_knots(repair)).fixed
-    if age is not None and step < age:
-        step = on_grid(step, age, fixed)
-    elif age is None and fixed is not None:
-        step = on_grid(step, fixed)
+    own = (age, fixed, guaranteed(life))
+    bends = [t for t in own if t is not None and t > step]
+    if bends:
+        step = on_grid(step, *bends[:2])
     # Units that each reach their age are maintained at nearly fixed
     # times, which the curve follows until they have all but ended: where
     # they are down then, for the maintenance or as one put in is dead on
