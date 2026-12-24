@@ -655,7 +655,9 @@ def an_operation(rng, size, members, count, simple=False) -> Operation:
     names = flight.names
     due = np.cumsum(rng.integers(0, 2 + 2 * lasting // members, count))
     last = int(due[-1]) + int(rng.integers(1, 2 * lasting))
-    middle = int(rng.integers(1, last)) if rng.random() < 0.6 else last
+    middle = last
+    if rng.random() < 0.6 and last > 1:
+        middle = int(rng.integers(1, last))
     wait = 1 + 3 * lasting
     one = {name: str(rng.choice(["p", "q"])) for name in names}
     operation = Operation(
