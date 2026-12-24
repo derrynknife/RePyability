@@ -1833,8 +1833,13 @@ in `test_schedule_forecast.py`.
   comes 364 days after the last for up to six years together, so a test on the
   first Monday of a quarter looked settled after six or seven years, 0.17% out
   at 8% a year and said to be within 2e-7 (the accuracy check found it). So the
-  last stretch is also set against how long as many dates take on average over
-  the 28 years after it, which `Task.due` alone gives.
+  dates ahead are laid out, by `Task.due` alone, and each stretch of them costs
+  what one of its length does (`_Coming`). Nor do 28 years repeat for ever:
+  2100 has no 29 February, and a fifth Tuesday of January comes 5, 6 or 11 years
+  after the last. With 28 years laid out and an average from there on, a test on
+  it at 3% was 0.37% out. Where the dates are few they are now laid out to where
+  1e-7 of the discount is left (400 years at most), and a stretch is measured in
+  discounted years, by which a test at its end costs an even amount more.
 
 ### UC-122: "And the round that looks for a warning, for ever?"
 
