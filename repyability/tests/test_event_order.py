@@ -24,7 +24,9 @@ from repyability import (
     BetaFactor,
     Campaign,
     CCFGroup,
+    FaultTree,
     Leg,
+    Network,
     NodeState,
     NonRepairableRBD,
     PhasedMission,
@@ -1849,3 +1851,36 @@ def test_a_life_that_ends_as_a_mission_does_fails_it_in_any_unit(method, unit):
             assert float(np.sum(done)) == 6 - age
             failed = campaign.failures(**how).failures["A"]["a"]
             assert float(np.sum(failed)) == 1.0
+
+
+@pytest.mark.parametrize(
+    "groups", [None, [CCFGroup(["a", "b"], BetaFactor(0.1))]]
+)
+def test_a_tree_s_and_a_network_s_values_are_read_at_the_date_too(groups):
+    # Tested every 0.1, and repaired at once: just tested at 0.3, though the
+    # third test's time is 0.30000000000000004, so that neither is down. A
+    # little sooner each is down if it has failed in the last 0.1.
+    unit = {
+        "reliability": surv.Exponential.from_params([1e-3]),
+        "repairability": "instant",
+        "inspection": {"interval": 0.1},
+    }
+    units = {"a": unit, "b": unit}
+    tree = FaultTree({"top": ("or", ["a", "b"])}, units, ccf_groups=groups)
+    ends = {"a": ("s", "m"), "b": ("m", "t")}
+    links = {n: (*ends[n], unit) for n in units}
+    net = Network(links, "s", "t", capacity={"a": 1.0, "b": 1.0})
+    asked = [
+        lambda t: tree.gate_probabilities(t)["top"],
+        tree.top_event_probability,
+        tree.point_unavailability,
+        net.point_unavailability,
+        lambda t: 1.0 - net.point_capacity(t).meets(1.0),
+    ]
+    rate = 2e-3 if groups is None else 1.9e-3
+    for k, value in enumerate(asked):
+        assert value(0.3) == value(0.1 * 3) == pytest.approx(0.0, abs=1e-15)
+        failing = 2e-3 if k > 2 else rate
+        assert value(0.3 * (1.0 - 1e-9)) == pytest.approx(
+            -np.expm1(-failing * 0.1), rel=1e-6
+        )

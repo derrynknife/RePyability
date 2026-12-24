@@ -43,7 +43,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _curves, _long_run
+from repyability.rbd import _curves, _long_run, _windows
 from repyability.rbd._crews import _markov
 from repyability.rbd._measures import density
 from repyability.rbd._point_availability import (
@@ -53,6 +53,7 @@ from repyability.rbd._point_availability import (
     knots,
 )
 from repyability.rbd.repairable_rbd import RepairableRBD
+from repyability.utils.vectors import just_after
 
 #: The keys an event's spec may have: its life, its repair, its tests, and
 #: its priority for a repair crew.
@@ -262,8 +263,10 @@ class Structured(RepairableRBD):
 
 
 def _horizon(times: np.ndarray) -> float:
-    """The last of the ``times`` (0 for none)."""
-    return float(times.max()) if times.size else 0.0
+    """The time that the curves are followed to, for their values at the
+    ``times`` (0 for none): just past the last, as a diagram's own are (see
+    ``_windows._point``)."""
+    return just_after(float(times.max())) if times.size else 0.0
 
 
 def _curves_to(rbd: Structured, times: np.ndarray, stages: bool = False):
@@ -277,8 +280,11 @@ def _curves_to(rbd: Structured, times: np.ndarray, stages: bool = False):
 
 def down_at(rbd: Structured, times: np.ndarray) -> Dict[Hashable, Any]:
     """Each event's probability of being down at the ``times``, worked out
-    in its own right (see ``_curves._nodes_down_at``)."""
-    return _curves._nodes_down_at(_curves_to(rbd, times), times)
+    in its own right (see ``_curves._nodes_down_at``), a time that only
+    rounding tells from a date read at it (see ``_windows.at_instants``)."""
+    curves = _curves_to(rbd, times)
+    times = _windows.at_instants(curves.values(), times)
+    return _curves._nodes_down_at(curves, times)
 
 
 def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
@@ -292,6 +298,7 @@ def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
     from repyability.rbd._ccf_chain import GroupStates
 
     grouped = _ccf_groups._groups_curve(rbd, _horizon(times))
+    times = _windows.at_instants([grouped], times)
     down = _curves._nodes_down_at(grouped.curves, times)
     tables = []
     for group in grouped.system.groups:
