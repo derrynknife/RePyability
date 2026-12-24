@@ -1585,9 +1585,10 @@ def _starts_late(cdf: Callable, splits, step: float, n: int) -> bool:
     """Whether units of a life of the CDF ``cdf`` (quantiles ``splits``) that
     are not dead on arrival are sure to last for some steps of the grid: the
     curve then bends as sharply when those put in at 0 first fail, and as much
-    later for each put in later, as it does at 0."""
-    dead = float(cdf(np.zeros(1))[0])
-    return (
+    later for each put in later, as it does at 0. Or to its end: a unit is then
+    down only until a live one is in, which is worked out by itself."""
+    dead, by_end = np.asarray(cdf(np.array([0.0, step * n])), dtype=float)
+    return by_end <= dead or (
         _guaranteed(lambda x: cdf(x) - dead, splits, step * np.arange(n + 1))
         > 0.0
     )
