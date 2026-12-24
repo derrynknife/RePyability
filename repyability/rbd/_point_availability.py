@@ -2177,6 +2177,11 @@ def _beside(since: np.ndarray, own, x: np.ndarray, at) -> np.ndarray:
     return np.where(x == at, own, since)
 
 
+def nearest(times: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Which of ``times``, in order, is the nearest to each ``x``."""
+    return np.searchsorted(0.5 * (times[:-1] + times[1:]), x)
+
+
 def since_start(x: np.ndarray, start, lengths) -> np.ndarray:
     """How long after ``start`` each time ``x`` is: before, at or after each
     of ``lengths`` (in order) as ``x`` is before, at or after ``start`` and
@@ -2185,8 +2190,7 @@ def since_start(x: np.ndarray, start, lengths) -> np.ndarray:
     lengths = np.asarray(lengths, dtype=float)
     if not lengths.size:
         return since
-    halfway = 0.5 * (lengths[:-1] + lengths[1:])
-    own = lengths[np.searchsorted(halfway, since)]
+    own = lengths[nearest(lengths, since)]
     return _beside(since, own, x, start + own)
 
 
@@ -2277,7 +2281,7 @@ class _Passing:
 
 
 #: The value a step before the first of so many points of a grid (1 to 4),
-#: of the polynomial through them.
+#: of the polynomial through them (or after the last, the last first).
 _STEP_BEFORE = {
     1: np.array([1.0]),
     2: np.array([2.0, -1.0]),
@@ -2289,16 +2293,18 @@ _STEP_BEFORE = {
 class _Fine:
     """Values on a fine grid, from ``start`` at every ``step``, read as the
     4-point Lagrange cubic of each cell (``_cubic``), and held past the
-    grid's ends. They bend at the first, whose cell is read as the cubic of
-    the first four."""
+    grid's ends. They may bend there: the first cell and the last are read as
+    the cubic of the four points at that end."""
 
     def __init__(self, start: float, step: float, values: np.ndarray):
         self.start = start
         self.step = step
         self.end = start + step * (len(values) - 1)
-        first = values[:4]
-        before = _STEP_BEFORE[len(first)] @ first
-        self._values = np.concatenate([[before], values, values[-1:]])
+        past = [
+            _STEP_BEFORE[len(four)] @ four
+            for four in (values[:4], values[:-5:-1])
+        ]
+        self._values = np.concatenate([past[:1], values, past[1:]])
         self._running: Optional[np.ndarray] = None
 
     def __len__(self) -> int:
@@ -2315,7 +2321,8 @@ class _Fine:
 
     def rate(self, y: np.ndarray) -> np.ndarray:
         """The rate at which they change at each time ``y``."""
-        return _cubic_slope(self._values, self._position(y)) / self.step
+        slopes = _cubic_slope(self._values, self._position(y)) / self.step
+        return np.where(y < self.end, slopes, 0.0)
 
     def integral(self, y: np.ndarray) -> np.ndarray:
         """Their integral from the grid's start to each time ``y``, as they
@@ -2332,7 +2339,7 @@ class _Fine:
         middle, node = cell + 0.5 * width, 0.5 / math.sqrt(3.0)
         part = _cubic(v, middle - width * node)
         part = 0.5 * width * (part + _cubic(v, middle + width * node))
-        past = np.maximum(y - self.end, 0.0) * v[-1]
+        past = np.maximum(y - self.end, 0.0) * v[-2]
         return past + self.step * (self._running[cell.astype(int)] + part)
 
 
@@ -2674,11 +2681,14 @@ def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
         atoms = _atoms(lambda s: 1.0 - sf(s), splits, top)
         return atoms[0][0] if len(atoms) == 1 else mean, None
     least = _time_range(sf, splits)[0]
+    # (A whole number of steps to the most it can be, where the chance that
+    # it is over may bend.)
+    top -= least
     return least, _Lasting(
         lambda s: np.asarray(sf(least + s), dtype=float),
         splits[splits > least] - least,
-        top - least,
-        math.sqrt(variance) / _CHAIN_STEPS,
+        top,
+        top / math.ceil(top * _CHAIN_STEPS / math.sqrt(variance)),
     )
 
 
@@ -2857,7 +2867,8 @@ class ChainDips:
 
         def passing(time: _Lasting) -> _Passing:
             if id(time) not in known:
-                cells = min(int(np.ceil(time.top / step)) + 1, reach())
+                cells = max(math.ceil(time.top / step - 1e-9), 1)
+                cells = min(cells, reach())
                 self._keep(cells)
                 known[id(time)] = _Passing(time.sf, time.splits, step, cells)
             return known[id(time)]
@@ -5987,6 +5998,11 @@ class BackCurve(StartedBlockCurve):
         down = SteadyCurve(1.0, failed=0.0 if planned else 1.0)
         super().__init__(down, tail, length)
         self.planned = planned
+
+    @cached_property
+    def exact_times(self) -> np.ndarray:
+        """When it is back, and then the new unit's (see ``GridCurve``)."""
+        return np.append(self.length, self.length + self.tail.exact_times)
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long after it is back each time ``x`` is: before, at or after

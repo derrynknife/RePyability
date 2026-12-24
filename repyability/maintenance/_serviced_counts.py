@@ -101,7 +101,7 @@ class ServicesAt(AtTimes):
         old, are overdue."""
         return ages + max(self.overdue_after - self.since, 0.0)
 
-    def bends(self) -> np.ndarray:
+    def _bends(self) -> np.ndarray:
         return np.append(self.times, self._overdue())
 
     def _overdue(self) -> np.ndarray:

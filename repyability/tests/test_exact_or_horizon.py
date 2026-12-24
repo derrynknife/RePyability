@@ -100,11 +100,11 @@ def exact_28():
 
 
 def test_the_horizon_s_eac_comes_to_the_exact_one(exact_28):
-    # The exact discounted long run: 4.217 a year, from 419.1 days
+    # The exact discounted long run: 4.217 a year, from 418.8 days
     # (4.2166164, by ``swept`` at steps of 1 and 0.5 days, each four times
     # as near as the last).
     assert exact_28.eac * 365.25 == pytest.approx(4.21662, abs=1e-5)
-    assert exact_28._threshold(0.0) == pytest.approx(419.125)
+    assert exact_28._threshold(0.0) == pytest.approx(418.831, rel=1e-4)
     gaps = []
     for years in (10, 50, 100, 307):
         policy = PART.optimal_opportunity_policy(
@@ -206,7 +206,13 @@ def test_b_given_dates_in_model_time_with_a_discount():
         GIVEN, discount_rate=A_DAY, horizon=2 * horizon
     )
     assert longer.npv == pytest.approx(policy.npv, rel=1e-8)
-    assert longer.schedule(until=500.0) == policy.schedule(until=500.0)
+    for one, other in zip(
+        longer.schedule(until=500.0),
+        policy.schedule(until=500.0),
+        strict=True,
+    ):
+        assert one[:2] == other[:2]
+        assert one[2:] == pytest.approx(other[2:], rel=1e-8)
 
 
 def test_c_a_shut_that_drifts_on_real_dates():

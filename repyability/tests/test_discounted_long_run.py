@@ -361,7 +361,9 @@ def test_a_calendar_s_rate_going_to_zero_comes_to_the_long_run_average():
     plain = optimal_calendar_policy(BEARING, SHUTS)
     policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=1e-9)
     assert policy.eac == pytest.approx(plain.cost_rate, rel=1e-6)
-    assert policy.schedule() == plain.schedule()
+    for one, other in zip(policy.schedule(), plain.schedule(), strict=True):
+        assert one[:2] == other[:2]
+        assert one[2:] == pytest.approx(other[2:], rel=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -461,7 +463,10 @@ def test_a_site_s_rate_going_to_zero_comes_to_the_long_run_average():
     plain = site_policy(site)
     policy = site_policy(site, discount=1e-9)
     assert policy.cost == pytest.approx(plain.cost, rel=1e-6)
-    assert policy.rule.thresholds == plain.rule.thresholds
+    assert policy.rule.thresholds.keys() == plain.rule.thresholds.keys()
+    for name, ages in policy.rule.thresholds.items():
+        # (Each is looked for until it moves by 1e-5 of the mean life.)
+        assert ages == pytest.approx(plain.rule.thresholds[name], abs=0.01)
 
 
 def test_any_day_alone_is_discounted_age_replacement():

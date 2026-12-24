@@ -28,7 +28,7 @@ from repyability.tests.accuracy.on_site import DAY, said
 from repyability.tests.accuracy.repairable import SHAPES, a_life, a_time
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages, System, Unit
-from repyability.tests.accuracy.unit_plans import measured
+from repyability.tests.accuracy.unit_plans import in_range, measured
 
 #: A quarter of an hour on each clock.
 CLOCKS = {"hours": 0.25, "days": 1 / DAY, "weeks": 1 / (7 * DAY)}
@@ -60,6 +60,9 @@ class OnACalendar:
         mean = steps * step / float(np.exp(rng.uniform(*np.log([0.1, 10]))))
         every = int(steps * np.exp(rng.uniform(*np.log([1 / 40, 1 / 2]))))
         units, prices, self.shares = {}, {}, {}
+        #: The time between two tasks of each unit that has them, in its
+        #: mean lives.
+        self.apart = []
         for name in names:
             own = mean * float(10 ** rng.uniform(-0.3, 0.3))
             kind = str(rng.choice(["mended", "on dates", "tested"]))
@@ -81,10 +84,12 @@ class OnACalendar:
                 if rng.random() < 0.6:
                     off = a_time(rng, short / 2, most=2, one=True)
                 replaced = own_every, off
+                self.apart.append(own_every * step / own)
             elif kind == "tested":
                 # (One that may never fail is simulated where it is tested.)
                 life = replace(life, never=0.0)
                 tested = own_every, own_every, None, 1.0, 1
+                self.apart.append(own_every * step / own)
             age = 0.0
             if rng.random() < 0.3:
                 age = own * share * float(rng.uniform(0, 1.5))
@@ -181,7 +186,7 @@ def what_a_system_does_each_month(rng):
     """How often a system and its parts fail in each month, or week, or
     quarter, how long they are down, what is done to them, and what that
     costs and is worth today."""
-    system = OnACalendar(rng)
+    system = in_range(OnACalendar, rng)
     discount, rises, net = of_money(rng)
     rate = math.log1p(net) / (YEAR * DAY * system.step)
     now, later = system.followed(), system.followed(rate)

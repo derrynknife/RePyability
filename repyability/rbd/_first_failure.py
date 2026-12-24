@@ -1824,6 +1824,7 @@ def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
 
 def mean_time_to_first_failure_bound(rbd, state=None) -> float:
     """See ``RepairableRBD.mean_time_to_first_failure_bound``."""
+    _requirements._require_tested_settle(rbd)
     given, begun = _at_start(rbd, state)
     up = 1.0 - given
     if up <= begun:

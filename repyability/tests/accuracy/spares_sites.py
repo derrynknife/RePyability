@@ -1129,26 +1129,68 @@ def handled(systems, rate, part, levels):
     return total, used
 
 
-def cheapest_stock(systems, rate, part, level, worth):
-    """The least that a part's spares and the waiting they leave cost, one
-    always waited for costing ``worth``: every stock tried that is bought
-    for less."""
-    unit = dict(part)
-    if level != "base":
-        unit["base_repair_fraction"] = 0.0
-    if level == "discard":
-        unit["depot_repair_time"] = part["lead_time"]
-    best, count = math.inf, 0
-    while part["price"] * count < best:
-        for bars in itertools.combinations(
-            range(count + len(systems)), len(systems)
-        ):
-            ends = (-1, *bars, count + len(systems))
-            depot, *bases = [b - a - 1 for a, b in zip(ends, ends[1:])]
-            short = two_levels(systems, rate, unit, {None: (depot, bases)})
-            best = min(best, part["price"] * count + worth * sum(short))
-        count += 1
-    return best
+def at_levels(part, levels):
+    """A part's spec, and its modules', as their stock has them at those
+    levels: one thrown away is back at the depot as a new one arrives."""
+
+    def stocked(spec, level):
+        out = dict(spec)
+        if level != "base":
+            out["base_repair_fraction"] = 0.0
+        if level == "discard":
+            out["depot_repair_time"] = spec["lead_time"]
+        return out
+
+    modules = {} if levels[None] == "discard" else part.get("modules", {})
+    return {
+        **stocked(part, levels[None]),
+        "modules": {
+            name: stocked(module, levels[name])
+            for name, module in modules.items()
+        },
+    }
+
+
+def bought_within(prices, budget):
+    """Every number of each that come to no more than the budget."""
+    if not prices:
+        yield ()
+        return
+    for count in range(int(budget // prices[0]) + 1):
+        for others in bought_within(prices[1:], budget - count * prices[0]):
+            yield (count, *others)
+
+
+def cheapest_stock(systems, rate, part, levels, worth):
+    """The least that the spares of a part and of its modules cost with
+    the waiting they leave, at those levels, a part always waited for
+    costing ``worth``: every stock tried that is bought for less, but for
+    the units at each base, which matter to no other base and are each
+    base's own best beside the rest."""
+    unit, sites = at_levels(part, levels), len(systems) + 1
+    price, modules = unit["price"], unit["modules"]
+    prices = [price]
+    for module in modules.values():
+        prices += [module["price"]] * sites
+    best, budget = math.inf, min(prices)
+    while True:
+        for counts in bought_within(prices, budget):
+            stock = {None: (counts[0], [0] * len(systems))}
+            for i, name in enumerate(modules):
+                there = counts[1 + i * sites :][:sites]
+                stock[name] = (there[0], there[1:])
+            costs = [p * count for p, count in zip(prices, counts)]
+            for pipeline in pipelines(systems, rate, unit, stock):
+                costs.append(
+                    min(
+                        price * held + worth * owed(pipeline, held)[0]
+                        for held in range(int(budget // price) + 1)
+                    )
+                )
+            best = min(best, math.fsum(costs))
+        if budget >= best:
+            return best
+        budget = min(2.0 * budget, best)
 
 
 def every_choice(systems, parts, rates, equipment, present, worth):
@@ -1163,7 +1205,7 @@ def every_choice(systems, parts, rates, equipment, present, worth):
             cost *= present
             if worth:
                 cost += cheapest_stock(
-                    systems, rates[name], part, levels[None], worth
+                    systems, rates[name], part, levels, worth
                 )
             items = {
                 name if module is None else (name, module): level
@@ -1285,3 +1327,159 @@ def levels_of_repair(rng):
         lambda: [found().alternatives[item][level] for item, level in right],
         list(right.values()),
     )
+
+
+@drawn("every choice of levels and every stock tried, each failure followed")
+def levels_of_repair_of_a_module(rng):
+    """A part with a module in it, at one or two bases, at every level: a
+    system that waits is priced, so the spares of both are weighed with
+    their levels."""
+    systems = [int(n) for n in rng.integers(1, 6, int(rng.integers(1, 3)))]
+    rate, horizon = 10 ** rng.uniform(-4.0, -3.3), 1e4
+    pieces = {
+        name: {"price": float(rng.uniform(0.0, 2000.0))}
+        for name in ("bench", "tester")
+    }
+
+    def spec(dear):
+        """One of about that price."""
+        return {
+            "price": dear * float(rng.uniform(0.5, 1.5)),
+            "base_repair_fraction": float(rng.choice([0.6, 1.0])),
+            "ship_time": float(rng.uniform(10.0, 200.0)),
+            "ship_cost": float(rng.uniform(0.0, 20.0)),
+            "base_repair_time": float(rng.uniform(5.0, 200.0)),
+            "base_repair_cost": float(rng.uniform(0.0, 0.1)) * dear,
+            "depot_repair_time": float(rng.uniform(20.0, 500.0)),
+            "depot_repair_cost": float(rng.uniform(0.0, 0.1)) * dear,
+            "lead_time": float(rng.uniform(100.0, 900.0)),
+            **{
+                f"{level}_needs": tuple(
+                    name for name in pieces if rng.random() < 0.4
+                )
+                for level in LEVELS
+            },
+        }
+
+    module = {**spec(500.0), "share": float(rng.uniform(0.3, 1.0))}
+    part = {**spec(1000.0), "modules": {"module": module}}
+    worth = 10 ** rng.uniform(3.0, 3.7)
+    unit = {"reliability": EXPONENTIAL([rate]), "repairability": "instant"}
+    diagram = RepairableRBD(
+        [("s", "part"), ("part", "t")],
+        {"part": unit},
+        downtime_cost_rate=worth / horizon,
+    )
+    found = functools.cache(
+        lambda: diagram.repair_levels(
+            dict(enumerate(systems)), {"part": part}, horizon, equipment=pieces
+        )
+    )
+    right = every_choice(
+        systems,
+        {"part": part},
+        {"part": rate},
+        {name: piece["price"] for name, piece in pieces.items()},
+        horizon,
+        worth,
+    )
+    yield Answer(
+        "RepairableRBD.repair_levels total_cost with modules",
+        lambda: found().total_cost,
+        right.pop(None),
+    )
+    yield Answer(
+        "RepairableRBD.repair_levels alternatives with modules",
+        lambda: [found().alternatives[item][level] for item, level in right],
+        list(right.values()),
+    )
+
+
+#: Parts with modules whose cheapest stock is not reached by adding one
+#: thing at a time for as long as it pays: the systems at each base, how
+#: often a part fails and what one always waited for costs; the part's
+#: price and its repair time at a base; and each module's price, share of
+#: the repairs and repair time, at the base or, with the trip there, at the
+#: depot.
+NOT_ONE_AT_A_TIME: List[Tuple[Any, ...]] = [
+    # One more at the depot (2.4% dearer without it, and 5.6%).
+    ([5, 3], 0.0015, 95.0, (14.0, 20.0), {"a": (5.7, 0.063, 850, 160)}),
+    ([9, 3], 0.00042, 160.0, (12.0, 16.0), {"a": (7.4, 0.21, 110, 180)}),
+    # One fewer (1.4%).
+    ([5], 0.00088, 120.0, (5.2, 21.0), {"a": (4.9, 0.89, 870, 140)}),
+    # One at the depot for one at each base (0.8%).
+    ([8, 3], 0.00078, 140.0, (36.0, 37.0), {"a": (14.0, 0.7, 710, 190)}),
+    # Two moved at once from the depot to the base (0.2%).
+    (
+        [11],
+        0.0018,
+        50.0,
+        (12.0, 35.0),
+        {"a": (6.5, 0.22, 44), "b": (6.3, 0.14, 780, 10)},
+    ),
+    # One of a module for one of the other (0.1%).
+    (
+        [1],
+        0.0013,
+        165.0,
+        (9.1, 30.0),
+        {"a": (3.9, 0.09, 880, 180), "b": (4.4, 0.155, 550, 170)},
+    ),
+    # One more of each for a part (0.3%).
+    (
+        [8],
+        0.0014,
+        174.0,
+        (11.6, 14.0),
+        {"a": (6.9, 0.12, 600, 24), "b": (4.9, 0.062, 185)},
+    ),
+]
+
+
+def only_stock(systems, rate, worth, part):
+    """The levels of a part with nothing to pay but its spares and the
+    waiting, ``worth`` for a part always waited for."""
+
+    def free(spec):
+        return {**spec, "base_repair_cost": 0.0, "depot_repair_cost": 0.0}
+
+    modules = {name: free(each) for name, each in part["modules"].items()}
+    diagram = RepairableRBD(
+        [("s", "part"), ("part", "t")],
+        {
+            "part": {
+                "reliability": EXPONENTIAL([rate]),
+                "repairability": "instant",
+            }
+        },
+        downtime_cost_rate=worth / 1000.0,
+    )
+    return diagram.repair_levels(
+        dict(enumerate(systems)),
+        {"part": {**free(part), "modules": modules}},
+        1000.0,
+    )
+
+
+@problem("every stock tried, each failure followed")
+def stock_of_a_part_with_modules():
+    """Where a module more pays only with a part fewer beside it, or one
+    at the depot in place of one at each base: the stock that costs the
+    least with the waiting it leaves."""
+    for systems, rate, worth, (price, time), inside in NOT_ONE_AT_A_TIME:
+        part: Dict[str, Any] = {"price": price, "base_repair_time": time}
+        part["modules"], levels = {}, {None: "base"}
+        for name, (its_price, share, its_time, *ship) in inside.items():
+            levels[name] = "depot" if ship else "base"
+            part["modules"][name] = {
+                "price": its_price,
+                "share": share,
+                f"{levels[name]}_repair_time": float(its_time),
+                "ship_time": float(sum(ship)),
+            }
+        asked = (systems, rate, worth, part)
+        yield Answer(
+            "RepairableRBD.repair_levels total_cost with modules",
+            lambda asked=asked: only_stock(*asked).total_cost,
+            cheapest_stock(systems, rate, part, levels, worth),
+        )
