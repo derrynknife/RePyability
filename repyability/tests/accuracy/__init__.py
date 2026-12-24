@@ -52,6 +52,7 @@ FAMILIES = (
     "spares_sites",
     "standby_pairs",
     "system_results",
+    "systems_by_month",
     "unit_plans",
     "unrepaired_designs",
     "upgraded",

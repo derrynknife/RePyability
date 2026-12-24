@@ -380,3 +380,17 @@ def test_refusals_by_use():
         plan.visits("2027-01-01", "2027-02-01", skipped={"Q": ["2027-01-01"]})
     with pytest.raises(TypeError, match="must be a dict by package"):
         plan.visits("2027-01-01", "2027-02-01", skipped=["2027-01-01"])
+
+
+def test_an_overdue_visit_left_out_is_not_a_late_one():
+    # Due on 20 December and left out: nothing was done late.
+    weekly = Package(
+        "Service",
+        every=Recurrence.every(30, "days", "2026-12-20"),
+        last_done="2026-11-20",
+    )
+    found = Strategy([weekly]).visits(
+        "2027-01-01", "2027-01-10", skipped={"Service": ["2026-12-20"]}
+    )
+    summary = found.packages["Service"]
+    assert (summary.skipped, summary.most_late) == (1, 0)
