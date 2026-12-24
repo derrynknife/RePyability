@@ -183,7 +183,8 @@ class _Chances:
         ages = np.maximum(at - s, 0.0)
         told = np.empty(ages.shape)
         old = ages > self.half
-        told[~old] = _failed_at(self.model, ages[~old])
+        # (Plus 0, as some lives say minus 0 where nothing has failed.)
+        told[~old] = _failed_at(self.model, ages[~old]) + 0.0
         told[old] = -_survival_at(self.model, ages[old])
         return told
 

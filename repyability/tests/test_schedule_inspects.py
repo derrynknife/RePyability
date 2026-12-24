@@ -11,6 +11,7 @@ import json
 import math
 from datetime import datetime, timedelta
 from functools import partial
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -859,6 +860,28 @@ def test_before_the_first_round_the_counts_are_the_life_s_own():
     edges = solved.fine.edges[solved.fine.edges <= 45.0]
     np.testing.assert_allclose(
         solved.failures(edges), life.ff(edges), rtol=0.0, atol=1e-14
+    )
+
+
+def test_a_life_that_says_minus_0_where_nothing_has_failed():
+    """A chance of 0 may come as minus 0, as a joint model's does (it is minus
+    ``expm1`` of 0), at some ages and not at others: it is no part that is
+    certain to fail."""
+    from repyability.maintenance import _inspection_window as window
+
+    life = surv.Weibull.from_params([10.0, 2.0], gamma=3.0)
+
+    def ff(ages):
+        failed = life.ff(ages)
+        return np.where((failed == 0.0) & (ages > 0.0), -0.0, failed)
+
+    rounds = np.array([2.0, 4.0, 9.0])
+    cuts, counts = window._cuts(rounds, 12.0, 1.5)
+    edges = window._edges(cuts, counts)
+    asked = 0.0, rounds, 12.0, 1.5, 0.8, edges
+    minus = window._solve(SimpleNamespace(sf=life.sf, ff=ff), *asked)
+    np.testing.assert_array_equal(
+        minus.failed, window._solve(life, *asked).failed
     )
 
 
