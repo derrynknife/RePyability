@@ -1066,13 +1066,15 @@ def how_far_a_month_may_go(rng):
                 ),
             )
     if not part.in_place and not isinstance(part, Aged):
-        none = float(
-            _chances(part, one, one, fails[[one]], planned[[one]])[0].sum()
+        # (Each number of them added up: one less the chance of none is not 0
+        # where nothing runs.)
+        some = float(
+            _chances(part, one, one, fails[[one]], planned[[one]])[1:].sum()
         )
         yield Answer(
             f"failures_by_period probability_in_period, {part.named}",
             lambda: asked().probability_in_period[one],
-            1 - none,
+            some,
         )
 
 
