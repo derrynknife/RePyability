@@ -40,9 +40,11 @@ Three things say what 0.1% is measured against:
 
 - **The value itself, however small.** A probability of being down of
   0.000002 is right to within 0.000000002. (One smaller than 1e-12, a
-  millionth of a millionth, is right to within 1e-15.) So a reliability of
-  0.999998 is held to the standard through its unreliability, which has a
-  method of its own.
+  millionth of a millionth, is right to within 1e-15. A time or an amount of
+  money goes by the chance in it: one smaller than 1e-12 of the window, or of
+  the price, is right to within 1e-15 of that.) So a reliability of 0.999998
+  is held to the standard through its unreliability, which has a method of its
+  own.
 - **The parts, for an amount that is a difference.** A net present value or
   a saving can be close to zero while the costs and incomes in it are large:
   it is right to within 0.1% of those. A slope is measured for a change in
