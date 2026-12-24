@@ -536,6 +536,10 @@ def test_dead_on_arrival_long_before_the_last_time_asked_for():
         ("kept_through_an_upgrade", 13),
         # All that fail do so from 345 h to 366 h, at which they are replaced.
         ("with_a_replacement_moved", 150003),
+        # Put in as repairs of a few hours end, beside others over hundreds.
+        ("kept_through_an_upgrade", 160005),
+        ("kept_through_an_upgrade", 160018),
+        ("kept_through_an_upgrade", 160045),
     ],
 )
 def test_as_few_as_are_down(name, seed):
