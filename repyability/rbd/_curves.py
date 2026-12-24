@@ -116,6 +116,7 @@ from repyability.rbd._point_availability import knots as point_knots
 from repyability.rbd._point_availability import (
     nearest,
     on_grid,
+    on_grids,
     repair_scale,
     settled_within,
     since_block,
@@ -2567,6 +2568,11 @@ def _fixed_cycle_curve(
     return FixedCycleCurve(lasts, takes, lasts - used, horizon)
 
 
+def _lasting(model, x: np.ndarray) -> np.ndarray:
+    """A model's survival function at ``x``."""
+    return _sf_values(model.sf, x)
+
+
 def _followed_curve(
     node,
     life,
@@ -2594,20 +2600,15 @@ def _followed_curve(
     up_sf = life.sf
     up_splits = point_knots(life)
 
-    def up_cdf(x):
-        return _cdf_values(life, x)
+    up_cdf = on_grids(_cdf_values, life)
+    repair_sf = on_grids(_lasting, repair, powers=3)
 
     def up_pdf(x):
         return density(life, x)
 
-    def repair_sf(s):
-        return _sf_values(repair.sf, s)
-
-    def duration_sf(s):
-        assert duration is not None
-        return _sf_values(duration.sf, s)
-
-    maintenance_sf = None if duration is None else duration_sf
+    maintenance_sf = None
+    if duration is not None:
+        maintenance_sf = on_grids(_lasting, duration, powers=3)
     horizon = max(horizon, 0.0)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
