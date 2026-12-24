@@ -228,7 +228,10 @@ def done_by_use(rng, plant: Plant, meter: str):
             day = int(site.clock[int(at)] // DAY - BEFORE)
             wait = (first - day) % gap
             at = float(site.when(day + wait)) if wait else at
-        if at >= plant.end:
+        if abs(at - plant.end) < 1e-6:
+            # (Rounding alone says which side of the end that is: another.)
+            return done_by_use(rng, plant, meter)
+        if at > plant.end:
             return task, np.array(found), float(begun) - last
         found.append(at)
         due = float(gauge.at(at)) + every
