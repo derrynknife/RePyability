@@ -701,3 +701,56 @@ def test_barlow_proschan_asks_little_of_the_lives(shape):
     np.testing.assert_allclose(shares["a"], shares["e"], rtol=1e-12)
     np.testing.assert_allclose(sum(shares.values()), 1.0, rtol=1e-12)
     assert sum(points) / len(names) < 20_000
+
+
+def test_a_life_that_mostly_ends_at_once_takes_no_finer_a_grid(monkeypatch):
+    # A Gamma of shape 0.11: half its units have failed by 12 hours, and a
+    # tenth last past 2,900. The grid's steps are of the second, and the
+    # early grids follow the first: at a thousand steps of the median it had
+    # four million, and what they held ran a machine out of memory.
+    from repyability.rbd import _point_availability
+
+    sizes = []
+    followed = _point_availability._grid_curve
+
+    def grid_curve(*args, **kwargs):
+        sizes.append(args[5])
+        return followed(*args, **kwargs)
+
+    monkeypatch.setattr(_point_availability, "_grid_curve", grid_curve)
+
+    def rbd(life):
+        repair = surv.LogNormal.from_params([0.1, 1.5])
+        spec = {"reliability": life, "repairability": repair}
+        return RepairableRBD([("s", "p"), ("p", "t")], {"p": spec})
+
+    shape, rate = 0.11, 1e-4
+    steep = rbd(surv.Gamma.from_params([shape, rate]))
+    t = np.array([0.3, 60.0, 9e4])
+    down = steep.point_unavailability(t)
+    assert max(sizes) < 600_000
+    # Long in service it is down for its repairs' share of the time.
+    mttr = math.exp(0.1 + 1.5**2 / 2)
+    share = mttr / (shape / rate + mttr)
+    assert down[-1] == pytest.approx(share, rel=1e-4)
+    # So many units dead on arrival that the median is one of the first to
+    # fail of the rest.
+    sizes.clear()
+    dead = surv.Weibull.from_params([270.0, 0.54], f0=0.49)
+    rbd(dead).point_unavailability(8e3)
+    assert max(sizes) < 600_000
+
+
+def test_a_life_that_is_not_steep_keeps_its_steps():
+    # One that wears out, one no steeper than an exponential's, one with a
+    # guaranteed time and one of which most are dead on arrival.
+    for life in (
+        W([1000.0, 2.0]),
+        surv.Weibull.from_params([1000.0, 0.2], gamma=50.0),
+        surv.Weibull.from_params([1000.0, 3.0], f0=0.6),
+    ):
+        assert _curves._steep_scale(life) == 0.0
+    slow = W([1000.0, 0.9])
+    assert (
+        0.0 < _curves._steep_scale(slow) / 16.0 < _curves._up_scale(slow, None)
+    )
