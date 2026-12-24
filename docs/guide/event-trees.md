@@ -383,8 +383,9 @@ lost.interval(0.9)        # -> (0.000387, 0.00350)
   stands in place of theirs.
 - **An initiator that is a fault tree** is drawn through its own events,
   apart from the headings'.
-- `with_levers` keeps what is carried but for the events it moves, and a
-  saved tree and an Open-PSA file keep it too.
+- `with_levers` keeps what is carried but for the events it moves. A saved tree
+  and an Open-PSA file keep it too, where its distributions are surpyval's: for
+  the frequency here, `surv.Gamma.from_params([4, 40])` in place of SciPy's.
 
 ## Saving, and other tools' files
 

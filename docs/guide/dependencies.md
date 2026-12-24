@@ -293,15 +293,17 @@ shares.first_failure_sf(1500)   # -> 0.8569
 | `RepairableRBD`, other lives or repairs | as exact as without it | simulated, but for the [first failure](repairable.md#reliability-until-the-first-failure-exact) (numerical) |
 | The trigger is maintained, tested, a standby group, a nested diagram, in a common-cause group, ... | as exact as without it | simulated |
 
-"Exact" is every result a diagram has exactly: the long run, the values
-over time from new or from a state, the first failure, costs and net
-present values, importances, sensitivities. A component that stops, fails or
-wears faster with the loss of others is not independent of them, so the whole
-set (it, all it depends on, and whatever else is tied to those) is solved as
-one Markov chain, and put together with the rest of the diagram as a
-common-cause group is. A set can have some 13 components in the long run
-(15,000 states) and 12 over time (4,096). Beyond that, simulate.
-`analysis_routes()` says which way each result of your diagram is worked out.
+"Exact" here is without simulating: the long run, its costs and its importances
+exactly; and numerically, to the [accuracy standard](../accuracy.md), the
+values over time from new or from a state, the first failure, net present
+values and sensitivities. A component that stops, fails or wears faster with
+the loss of others is not independent of them, so the whole set (it, all it
+depends on, and whatever else is tied to those) is solved as one Markov chain,
+and put together with the rest of the diagram as a common-cause group is. A set
+can have some 13 components in the long run (15,000 states) and 11 over time
+(4,096 states at most, and fewer where some rates are far faster than others).
+Beyond that, simulate. `analysis_routes()` says which way each result of your
+diagram is worked out.
 
 ```python
 repairs = surv.LogNormal.from_params([3.5, 0.8])
