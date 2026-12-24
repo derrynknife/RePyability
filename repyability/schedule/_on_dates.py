@@ -120,7 +120,10 @@ class DatedReplacements(_Dated, ReplacementsAt):
     def expected(self, part, age: float, window: float) -> Expected:
         renewed = Renewed(part, age, np.array(self.times))
         return Expected(
-            renewed.failures, np.ones(len(self.times)), renewed.error(window)
+            renewed.failures,
+            np.ones(len(self.times)),
+            renewed.error(window),
+            renewed.in_each,
         )
 
     def failed_by(self, part, age: float, ends: np.ndarray) -> np.ndarray:
@@ -141,7 +144,8 @@ class DatedServices(_Dated, ServicesAt):
         return expected_serviced(part, age, self, window)
 
     def failed_by(self, part, age: float, ends: np.ndarray) -> np.ndarray:
-        failed = -np.expm1(-ran_through(part, age, self, ends))
+        run = np.cumsum(ran_through(part, age, self, ends))
+        failed = -np.expm1(-run)
         dead = 0.0 if age else dead_share(part.reliability)
         return dead + (1.0 - dead) * failed
 
@@ -188,14 +192,25 @@ class Renewed:
                 out += np.asarray(found, float).reshape(ends.shape)
         return out
 
+    def _failed(self, ran, age: float) -> np.ndarray:
+        """The expected failures as a part put in at ``age`` has ``ran``."""
+        if self.dead and age == 0.0:
+            age = np.nextafter(0.0, 1.0)  # one known to work
+        found = self.part.failures(ran, age=age).expected_failures
+        return np.asarray(found, float).reshape(np.shape(ran))
+
     def failures(self, ends) -> np.ndarray:
         """The part's expected failures as it runs from 0 to each of
         ``ends``."""
+        return self._summed(ends, self._failed)
+
+    def in_each(self, ends) -> np.ndarray:
+        """Those in each stretch, from 0, that ends at one of ``ends``, in
+        order: the few of a new part are not what is left of all those
+        before it."""
 
         def failed(ran, age) -> np.ndarray:
-            if self.dead and age == 0.0:
-                age = np.nextafter(0.0, 1.0)  # one known to work
-            return self.part.failures(ran, age=age).expected_failures
+            return np.diff(self._failed(ran, age), prepend=0.0)
 
         return self._summed(ends, failed)
 

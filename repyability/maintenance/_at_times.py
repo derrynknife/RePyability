@@ -77,6 +77,9 @@ class Expected(NamedTuple):
     failures: Callable[[np.ndarray], np.ndarray]
     found: np.ndarray
     error: float
+    #: The failures in each stretch, from the start, ending at one of the
+    #: times, in order: a small number after a large one keeps its digits.
+    in_each: Callable[[np.ndarray], np.ndarray]
 
     def cost_errors(self, failed: float, found: float) -> Tuple[float, float]:
         return failed * self.error, failed * self.error
