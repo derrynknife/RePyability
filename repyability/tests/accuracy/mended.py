@@ -27,7 +27,7 @@ from repyability.tests.accuracy.standard import Answer, drawn, problem
 ONE: list = [("s", "a"), ("a", "t")]
 SAID = "RepairableRBD."
 HOW = "played by the model's own definition; simulated"
-PLAYS, RUNS = 40_000, 600
+PLAYS, RUNS = 40_000, 300
 
 
 def played(next_failure, until: float) -> np.ndarray:

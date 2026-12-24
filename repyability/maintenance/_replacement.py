@@ -79,8 +79,8 @@ MAX_CYCLE = 20_000
 SETTLE_GAPS = 2
 SETTLE_SPANS = 3
 
-#: The mean lives a given rule is followed for, over a cycle too long to go
-#: round: a part's own cost is then a small share.
+#: The mean lives a rule, given or best, is followed for, over a cycle too
+#: long to go round: a part's own cost is then a small share.
 LIVES = 1_000.0
 
 METHODS = ("auto", "dp", "integration", "sampling")
@@ -1040,12 +1040,20 @@ def _run_in(grid, ages, failure, start, settle, span):
     return found, ranges
 
 
+def _long_span(grid, ages) -> int:
+    """The steps that a cycle too long to sweep again and again is followed
+    for, once: all of it, or ``LIVES`` mean lives where that is less."""
+    span = math.ceil(LIVES * ages.mean / grid.step)
+    return span if grid.cycle is None else min(span, grid.cycle)
+
+
 def _differenced_policy(
     grid, ages, failure, settle, names, life
 ) -> CalendarPolicy:
-    """A periodic calendar too long to sweep, by a long finite horizon:
-    the cost over ``2 * settle`` steps, after a settling length."""
-    span = 2 * max(settle, 1)
+    """A periodic calendar too long to sweep again and again, by a long
+    finite horizon: the cost over a long span (``_long_span``), after a
+    settling length."""
+    span = _long_span(grid, ages)
     found, ranges = _run_in(grid, ages, failure, 0, settle, span)
     _warn_not_threshold(ranges)
     rates, spent = _by_kind(names, grid.anytime, found, span * grid.step)
@@ -1165,7 +1173,7 @@ def _dated_policy(
         length = repeated.cycle * step
         found = long_run_cost(ages.part, rule, failure, length)
     else:
-        span = 2 * max(settle, 1)
+        span = _long_span(repeated, ages)
         found, _ = _run_in(repeated, ages, failure, 0, settle, span)
         time, basis = span * step, "differenced"
     rates, spent = _by_kind(names, anytime, found, time)

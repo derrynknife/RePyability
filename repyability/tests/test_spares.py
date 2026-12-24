@@ -46,6 +46,19 @@ def test_constant_rates_and_instant_repair_give_poisson_demand(horizon, fleet):
     assert demand.method == "exact" and demand.fleet == fleet
 
 
+def test_a_small_chance_keeps_its_digits_too():
+    # A life of two stages of 100 h: ``n`` failures or more by 400 h are
+    # ``2n`` stages or more of a Poisson process of mean 4. Down to one
+    # chance in 1e9, each is right to a millionth of itself.
+    life = surv.Gamma.from_params([2.0, 0.01])
+    pump = {"reliability": life, "repairability": "instant"}
+    found = single(pump).spares_demand(400.0)["c"].probabilities
+    n = np.arange(12)
+    right = poisson.pmf(2 * n, 4.0) + poisson.pmf(2 * n + 1, 4.0)
+    assert right[-1] < 2e-9
+    np.testing.assert_allclose(found[:12], right, rtol=1e-6)
+
+
 def machine_repairman(rate, lead, units, stock):
     """The spares on order with ``stock`` on the shelf for ``units`` with a
     constant failure ``rate``, replaced in no time, a unit waiting for a

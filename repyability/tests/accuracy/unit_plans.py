@@ -620,12 +620,13 @@ def a_plan_for_any_life(rng):
         escalation=growth or None,
     )
 
+    # (An amount is a difference of two of these.)
+    good = functools.partial(replacements, agree=3e-8)
+
     def by(end: int, fall: float) -> tuple:
         """The failures and planned replacements up to a time."""
         if kind == "at an age":
-            return replacements(
-                life, end * step, 0.0, fall, every * step, step
-            )
+            return good(life, end * step, 0.0, fall, every * step, step)
         whole, left = divmod(end, every) if every else (0, end)
         whole, left = (
             (whole, left)
@@ -639,9 +640,9 @@ def a_plan_for_any_life(rng):
         for k in range(whole):
             fails[0] += math.exp(-fall * k * every * step)
         fails[1] = math.exp(-fall * whole * (every or 0) * step)
-        each = [0.0, replacements(life, left * step, 0.0, fall)[0]]
+        each = [0.0, good(life, left * step, 0.0, fall)[0]]
         if whole:
-            each[0] = replacements(life, every * step, 0.0, fall)[0]
+            each[0] = good(life, every * step, 0.0, fall)[0]
         dates = np.arange(1, whole + 1) * (every or 0) * step
         return float(fails @ each), float(np.exp(-fall * dates).sum())
 
@@ -678,7 +679,7 @@ def a_plan_for_any_life(rng):
                 said + f"{category}, {name}",
                 functools.partial(column, category, name),
                 right,
-                # (Each is a difference of sums right to a millionth.)
+                # (Each is a difference of sums right to some 1e-8.)
                 size=np.maximum(right, 1e-4 * right.sum()),
             )
 

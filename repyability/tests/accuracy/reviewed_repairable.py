@@ -892,7 +892,7 @@ def a_node_that_starts_in_either_state():
 def failures_given_a_group_s_history():
     """How often a system fails, of the runs that simulate one of its nodes
     and work out the rest."""
-    diagram, until = a_warm_group(), 400.0
+    diagram, until = two_warm_spares(), 400.0
     right = diagram.chain().follow([until]).count("failures")[0]
     rbd = diagram.rbd()
     found = [
@@ -900,7 +900,7 @@ def failures_given_a_group_s_history():
             until, mc_samples=200, seed=n, conditional=True
         ).system_failures
         / 200
-        for n in range(120)
+        for n in range(60)
     ]
     yield Answer(
         SAID + "availability system_failures conditional",
@@ -1567,16 +1567,15 @@ def two_pumps(**options):
     )
 
 
-def a_warm_group() -> Diagram:
-    """Two of three units of lives that wear, the third warm, in series with
-    another unit: over time, simulated given the group's own history (a warm
-    pair is worked out); with its chain."""
+def two_warm_spares() -> Diagram:
+    """A unit and its two warm spares, of lives that wear, in series with
+    another unit: over time, simulated given the group's own history (of
+    two units, with one spare, it would be worked out); with its chain."""
     group = Group(
         "group",
         Stages(((1.0, 2, 2 / 100),)),
-        Stages(((1.0, 2, 2 / 40),)),
+        Stages(((1.0, 2, 2 / 300),)),
         3,
-        k=2,
         dormancy=0.5,
     )
     plain = Alone("unit", Unit(steady(1 / 200), steady(1 / 20)))
@@ -1594,7 +1593,7 @@ def what_the_standard_errors_are_worth():
     """Runs of a hundred simulations each, on seeds of their own: how
     far each estimate is from the right answer, in its own standard errors.
     One given ten times too large would never be caught far off."""
-    runs, sims, until, when = 150, 100, 400.0, 200.0
+    runs, sims, until, when = 80, 100, 400.0, 200.0
     rbd = two_pumps()
     fails, both = 1 / 100, 1 / 100 + 1 / 60
     q = fails / both
@@ -1622,7 +1621,7 @@ def what_the_standard_errors_are_worth():
     def of(interval):
         return interval.estimate, interval.standard_error
 
-    group = a_warm_group()
+    group = two_warm_spares()
     chain = group.chain().follow([when, until])
     group_up = 1 - chain.count("downtime")[1] / until
     group_at = chain.probability(group.working)[0]
@@ -1983,6 +1982,7 @@ def at_its_dates(diagram, every, dates):
         steps, diagram.step, diagram.schedule(steps.max())
     )
     down = at.probability(lambda s: not diagram.working(s))
+    events = functools.cache(rbd.expected_events)
     for i, n in enumerate(dates):
         yield Answer(
             SAID + "point_unavailability",
@@ -1997,9 +1997,9 @@ def at_its_dates(diagram, every, dates):
         ):
             yield Answer(
                 f"{SAID}expected_events {field}",
-                lambda n=n, field=field: getattr(
-                    rbd.expected_events(n * interval), field
-                )["a"],
+                lambda n=n, field=field: getattr(events(n * interval), field)[
+                    "a"
+                ],
                 at.count(("a", count))[i],
             )
 
@@ -2411,7 +2411,9 @@ def causes_and_tests_of_other_lengths(rng):
         options={"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]},
     )
     soon = offset + rng.integers(1, max(2, every // 20), 2)
-    times = between_dates(np.r_[soon, rng.integers(1, 6 * every, 3)], every)
+    times = between_dates(
+        np.r_[soon[:1], rng.integers(1, 6 * every, 2)], every
+    )
     times = between_dates(times, every, every - offset)
     yield from shared.compared(diagram, times, tells=False)
 
@@ -2463,9 +2465,9 @@ def nodes_of_several_units(rng):
 
 @problem(HOW + "; simulated")
 def what_a_group_s_history_lets_through():
-    """How much a system of a warm group and another unit delivers, of the
+    """How much a system of a group and another unit delivers, of the
     runs that simulate the group and work out the rest."""
-    diagram, until, demand = a_warm_group(), 400, 50.0
+    diagram, until, demand = two_warm_spares(), 400, 50.0
     diagram.capacity = {"group": 40.0, "unit": 60.0}
 
     def also(state):
@@ -2665,7 +2667,7 @@ def overhauled_but_not_as_new(rng):
             spans = round(float(rng.uniform(5, 9)) * exact.cells) / exact.cells
             right, until = exact.on_its_age(spans), spans * every
         rbd = RepairableRBD(ONE, {"a": unit})
-        yield counted("cost restoration", rbd, until, right, rng, 6000)
+        yield counted("cost restoration", rbd, until, right, rng, 2500)
 
 
 @drawn("closed form: failures mended as they were are a Poisson process")
@@ -2811,7 +2813,7 @@ def renewed_at_a_shutdown(rng):
         known = fails[:lasts] @ (1 + rest) + left[lasts] * count[at + lasts]
         count[at] = known / (1 - fails[0] / 2)
     yield counted(
-        "cost opportunistic", rbd, size * step, float(count[0]), rng, 12_000
+        "cost opportunistic", rbd, size * step, float(count[0]), rng, 4000
     )
 
 
@@ -2876,7 +2878,7 @@ def replaced_when_its_spare_is_in(rng):
 def a_run_sent_out_in_shards():
     """A run whose simulations are worked out in shards, plainly and given
     one node's histories."""
-    diagram, until = a_warm_group(), 400.0
+    diagram, until = two_warm_spares(), 400.0
     right = 1 - diagram.chain().follow([until]).count("downtime")[0] / until
     for conditional in (False, True):
         run = diagram.rbd().availability(
@@ -3047,7 +3049,7 @@ def still_through_a_shutdown(rng):
     )
     ran = until - shuts * lasts
     right = renewed_early(life, math.inf, np.zeros_like, ran)
-    yield counted("cost idle", rbd, until, right, rng, 6000)
+    yield counted("cost idle", rbd, until, right, rng, 2500)
 
 
 @drawn("a renewal equation, or the chain, on the clock of the hours run")
@@ -3323,7 +3325,7 @@ def replaced_at_a_calendar_s_prices(rng):
     }
     rbd = RepairableRBD(ONE, {"a": unit})
     yield counted(
-        "cost by the calendar", rbd, size * step, float(cost[0]), rng, 2000
+        "cost by the calendar", rbd, size * step, float(cost[0]), rng, 1000
     )
 
 

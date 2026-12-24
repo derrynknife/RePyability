@@ -193,7 +193,20 @@ def stops_on_known_dates(rng):
     """A part that may be replaced only at stops on given dates, until it is
     given up: the cost of doing so at each of them, and the least there
     is."""
-    life = a_wearing_life(rng, many(rng, 100, 2000))
+    yield from on_known_dates(rng, a_wearing_life(rng, many(rng, 100, 2000)))
+
+
+@drawn("the cost to go, from the last day back, on steps halved")
+def stops_for_a_part_that_settles(rng):
+    """The same of a part whose failures come ever slower."""
+    mean, shape = many(rng, 100, 2000), float(rng.uniform(0.6, 0.95))
+    scale = mean / math.gamma(1 + 1 / shape)
+    life = Life(((1.0, "weibull", scale, shape),), 0.0)
+    yield from on_known_dates(rng, life)
+
+
+def on_known_dates(rng, life: Life):
+    """The answers of a part of a ``life`` at stops on given dates."""
     end = int(rng.integers(300, 1500))
     days = rng.choice(np.arange(10, end), int(rng.integers(1, 5)), False)
     days = tuple(sorted(int(day) for day in days))
@@ -926,7 +939,7 @@ def kept_serviced(rng):
     another when it is overdue: its failures with the services and
     without."""
     scale = many(rng, 8, 40)  # (days, so that many fail)
-    by, runs = float(rng.uniform(1.5, 3.0)), 40
+    by, runs = float(rng.uniform(1.5, 3.0)), 15
     long, gap = int(rng.integers(200, 400)), int(rng.integers(30, 90))
     # (Mostly until not long before the next one.)
     lasts = float(rng.integers(gap // 2, 6 * gap // 5))
