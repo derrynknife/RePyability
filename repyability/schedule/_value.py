@@ -270,7 +270,8 @@ def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
 @dataclass(frozen=True)
 class _Plan:
     """The two sides of a task's value: each a count of events that
-    accrues with the part's operating time, at ``event_cost`` each, and
+    accrues with the part's operating time, in each stretch of it from 0
+    that ends at one of the times given, at ``event_cost`` each, and
     those of the parts put in that are dead on arrival; and, with the task,
     its own cost, ``extra`` at instants and the events that come while it
     is done, at ``off_cost`` each."""
@@ -283,7 +284,7 @@ class _Plan:
     with_words: str
     without_words: str
     notes: Tuple[str, ...]
-    # The demands that come while a device is under test, up to each time.
+    # The demands that come while a device is under test, in each stretch.
     with_off: Callable[[np.ndarray], np.ndarray] = np.zeros_like
     off_cost: float = 0.0
     with_hidden: Any = None  # the device's hidden failures (Finds)
@@ -316,13 +317,18 @@ class _Plan:
         return np.array([start + then, start])
 
 
+def _in_each(by: Callable[[np.ndarray], np.ndarray]) -> Callable:
+    """How much of what there is ``by`` each time falls in each stretch."""
+    return lambda ends: np.diff(by(ends), prepend=0.0)
+
+
 def _replacing(part, price, failure_cost, age, unit, times, done_s) -> _Plan:
     """``Replaces``: block replacement at ``times`` against running to
     failure."""
     count, renewed = done_s.size, Renewed(part, age, times)
     return _Plan(
-        with_events=renewed.failures,
-        without_events=Renewed(part, age, np.array([])).failures,
+        with_events=renewed.in_each,
+        without_events=Renewed(part, age, np.array([])).in_each,
         event_cost=failure_cost,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
@@ -394,14 +400,14 @@ def _testing(
             f"{consequence:g}"
         )
     return _Plan(
-        with_events=lambda ends: demand * tested.failed_time(ends),
-        without_events=lambda ends: demand * never.failed_time(ends),
+        with_events=_in_each(lambda t: demand * tested.failed_time(t)),
+        without_events=_in_each(lambda t: demand * never.failed_time(t)),
         event_cost=each,
         extra_seconds=done_s[first],
         extra_amounts=repair * tested.found,
         # A demand while the device is tested meets it off line, and shows
         # nothing.
-        with_off=lambda ends: demand * tested.off.testing(ends),
+        with_off=_in_each(lambda t: demand * tested.off.testing(t)),
         off_cost=consequence,
         bends=(np.append(times, times + does.duration), np.array([])),
         error=(
@@ -476,8 +482,8 @@ def _inspecting(
     inspected = _inspected(part.reliability, age, rounds, window, pf, p)
     error, period_error = inspected.cost_errors(failure_cost, found_cost)
     return _Plan(
-        with_events=inspected.failures,
-        without_events=Renewed(part, age, np.array([])).failures,
+        with_events=inspected.in_each,
+        without_events=Renewed(part, age, np.array([])).in_each,
         event_cost=failure_cost,
         extra_seconds=done_s[first],
         extra_amounts=found_cost * inspected.found,
@@ -549,8 +555,8 @@ def _serviced_or_not(
     if not found.in_place and found.overdue is None:
         without_rate = a_failure / _mean_life(found.part.reliability)
     return _Plan(
-        with_events=kept.failures,
-        without_events=left.failures,
+        with_events=kept.in_each,
+        without_events=left.in_each,
         event_cost=a_failure,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
@@ -592,12 +598,11 @@ def _costs(plan: _Plan):
     each = plan.event_cost
 
     def with_task(ends: np.ndarray) -> np.ndarray:
-        return each * np.diff(
-            plan.with_events(ends), prepend=0.0
-        ) + plan.off_cost * np.diff(plan.with_off(ends), prepend=0.0)
+        failed = each * plan.with_events(ends)
+        return failed + plan.off_cost * plan.with_off(ends)
 
     def without(ends: np.ndarray) -> np.ndarray:
-        return each * np.diff(plan.without_events(ends), prepend=0.0)
+        return each * plan.without_events(ends)
 
     return with_task, without
 
@@ -1216,12 +1221,8 @@ def task_value(
 
         plan = sides(usage, age, done_s, times, ends, notes)
         dead_with, dead_without = plan.dead_on_arrival(seconds, None)
-        fails_with = dead_with + np.diff(
-            plan.with_events(ends) + plan.with_off(ends), prepend=0.0
-        )
-        fails_without = dead_without + np.diff(
-            plan.without_events(ends), prepend=0.0
-        )
+        fails_with = dead_with + plan.with_events(ends) + plan.with_off(ends)
+        fails_without = dead_without + plan.without_events(ends)
 
         cost_with, cost_without = (costs(ends) for costs in _costs(plan))
         cost_with = cost_with + plan.event_cost * dead_with + task_cost

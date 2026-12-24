@@ -325,6 +325,10 @@ class _Solved:
         )
         return both.reshape(times.shape)
 
+    def in_each(self, ends) -> np.ndarray:
+        """Those in each stretch, from 0, that ends at one of ``ends``."""
+        return np.diff(self.failures(ends), prepend=0.0)
+
     @property
     def found(self) -> np.ndarray:
         """The chance each inspection finds a warning."""
