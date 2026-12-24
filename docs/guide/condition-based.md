@@ -287,9 +287,10 @@ from a state is), for a unit on its own or on age or block replacement.
 A common-cause group's members start from their states too (see
 [Common cause](common-cause.md#from-the-members-current-states)). A unit
 tested for hidden failures, repaired imperfectly, run part of the
-time (a `"duty"`), in a standby group or replaced on
-condition starts its units its own way, and refuses them as not worked out
-yet; so does the Markov chain of limited repair crews (simulate them) and
+time (a `"duty"`), in a standby group or replaced on condition by its age
+starts its units its own way, and refuses them as not worked out yet (one
+[replaced on its measured level](system-maintenance.md#replacing-on-the-measured-level)
+takes its `level`); so does the Markov chain of limited repair crews (simulate them) and
 of the first system failure of a structure that is not a series.
 
 ## What can take a state
