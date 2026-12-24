@@ -1175,17 +1175,22 @@ def _tested_unit_curve(rbd, node, unit: TestedUnit, horizon: float, start):
     ``down_for``. From a state its tests are on the calendar its phase
     places (``k T - phase``), as the simulation's."""
     inspection = rbd._inspection[node]
+    given: tuple
     if start is None or (start.new and start.since_scheduled is None):
-        if inspection.offset:
-            return unit.curve(horizon, inspection.offset, 0)
-        return unit.curve(horizon, 0.0, 1)
-    phase = _test_phase(inspection, start)
-    if start.stationary:
-        return unit.curve(horizon, -phase, 1, ("stationary",))
-    if not start.alive:
-        return unit.curve(horizon, -phase, 1, ("down", start.down_for))
-    since = min(start.age, start.since_scheduled or 0.0)
-    return unit.curve(horizon, -phase, 1, ("alive", start.age, since))
+        given = (inspection.offset, 0) if inspection.offset else (0.0, 1)
+    else:
+        phase = _test_phase(inspection, start)
+        given = -phase, 1
+        if start.stationary:
+            given += (("stationary",),)
+        elif not start.alive:
+            given += (("down", start.down_for),)
+        else:
+            since = min(start.age, start.since_scheduled or 0.0)
+            given += (("alive", start.age, since),)
+    curve = unit.curve(horizon, *given)
+    curve.closer = lambda to: unit._finer.curve(to, *given)
+    return curve
 
 
 def _tested_life_curve(

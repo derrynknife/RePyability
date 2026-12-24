@@ -32,6 +32,7 @@ from repyability.rbd import (
     _curves,
     _in_step,
     _measures,
+    _near_a_guarantee,
     _quadrature,
     _rates,
     _requirements,
@@ -236,7 +237,7 @@ def _point(
     horizon = just_after(horizon * (1.0 + ahead))
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, curves, _ = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, value
+        rbd, horizon, working_nodes, broken_nodes, method, states, value, True
     )
     values = system_at(at_instants(curves, times.ravel()))
     if np.ndim(x) == 0:
@@ -273,6 +274,14 @@ def _counted_to(rbd, curves: dict, ends: np.ndarray) -> np.ndarray:
     return outside(ends, np.concatenate(dates))
 
 
+#: What a value asked for at a time is called.
+_ASKED = {
+    "at": "probability of working",
+    "down_at": "probability of being down",
+    "intensity": "failure frequency",
+}
+
+
 def _system_at(
     rbd,
     horizon,
@@ -281,14 +290,16 @@ def _system_at(
     method,
     states,
     value: str = "at",
+    asked: bool = False,
 ):
     """The system's point availability over ``[0, horizon]``, as a function
     of the times (with ``value`` ``"down_at"`` its unavailability, and with
     ``"intensity"`` its failures per unit of time, as a curve's methods of
     those names give them, and with ``"at_most"`` the most it may be, see
-    ``_up_at_most``); the curves whose bends its integral's pieces follow;
-    and the crews' curve, where a component can wait for a crew (else
-    None)."""
+    ``_up_at_most``; of the times ``asked`` for, it warns where a component
+    is not followed closely, see ``_near_a_guarantee``); the curves whose
+    bends its integral's pieces follow; and the crews' curve, where a
+    component can wait for a crew (else None)."""
     _shutdowns.require_over_time(rbd)
     forced = working_nodes | broken_nodes
     counts = value == "intensity"
@@ -316,7 +327,17 @@ def _system_at(
         }
 
         def system_at(x):
-            return of_nodes[value](rbd, curves, x, working_nodes, broken_nodes)
+            held = working_nodes, broken_nodes
+            values = of_nodes[value](rbd, curves, x, *held)
+            if asked and value in _ASKED:
+                _near_a_guarantee.warn(
+                    curves,
+                    x,
+                    values,
+                    lambda of, at: of_nodes[value](rbd, of, at, *held),
+                    _ASKED[value],
+                )
+            return values
 
         pieces = list(curves.values())
     if counts:

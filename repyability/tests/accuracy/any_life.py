@@ -381,6 +381,72 @@ def a_tested_life(rng):
     )
 
 
+def after_tests(law, tests, y) -> np.ndarray:
+    """The chances that a time of ``law`` and then one of ``tests`` (each a
+    law of scipy's) are over by ``y``, and how fast that rises then: Gauss's
+    rule on pieces that close in on where the first of them has just
+    started, and end at the second's quantiles."""
+    ends = tests.ppf(
+        [1e-12, 1e-6, 0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99, 1 - 1e-9]
+    )
+    left = np.r_[0.0, y * 0.5 ** np.arange(150.0), y - ends]
+    left = np.unique(left[(left >= 0) & (left <= y)])
+    points, weights = np.polynomial.legendre.leggauss(16)
+    half = np.diff(left)[:, None] / 2
+    at = left[:-1, None] + half * (1 + points)
+    dense = half * weights * tests.pdf(y - at)
+    return np.array([np.sum(dense * law.cdf(at)), np.sum(dense * law.pdf(at))])
+
+
+@drawn("a life and the tests gone through, as one integral")
+def tested_as_a_guarantee_ends(rng):
+    """A unit new or of an age, tested for times that vary, soon after the
+    life it is guaranteed may end: it is in service so long only once the
+    tests before, which it does not age in, are over."""
+    mean, every = 1000.0, float(1000 * 10 ** rng.uniform(-1.5, 0.3))
+    kind, params, law = a_shape(rng, mean)
+    before = int(np.ceil(10 ** rng.uniform(0, 1.7)))
+    k = int(rng.integers(1, 10))
+    takes = every * 10 ** rng.uniform(-3.5, -1.6)
+    sure = every * (before + float(rng.uniform(0.02, 0.9)))
+    age = float(rng.uniform(0, sure)) if rng.random() < 0.3 else 0.0
+    rbd = RepairableRBD(
+        SHAPES["one"][1],
+        {
+            "a": {
+                "reliability": kind.from_params(params, gamma=sure + age),
+                "repairability": surv.Exponential.from_params([1 / 20]),
+                "inspection": {
+                    "interval": every,
+                    "duration": surv.Gamma.from_params([k, k / takes]),
+                },
+            }
+        },
+    )
+    state = {"a": NodeState(age=age)} if age else None
+    soon = (every * (before + 1) - sure) * 10 ** rng.uniform(-3, 0, 4)
+    tests = stats.gamma(k * before, scale=takes / k)
+    failed, rate = np.transpose([after_tests(law, tests, y) for y in soon])
+    times = sure + soon
+    last = stats.gamma(k, scale=takes / k).sf(times - every * before)
+    said = "RepairableRBD."
+    yield Answer(
+        said + "point_unavailability",
+        lambda: rbd.point_unavailability(times, state=state),
+        failed + last,
+    )
+    yield Answer(
+        said + "expected_events node_failures",
+        lambda: rbd.expected_events(times, state=state).node_failures["a"],
+        failed,
+    )
+    yield Answer(
+        said + "failure_frequency",
+        lambda: rbd.failure_frequency(times, state=state) * mean,
+        rate * mean,
+    )
+
+
 def _chance_down(works, names, chances):
     """The chance that a system which ``works`` with some of its units up is
     down, from each unit's."""

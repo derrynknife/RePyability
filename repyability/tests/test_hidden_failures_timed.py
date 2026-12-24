@@ -7,10 +7,12 @@ against the chain for an exponential life, the long run against the values
 from new once they settle, and everything against the simulation."""
 
 import math
+import warnings
 
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import stats
 from scipy.integrate import quad
 from scipy.linalg import expm
 
@@ -1068,3 +1070,146 @@ def test_the_few_that_last_to_a_late_first_test(first):
     down = lasts - float(life.sf(first + 4.75))
     found = float(rbd.point_unavailability(first + 5.0))
     assert found == pytest.approx(down, rel=1e-3)
+
+
+def _guaranteed(shape, sure, interval, tests, takes, age=0.0):
+    """A unit guaranteed for ``sure`` hours more, tested for a gamma time of
+    shape ``tests`` and mean ``takes``."""
+    unit = {
+        "reliability": W([1000.0, shape], gamma=sure + age),
+        "repairability": E([0.05]),
+        "inspection": {
+            "interval": interval,
+            "duration": surv.Gamma.from_params([tests, tests / takes]),
+        },
+    }
+    return RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+
+
+@pytest.mark.parametrize(
+    "shape, sure, interval, tests, takes, age",
+    [
+        (0.7, 1100.0, 500.0, 4.0, 2.0, 0.0),
+        (0.7, 1100.0, 500.0, 1.0, 5.0, 0.0),
+        (0.7, 300.0, 200.0, 4.0, 2.0, 0.0),
+        (0.7, 1100.0, 500.0, 4.0, 2.0, 700.0),
+        (1.5, 105.0, 33.0, 4.0, 0.5, 0.0),
+        # Half an hour before a test, and some 40 tests on.
+        (0.7, 499.5, 250.0, 4.0, 0.05, 0.0),
+        (0.7, 4030.0, 100.0, 4.0, 0.5, 0.0),
+    ],
+)
+def test_a_guaranteed_life_that_ends_after_tests_of_varying_times(
+    shape, sure, interval, tests, takes, age
+):
+    # It has failed, a time after the first moment it could, if its life past
+    # what is guaranteed and all the tests gone through, in which it does not
+    # age, are over: an integral over how long those took.
+    gone = int(sure // interval)
+    took = stats.gamma(tests * gone, scale=takes / tests)
+    under_way = stats.gamma(tests, scale=takes / tests)
+    until = interval * (gone + 1) - sure
+    after = until * np.array([0.02, 0.1, 0.3, 0.9])
+
+    def over(y, rate=False):
+        # (By a power of the life's part, whose density has no bound at 0.)
+        def at(w):
+            v = w ** (1 / shape)
+            chance = np.exp(-((v / 1000.0) ** shape)) / 1000.0**shape
+            if not rate:
+                chance = -math.expm1(-((v / 1000.0) ** shape))
+                chance *= v / w / shape
+            return chance * took.pdf(y - v)
+
+        ends = [(y - q) ** shape for q in took.ppf([0.01, 0.5, 0.99]) if q < y]
+        return quad(
+            at, 0, y**shape, points=ends or None, epsabs=0, limit=500
+        )[0]
+
+    rbd = _guaranteed(shape, sure, interval, tests, takes, age)
+    state = {"a": NodeState(age=age)} if age else None
+    x, within = sure + after, {"rtol": 1e-4, "atol": 1e-16}
+    failed = np.array([over(y) for y in after])
+    down = failed + under_way.sf(x - gone * interval)
+    given = rbd.point_unavailability(x, state=state)
+    np.testing.assert_allclose(given, down, **within)
+    events = rbd.expected_events(x, state=state)
+    np.testing.assert_allclose(events.node_failures["a"], failed, **within)
+    rates = [over(y, rate=True) for y in after]
+    given = rbd.failure_frequency(x, state=state)
+    np.testing.assert_allclose(given, rates, **within)
+    # Down for the tests, and since it failed.
+    points, weights = np.polynomial.legendre.leggauss(40)
+    y = after[-1] * (1 + points) / 2
+    lost = after[-1] / 2 * float(weights @ [over(at) for at in y])
+    lost += gone * takes - under_way.expect(
+        lambda s: max(s - (x[-1] - gone * interval), 0.0)
+    )
+    given = rbd.mission_unavailability(x[-1], state=state) * x[-1]
+    np.testing.assert_allclose(given, lost, rtol=1e-4)
+
+
+def _put_in_later(shape, sure, varying=True):
+    """A unit tested every 500 h, of ``sure`` intervals' guaranteed life."""
+    test = (
+        surv.Gamma.from_params([4.0, 20.0])
+        if varying
+        else surv.ExactEventTime.from_params([3.0])
+    )
+    return RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params(
+                    [1000.0, shape], gamma=sure * 500.0
+                ),
+                "repairability": "instant",
+                "inspection": {"interval": 500.0, "duration": test},
+            }
+        },
+    )
+
+
+def test_soon_after_a_later_units_guaranteed_life_may_end_it_warns():
+    # Found failed at the first test, and replaced: the next may fail from
+    # 650 h on. Of the first, as many as fail in an interval are found then.
+    life = stats.weibull_min(0.7, scale=1000.0)
+    test = stats.gamma(4.0, scale=0.05)
+
+    def right(y):
+        again = quad(
+            lambda w: life.pdf(w ** (1 / 0.7))
+            * test.pdf(y - w ** (1 / 0.7))
+            * w ** (1 / 0.7 - 1)
+            / 0.7,
+            0.0,
+            y**0.7,
+            epsabs=0.0,
+            epsrel=1e-10,
+            limit=400,
+        )[0]
+        first = quad(
+            lambda d: life.pdf(500.0 + y - d) * test.pdf(d), 0.0, 5.0
+        )[0]
+        return life.cdf(350.0) * again + first
+
+    system = _put_in_later(0.7, 0.3)
+    with pytest.warns(UserWarning, match="failure frequency at 650.3 .*'a'"):
+        soon = system.failure_frequency(650.3)
+    assert abs(soon / right(0.3) - 1.0) > 1e-3
+    with pytest.warns(UserWarning, match="probability of being down at 650.1"):
+        system.point_unavailability([100.0, 650.1])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # Some hours later it is right, and it says nothing.
+        later = system.failure_frequency(658.0)
+        system.point_unavailability(658.0)
+        # Nor of a life whose failures start slowly, however soon.
+        _put_in_later(2.0, 0.3).failure_frequency([650.1, 650.3])
+    np.testing.assert_allclose(later, right(8.0), rtol=1e-4)
+
+
+def test_it_warns_of_later_units_tested_for_fixed_times_too():
+    # Found at 1500, back at 1503, and through two tests of 3 h more.
+    with pytest.warns(UserWarning, match="failure frequency"):
+        _put_in_later(0.7, 2.2, varying=False).failure_frequency(2609.1)
