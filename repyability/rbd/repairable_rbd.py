@@ -157,6 +157,7 @@ from repyability.rbd._events import (
 
 # The criticality indices of a run's counts are importable from here, as
 # they were before the run's code moved to _runs.
+from repyability.rbd._point_availability import keeping_times  # noqa: E402
 from repyability.rbd._runs import (  # noqa: E402,F401
     _UNSTREAMED,
     failure_criticality_index_per_component_failures,
@@ -7264,13 +7265,16 @@ class RepairableRBD(RBD):
         bit: for an analysis that asks the same curves of this diagram
         again and again, or of diagrams rebuilt with one lever moved,
         which are given those of the units they share
-        (``_curves._kept_for``). Out of it, every call builds its own."""
+        (``_curves._kept_for``); and the curves that are built share what
+        they work out of the same models (``keeping_times``). Out of it,
+        every call builds its own."""
         if self._curve_keep is not None:
             yield
             return
         self._curve_keep = {}
         try:
-            yield
+            with keeping_times():
+                yield
         finally:
             self._curve_keep = None
 
