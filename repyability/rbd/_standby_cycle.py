@@ -235,6 +235,22 @@ def guaranteed(model) -> float:
     return last_within(lasts, 0.0, late)
 
 
+def pieces(model) -> np.ndarray:
+    """Where to split the grids' cells for what is made of a ``model``'s
+    functions: at its quantiles, and between them at ``_PER_DECADE`` times or
+    more a decade of the time since it may first end. Few end soon after that
+    where it starts with a density that has no bound: from one quantile to the
+    next is then many decades of time, too far for one piece."""
+    knots, wait = _grid.knots(model), guaranteed(model)
+    since = knots - wait
+    since = since[since > NEAREST * wait]
+    if not since.size:
+        return knots
+    start, end = float(since.min()), float(since.max())
+    more = 2 + int(_PER_DECADE * math.log10(end / start))
+    return np.union1d(knots, wait + np.geomspace(start, end, more))
+
+
 def mean_time(model) -> float:
     """A model's mean time, the integral of its survival function."""
     return _integral(lambda t: _values(model, t, "sf"), model)
@@ -431,7 +447,7 @@ class Pair(AtZero):
 
     def __init__(self, life, repair, switching: float = 1.0):
         self.life, self.repair, self.switching = life, repair, switching
-        self.splits = np.union1d(_grid.knots(life), _grid.knots(repair))
+        self.splits = np.union1d(pieces(life), pieces(repair))
         self.dead = float(_values(life, np.zeros(1), "ff")[0])
         self.units = self.dead * (1.0 + switching * self.dead)
         self.failures = self.dead * (1.0 - switching * (1.0 - self.dead))
