@@ -203,7 +203,7 @@ def best_switch_time(
         rates_basis,
         inflation,
     )
-    H = _npv._number(horizon, "horizon", strict=True)
+    H = checks.finite(horizon, "horizon", strict=True)
     # The runs end at a plan's own retirement, and every run of every
     # candidate credits its own salvage, as npv_distribution's do.
     stop, salvage, nominal_salvage, retired = _npv.own_end(rbd, H, money)

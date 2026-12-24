@@ -74,17 +74,6 @@ _FAMILIES = (
 )
 
 
-def _number(value, name: str, strict: bool = False) -> float:
-    number = checks.number_or_nan(value)
-    low = number > 0.0 if strict else number >= 0.0
-    if not (math.isfinite(number) and low):
-        what = "more than 0" if strict else "at least 0"
-        raise ValueError(
-            f"{name} must be a finite number, {what}; got {value!r}."
-        )
-    return number
-
-
 # -- inputs ------------------------------------------------------------------
 
 
@@ -239,7 +228,7 @@ class _DownTime:
             self.fixed = 0.0
             return
         if checks.is_number(down_time):
-            self.fixed = _number(down_time, "down_time")
+            self.fixed = checks.finite(down_time, "down_time")
             return
         checks.no_distribution(down_time, "down_time")
         name = distribution_name(down_time)
@@ -653,11 +642,11 @@ class _Valuer:
         from repyability.rbd._common import _discount_rate
 
         self.model = model
-        self.horizon = _number(horizon, "horizon", strict=True)
-        self.cost = _number(failure_cost, "failure_cost")
+        self.horizon = checks.finite(horizon, "horizon", strict=True)
+        self.cost = checks.finite(failure_cost, "failure_cost")
         self.down = _DownTime(down_time)
         self.rate = _discount_rate(discount_rate)
-        self.age = _number(age, "age")
+        self.age = checks.finite(age, "age")
         tol = checks.number_or_nan(tolerance)
         if not (0.0 < tol <= 0.01):
             raise ValueError(
