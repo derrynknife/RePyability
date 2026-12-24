@@ -2915,11 +2915,11 @@ class RepairableRBD(RBD):
 
         The choice of levels is exact given what each costs. The
         backorders are an approximation (METRIC's, see ``spares_front``),
-        and the spares are those that cost the least by it, but for a part
-        with modules, whose spares are marginal analysis's as
-        ``spares_front`` finds them: near the least, and not proven it. A
-        part is costed at every way its level and its modules' go
-        together: 6 with one module, 14 with two and 36 with three.
+        and the spares are those that cost the least by it with the waiting
+        they leave, a part's modules weighed with it: a search that ends
+        only once no other stock can cost less. A part is costed at every
+        way its level and its modules' go together: 6 with one module, 14
+        with two and 36 with three.
 
         References
         ----------

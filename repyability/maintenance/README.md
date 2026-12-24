@@ -6731,9 +6731,10 @@ coarsest grid's refusal.
   site and the spares to hold.
 - **How it is solved:** each way to handle a part (its level, with each
   module's) has costs of its own: the failures a year times the work, the
-  trips and the new parts; and the spares, each held while it saves more
-  waiting than it costs, by UC-74's backorders (a part thrown away is one
-  the depot has back when a new one is delivered). Only the equipment is
+  trips and the new parts; and the spares that cost the least with the
+  waiting they leave, by UC-74's backorders (a part thrown away is one the
+  depot has back when a new one is delivered; with modules, a search of the
+  depot's stock, each base's own best beside it). Only the equipment is
   shared, so the choice is one of what to buy: branch and bound on that,
   where a part takes its cheapest way with what is bought or might be,
   the price of a piece still open shared among the parts that may want it.
@@ -6757,22 +6758,27 @@ coarsest grid's refusal.
   Godshall's 19 items of a radio (1990, Appendix C), four schemes to the
   digits printed and the cheapest of every choice; drawn fleets of one to
   three parts, each other level's cost too, against every choice of levels
-  and every stock, each failure followed (with modules, where waiting has
-  no price); a part with modules by UC-141's equations at the stock it is
-  given; the search against every choice (200 problems) and an integer
-  program (40 parts, 12 pieces at 3 sites).
+  and every stock, each failure followed, and so a part with a module at
+  one or two bases; the stock of a part with modules against every stock,
+  where marginal analysis's is dearer; the search of levels against every
+  choice (200 problems) and an integer program (40 parts, 12 pieces at 3
+  sites).
 - **Learned / open questions:**
   - Shared equipment changes a level often: on its own a valve of 600 is
     thrown away, and beside pumps with a bench at each base it is repaired
     there.
   - The spares belong in the question. Chosen first on the rest and
     stocked afterwards, the pumps above go to the depot, 7% dearer.
-  - A part with modules takes UC-141's stock at each way, which is near
-    the least and not proven it: of 1,589 parts drawn it was the least of
-    every stock in 1,580, and at most 6.0% more (of the spares and the
-    waiting) in the others. A bound from "no unit ever waits for a module"
-    does not hold with negative binomial pipelines: a wait added can lower
-    a far tail.
+  - Marginal analysis's stock (UC-141's) is not always the least for a
+    part with modules: of 1,800 parts drawn it was dearer for 37, by 5.7%
+    at most (of the spares and the waiting). A module more or fewer may
+    pay only with a unit fewer beside it, or with one at the depot in place
+    of one at each of two bases; changing a few at a time mends most of
+    those and can still stop short. The search that is used has a proof:
+    what a base holds matters to no other once the depot's stock is given,
+    and a pipeline owes no less than one of a smaller mean at no more than
+    its scale. (The mean alone is not enough: with a negative binomial a
+    wait added can lower a far tail.)
   - Not asked yet: how many of a piece of equipment a busy site needs, a
     repair that may fail and be passed on, and levels that differ from
     base to base.
