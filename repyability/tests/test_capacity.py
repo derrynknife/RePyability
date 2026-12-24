@@ -1036,3 +1036,11 @@ def test_stage_probabilities_with_shares_dead_on_arrival_add_up():
     np.testing.assert_allclose(
         node.stage_probabilities(t).sum(axis=0), node.sf(t), rtol=1e-6
     )
+
+
+def test_a_level_is_a_plain_number_whichever_was_asked_first():
+    # (A cache takes numpy's 60.0 and Python's for one, and a message then
+    # named the level "np.float64(60.0)".)
+    engine.tidy.cache_clear()
+    assert type(engine.tidy(np.float64(60.0))) is float
+    assert type(engine.tidy(60.0)) is float
