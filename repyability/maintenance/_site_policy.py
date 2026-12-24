@@ -39,6 +39,7 @@ from repyability.maintenance._calendar import (
     Calendar,
     Opportunity,
 )
+from repyability.maintenance._dead_on_arrival import dead_first
 from repyability.maintenance._opportunities import require_failure_price
 from repyability.maintenance._shutdowns import (
     SlowSolverWarning,
@@ -858,6 +859,7 @@ class _Averaged:
             never_failing,
         )
 
+        self.dead_first = dead_first(part.reliability)
         self.sf = _survival(part)
         self.mean = _mean(part, self.sf)
         self.far = _age_where(self.sf, _TAIL, self.mean)
@@ -884,7 +886,8 @@ class _Averaged:
 
     def evaluate(self, a, a0):
         """The cycle's mean length, the chance each kind replaces, of any
-        other day, and of a failure."""
+        other day, and its failures: of the part, and of those dead on
+        arrival before it."""
         a = np.asarray(a, float)
         end = self.far
         if a0 is not None and math.isfinite(a0):
@@ -938,7 +941,8 @@ class _Averaged:
         planned = sum(by_kind) + anyday
         if self.never_fails and end >= self.far:
             length = math.inf  # one that never fails is kept for good
-        return length, np.array(by_kind), anyday, max(0.0, 1.0 - planned)
+        failed = max(0.0, 1.0 - planned) + self.dead_first
+        return length, np.array(by_kind), anyday, failed
 
     def rate(self, a, a0) -> float:
         length, by_kind, anyday, failed = self.evaluate(a, a0)
@@ -1099,7 +1103,7 @@ class _FixedTable:
     def at(self, index):
         index = np.asarray(index, np.int64)
         inside = (index >= 0) & (index < self.first.size)
-        first = np.full(index.shape, -1, np.int64)
+        first = np.full(index.shape, -1.0)
         kinds = np.full(index.shape, -1, np.int64)
         first[inside] = self.first[index[inside]]
         kinds[inside] = self.kinds[index[inside]]
@@ -1118,7 +1122,7 @@ def _rule_on_grid(grid, rule: Dict[str, float], n: int):
     each replaces from (-1: none does) and the kind, which is the one that
     replaces from the youngest age (the cheapest of them)."""
     step = grid.step
-    first = np.full(n, -1, np.int64)
+    first = np.full(n, -1.0)
     kinds = np.full(n, -1, np.int64)
     options = [
         (rule[o.name], o.cost, k, grid._dates(o, -step, (n + 1) * step))
@@ -1135,7 +1139,7 @@ def _rule_on_grid(grid, rule: Dict[str, float], n: int):
         if math.isfinite(age):
             index = np.rint(times / step).astype(np.int64)
             index = index[(index >= 0) & (index < n)]
-            first[index] = int(math.ceil(age / step - 1e-9))
+            first[index] = age / step
             kinds[index] = k
     return first, kinds
 
@@ -2012,6 +2016,48 @@ def on_dates(
         age = calendar.age
     grid = calendar._calendar_policy(end + (calendar.step or 0.0) * 2)
     return grid, window, age
+
+
+def on_a_forecast(calendar, usage, seconds, ends, age: float):
+    """The policy given to a forecast on ``usage``, and the part's age, as
+    the counts by window take them: a ``ShutdownPolicy`` on its own grid,
+    where its clock is the forecast's (``seconds`` since the forecast's
+    start, ``ends`` on the part's clock), and its part's age where none is
+    given. Anything else passes through."""
+    if not isinstance(calendar, ShutdownPolicy):
+        return calendar, age
+    layout = calendar._layout
+    if layout.now is not None:
+        start = usage._origin + timedelta(seconds=usage._start_s)
+        moments = [
+            layout.clock.wall(
+                usage._clock.local_naive(start + timedelta(seconds=float(s)))
+            )
+            for s in np.append(0.0, seconds)
+        ]
+        apart = np.abs(layout.model_at(moments) - np.append(0.0, ends))
+        if apart.max() > 1e-6 * max(1.0, float(ends[-1])):
+            raise ValueError(
+                f"The policy's stops are timed from {layout.now}, on "
+                + ("its plan" if layout.plan is not None else "calendar time")
+                + f", and the forecast's from {usage.start:%Y-%m-%d} on its "
+                "own: work the policy out with now= the forecast's start and "
+                "plan= its duty plan (optimal_opportunity_policy), or "
+                "forecast from the policy's day on its plan."
+            )
+    grid, _, age = on_dates(
+        calendar,
+        None,
+        [float(ends[-1])],
+        None,
+        age,
+        site=None,
+        plan=None,
+        now=None,
+        readings=None,
+        many=True,
+    )
+    return grid, age
 
 
 _ONE_DAY = timedelta(days=1)

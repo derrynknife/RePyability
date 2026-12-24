@@ -722,7 +722,9 @@ def _simulate(
 
     if plan.policy == CALENDAR:
         return found(
-            *_simulate_calendar(plan, edges, draw, tally, mc_samples, cu)
+            *_simulate_calendar(
+                plan, edges, draw, tally, put_in, mc_samples, cu
+            )
         )
     if factor is not None and plan.at is not None:
         at_times = plan.at._factors(factor)
@@ -799,7 +801,7 @@ def _simulate(
 
 
 def _simulate_calendar(
-    plan: _Plan, edges, draw, tally, mc_samples: int, cu: float
+    plan: _Plan, edges, draw, tally, with_dead, mc_samples: int, cu: float
 ):
     """``_simulate`` under a calendar policy: each cycle ends in a failure
     or at the planned replacement the policy fixes for a unit put in when
@@ -813,6 +815,8 @@ def _simulate_calendar(
     put_in = np.full(mc_samples, -plan.age)
     life_left = draw(mc_samples, True)
     active = np.arange(mc_samples)
+    if plan.age == 0.0:
+        with_dead(failures, active, t)
     while len(active):
         due = [
             policy._next_planned(put_in[r], max(put_in[r], 0.0))
@@ -838,6 +842,7 @@ def _simulate_calendar(
                 )
             tally(by_kind[kind][1], active[k : k + 1], ends[k : k + 1], price)
         active, ends = active[inside], ends[inside]
+        with_dead(failures, active, ends)
         t[active] = ends
         put_in[active] = ends
         life_left[active] = draw(len(active), False)
@@ -966,13 +971,22 @@ def _all_failed(
     if not dead:
         return counts
 
-    def both(P: np.ndarray) -> np.ndarray:
+    def more(P: np.ndarray, planned: np.ndarray) -> np.ndarray:
         if in_place:
             return or_one_more(P, dead) if new else P
-        return with_dead(P, np.arange(P.shape[1]), int(new), dead)
+        return with_dead(P, planned, int(new), dead)
 
-    # (A calendar policy, whose counts are by kind too, is of no such part.)
-    return counts._replace(P=both(counts.P), coarse=both(counts.coarse))
+    P, coarse = (
+        more(P, np.arange(P.shape[1])) for P in (counts.P, counts.coarse)
+    )
+    by_kind = counts.by_kind
+    if by_kind is not None:
+        by_vector = {
+            vector: more(column[:, None], np.array([sum(vector)]))[:, 0]
+            for vector, column in by_kind.by_vector.items()
+        }
+        by_kind = by_kind._replace(by_vector=by_vector)
+    return counts._replace(P=P, coarse=coarse, by_kind=by_kind)
 
 
 class _Counter:
