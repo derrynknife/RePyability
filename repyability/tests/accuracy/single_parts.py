@@ -1329,10 +1329,12 @@ def best_age_at_shuts(rng):
     best = near[int(np.argmin([cost(int(cells)) for cells in near]))]
     # Between those too, and the best few, each worked out until it settles.
     apart = np.diff(near).max(initial=1)
-    nearer = np.maximum(best + apart * np.arange(-8, 9) / 8, 0.0)
-    j = int(np.argmin([cost(cells, 8) for cells in nearer]))
+    fine = max(1, math.ceil(8 / apart))  # (No finer cells than that takes.)
+    nearer = best + np.round(apart * np.arange(-8, 9) / 8 * fine) / fine
+    nearer = np.unique(np.maximum(nearer, 1 / fine))  # (An age over 0.)
+    j = int(np.argmin([cost(cells, fine) for cells in nearer]))
     few = nearer[max(j - 1, 0) : j + 2]
-    found = halved(lambda finer: [cost(c, 8 * finer) for c in few], 1, 1e-5)
+    found = halved(lambda finer: [cost(c, finer) for c in few], fine, 1e-5)
     yield Answer(
         "NonRepairable.optimal_opportunity_policy "
         + ("eac" if rate else "cost_rate"),
