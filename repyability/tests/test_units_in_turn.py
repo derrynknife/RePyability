@@ -14,18 +14,21 @@ import warnings
 import numpy as np
 import pytest
 from scipy.integrate import quad
-from scipy.special import exprel
+from scipy.special import betainc, exprel
 from scipy.stats import norm
 from surpyval import Exponential, Gamma, LogNormal, Uniform, Weibull
 
 from repyability.rbd import _tabulated
 from repyability.rbd._dependent_lifetimes import InTurnSurvival
+from repyability.rbd._tabulated import over, tabulated_life
 from repyability.rbd.degrading_node import DegradingNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.standby_node import StandbyModel
 
 E, G = Exponential.from_params, Gamma.from_params
 LN, U, W = LogNormal.from_params, Uniform.from_params, Weibull.from_params
+#: No table may say that it did not settle, but where a test expects it.
+pytestmark = pytest.mark.filterwarnings("error:A life made of several")
 #: The chances at which a life is read on either side.
 TAILS = 10.0 ** np.arange(-12.0, 0.0)
 
@@ -208,6 +211,21 @@ def test_dead_on_arrival_and_never_failing():
     assert life.ff(-1.0) == 0.0
 
 
+@pytest.mark.parametrize("dead", [0.2, 1e-4])
+def test_between_the_dead_on_arrival_and_an_offset_nothing_fails(dead):
+    # Some first units are dead on arrival, and the others last 100 hours,
+    # but no longer in many cases (a gamma of shape 1/9). Before then it is
+    # the spares of the dead ones that run, if they are switched in.
+    first = Gamma.from_params([1 / 9, 1 / 9000], gamma=100.0, f0=dead)
+    spare = W([80.0, 2.0])
+    life = InTurnSurvival([first, spare], [0.9], [1.0])
+    t = np.array([1e-6, 1.0, 50.0, 99.999])
+    failed = dead * (0.1 + 0.9 * spare.ff(t))
+    np.testing.assert_allclose(life.ff(t), failed, rtol=1e-6)
+    works = 1.0 - dead + dead * 0.9 * spare.sf(t)
+    np.testing.assert_allclose(life.sf(t), works, rtol=1e-6)
+
+
 # -- switches and starts ----------------------------------------------------
 
 
@@ -291,6 +309,49 @@ def test_a_warm_pair_is_its_integrals(dormancy):
     np.testing.assert_allclose(life.sf(t), sf, rtol=1e-5)
 
 
+def test_an_integral_leaves_nothing_out():
+    # What follows has happened or not, so the two chances add up to that of
+    # the first in the range: here one that ends far later than it starts,
+    # of a life most of whose failures come soon.
+    first = tabulated_life(W([300.0, 0.4]))
+    second = tabulated_life(LN([6.0, 1.2]))
+    t = np.geomspace(1e-9, 1e5, 29)
+    for low, high, right in (-np.inf, t, first.by(t)), (t, np.inf, None):
+        both = over(first, second, low, high, 0.0, 0.9)
+        right = first.later(t) if right is None else right
+        np.testing.assert_allclose(both.sum(axis=0), right, rtol=1e-6)
+    # Just after an offset, with many dead on arrival long before it.
+    late = Weibull.from_params([3.0, 1.75], gamma=200.0, f0=0.4)
+    since = np.array([1e-3, 0.1, 5.0])
+    t = 200.0 + since
+    both = over(tabulated_life(late), second, 0.0, t, t, -1.0)
+    right = 0.6 * W([3.0, 1.75]).ff(since)
+    np.testing.assert_allclose(both.sum(axis=0), right, rtol=1e-5)
+
+
+@pytest.mark.parametrize("rate", [1e-3, 0.5])
+def test_which_of_two_lives_that_start_steeply_ends_first(rate):
+    # Most of what is counted lies within a billionth of the range, where
+    # both chances rise as small powers of the time. Of two gamma lives, one
+    # ageing slower, the share of the second in what they add up to, by
+    # their rates, has a Beta distribution.
+    a, b = 1 / 9, 1 / 8
+    first, second = tabulated_life(G([a, 1e-3])), tabulated_life(G([b, 0.02]))
+    ends = over(first, second, -np.inf, np.array([np.inf]), 0.0, rate)
+    x = rate * 0.02 / (rate * 0.02 + 1e-3)
+    right = [[betainc(b, a, x)], [betainc(a, b, 1.0 - x)]]
+    np.testing.assert_allclose(ends, right, rtol=1e-6)
+
+
+def test_three_warm_units_very_early():
+    # In the first seconds only the first unit has had time to fail, and the
+    # arrangement with it where the switch onto the next did not work.
+    units = [W([326.0, 0.433]), LN([6.2, 1.2]), G([8.0, 0.02])]
+    life = InTurnSurvival(units, [0.8, 0.75], [1.0, 1.0], dormancy=0.9)
+    t = np.array([1e-8, 1e-6, 1e-4, 1e-3])
+    np.testing.assert_allclose(life.ff(t), 0.2 * units[0].ff(t), rtol=1e-6)
+
+
 # -- the nodes ---------------------------------------------------------------
 
 
@@ -328,6 +389,25 @@ def test_the_stages_of_a_degrading_part():
     assert early == pytest.approx(right, rel=1e-5)
 
 
+@pytest.mark.parametrize("length", [1.0, 1e-4])
+def test_a_stage_far_shorter_than_its_neighbours(length):
+    # An exponential stage of an hour, or of a third of a second, between
+    # two of 1,000 hours, by their Markov chain (the node) and as tables,
+    # against their closed forms.
+    a, b, t = 1e-3, 1.0 / length, np.array([1e-3, 1.0, 100.0, 5000.0])
+    stages = [E([a]), E([b]), E([a])]
+    first = np.exp(-a * t)
+    short = a / (b - a) * (first - np.exp(-b * t))
+    # Of those past the first, all that are not in the short one or failed.
+    last = a * b / (b - a) * (t * first - short / a)
+    right = np.array([first, short, last])
+    node = DegradingNode([(3 - j, stage) for j, stage in enumerate(stages)])
+    np.testing.assert_allclose(node.stage_probabilities(t), right, rtol=1e-7)
+    turns = InTurnSurvival(stages)
+    found = [turns.running(j, t) for j in range(3)]
+    np.testing.assert_allclose(found, right, rtol=1e-5)
+
+
 def test_a_unit_with_only_a_survival_function():
     class SurvivalOnly:
         def __init__(self, model):
@@ -346,6 +426,24 @@ def test_a_unit_with_only_a_survival_function():
     np.testing.assert_allclose(bare.sf(t), plain.sf(t), rtol=2e-5)
     # What it says of a small chance of failing is good to its last digit.
     np.testing.assert_allclose(bare.ff(t), plain.ff(t), rtol=2e-5)
+
+
+def test_chances_that_do_not_add_up_warn():
+    # Each table is held to what it cannot tell by itself: here a model's
+    # own two functions say different things.
+    class Mistaken:
+        def sf(self, x):
+            return np.exp(-0.01 * np.asarray(x))
+
+        def ff(self, x):
+            return 1.001 * -np.expm1(-0.01 * np.asarray(x))
+
+        def mean(self):
+            return 100.0
+
+    model = StandbyModel([Mistaken(), E([0.01])])
+    with pytest.warns(RuntimeWarning, match="do not add up"):
+        model.sf(50.0)
 
 
 def test_a_life_that_is_not_smooth_warns(monkeypatch):

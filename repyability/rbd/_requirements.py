@@ -7,7 +7,6 @@ tests) that the checks and the exact methods share.
 
 import math
 from typing import (
-    TYPE_CHECKING,
     List,
     Optional,
     Tuple,
@@ -45,15 +44,13 @@ from repyability.rbd.rbd import _close_name
 from repyability.rbd.routes import Refused
 from repyability.rbd.standby_node import StandbyModel
 
-if TYPE_CHECKING:
-    from repyability.rbd._long_run import Cells
-
 
 def _mean_lives(rbd) -> List[float]:
     """The components' mean lives (their failure-time scales), against
     which an endless horizon's discount rate is judged (#231): on a duty
     plan that changes over time, when its plan has run its life in
-    operating time from 0."""
+    operating time from 0. NaN for a life that only simulations take, which
+    has none worked out: an analysis that needs it refuses it itself."""
     from repyability.rbd._demands import (
         DemandTimesLife,
         LifeWithPlannedDemands,
@@ -65,6 +62,8 @@ def _mean_lives(rbd) -> List[float]:
             return life.inverse(failure_time_scale(life.model))
         if isinstance(life, (DemandTimesLife, LifeWithPlannedDemands)):
             return life.time_scale()
+        if getattr(life, "is_simulated", False):
+            return math.nan
         return failure_time_scale(life)
 
     return [
@@ -1138,32 +1137,16 @@ def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
     return position - interval * np.floor(position / interval)
 
 
-def _tested_intensity(
-    rbd, node, cells: "Cells", times: np.ndarray, availability
+def _tested_failed(
+    rbd, node, middle: np.ndarray, apart: np.ndarray
 ) -> np.ndarray:
-    """A tested component's long-run rate of failing at each of
-    ``times``, the points of the long run's ``cells`` (``availability``
-    its availability there): its constant rate while it is up, or for
-    any other life the rate of its profile, which adds up over each cell
-    to its failures in it (see ``TestedLife.intensity_over``)."""
+    """A tested component's long-run failures since the last test before
+    each time of ``middle``, by each of the times ``apart`` from it (a row
+    each, none past the next test), for a life that is not exponential."""
     unit = _tested_unit(rbd, node)
     if unit is not None:
-        return unit.long_run.intensity(_unit_phase(rbd, node, times))
+        phase = _unit_phase(rbd, node, middle)
+        return unit.long_run.failed(phase, apart)
     life = _tested_life(rbd, node)
-    if life is None:
-        rate, _ = _inspected_rate(rbd, node)
-        return rate * availability
-    # Each edge's time since a test, read once, so that the cells either side
-    # of it share out the failures there; one as near a test as the cells
-    # tell times apart is at it: the end of the cell before.
-    near = 2.0 * _long_run.APART * cells.edges
-    since = _tested_phase(rbd, node, cells.edges)
-    since = np.where(
-        (since < near) | (since > life.interval - near), 0.0, since
-    )
-    width = np.diff(cells.edges)
-    starts, stops = since[:-1], since[1:]
-    stops = np.where((stops == 0.0) & (width > near[1:]), life.interval, stops)
-    ends = np.array([starts, stops])
-    phase = _tested_phase(rbd, node, times).reshape(len(width), -1)
-    return life.intensity_over(ends, width, phase, cells.rule[1]).ravel()
+    assert life is not None  # an exponential life has its rate
+    return life.failed(_tested_phase(rbd, node, middle), apart)

@@ -332,6 +332,13 @@ class TestedLife:
             np.clip(down / self.cycle, 0.0, 1.0),
         )
 
+    def failed(self, phase, apart) -> np.ndarray:
+        """The failures in the long run from a test by each of the times
+        ``apart`` (a row for each) from a ``phase`` after it, and those
+        dead on arrival at it."""
+        since = np.asarray(phase, dtype=float)[:, None] + apart
+        return self.profile(np.clip(since, 0.0, self.interval))[1]
+
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``, in the long run:
         ``sum_m f(m T + u) / S``."""
@@ -345,32 +352,6 @@ class TestedLife:
             rate = np.nan_to_num(density(self.model, x), posinf=np.inf)
             total += rate.sum(axis=0)
         return (total / self.cycle).reshape(phase.shape)
-
-    def intensity_over(
-        self,
-        ends: np.ndarray,
-        width: np.ndarray,
-        phase: np.ndarray,
-        weights: np.ndarray,
-    ) -> np.ndarray:
-        """``intensity`` at the points of each cell of an interval
-        (``phase``'s rows, whose rule has ``weights``), scaled so that by
-        that rule the unit's failures in a cell are what its life says: the
-        change in its probability of being down between the cell's ``ends``
-        (its starts and its stops), over its ``width``. A density with no
-        bound at a cell's start, a gamma life's of a small shape, puts more
-        there than any rule on its values finds."""
-        x, at = np.unique(ends, return_inverse=True)
-        down = _values(self.model.ff, x) + self.drop_sum(x)
-        start, stop = down[at.reshape(ends.shape)] / self.cycle
-        mean = np.maximum(stop - start, 0.0) / width
-        rate = self.intensity(phase)
-        found = rate @ weights / weights.sum()
-        with np.errstate(divide="ignore", invalid="ignore"):
-            scaled = rate * (mean / found)[:, None]
-        # Failures where the density at every point is 0, or has no bound,
-        # are spread over the cell.
-        return np.where(np.isfinite(scaled), scaled, mean[:, None])
 
     def _integrals(self) -> Tuple[float, float]:
         """The integrals over an interval of the up and down profiles,

@@ -126,7 +126,7 @@ class Mission:
             rbd, phases, repairability=repairs
         )
         #: The order that waiting blocks are called on in.
-        self.order = [b for b in mission.components if b in self.blocks]
+        self.order = list(self.blocks)
         return mission
 
     # The rules, each outcome a chance and what each block then does.

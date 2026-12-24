@@ -173,6 +173,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Expected net present value", ("expected_npv",)),
             ("A plan against what happened", ("plan_vs_actual",)),
             (
+                "What a plan is worth now, and what each event did to it",
+                ("value_now",),
+            ),
+            (
+                "What each next planned replacement is worth now",
+                ("next_actions",),
+            ),
+            (
                 "Simulated net present value (distribution)",
                 ("npv_distribution",),
             ),
@@ -207,6 +215,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             (
                 "Repairable spares over bases and a depot",
                 ("spares_front", "spares_allocation"),
+            ),
+            (
+                "Where each part is best repaired, or thrown away",
+                ("repair_levels",),
             ),
         ],
     ),
@@ -254,6 +266,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("capacity_distribution", "system_capacity"),
             ),
             ("Capacity over time", ("point_capacity", "mission_capacity")),
+            (
+                "What each loss of capacity does to a demand",
+                ("capacity_importance",),
+            ),
             (
                 "Delivered against a demand that varies over time",
                 ("delivery",),

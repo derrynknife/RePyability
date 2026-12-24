@@ -45,6 +45,8 @@ def exponential(rates: np.ndarray, time: float) -> np.ndarray:
     for j in range(1, 80):
         term = term @ step * (x / j)
         total += term
+        if j > 9 and np.all(term <= 1e-18 * total):
+            break
     for _ in range(doublings):
         total = total @ total
     return total
@@ -150,13 +152,33 @@ class Chain:
             matrix[n:, n:] = np.eye(m)
         self._powers: List[np.ndarray] = []
 
+    def _doubled(self, time: float) -> np.ndarray:
+        """The last of the steps doubled, to one of a length ``time``. Each
+        doubling doubles what the last rounded off too, which over a
+        hundred million steps would leave but half of the digits. All of it
+        that is not forgotten as the states mix is in what each row adds up
+        to, which is known (1, or what is left of 1 once discounted), and in
+        what has been counted, which stays as it is."""
+        n = len(self.states)
+        found = self._powers[-1] @ self._powers[-1]
+        rates = self.rates[:n, :n]
+        lost, fast = -rates.sum(axis=1), -rates.diagonal()
+        lost = np.where(abs(lost) > 1e-12 * fast, lost, 0.0)
+        if np.ptp(lost) <= 1e-12 * fast.max():
+            whole = math.exp(-float(lost.mean()) * time)
+            here = found[:n, :n].sum(axis=1, keepdims=True)
+            if whole > 0 and np.all(here > 0):
+                found[:n, :n] *= whole / here
+        found[n:] = np.eye(len(found))[n:]
+        return found
+
     def _passed(self, row: np.ndarray, steps: int, step: float) -> np.ndarray:
         """``row`` after ``steps`` steps of a length ``step``."""
         if not self._powers:
             self._powers.append(exponential(self.rates, step))
         for bit in range(int(steps).bit_length()):
             if len(self._powers) <= bit:
-                self._powers.append(self._powers[-1] @ self._powers[-1])
+                self._powers.append(self._doubled(step * 2**bit))
             if steps >> bit & 1:
                 row = row @ self._powers[bit]
         return row
@@ -210,7 +232,7 @@ def _with_time(chain: Chain) -> Chain:
     """``chain`` counting the time in each state too."""
     n, m = len(chain.states), len(chain.names)
     timed = object.__new__(Chain)
-    timed._powers = []
+    timed.states, timed._powers = chain.states, []
 
     def wider(matrix, corner):
         wide = np.zeros((n + m + n, n + m + n))

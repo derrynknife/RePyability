@@ -1,12 +1,14 @@
-"""``RepairableRBD.delivery`` (UC-172 of the maintenance README): what a
-system delivers against a demand that varies over time.
+"""``RepairableRBD.delivery`` (UC-172 and UC-173 of the maintenance
+README): what a system delivers against a demand that varies over time.
 
 At every instant a system delivers the lesser of its capacity and the
 demand, so all that is needed is the time it spends at each capacity in
 each of the demand's steps: over a window from ``mission_capacity`` at the
 steps' ends; in the long run from ``capacity_distribution`` and each
 demand's share of the time; and where those refuse, from simulated
-histories, each state's capacity for as long as it lasts."""
+histories, each state's capacity for as long as it lasts. With a tank
+between two stages it matters when, and not only how long: the histories
+are followed with the tank's level (``_storage``)."""
 
 import math
 from dataclasses import replace
@@ -22,6 +24,7 @@ from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import (
     _repair_delay,
     _requirements,
+    _storage,
     _streams,
     _tally,
     _timeline_runs,
@@ -39,12 +42,16 @@ _CHUNK = 500
 #: they take (more than a century of hours).
 _STEPS = 1_000_000
 
+#: The times at which a storage's level is given, evenly over the window.
+_TIMES = 101
+
 
 def delivery(
     rbd,
     demand,
     t,
     *,
+    storage,
     state,
     working_nodes,
     broken_nodes,
@@ -58,6 +65,16 @@ def delivery(
     checks.seed(seed)
     asked = demand_of(demand)
     rbd._require_capacity()
+    tank = None
+    if storage is not None:
+        if t is None or method == "exact":
+            raise NotImplementedError(
+                "What is delivered through a storage is simulated, over a "
+                "window: give a window t (a long one for the long run), and "
+                "leave out method='exact'."
+            )
+        _require_followed(rbd)
+        tank = _storage.tank_of(rbd, storage)
     if t is None:
         if method == "simulate":
             raise ValueError(
@@ -77,13 +94,13 @@ def delivery(
         "broken_nodes": broken_nodes,
         "state": state,
     }
-    if method != "simulate":
+    if method != "simulate" and tank is None:
         try:
             return _over_a_window(rbd, asked, t, held)
         except NotImplementedError:
             if method == "exact":
                 raise
-    return _simulated(rbd, asked, t, held, mc_samples, seed, engine)
+    return _simulated(rbd, asked, t, tank, held, mc_samples, seed, engine)
 
 
 def _require_steps(asked: DemandSchedule, t: float) -> None:
@@ -213,6 +230,7 @@ def _simulated(
     rbd,
     asked: DemandSchedule,
     t: float,
+    tank: Optional[_storage.Tank],
     held: dict,
     mc_samples: Optional[int],
     seed,
@@ -225,52 +243,68 @@ def _simulated(
         10_000 if mc_samples is None else mc_samples, "mc_samples"
     )
     seed = _streams.shared_seed(seed)
-    # (The states' capacities alone are asked of it, against no demand.)
-    recorder = _tally._CapacityRecorder(rbd, 1.0)
-    totals = np.concatenate(
-        [
-            _run_totals(
-                recorder,
-                asked,
-                _timeline_runs.simulate(
-                    rbd,
-                    t,
-                    min(_CHUNK, n - first),
-                    seed,
-                    held["working_nodes"],
-                    held["broken_nodes"],
-                    False,
-                    engine,
-                    None,
-                    first,
-                    held["state"],
-                    run=n,
-                ),
-            )
-            for first in range(0, n, _CHUNK)
-        ],
-        axis=1,
+    chunks = (
+        _timeline_runs.simulate(
+            rbd,
+            t,
+            min(_CHUNK, n - first),
+            seed,
+            held["working_nodes"],
+            held["broken_nodes"],
+            False,
+            engine,
+            None,
+            first,
+            held["state"],
+            run=n,
+        )
+        for first in range(0, n, _CHUNK)
     )
+    times = np.linspace(0.0, t, _TIMES)
+    if tank is None:
+        # (The states' capacities alone are asked of it, against no demand.)
+        recorder = _tally._CapacityRecorder(rbd, 1.0)
+        totals = np.concatenate(
+            [_run_totals(recorder, asked, runs) for runs in chunks], axis=1
+        )
+    else:
+        followed = [
+            _storage.followed(tank, runs, asked, times) for runs in chunks
+        ]
+        totals, levels = (np.concatenate(c, axis=1) for c in zip(*followed))
     starts, ends, demands = asked.steps(t)
     demanded = float(demands @ (ends - starts))
-    delivered, shortfall, _, short = (
-        montecarlo.standard_error(each, False) for each in totals
-    )
+
+    def error(values) -> float:
+        return montecarlo.standard_error(values, False)
+
+    errors = {
+        "delivered": error(totals[0]),
+        "shortfall": error(totals[1]),
+        "delivered_fraction": (
+            error(totals[0]) / demanded if demanded else math.nan
+        ),
+        "time_short": error(totals[3]),
+        "met": error(totals[3]) / t,
+    }
+    more: dict = {}
+    if tank is not None:
+        shares = dict(zip(("mean_level", "empty", "full"), totals[4:] / t))
+        errors.update({name: error(each) for name, each in shares.items()})
+        more = {name: float(each.mean()) for name, each in shares.items()}
+        more.update(
+            level_times=times,
+            level=levels.mean(axis=1),
+            level_standard_errors=np.array([error(each) for each in levels]),
+        )
     return _result(
-        totals.mean(axis=1),
+        totals[:4].mean(axis=1),
         demanded,
         t,
         method="simulated",
         mc_samples=n,
-        standard_errors={
-            "delivered": delivered,
-            "shortfall": shortfall,
-            "delivered_fraction": (
-                delivered / demanded if demanded else math.nan
-            ),
-            "time_short": short,
-            "met": short / t,
-        },
+        standard_errors=errors,
+        **more,
     )
 
 
@@ -336,7 +370,7 @@ def route(rbd, out: dict):
     """How ``delivery`` over a window is worked out (see
     ``analysis_routes``), given the diagram's other routes ``out``: as
     ``mission_capacity`` is, or simulated where that is refused. The long
-    run's route is in its reason."""
+    run's route is in its reason, and a storage's."""
     from repyability.rbd import routes as r
 
     nothing = r.refusal(rbd._require_capacity)
@@ -353,16 +387,20 @@ def route(rbd, out: dict):
         repeats = r.refusal(partial(_require_out_of_step, rbd))
         if repeats:
             later += f" Against one that repeats it refuses: {repeats}"
+    simulated = out["simulate_timelines"]
+    unknown = r.refusal(partial(_require_followed, rbd)) or (
+        simulated.reason if simulated.route == r.REFUSED else None
+    )
+    if not unknown:
+        later += " Through a storage, a window is simulated."
     if window.route != r.REFUSED:
         return replace(
             window,
             reason="Over a window: mission_capacity at the ends of the "
             f"demand's steps. {window.reason} {later}",
         )
-    unknown = r.refusal(partial(_require_followed, rbd))
-    simulated = out["simulate_timelines"]
-    if unknown or simulated.route == r.REFUSED:
-        return r.refused(unknown or simulated.reason)
+    if unknown:
+        return r.refused(unknown)
     return replace(
         simulated,
         reason="Over a window: simulated histories, each state's capacity "

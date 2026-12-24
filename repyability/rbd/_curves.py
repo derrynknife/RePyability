@@ -298,6 +298,15 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if (
+            _long_run._standby_by_cycle(rbd, node)
+            and rbd._standby[node].dormancy_factor != 0.0
+        ):
+            return (
+                r.NUMERICAL,
+                "the runs of the units of a warm standby pair with one repair "
+                "at a time, as renewal equations on a grid",
+            )
         if _long_run._standby_by_cycle(rbd, node):
             return (
                 r.NUMERICAL,
@@ -1474,21 +1483,6 @@ def _check_simulated(rbd, states: dict) -> None:
                 "surpyval parametric ones), so it cannot start part way "
                 "through a life or repair: leave it out (new)."
             )
-        *_, (_, last) = _starts.possible(start)
-        if (
-            not last.alive
-            and not last.maintenance
-            and _crews._delays_crews(rbd, node)
-        ):
-            # Down for certain, or if it fails to start.
-            with _starts.in_one(node, start, last):
-                raise NotImplementedError(
-                    f"Component {node!r} is down at 0 with a repair_delay "
-                    "before it asks for one of the limited repair crews, and "
-                    "its state does not say which of the two it is in: "
-                    "simulate it with no repair_crews (each repair then has "
-                    "a crew of its own), or leave it out (new)."
-                )
         if start.own_life and start.model is not None:
             life, at = _overrides.life_now(node, component, start)
             if at is not None and stream_sampler(life) is None:
@@ -1499,8 +1493,14 @@ def _check_simulated(rbd, states: dict) -> None:
                     "give a surpyval parametric model."
                 )
     if served:
+        # (A repair that waits out its own delay first holds no crew yet.)
         _starts.require_crews(
-            [start for node, start in states.items() if node in served],
+            [
+                start
+                for node, start in states.items()
+                if node in served
+                and (start.maintenance or not _crews._delays_crews(rbd, node))
+            ],
             rbd.repair_crews,
         )
 
@@ -1623,6 +1623,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     life, repair = component.reliability, component.time_to_replace
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
+    if rbd._standby[node].dormancy_factor != 0.0:
+        return _warm_pair_curve(rbd, node, max(horizon, 0.0))
     scale = _up_scale(life, None)
     alone = _long_run._standby_crews(rbd) == 1  # one repair at a time
     horizon = max(horizon, 0.0)
@@ -1680,6 +1682,30 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     curve.long_run = values
     _standby_cycle.follow_early(curve)
     return curve
+
+
+def _warm_pair_curve(rbd, node, horizon: float):
+    """A warm standby pair, one repair at a time, over ``[0, horizon]`` from
+    new (see ``_standby_warm_window``)."""
+    from repyability.rbd import _standby_warm_window as _window
+
+    component = rbd.components[node]
+    life, repair = component.reliability, component.time_to_replace
+    dormancy = rbd._standby[node].dormancy_factor
+    scale = _up_scale(life, None)
+    # The same for horizons near each other.
+    reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
+    other = _new_unit_curve(
+        _window.Slower(life, dormancy),
+        repair,
+        reach,
+        first=First(
+            down_sf=lambda x: _sf_values(repair.sf, x),
+            down_splits=point_knots(repair),
+        ),
+    )
+    pair = _window.WarmPair(life, repair, dormancy, other)
+    return pair.curve(reach)
 
 
 def _standby_curve(rbd, node, start: Optional[NodeState] = None):

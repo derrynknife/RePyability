@@ -352,7 +352,6 @@ comparison):
 | One crew, three pumps (MTTF ~900 h) | 0.996 | 109 | 46 | 189 | 2.0 |
 | Two crews, four pumps | 0.970 | 10.9 | 3.5 | 27.6 | 1.3 |
 | One crew, with age replacement | 0.980 | 3.5 | 1.3 | 5.5 | 1.6 |
-| Cold standby of two units (Weibull) | 0.987 | 4.6 | 1.1 | 4.0 | 2.3 |
 | Cold standby of three units (Weibull) | 0.987 | 81 | 18 | 6.3 | 2.4 |
 | Inspections that take time | 0.958 | 2.8 | 2.5 | 5.0 | 1.8 |
 | Imperfect repair (Kijima I, q = 0.5) | 0.946 | 1.4 | 1.0 | 1.2 | 1.5 |
@@ -488,11 +487,13 @@ without the spread.
   imperfectly, whose stand-in, repaired as new, drifts from it).
 
 What it gains depends on how much of the error the independent part makes.
-On the line above, most: 32 times. On 150 units in a line with a standby
-pair and a nested two-out-of-three group sharing a crew, whose failures
-make most of the error, 2.8 times, worth 4 times the work at 40 000
-simulations against the compiled engine; on a few units, where the exact
-part's fixed cost is not repaid, nothing.
+On the line above, most: 32 times. Where the modules' own failures make
+nearly all of it, next to none: on 150 units in a line (Weibull lives of
+20,000 to 94,500 hours) with the same pair of pumps and a nested
+two-out-of-three group sharing a crew (lives of Weibull(400, 1.4), repairs
+of Weibull(25, 2)), 1.2 times over 5,000 hours, which does not repay the
+exact part's time against the compiled engine, even at 40 000 simulations.
+Nor is that fixed cost repaid on a few units.
 
 ## Parallel runs
 
@@ -703,9 +704,9 @@ lifetimes, some 4e10 for `p = 1e-8`. Where the unreliability is exact,
 `ff(x)` gives it at once, to full precision however small it is (it is
 worked out from the components' own failure probabilities, not as one less
 the reliability); through a numerical node, such as a cold-standby group of
-non-exponential units, only to that node's accuracy, about 1e-6. Where a
-node has no exact or numerical reliability (warm standby with two Weibull
-pumps operating, say), `ff` refuses, and
+non-exponential units, to the [accuracy standard](../accuracy.md), however
+small too. Where a node has no exact or numerical reliability (warm standby
+with two Weibull pumps operating, say), `ff` refuses, and
 `unreliability_interval(x)` estimates `P(T <= x)` by simulation, to a
 relative precision, with methods that find rare failures:
 

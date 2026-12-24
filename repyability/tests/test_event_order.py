@@ -544,6 +544,59 @@ def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
         assert rbd.point_unavailability(before, state=at_first).min() > 1e-3
 
 
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("state", ["new", "since the last", "long run"])
+def test_a_group_that_is_tested_changes_at_its_tests(state, every):
+    # Two redundant units with a common cause, on the diagram's calendar,
+    # which a third part's tests (it all but never fails) make six intervals
+    # long. Repaired in no time at their tests' own times; or off line, both,
+    # for a fixed time from then, exactly.
+    first = every
+    at_first: object = None
+    if state == "since the last":
+        first = every - 0.3 * every
+        known = NodeState(age=2 * every, since_scheduled=0.3 * every)
+        at_first = {"a": known, "b": known}
+    elif state == "long run":
+        at_first = "stationary"
+    dates = chain_due(first, every, np.arange(25.0))
+    before, after = np.nextafter(dates, 0.0), np.nextafter(dates, np.inf)
+    for length in (0.0, 0.05 * every):
+        tests: dict = {"interval": every}
+        if length:
+            tests["duration"] = FIXED([length])
+        part = {
+            "reliability": surv.Exponential.from_params([0.25 / every]),
+            "repairability": "instant",
+            "inspection": tests,
+        }
+        rest = {
+            "reliability": surv.Exponential.from_params([1e-15 / every]),
+            "repairability": "instant",
+            "inspection": {"interval": 6 * every, "offset": 0.5 * every},
+        }
+        rbd = RepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+            {"a": part, "b": part, "c": rest},
+            ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.2))],
+        )
+        failed = rbd.point_unavailability(before, state=at_first)
+        assert 1e-3 < failed.min() and failed.max() < 0.1
+        down = rbd.point_unavailability(dates, state=at_first)
+        np.testing.assert_allclose(down, 1.0 if length else 0.0, atol=1e-12)
+        if length:
+            ends = dates + length
+            down = rbd.point_unavailability(ends, state=at_first)
+            np.testing.assert_allclose(down, 0.0, atol=1e-12)
+            # (A window leaves out the test that starts as it ends.)
+            stops = [
+                rbd.expected_events(x, state=at_first).system_planned_outages
+                for x in (before, dates, after)
+            ]
+            np.testing.assert_allclose(stops[1], stops[0], rtol=1e-9)
+            assert (stops[2] - stops[1]).min() > 0.9
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_the_system_counts_each_of_its_parts_events_once(nested):
     # Two parts in series, replaced at different phases, that all but never

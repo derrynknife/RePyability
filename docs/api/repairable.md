@@ -8,6 +8,8 @@
 
 ::: repyability.ValueSchedule
 
+::: repyability.PlanEvent
+
 ## Demand
 
 ::: repyability.DemandSchedule

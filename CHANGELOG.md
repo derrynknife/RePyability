@@ -529,10 +529,12 @@ release between minors that only adds (0.19.1).
   links (a pumping station's own limit); and `capacity_distribution`,
   `point_capacity` and `mission_capacity` take `working_nodes=` and
   `broken_nodes=`.
-- **A cold standby pair with a crew each is worked out over time (UC-205)**,
-  for any lives and repairs, a switch that can fail included: its
-  availability, its expected failures and the costs that rest on them, where
-  it was simulated.
+- **Standby pairs of any lives and repairs, worked out where they were
+  simulated.** A cold pair with a crew each over time (UC-205), a switch that
+  can fail included; a warm or hot pair with one repair at a time and a sure
+  switch over time (UC-206); and a warm pair with a crew each and a switch
+  that can fail in the long run (UC-207): their availability, their expected
+  failures and the costs that rest on them.
 - **`analysis_routes()` on a single part and on every life**:
   `NonRepairable`, `Repairable`, `RepairOrReplace` and the nodes that are
   lives (`StandbyModel`, `DegradingNode`, `LoadSharingModel`, ...) say how
@@ -546,6 +548,95 @@ release between minors that only adds (0.19.1).
   the work costs is in the rest of the plan. `Timeline.to_dict()` gives it too
   (its time, cause and whether it was planned, after the others), so that a log
   sent as data says the same.
+- **A plan's value kept current (UC-132).** `RepairableRBD.value_now(history,
+  now, horizon)` takes what has happened since a plan began, as a list of
+  `PlanEvent`s (failures, repairs over, planned replacements done, moved or
+  left out, ages read, money paid), and gives what the plan is worth now: what
+  has been spent and earned, and what the rest is expected to be worth from how
+  the components are now. Each event has a line with its effect on the value,
+  and so has the time in between; together they add up to the whole change
+  since the plan (`ValueNow`, `ValueChange`). It is worked out as
+  `expected_npv` is, with no simulation. `UnitPlan.value_now` is one unit's,
+  and `value_plan` takes `"value_now"` with its `"history"`.
+- **A tank between two stages (UC-173).** `delivery(demand, t,
+  storage={"tank": {"size": 500.0, "level": 250.0}})` keeps the second stage
+  supplied from what a junction holds while the first is down, and fills it
+  again with what the first makes beyond what is taken: simulated, the level
+  followed through each history with nothing approximated between changes. The
+  `Delivery` then has the level over time and on average, and the shares of
+  the time the tank is empty and full. With `"idle_ageing": False` a stage
+  that stands waiting does not age, the rule of the published results on
+  production lines. A tank at the end that starts full is a backlog.
+- Emergency orders (UC-140): a spare had sooner for a price when the
+  shelf is empty. `spares_stock(..., emergency_time=, emergency_cost=)`
+  gives the chance that an order is an emergency
+  (`emergency_probability`), how many to expect per unit of time
+  (`emergency_rate`) and what they cost (`emergency_cost_rate`), at the
+  stock found and at any other (`emergency_probability_for`,
+  `emergency_rate_for`): exact for units of one constant failure rate
+  replaced in no time, and simulated with the shelf in the runs with
+  `method="simulate"`. In `spares_front` and `spares_allocation` a part's
+  `"emergency_time"` and `"emergency_cost"` (from outside), and
+  `"depot_emergency_time"` and `"depot_emergency_cost"` (from the depot),
+  by the approximation of Özkan, van Houtum and Serin (2015), which the
+  result names (`models`), with `met_from`, `emergency_rate` and
+  `supply_cost_rate`.
+- `spares_allocation(depot_stock=, base_stock=)` (UC-145): what a stock
+  already held at the bases and the depot gives, rather than the stock to
+  hold. The arguments are a result's own fields, so that the stock found
+  for one fleet can be valued for another.
+- Parts within parts (UC-141): a part's `"modules"` in `spares_front` and
+  `spares_allocation`, each repair changing one of them at most, stocked
+  at the bases and the depot too (MOD-METRIC with `method="metric"`,
+  VARI-METRIC with two indentures by default). A module is
+  `(part, module)` in the results.
+- Parts taken from systems already down (UC-142): `spares_front` and
+  `spares_allocation` take `cannibalise=True`, a base's holes then
+  gathered into as few of its systems as can be. `availability`, and a
+  target, are for that; `availability_in_place` is what the same stock
+  gives with each hole left in the system it opened in.
+- Spares sent from base to base (UC-143): `spares_front` and
+  `spares_allocation` take `pools=`, the groups of bases that send each
+  other the parts with a `"transfer_time"` (and a `"transfer_cost"`). A
+  pool is one shelf of all its stock; how often each base has a spare of
+  its own is Axsäter's approximation (1990) as Kranenburg adapted it
+  (2006), which the result names (`models`), with `met_from`,
+  `transfer_rate` and `supply_cost_rate`.
+- Where each part is best repaired (UC-144): `RepairableRBD.repair_levels`
+  weighs, for each part and module of a fleet at bases with a depot,
+  repairing it at the bases, repairing it at the depot and throwing it
+  away, over a horizon (a repair-level analysis, LORA). The test equipment
+  that parts share is bought once for a site, the spares are those that
+  save more waiting than they cost, and the cheapest levels together are
+  found exactly. It returns a `RepairLevels`: the `levels`, their
+  `total_cost`, the `alternatives` (what each other level of each part
+  would come to), and the costs, the equipment and the spares.
+- **What the next planned replacement is worth now (UC-133).**
+  `RepairableRBD.next_actions(history, now, horizon, defer_by=)` values each
+  component's next planned replacement done as planned, at once, later or not
+  at all, by its effect on the plan's value from the state the history gives
+  (`NextActions`, `ActionValue`). `UnitPlan.next_actions` is one unit's, and
+  `value_plan` takes `"next_actions"`.
+- **Links that lose part of their capacity (UC-165).** A `Network`'s link, or
+  a node that can fail, can be at several levels: a road with one lane closed
+  still carries half of its traffic. It is given by the probability of each,
+  `{100: 0.88, 50: 0.10, 0: 0.02}`; by what it carries while it works,
+  `capacity={"road": {100: 0.9, 50: 0.1}}`, beside its model; or by a model
+  that has levels of its own: a `DegradingNode`'s stages, a
+  `MarkovComponent`'s states with a `capacity` each, a diagram's capacities.
+  `capacity_distribution`, `point_capacity` and `mission_capacity` are as
+  exact for them as for links that work or have failed. `availability(t)`
+  follows what is delivered through the states of a `MarkovComponent`, but not
+  through the stages of a life that degrades: with a `demand` or another
+  link's capacity it refuses, naming the way round. Such a network is saved
+  with its levels, which an earlier release does not read.
+- **`Network.capacity_importance(demand, x)`**: how much each level of each
+  element matters to meeting a demand, by how much likelier it is to be met
+  with the element one level better (Griffith's importance; for a link that
+  works or has failed, Birnbaum's). It says which loss of capacity to put
+  right first.
+- A repairable `MarkovComponent` can be a link or a node of a `Network`, down
+  in its failed states and restored by its own transitions.
 
 ### Changed
 
@@ -694,11 +785,40 @@ release between minors that only adds (0.19.1).
   methods refuse (a unit that may be dead on arrival under block replacement,
   say), simulated, their events counted in the runs' histories. It said
   "refused" there.
+- **Parts that may be dead on arrival** (a life with `f0`) are counted by the
+  windows (`counts_by_window`, `cost_by_window`, `cost_distribution`), the
+  forecasts (`failures_by_period`), what a task is worth (`task_value`) and a
+  part's `renewal_forecast` on fixed dates, which refused them. Each part put
+  in, at the start, at a failure or by the plan, comes after those that do
+  not work, `f0 / (1 - f0)` of them on average.
+- The values over time of units replaced at an age, discounted costs and NPVs,
+  a `MarkovComponent`'s simulated life and the long-run values of warm standby
+  pairs are worked out faster, and are the same.
 - `RepairableRBD.availability(demand=)` refuses a `DemandSchedule` by name:
   what is delivered against one is `delivery`'s to say.
+- `spares_front` and `spares_allocation` take about a quarter of the time
+  they did, with the same results.
+- A `Network`'s element that is given no capacity, but whose model has levels
+  of its own (a `DegradingNode`, a `MarkovComponent` with a `capacity`, a
+  diagram with capacities), carries what its model says; it was taken to
+  carry any amount. `capacity={link: inf}` gives it no limit.
 
 ### Fixed
 
+- A unit already in service (a state's age) whose covariates change
+  continuously on the diagram's clock (a surpyval `CovariatePath` as its
+  `"covariates"`) can be simulated: it stopped with "The path starts at 0: it
+  has no value before it".
+- **A part's value for ever on a duty that runs unevenly**
+  (`failures_by_period` and `task_value` with `for_ever=True` and a
+  discount) took the running past the forecast at its average pace. A part
+  failing once in 2,000 running hours at $100 on a roster of 28 days on and
+  28 off, at 19% a year, was worth 636.40 where 634.09 is right. Each failure
+  is now discounted from when the plan's own runs bring it, and the plan is
+  followed for a whole number of its own cycles (28 years are not one of a
+  56-day roster, which was 0.16% off at 1% a year). `npv_precision_for_ever`
+  is far smaller for it, and a warning says where a plan's cycles do not come
+  round together and that may matter by more than 0.1%.
 - A `JointNode` warns where the marker acts too strongly for surpyval's
   prediction to be within 0.1%, and says from which age: with an accelerated
   model of shape 3, an effect of 3 and a spread of 0.5 between units, the
@@ -873,10 +993,7 @@ release between minors that only adds (0.19.1).
   dead on arrival was left out, and so was every part after it; and a part new
   at the start was taken to work, though not on the side without the task.
   With `Weibull.from_params([1500, 2.5], f0=0.3)`, inspected monthly over a
-  year at 12 hours a day, it said 2.55 failures where there are 3.68. Such a
-  life is now refused, as the counts and costs over windows refuse it, and the
-  error says what to do: give the life of the parts that work, each of which
-  comes after `f0 / (1 - f0)` that do not, on average.
+  year at 12 hours a day, it said 2.55 failures where there are 3.68.
 - `counts_by_window`, `cost_by_window` and `cost_distribution` refused some
   mixtures as lives that fail at age 0, where the weights add up to just under
   1 as floats (0.7, 0.2 and 0.1).
@@ -948,8 +1065,8 @@ release between minors that only adds (0.19.1).
   and 0 at 1 hour). They now add up each event's own density times its
   Birnbaum importance, exactly; at 0
   they are the density there (0 or infinite for a Weibull life, by its shape)
-  and not its average over the first step. With common-cause groups, or an
-  event that is a non-parametric fit, they are differences as before.
+  and not its average over the first step. With an event that is a
+  non-parametric fit they are differences as before.
 - `FaultTree.birnbaum_importance` keeps its precision where the top event is
   all but certain, as a diagram's does.
 - `FaultTree.barlow_proschan_importance` was `nan`, without a word, with an
@@ -972,13 +1089,6 @@ release between minors that only adds (0.19.1).
   were refused as if they had to share one, and so were a shock's rates above
   1. Each member's life is now drawn on its own, and a shock's rate within
   its range.
-- The exact end of a life that is itself a diagram (a part of it lasting
-  exactly so long) is found at its own time, and not within some roundings of
-  it: `RepairableRBD.expected_failures` to a window that ends exactly then
-  counted the failure as in the window. And the failure of an event that is
-  not repaired, at an exact time beside repaired events, has no rate in
-  `failure_frequency`, as a repaired event's has none (`expected_failures`
-  counts it).
 - `FaultTree.criticality_importance(kind="success")`, `improvement_potential`
   and `parameter_sensitivity` where the top event is all but certain, and
   `birnbaum_importance` there with common-cause groups: an event's importance
@@ -1429,7 +1539,8 @@ release between minors that only adds (0.19.1).
   whole number: inspected every 0.7, 0.0 at the third inspection for the
   right 0.958, and 0.96 at the fourth for 0.0093. So it was at the date of a
   test for hidden failures: tested every 0.7 and renewed in no time, 0.0294
-  at `3 * 0.7` for 0, with a later time asked for too.
+  at `3 * 0.7` for 0, with a later time asked for too; and of a group with
+  shared causes, whose tests of a fixed length were as wrong at their ends.
 - **The chance of being down in the hours after a planned replacement was
   off**, by up to 0.7% on a period, at given times, on condition or by level,
   and by much more at the second and later replacements at an age, which the
@@ -1527,11 +1638,6 @@ release between minors that only adds (0.19.1).
   hazard of 0.0642 an hour was given as 0 where 2e-13 of them were.
 - `RepeatedNode` and the diagrams that hold one keep the digits of a small
   reliability of copies in parallel: it was one less a number near 1.
-- `FaultTree.mean` and `Network.mean` with a non-parametric fit of few
-  failures were off by a few in 100,000: a Kaplan-Meier fit of ten failures,
-  one a day from day 1 to 10, in series with an Exponential(0.2) gave
-  3.04719, and the area under it is 3.04730. A piece of the integral now
-  starts at each failure in the data.
 - `qf` of a life with no median, B-lives far below one unit of time, and the
   mean life left at an age far past a steep life's end.
 - **Missions from a diagram with `Shocks`.** A phase that does not need a
@@ -1540,17 +1646,20 @@ release between minors that only adds (0.19.1).
   the case tested). A phase can no longer guarantee a member of the
   diagram's `Shocks` group, as it cannot one of the mission's own groups:
   the shocks struck it all the same.
-- `system_failure_frequency` was infinite, with no warning, for a unit tested
-  for hidden failures whose Weibull life of shape below 1 has an offset, or
-  whose tests are staggered, and up to 1.7% low where its repairs take time.
-- `failure_frequency` and `vesely_rate` at an instant where failure rates
-  start infinite give the limit just after it (two units side by side of a
-  Weibull life of shape 0.5 start at a finite rate), where they gave 0; and
-  `nan` where it cannot be told.
+- **How often a system with units tested for hidden failures fails in the
+  long run** (`system_failure_frequency`, the mean time between failures and
+  the mean up time, a safety function's PFH) was wrong for a unit whose
+  failure rate has no bound where its life starts (a Weibull or a gamma shape
+  below 1): 1.8% too low for one of 1,000 h, shape 0.5 and an offset of 100
+  h, tested every 500 h; 0.9% for a gamma of shape 0.111; and without bound
+  for one of shape 0.4 and an offset of 68.5 h tested every 50 h. It is taken
+  against the unit's own failures now, and is right to a millionth.
+- `failure_frequency` of a fault tree and a network at an instant where
+  failure rates start infinite gives the limit just after it, where it gave 0
+  (two units side by side of a Weibull life of shape 0.5 start at a finite
+  rate), and `nan` where it cannot be told.
 - `importances_given_state` gave a criticality of 0 to a part whose chance of
   failing is about 1e-14.
-- `barlow_proschan_importance` could run for ever, where rounding made an
-  element's failures over an instant less than nothing.
 - **A seed gave other lifetimes in another process.** `FaultTree.random(seed=)`
   and what is simulated from it drew the events' lives in an order that
   changes from one process to the next. They are drawn in the tree's own order
@@ -1558,15 +1667,14 @@ release between minors that only adds (0.19.1).
 - **`allocate_redundancy` with limited repair crews** gave copies a crew each
   where the diagram as given has no more jobs than crews: a second and a third
   pump that share one crew were counted as if they never waited. Copies wait
-  wherever they can outnumber the crews. And copies of nodes (or trains) that
-  adjoin feed each other's, as the nodes themselves do.
+  wherever they can outnumber the crews, and `parameter_sensitivity`'s "one
+  more standby unit" is `nan`, with a warning, where it may wait for one. And
+  copies of nodes (or trains) that adjoin feed each other's, as the nodes
+  themselves do.
 - **`task_value` and `failures_by_period`, period by period.** The failures of
   an inspected or a serviced part by a period's end were read off a line, so a
   period had some of the next one's (up to three times a small first month, 1%
   elsewhere, and its `expected_npv` up to 6%), though the totals were right.
-- **What a task costs for ever, on dates that are not quite a year apart**
-  (`task_value(for_ever=True)`): a service on the first Monday of each quarter
-  was taken as 4.014 services a year, 0.33% too dear.
 - A task on a recurrence rule done at a clock time (`OnRule(rule,
   at="08:00")`, `CalendarContext.rule_times(rule, "08:00")`) no longer
   raises a `ValueError` when the calendar ends earlier than that on one of
@@ -1593,6 +1701,21 @@ release between minors that only adds (0.19.1).
   1e-12 keeps its digits.
 - `sf` and `ff` of a hot standby arrangement take times in rows and columns,
   as every other life's do.
+- **Each period's present value** (`expected_npv` of `failures_by_period`,
+  and `task_value`'s with a discount) is worked out to `npv_tolerance` of
+  itself. The work stopped once the whole forecast's was that close, which
+  left the late years of a long one, worth little of the whole, further out;
+  and where a policy's replacements fall at known times, the check of how
+  close it was could be satisfied by chance. Thirty years of a $900
+  replacement every 7,000 hours at 20% a year: 2056 is worth $4.119, not
+  $4.092 (0.65% too little), and the whole $5,716.34, not $5,716.15. It
+  takes less time, as the times the cost jumps at are now known. A diagram's
+  `expected_cost(t, discount_rate=)` at several `t` is worked out the same
+  way, and moves by about 1e-9 of itself.
+- `Network.availability` and the simulated first failure of a network with a
+  link whose life is a `DegradingNode` refused, as though asked what the
+  network delivers: they are of the connection, which asks only whether the
+  link works.
 
 ## [0.22] - 2026-12-23
 

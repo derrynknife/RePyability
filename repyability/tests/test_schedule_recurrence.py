@@ -813,3 +813,13 @@ def test_inputs_are_checked(make, error, match):
 def test_a_period_cannot_end_before_it_starts():
     with pytest.raises(ValueError, match="before it starts"):
         Recurrence.weekly("Mon").dates("2026-12-31", "2026-10-11")
+
+
+def test_given_dates_out_of_season_are_not_written():
+    # Nor was one given in June left out of a season of January.
+    winter = {"months": [1]}
+    given = Recurrence.on(["2027-01-10", "2027-06-10"], season=winter)
+    text = given.to_rrule()
+    assert text == "DTSTART:20270110T000000\nRDATE:20270110T000000"
+    given = Recurrence.on(["2027-06-10"], season=winter)
+    assert _read_rrule(given.to_rrule(), "2027-01-01", "2027-12-31") == ()
