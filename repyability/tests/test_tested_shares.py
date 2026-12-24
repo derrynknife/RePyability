@@ -224,16 +224,22 @@ def three(life, repair, test, find):
 
 
 @pytest.mark.parametrize("dead", [0.0, 0.25])
-@pytest.mark.parametrize("back, find", [(95.0, 1.0), (130.0, 0.6)])
+@pytest.mark.parametrize(
+    "back, find", [(95.0, 1.0), (130.0, 0.6), (None, 1.0)]
+)
 def test_units_back_at_one_time_in_the_long_run(back, find, dead):
     """The long run's events against a late window's: units put in at one
     exact time, and with a test and a repair as long as the interval, just as
-    the next test falls."""
+    the next test falls; and by repairs that vary."""
     exact = surv.ExactEventTime.from_params
+    repair = surv.LogNormal.from_params([3.5, 0.8])
+    if back is not None:
+        repair = exact([back])
     shares = {"f0": dead} if dead else {}
     life = surv.Weibull.from_params([150.0, 1.7], **shares)
-    rbd = three(life, exact([back]), exact([5.0]), find)
-    late, later = (rbd.expected_events(n * T) for n in (60, 63))
+    rbd = three(life, repair, exact([5.0]), find)
+    settled = 21 if back is None else 60
+    late, later = (rbd.expected_events(n * T) for n in (settled, settled + 3))
     failures = later.system_failures - late.system_failures
     assert rbd.system_failure_frequency() * 3 * T == pytest.approx(
         failures, rel=1e-6

@@ -283,7 +283,9 @@ def test_a_part_s_routes_follow_its_life_and_costs():
         "cost_by_window",
         "counts_by_window",
     }
-    assert refused("standby") == on_one_life
+    # (The windows' counts take an arrangement's life, worked out.)
+    windows = {"cost_distribution", "cost_by_window", "counts_by_window"}
+    assert refused("standby") == on_one_life - windows
     assert refused("an estimate") == on_one_life | {
         "failures",
         "mean_availability",
@@ -293,11 +295,7 @@ def test_a_part_s_routes_follow_its_life_and_costs():
     assert refused("standby, only simulated") == set(PART_CALLS) - {
         "next_event"
     }
-    assert refused("replaced over a time") == {
-        "cost_distribution",
-        "cost_by_window",
-        "counts_by_window",
-    }
+    assert refused("replaced over a time") == windows
     assert set(PART_CALLS) - refused("no costs") == {
         "failures",
         "avg_replacement_time",
