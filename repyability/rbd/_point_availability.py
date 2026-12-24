@@ -138,6 +138,9 @@ import copy
 import heapq
 import math
 import weakref
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 from functools import cached_property, partial
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
@@ -544,6 +547,89 @@ def _sf_moments(
     return np.array(rows)
 
 
+class _OnGrids:
+    """A function of time that a curve asks again and again for its values at
+    a grid's points and its integrals over the cells: how likely a model's
+    time is to be over by then, or not (``of(model, x)``). It keeps those it
+    has worked out (of the integrals ``powers``, see ``_sf_moments``), by the
+    grid's step, and works out only those further on that a longer grid
+    has."""
+
+    def __init__(self, of: Callable, model, powers: int = 1):
+        self.of, self.model, self.powers = of, model, powers
+        self._points: Dict[float, np.ndarray] = {}
+        self._cells: Dict[float, np.ndarray] = {}
+
+    def __call__(self, x) -> np.ndarray:
+        return self.of(self.model, x)
+
+    def at(self, t: np.ndarray) -> np.ndarray:
+        """Its values at the points ``t`` of a grid from 0."""
+        step = float(t[1] - t[0])
+        known = self._points.get(step, np.empty(0))
+        if len(known) < len(t):
+            known = np.append(known, self(t[len(known) :]))  # noqa: E203
+            self._points[step] = known
+        return known[: len(t)]
+
+    def moments(self, t: np.ndarray, splits) -> np.ndarray:
+        """``_sf_moments`` over the grid's cells, each from its start."""
+        step = float(t[1] - t[0])
+        known = self._cells.get(step, np.empty((self.powers, 0)))
+        have = known.shape[1]
+        if have < len(t) - 1:
+            on = t[have:]
+            more = _sf_moments(self, on, on[:-1], step, splits, self.powers)
+            self._cells[step] = known = np.append(known, more, axis=1)
+        return known[:, : len(t) - 1]
+
+    @cached_property
+    def ended(self) -> "_OnGrids":
+        """One less it: of a survival function, the CDF."""
+        return _OnGrids(lambda model, x: 1.0 - self.of(model, x), self.model)
+
+
+#: The times of models whose integrals are kept from one curve to the next,
+#: within ``keeping_times``; and how many, the last used.
+_TIMES: ContextVar[Optional[OrderedDict]] = ContextVar("times", default=None)
+_MOST_TIMES = 8
+
+
+@contextmanager
+def keeping_times():
+    """Within it, curves of the same models (the very objects) share their
+    integrals (``on_grids``): a lever moved of a unit's life leaves its
+    repair as it was."""
+    token = _TIMES.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _TIMES.reset(token)
+
+
+def on_grids(of: Callable, model, powers: int = 1) -> _OnGrids:
+    """``of(model, x)`` as a function of ``x`` that keeps its integrals over
+    grids' cells."""
+    times = _TIMES.get()
+    if times is None:
+        return _OnGrids(of, model, powers)
+    key = of, id(model)
+    if key not in times:
+        times[key] = _OnGrids(of, model, powers)
+    times.move_to_end(key)
+    while len(times) > _MOST_TIMES:
+        times.popitem(last=False)
+    return times[key]
+
+
+def _grid_moments(f: Callable, t: np.ndarray, splits, powers: int):
+    """``_sf_moments`` of ``f`` over the cells of the grid ``t`` from 0, each
+    from its own start: as kept, where ``f`` keeps them."""
+    if isinstance(f, _OnGrids):
+        return f.moments(t, splits)[:powers]
+    return _sf_moments(f, t, t[:-1], t[1] - t[0], splits, powers)
+
+
 def _lag_kernels(moments: np.ndarray) -> np.ndarray:
     """The integrals over each cell of time of a unit of down periods
     started on the grid (see ``GridCurve._cell_downtime``), from
@@ -601,8 +687,8 @@ def _cells(cdf: Callable, t: np.ndarray, splits):
     """A (sub-)distribution with cumulative distribution function ``cdf``
     on the grid: its atom at 0, each cell's mass, and where in the cell
     (from 0 to 1) the cell's mean falls."""
-    F = cdf(t)
-    integral = _cell_integrals(cdf, t, splits)
+    F = cdf.at(t) if isinstance(cdf, _OnGrids) else cdf(t)
+    integral = _grid_moments(cdf, t, splits, 1)[0]
     mass = np.diff(F)
     # E[X - t[k-1]; X in (t[k-1], t[k]]], by parts: from the cell's start,
     # so that its rounding is of the step, not of the time.
@@ -655,6 +741,8 @@ def _without(cdf: Callable, jumps: list) -> Callable:
 
 def _ended(sf: Callable) -> Callable:
     """The CDF of a time with survival function ``sf``."""
+    if isinstance(sf, _OnGrids):
+        return sf.ended
     return lambda s: 1.0 - sf(s)
 
 
@@ -752,7 +840,7 @@ def _survival_weights(sf: Callable, t: np.ndarray, splits):
     """
     h = t[1] - t[0]
     # Its integrals over each cell, and weighted by the position in it.
-    whole, rising = _sf_moments(sf, t, t[:-1], h, splits, powers=2)
+    whole, rising = _grid_moments(sf, t, splits, 2)
     flat = whole / h
     slope = (0.5 * whole - rising) / h
     hat = np.zeros(len(t))
@@ -4148,9 +4236,7 @@ class GridCurve:
         total = np.zeros(n - 1)
         for term in self.terms:
             if id(term.sf) not in kernels:
-                moments = _sf_moments(
-                    term.sf, edges, edges[:-1], h, term.splits
-                )
+                moments = _grid_moments(term.sf, edges, term.splits, 3)
                 kernels[id(term.sf)] = _lag_kernels(
                     np.concatenate([np.zeros((3, 1)), moments], axis=1)
                 )
