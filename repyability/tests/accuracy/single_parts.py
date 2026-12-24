@@ -440,18 +440,19 @@ def failures_from_an_age(rng):
     limit = least_chance + (most - least_chance) * float(
         10 ** rng.uniform(-4, -0.01)
     )
-    if limit > 0:  # (Of an age that only those that never fail come to, 0.)
-        yield Answer(
-            said + "target_failure_probability",
-            lambda: fails_within(
-                life,
-                part.failures(
-                    age=age, target_failure_probability=limit
-                ).window,
-                age,
-            ),
-            limit,
+
+    def reached() -> float:
+        """The chance over the window it gives: anywhere from there to the
+        next number after, where a life may start to fail steeply."""
+        given = part.failures(age=age, target_failure_probability=limit)
+        window, after = given.window, np.spacing(age + given.window)
+        low, high = (
+            fails_within(life, w, age) for w in (window, window + after)
         )
+        return float(np.clip(limit, low, high))
+
+    if limit > 0:  # (Of an age that only those that never fail come to, 0.)
+        yield Answer(said + "target_failure_probability", reached, limit)
     at_once = 0.0 if age else life.dead / (1 - life.dead)
     # (Sooner or later a unit that never fails is in, and costs no more.)
     in_all = most / life.never if life.never else math.inf
