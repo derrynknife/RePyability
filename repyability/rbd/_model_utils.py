@@ -308,11 +308,12 @@ def has_density(model) -> bool:
 
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
-    limited-failure-population model; for a life made of others (a standby
-    arrangement, a degrading part), some of which may never end, the
-    probability that it never fails; for a Bayesian fit's posterior
-    predictive, or a model taken by its functions (see
-    ``life_functions``), the share its survival function levels off at;
+    limited-failure-population model, to the power of its hazard ratio;
+    for a life made of others (a standby arrangement, a degrading part),
+    some of which may never end, the probability that it never fails; for
+    a Bayesian fit's posterior predictive, or a model taken by its
+    functions (see ``life_functions``), the share its survival function
+    levels off at;
     0 for any other."""
     if distribution_name(model) is None:
         own = getattr(model, "never_fails", None)
@@ -327,7 +328,7 @@ def never_fails(model) -> float:
     p = lfp_p(model)
     if p is None:
         return 0.0
-    return max(0.0, 1.0 - float(p))
+    return max(0.0, 1.0 - float(p)) ** hazard_ratio(model)
 
 
 def always_works(model) -> bool:

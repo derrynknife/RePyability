@@ -135,6 +135,42 @@ def a_repaired_unit(rng):
     )
 
 
+@drawn(SUMS + ", and a sum over the tests")
+def a_tested_unit(rng):
+    """One whose failures only tests show, repaired in a fixed time."""
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    model, life = before_zero(rng, mean)
+    lives = lasts(life)
+    every = mean * float(rng.uniform(0.05, 1.0))
+    mend = every * float(rng.uniform(0.0, 0.9))
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": model,
+                "repairability": surv.ExactEventTime.from_params([mend]),
+                "inspection": {"interval": every},
+            }
+        },
+    )
+    # From one test that finds it failed to the next: put in ``mend`` after
+    # the one, it is found by the first past its life.
+    last = float(life.law.isf(1e-15))
+    passed = lives(every * np.arange(1, int(last / every) + 3) - mend).sum()
+    cycle = every * (1.0 + float(passed))
+    yield Answer(
+        "RepairableRBD.mean_unavailability",
+        rbd.mean_unavailability,
+        1.0 - life.mean / cycle,
+    )
+    t = every * np.sort(rng.uniform(0.0, 1.0, 4))
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        life.at_once + (1.0 - life.at_once) * life.law.cdf(t),
+    )
+
+
 @drawn(SUMS)
 def parts_and_their_systems(rng):
     """A pair in a diagram, a network, a fault tree and a mission, and a
