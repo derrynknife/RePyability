@@ -927,6 +927,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A part already past its replacement age**, in `failures_by_period` with
+  `every=`: it is replaced as the forecast starts, and its next replacement,
+  due just as a run stops, is counted in that period. A part 44 h old, replaced
+  every 40 h on weekday shifts of 8 h, is replaced twice in the first week and
+  once in each after it; 0.22 gave once in the first too.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.
