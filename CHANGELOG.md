@@ -927,6 +927,10 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A unit that may be dead on arrival, none of whose live ones can fail
+  before the last time asked for**, has its small chances of being down to
+  their digits: with 36% dead and repairs of 3.3 h on average, one of 1.5e-9
+  was 0.35% too large.
 - **`point_unavailability` close to a replacement age** warns where the few
   units that have failed twice by then are not followed closely enough: for
   units that wear sharply, after their second and later ages, and for those
