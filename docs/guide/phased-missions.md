@@ -266,7 +266,9 @@ longer = flight.with_levers({(None, "phase.cruise.duration"): 12.0})
 
 `analysis_routes()` reports each analysis as exact or numerical, or
 refused when the mission's diagram (for `fussell_vesely`, the cut sets'
-too) would pass `MAX_NODES`, and `reliability_interval` as simulated.
+too) would pass a million nodes. `reliability_interval` is simulated, and so
+are the [ranges](#how-sure-the-answer-is) that draw uncertain lives (each draw
+is worked out as the mission's own value is).
 
 ## Common-cause groups
 
@@ -371,14 +373,14 @@ generators are back in time.
 - **Exact** where every life has a constant failure rate in every phase
   and every repair time is exponential: a Markov chain over the blocks'
   states (running or failed), carried through the phases, the states a
-  phase's diagram is down in absorbing, up to
-  `repyability.rbd._mission_chain.MAX_STATES` states in a phase. The
+  phase's diagram is down in absorbing, up to 20,000 states in a phase. The
   importance measures hold a block in that chain (working throughout, or
   failed from the start and never repaired), and `failure_drivers`,
   `reliability_over_time`, `expected_mission_time`, `summary`, the
   levers (a repair model's as `repairability.<name>`) and saving take
-  the repairs. Fussell-Vesely, Barlow-Proschan and the cut sets refuse,
-  as for a mission with a block on standby.
+  the repairs. The Fussell-Vesely, Barlow-Proschan and structural
+  importance and the cut sets refuse, as for a mission with a block on
+  standby.
 - **Simulated** otherwise (wear-out lives, repairs of any other shape):
   each repaired block's lives and repairs drawn as it fails and comes
   back. `analysis_routes()` says which.
@@ -537,8 +539,8 @@ standby it still idles until called on), and failed, it is failed from
 the start; the parameter sensitivities are slopes of the chain's
 reliability. Simulated, they refuse (pointing to `failure_drivers`,
 which plays the missions again with each block never failing). The cut
-sets, Fussell-Vesely and Barlow-Proschan importance refuse a mission with
-a block on standby either way, a spare's failure mattering only once it
+sets and the Fussell-Vesely, Barlow-Proschan and structural importance refuse
+a mission with a block on standby either way, a spare's failure mattering only once it
 is called on, and `analysis_routes()` says which analysis is which, and
 why.
 
@@ -940,7 +942,8 @@ shares["a", "b"], shares["b", "a"]    # (0.663, 0.337)   the failures, the repai
 A variance halves with twice the record, so twice the failures would take
 away a third of the reliability's, and twice the repairs a sixth. The life a
 [phase gives a block of its own](#a-different-life-in-one-phase) is an input
-too, named `(block, phase)`.
+too, named `(block, phase)`; `uncertainty_importance` takes a mission with one
+by `method="sobol"` alone, and says so.
 
 Each draw is worked out exactly, so a mission whose values are simulated (a
 wear-out life with blocks on standby or repaired) refuses these: draw the
