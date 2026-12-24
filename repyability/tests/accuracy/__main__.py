@@ -61,27 +61,29 @@ def checked(problems, seeds, jobs=1):
 
 
 def table(found) -> str:
-    """The worst of each result, as the documentation shows it."""
-    worst: dict = {}
+    """The worst of each result, as the documentation shows it: of those
+    given with nothing said, which the standard is for."""
+    checks: dict = {}
     for _, _, check in found:
         key = check.answer.method, check.simulated
-        row = worst.setdefault(key, {"checks": 0, "refused": 0, "off": 0.0})
-        row["checks"] += 1
-        row["refused"] += bool(check.refused)
-        row["off"] = max(row["off"], check.off)
+        checks.setdefault(key, []).append(check)
     lines = [
-        "| Result | Checks | Refused | Worst error |",
-        "| --- | ---: | ---: | ---: |",
+        "| Result | Checks | Refused | Warned | Worst error |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ]
-    for (method, simulated), row in sorted(worst.items()):
-        off = (
-            f"{row['off']:.1f} standard errors"
-            if simulated
-            else _percent(row["off"])
-        )
+    for (method, simulated), those in sorted(checks.items()):
+        refused = [c for c in those if c.refused]
+        warned = [c for c in those if c.warned and not c.refused]
+        given = [c.off for c in those if not (c.refused or c.warned)]
+        off = ""
+        if given and simulated:
+            off = f"{max(given):.1f} standard errors"
+        elif given:
+            off = _percent(max(given))
         lines.append(
             f"| `{method}`{' (simulated)' if simulated else ''} "
-            f"| {row['checks']:,} | {row['refused'] or ''} | {off} |"
+            f"| {len(those):,} | {len(refused) or ''} | {len(warned) or ''} "
+            f"| {off} |"
         )
     return "\n".join(lines)
 
