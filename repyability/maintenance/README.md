@@ -1539,7 +1539,7 @@ answers back into dates is Reliafy's too.)
   - Example 2, a monthly stop every 30 days, no other day: the same
     as UC-13's `Calendar([Opportunity("m", 1, period=30)],
     anytime=None)`: **0.0034635 a day** ($1.27 a year), replace at a stop
-    once **479.1 days** old. Averaged (one kind, equal gaps): 0.0034628,
+    once **478.3 days** old. Averaged (one kind, equal gaps): 0.0034628,
     within 0.02% (see *Learned*).
   - UC-13's quarterly (91 days, 3) and annual (364 days, 1) shuts at a
     failure price of 20, laid from 16 November 2026: route 1,
@@ -1561,8 +1561,8 @@ answers back into dates is Reliafy's too.)
     (the quarterly shut falls 84 to 98 days apart, the annual 364 or 371).
     Averaged long run: **$1.90 a year** after the window (the recurring
     shuts' own figure); in the window replace at the turnaround of 3
-    March 2027 if older than 1,544 h and at that of 9 September 2028 if
-    older than 798.5 h; after it at the annual shut if older than 1,949
+    March 2027 if older than 1,533 h and at that of 9 September 2028 if
+    older than 794.4 h; after it at the annual shut if older than 1,949
     h; the part in service next at the turnaround of 3 March 2027, 4,332
     h old; $3.31 expected to 9 September 2028. To 16 November 2036 at 7%:
     $12.30, the turnaround of 3 March 2027 next, then the annual shuts,
@@ -1573,7 +1573,7 @@ answers back into dates is Reliafy's too.)
     2.2), failure 40,000, the service every 15,000 km or 6 months at 9,000,
     any other day 14,000, the odometer at 212,000 km): route 1 whatever
     the 6-month limit, which never bites at 37.5 days a service; replace
-    at a service once 89,000 km old, $26,113 a year; services on 18
+    at a service once 88,878 km old, $26,113 a year; services on 18
     December 2026, 25 January, 3 March, 10 April, 17 May 2027 (every 37.5
     days). At 50 km a day the 6-month limit always bites, and the
     services repeat every 9,131 km in the gearbox's clock: still route 1.
@@ -1740,7 +1740,7 @@ answers back into dates is Reliafy's too.)
   horizon's EAC a year 4.0275 at 10 years, 4.1521 at 20, 4.2100 at 50,
   4.21625 at 100, 4.2164614 at 200 and 4.2164617 at 307 (the ready
   horizon), against the exact 4.2164617 (gaps 4.5%, 1.5%, 0.15%, 5e-5,
-  6e-8, 3e-11); the threshold at the first stop 419.125 days from 50
+  6e-8, 3e-11); the threshold at the first stop 418.85 days from 50
   years on (410.4 at 10 years, where the end is a part's life away).
 - **Today:** the Weibull(1000 h, 2.5) bearing at `cp = 1`, `cu = 5`:
   493.0 h undiscounted; 493.2 h at 5% a year and 493.4 h at 10%, the
@@ -1769,7 +1769,7 @@ answers back into dates is Reliafy's too.)
   replacement's discounted choices against present values from the
   density; the `FutureWarning` with its ready horizon.
 - **Learned / open questions:** the exact EAC of the 28-day stop is
-  4.2165 a year, not the 4.202 once quoted; its threshold 419.1 days. A
+  4.2165 a year, not the 4.202 once quoted; its threshold 418.8 days. A
   site's horizon lays the shuts on a grid sized from the life alone, the
   exact route's on the shuts, so the two differ by about 1.5e-5 there.
   Not yet discounted: the repairable unit's overhaul, failure-limit and
