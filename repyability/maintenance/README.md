@@ -665,22 +665,25 @@ from now to the end of each quarter, as Reliafy would turn them.)
     cycles and *j* planned ones take the failure cycles' total plus *jT*
     whatever their order: the chance of *(i, j)* is a binomial count of
     orders times the chance that the failure cycles' total, shifted by
-    *jT*, ends before the window's end with the next cycle running past
-    it. The totals' distributions are convolutions of the failure cycle's,
-    worked out on a grid (exact cell increments, the trapezoidal rule in
-    the measure, error falling as the step squared), sized from the
-    lives' spread, never in absolute time. Run to failure is *T*
-    infinite.
+    *jT*, ends when it does and the part it puts in lasts to the window's
+    end, added up over when (`_window_cycles.py`). Every term is a chance,
+    so a small one keeps its digits and what cannot happen has none. The
+    totals are convolutions of the failure cycle, on a grid sized from the
+    lives' spread, never in absolute time: each cell's failures are shared
+    between its ends so as to keep their mean age, and the error falls as
+    the step squared. (Put at the cells' middles, the first failures of a
+    life with a shape below 1 came half a step late, and common counts were
+    out by up to 1%.) Run to failure is *T* infinite.
   - **Block replacement.** The planned replacements fall at fixed times,
     so their number is known, and between them the part runs to failure
     from new: the failures are a sum of independent counts, one for each
     stretch (the first from the part's age), and their distribution is the
     stretches' convolved. The times need not be evenly apart:
     `replace_at=` takes them (the schedule README's UC-105).
-  - **Precision.** Worked out again on a grid twice as coarse; the
-    largest change of any probability, plus the mass the counts leave
-    out, is reported as `precision` (1e-9 to 3e-6 for the bearing; about
-    three times the true error, which the exponential checks measure).
+  - **Precision.** The step is halved until each chance, by Richardson's
+    step from two grids, changes by no more than 1e-4 of itself (of 1e-11,
+    for one below it); the largest change, plus the mass the counts leave
+    out, is reported as `precision`.
   - **Simulated** (`method="simulate"`, seeded): the part's cycles drawn
     from its life, each count's share of the simulations.
 - **As built** (the bearing, 224 days old, the next shut in 21 days):

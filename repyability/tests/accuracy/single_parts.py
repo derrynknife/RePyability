@@ -1168,7 +1168,7 @@ def a_fleet_and_a_machine(rng):
         fails, planned = np.indices(found.shape)
         tables.append(found.ravel())
         amounts.append((costs[0] * planned + costs[1] * fails).ravel())
-    kept_in = [table > 1e-12 for table in tables]
+    kept_in = [table > 1e-20 for table in tables]
     chance = functools.reduce(
         np.multiply.outer, [t[k] for t, k in zip(tables, kept_in)]
     )
@@ -1186,6 +1186,8 @@ def a_fleet_and_a_machine(rng):
         said + "standard_deviation",
         lambda: machine().windows[1].standard_deviation,
         spread,
+        # (Of its square, as in ``compared``: a certain cost's is rounding.)
+        size=max(spread, math.sqrt(SEEN) * float(total.max())),
     )
     order = np.argsort(total, axis=None)
     cost, by = total.ravel()[order], np.cumsum(chance.ravel()[order])
