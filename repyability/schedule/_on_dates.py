@@ -31,6 +31,7 @@ from repyability.maintenance._serviced_counts import (
     expected_serviced,
     ran_through,
 )
+from repyability.non_repairable import _failing_chance
 
 from . import _discount
 from ._does import (
@@ -222,7 +223,7 @@ class Renewed:
             if self.dead and age == 0.0:
                 age = np.nextafter(0.0, 1.0)  # one known to work
             with np.errstate(divide="ignore"):  # (sure to fail)
-                return np.log1p(-self.part.failures(ran, age=age).probability)
+                return np.log1p(-_failing_chance(self.part, age, ran))
 
         put_in = np.asarray(done_by) + (self.age == 0.0)
         works = put_in * -np.log1p(self.dead)

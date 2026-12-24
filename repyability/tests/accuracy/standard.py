@@ -33,7 +33,9 @@ VERSION = 1
 TOLERANCE = 1e-3
 
 #: A right answer smaller than this (a probability of 1e-12) is held to
-#: this size's share instead of its own.
+#: this size's share instead of its own: a time or an amount of money smaller
+#: than this share of the whole it is a chance of (the window, the price), to
+#: that.
 SMALLEST = 1e-12
 
 #: A simulated result is within this many of its own standard errors.
@@ -92,13 +94,16 @@ class Answer:
     ``right`` is the right answer. ``size`` is what an amount made of parts
     that cancel (a net value) is measured by: the sum of its parts' sizes.
     ``standard_error`` is a simulated result's own, a function of what was
-    given where that holds it."""
+    given where that holds it. ``whole`` is what a time or an amount of money
+    is a chance of, the window's length or the price, which ``SMALLEST`` is a
+    share of; a probability or a count is one of 1."""
 
     result: str
     given: Any
     right: Any
     size: Optional[Any] = None
     standard_error: Optional[Any] = None
+    whole: float = 1.0
 
     @property
     def method(self) -> str:
@@ -158,7 +163,7 @@ class Check:
             size = np.asarray(self.standard_error, float)
         with np.errstate(invalid="ignore", divide="ignore"):
             apart = np.where(given == right, 0.0, np.abs(given - right))
-            off = apart / np.maximum(size, SMALLEST)
+            off = apart / np.maximum(size, SMALLEST * self.answer.whole)
         return float(np.where(np.isnan(off), np.inf, off).max(initial=0.0))
 
     @property

@@ -10,6 +10,7 @@ repair and a replacement take a fixed time or none.
 ``test_failing_soon.py`` holds it to a simulation written there.
 """
 
+import functools
 from dataclasses import dataclass
 from typing import Any
 
@@ -179,3 +180,33 @@ def replaced_at_an_age(rng):
         lambda: given(later).node_preventive["a"],
         np.array([unit.replaced(x) for x in later]),
     )
+
+
+@drawn(HOW)
+def down_by_an_age(rng):
+    """The chance of being down soon after an age, and anywhere between the
+    first and the second: where units often fail at once, it warns of the
+    first where it is not within the standard."""
+    age = float(rng.integers(500, 9000))
+    unit = FailingSoon(
+        shape=float(rng.uniform(0.2, 0.9)),
+        rate=float(10.0 ** rng.uniform(-2.5, 0.0)) / age,
+        age=age,
+        repair=float(10.0 ** rng.uniform(-4.0, -2.0)) * age,
+        dead=float(rng.choice([0.0, 0.0, rng.uniform(1e-3, 0.5)])),
+    )
+    given = unit.diagram().point_unavailability
+
+    def right(t):
+        return np.array(
+            [unit.failed(x) - unit.failed(x - unit.repair) for x in t]
+        )
+
+    soon = age + unit.repair * np.sort(rng.uniform(-1.0, 4.0, 6))
+    other = age * np.sort(rng.uniform(1.0, 1.95, 6))
+    for t in (soon, other):
+        yield Answer(
+            "RepairableRBD.point_unavailability",
+            functools.partial(given, t),
+            right(t),
+        )

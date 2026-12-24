@@ -5,35 +5,14 @@ From new, those of a component whose repairs and planned replacements take no
 time are its part's failures and replacements in a window, which
 ``maintenance._window_cost`` counts (``used_by``). The others are counted here.
 
-A component is replaced at each failure and each preventive replacement:
-at the end of each up time ``U``, the smaller of its life ``L`` and its
-replacement age ``T`` (``inf`` for none). It is then down for ``X``: a
-repair time after a failure, or a maintenance time after a preventive
-replacement. Then it is back in service as new. Its cycles ``V = U + X``
-are independent, so its ``n``-th replacement is at ``V_1 + ... + V_{n-1} +
-U_n``. The number by time ``t``, ``N(t)``, has ``P(N(t) >= n) =
-P(V^{*(n-1)} * U <= t)``.
-
-In the long run, a lead time ``tau`` from a random time holds ``s`` or more
-replacements if the ``s``-th from then falls within ``tau``. From an up
-time, the first comes at the end of what is left of it, ``w``, with density
-``(F(T) - F(w)) / E[V]`` for a failure and ``(1 - F(T)) / E[V]`` for a
-preventive replacement (``w < T``); the next ones follow its down time and
-then whole cycles. From a down time, with density ``P(X > r) / E[V]`` for
-the ``r`` left of it, they follow ``r`` and whole cycles. And a
-replacement finds the ``s`` before it within ``tau`` if ``X + V^{*(s-1)} +
-U <= tau``, which decides the fill rate of a stock of ``s`` replenished one
-for one.
-
-The distributions are put on a grid with the replacement age on it. Their atoms
-at 0 (dead on arrival, work in no time) and at the age are kept apart and
-exactly, so a sum of them that falls at the time counted to is left out in
-full: the count is over ``[0, t)``, as the simulation counts, and windows one
-after another add up. The rest is rounded to the grid twice, each value down to
-a grid point and up to the next. The mean of the two, from a grid point, is the
-probability half a step later to second order, and is read off half a step
-earlier than the time wanted. The grid is refined until the probabilities move
-less than ``TOLERANCE``.
+A component is replaced at each failure and each preventive replacement: at the
+end of each up time, the shorter of its life and its replacement age. It is
+then down, for a repair time after a failure or a maintenance time after a
+preventive replacement, and is back in service as new. So its cycles are
+independent, and its replacements are followed one after another
+(``_renewals``), from new and in a lead time in the long run: from a random
+time, and before a replacement, which decides the fill rate of a stock
+replenished one for one.
 
 A Markov component's spares (``Chain``, UC-212) are its chain's moves from
 a working state to a failed one, counted along the chain beside its state
@@ -46,17 +25,12 @@ those are counted together (``_on_dates``). From new each is alone:
 - **Under block replacement every ``T``** (``Block``), a unit up at a block
   time is replaced there, and one down then (being repaired or replaced)
   is not. So a new unit's next replacement is at its failure, if that comes
-  before the next block time, and at the block time otherwise. The
-  distribution of each replacement's time follows from the one before,
-  block interval by block interval, on the grid with the block times on it;
-  a repair or replacement still going on at a block time carries the next
-  unit's start past it, as it does in the simulation. A unit dead on arrival
-  fails at its start, on its own (#322), which the atoms follow.
-  An end on a block time is read just before it, where the replacements'
-  distributions start afresh: each rounding's own continuous part before
-  it (rounded up onto it, a value came before it; rounded down onto it,
-  after it), not the half-step reading, which would take in part of the
-  new unit's first step.
+  before the next block time, and at the block time otherwise. Each
+  replacement's time follows from the one before, block interval by block
+  interval (``_on_dates.from_new``); a repair or replacement still going on at
+  a block time carries the next unit's start past it, as it does in the
+  simulation. A unit dead on arrival fails at its start, on its own (#322).
+  An end on a block time is just before it.
 - **With hidden failures** (``Tested``), a unit is replaced at the test
   that finds it failed, however long the test and the repair then take, so
   the replacements fall on the tests, and their count is that of a
@@ -86,7 +60,6 @@ import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
-    Callable,
     Collection,
     Dict,
     Hashable,
@@ -99,11 +72,15 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _crews, _markov_chain
+from repyability.rbd import (
+    _crews,
+    _markov_chain,
+)
 from repyability.rbd import _montecarlo as montecarlo
-from repyability.rbd import _requirements, _tied_chain
+from repyability.rbd import _on_dates, _renewals, _requirements, _tied_chain
 from repyability.rbd._common import (
     _cdf,
+    _fixed_length,
     _fleet,
     _fractions,
     _horizon,
@@ -128,11 +105,11 @@ from repyability.rbd._on_dates import (
     Tested,
     at_tests,
     cycles,
-    in_a_lead_time,
     per_time,
     shares,
     takes_time,
 )
+from repyability.rbd._renewals import NEVER, Replacements
 from repyability.rbd.results import (
     SparesDemand,
     SparesStock,
@@ -142,38 +119,15 @@ from repyability.utils.checks import (
 )
 from repyability.utils.wrappers import outside_level
 
-#: How closely the counts' probabilities are computed.
-TOLERANCE = 1e-6
-#: The grid's first and largest number of steps up to the time.
-FIRST_STEPS, MAX_STEPS = 2**9, 2**16
-#: A count is followed until the probability of more falls below this.
+#: Poisson chances are given up to the last above this.
 _TAIL = 1e-12
-#: Gauss-Legendre nodes and weights for integrals over grid cells.
-_GAUSS = np.polynomial.legendre.leggauss(4)
-
-Cdf = Callable[[np.ndarray], np.ndarray]
-
-
-class Replacements(NamedTuple):
-    """What a component's replacements follow: the CDFs of its life, its
-    repair time and its maintenance time (None for maintenance in no time),
-    its replacement age (``inf`` for none), the mean length of its cycle,
-    ``E[V]`` (for the counts in the long run), and the ``component``
-    itself."""
-
-    life: Cdf
-    repair: Cdf
-    maintenance: Optional[Cdf]
-    age: float
-    mean_cycle: float
-    component: Any
 
 
 class Chain(NamedTuple):
     """What a ``MarkovComponent``'s failures follow, each taking a spare:
     the ``rates`` between its states and those of them that are failures
     (``failing``); its states' chances at the start of a count, by its kind
-    (see ``_count_tails``): its own start (``"new"``), the long run
+    (see ``_failures``): its own start (``"new"``), the long run
     (``"random"``), and as a failure leaves it (``"arrival"``: the failures
     being stationary from one of them, there are as many before it in a time
     as after it); its long-run failures per unit ``time``; and whether it
@@ -204,394 +158,6 @@ def _chain(component) -> Chain:
     )
 
 
-class _Dist:
-    """A distribution on the grid, rounded one way: its continuous part as
-    masses on the grid points, and its atoms (on grid points), exactly.
-    Its Fourier transforms, for the convolutions of ``_sum``, are kept
-    once taken (``spectrum``): one convolved with many (a cycle with
-    each count's sum so far) is transformed once. Its masses are not
-    changed once a transform is taken."""
-
-    __slots__ = ("rest", "atoms", "_spectra")
-
-    def __init__(self, rest: np.ndarray, atoms: np.ndarray):
-        self.rest = rest
-        self.atoms = atoms
-        self._spectra: Dict[Tuple[bool, int], np.ndarray] = {}
-
-    def __add__(self, other: "_Dist") -> "_Dist":
-        return _Dist(self.rest + other.rest, self.atoms + other.atoms)
-
-    def scaled(self, factor: float) -> "_Dist":
-        return _Dist(factor * self.rest, factor * self.atoms)
-
-    def spectrum(self, atoms: bool, size: int) -> np.ndarray:
-        """The real FFT of length ``size`` of its atoms, or of all its
-        masses, taken once."""
-        from scipy.fft import rfft
-
-        found = self._spectra.get((atoms, size))
-        if found is None:
-            values = self.atoms if atoms else self.rest + self.atoms
-            found = self._spectra[(atoms, size)] = rfft(values, size)
-        return found
-
-
-def _fft(a: _Dist, b: _Dist, atoms: bool) -> np.ndarray:
-    """The convolution of the masses of ``a`` and ``b`` (their atoms, or
-    all their masses), on the grid: by FFT, as ``scipy.signal.fftconvolve``
-    does it, with each distribution's transform taken once."""
-    from scipy.fft import irfft, next_fast_len
-
-    n = len(a.rest)
-    if atoms:
-        empty = not (a.atoms.any() and b.atoms.any())
-    else:
-        empty = not (
-            (a.rest.any() or a.atoms.any()) and (b.rest.any() or b.atoms.any())
-        )
-    if empty:
-        return np.zeros(n)
-    size = next_fast_len(2 * n - 1, True)
-    product = a.spectrum(atoms, size) * b.spectrum(atoms, size)
-    return np.maximum(irfft(product, size)[:n], 0.0)
-
-
-def _sum(a: _Dist, b: _Dist) -> _Dist:
-    """The distribution of the sum of two independent ones: its atoms are
-    sums of atoms, the rest continuous."""
-    total = _fft(a, b, False)
-    atoms = _fft(a, b, True)
-    return _Dist(np.maximum(total - atoms, 0.0), atoms)
-
-
-class _Grid:
-    """Grid points ``0, step, 2 step, ...`` past ``end``, with ``age`` (if
-    finite and within reach) on one of them."""
-
-    def __init__(self, end: float, age: float, steps: int):
-        step = end / steps
-        if math.isfinite(age) and age <= end:
-            step = age / max(1, round(age / step))
-        self.step = step
-        self.end = end
-        self.size = int(math.floor(end / step + 1e-9)) + 3
-        self.points = step * np.arange(self.size)
-
-    def index(self, x: float) -> Optional[int]:
-        """The grid point at ``x``, or None if it is past the grid."""
-        at = int(round(x / self.step))
-        return at if at < self.size else None
-
-    def unit(self) -> _Dist:
-        """The distribution of 0."""
-        return _Dist(np.zeros(self.size), np.eye(1, self.size, 0).ravel())
-
-    def from_cdf(self, cdf: Cdf, up: bool, below: float = math.inf) -> _Dist:
-        """A distribution with CDF ``cdf``, its mass at 0 an atom and the
-        rest rounded (up or down) cell by cell, up to ``below`` (the rest
-        is left out)."""
-        edges = np.append(self.points, self.points[-1] + self.step)
-        values = np.clip(np.asarray(cdf(edges), dtype=float), 0.0, 1.0)
-        values = np.maximum.accumulate(values)
-        cells = np.diff(values)
-        cells[edges[1:] > below * (1.0 + 1e-12)] = 0.0
-        rest = np.zeros(self.size)
-        if up:
-            rest[1:] = cells[:-1]
-        else:
-            rest[:] = cells
-        atoms = np.zeros(self.size)
-        atoms[0] = values[0]
-        return _Dist(rest, atoms)
-
-    def from_density(self, density: Callable, up: bool) -> _Dist:
-        """A continuous distribution (or part of one) with density
-        ``density``, rounded (up or down) cell by cell."""
-        nodes, weights = _GAUSS
-        half = 0.5 * self.step
-        x = self.points[:, None] + half * (nodes[None, :] + 1.0)
-        values = np.asarray(density(x.ravel()), dtype=float).reshape(x.shape)
-        cells = half * (values @ weights)
-        rest = np.zeros(self.size)
-        if up:
-            rest[1:] = cells[:-1]
-        else:
-            rest[:] = cells
-        return _Dist(rest, np.zeros(self.size))
-
-    def at_most(self, up: _Dist, down: _Dist, left: bool = False) -> float:
-        """``P(X < end)`` from ``X`` rounded up and down: its atoms before
-        the end (one at the end itself falls after it, as in the
-        simulation; the mean of the two roundings', which differ where an
-        atom's mass depends on what was rounded, as at a block time), and
-        the mean of its roundings' continuous parts, which from a grid
-        point is the probability half a step later, read half a step
-        before the end. ``left``, for an end on a block time, where the
-        distribution starts afresh: the continuous parts before it, each
-        rounding's own (rounded up onto the end, a value came before it;
-        rounded down onto it, after it)."""
-        reach = int(math.ceil(self.end / self.step * (1.0 - 1e-12) - 1e-9))
-        atoms = 0.5 * float(up.atoms[:reach].sum() + down.atoms[:reach].sum())
-        if left:
-            rest = 0.5 * float(
-                up.rest[: reach + 1].sum() + down.rest[:reach].sum()
-            )
-            return min(atoms + rest, 1.0)
-        cumulative = 0.5 * (np.cumsum(up.rest) + np.cumsum(down.rest))
-        position = self.end / self.step - 0.5
-        if position < 0.0:
-            rest = 0.0
-        else:
-            low = int(math.floor(position))
-            share = position - low
-            rest = (1.0 - share) * cumulative[low] + share * cumulative[
-                low + 1
-            ]
-        return min(atoms + rest, 1.0)
-
-
-class _Pieces(NamedTuple):
-    """A component's distributions on a grid, rounded one way: its up time,
-    ending in a failure or a preventive replacement, the down time after
-    each, a whole cycle, and the down time after a replacement at random."""
-
-    fail: _Dist
-    pm: _Dist
-    repair: _Dist
-    maintenance: _Dist
-    up_time: _Dist
-    cycle: _Dist
-    down_time: _Dist
-
-
-def _pieces(model: Replacements, grid: _Grid, up: bool) -> _Pieces:
-    """``model``'s distributions on ``grid``, rounded up or down."""
-    age = model.age
-    survive = 0.0
-    pm = _Dist(np.zeros(grid.size), np.zeros(grid.size))
-    if math.isfinite(age):
-        survive = 1.0 - float(model.life(np.array([age]))[0])
-        at = grid.index(age)
-        if at is not None:
-            pm.atoms[at] = max(survive, 0.0)
-    fail = grid.from_cdf(model.life, up, below=age)
-    repair = grid.from_cdf(model.repair, up)
-    maintenance = (
-        grid.from_cdf(model.maintenance, up)
-        if model.maintenance is not None
-        else grid.unit()
-    )
-    cycle = _sum(fail, repair) + _sum(pm, maintenance)
-    down = repair.scaled(1.0 - survive) + maintenance.scaled(survive)
-    return _Pieces(fail, pm, repair, maintenance, fail + pm, cycle, down)
-
-
-def _random_start(
-    model: Replacements, grid: _Grid, up: bool
-) -> Tuple[_Dist, _Dist, _Dist]:
-    """From a random time in the long run: the time left of an up time
-    ending in a failure, and in a preventive replacement, and of a down
-    time (densities, over ``E[V]``; see the module docstring)."""
-    life, age, mean = model.life, model.age, model.mean_cycle
-    top = float(life(np.array([age]))[0]) if math.isfinite(age) else 1.0
-
-    def before(x):
-        return (x < age).astype(float)
-
-    fail = grid.from_density(
-        lambda x: before(x) * (top - np.clip(life(x), 0.0, top)) / mean, up
-    )
-    pm = grid.from_density(lambda x: before(x) * (1.0 - top) / mean, up)
-
-    def left(x):
-        out = top * (1.0 - np.clip(model.repair(x), 0.0, 1.0))
-        if model.maintenance is not None:
-            out = out + (1.0 - top) * (
-                1.0 - np.clip(model.maintenance(x), 0.0, 1.0)
-            )
-        return out / mean
-
-    return fail, pm, grid.from_density(left, up)
-
-
-def _tails(grid: _Grid, pairs, cycles) -> List[float]:
-    """``P(first * V^{*(s-1)} <= end)`` for ``s = 1, 2, ...`` until it is
-    below ``_TAIL``: ``pairs`` the first distribution rounded (up, down),
-    ``cycles`` the cycle's."""
-    tails: List[float] = []
-    up, down = pairs
-    while len(tails) < MAX_COUNT:
-        tail = grid.at_most(up, down)
-        tails.append(tail)
-        if tail < _TAIL:
-            return tails
-        up, down = _sum(up, cycles[0]), _sum(down, cycles[1])
-    raise NotImplementedError(TOO_MANY)
-
-
-def _count_tails(
-    model: Replacements, end: float, kind: str, steps: int
-) -> np.ndarray:
-    """``P(N >= s)``, ``s = 1, 2, ...``, on a grid of about ``steps`` steps
-    up to ``end``: for ``kind`` ``"new"`` (from new, by ``end``),
-    ``"random"`` (in a lead time ``end`` from a random time in the long
-    run) or ``"arrival"`` (in the lead time before a replacement)."""
-    grid = _Grid(end, model.age, steps)
-    pieces = [_pieces(model, grid, up) for up in (True, False)]
-    cycles = (pieces[0].cycle, pieces[1].cycle)
-    if kind == "new":
-        return np.array(
-            _tails(grid, (pieces[0].up_time, pieces[1].up_time), cycles)
-        )
-    if kind == "arrival":
-        firsts = tuple(_sum(p.down_time, p.up_time) for p in pieces)
-        return np.array(_tails(grid, firsts, cycles))
-    starts = [_random_start(model, grid, up) for up in (True, False)]
-    ones, afters = [], []
-    for (fail, pm, left), p in zip(starts, pieces):
-        ones.append(fail + pm + _sum(left, p.up_time))
-        after = (
-            _sum(fail, p.repair)
-            + _sum(pm, p.maintenance)
-            + _sum(left, p.cycle)
-        )
-        afters.append(_sum(after, p.up_time))
-    first = grid.at_most(ones[0], ones[1])
-    return np.array([first] + _tails(grid, tuple(afters), cycles))
-
-
-def _block_step(
-    start: _Dist,
-    before: np.ndarray,
-    life: _Dist,
-    period: Optional[int],
-    up: bool,
-) -> Tuple[_Dist, _Dist]:
-    """From the distribution of a new unit's start (on the grid), that of
-    its replacement: at its failure, if that comes before the next block
-    time (every ``period`` grid steps), and otherwise at that block time
-    (an atom there). Rounded up, a failure on the block time itself came
-    before it; rounded down, after it. ``before`` holds units put into
-    service on a block time but just before it (rounded up onto it), which
-    are replaced there unless dead on arrival, a failure just before it
-    too (rounded up onto it). The failures that are atoms are those at
-    the instant of a start that is one: of units dead on arrival put in
-    at a block time, after its replacement (#322)."""
-    size = len(start.rest)
-    failed = _Dist(np.zeros(size), np.zeros(size))
-    blocks = np.zeros(size)
-    if period is None or period >= size:
-        return _sum(start, life), _Dist(np.zeros(size), blocks)
-    width = period + 1
-    cut = _Dist(life.rest[:width], life.atoms[:width])
-    dead = float(life.atoms[0])
-    for lo in range(0, size, period):
-        hi = lo + period
-        if hi < size and before[hi]:
-            failed.rest[hi] += before[hi] * dead
-            blocks[hi] += before[hi] * (1.0 - dead)
-        rest, atoms = start.rest[lo:hi], start.atoms[lo:hi]
-        if not (rest.any() or atoms.any()):
-            continue
-        part = _Dist(np.zeros(width), np.zeros(width))
-        part.rest[: len(rest)] = rest
-        part.atoms[: len(atoms)] = atoms
-        out = _sum(part, cut)
-        keep = width if up else width - 1
-        stop = min(lo + keep, size)
-        failed.rest[lo:stop] += out.rest[: stop - lo]
-        failed.atoms[lo:stop] += out.atoms[: stop - lo]
-        survive = float(rest.sum() + atoms.sum()) - float(
-            out.rest[: stop - lo].sum() + out.atoms[: stop - lo].sum()
-        )
-        if hi < size:
-            blocks[hi] += max(survive, 0.0)
-    return failed, _Dist(np.zeros(size), blocks)
-
-
-def _block_starts(
-    failed: _Dist,
-    blocks: _Dist,
-    repair: _Dist,
-    maintenance: _Dist,
-    period: Optional[int],
-    up: bool,
-) -> Tuple[_Dist, np.ndarray]:
-    """The next units' starts: after each failure's repair and each block
-    replacement's. Rounded up, a start on a block time is before it (its
-    true time is at most the grid's), unless it is the unit put in there
-    by that block's replacement in no time (or, split, in under a step),
-    or by the repair in no time (or in under a step) of a failure at the
-    block time itself, the atoms (a unit dead on arrival after that
-    block's replacement, #322): those are kept apart, as atoms."""
-    start = _sum(failed, repair) + _sum(blocks, maintenance)
-    size = len(start.rest)
-    before = np.zeros(size)
-    if not up or period is None or period >= size:
-        return start, before
-    on = np.arange(period, size, period)
-    total = start.rest[on] + start.atoms[on]
-    after = failed.atoms[on] * float(
-        repair.atoms[0] + repair.rest[0]
-    ) + blocks.atoms[on] * float(maintenance.atoms[0] + maintenance.rest[0])
-    before[on] = np.maximum(total - after, 0.0)
-    start.rest[on] = 0.0
-    start.atoms[on] = np.minimum(after, total)
-    return start, before
-
-
-def _block_runs(model: Block, end: float, steps: int):
-    """The distributions of a component's replacement times under block
-    replacement, from new, one after another: ``(grid, up, down, tail)``,
-    rounded up and down on a grid of about ``steps`` steps up to ``end``
-    with the block times on it, and ``tail`` the chance of each before
-    ``end`` (see the module docstring), until it is below ``_TAIL``."""
-    grid = _Grid(end, model.interval, steps)
-    period = grid.index(model.interval)
-    # An end on a block time is read before it, where the replacements'
-    # distributions start afresh.
-    left = end >= model.interval and (
-        abs(end / model.interval - round(end / model.interval)) < 1e-9
-    )
-    pieces = []
-    for up in (True, False):
-        life = grid.from_cdf(model.life.cdf, up)
-        repair = grid.from_cdf(model.repair.cdf, up)
-        maintenance = (
-            grid.from_cdf(model.maintenance.cdf, up)
-            if model.maintenance is not None
-            else grid.unit()
-        )
-        pieces.append((life, repair, maintenance, up))
-    starts = [(grid.unit(), np.zeros(grid.size)) for _ in range(2)]
-    for _ in range(MAX_COUNT):
-        steps_out = [
-            _block_step(start, before, life, period, up)
-            for (start, before), (life, _, _, up) in zip(starts, pieces)
-        ]
-        up_time = steps_out[0][0] + steps_out[0][1]
-        down_time = steps_out[1][0] + steps_out[1][1]
-        tail = grid.at_most(up_time, down_time, left)
-        yield grid, up_time, down_time, tail
-        if tail < _TAIL:
-            return
-        starts = [
-            _block_starts(failed, blocks, repair, maintenance, period, up)
-            for (failed, blocks), (_, repair, maintenance, up) in zip(
-                steps_out, pieces
-            )
-        ]
-    raise NotImplementedError(TOO_MANY)
-
-
-def _block_tails(model: Block, end: float, steps: int) -> np.ndarray:
-    """``P(N >= s)``, ``s = 1, 2, ...``, for a component under block
-    replacement, from new, by ``end``, on a grid of about ``steps`` steps
-    with the block times on it (see the module docstring)."""
-    return np.array([tail for *_, tail in _block_runs(model, end, steps)])
-
-
 def rate(model) -> float:
     """A component's replacements per unit time in the long run: one over
     its mean cycle (for a ``Tested`` one, its mean cycle in tests times
@@ -608,7 +174,7 @@ def rate(model) -> float:
     if isinstance(model, Block):
         if takes_time(model):
             return per_time(model)
-        counts = count(model, model.interval, "new")
+        counts = count(model, model.interval)
         failures = float(np.arange(len(counts)) @ counts)
         return (failures + 1.0) / model.interval
     return 1.0 / model.mean_cycle
@@ -626,13 +192,10 @@ def _found_by(model: Tested, end: float) -> np.ndarray:
     return chances(at_tests(first, cycle, places))
 
 
-def count(model, end: float, kind: str) -> np.ndarray:
-    """The distribution of a component's replacements (see
-    ``_count_tails`` for ``kind``): their probabilities for ``0, 1, 2,
-    ...``, from grids refined until they agree to ``TOLERANCE`` (a
-    ``Tested`` exactly, with no grid, and so a ``Chain``; a ``Block`` or
-    ``Tested`` in a lead time by ``_on_dates.in_a_lead_time``; and from new,
-    with work in no time, as a part's in a window).
+def count(model, end: float) -> np.ndarray:
+    """The chances of 0, 1, 2, ... replacements by ``end`` of a component new
+    at 0. Those of one whose work takes no time are its part's in a window
+    (``used_by``).
 
     Raises
     ------
@@ -642,19 +205,10 @@ def count(model, end: float, kind: str) -> np.ndarray:
     if end <= 0.0:
         return np.ones(1)
     if isinstance(model, Chain):
-        found = _markov_chain.counts(
-            model.rates, model.failing, model.begins[kind], end, MAX_COUNT
-        )
-        if found is None:
-            raise NotImplementedError(TOO_MANY)
-        return found
-    if isinstance(model, (Block, Tested)) and kind != "new":
-        on_order, at_demand, _ = in_a_lead_time([model], 1, end)
-        return on_order if kind == "random" else at_demand
+        return _failures(model, "new", end)
     if isinstance(model, Tested):
         return _found_by(model, end)
-
-    if kind == "new" and not takes_time(model):
+    if not takes_time(model) and model.life is not NEVER:
         from repyability.maintenance._window_cost import used_by
 
         age = isinstance(model, Replacements)
@@ -665,32 +219,30 @@ def count(model, end: float, kind: str) -> np.ndarray:
             return _poisson(constant[0] * end)
         every = model.age if age else model.interval
         return used_by(model.component, every, age, end)
-
-    def tails_on(steps: int) -> np.ndarray:
-        if isinstance(model, Block):
-            return _block_tails(model, end, steps)
-        return _count_tails(model, end, kind, steps)
-
-    steps = FIRST_STEPS
-    previous = tails = tails_on(steps)
-    change = np.zeros(len(tails))
-    while steps < MAX_STEPS:
-        steps *= 2
-        previous, tails = tails, tails_on(steps)
-        size = max(len(previous), len(tails))
-        change = np.pad(tails, (0, size - len(tails))) - np.pad(
-            previous, (0, size - len(previous))
+    if isinstance(model, Block):
+        if model.interval < end:
+            return _on_dates.from_new(model, end)
+        # No date falls before the end: it is replaced as it fails alone.
+        model = Replacements(
+            model.life,
+            model.repair,
+            None,
+            math.inf,
+            math.nan,
+            model.component,
         )
-        # The error falls as the step squared: a quarter of what it was, so
-        # about a third of the change.
-        if np.abs(change).max(initial=0.0) <= 3.0 * TOLERANCE:
-            break
-    # And so a third of the change on: a small chance has a larger share of
-    # the error, and would keep it. (Not of a chance on one grid alone.)
-    both = min(len(previous), len(tails))
-    tails[:both] += change[:both] / 3.0
-    tails = np.minimum.accumulate(np.clip(tails, 0.0, 1.0))
-    return -np.diff(np.concatenate(([1.0], tails, [0.0])))
+    return _renewals.from_new(model, end)
+
+
+def _failures(model: Chain, begins: str, end: float) -> np.ndarray:
+    """The chances of 0, 1, 2, ... failures of a ``Chain`` in a time, from one
+    of its beginnings."""
+    found = _markov_chain.counts(
+        model.rates, model.failing, model.begins[begins], end, MAX_COUNT
+    )
+    if found is None:
+        raise NotImplementedError(TOO_MANY)
+    return found
 
 
 #: What the spares counts say when a component can wait for a repair crew.
@@ -1026,14 +578,15 @@ def _replacements(rbd, node, long_run: bool = False):
     mean_cycle = up + down
     if long_run and not (0.0 < mean_cycle < math.inf):
         raise _no_long_run(node)
-    return Replacements(
-        _cdf(life),
-        _cdf(repair),
-        None if maintenance is None else _cdf(maintenance),
-        age,
-        mean_cycle,
-        component,
-    )
+    lasts, work = time_of(life), time_of(repair)
+    kept = None if maintenance is None else time_of(maintenance)
+    length = _fixed_length(life)
+    if length is not None and length <= age:
+        # A life that is always as long is an age that every unit is replaced
+        # at, and is on the grid: so one that ends just as the time counted to
+        # does is outside it.
+        age, lasts, kept = length, NEVER, work
+    return Replacements(lasts, work, kept, age, mean_cycle, component)
 
 
 def _tested_replacements(rbd, node, simulate: str, long_run: bool) -> "Tested":
@@ -1155,9 +708,7 @@ def spares_demand(
                 rbd.components[node], *_SPARES_CREWS
             )
             models[(node, c)] = _replacements(rbd.components[node], c)
-        each = {
-            node: count(model, end, "new") for node, model in models.items()
-        }
+        each = {node: count(model, end) for node, model in models.items()}
         counts = {node: each[node] for node in chosen}
         pooled = {
             part: _summed(each[m] for m in members)
@@ -1454,20 +1005,25 @@ def _on_order(
 
     The units are independent, but for those on the same dates, which are
     taken together (``_on_dates``). So a demand finds what its own unit has on
-    order as it asks (``"arrival"``), and what the others have at a random
-    time; and it is each unit's by its share of the long-run rates."""
+    order as it asks, and what the others have at a random time; and it is
+    each unit's by its share of the long-run rates."""
+    if tau <= 0.0:  # an order is in as it is placed
+        return np.ones(1), np.ones(1), False
     dated: Dict[tuple, list] = {}
     for model in models:
         dated.setdefault(_dates(model) or (len(dated),), []).append(model)
     parts = []
     for dates, alike in dated.items():
-        if len(dates) == 1:
-            random, arrival = (
-                count(alike[0], tau, kind) for kind in ("random", "arrival")
-            )
-            parts.append((random, arrival, rate(alike[0]), fleet))
+        if len(dates) > 1:
+            parts.append((*_on_dates.in_a_lead_time(alike, fleet, tau), 1))
+            continue
+        (model,) = alike
+        if isinstance(model, Chain):
+            random = _failures(model, "random", tau)
+            arrival = _failures(model, "arrival", tau)
         else:
-            parts.append((*in_a_lead_time(alike, fleet, tau), 1))
+            random, arrival = _renewals.in_a_lead_time(model, tau)
+        parts.append((random, arrival, rate(model), fleet))
     on_order = [_fleet(random, copies) for random, _, _, copies in parts]
     each = [per_time * copies for _, _, per_time, copies in parts]
     at_demand = np.zeros(1)

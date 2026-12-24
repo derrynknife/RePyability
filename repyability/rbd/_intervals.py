@@ -24,6 +24,7 @@ from typing import (
 
 import numpy as np
 from scipy.optimize import minimize
+from scipy.special import gammaincc
 
 from repyability.rbd import _crews, _discounted_long_run, _requirements
 from repyability.rbd._block_replacement import _Duration
@@ -1346,8 +1347,10 @@ def _searched_replacements(
     def acts(node):
         """A cycle ends at a replacement with the chance of reaching its
         age, and lasts no longer than that and the repair or the
-        replacement."""
-        if node in rbd._imperfect:
+        replacement; repaired minimally until then, with every repair there
+        may be on the way."""
+        imperfect = rbd._imperfect.get(node)
+        if imperfect and _requirements._minimal_cycle_blocker(rbd, node):
             return None
         part, per_given = rbd.components[node], _per_given(rbd, node)
         lasting = _mean_time(rbd._preventive[node].duration)
@@ -1355,8 +1358,16 @@ def _searched_replacements(
 
         def at_least(interval: float) -> Tuple[float, float, float]:
             age = interval / per_given
-            reaching = float(np.ravel(part.reliability_function(age))[0])
-            return age + off, reaching / (age + off), 0.0
+            if imperfect:
+                n = imperfect.replace_after or math.inf
+                h = float(np.ravel(part.reliability.Hf(np.array([age])))[0])
+                reaching = float(gammaincc(n, h)) if n < math.inf else 1.0
+                repair = _mean_time(part.time_to_replace)
+                lasts = age + (min(h, n) * repair if repair else 0.0)
+            else:
+                reaching = float(np.ravel(part.reliability_function(age))[0])
+                lasts = age
+            return lasts + off, reaching / (lasts + off), 0.0
 
         return "preventive", lasting, at_least
 

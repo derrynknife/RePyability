@@ -69,7 +69,9 @@ from typing import (
 import numpy as np
 import surpyval as surv
 
-from ._point_availability import chain_due, last_test
+from repyability.utils.vectors import ROUNDED, just_after
+
+from ._point_availability import chain_due, last_test, nearest
 from ._two_times import two_times
 
 #: The most states a group's chain may have.
@@ -1818,6 +1820,12 @@ class OverTime:
         left = getattr(self._chain, "left_pieces", {})
         once += [knots for knots, _ in left.values()]
         every = np.concatenate([every, *once])
+        dates = np.array(sorted(self.tests(just_after(stop))))
+        if dates.size:
+            # A test is on its member's own date (see ``_Calendar``).
+            date = dates[nearest(dates, every)]
+            same = np.isclose(every, date, rtol=ROUNDED, atol=0.0)
+            every = np.where(same, date, every)
         return np.concatenate(
             [[start], every[(every >= start) & (every <= stop)]]
         )

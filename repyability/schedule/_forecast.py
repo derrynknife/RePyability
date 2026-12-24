@@ -27,9 +27,19 @@ from __future__ import annotations
 
 import math
 import warnings
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -204,13 +214,14 @@ def warn_rough(
 
 def _policy_costs(
     part, plan, age: float, planned: np.ndarray, ends: np.ndarray
-) -> Tuple[Callable[[np.ndarray], np.ndarray], float]:
+) -> Tuple[Callable[[np.ndarray], np.ndarray], float, ContextManager]:
     """What a part of ``age``, on a policy's ``plan``, is expected to cost in
     each stretch of its time that ends at given times, but for those dead on
     arrival at the start; and how far that by one of ``ends`` may be out.
     ``planned`` are the plan's ``planned_times``. The costs' means alone, and
     not their distributions (``cost_by_window``), as a present value asks for
-    them over hundreds of stretches at once."""
+    them over hundreds of stretches at once; and within what they are asked
+    for, so that a curve they are read from is worked out once."""
     from repyability import NodeState
     from repyability.maintenance import AgePolicy, UnitPlan
     from repyability.maintenance._window_cost import AGE, BLOCK
@@ -230,7 +241,7 @@ def _policy_costs(
             failed, due = by.node_failures["unit"], by.node_preventive["unit"]
             return np.diff(part.cu * failed + part.cp * due, prepend=0.0)
 
-        return of_unit, 0.0
+        return of_unit, 0.0, unit._sharing_curves()
     if plan.policy == BLOCK:
         renewed = Renewed(part, age, planned)
         first = plan.every - float(plan.since or 0.0)
@@ -242,14 +253,15 @@ def _policy_costs(
             due = np.diff(by, prepend=0)
             return part.cu * renewed.in_each(times) + each * due
 
-        return costs, part.cu * renewed.error(float(ends[-1]))
+        error = part.cu * renewed.error(float(ends[-1]))
+        return costs, error, nullcontext()
 
     def by_rule(times: np.ndarray) -> np.ndarray:
         return part.cost_by_window(
             times, age=age, calendar=plan.calendar, levels=RANGE_LEVELS
         ).mean
 
-    return by_rule, 0.0
+    return by_rule, 0.0, nullcontext()
 
 
 def _failed_by(part, plan, age: float, ends: np.ndarray) -> np.ndarray:
@@ -1112,6 +1124,7 @@ def failures_by_period(
             # failures' (failures' exact counts, which cost_by_window's
             # distributions only repeat, at many times the work).
             cost_error, jumps = 0.0, np.array([])
+            one_curve: ContextManager = nullcontext()
             costs: Callable[[np.ndarray], np.ndarray]
             if dated is not None:
                 # The failures accrue as the part runs; the task's
@@ -1123,7 +1136,7 @@ def failures_by_period(
 
             elif timed is not None:
                 jumps = planned_times(timed, total_end)
-                costs, cost_error = _policy_costs(
+                costs, cost_error, one_curve = _policy_costs(
                     part, timed, working, jumps, edges[asked]
                 )
 
@@ -1137,31 +1150,33 @@ def failures_by_period(
                 # far that can be from the true count is in the precision.
                 cost_error = part.cu * part._failures_error(total_end, age)
 
-            expected_npv, npv, npv_precision = _accrued_npv(
-                usage,
-                seconds,
-                unit,
-                discount,
-                npv_tolerance,
-                costs,
-                notes,
-                cost_error,
-                counted,
-                jumps,
-                np.array([]) if dated is None else dated._bends(),
-            )
             at_start = (
                 dead if dated is None else dated.dead_at_start(part, age)
             )
-            if timed is not None:
-                own = np.array(cost, float)
-                own[0] -= part.cu * at_start
-                moves, accrues = np.diff(edges, prepend=0.0) > 0.0, np.zeros(n)
-                accrues[moves] = costs(edges[moves])
-                expected_npv = _as_they_cost(
-                    own, accrues, expected_npv, seconds, discount
+            with one_curve:
+                expected_npv, npv, npv_precision = _accrued_npv(
+                    usage,
+                    seconds,
+                    unit,
+                    discount,
+                    npv_tolerance,
+                    costs,
+                    notes,
+                    cost_error,
+                    counted,
+                    jumps,
+                    np.array([]) if dated is None else dated._bends(),
                 )
-                npv = float(expected_npv.sum())
+                if timed is not None:
+                    own = np.array(cost, float)
+                    own[0] -= part.cu * at_start
+                    moves = np.diff(edges, prepend=0.0) > 0.0
+                    accrues = np.zeros(n)
+                    accrues[moves] = costs(edges[moves])
+                    expected_npv = _as_they_cost(
+                        own, accrues, expected_npv, seconds, discount
+                    )
+                    npv = float(expected_npv.sum())
             expected_npv[0] += part.cu * at_start
             npv += part.cu * at_start
             if dated is not None:

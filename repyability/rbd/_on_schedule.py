@@ -371,13 +371,18 @@ def apart(times: np.ndarray, end: float) -> np.ndarray:
 
 
 def sampled(
-    function: Callable, edges: np.ndarray, least: float, size: float
+    function: Callable,
+    edges: np.ndarray,
+    least: float,
+    size: float,
+    whole: float = np.inf,
 ) -> list:
     """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
     times ever closer to them, and then at the thirds of what is between any
     two of those that the cubic does not follow it between (see ``_CLOSE``),
-    unless that is ``least`` or less, or all but the times' own rounding."""
+    unless that is ``least`` or less, or all but the times' own rounding. Of
+    a share of a ``whole``, what is left of it is followed as closely."""
     from scipy.interpolate import PchipInterpolator
 
     def wide(times: np.ndarray) -> np.ndarray:
@@ -398,7 +403,8 @@ def sampled(
             thirds += times[at, None]
             found = function(thirds.ravel())
             read = PchipInterpolator(times, values)(thirds.ravel())
-            close = _CLOSE * np.abs(found) + _LAST_DIGITS * size
+            close = np.minimum(np.abs(found), np.abs(whole - found))
+            close = _CLOSE * close + _LAST_DIGITS * size
             after = np.repeat(at + 1, 2)
             times = np.insert(times, after, thirds.ravel())
             values = np.insert(values, after, found)

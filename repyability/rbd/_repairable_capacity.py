@@ -439,6 +439,7 @@ def point_capacity(
             broken_nodes,
             _curves._states(rbd, state, forced),
         )
+        ends = _windows.at_instants(capacity.curves, ends)
         levels, rows = capacity.rows(ends)
     elif rbd._crews_couple():
         levels, chain = _crew_capacity(
@@ -452,7 +453,7 @@ def point_capacity(
         curves, system = _groups_capacity(
             rbd, horizon, working_nodes, broken_nodes, state
         )
-        ends = _windows.at_instants(curves.values(), ends)
+        ends = _windows.at_instants([*curves.values(), system.curve], ends)
         levels, rows = _groups_capacity_rows(
             rbd, curves, system, ends, working_nodes, broken_nodes
         )

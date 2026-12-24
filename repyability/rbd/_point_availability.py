@@ -1423,6 +1423,7 @@ def unit_curve(
     ``_kept_in_service``).
     """
     from ._dead_on_arrival import live_alone
+    from ._near_an_age import ages
     from ._sure_again import again_soon
 
     unit = up_cdf, up_splits, repair_sf, repair_splits
@@ -1480,6 +1481,14 @@ def unit_curve(
     curve = followed(step, n)
     curve.until_live = live[1]["until_live"] if live is not None else None
     arguments["successors"] = False
+    if age is not None and switch is None and not (alone or as_given):
+        curve.ages = ages(
+            up_cdf,
+            age,
+            age if first is None or first.due is None else first.due,
+            (maintenance_sf, maintenance_splits),
+            (repair_sf, repair_splits) if live is None else live[0][2:],
+        )
     # The down times whose units are put into service soon after 0: its
     # repairs, and what is left of the one it starts in.
     downs = [repair_scale(repair_sf, repair_splits)]
@@ -3904,6 +3913,9 @@ class GridCurve:
         #: The curve on a finer grid, from ``start`` to its end.
         self.early: Optional["GridCurve"] = None
         self.start = 0.0
+        #: What it does close to its replacement ages, where it is followed
+        #: less closely (``_near_an_age.Ages``; None: it has none).
+        self.ages: Any = None
 
     @property
     def later(self) -> Later:
@@ -6361,9 +6373,23 @@ class StartedBlockCurve:
                 max(start, self.length) - self.shift,
                 stop - self.shift,
             )
-            parts.append(later + self.shift)
+            parts.append(self._dated(later))
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop)]
+
+    def _dated(self, later: np.ndarray) -> np.ndarray:
+        """When the times ``later`` on the tail's clock are: a block time, or
+        one by which what begins then is over (if that takes a time that is
+        known), on the date that ``_since`` has it at."""
+        times = later + self.shift
+        if not isinstance(self.tail, BlockCurve):
+            return times
+        blocks = self.length, self.tail.interval
+        for takes in (0.0, self.tail.replace.fixed or 0.0):
+            own, at = _nearest_block(later - takes, *blocks)
+            due = np.isclose(later, own + takes, rtol=ROUNDED, atol=0.0)
+            times = np.where(due, at + takes, times)
+        return times
 
     def grids(self) -> list:
         head = [

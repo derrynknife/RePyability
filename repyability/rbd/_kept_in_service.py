@@ -88,6 +88,7 @@ class _Late(NamedTuple):
             np.array([0.0, last]),
             1e-12 * last,
             1.0,
+            whole=chance,
         )
         return [PutIn(chance, self.time, tabulated(y, left / left[0]))]
 
@@ -352,8 +353,9 @@ class Successors:
             return unit, first, None
         top = min(float(np.max(self.repair[1])), end)
         edges = apart(self._exactly, top)
-        dead = Tables.of(sampled(self.repair[0], edges, 1e-12 * top, 1.0))
-        return unit, first, dead
+        repair_sf = self.repair[0]
+        dead = sampled(repair_sf, edges, 1e-12 * top, 1.0, whole=1.0)
+        return unit, first, Tables.of(dead)
 
     def _own(self, n: int) -> Any:
         """The ``Own`` of those put in after the ``n``-th maintenance; None

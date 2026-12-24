@@ -11,11 +11,13 @@ takes three quarters of the error away, and a third of that change again most
 of what is left (``refined``).
 """
 
-from typing import Callable, NamedTuple, Optional, Tuple
+import math
+from functools import partial
+from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from repyability.rbd._common import _cdf
+from repyability.rbd._common import _cdf, _sf_values
 from repyability.rbd._point_availability import _cells, _lattice, knots
 
 #: Next to no chance: replacements are followed one after another until that
@@ -36,13 +38,18 @@ SEEN = 1e-11
 
 class Time(NamedTuple):
     """A duration: its CDF, for arrays of times, and quantiles of it to split
-    a grid's cells at."""
+    a grid's cells at; and its survival function, where it has its own."""
 
     cdf: Callable[[np.ndarray], np.ndarray]
     knots: np.ndarray
+    sf: Optional[Callable[[np.ndarray], np.ndarray]] = None
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
         return self.cdf(x)
+
+    def over(self, x: np.ndarray) -> np.ndarray:
+        """The chances that it is more than each of ``x``."""
+        return 1.0 - self.cdf(x) if self.sf is None else self.sf(x)
 
     def cells(
         self, points: np.ndarray
@@ -60,19 +67,30 @@ class Time(NamedTuple):
 
 def time_of(model) -> Time:
     """The duration that ``model`` is a distribution of."""
-    return Time(_cdf(model), knots(model))
+    return Time(_cdf(model), knots(model), partial(_sf_values, model.sf))
 
 
 def moved(rows: np.ndarray, by: np.ndarray) -> np.ndarray:
     """What falls in each step (the last axis of ``rows``) moved on ``by`` 0,
     1, 2, ... steps, each by its chance. What goes past the last step is left
     out."""
+    return moving(by[: rows.shape[-1]])(rows)
+
+
+def moving(by: np.ndarray) -> Callable[[np.ndarray], np.ndarray]:
+    """What ``moved`` makes of rows as long as ``by``, for one after another:
+    each of its own rows moves them on."""
     from scipy import fft
 
-    n = rows.shape[-1]
+    n = by.shape[-1]
     size = fft.next_fast_len(2 * n - 1, real=True)
-    both = fft.rfft(rows, size, axis=-1) * fft.rfft(by[:n], size)
-    return fft.irfft(both, size, axis=-1)[..., :n]
+    wave = fft.rfft(by, size, axis=-1)
+
+    def move(rows: np.ndarray) -> np.ndarray:
+        both = fft.rfft(rows, size, axis=-1) * wave
+        return fft.irfft(both, size, axis=-1)[..., :n]
+
+    return move
 
 
 def chances(tails: np.ndarray) -> np.ndarray:
@@ -98,6 +116,21 @@ def fitting(least: int, time: float, every: float) -> int:
     tries = np.unique(np.ceil(tries)).astype(int)
     x = np.array([in_steps(time, every, steps) for steps in tries])
     return int(tries[np.argmin(np.round(np.abs(x - np.round(x)), 9))])
+
+
+def between(x: float, m: int) -> List[Tuple[int, float]]:
+    """The whole numbers of steps that a lead time of ``x`` steps is read
+    from, and the weight of each: itself; or the nearest three between the
+    whole numbers of intervals (``m`` steps) either side of it, by the parabola
+    through them."""
+    if x == int(x):
+        return [(int(x), 1.0)]
+    side = int(x) // m * m
+    first = min(max(round(x) - 1, side), side + m - 2)
+    at = (first, first + 1, first + 2)
+    return [
+        (a, math.prod((x - b) / (a - b) for b in at if b != a)) for a in at
+    ]
 
 
 def refined(
