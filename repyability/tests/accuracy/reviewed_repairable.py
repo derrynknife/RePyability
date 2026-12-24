@@ -8,6 +8,7 @@ Each right answer is a closed form, a renewal function by its own series,
 or the chain of every state (``chain.Chain``) with its rules written out
 here; none comes from the package."""
 
+import copy
 import dataclasses
 import functools
 import itertools
@@ -38,6 +39,7 @@ from repyability.tests.accuracy.engines import loops
 from repyability.tests.accuracy.parts import (
     Alone,
     Crewed,
+    Degrading,
     Diagram,
     Group,
     Inside,
@@ -56,6 +58,7 @@ from repyability.tests.accuracy.system_results import (
     followed,
     long_run,
     rates_of_change,
+    whose_failures,
 )
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
@@ -3460,3 +3463,90 @@ def on_hours_that_change(rng):
         lambda: rbd.expected_events(t).node_failures["a"],
         at.count(("a", "failures")),
     )
+
+
+def of_each_kind_together(rng):
+    """Systems whose units depend on each other, one of each kind: few repair
+    crews, beside a system of its own; a common cause, revealed or found by
+    tests; and spares."""
+    while True:
+        found = shared.with_a_system_inside(rng)
+        if found.options and not found.state:
+            break
+    yield "crews and a system", found
+    while True:
+        found = shared.with_common_causes(rng, 3)
+        if "repair_crews" not in found.options and not found.state:
+            break
+    yield "a common cause", found
+    found, _, _ = shared.tested_with_common_causes(rng)
+    yield "a common cause and tests", found
+    yield "spares", shared.with_spares(rng)
+
+
+@drawn(HOW + "; each change is whose failure or repair it is")
+def whose_changes_when_together(rng):
+    """How fast each kind's availability is changing, and by whose failures
+    and repairs; and whose failures fail it."""
+    for kind, diagram in of_each_kind_together(rng):
+        until = 3 * (diagram.period or round(1000 / diagram.step))
+        kept = [t for t, _ in diagram.schedule(until)]
+        times = np.setdiff1d(rng.integers(1, until, 4), kept)
+        for answer in rates_of_change(diagram, times):
+            # (Who has what part in a jump is for units apart.)
+            if "jumps" not in answer.result:
+                yield dataclasses.replace(
+                    answer, result=f"{answer.result}, {kind}"
+                )
+        if not diagram.steady and "tests" not in kind:
+            yield from whose_failures(diagram, times)
+
+
+@drawn(HOW)
+def stages_of_one_found_down(rng):
+    """How much a unit carries that wears through stages, called on now
+    with a chance that it does not start, or down for some time already."""
+    mean = float(rng.uniform(200, 1500))
+    stages = tuple(
+        (level, lengths(rng, mean * float(rng.uniform(0.2, 0.6)), 2))
+        for level in (100.0, 60.0)
+    )
+    repair = lengths(rng, mean * 10 ** rng.uniform(-1.5, -0.5), 2)
+    unit = Degrading("a", stages, repair)
+    down_for = float(repair.mean * rng.uniform(0.2, 1.5))
+    chance = float(rng.uniform(0.2, 0.95))
+    new = {s: c for c, s, _ in unit.begins()}
+    under_way = {("repair", s): c for c, s in repair.begins(down_for)}
+    failed = {("repair", s): c for c, s in repair.begins()}
+    mixed = {s: chance * c for s, c in new.items()}
+    mixed |= {s: (1 - chance) * c for s, c in failed.items()}
+    rbd = Diagram([unit], ONE).rbd()
+    t = np.unique(rng.integers(1, int(3 * mean), 4))
+    chain = Diagram([unit], ONE).chain()
+    for state, start in (
+        (NodeState(alive=False, down_for=down_for), under_way),
+        (NodeState(start_probability=chance), mixed),
+    ):
+        row = np.zeros_like(chain.start)
+        for own, c in start.items():
+            # A diagram's state is a tuple of its parts'.
+            row[chain.index[own if own in chain.index else (own,)]] += c
+        begun = copy.copy(chain)
+        begun.start = row
+        at = begun.follow(t)
+        for level, _ in stages:
+            yield Answer(
+                SAID + "point_capacity probabilities, from a state",
+                lambda level=level, state=state: _chance_of(
+                    rbd.point_capacity(t.astype(float), state={"a": state}),
+                    level,
+                ),
+                at.probability(
+                    lambda s, level=level: s[0][0] == "up"
+                    and stages[s[0][1]][0] == level
+                ),
+            )
+
+
+def _chance_of(found, level):
+    return found.probabilities[np.asarray(found.levels) == level].sum(axis=0)
