@@ -807,7 +807,8 @@ and tested against: an offset fit's draws are its case bootstrap's).
   result; its `NOT_YET` only shrinks), whose right answers never come from
   RePyability's own code: `chain.py` follows every state of a system of
   exponential stages, `transform.py` a repaired unit of any life,
-  `by_age.py` a unit replaced at an age. CONTRIBUTING's "The accuracy
+  `by_age.py` a unit replaced at an age, `on_a_lattice.py` one whose times
+  are of any kind. CONTRIBUTING's "The accuracy
   standard" has the rules.
 
 - **A `RepairableRBD`'s junctions are folded out of its structure.** A node

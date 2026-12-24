@@ -259,7 +259,8 @@ class Late:
     def tables(self, least: np.ndarray) -> Tables:
         """It, read: on cells from each time it may jump at to the next, ever
         smaller towards them, and then halved until the cubic by a cell's ends
-        (their values and slopes) is what it is halfway, or it is as short as
+        (their values and slopes) is what it is halfway, and rises as fast
+        there, or it is as short as
         ``least`` (of each)."""
         end = self.end
         # The cells' ends, by the gap (of ``k``, from ``low`` to ``high``)
@@ -303,7 +304,19 @@ class Late:
             own = (ends[0] == s0) & (ends[1] == s1)
             close = np.where(own, 16.0, 1.0) * _CLOSE * np.abs(v)
             close += _LAST_DIGITS * (size + self.table.size[0])
-            more = np.abs(read - v) > close
+            # (Its slope there too: a function may cross the cubic halfway.)
+            slope = 1.5 * rise - 0.25 * (ends[0] + ends[1])
+            off = np.maximum(
+                np.abs(read - v), 0.125 * width * np.abs(slope - s)
+            )
+            more = off > close
+            # (Nor may what a half's slopes are held to, where it turns.)
+            half = 0.5 * width
+            for v_0, s_0, v_1, s_1 in ((v0, s0, v, s), (v, s, v1, s1)):
+                rise = (v_1 - v_0) / half
+                off = np.abs(_no_steeper(s_0, rise) - s_0)
+                off += np.abs(_no_steeper(s_1, rise) - s_1)
+                more |= 0.125 * half * off > close
             more &= width > 2.0 * least[k]
             first = np.array([left, middle, v0, s0, v, s])
             second = np.array([middle, right, v, s, v1, s1])
@@ -541,6 +554,8 @@ def own(
         _capped,
         _ended,
         _guaranteed,
+        on_grid,
+        repair_scale,
         unit_curve,
     )
 
@@ -556,13 +571,15 @@ def own(
     if steps < _STEPS:
         finer = np.floor(np.log(_STEPS * step / due) / np.log(4.0) + 1e-9)
         steps = _STEPS / 4.0**finer
+    # (And a fixed repair time too, if they can be.)
+    fine = on_grid(due / steps, due, repair_scale(sf, sf_splits).fixed)
     curve = unit_curve(
         life.cdf,
         life.splits,
         sf,
         sf_splits,
-        due / steps,
-        int(np.ceil(last * steps / due)) + 2,
+        fine,
+        int(np.ceil(last / fine)) + 2,
         age=due,
         alone=True,
     )
@@ -644,7 +661,7 @@ def on_schedule(
                     after = float(np.median(np.diff(late)))
                     if due == 0.0:
                         first = np.cumsum(chances) > _FIRST
-                        after = float(late[1:][first][0])
+                        after = min(after, float(late[1:][first][0]))
                     soonest = min(soonest, after)
             if laws and len(sums) > 1:
                 # (What one sum leaves of another is a function of its own,
