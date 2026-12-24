@@ -1178,10 +1178,23 @@ and tested against: an offset fit's draws are its case bootstrap's).
   finds the shelf as it was. A grid that is spent before every chance has
   settled warns, naming the components (`_durations.refined`). `_spares.py`
   says which one a component takes.
-- **A value next to nothing at a replacement age may be the grid's own**
-  (`_near_an_age.py`): the units that fail twice in a moment there are put a
-  step too soon or too late, and `point_unavailability` warns where that may
-  be more of the value than the accuracy standard allows.
+- **Just after each moment at which many units start to fail together** (the
+  end of a guaranteed life, a replacement age, the end of a replacement, or of
+  a repair that always takes the same time) the second and later failures are
+  followed on finer grids of their own (`_moments.py`), each extrapolated from
+  the one before. They take the place of what the unit's own grid has of them,
+  which they work out as that grid does: a change to how `_grid_curve` places
+  its masses, or to how its counts, rates and down times are read between its
+  points, goes into `_Grid` too. A failure is a life by its law less what would
+  come after the age, so the ways to one number of failures take from one
+  another: about a start that matters, all of them are followed, or none. The
+  law goes on past the age only a little way (`_to_an_age`), so that little
+  cancels. Units dead on arrival after a repair of a fixed time are told apart
+  by how many there have been (`Repeated`, `_parts`): each number is the unit
+  without any, so many repairs later. A first failure's return after such a
+  repair is in closed form (`_on_schedule.own`), its tables closing in after
+  each such time; and the grid has that time on its points where it has no age
+  on them.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
   in is worked out for those that work (`working`, `hazard_in`), and the

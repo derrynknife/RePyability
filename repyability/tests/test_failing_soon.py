@@ -2,8 +2,6 @@
 problems of ``accuracy/failing_soon.py`` held to a simulation, and
 RePyability to them."""
 
-import warnings
-
 import numpy as np
 import pytest
 import surpyval as surv
@@ -76,10 +74,89 @@ def test_units_dead_on_arrival_need_no_finer_grid():
 
 
 def replaced(life, repair, age, takes="instant"):
-    """A unit replaced at ``age``, in no time."""
+    """A unit replaced at ``age``."""
     kept = {"interval": age, "duration": takes}
     spec = {"reliability": life, "repairability": repair, "preventive": kept}
     return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+
+
+@pytest.mark.parametrize("shape", [0.4, 0.7, 0.9])
+@pytest.mark.parametrize(
+    "repair, replacing, dead",
+    [
+        (0.0, 0.0, 0.0),
+        (0.0, 0.05, 0.0),
+        (0.0, 7.3, 0.2),
+        (0.7, 1.9, 0.0),
+        (3.0, 7.3, 0.0),
+    ],
+)
+def test_soon_after_an_age(shape, repair, replacing, dead):
+    """From four seconds to three days after new units are in, on steps of a
+    half to three quarters of an hour: those put in together fail together,
+    and those that had failed before come to their age just after them."""
+    unit = FailingSoon(shape, shape / 1000.0, 1000.0, repair, replacing, dead)
+    start = unit.age + unit.replacing
+    since = np.array([1e-3, 0.0123, 0.0371, 0.11, 0.263, 0.61, 1.37, 6.13, 77])
+    rbd = unit.diagram()
+    right = [unit.failing(start + x, x) for x in since]
+    given = rbd.failure_frequency(start + since)
+    np.testing.assert_allclose(given, right, rtol=5e-4)
+    if repair or replacing:
+        right = [unit.down(start + x) for x in since]
+        given = rbd.point_unavailability(start + since)
+        np.testing.assert_allclose(given, right, rtol=2e-4)
+    times = np.append(start, start + since)
+    failures = rbd.expected_events(times).node_failures["a"]
+    right = np.diff([unit.failed(t) for t in times])
+    np.testing.assert_allclose(np.diff(failures), right, rtol=5e-4)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        FailingSoon(0.2, 3e-5, 8000.0, 21.8, 7.3, 0.5),
+        FailingSoon(0.35, 3e-5, 8000.0, 200.8),
+        FailingSoon(0.45, 4e-5, 8000.0, 21.8, 7.3, 0.3),
+    ],
+    ids=["often, half dead", "none dead", "some dead"],
+)
+def test_back_from_a_fixed_repair(unit):
+    """From four seconds to an hour after those that failed as soon as they
+    were put in are back, all but at once, and those dead on arrival then
+    are, again and again. (On steps of up to 8 h.)"""
+    since = np.array([1e-3, 0.0123, 0.11, 1.37])
+    times = np.add.outer(unit.repair * np.array([1.0, 2.0, 5.0]), since)
+    times, since = times.ravel(), np.tile(since, 3)
+    rbd = unit.diagram()
+    given = rbd.failure_frequency(times)
+    right = [unit.failing(t, x) for t, x in zip(times, since)]
+    np.testing.assert_allclose(given, right, rtol=5e-4)
+    given = rbd.point_unavailability(times)
+    np.testing.assert_allclose(given, [unit.down(t) for t in times], rtol=5e-5)
+
+
+def test_back_from_a_fixed_repair_after_an_age():
+    """And of those put in at the age: some of what is down then waits for a
+    live unit after its replacement, some is in a repair."""
+    unit = FailingSoon(0.4566, 4.15e-5, 8115.0, 21.8157, 7.0136, 0.3073)
+    since = np.array([1e-3, 0.0123, 0.11, 1.37])
+    start = unit.age + unit.replacing
+    returns = start + unit.repair * np.array([1.0, 2.0, 3.0, 9.0])
+    times = np.add.outer(returns, since).ravel()
+    rbd = unit.diagram()
+    given = rbd.failure_frequency(times)
+    right = [unit.failing(t, x) for t, x in zip(times, np.tile(since, 4))]
+    np.testing.assert_allclose(given, right, rtol=5e-4)
+    given = rbd.point_unavailability(times)
+    np.testing.assert_allclose(given, [unit.down(t) for t in times], rtol=5e-5)
+
+
+def over(density, start, stop, nodes=np.polynomial.legendre.leggauss(200)):
+    """The integral of ``density`` from ``start`` to ``stop``."""
+    x, weight = nodes
+    length = (stop - start) / 2.0
+    return np.sum(length * weight * density(start + length * (1.0 + x)))
 
 
 @pytest.mark.parametrize(
@@ -87,42 +164,35 @@ def replaced(life, repair, age, takes="instant"):
     ["instant", surv.ExactEventTime.from_params([0.0])],
     ids=["instant", "of a length of 0"],
 )
-def test_it_says_where_it_is_not_followed_closely(takes):
-    """Sharp wear, just after the second age: 2.17e-7 for 1.50e-7, off a grid
-    of a 32nd of the step. It warns there once, and nowhere else."""
-    fixed = surv.ExactEventTime.from_params([0.5])
-    wears = surv.Weibull.from_params([1000.0, 12.0])
-    rbd = replaced(wears, fixed, 1000.0, takes)
-    with pytest.warns(UserWarning, match="may be off by") as said:
-        rbd.point_unavailability([500.0, 2001.0, 2500.0])
-    assert len(said) == 1
-    assert "at 2001 " in str(said[0].message)
-    assert "(1 of the times" in str(said[0].message)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        rbd.point_unavailability([500.0, 1001.0, 1999.0, 2010.0, 2500.0])
-        rbd.point_availability([2001.0])
-        rbd.mission_unavailability(2001.0)
-        rbd.expected_events(2001.0)
+def test_sharp_wear_just_after_its_second_age(takes):
+    """Down an hour after it, for half an hour: one failure and one age ago
+    in either order it was new, or two failures ago. (Hardly any is: a grid
+    has nearly as many there that failed as they came to the age.)"""
+    life, age, t = surv.Weibull.from_params([1000.0, 12.0]), 1000.0, 2001.0
 
-
-@pytest.mark.parametrize("shape", [1.0, 1.5, 2.5, 4.0])
-def test_it_says_nothing_of_ordinary_lives(shape):
-    life = surv.Weibull.from_params([1000.0, shape])
-    repair = surv.LogNormal.from_params([2.0, 0.8])
-    rbd = replaced(life, repair, 800.0)
-    times = np.append(np.linspace(0.0, 4000.0, 401), 1600.0 + np.arange(24.0))
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        rbd.point_unavailability(times)
-
-
-def test_it_says_nothing_of_units_that_are_never_down():
-    """Dead on arrival or not, a unit repaired in no time is never down."""
-    life = surv.Weibull.from_params([1000.0, 1.2], f0=0.4)
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        given = replaced(life, "instant", 1000.0).point_unavailability(
-            [999.9, 1000.0, 1000.1, 2000.0]
+    def two(x):
+        """The density of the time that two lives take, both of which end by
+        the age."""
+        return over(
+            lambda s: life.df(s) * life.df(x - s),
+            max(x - age, 0.0),
+            min(x, age),
         )
-    assert not np.any(given)
+
+    def three(x):
+        return over(
+            lambda s: life.df(s) * np.array([two(x - each) for each in s]),
+            0.0,
+            age,
+        )
+
+    def fails(at):
+        reaches = float(life.sf(age))
+        return np.array(
+            [2.0 * reaches * two(x - age - 0.5) + three(x - 1.0) for x in at]
+        )
+
+    right = over(fails, t - 0.5, t, np.polynomial.legendre.leggauss(3))
+    fixed = surv.ExactEventTime.from_params([0.5])
+    given = replaced(life, fixed, age, takes).point_unavailability(t)
+    np.testing.assert_allclose(given, right, rtol=5e-4)

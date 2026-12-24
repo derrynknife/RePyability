@@ -25,12 +25,17 @@ describe your equipment. A life fitted to five failures can be wrong by half,
 and whatever is worked out from it is then as wrong, however exactly it is
 worked out.
 
-A *simulated* result is an estimate, and comes with its standard error. The
-right answer is nearly always within five of them (chance alone puts about one
-estimate in two million further out), as long as the simulations have seen what
-they count (the system's failures, say) at least 100 times between them. With
-fewer, the standard error is a guess too, and where they saw none it is 0: run
-more simulations, or use the methods made for
+A *simulated* result is an estimate, and most come with their standard error.
+(A few methods work most models out and simulate the rest, and give a plain
+number either way: a phased mission's `expected_mission_time()`, for one.
+[`analysis_routes()`](guide/saving.md#what-is-exact-and-what-is-simulated)
+says which it is for yours.) The right answer is nearly always within five
+standard errors (chance alone puts about one estimate in two million further
+out), as long as the simulations have seen what makes the number at least 100
+times between them: the system's failures, say; or the runs without one, where
+nearly every run has one; or the long outages, where a few of those are most
+of the time down. With fewer, the standard error is a guess too, and where
+they saw none it is 0: run more simulations, or use the methods made for
 [small probabilities](guide/simulation.md#small-failure-probabilities). A range
 that comes from drawing uncertain models (from the methods whose names end in
 `_uncertainty`) is an estimate in the same way: what each draw gives is worked
@@ -177,10 +182,6 @@ too long to work out there:
   most problems of whole repaired systems the spread of a life is 0.45 to 1, or
   it is a mixture of such lives, of a spread up to 3. Single units, and systems
   of two or three, are drawn over the whole range.
-- **Just by a replacement age.** Units that have failed twice by an age are not
-  followed as closely as the rest within a few steps of it (a step is a
-  thousandth of a typical life, or less) and of a repair or two after it. Where
-  they may matter, `point_unavailability()` warns.
 - **Work that takes long beside the time between tasks.** For units replaced on
   set dates or on condition, and for tested ones, tasks are drawn up to one
   interval long, repairs up to three, and tests up to a thirtieth of one.

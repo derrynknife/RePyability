@@ -25,7 +25,6 @@ from ._point_availability import (
     UnitEvents,
     _atoms,
     _bend,
-    _bends,
     _cells,
     _ended,
     _events,
@@ -238,7 +237,7 @@ def _on_grid(
         exact,
         float(repair_sf(np.zeros(1))[0]),
         later[:-1],
-        _bends(later[:-1], at_points[:-1]),
+        at_points[:-1],
         second,
         no_rate,
     )

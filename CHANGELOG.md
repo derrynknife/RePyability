@@ -989,12 +989,23 @@ was timed from another day.
   before the last time asked for**, has its small chances of being down to
   their digits: with 36% dead and repairs of 3.3 h on average, one of 1.5e-9
   was 0.35% too large.
-- **`point_unavailability` close to a replacement age** warns where the few
-  units that have failed twice by then are not followed closely enough: for
-  units that wear sharply, after their second and later ages, and for those
-  that often fail at once. With a Weibull life of 1,000 h and shape 12,
-  replaced every 1,000 h, and repairs of half an hour, it gives 2.17e-7 at
-  2,001 h for 1.50e-7.
+- **Just after a replacement age**, new units are in together: their failures,
+  and how many are down, are followed closely from that moment on, not on
+  steps of a fraction of an hour. For a gamma life of mean 1,000 h and shape
+  0.4, replaced at 1,000 h in no time, 0.22 gave 82% too few failures in the
+  first 36 seconds after it, and 50% too many between 6 and 18 minutes after
+  it (shape 0.7: 58% too few, 8% too many). The chance of being down 6
+  minutes after a replacement of an hour is over was 4% too large and 9% too
+  small. For a unit that wears sharply (a Weibull life of 1,000 h and shape
+  12, replaced every 1,000 h, repairs of half an hour), it gave 3.2e-7 at
+  2,001 h for 1.5e-7.
+- **Just after repairs of a fixed time are over**, the units that failed as
+  soon as they were put in are back together, and those dead on arrival then
+  are back as long after that, and again: they are followed closely from each
+  of those moments on too. For a gamma life of mean 700 h and shape 0.7, a
+  fifth of the units dead on arrival and repairs of 50 h, 0.22's chance of
+  being down was 12% too small 18 seconds after 50 h and 12% too large 18
+  seconds after 100 h, and still 8% too large 3 minutes after 100 h.
 - The probability of being down of a unit replaced at an age soon after its
   guaranteed life (an offset) is followed on steps that resolve the ages it
   can fail at: a very small one, that takes several failures in turn, was up

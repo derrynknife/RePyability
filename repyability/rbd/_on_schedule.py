@@ -457,6 +457,7 @@ def sampled(
     within: float = _CLOSE,
     soonest: float = np.inf,
     failed: Optional[Callable] = None,
+    again: bool = False,
 ) -> list:
     """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
@@ -464,10 +465,10 @@ def sampled(
     two of those that the cubic does not follow it between (``within`` this
     part of it), unless that is ``least`` or less, or all but the times' own
     rounding. Of a share of a ``whole``, what is left of it is followed as
-    closely; one that is known sooner after the first edge than ``least``,
-    from the ``soonest`` time after it on, two times to every doubling; and
-    one worked out from the chance that a unit has ``failed`` by each time, no
-    closer than the last digits of that."""
+    closely; one that is known sooner after the first edge than ``least`` (or,
+    ``again``, after each of them), from the ``soonest`` time after it on, two
+    times to every doubling; and one worked out from the chance that a unit
+    has ``failed`` by each time, no closer than the last digits of that."""
     from scipy.interpolate import PchipInterpolator
 
     def wide(times: np.ndarray) -> np.ndarray:
@@ -479,8 +480,10 @@ def sampled(
         count = int(np.ceil(np.log2(max(width / least, 2.0))))
         near = width * 0.5 ** np.arange(1, count + 1)
         times = np.concatenate([[start, stop], start + near, stop - near[1:]])
-        if start == edges[0] and soonest < least:
-            count = int(np.ceil(2.0 * np.log2(least / soonest)))
+        # (But no sooner than is told from the edge.)
+        first = max(soonest, 1e-14 * start)
+        if (again or start == edges[0]) and first < least:
+            count = int(np.ceil(2.0 * np.log2(least / first)))
             sooner = least * 0.5 ** (0.5 * np.arange(1, count + 1))
             times = np.append(times, start + sooner)
         times = np.unique(times)
@@ -685,6 +688,7 @@ def own(
     if that goes as far."""
     from ._point_availability import (
         _EARLY_CHANCE,
+        _NEXT_TO_NONE,
         First,
         _atoms,
         _capped,
@@ -725,8 +729,8 @@ def own(
     # It may jump or bend where failures start or stop, or happen at an
     # exact time, and an exact repair time after that.
     starts = np.array([0.0, due, *(at for _, at, _, _ in curve.dips)])
-    exact = [r for r, _ in _atoms(_ended(sf), sf_splits, last)]
-    after = np.add.outer(starts, exact).ravel()
+    exact = _atoms(_ended(sf), sf_splits, last)
+    after = np.add.outer(starts, [time for time, _ in exact]).ravel()
     edges = apart(np.concatenate([starts, after]), last)
     finest = curve
     while finest.early is not None:
@@ -746,6 +750,13 @@ def own(
     # or of one with no density.)
     changing = not _atoms(cdf, splits, due + begin)
     dense = changing and pdf is not None
+    # Where every repair takes one of some exact times, or none, those back
+    # are the ones that failed so long before, whatever the grid. (``_atoms``
+    # leaves out the least likely of the times.)
+    lasting, left = np.asarray(sf(np.array([0.0, last])), dtype=float)
+    at_once = 1.0 - lasting
+    others = lasting - left - sum(chance for _, chance in exact)
+    known_back = dense and others <= 10.0 * _NEXT_TO_NONE
 
     def table(
         function: Callable, size: Callable, rate: Optional[Callable]
@@ -755,7 +766,13 @@ def own(
         if begin > 0.0:
             pieces.append((np.array([0.0, begin]), np.zeros(2)))
         for times, values in sampled(
-            function, edges, least, largest, soonest=soonest, failed=failed
+            function,
+            edges,
+            least,
+            largest,
+            soonest=soonest,
+            failed=failed,
+            again=known_back,
         ):
             piece: tuple = (begin + times, values)
             if rate is not None:
@@ -765,13 +782,36 @@ def own(
             pieces.append(piece)
         return Tables.of(pieces)
 
-    def falling(y: np.ndarray) -> np.ndarray:
-        return -curve.derivative(y, fine)
-
     def failing(y: np.ndarray) -> np.ndarray:
         assert life.pdf is not None
         return np.where(y < due, life.pdf(y), 0.0)
 
+    def falling(y: np.ndarray) -> np.ndarray:
+        return -curve.derivative(y, fine)
+
+    def returned(of: Callable) -> Callable:
+        """``of`` those that failed, what it is of those back by then."""
+
+        def back(y: np.ndarray) -> np.ndarray:
+            out = at_once * of(y)
+            for time, chance in exact:
+                on = y >= time
+                out[on] += chance * of(y[on] - time)
+            return out
+
+        return back
+
+    if known_back:
+        back, returning = returned(failed), returned(failing)
+        return Own(
+            table(
+                lambda y: failed(y) - back(y),
+                curve.down_at,
+                lambda y: failing(y) - returning(y),
+            ),
+            table(back, failed, returning),
+            table(failed, failed, failing),
+        )
     return Own(
         table(curve.down_at, curve.down_at, falling if changing else None),
         table(

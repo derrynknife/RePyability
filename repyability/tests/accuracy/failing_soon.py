@@ -128,6 +128,23 @@ class FailingSoon:
         later = t + self.repair
         return self.put_in(later) - 1.0 - self.replaced(later - self.replacing)
 
+    def failing(self, t: float, since: float) -> float:
+        """How fast it fails at ``t``, which is so long ``since`` the last
+        time that units were put in together."""
+        d = 1e-4 * since
+        at = [self.failed(t + k * d) for k in (-2, -1, 1, 2)]
+        return (at[0] - 8.0 * at[1] + 8.0 * at[2] - at[3]) / (12.0 * d)
+
+    def down(self, t: float) -> float:
+        """The chance that it is down at ``t``: since a failure, or in a
+        replacement."""
+        out = 0.0
+        if self.repair:
+            out += self.failed(t) - self.failed(t - self.repair)
+        if self.replacing:
+            out += self.replaced(t) - self.replaced(t - self.replacing)
+        return out
+
     def diagram(self) -> RepairableRBD:
         """It, as RePyability is given it."""
 
@@ -180,13 +197,53 @@ def replaced_at_an_age(rng):
         lambda: given(later).node_preventive["a"],
         np.array([unit.replaced(x) for x in later]),
     )
+    since = age * 10.0 ** rng.uniform(-6.0, -1.5, 6)
+    # (Since those that failed at once were back, or so were those after them.)
+    back = np.floor(since / unit.repair) * unit.repair if unit.repair else 0.0
+    yield Answer(
+        "RepairableRBD.failure_frequency",
+        lambda: unit.diagram().failure_frequency(each + since),
+        np.array(
+            [unit.failing(each + x, y) for x, y in zip(since, since - back)]
+        ),
+    )
+
+
+@drawn(HOW)
+def back_from_a_repair(rng):
+    """Just after those that failed as soon as they were put in are back, all
+    at once as every repair takes the same time, from new and after an age:
+    and after some that were dead on arrival then are back in turn."""
+    age = float(rng.integers(500, 9000))
+    unit = FailingSoon(
+        shape=float(rng.uniform(0.2, 0.9)),
+        rate=float(10.0 ** rng.uniform(-2.5, 0.0)) / age,
+        age=age,
+        repair=float(10.0 ** rng.uniform(-4.0, -2.0)) * age,
+        replacing=float(rng.choice([0.0, rng.uniform(1e-5, 0.01) * age])),
+        dead=float(rng.choice([0.0, rng.uniform(1e-3, 0.5)])),
+    )
+    since = unit.repair * 10.0 ** rng.uniform(-4.0, 0.0, 8)
+    t = since + unit.repair * rng.integers(1, 9, 8)
+    t[4:] += age + unit.replacing
+    order = np.argsort(t)
+    t, since = t[order], since[order]
+    yield Answer(
+        "RepairableRBD.failure_frequency",
+        lambda: unit.diagram().failure_frequency(t),
+        np.array([unit.failing(x, y) for x, y in zip(t, since)]),
+    )
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: unit.diagram().point_unavailability(t),
+        np.array([unit.down(x) for x in t]),
+    )
 
 
 @drawn(HOW)
 def down_by_an_age(rng):
-    """The chance of being down soon after an age, and anywhere between the
-    first and the second: where units often fail at once, it warns of the
-    first where it is not within the standard."""
+    """The chance of being down soon after an age, soon after a replacement
+    is over, and anywhere between the first and the second."""
     age = float(rng.integers(500, 9000))
     unit = FailingSoon(
         shape=float(rng.uniform(0.2, 0.9)),
@@ -194,19 +251,14 @@ def down_by_an_age(rng):
         age=age,
         repair=float(10.0 ** rng.uniform(-4.0, -2.0)) * age,
         dead=float(rng.choice([0.0, 0.0, rng.uniform(1e-3, 0.5)])),
+        replacing=float(rng.choice([0.0, rng.uniform(1e-5, 0.01) * age])),
     )
-    given = unit.diagram().point_unavailability
-
-    def right(t):
-        return np.array(
-            [unit.failed(x) - unit.failed(x - unit.repair) for x in t]
-        )
-
     soon = age + unit.repair * np.sort(rng.uniform(-1.0, 4.0, 6))
     other = age * np.sort(rng.uniform(1.0, 1.95, 6))
-    for t in (soon, other):
+    after = 10.0 ** np.sort(rng.uniform(-6.0, -2.0, 4))
+    for t in (soon, other, age * (1.0 + after) + unit.replacing):
         yield Answer(
             "RepairableRBD.point_unavailability",
-            functools.partial(given, t),
-            right(t),
+            functools.partial(unit.diagram().point_unavailability, t),
+            np.array([unit.down(x) for x in t]),
         )

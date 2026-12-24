@@ -32,7 +32,6 @@ from repyability.rbd import (
     _curves,
     _in_step,
     _measures,
-    _near_an_age,
     _quadrature,
     _rates,
     _requirements,
@@ -237,7 +236,7 @@ def _point(
     horizon = just_after(horizon * (1.0 + ahead))
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, curves, _ = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, value, True
+        rbd, horizon, working_nodes, broken_nodes, method, states, value
     )
     values = system_at(at_instants(curves, times.ravel()))
     if np.ndim(x) == 0:
@@ -282,16 +281,14 @@ def _system_at(
     method,
     states,
     value: str = "at",
-    asked: bool = False,
 ):
     """The system's point availability over ``[0, horizon]``, as a function
     of the times (with ``value`` ``"down_at"`` its unavailability, and with
     ``"intensity"`` its failures per unit of time, as a curve's methods of
     those names give them, and with ``"at_most"`` the most it may be, see
-    ``_up_at_most``; of the times ``asked`` for, it warns where a component
-    is not followed closely, see ``_near_an_age``); the curves whose bends
-    its integral's pieces follow; and the crews' curve, where a component can
-    wait for a crew (else None)."""
+    ``_up_at_most``); the curves whose bends its integral's pieces follow;
+    and the crews' curve, where a component can wait for a crew (else
+    None)."""
     _shutdowns.require_over_time(rbd)
     forced = working_nodes | broken_nodes
     counts = value == "intensity"
@@ -319,17 +316,7 @@ def _system_at(
         }
 
         def system_at(x):
-            held = working_nodes, broken_nodes
-            values = of_nodes[value](rbd, curves, x, *held)
-            if asked and value == "down_at":
-                of_system = _curves._system_down
-                _near_an_age.warn(
-                    curves,
-                    x,
-                    values,
-                    lambda down: of_system(rbd, down, len(x), *held),
-                )
-            return values
+            return of_nodes[value](rbd, curves, x, working_nodes, broken_nodes)
 
         pieces = list(curves.values())
     if counts:

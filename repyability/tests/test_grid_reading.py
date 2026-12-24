@@ -642,14 +642,13 @@ def test_just_after_it_can_first_have_failed_again(
         "failing": failing(ran),
         "changing": failing(ran) - failing(back),
     }
+    # (How fast it changes is as many as fail less as many as are back, and
+    # passes 0: it is held to a part of those.)
+    size = {**right, "changing": failing(ran) + failing(back)}
     for what, exact in right.items():
-        np.testing.assert_allclose(
-            found[what][: len(at)],
-            exact.sum(axis=1),
-            rtol=1e-4,
-            atol=1e-12,
-            err_msg=what,
-        )
+        off = np.abs(found[what][: len(at)] - exact.sum(axis=1))
+        allowed = 1e-4 * size[what].sum(axis=1) + 1e-12
+        assert np.all(off <= allowed), (what, off / allowed)
 
 
 @pytest.mark.parametrize("shape, takes", [(0.5, 1.0), (0.5, 50.0), (0.7, 1.0)])

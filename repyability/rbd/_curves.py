@@ -2752,14 +2752,15 @@ def _followed_curve(
         failing = (age - guaranteed(before_nudge(life))) / _FAILING_STEPS
         if 0.0 < failing < step:
             step = max(failing, step / _FAILING_FINER)
-    # The curve bends at the replacement age, at a fixed repair time and at
-    # each multiple of a life's guaranteed time, by which no more units than
-    # that can have failed: on the grid, the first two of these that there
-    # are (the first alone, where no step has both).
+    # The curve bends at the replacement age, if the grid comes to that, at a
+    # fixed repair time and at each multiple of a life's guaranteed time, by
+    # which no more units than that can have failed: on the grid, the first
+    # two of these that there are (the first alone, where no step has both).
     lasting = repair_scale(repair_sf, point_knots(repair))
     if age is not None and age < horizon:
         step = soon_step(up_cdf, lasting, step, horizon)
-    own = (age, lasting.fixed, guaranteed(life))
+    comes = age is not None and age <= max(horizon, 16.0 * step) + 4.0 * step
+    own = (age if comes else None, lasting.fixed, guaranteed(life))
     bends = [t for t in own if t is not None and t > step]
     if bends:
         step = on_grid(step, *bends[:2])
