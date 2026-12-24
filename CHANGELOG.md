@@ -2316,6 +2316,9 @@ release between minors that only adds (0.19.1).
   shape 0.12 and mean 1,000 h that ends at 100 h if not before, replaced
   every 100 h whatever fails, 5.127 fail in 250 h, not 5.358; at a shape of
   0.2, 3.565 and not 3.684 (and the chance of so many was up to 28% off).
+- **`point_unavailability`, `expected_events` and the like at a vanishingly
+  short time** (under about 1e-154 of the unit of time) of a component that
+  may be dead on arrival: some stopped with an `OverflowError`.
 
 ## [0.22] - 2026-12-23
 

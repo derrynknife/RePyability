@@ -555,8 +555,9 @@ before trusting a design with many copies. And unless you give a
     `total_cost` and `allocate_redundancy` a `discount_rate`: a continuous
     rate per unit time of the models, `math.log(1.07) / 8760` for 7% a year
     with lives in hours. It can change which design wins, as a copy bought
-    now saves money later. The rest (`expected_cost`, the cost rates, the
-    simulated costs) stays undiscounted.
+    now saves money later. `expected_cost` takes one too, and `expected_npv`
+    gives a plan's net present value. The cost rates and the costs `cost()`
+    simulates stay undiscounted.
 
 !!! warning "A mean alone hides risk"
     Designs with the same `expected_cost_rate()` can have very different bad

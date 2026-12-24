@@ -185,6 +185,9 @@ _FAILING_FINER = 8
 _BOTH_STEPS = 500
 
 
+#: The least of its typical up time that a unit is followed for, however soon
+#: the last time asked for: the square of a far shorter step is no number.
+_SOONEST = 1e-100
 #: The most grid points for one component's point availability.
 _POINT_MAX = 2**22
 
@@ -2699,6 +2702,8 @@ def _followed_curve(
     if duration is not None:
         maintenance_sf = on_grids(_lasting, duration, powers=3)
     horizon = max(horizon, 0.0)
+    if horizon > 0.0 and np.isfinite(scale):
+        horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
         step = min(step, scale / _POINT_STEPS)

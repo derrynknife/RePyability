@@ -133,24 +133,22 @@ every = Network(links, source="G", terminals="all", directed=True)
 every.sf(1.0)               # -> 0.88834   G feeds every node
 ```
 
-A directed network's decision diagram is built as an undirected one's is,
-but a state says more: which of the nodes with links still to come the
-source has reached, and which of the others each of the others leads to
-(one-way links do not group the nodes, so who leads to whom is kept), which
-is what lets cycles in. It has more states than the same network with
-links both ways: a 6-by-6 grid with a cable each way between
-neighbours (120 links, over a million simple paths) has 0.4 million and
-takes a third of a second, and gives 0.994761 as the grid with links both
-ways does, as it must. The links are decided in the best of a few orders,
-by how many nodes each has the diagram follow at once (the nodes with links
-decided and links to come, and the terminals not yet reached), so it is a
-network's width that counts and not its length: a grid of 30 by 3 fed in
-the middle, or a ring of 200 nodes that each feed the next and the one
-three further on, takes a fraction of a second, every node a terminal.
-Past 64 nodes at once, and past `MAX_STATES`, the exact values refuse and
-say to simulate. The
-question it does not answer is whether the terminals can all reach each
-other, there and back.
+A directed network's decision diagram is built as an undirected one's is, but a
+state says more: which of the nodes with links still to come the source has
+reached, and which of the others each of the others leads to (one-way links do
+not group the nodes, so who leads to whom is kept), which is what lets cycles
+in. It has more states than the same network with links both ways: a 6-by-6
+grid with a cable each way between neighbours (120 links, over a million simple
+paths) has 0.4 million and takes less than a second, and gives 0.994761 as the
+grid with links both ways does, as it must. The links are decided in the best
+of a few orders, by how many nodes each has the diagram follow at once (the
+nodes with links decided and links to come, and the terminals not yet reached),
+so it is a network's width that counts and not its length: a grid of 30 by 3
+fed in the middle, or a ring of 200 nodes that each feed the next and the one
+three further on, takes a fraction of a second, every node a terminal. Past 64
+nodes at once, and past `MAX_STATES`, the exact values refuse and say to
+simulate. The question it does not answer is whether the terminals can all
+reach each other, there and back.
 
 ## How it is computed
 
@@ -185,10 +183,10 @@ precision, `birnbaum_importance` gives every element's at once (as the
 derivative of the reliability, from whichever of it and the unreliability
 is the smaller), and `mean` integrates the exact reliability. The width
 limits it: a 10-by-10 grid has 1.9 million states before its decisions,
-and is exact in a second and a half, but a diagram of more than five
+and is exact in a couple of seconds, but a diagram of more than five
 million (`repyability.network.MAX_STATES`), such as an 11-by-11 grid's 7.7
 million, refuses the exact values, and says to simulate. Raise the limit
-to try harder: the 11-by-11 grid takes eight seconds. `path_sets()`
+to try harder: the 11-by-11 grid takes some ten seconds. `path_sets()`
 lists the simple paths, up to 100,000 of them. Setting
 `repyability.network.METHOD = "paths"` decides the network from those
 paths instead, as the exact engine decides a diagram's core from its
@@ -283,23 +281,24 @@ standby.mean_unavailability()        # -> 1.8541e-05   0.02 times the line's
   and it takes what the network does not, such as costs, crews,
   maintenance and spares (give its components the fuller specs). Every
   element must then be repaired.
-- **Simulated.** `availability(t)` simulates the connection over
-  `[0, t]` (`mc_samples` histories, seeded with `seed`), each element
-  failing and being repaired on its own, and returns a diagram's
+- **Simulated.** `availability(t)` simulates the connection over `[0, t]`
+  (`mc_samples` histories, seeded with `seed`), each element failing and being
+  repaired on its own (every element must be repaired), and returns a diagram's
   `AvailabilityResult`: the availability over time, the losses of the
-  connection and each element's part in them. A network that can be drawn
-  runs as its `RepairableRBD`; any other (a bridge, a meshed network, one
-  too large to work out exactly) on the Python event loop, the connection
-  found by a search along the working links. Both draw the same numbers
-  for a seed.
+  connection and each element's part in them. A network that can be drawn runs
+  as its `RepairableRBD`; any other (a bridge, a meshed network, one too large
+  to work out exactly) on the Python event loop, the connection found by a
+  search along the working links. Both draw the same numbers for a seed.
 - **The first loss.** `first_failure_sf(x)` is the probability that the
   connection is not lost by `x`, and `mean_time_to_first_failure()` the
   mean time to its first loss: not `sf`'s, since an element can fail and
-  be repaired while the others keep the terminals joined. They are exact
-  for elements in series and from the Markov chain of the elements'
-  states (exponential lives and repairs, others followed over time), and
-  `method="simulate"` reads each simulated history's first loss
-  otherwise. Both need every element repaired.
+  be repaired while the others keep the terminals joined. They are worked
+  out for elements in series, and otherwise from the Markov chain of the
+  elements' states, with lives and repairs that are not exponential
+  followed over time: some ten seconds for the network above. What there is
+  to follow grows with each element, and where it is too much they refuse:
+  `method="simulate"` then reads each simulated history's first loss. Both
+  need every element repaired.
 - **Levers.** `levers()` lists the parameters of the elements' specs (their
   lives', repairs' and tests', named as a diagram's component's:
   `"reliability.failure_rate"`, ...), and `with_levers` sets them.
@@ -635,14 +634,14 @@ seed=1)`.
 
 A network saves and loads as a diagram does (see [Saving and
 loading](saving.md#saving-and-loading)): `to_dict` and `to_json` keep the
-terminals, each link's two nodes and model, and the failing nodes' models,
-in surpyval's own format, so a fit's covariance round-trips; `from_dict`
-and `from_json` rebuild it. `analysis_routes()` says how each analysis is
-worked out, without running it: exact from the decision diagram, numerical
-(`mean`, `df`, `hf`, `parameter_sensitivity`, the B-lives and
-`barlow_proschan_importance`), simulated (`random` and the uncertainty's
-draws), or refused, with the message the
-method raises, for a network too large for its diagram.
+terminals, each link's two nodes and model, and the failing nodes' models, in
+surpyval's own format, so a fit's covariance round-trips; `from_dict` and
+`from_json` rebuild it. `analysis_routes()` says how each analysis is worked
+out, without running it: exact from the decision diagram, numerical (`mean`,
+`parameter_sensitivity`, the B-lives, `barlow_proschan_importance` and most
+values of repaired links over time), simulated (`random` and the uncertainty's
+draws), or refused, with the message the method raises, for a network too large
+for its diagram.
 
 ```python
 Network.from_json(grid.to_json()).sf(1.0)   # -> 0.98509

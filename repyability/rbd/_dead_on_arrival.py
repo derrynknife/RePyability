@@ -31,7 +31,9 @@ class UntilLive:
     function (quantiles ``splits``), and as long again. ``sf`` is the
     chance that it is longer than each time, up to ``end`` and past it (to
     twice it, where it is over: at a jump, which is out of the way there),
-    and ``splits`` are its quantiles where it is not none.
+    and ``splits`` are its quantiles where it is not none. (It is followed for
+    as long as the end of a repair is spread over, at least: the cells it is
+    summed on go by that, and the jump is not to be in the first of them.)
 
     ``fixed`` is the repair time, if it is always the same (see
     ``fixed_time``): the time is then a multiple of it. ``time`` is ``sf``
@@ -57,10 +59,11 @@ class UntilLive:
         self.odds = dead / (1.0 - dead)
         splits = np.asarray(splits, dtype=float)
         splits = splits[np.isfinite(splits) & (splits > 0.0)]
-        self.repair, self.end = (repair, splits), end
+        self.repair = repair, splits
         #: What a repair's end is spread over (or when most end at once).
         scale = repair_scale(repair, splits)
         self.width = scale.fixed or scale.width
+        self.end = max(end, self.width)
         if fixed is None:
             self.sf = self._followed()
             left = 1.0 - _KNOT_PROBABILITIES

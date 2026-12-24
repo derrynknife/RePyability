@@ -78,8 +78,9 @@ refuse, the system's simulations draw its lifetimes, and
 `analysis_routes()` says how each analysis is computed, and why.
 
 The other time functions follow from the reliability: `F = 1 − R`, the
-cumulative hazard `H = −ln R` (exact), the density `f = −dR/dt` (a numerical
-derivative of the exact reliability) and the hazard `h = f / R`.
+cumulative hazard `H = −ln R` (exact), the density `f = −dR/dt` (each
+component's own density times its Birnbaum importance, added up) and the
+hazard `h = f / R`.
 
 ### Lifetimes by simulation
 
@@ -213,8 +214,7 @@ forced working/failed.
 | **Criticality** `criticality_importance` | Given that the system has failed, how likely is it that this node has failed and is critical? `I_B · (1 − R_i) / Q`, its share of the system failures (`kind="success"` gives `I_B · R_i / R`, which is 1 for every node in series) | Ranking the culprits, series nodes included, by how much each contributes to system failure; on a repairable system, its share of the downtime. |
 | **Fussell–Vesely** `fussell_vesely` | What fraction of system-failure probability involves this node? `P(some cut set C ∋ i has failed) / Q`, exactly (`method="rare_event"` gives the usual approximation `Σ_{cut sets C ∋ i} Π_{j ∈ C} (1 − R_j) / Q`) | A cut-set-based culprit ranking; standard in PRA/PSA. |
 
-Two more answer *design-time* and *data-targeting* questions rather than
-ranking at an operating point:
+The others answer other questions than how the components rank at one time:
 
 - **Structural importance** `structural_importance`: Birnbaum with every node
   at ½, which depends only on the diagram
@@ -504,9 +504,10 @@ on its state through the shock outcomes (a node outside the groups is held
 working and failed, as without them); parameter sensitivity and parameter
 uncertainty take a group's members together, with its model's parameters;
 and a copy of a beta-factor group's member joins the group in a redundancy
-allocation. The condition-based methods would need members of different
-ages, and raise a clear error on a CCF RBD; `structural_importance`, being
-probability-free, is unaffected.
+allocation. The condition-based methods take a rate-split group whose
+members are given one age, as each cause's share of their hazard is then one
+hazard; they refuse members of different ages, and a group that splits a
+probability. `structural_importance`, being probability-free, is unaffected.
 
 A `RepairableRBD` takes `ccf_groups` too. There a member's failures are a
 rate, so the model splits the rate: each cause, a member's own or a shared
@@ -533,8 +534,8 @@ simulation is needed. An instantly repaired component (`MTTR = 0`) has
 **Availability over time.** From new, `point_availability` solves each
 component's renewal equation
 ([Lesson 6](learn/availability.md#a-new-component-starts-up)) numerically,
-on a grid of 1,000 steps over the component's typical up time (an error of
-about `4e-7`). Components that fail and are repaired
+on a grid of 1,000 steps over the component's typical up time, and finer ones
+near the start ([Accuracy](accuracy.md) says how close). Components that fail and are repaired
 independently are up or down independently at every time, so the system's
 `A(t)` is its system probability at the `A_i(t)`, and
 `mission_availability` is its mean over `[0, T]`. For a long mission that

@@ -1034,6 +1034,31 @@ def test_a_curve_is_followed_about_as_far_as_it_takes_to_settle():
     assert curve.times[-1] < 2.0 * settled
 
 
+@pytest.mark.parametrize(
+    "repair",
+    [
+        surv.LogNormal.from_params([2.0, 0.5]),
+        surv.ExactEventTime.from_params(8.0),
+        "instant",
+    ],
+    ids=["lognormal", "fixed", "instant"],
+)
+def test_a_time_however_short(repair):
+    # Those dead on arrival alone have failed: down for a repair that takes
+    # time, and for one that takes none replaced until one works.
+    dead = 0.1
+    life = surv.Weibull.from_params([5000.0, 3.0], f0=dead)
+    spec = {"reliability": life, "repairability": repair}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    instant = repair == "instant"
+    for t in (1e-300, 1e-200, 1e-160, 1e-100, 1e-20, 1e-13, 1e-11, 1e-10):
+        down = rbd.point_unavailability(np.array([t]))[0]
+        assert down == pytest.approx(0.0 if instant else dead, rel=1e-12)
+        failures = rbd.expected_events(t).node_failures["a"]
+        right = dead / (1.0 - dead) if instant else dead
+        assert failures == pytest.approx(right, rel=1e-12)
+
+
 @pytest.mark.parametrize("kind", ["degrading", "standby"])
 def test_a_life_of_several_that_may_never_end_a_hundred_lives_on(kind):
     # Two exponential lives in turn, of which three in twenty of the second

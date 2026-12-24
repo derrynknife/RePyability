@@ -89,8 +89,8 @@ rbd.criticality_importance(50)["valve"]                  # -> 0.6955
 rbd.criticality_importance(50, kind="success")["valve"]  # -> 1.0
 ```
 
-The failure-oriented form is computed from the node unreliabilities through
-the minimal cut sets, so it keeps its precision for a highly reliable
+The failure-oriented form is computed from the node unreliabilities
+themselves, never as one less a reliability, so it keeps its precision for a highly reliable
 system, where `1 − R` would cancel. It is `nan` where the system cannot fail
 (at t = 0, or with enough nodes held working), and the success-oriented form
 is `nan` where the system cannot work.

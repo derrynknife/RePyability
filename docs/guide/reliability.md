@@ -239,13 +239,12 @@ gamma degradation process, a mixture, a Royston-Parmar model, and, as a
 generalised renewal process (its restoration factor drawn too). These
 are drawn from the fit's covariance and rebuilt by surpyval's
 `with_params`, each parameter on its own scale so that every draw is
-valid and none is cut off. surpyval does not yet say each parameter's
-range for these models, so RePyability reads it from what `with_params`
-refuses (the others at their estimates): a parameter refused just below
-0 (a scale, a shape, a rate) is drawn on the log scale, one also refused
-just above 1, and a renewal process's restoration factor (which a
-diagram takes in [0, 1]), on the logit scale, and any other (a
-regression coefficient, a location) as it is. A mixture's weights are
+valid and none is cut off. The scale follows from the parameter's range,
+which the fitted model gives (surpyval's `parameter_bounds`): a parameter
+that must be above 0 (a scale, a shape, a rate) is drawn on the log scale,
+one that must lie between 0 and 1, and a renewal process's restoration
+factor (which a diagram takes in [0, 1]), on the logit scale, and any other
+(a regression coefficient, a location) as it is. A mixture's weights are
 drawn as their log-ratios to the last. The covariance is carried to
 those scales by the delta method. A draw surpyval still refuses (where
 parameters are tied together, as a spline's are) is drawn again and
