@@ -1248,7 +1248,7 @@ def simulated(rng):
 
             yield Answer(
                 "RepairableRBD.availability availability",
-                as_it_is.of(lambda result: seen(result, "availability")),
+                as_it_is.of(functools.partial(seen, what="availability")),
                 1 - q,
                 standard_error=seen(as_it_is.value, "availability_se"),
             )

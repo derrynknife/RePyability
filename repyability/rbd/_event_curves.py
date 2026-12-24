@@ -234,12 +234,14 @@ class Structured(RepairableRBD):
         ``_curves._availability_curves``)."""
         return dict(self._lives)
 
-    def _node_arrays(self, node_probabilities: Dict) -> tuple:
+    def _node_arrays(
+        self, node_probabilities: Dict, failures: bool = False
+    ) -> tuple:
         """``RBD._node_arrays``, with the fixed events' probabilities of
-        not being down."""
-        arrays, size = super()._node_arrays(node_probabilities)
+        not being down (or, where they are ``failures``, of being down)."""
+        arrays, size = super()._node_arrays(node_probabilities, failures)
         for event, q in self.__dict__.get("_fixed", {}).items():
-            arrays[event] = np.full(size, 1.0 - q)
+            arrays[event] = np.full(size, q if failures else 1.0 - q)
         return arrays, size
 
     def _node_pairs(

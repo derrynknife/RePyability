@@ -58,11 +58,12 @@ unbounded at 0).
 
 import warnings
 import weakref
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional
 
 import numpy as np
 
 from repyability.rbd import _standby_cycle
+from repyability.rbd._lagged import kept
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.utils.wrappers import outside_level
 
@@ -202,17 +203,18 @@ def halved(
     first: int,
     most: int,
     rtol: float,
+    what: str,
     twice: bool = False,
-) -> Tuple[Optional[np.ndarray], float]:
+) -> Optional[np.ndarray]:
     """The limit of ``solution(steps)`` as the grid's ``steps`` double
     from ``first`` to ``most`` at most: until two limits agree to
-    ``rtol``, each extrapolated from the last three solutions; and how
-    far apart (relatively) the last two limits were. With ``twice``,
-    limits that do not yet agree are extrapolated again, each from the
-    last three of them (for an error of two orders, which one
+    ``rtol``, each extrapolated from the last three solutions. With
+    ``twice``, limits that do not yet agree are extrapolated again, each
+    from the last three of them (for an error of two orders, which one
     extrapolation leaves the slower of), and two of those that agree
-    end it as well. The limit is None where too few grids gave a
-    solution (a None one starts afresh)."""
+    end it as well. It warns if the last two limits of ``what`` are
+    further apart than ``CLOSE``. The limit is None where too few grids
+    gave a solution (a None one starts afresh)."""
     steps = first
     solutions: List[np.ndarray] = []
     limits: List[np.ndarray] = []
@@ -242,20 +244,28 @@ def halved(
                 apart = min(apart, _apart(again[-1], again[-2]))
         if apart <= rtol:
             break
-    return limit, apart
+    if limit is not None and apart > CLOSE:
+        warnings.warn(
+            f"The long-run values of {what} did not settle to {rtol:g} on a "
+            f"grid of {most} steps: the last two solutions agree to "
+            f"{apart:.1e} (relative). Check them with a simulation "
+            "(availability()).",
+            stacklevel=outside_level(),
+        )
+    return limit
 
 
-def _settled(life, repair, unswitched: np.ndarray) -> Tuple[np.ndarray, float]:
+def _settled(life, repair, unswitched: np.ndarray) -> np.ndarray:
     """``W(0)`` for the units' failures, the down time and the system's
-    failures, the grid halved until two extrapolated solutions agree, and
-    how far apart (relatively) the last two were (``unswitched``: see
-    ``_solution``)."""
+    failures, the grid halved until two extrapolated solutions agree
+    (``unswitched``: see ``_solution``)."""
     end = float(np.ravel(repair.qf(1.0 - TAIL))[0])
-    limit, apart = halved(
+    limit = halved(
         lambda steps: _solution(life, repair, end, steps, unswitched),
         FIRST_STEPS,
         MAX_STEPS,
         RTOL,
+        "a cold standby pair with both units repaired at once",
     )
     if limit is None:
         raise NotImplementedError(
@@ -264,7 +274,7 @@ def _settled(life, repair, unswitched: np.ndarray) -> Tuple[np.ndarray, float]:
             f"do not settle on a grid of {MAX_STEPS} steps: simulate it "
             "with availability() or cost()."
         )
-    return limit, apart
+    return limit
 
 
 def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
@@ -272,17 +282,13 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
     repaired at once, lives ``life`` and repairs ``repair`` (any models
     with ``ff``, ``sf`` and ``qf``), whose switch works with probability
     ``switching``."""
-    try:
-        return _KEPT[life][repair][switching]
-    except (KeyError, TypeError):  # not kept yet, or not kept at all
-        pass
-    values = _worked_out(life, repair, switching)
-    try:
-        kept = _KEPT.setdefault(life, weakref.WeakKeyDictionary())
-        kept.setdefault(repair, {})[switching] = values
-    except TypeError:  # a model that is not weakly referenced
-        pass
-    return values
+    return kept(
+        _KEPT,
+        life,
+        repair,
+        switching,
+        lambda: _worked_out(life, repair, switching),
+    )
 
 
 def _worked_out(life, repair, switching: float) -> StandbyLongRun:
@@ -295,16 +301,7 @@ def _worked_out(life, repair, switching: float) -> StandbyLongRun:
         unswitched = (1.0 - switching) * _standby_cycle.switched(
             repair, switching
         )
-    (units, down, fails), apart = _settled(life, repair, unswitched)
-    if apart > CLOSE:
-        warnings.warn(
-            "The long-run values of a cold standby pair with both units "
-            f"repaired at once did not settle to {RTOL:g} on a grid of "
-            f"{MAX_STEPS} steps: the last two solutions agree to "
-            f"{apart:.1e} (relative). Check them with a simulation "
-            "(availability()).",
-            stacklevel=outside_level(),
-        )
+    units, down, fails = _settled(life, repair, unswitched)
     cycle = mean_life * units + down
     unavailability = down / cycle
     return StandbyLongRun(

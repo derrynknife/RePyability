@@ -50,6 +50,7 @@ from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._point_availability import chain_due
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import ExpectedNPV, PlanVsActual
+from repyability.utils import checks
 from repyability.value.value_schedule import ValueSchedule
 
 #: What to do about a component whose log does not give its state.
@@ -633,8 +634,8 @@ def _to_the_end(rbd, now, horizon, strict: bool) -> Tuple[float, float]:
     """``now`` (more than 0, if ``strict``) and ``horizon``, checked. A
     plan's own retirement ends it (and the rest from now) there, with its
     salvage credited at that end, as ``expected_npv`` credits it."""
-    now = _npv._number(now, "now", strict=strict)
-    horizon = _npv._number(horizon, "horizon", strict=True)
+    now = checks.finite(now, "now", strict=strict)
+    horizon = checks.finite(horizon, "horizon", strict=True)
     if math.isclose(now, horizon, rel_tol=1e-12):
         now = horizon
     if now > horizon:

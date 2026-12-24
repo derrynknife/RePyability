@@ -426,8 +426,6 @@ class WarmPair(AtZero):
         """The probability that the pair is down, its failures and its
         units', at each point of a grid of ``n`` steps of ``h``: but for
         what it does at 0."""
-        from scipy.interpolate import CubicSpline
-
         t, runs, downs = h * np.arange(n + 1), kinds.runs, kinds.downs
         count = len(runs) - 1
         new, failed = self._from_new(kinds, t)
@@ -440,27 +438,17 @@ class WarmPair(AtZero):
             np.append(runs[:-1], downs[:-1]), np.append(runs[1:], downs[1:]), h
         )
         starts = _lagged.follow(starts, kinds.onto, lag)
-        ended = lag.over(starts)
-        # What is over within a step is followed between the points.
-        under = starts[count:] - ended[count:]
-        for row in np.flatnonzero(np.diff(downs) < h):
-            of = starts[count + row]
-            ago = np.maximum(t - 0.5 * (downs[row] + downs[row + 1]), 0.0)
-            under[row] = of - CubicSpline(t, of)(ago)
-        # The spare's failures within the runs: how many more there are over
-        # each cell, times the runs that began so long before and go on.
-        more, rest = np.diff(kinds.spares), kinds.within - kinds.spares[:-1]
-        longer = np.cumsum(starts[:count][::-1], axis=0)[::-1]
-        longer = np.append(longer[1:], np.zeros((1, n + 1)), axis=0)
-        lag = _lagged.Lag(runs[:-1], runs[1:], h)
-        spares = more @ lag.over(longer) + rest @ ended[:count]
+        begun, down = starts[:count], starts[count:]
+        # The spare fails, and is repaired, while a run lasts.
+        run = _lagged.While(begun, runs, h)
+        back = _lagged.before(down, downs, h)
         units = (
-            ended[:count].sum(axis=0)
+            run.over.sum(axis=0)
             + failed
-            + self.dead * ended[count:].sum(axis=0)
-            + spares
+            + self.dead * back.sum(axis=0)
+            + run.adds(kinds.spares, kinds.within)
         )
-        out = [under.sum(axis=0), starts[count:].sum(axis=0), units]
+        out = [(down - back).sum(axis=0), down.sum(axis=0), units]
         return np.array(out) + (0.0 if known is None else known.values)
 
     def _known(self, kinds: _Kinds, t: np.ndarray) -> "_Known":

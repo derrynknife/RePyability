@@ -35,10 +35,12 @@ import numpy as np
 from repyability.rbd._degradation import density_by_differences
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    TOLD_TO,
     always_works,
     distribution_name,
     failure_time_scale,
     is_fixed_probability,
+    model_hazard,
     nonparametric,
 )
 from repyability.rbd.helper_classes import (
@@ -52,6 +54,10 @@ from repyability.utils.checks import is_number, real_array
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
 LATE = 1e300
+#: How often a time is doubled, looking for one at which a life is down to a
+#: reliability, before it is asked whether it ever is: at a time as late as
+#: ``LATE`` a life may take seconds to say.
+DOUBLINGS = 64
 
 
 class SystemValues(NamedTuple):
@@ -322,6 +328,34 @@ def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
     return _slope(model, x, dx) if found is None else found
 
 
+def density_from(
+    model, age: float, x: np.ndarray, new: bool = False
+) -> np.ndarray:
+    """The density of the failure, at the ages ``x``, of a unit that works at
+    ``age``, or is ``new`` there (see ``_model_utils.from_age``): its model's
+    over the chance of getting to ``age``; and at an age that a float cannot
+    tell the chance of getting to, how fast its cumulative hazard rises
+    there, times the chance of lasting from ``age`` until then."""
+    spent = 0.0 if new else float(model_hazard(model, age))
+    by, out = model_hazard(model, x), np.zeros(x.shape)
+    if np.isposinf(spent):
+        return out  # it fails at once
+    told = by <= TOLD_TO
+    if told.any():
+        out[told] = density(model, x[told]) / math.exp(-spent)
+    old = ~told & np.isfinite(by)
+    if old.any():
+        # (Of the second order: twice the slope over one step less that over
+        # two, as ``_slope``.)
+        step = 1e-6 * x[old]
+        once, twice = (
+            model_hazard(model, x[old] + k * step) - by[old] for k in (1, 2)
+        )
+        rate = np.clip((2.0 * once - 0.5 * twice) / step, 0.0, None)
+        out[old] = rate * np.exp(spent - by[old])
+    return out
+
+
 def _slope(model, x: np.ndarray, dx: float) -> np.ndarray:
     """An element's failure density at the times ``x`` by differences of its
     probability of failing, of a relative step ``dx``: from ``x`` on, so that
@@ -437,18 +471,23 @@ def first_times(
     at_start = past(every, np.zeros(len(works))) >= 0.0
     out[at_start] = 0.0
     i = every[~at_start]
-    if latest is None:  # one never there is not looked for
-        i = i[past(i, np.full(len(i), LATE)) >= 0.0]
     # Each one's bracket: x1, the last point tried, and x2 across the time.
     x1 = np.full(len(i), math.log(latest or 1.0))
     f1 = past(i, np.exp(x1))
     x2, f2 = x1.copy(), f1.copy()
     earlier = f1 >= 0.0
-    end = math.log(latest or LATE)
+    end, doubled = math.log(latest or LATE), 0
     while True:
+        if latest is None and doubled == DOUBLINGS:
+            # One not there yet may never be: if not by the very end, it is
+            # not looked for.
+            yet = np.flatnonzero(~(f1 >= 0.0) & ~earlier)
+            there = past(i[yet], np.full(len(yet), LATE)) >= 0.0
+            x1[yet[~there]] = end
         go = np.where(earlier, f1 >= 0.0, ~(f1 >= 0.0) & (x1 < end))
         if not go.any():
             break
+        doubled += 1
         x2[go], f2[go] = x1[go], f1[go]
         x1[go] += np.where(earlier[go], -math.log(2.0), math.log(2.0))
         f1[go] = past(i[go], np.exp(x1[go]))
@@ -530,13 +569,20 @@ def time_to(
     return float(times) if times.ndim == 0 else times
 
 
-def failed_by(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
+def failed_by(
+    sf: Callable,
+    ff: Callable,
+    shares: np.ndarray,
+    left: Optional[np.ndarray] = None,
+) -> np.ndarray:
     """The first times by which the ``shares`` have failed of a life (see
-    ``first_times``): ``inf`` for one that never does, as for a share of
-    1."""
-    times = np.where(shares < 1.0, 0.0, np.inf)
-    some = (shares > 0.0) & (shares < 1.0)
-    times[some] = first_times(sf, ff, Level(1.0 - shares[some], shares[some]))
+    ``first_times``): ``inf`` for one that never does, as for a share of 1.
+    So much is ``left`` by then, one less the shares, to be given where few
+    are, as a share next to 1 does not tell how few."""
+    left = 1.0 - shares if left is None else left
+    times = np.where(left > 0.0, 0.0, np.inf)
+    some = (shares > 0.0) & (left > 0.0)
+    times[some] = first_times(sf, ff, Level(left[some], shares[some]))
     return times
 
 
@@ -581,17 +627,6 @@ def hazard_rate(density, sf) -> np.ndarray:
     return np.divide(
         density, sf, out=np.full_like(density, np.inf), where=sf > 0
     )
-
-
-def mean_given_failure(
-    duration: float, failed: float, failing: float
-) -> float:
-    """The mean time to failure of the systems that fail by ``duration``,
-    ``E[T | T <= D] = D - (integral of F from 0 to D) / F(D)``, from the
-    integral of the probability of having failed, ``failed``, and that
-    probability at the end, ``failing``: from the failures alone, so that
-    a small one keeps its precision."""
-    return float(duration - failed / failing)
 
 
 def rate_parts(

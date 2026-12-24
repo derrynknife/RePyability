@@ -20,10 +20,13 @@ from repyability import (
     MGL,
     AlphaFactor,
     BetaFactor,
+    Campaign,
     DegradingNode,
     JointNode,
+    Leg,
     MarkovComponent,
     NonRepairable,
+    NonRepairableRBD,
     Opportunities,
     Opportunity,
     PerfectReliability,
@@ -275,6 +278,40 @@ def a_posterior_of_rows(rng):
     if dead:
         share = dead * rng.uniform(0.01, 0.99)
         yield Answer("PosteriorPredictive.qf", lambda: ask().qf(share), 0.0)
+
+
+@drawn("each row's life by its formula, averaged by the rows' weights")
+def a_posterior_s_worn_unit(rng):
+    """Whether a unit of some age gets through a while longer, given rows of
+    the numbers its life may have: by the runs of its costs, and by a
+    campaign's."""
+    mean = float(1000 * 10 ** rng.uniform(-3, 2))
+    fit, life = a_posterior(rng, mean)
+    age, used = mean * 10 ** rng.uniform([-1, -1.5], [1, 0.5])
+    now, then = life.lasts(np.array([age, age + used]))
+    if now < 1e-290:
+        return
+    share, runs = then / now, {"mc_samples": 10_000, "seed": 1}
+    asked = {"method": "simulate", **runs}
+    error = math.sqrt(share * (1 - share) / runs["mc_samples"])
+
+    def costs():
+        part = NonRepairable(fit, unplanned_cost=1.0)
+        found = part.cost_distribution(used, age=age, **asked)
+        return found.failure_probabilities[0]
+
+    def flown():
+        alone = NonRepairableRBD([("in", "x"), ("x", "out")], {"x": fit})
+        leg = Leg("on", alone, duration=used)
+        campaign = Campaign([leg], {"it": {"x": age}})
+        return campaign.completion(**asked).campaign["it"]
+
+    said = " simulated, of an age"
+    for result, ask in (
+        ("NonRepairable.cost_distribution", costs),
+        ("Campaign.completion", flown),
+    ):
+        yield Answer(result + said, ask, share, standard_error=error)
 
 
 @drawn("each point's life by its formula, averaged over the posterior given")

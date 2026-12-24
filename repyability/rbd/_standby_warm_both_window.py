@@ -58,43 +58,14 @@ class _Part:
         """While the ``starts`` of this kind (at each point of a grid of steps
         of ``h``) last: the probability that the other is down, and its
         failures by then; and how many are over."""
-        within = _before(starts, self.ends, h)
-        # Those that last longer than each cell: as it goes by, the other
-        # changes from what it is at one end to the next.
-        longer = np.cumsum(starts[::-1], axis=0)[::-1]
-        begun, longer = longer[0], np.roll(longer, -1, axis=0)
-        longer[-1] = 0.0
-        past = _before(longer, self.ends, h)
-        down, failures = self.down, self.failures
+        on = _lagged.While(starts, self.ends, h)
         return np.array(
             [
-                down[0] * begun + np.diff(down) @ past - down[:-1] @ within,
-                failures[0] * begun
-                + np.diff(failures) @ past
-                + (self.failed - failures[:-1]) @ within,
-                within.sum(axis=0),
+                on.adds(self.down),
+                on.adds(self.failures, self.failed),
+                on.over.sum(axis=0),
             ]
         )
-
-
-def _before(values: np.ndarray, ends: np.ndarray, h: float) -> np.ndarray:
-    """The ``values`` (a row for each cell between ``ends``) before each point
-    of their grid of steps of ``h``: on average over how long before the
-    cell is (``Lag``), and at its middle where it is shorter than a step,
-    followed there between the points."""
-    from scipy.interpolate import CubicSpline
-
-    out = _lagged.Lag(ends[:-1], ends[1:], h).over(values)
-    short = np.flatnonzero(np.diff(ends) < h)
-    if not short.size:
-        return out
-    n = values.shape[1] - 1
-    cubics = CubicSpline(np.arange(n + 1), values[short], axis=1).c
-    ago = np.arange(n + 1) - 0.5 * (ends[short] + ends[short + 1])[:, None] / h
-    step = np.clip(np.floor(ago), 0, n - 1).astype(int)
-    of = cubics[:, step, np.arange(len(short))[:, None]]
-    out[short] = np.where(ago >= 0.0, np.polyval(of, ago - step), 0.0)
-    return out
 
 
 class _Kinds(_window.Cells):

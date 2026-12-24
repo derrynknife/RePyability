@@ -74,20 +74,12 @@ def never_failing(sf, scale: float = 1.0) -> float:
 
 def _age_where(sf, chance: float, scale: float) -> float:
     """The age by which all but the share ``chance`` of the units that do
-    fail have failed: doubled from ``scale`` past it, then halved down to
-    it."""
+    fail have failed (``inf`` if they never do)."""
+    from repyability.rbd._point_availability import _inverted
+
     never = never_failing(sf, scale)
     chance = never + chance * (1.0 - never)
-    low, high = 0.0, scale
-    while float(sf(np.array([high]))[0]) > chance:
-        low, high = high, 2.0 * high
-    for _ in range(60):
-        middle = 0.5 * (low + high)
-        if float(sf(np.array([middle]))[0]) > chance:
-            low = middle
-        else:
-            high = middle
-    return high
+    return float(_inverted(sf, np.array([chance]))[0])
 
 
 def _span(part) -> float:

@@ -349,11 +349,13 @@ def one_other_set_of_lives(rng):
         lambda: both(package.expected_mission_time_uncertainty(**draws)),
         by_all(lambda f: hours - f.lost_time),
     )
-    yield Answer(
-        "PhasedMission.mean_time_to_failure_uncertainty",
-        lambda: both(package.mean_time_to_failure_uncertainty(**draws)),
-        by_all(lambda f: hours - f.lost_time / f.lost[-1]),
-    )
+    # (Not of a mission that cannot fail.)
+    if np.all(np.asarray(by_all(lambda f: f.lost[-1])) > 0):
+        yield Answer(
+            "PhasedMission.mean_time_to_failure_uncertainty",
+            lambda: both(package.mean_time_to_failure_uncertainty(**draws)),
+            by_all(lambda f: hours - f.lost_time / f.lost[-1]),
+        )
     # The time by which what the drawn missions have lost by a step (and
     # are losing more at it) is lost, where the mission itself loses it.
     lost = drawn_.lost

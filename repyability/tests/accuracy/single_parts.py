@@ -1389,7 +1389,7 @@ def on_a_schedule(rng):
         saving_rate=max(ever, now),
     )
     chance = float(life.failed(interval))
-    if max(life.dead, 1e-9) < chance < 1 - 1e-9:
+    if max(life.dead, 1e-9) < chance < (1 - life.never) * (1 - 1e-9):
         yield Answer(
             said + " target_failure_probability",
             lambda: float(

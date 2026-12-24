@@ -414,9 +414,11 @@ def test_tested_elements_are_the_diagram_of_the_same_components():
         assert getattr(net, name)() == pytest.approx(
             getattr(rbd, name)(), rel=1e-12
         )
-    routes = net.analysis_routes()
-    assert routes["point_unavailability"].route in (EXACT, NUMERICAL)
-    assert routes["mean_unavailability"].route == EXACT
+    # The tests of a life that wears are followed numerically, in the long run
+    # too.
+    routes, drawn = net.analysis_routes(), rbd.analysis_routes()
+    for name in ("point_unavailability", "mean_unavailability"):
+        assert routes[name].route == drawn[name].route == NUMERICAL
 
 
 def test_an_element_takes_no_other_key():
