@@ -2,7 +2,7 @@
 
 RePyability's models work in model time: a number of hours, days or cycles
 from 0, or from a state. `repyability.schedule` connects that to the
-calendar. This page covers the first part: **which dates a rule gives**
+calendar. This page covers **which dates a rule gives**
 (`Recurrence`) and **when tasks fall due on them** (`Task`,
 `work_by_period`); then **how equipment runs** (`DutyPlan`) and the
 map between dates and operating hours it gives (`UsageForecast`), which
@@ -13,7 +13,7 @@ and what a task is worth against not doing it (`task_value`): a
 replacement, a service, an inspection for a warning, or a test that finds
 a hidden failure.
 
-The module computes and stores nothing. You pass it dates, rules and what
+The module works out its answers and stores nothing. You pass it dates, rules and what
 you know (when a task was last done); it never reads the clock. Dates are
 whole dates, as `datetime.date` or ISO text such as `"2026-11-14"`, and
 **every period includes both of its ends**: `dates("2026-10-11",
@@ -207,7 +207,9 @@ visits.number("2027-01-02")  # -> 3
 (`every`, `unit`, `anchor`, `pattern`) and a task's interval (`interval`,
 `unit`, `start`) as earlier tools stored them. `to_rrule()` writes the
 rule as iCalendar text, which python-dateutil (and calendar programs) read
-back.
+back. iCalendar cannot count working days round excluded dates, nor move a
+date: such a rule is refused, and the message says how to write its dates
+instead.
 
 ```python
 Recurrence.from_dict(overhaul.to_dict()) == overhaul  # True
@@ -790,7 +792,7 @@ best.cost, best.visits.totals.stops, best.proven  # (7150.0, 12, True)
 ```
 
 The belt is checked at the greasing: 9 times rather than 6, which costs 270
-more and saves 5 visits. The oil is not changed there: that would be 5 more
+more and saves 4 visits, 1,600. The oil is not changed there: that would be 5 more
 changes, 1,250, to save 3 visits, 1,200. Let the oil wait or come early by up
 to two weeks to join the greasing, and it needs no visit of its own:
 
@@ -1092,12 +1094,14 @@ usage.rate("starts", per="hours")  # -> 0.0625
 | `Rate(amount, per, meter="hours")` | a general rate, each calendar period's amount spread over it | `Rate(3, per="day")`, `Rate(15, per="month")`, `Rate((2, 4), per="day")` |
 | `Continuous()` | all the time | a 24/7 process pump |
 
-Options on the plan (and, but for the zone and outages, on each part):
-`from_`/`until`, `season="Apr-Oct"`, `outages=[(start, end), ...]` (or by
-[a rule](#extra-runs-and-shutdowns-by-a-rule)), `utilisation=0.9` (each planned hour and start counts 0.9, an expected
-value), `time_zone="Australia/Sydney"`, and other meters:
-`per_hour={"tonnes": 40}`, `per_run={"cycles": 1}`, or a `Rate` of their
-own (`Rate(1200, per="week", meter="km")`). Every run adds one to
+Options on each part: `from_`/`until`, the dates it holds between. On a part
+or on the whole plan: `season="Apr-Oct"` and `utilisation=0.9` (each planned
+hour and start counts 0.9, an expected value). On the plan:
+`outages=[(start, end), ...]` (or by
+[a rule](#extra-runs-and-shutdowns-by-a-rule)),
+`time_zone="Australia/Sydney"`, and other meters: `per_hour={"tonnes": 40}`
+and `per_run={"cycles": 1}`. A meter may also have a `Rate` of its own, as one
+more part (`Rate(1200, per="week", meter="km")`). Every run adds one to
 `"starts"`, in the period it starts in.
 
 ### When not every run goes ahead
