@@ -3363,3 +3363,100 @@ def worth_by_its_age_at_the_end(rng):
             lambda it: it.mean_interval(),
             math.exp(-rate * until) * worth[-1],
         )
+
+
+class Planned(Diagram):
+    """A diagram with work at given times and none after them: asked of no
+    time as late as its ``period``."""
+
+    period = 10**7
+
+
+@drawn(HOW + "; each change is whose failure or repair it is")
+def how_fast_other_plans_change(rng):
+    """How fast the availability is changing, and how often the system
+    fails, between the times that a unit is replaced at and no more after,
+    or of a node that is a system of its own."""
+    step, mean = int(rng.integers(3, 20)) / 8, float(rng.uniform(200, 1500))
+    dates = np.cumsum(rng.integers(5, max(6, int(mean / step)), 3)).tolist()
+    planned = Unit(
+        lengths(rng, mean),
+        lengths(rng, mean * 10 ** rng.uniform(-2, -0.7), 2),
+        replaced=(
+            tuple(dates),
+            lengths(rng, mean * 10 ** rng.uniform(-2, -1), 1),
+        ),
+    )
+    plain = Alone("b", Unit(steady(1 / 900), steady(1 / 70)))
+    within = Diagram(
+        [
+            Alone("a", Unit(lengths(rng, mean), steady(1 / 60))),
+            plain,
+        ],
+        repairable.SHAPES["parallel"][1],
+        step=step,
+    )
+    other = Alone("c", Unit(steady(1 / 500), steady(1 / 30)))
+    diagrams = [
+        Planned(
+            [Alone("a", planned), plain],
+            repairable.SHAPES["parallel"][1],
+            step=step,
+        ),
+        Diagram(
+            [Inside("in", within), other],
+            [("s", "in"), ("in", "c"), ("c", "t")],
+            step=step,
+        ),
+    ]
+    for diagram in diagrams:
+        times = np.unique(rng.integers(1, 2 * dates[-1], 5))
+        times = np.setdiff1d(times, dates)
+        yield from rates_of_change(diagram, times)
+
+
+@drawn(HOW)
+def on_hours_that_change(rng):
+    """A unit mended in no time whose hours change, whose failures a test
+    finds, beside another: how likely the system is to be down, and how
+    fast that is changing."""
+    spans, eighths = 8 * rng.integers(10, 80, 4), rng.integers(1, 9, 4)
+    ends, ran = np.cumsum(spans), np.cumsum(spans * eighths // 8)
+    plan = DutySchedule(
+        "hours",
+        (0.0, *(float(x) for x in ends[:-1])),
+        tuple(float(x) for x in eighths / 8),
+    )
+    life = lengths(rng, float(ran[-1] * rng.uniform(0.1, 0.8)))
+    fails, mended = 1 / 300, 1 / 40
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": {
+                "reliability": life.model(),
+                "repairability": "instant",
+                "duty": plan,
+            },
+            "b": a_component(fails, mended),
+        },
+    )
+    # A step after each change of its hours, and what it has run by then.
+    i = np.arange(4)
+    t = (ends - spans + 3)[i].astype(float)
+    x = np.r_[0, ran[:-1]] + 3 * eighths / 8
+    chain = System({"a": Unit(life)}, ONE).chain()
+    at = chain.follow(np.rint(8 * x).astype(int), 1 / 8)
+    n = len(chain.states)
+    rate = at.rows[:, :n] @ chain.rates[:n, n + chain.names["failures"]]
+    both = fails + mended
+    up = 1 - fails / both * -np.expm1(-both * t)
+    yield Answer(
+        SAID + "failure_frequency running hours",
+        lambda: rbd.failure_frequency(t),
+        rate * eighths / 8 * up + fails * up,
+    )
+    yield Answer(
+        SAID + "expected_events node_failures running hours",
+        lambda: rbd.expected_events(t).node_failures["a"],
+        at.count(("a", "failures")),
+    )

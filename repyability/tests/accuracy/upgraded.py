@@ -141,6 +141,12 @@ def compared(rng, rbd, t, down, counts):
         lambda: rbd.point_unavailability(t),
         down,
     )
+    yield Answer(
+        SAID + "point_availability",
+        lambda: rbd.point_availability(t),
+        1 - np.asarray(down),
+        size=1.0,
+    )
     events = functools.cache(lambda: rbd.expected_events(t))
     yield Answer(
         SAID + "expected_events system_planned_downtime",
