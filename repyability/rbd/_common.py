@@ -187,10 +187,10 @@ def _cdf(model) -> Callable[[np.ndarray], np.ndarray]:
 
 def _product(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The distribution of the sum of two independent counts, with ``a``
-    and ``b`` for ``0, 1, 2, ...``, its negligible tail cut."""
-    from scipy.signal import fftconvolve
-
-    out = np.maximum(fftconvolve(a, b), 0.0)
+    and ``b`` for ``0, 1, 2, ...``, its negligible tail cut. Summed term by
+    term, so that a small chance keeps its digits, and none stays none: by
+    FFT each would have the rounding of the largest."""
+    out = np.convolve(a, b)
     keep = np.nonzero(out > 1e-16)[0]
     return out[: keep[-1] + 1] if keep.size else np.ones(1)
 

@@ -59,6 +59,21 @@ def test_a_small_chance_keeps_its_digits_too():
     np.testing.assert_allclose(found[:12], right, rtol=1e-6)
 
 
+def test_a_stock_no_demand_ever_finds_enough_is_not_enough():
+    # Each of 20 pumps, swapped every 1,000 h, needs two or more in a lead
+    # time of 2,016 h: 40 or more are always on order. What a shelf of fewer
+    # meets is then a share of chances that are none, not of their rounding.
+    pump = {
+        "reliability": W([2000.0, 2.5]),
+        "repairability": "instant",
+        "preventive": {"interval": 1000.0, "policy": "block"},
+    }
+    stock = single(pump).spares_stock(2016.0, fill_rate=0.95, fleet=20)["c"]
+    assert not stock.on_order[:40].any()
+    assert not stock.on_order_at_demand[:40].any()
+    assert (stock.stock, stock.method) == (52, "approximate")
+
+
 def machine_repairman(rate, lead, units, stock):
     """The spares on order with ``stock`` on the shelf for ``units`` with a
     constant failure ``rate``, replaced in no time, a unit waiting for a
