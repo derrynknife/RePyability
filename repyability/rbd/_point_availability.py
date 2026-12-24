@@ -134,6 +134,7 @@ stage at each age, as for the failures, on a line between the grid's
 points; past the grid's end, the long-run shares of the up time.
 """
 
+import copy
 import heapq
 import math
 import weakref
@@ -221,6 +222,17 @@ _EARLY_BEND = 1e-9
 _EARLY_GRIDS = 8
 _EARLY_GRIDS_DOWN = 48
 _EARLY_CHANCE = 1e-15
+#: Under age replacement, what a unit put in at a multiple of the age does
+#: within a step of it is not told from what it does a step before or after
+#: (``soon_step``). The grid's step is halved until a new unit fails within one
+#: with a chance of ``_SOON_TWICE`` at most, or of ``_SOON`` where a repair
+#: takes less than ``_SOON_REPAIR`` steps; but to no less than a
+#: ``_SOON_MOST``-th of itself, nor to more than ``_SOON_POINTS`` points.
+_SOON_TWICE = 0.025
+_SOON = 1e-3
+_SOON_REPAIR = 8
+_SOON_MOST = 256
+_SOON_POINTS = 2**19
 #: The least normal number: a probability below it has lost its digits.
 _LEAST = float(np.finfo(float).tiny)
 #: The times the first cell is halved towards 0 to integrate a curve's
@@ -384,6 +396,29 @@ def _fine(repair: RepairScale, cdfs, step: float) -> float:
     return min(spread, (repair.width / (_REPAIR_STEPS * step)) ** 2)
 
 
+def soon_step(
+    cdf: Callable, repair: RepairScale, step: float, end: float
+) -> float:
+    """The step for units of a life with ``cdf`` replaced at an age, at most
+    ``step``, followed to ``end``.
+
+    One that fails soon after it is put in, more than once, comes to its age
+    just after the units on schedule do. The early grids follow it from 0,
+    but no finer grid does from each age on: there the grid puts the units
+    that failed twice within a step at its points, and so some of them, their
+    failures, repairs and replacements, before the age. So few are to fail
+    twice within a step; and, where a repair is over within a few, few once."""
+    finest = max(step / _SOON_MOST, end / _SOON_POINTS)
+    while step > finest:
+        soon = float(np.asarray(cdf(np.array([step])))[0])
+        width = repair.width if repair.fixed is None else repair.fixed
+        short = 0.0 < width < _SOON_REPAIR * step
+        if not soon > (_SOON if short else _SOON_TWICE):
+            break
+        step = 0.5 * step
+    return step
+
+
 def _bend(cdf: Optional[Callable], step: float) -> float:
     """How far ``cdf`` is from linear across each of the first cells of a
     grid of ``step``, at most: at their middles (0 for no ``cdf``). A life
@@ -431,6 +466,20 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
     if not 0.0 < step <= time:
         return step
     return time / np.ceil(time / step)
+
+
+def _points(step: float, size: int, splits) -> np.ndarray:
+    """The first ``size`` points of a grid of ``step``, each that only
+    rounding tells from one of a life's quantiles ``splits`` at it: a last
+    digit past the time it is guaranteed for, many units may have failed."""
+    t = step * np.arange(size)
+    splits = np.asarray(splits, dtype=float)
+    k = np.rint(splits / step)
+    near = (k > 0.0) & (k < size)
+    k, splits = k[near].astype(int), splits[near]
+    same = np.abs(t[k] - splits) <= 4.0 * np.spacing(splits)
+    t[k[same]] = splits[same]
+    return t
 
 
 def _cell_integrals(f: Callable, t: np.ndarray, splits) -> np.ndarray:
@@ -1237,6 +1286,7 @@ def unit_curve(
     up_pdf: Optional[Callable] = None,
     alone: bool = False,
     as_given: bool = False,
+    intensity: Optional[Callable] = None,
 ) -> "GridCurve":
     """The point availability of a unit new at 0 over ``[0, n step]``, on
     the grid ``k step`` (see the module's docstring).
@@ -1324,10 +1374,28 @@ def unit_curve(
         switch=switch,
         up_pdf=up_pdf,
         alone=alone,
+        intensity=intensity,
     )
-    live = None
+    live, end = None, (n + 1) * step
     if switch is None and not (alone or as_given):
-        live = live_alone(*unit, stages, age, (n + 1) * step)
+        ends = (
+            None if stages is not None else _sure_end(up_cdf, up_splits, end)
+        )
+        if (
+            first is not None
+            and first.cdf is not None
+            and first.due is not None
+        ):
+            # (Unless the first is to be replaced before that.)
+            soon = _sure_end(first.cdf, first.splits, first.due)
+            ends = None if soon is None else ends
+        if ends is not None and (age is None or age >= ends):
+            # It fails when it comes to that age, as one is replaced at it.
+            return _failing_at_age(ends, *unit, step, n, **arguments)
+        late = age is None or age > end
+        late = late and _starts_late(up_cdf, up_splits, step, n)
+        arguments["by_itself"] = late
+        live = live_alone(*unit, stages, age, end, late)
     if live is not None:
         up_cdf = live[0][0]
 
@@ -1340,7 +1408,8 @@ def unit_curve(
         of_live = {
             **arguments,
             **live[1],
-            "intensity": lambda: _grid_curve(*unit, step, n, **given),
+            "intensity": intensity
+            or (lambda: _grid_curve(*unit, step, n, **given)),
         }
         return _grid_curve(*live[0], step, n, **of_live)
 
@@ -1416,6 +1485,81 @@ def unit_curve(
     return curve
 
 
+def _sure_end(cdf: Callable, splits, end: float) -> Optional[float]:
+    """The age at which many units of a life of the CDF ``cdf`` (quantiles
+    ``splits``) fail at once, and the rest have failed: that of an exact life.
+    None if there is none up to ``end``."""
+    atoms = _atoms(cdf, splits, end)
+    if not atoms or not atoms[-1][0] > 0.0:
+        return None
+    last = float(atoms[-1][0])
+    return last if float(cdf(np.array([last]))[0]) >= 1.0 else None
+
+
+def _starts_late(cdf: Callable, splits, step: float, n: int) -> bool:
+    """Whether units of a life of the CDF ``cdf`` (quantiles ``splits``) that
+    are not dead on arrival are sure to last for some steps of the grid: the
+    curve then bends as sharply when those put in at 0 first fail, and as much
+    later for each put in later, as it does at 0."""
+    dead = float(cdf(np.zeros(1))[0])
+    return (
+        _guaranteed(lambda x: cdf(x) - dead, splits, step * np.arange(n + 1))
+        > 0.0
+    )
+
+
+def _failing_at_age(
+    ends: float,
+    up_cdf: Callable,
+    up_splits,
+    repair_sf: Callable,
+    repair_splits,
+    step: float,
+    n: int,
+    first: Optional["First"] = None,
+    **arguments,
+) -> "GridCurve":
+    """``unit_curve`` of a unit whose life is over at the age ``ends`` at the
+    latest, at which many fail at once (all, for an exact life): that of one
+    replaced at that age, in the time that a repair takes. So those that fail
+    one after another at times all but known are followed as those that are
+    replaced so are. What it counts of them are failures."""
+    unit = up_cdf, up_splits, repair_sf, repair_splits
+    given = {**arguments, "first": first, "rates": True}
+
+    def lasting(cdf: Callable, until: float) -> Callable:
+        """``cdf`` but for those that fail at ``until``."""
+        before = float(cdf(np.array([np.nextafter(until, 0.0)]))[0])
+        return _capped(cdf, until, before)
+
+    if first is not None and first.cdf is not None:
+        due = _sure_end(first.cdf, first.splits, (n + 1) * step)
+        if due is not None:
+            first = first._replace(cdf=lasting(first.cdf, due), due=due)
+    finer = on_grid(step, ends, repair_scale(repair_sf, repair_splits).fixed)
+    steps = int(np.ceil(n * step / finer - 1e-9))
+    arguments.update(
+        age=ends,
+        maintenance_sf=repair_sf,
+        maintenance_splits=repair_splits,
+        first=first,
+        intensity=lambda: _grid_curve(*unit, step, n, **given),
+    )
+    curve = unit_curve(
+        lasting(up_cdf, ends), *unit[1:], finer, steps, **arguments
+    )
+    grid: Optional[GridCurve] = curve
+    while grid is not None:
+        grid.failed_curve = None
+        if grid.unit_events is not None:
+            grid.unit_events.all_failures = True
+        grid = grid.early
+    if first is not None and first.maintenance:
+        # All but the maintenance it starts in.
+        curve.failed_curve = curve.without_first_dip()
+    return curve
+
+
 def _grid_curve(
     up_cdf: Callable,
     up_splits,
@@ -1436,6 +1580,7 @@ def _grid_curve(
     intensity: Optional[Callable] = None,
     plan: Optional[tuple] = None,
     rates: bool = False,
+    by_itself: bool = False,
 ) -> Any:
     """A unit's curve on one grid, ``k step`` for ``k`` up to ``n`` (see
     ``unit_curve``, which gives it its early grids).
@@ -1448,7 +1593,8 @@ def _grid_curve(
     ``plan`` is what another grid of the unit's curve has of the units on
     schedule (``GridCurve.plan``), which this one is then to follow alike.
     With ``rates``, what is worked out is how fast the unit fails alone (see
-    ``FailureIntensity``)."""
+    ``FailureIntensity``). ``by_itself``, one put in after 0 is followed so
+    though it is never replaced (see ``_starts_late``)."""
     from ._on_schedule import on_schedule, parted, resolved
 
     if switch is not None and stages is not None:
@@ -1459,7 +1605,7 @@ def _grid_curve(
     # point holds only the half of its mass that its last cell gives it
     # (the cell after it the rest), so the values there would be off.
     n += 1
-    t = step * np.arange(n + 1)
+    t = _points(step, n + 1, up_splits)
     size = n + 1
     convolve = _Spectra(size).convolve
     # Units still up at ``limit`` are maintained (none within the grid if
@@ -1816,7 +1962,7 @@ def _grid_curve(
     elif plan is not None:
         chain, follow, schedule = plan
         count = chain.count
-    elif first_survive > 0.0 or until_live is not None:
+    elif first_survive > 0.0 or until_live is not None or by_itself and delays:
         # (None at all, if no maintenance is due on the grid.)
         count, within = -1, float(t[-1])
         if first_survive > 0.0:
@@ -3338,6 +3484,9 @@ class UnitEvents:
         self.arrivals = arrivals
         self.failure_rate: Optional[float] = None
         self.preventive_rate: Optional[float] = None
+        #: Whether what is counted as maintenance is of units that fail then
+        #: (see ``_failing_at_age``).
+        self.all_failures = False
 
     def _maintained(self, x: np.ndarray) -> np.ndarray:
         """The expected preventive maintenance before each ``x`` on the
@@ -3389,13 +3538,15 @@ class UnitEvents:
             failures += self.schedule.counted().failures.before(begun)
         preventive = self._maintained(begun)
         failures = failures + self._dead(begun, failures + preventive)
+        if self.all_failures:
+            failures = failures + preventive
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
             failures = failures + self.failure_rate * past
         # Nothing happens before 0 (the lattice's rounding aside).
         started = x > 0.0
         failures = np.where(started, failures, 0.0)
-        if self.others is None:
+        if self.others is None or self.all_failures:
             return _events(failures)
         if self.preventive_rate is not None:
             preventive = preventive + self.preventive_rate * past
@@ -3442,7 +3593,10 @@ class UnitEvents:
             takes = self.maintenance_drop
             planned = zero if takes is None else chances
             drop = zero if takes is None else chances * takes
-            add(np.atleast_1d(times), zero, planned, chances, drop, zero)
+            kinds = zero, planned, chances
+            if self.all_failures:
+                kinds = chances, zero, zero
+            add(np.atleast_1d(times), *kinds, drop, zero)
         if self.arrivals is not None and self.chain is not None:
             times, live = self.chain.put_in.known()
             at_0 = np.where(times > 0.0, zero, self.arrivals.at_0)
@@ -3659,6 +3813,14 @@ class GridCurve:
         self.start = start
         if self.failed_curve is not None:
             self.failed_curve.start = start
+
+    def without_first_dip(self) -> "GridCurve":
+        """It, and its early grids, without the first of their dips."""
+        out = copy.copy(self)
+        out.dips = self.dips[1:]
+        if self.early is not None:
+            out.early = self.early.without_first_dip()
+        return out
 
     def _early(
         self, x: np.ndarray, own: Callable, value: Callable, rate=False

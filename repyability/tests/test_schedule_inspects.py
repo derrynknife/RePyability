@@ -16,7 +16,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import surpyval as surv
-from mpmath import mp
 from scipy.integrate import quad
 from scipy.special import ndtr
 
@@ -326,6 +325,7 @@ def test_parts_that_often_fail_soon(shape):
     and what replaces them within the same. The failures in each of 19
     periods before the first round are run to failure's, by its series in
     powers of the time."""
+    mp = pytest.importorskip("mpmath").mp
     ends = np.arange(1, 20) / 19.5
     life = surv.Weibull.from_params([1.0, shape])
     solved = _inspected(life, 0.0, np.array([1.0]), 2.0, 0.3, 0.8)
@@ -558,13 +558,15 @@ def test_refusals(pump):
         Inspects(surv.Exponential.from_params([LAM]), pf_interval=PF)
     with pytest.raises(TypeError, match="pf_interval"):
         Inspects(bearing())
-    with pytest.raises(ValueError, match="pf_interval must be a number"):
+    with pytest.raises(
+        ValueError, match="pf_interval must be a finite number"
+    ):
         Inspects(bearing(), pf_interval=0.0)
     with pytest.raises(ValueError, match="detection_probability"):
         Inspects(bearing(), pf_interval=PF, detection_probability=0.0)
     with pytest.raises(ValueError, match="detection_probability"):
         Inspects(bearing(), pf_interval=PF, detection_probability=1.5)
-    with pytest.raises(ValueError, match="found_cost must be a number"):
+    with pytest.raises(ValueError, match="found_cost must be a finite number"):
         Inspects(bearing(), pf_interval=PF, found_cost=-1.0)
     with pytest.raises(NotImplementedError, match="at most 2000"):
         _inspected(

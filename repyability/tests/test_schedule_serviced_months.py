@@ -590,3 +590,21 @@ def test_a_month_with_hardly_a_chance_of_a_failure_keeps_its_digits():
     assert serviced.probability_in_period == pytest.approx(
         each, rel=1e-9, abs=0.0
     )
+
+
+def test_the_months_after_a_service_that_leaves_it_as_new():
+    # Its failures so far are thousands of millions of times those of its
+    # first months from new, which are the hazard it runs through in them.
+    steep = surv.Weibull.from_params([4_000.0, 12.0])
+    plan = gearbox(steep, imperfect_repair=IN_PLACE)
+    found = forecast(plan, Restoration(q=0.0), discount=0.0)
+    run = found.expected_failures
+    assert run[:3].sum() > 10.0
+    for k, days in ((3, (30, 31)), (6, (31, 31)), (9, (31, 30))):
+        ends = 24.0 * np.cumsum([0, *days])
+        right = np.diff((ends / 4_000.0) ** 12.0)
+        assert right[0] < 1e-8
+        assert run[k : k + 2] == pytest.approx(right, rel=1e-9, abs=0.0)
+        assert found.probability_in_period[k] == pytest.approx(
+            -np.expm1(-right[0]), rel=1e-9, abs=0.0
+        )

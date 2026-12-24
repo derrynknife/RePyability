@@ -153,7 +153,7 @@ class PlanEvent(_ResultMapping):
 
     def __post_init__(self) -> None:
         checks.one_of("PlanEvent.what", self.what, tuple(_TAKES))
-        _npv._number(
+        checks.finite(
             self.at, "PlanEvent.at (a time on the plan's clock)", False
         )
         needed, meaning = _NEEDS.get(self.what, (None, ""))
@@ -184,7 +184,7 @@ class PlanEvent(_ResultMapping):
                         f"{value!r}."
                     )
             else:
-                _npv._number(value, f"PlanEvent.{name}", False)
+                checks.finite(value, f"PlanEvent.{name}", False)
         if self.due is not None and self.due < self.at:
             raise ValueError(
                 f"PlanEvent.due ({self.due:g}) is before the event itself "
@@ -693,7 +693,6 @@ class _Plan:
             t,
             np.array([self.horizon]),
             states,
-            self.start_state,
             self.money,
             self.valued,
         )

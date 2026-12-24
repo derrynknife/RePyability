@@ -14,12 +14,12 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations, product
 from typing import Any, Callable, Dict, List, Set, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import special
 from scipy.optimize import brentq
 
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import within
 
 #: The kinds of life drawn, each from its spread and mean.
@@ -333,8 +333,16 @@ class Aged:
         return np.where(near, close, lost) / here if here else np.ones(t.shape)
 
     def density(self, t):
-        here = self.life.lasts(self.age)
-        return self.life.density(self.age + t) / (here or math.inf)
+        if self._rare:
+            with mpmath.workdps(50):
+                alive = self.life.precisely(self.age) or mpmath.inf
+                falls = [
+                    mpmath.diff(self.life.precisely, self.age + float(s))
+                    for s in np.ravel(t)
+                ]
+                found = [-float(fall / alive) for fall in falls]
+            return np.reshape(found, np.shape(t))
+        return self.life.density(self.age + t) / self.life.lasts(self.age)
 
     @property
     def never(self) -> float:
@@ -506,12 +514,15 @@ class Diagram:
     """A diagram from ``"s"`` to ``"t"``: its ``edges``, its ``votes``
     (``{junction: k}``, junctions that need ``k`` of the branches into them),
     and the names of its ``parts``. ``same`` names the part that a second
-    drawing of it is, ``{"c again": "c"}``."""
+    drawing of it is, ``{"c again": "c"}``. ``whole`` is how one without a
+    bridge is put together: a part's name, or ``(k, branches)``, ``k`` of
+    which have to work, each put together so too."""
 
     parts: List[str]
     edges: List[Tuple[str, str]] = field(default_factory=list)
     votes: Dict[str, int] = field(default_factory=dict)
     same: Dict[str, str] = field(default_factory=dict)
+    whole: Any = None
 
     def works(self, up) -> bool:
         """Whether it works with the parts ``up`` working."""
@@ -558,10 +569,10 @@ def most_through(diagram: Diagram, levels: Dict[str, float]) -> float:
     )
 
 
-def a_diagram(rng, count, again=0) -> Diagram:
+def a_diagram(rng, count, again=0, bridges=True) -> Diagram:
     """A diagram of ``count`` parts: some in series, some in parallel, voted
-    or in a bridge, one within another; and ``again`` of them drawn in a
-    second place too."""
+    or (with ``bridges``) in a bridge, one within another; and ``again`` of
+    them drawn in a second place too."""
     names = [f"p{i + 1}" for i in range(count + again)]
     drawn = Diagram([str(name) for name in rng.permutation(names)[again:]])
     drawn.same = {
@@ -580,11 +591,13 @@ def a_diagram(rng, count, again=0) -> Diagram:
         return [name]
 
     def of(some):
-        """The nodes that a diagram of ``some`` parts starts and ends at."""
+        """The nodes that a diagram of ``some`` parts starts and ends at,
+        and how it is put together."""
         if len(some) == 1:
-            return some, some
+            return some, some, str(some[0])
         kinds = ["series", "parallel"]
-        kinds += ["vote"] * (len(some) > 2) + ["bridge"] * (len(some) > 4)
+        kinds += ["vote"] * (len(some) > 2)
+        kinds += ["bridge"] * (bridges and len(some) > 4)
         kind = rng.choice(kinds)
         branches = 5 if kind == "bridge" else None
         if branches is None:
@@ -592,28 +605,32 @@ def a_diagram(rng, count, again=0) -> Diagram:
             branches = int(rng.integers(fewest, min(len(some), 4) + 1))
         cuts = rng.choice(np.arange(1, len(some)), branches - 1, replace=False)
         each = [of(list(b)) for b in np.split(np.array(some), np.sort(cuts))]
+        within = [whole for *_, whole in each]
+        each = [(into, out) for into, out, _ in each]
         if kind == "series":
             for (_, out), (into, _) in zip(each, each[1:]):
                 joined(out, into)
-            return each[0][0], each[-1][1]
+            return each[0][0], each[-1][1], (branches, within)
         starts = [node for into, _ in each for node in into]
         ends = [node for _, out in each for node in out]
         if kind == "parallel":
-            return starts, ends
+            return starts, ends, (1, within)
         if kind == "vote":
             # A branch that ends in several parts counts as one.
             ends = [
                 out[0] if len(out) == 1 else junction(out)[0]
                 for _, out in each
             ]
-            return starts, junction(ends, int(rng.integers(2, branches)))
+            k = int(rng.integers(2, branches))
+            return starts, junction(ends, k), (k, within)
         (a, a_), (b, b_), (c, c_), (d, d_), (e, e_) = each
         joined(a_ + b_, c)
         joined(a_ + c_, d)
         joined(b_ + c_, e)
-        return a + b, d_ + e_
+        return a + b, d_ + e_, None
 
-    starts, ends = of(names)
+    starts, ends, whole = of(names)
+    drawn.whole = None if bridges else whole
     joined(["s"], [str(n) for n in starts])
     joined([str(n) for n in ends], ["t"])
     drawn.edges = [(str(a), str(b)) for a, b in drawn.edges]
@@ -840,10 +857,10 @@ class System:
     """A ``diagram`` and the lives of its parts, worked out by counting:
     each life is a ``Life``, or has its functions."""
 
-    def __init__(self, diagram: Diagram, lives: Dict[str, Any]):
+    def __init__(self, diagram: Diagram, lives: Dict[str, Any], counted=None):
         self.diagram, self.lives = diagram, lives
         self.parts = diagram.parts
-        self.counted = Counted(diagram.parts, diagram.works)
+        self.counted = counted or Counted(diagram.parts, diagram.works)
         self.longest = max(_scale(life) for life in lives.values())
 
     def at(self, t) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:

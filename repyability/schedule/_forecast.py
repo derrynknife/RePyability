@@ -36,6 +36,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.vectors import just_after
 from repyability.utils.wrappers import outside_level
 
 from . import _discount
@@ -195,9 +196,8 @@ def warn_rough(
     if error > max(ROUGH, asked) * abs(value):
         share = f" ({error / abs(value):.2g} of itself)" if value else ""
         warnings.warn(
-            f"{what}, {value:.6g}, may be out by {error:.3g}{share}: it is "
-            "as close as the work allowed for it takes it "
-            f"(see {where}).",
+            f"{what}, {value:.6g}, may be out by {error:.3g}{share}: see "
+            f"{where}.",
             stacklevel=outside_level(),
         )
 
@@ -246,18 +246,30 @@ def _accrued_npv(
         model = np.maximum(usage._since_start(meter, t) / scale, 0.0)
         return counted(model, usage._stood(meter, t))
 
-    def accrued(years: np.ndarray) -> np.ndarray:
-        """``C`` at ``years`` from the start, as one row. (The forecast's end
-        is among the times each time, so that what is worked out on a grid
-        up to the last of them is on one grid.)"""
+    edges = np.append(0.0, ends)
+
+    def accrued(years: np.ndarray, period: np.ndarray) -> np.ndarray:
+        """What has accrued by ``years`` from the start since the ``period``
+        each is in began, as one row: the sum of its own stretches' costs.
+        (Every period's edges are among the times each time, so that what is
+        worked out on a grid up to the last of them is on one grid.)"""
         knots, where = np.unique(
-            run(np.append(years, ends[-1])), return_inverse=True
+            run(np.append(edges, years)), return_inverse=True
         )
-        moving = knots > 0.0
-        cumulative = np.zeros(knots.size)
+        where = np.ravel(where)
+        begins, at = where[: edges.size], where[edges.size :]
+        cost, moving = np.zeros(knots.size), knots > 0.0
         if moving.any():
-            cumulative[moving] = np.cumsum(costs(knots[moving]))
-        return cumulative[np.ravel(where)[:-1]][None, :]
+            cost[moving] = costs(knots[moving])
+        out = np.zeros(at.size)
+        for k in np.unique(period):
+            its = period == k
+            # (What is due just as the forecast starts is the first's.)
+            first, last = begins[k] if k else -1, begins[k + 1]
+            since = np.append(0.0, np.cumsum(cost[first + 1 : last + 1]))
+            # (A time as good as an edge's may read past it on the meter.)
+            out[its] = since[np.clip(at[its], first, last) - first]
+        return out[None, :]
 
     knots, values = usage._map(meter)
     base = float(usage._at_s(meter, usage._start_s, left=True))
@@ -268,12 +280,9 @@ def _accrued_npv(
         return np.unique(at[np.isfinite(at)]) / _YEAR_SECONDS
 
     present, precision = _discounted_accrual(
-        accrued, ends, rate, tolerance, when(jumps), when(bends)
+        None, ends, rate, tolerance, when(jumps), when(bends), accrued
     )
-    # A period with nothing run, or run while none can fail, accrues nothing:
-    # exactly 0, not what its ends' values leave over in rounding.
-    moved = np.diff(accrued(ends)[0], prepend=0.0) != 0.0
-    by_period = np.where(moved, present[0], 0.0)
+    by_period = present[0]
     total = float(by_period.sum())
     precision += _worth_error(
         discount, float(seconds[-1]), cost_error, cost_error
@@ -1019,9 +1028,7 @@ def failures_by_period(
                 with_task = dated.expected(part, age, total_end)
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * np.diff(
-                        with_task.failures(model_ends), prepend=0.0
-                    )
+                    return part.cu * with_task.in_each(model_ends)
 
             elif timed is not None:
                 jumps = planned_times(timed, total_end)
@@ -1041,9 +1048,7 @@ def failures_by_period(
                 alone = Renewed(part, age, np.array([]))
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * np.diff(
-                        alone.failures(model_ends), prepend=0.0
-                    )
+                    return part.cu * alone.in_each(model_ends)
 
                 # The counts are linear between their grid's points: how
                 # far that can be from the true count is in the precision.
@@ -1762,7 +1767,7 @@ def _history_events(rbd, ends, state, mc_samples, seed):
     starts = np.concatenate(([0.0], ends[:-1]))
 
     def binned(times) -> np.ndarray:
-        window = np.searchsorted(ends, times, side="right")
+        window = np.searchsorted(ends, just_after(times), side="right")
         return np.bincount(window[window < ends.size], minlength=ends.size)
 
     def tally(lines):

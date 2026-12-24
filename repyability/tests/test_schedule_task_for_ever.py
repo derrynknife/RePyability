@@ -11,14 +11,22 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NonRepairable
+from repyability import (
+    ImperfectRepair,
+    NonRepairable,
+    Prices,
+    Restoration,
+    UnitPlan,
+)
 from repyability.schedule import (
     Continuous,
     DutyPlan,
     Recurrence,
     Replaces,
+    Services,
     Shifts,
     Task,
+    UsageForecast,
     task_value,
 )
 
@@ -62,6 +70,32 @@ def test_an_exponential_part_gains_nothing_for_ever():
     )
     assert value.total["without_task_for_ever"] == pytest.approx(
         1e3 * lam / (math.log(1.07) / 8766.0), rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("every", [30, 90, 120, 150, 270, 300])
+def test_a_time_that_rounding_puts_past_its_year_is_in_it(every):
+    # Every service leaves the unit as new, so each stretch between two costs
+    # the same but for the discount: a geometric sum of one integral.
+    unit = UnitPlan(
+        surv.Weibull.from_params([1000.0, 2.0]),
+        "instant",
+        imperfect_repair=ImperfectRepair(q=1.0),
+        prices=Prices(repair=500.0),
+    )
+    value = task_value(
+        Task("s", every=Recurrence.every(every, "days", "2026-01-01"), cost=0),
+        Services(unit, Restoration(0.0)),
+        UsageForecast.calendar("2026-01-01", "2027-01-01"),
+        unit="days",
+        discount=0.1,
+        for_ever=True,
+    )
+    rate = math.log(1.1) / 365.25
+    x = rate * every
+    each = 500.0 * 2 * (1 - (1 + x) * math.exp(-x)) / (1000.0 * rate) ** 2
+    assert value.total["with_task_for_ever"] == pytest.approx(
+        each / -math.expm1(-x), rel=1e-4
     )
 
 

@@ -6,7 +6,8 @@ threads, which costs milliseconds a call (thousands of times one thread's
 microseconds) while the threads wake, the more so on a busy machine. A loop
 of such products, as the renewal sums make, then runs hundreds of times
 slower. ``dot`` sums the products in numpy's own loop instead, about as
-fast as one thread of BLAS at any length."""
+fast as one thread of BLAS at any length. ``np.convolve`` is such a loop too,
+which ``convolved`` keeps to shorter products."""
 
 import numpy as np
 
@@ -17,6 +18,20 @@ def dot(a, b) -> float:
     return float(np.einsum("i,i->", a, b))
 
 
+#: The longest products ``convolved`` makes, which one thread sums.
+_PIECE = 8_192
+
+
+def convolved(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``np.convolve(a, b)``, each term the sum of its own products, off
+    threaded BLAS: ``b`` in pieces that it leaves to one thread."""
+    out = np.zeros(len(a) + len(b) - 1)
+    for first in range(0, len(b), _PIECE):
+        part = np.convolve(a, b[first : first + _PIECE])
+        out[first : first + len(part)] += part
+    return out
+
+
 #: Running totals within this share of themselves (some 2,000 last bits) are
 #: one: a week of 40 hours reaches 40 as it ends, however its hours round, and
 #: not as the next one starts.
@@ -24,6 +39,37 @@ ROUNDED = 2.0**-41
 #: Times up to ``t * WITHIN`` are at the instant ``t`` (a time ``t`` is at the
 #: instant of any from ``t / WITHIN`` on).
 WITHIN = 1.0 + ROUNDED
+
+
+#: How far, as a share of itself, a window's end is taken before the instant
+#: it is at: past the last digits that a date worked out in a few steps can
+#: be out by (some 60 last bits), and no further, as a window that ends just
+#: after a unit can first fail has a small count, whose digits a longer step
+#: would take.
+_SHORT = 2.0**-47
+
+
+def just_before(ends):
+    """``ends``, of windows, as what falls in each is counted to: just
+    before the instant that the window ends at, whose events are outside it,
+    whichever side of it their own times round to."""
+    return ends * (1.0 - _SHORT)
+
+
+def just_after(times):
+    """``times``, of events, as each is placed among windows' ends: past
+    the instant that it is at, so that one at a window's end is in the next,
+    whichever side of it its own time rounds to."""
+    return times * WITHIN
+
+
+def on_dates(times: np.ndarray, dates: np.ndarray) -> np.ndarray:
+    """``times`` as the values there are read: one a rounding before one of
+    ``dates`` is at it, once what happens then has. Any other is as it is,
+    to its last digit."""
+    dates = np.append(np.sort(dates), np.inf)
+    after = dates[np.searchsorted(dates, times, side="left")]
+    return np.where(after <= just_after(times), after, times)
 
 
 def running(steps: np.ndarray) -> np.ndarray:

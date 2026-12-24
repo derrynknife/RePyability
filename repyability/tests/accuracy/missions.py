@@ -4,9 +4,8 @@ import functools
 import itertools
 import math
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
@@ -34,6 +33,7 @@ from repyability.tests.accuracy.diagrams import (
     simulated,
     table,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.fleets import Fleet, Flying
 from repyability.tests.accuracy.flown import (
     Followed,
@@ -45,11 +45,13 @@ from repyability.tests.accuracy.flown import (
     Use,
     chance_of_failing,
 )
+from repyability.tests.accuracy.repairable import TAKES
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
     drawn,
     problem,
+    within,
 )
 from repyability.tests.accuracy.unrepaired import (
     Diagram,
@@ -181,9 +183,10 @@ def a_plan(rng, most=6, chances=0.1) -> Plan:
     return Plan(lives, lengths, diagrams)
 
 
-def compared(rng, mission: Mission, given: PhasedMission, mean=True):
-    """What a mission says of its success and of when it fails, its mean
-    time to failure if ``mean`` (the dearest to work out)."""
+def compared(rng, mission: Mission, given: PhasedMission, mean=True, run=True):
+    """What a mission says of its success and of when it fails; its mean
+    time to failure if ``mean``, and how long it runs if ``run`` (the
+    dearest to work out)."""
     chances = mission.chances()
     works, fails = mission.result(chances)
     yield Answer(SAID + "reliability", given.reliability, works)
@@ -217,11 +220,12 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
             lambda: given.reliability_over_time(ends),
             mission.works(mission.starts[1:-1]),
         )
-    yield Answer(
-        SAID + "expected_mission_time",
-        given.expected_mission_time,
-        mission.runs,
-    )
+    if run:
+        yield Answer(
+            SAID + "expected_mission_time",
+            given.expected_mission_time,
+            mission.runs,
+        )
     if fails < SMALLEST:
         return
     yield in_one(mission, given, t)
@@ -252,8 +256,11 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
 
 def in_one(mission: Mission, given: PhasedMission, t) -> Answer:
     """What a mission's summary says of its success and of each phase."""
+    works, fails = mission.result(mission.chances())
     failing = mission.failing()
-    fails, left = failing.sum(), 1 - np.cumsum(np.r_[0, failing])
+    # What still goes as each phase begins, and at the end: added up from the
+    # end, so that few keep their digits.
+    left = np.cumsum(np.r_[works, failing[::-1]])[::-1]
     # A phase that hardly any reach, or fail in, is not asked for.
     some = (left[:-1] > 1e-9) & (failing > SMALLEST)
 
@@ -1039,7 +1046,7 @@ def with_repairs(rng, most=1):
         rates[name] = stages[name] / lasts
         if rng.random() < 0.75 or name == max(used):
             k = int(rng.integers(1, most + 1))
-            repairs[name] = (k, k / (lasts * 10 ** rng.uniform(-4, -0.3)))
+            repairs[name] = (k, k / (lasts * within(rng, TAKES)))
     models = {name: a_time(stages[name], rates[name]) for name in stages}
     legs, given = [], []
     for j, (lasting, diagram) in enumerate(zip(steps, diagrams)):
@@ -1302,6 +1309,110 @@ def a_guaranteed_unit():
             right,
             size,
         )
+
+
+def old_units(rng, lives) -> Tuple[float, float]:
+    """An age for units of the ``lives``, up to 100 of their mean lives, and
+    how long to use them from then on that they may well fail: the most
+    likely to with a chance drawn, found by halving."""
+
+    def fails(age, use):
+        return max(life.aged(age).fails(np.array(use)) for life in lives)
+
+    age, chance = 1000 * 10 ** rng.uniform(0, 2), 10 ** rng.uniform(-6, 0)
+    while fails(age, 1e-5 * age) > 0.5:
+        age /= 2  # (it lasts no time that its age would tell)
+    low, high = math.log(1e-12 * age), math.log(age)
+    for _ in range(40):
+        middle = (low + high) / 2
+        if fails(age, math.exp(middle)) < chance:
+            low = middle
+        else:
+            high = middle
+    return age, math.exp(low)
+
+
+@drawn(HOW)
+def old_when_used(rng):
+    """Units of an age that next to none may get to, used for a little: as
+    a long phase guarantees them till then, now and then on other lives from
+    then on; and as a campaign's."""
+    diagram = a_diagram(rng, int(rng.integers(1, 4)))
+    lives = {part: a_life(rng) for part in diagram.parts}
+    others = {part: a_life(rng) for part in lives if rng.random() < 0.3}
+    age, use = old_units(rng, [*lives.values(), *others.values()])
+    size = 4_000
+    rbd = built(diagram, {part: life.model() for part, life in lives.items()})
+
+    def flown(then) -> Mission:
+        """The mission of parts on the lives ``then`` from the age on."""
+        uses = [
+            {part: Use(life, age, sure=True) for part, life in lives.items()},
+            *[{part: Use(life, use) for part, life in then.items()}] * 2,
+        ]
+        return Mission(
+            [
+                Phase(f"phase {j}", lasting, diagram.works, uses[j])
+                for j, lasting in enumerate((age, use, use))
+            ]
+        )
+
+    given = PhasedMission.from_diagram(
+        rbd,
+        [
+            MissionPhase(
+                "phase 0", age, blocks=dict.fromkeys(lives, "guaranteed")
+            ),
+            *(
+                MissionPhase(
+                    f"phase {j}",
+                    use,
+                    blocks={
+                        part: BlockSetting(model=life.model())
+                        for part, life in others.items()
+                    },
+                )
+                for j in (1, 2)
+            ),
+        ],
+    )
+    mission = flown({**lives, **others})
+    # (A gamma life's chances are slow to work out so far on.)
+    slow = "gamma" in {life.kind for life in lives.values()}
+    yield from compared(rng, mission, given, mean=not slow, run=not slow)
+    yield from played_through(mission, given, size)
+
+    _, out, back = flown(lives).failing()
+    leg = Leg("leg", PhasedMission([("out", use, rbd)]), count=2)
+    campaign = Campaign([leg], {"unit": dict.fromkeys(lives, age)})
+    failures = [life.aged(age).fails(2 * use) for life in lives.values()]
+    simulated = {"method": "simulate", "mc_samples": size, "seed": 1}
+    for asked in ({}, simulated):
+        for name, ask, right in (
+            (
+                "completion",
+                lambda asked=asked: campaign.completion(**asked).leg["unit"],
+                [1 - out - back],
+            ),
+            (
+                "failures",
+                lambda asked=asked: [
+                    campaign.failures(**asked).failures["unit"][part]
+                    for part in lives
+                ],
+                np.array(failures)[:, None],
+            ),
+        ):
+            yield (
+                fraction(CAMPAIGN + name, ask, right, size)
+                if asked
+                else Answer(CAMPAIGN + name, ask, right)
+            )
+    yield Answer(
+        CAMPAIGN + "missions_completed",
+        lambda: campaign.missions_completed().completed["unit"],
+        [2 - 2 * out - back],
+    )
 
 
 @drawn(HOW)

@@ -870,54 +870,40 @@ def _delta(
 
 
 def sobol(
-    rbd, inputs, groups, quantity, n: int, seed, sampling: str
+    quantity: Callable[[List[Dict[Any, list]]], np.ndarray],
+    drawn: List[Dict[Any, list]],
+    n: int,
 ) -> Tuple[list, list, np.ndarray]:
     """Each input's first-order and total Sobol indices (Jansen's
-    estimators), and the quantity's variance, from two independent sets of
-    ``n`` draws and one more set for each input with it taken from the
-    second, as ``NonRepairableRBD._sobol_indices``. ``quantity(models,
-    group_models)``: its value for each of ``n`` draws (``draws``'s), a
-    row each."""
-    drawn, drawn_groups = draws(rbd, inputs, groups, n, seed, sampling, True)
+    estimators, 1999), and the quantity's variance, from two independent
+    sets of ``n`` draws and one more set for each input with it taken from
+    the second. ``drawn``: for each input, its models by what they are of,
+    the two sets one after the other. ``quantity``: its value for each of
+    one set's draws, a row each."""
 
-    def half(models, second: bool):
-        return (
-            None if models is None else (models[n:] if second else models[:n])
-        )
+    def half(second: bool) -> List[Dict[Any, list]]:
+        return [
+            {of: m[n:] if second else m[:n] for of, m in by.items()}
+            for by in drawn
+        ]
 
-    a = [{r: half(m, False) for r, m in by.items()} for by in drawn]
-    b = [{r: half(m, True) for r, m in by.items()} for by in drawn]
-    a_groups = [half(m, False) for m in drawn_groups]
-    b_groups = [half(m, True) for m in drawn_groups]
-
-    y_a, y_b = quantity(a, a_groups), quantity(b, b_groups)
+    a, b = half(False), half(True)
+    y_a, y_b = quantity(a), quantity(b)
     variance = np.var(np.concatenate([y_a, y_b]), axis=0, ddof=1)
+
+    def share(gap: np.ndarray) -> np.ndarray:
+        return 0.5 * np.mean(gap**2, axis=0) / variance
+
     first, total = [], []
-    which = [("nodes", k) for k in range(len(inputs))] + [
-        ("group", i) for i in sorted(groups)
-    ]
-    for kind, k in which:
-        mixed, mixed_groups = list(a), list(a_groups)
-        if kind == "nodes":
-            mixed[k] = b[k]
-        else:
-            mixed_groups[k] = b_groups[k]
-        y_ab = quantity(mixed, mixed_groups)
+    for k in range(len(drawn)):
+        y_ab = quantity([*a[:k], b[k], *a[k + 1 :]])  # noqa: E203
+        # The second set and the mixed one share only this input, the first
+        # and the mixed one all but it.
         with np.errstate(divide="ignore", invalid="ignore"):
             first.append(
-                np.where(
-                    variance > 0.0,
-                    1.0 - 0.5 * np.mean((y_b - y_ab) ** 2, axis=0) / variance,
-                    np.nan,
-                )
+                np.where(variance > 0.0, 1.0 - share(y_b - y_ab), np.nan)
             )
-            total.append(
-                np.where(
-                    variance > 0.0,
-                    0.5 * np.mean((y_a - y_ab) ** 2, axis=0) / variance,
-                    np.nan,
-                )
-            )
+            total.append(np.where(variance > 0.0, share(y_a - y_ab), np.nan))
     return first, total, variance
 
 
@@ -1098,29 +1084,61 @@ def importance(
     (``quantity(inputs, models, group_models)``, a row each)."""
     one_of("method", method, ("delta", "sobol"))
     inputs, groups = sources(rbd, uncertainty)
-    keys = [item.key for item in inputs] + [
-        groups[i][0] for i in sorted(groups)
-    ]
+    return shares(
+        x,
+        [item.key for item in inputs],
+        {i: key for i, (key, _) in groups.items()},
+        method,
+        parts=lambda: parts(inputs, groups),
+        drawn=lambda: draws(
+            rbd, inputs, groups, n_draws, seed, sampling, True
+        ),
+        quantity=partial(quantity, inputs),
+        n_draws=n_draws,
+    )
+
+
+def shares(
+    x,
+    keys: List[Hashable],
+    groups: Dict[int, Hashable],
+    method: str,
+    *,
+    parts: Callable[[], list],
+    drawn: Callable[[], Tuple[List[Dict[Any, list]], list]],
+    quantity: Callable[[list, list], np.ndarray],
+    n_draws: int,
+) -> UncertaintyImportance:
+    """``importance`` of inputs known by their ``keys``, and of the
+    common-cause ``groups`` whose models are uncertain by theirs (by their
+    index). ``drawn()``: two sets of ``n_draws`` draws, one after the other,
+    as ``draws`` gives them; and ``quantity(models, group_models)`` takes one
+    set so."""
+    keys = [*keys, *(groups[i] for i in sorted(groups))]
     if method == "delta":
-        found = parts(inputs, groups)
+        found = parts()
         variance = np.sum(found, axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            shares = [
+            each = [
                 np.where(variance > 0.0, part / variance, np.nan)
                 for part in found
             ]
-        first = total = dict(zip(keys, shares))
+        firsts, totals = each, each
     else:
+        models, group_models = drawn()
+        count = len(models)
+
+        def value(each: List[Dict[Any, list]]) -> np.ndarray:
+            of_groups: list = [None] * len(group_models)
+            for i, by in zip(sorted(groups), each[count:]):
+                of_groups[i] = by[i]
+            return quantity(each[:count], of_groups)
+
         firsts, totals, variance = sobol(
-            rbd,
-            inputs,
-            groups,
-            partial(quantity, inputs),
+            value,
+            [*models, *({i: group_models[i]} for i in sorted(groups))],
             n_draws,
-            seed,
-            sampling,
         )
-        first, total = dict(zip(keys, firsts)), dict(zip(keys, totals))
     scalar = x is None or np.ndim(x) == 0
 
     def shaped(values):
@@ -1132,8 +1150,8 @@ def importance(
     return UncertaintyImportance(
         method=method,
         variance=shaped(variance),
-        first_order={key: shaped(v) for key, v in first.items()},
-        total={key: shaped(v) for key, v in total.items()},
+        first_order={key: shaped(v) for key, v in zip(keys, firsts)},
+        total={key: shaped(v) for key, v in zip(keys, totals)},
     )
 
 

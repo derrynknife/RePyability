@@ -682,10 +682,10 @@ plant.mission_availability([10.0, 100.0, 1000.0]) # array([0.962 , 0.9544, 0.953
 ```
 
 Each component's `A(t)` follows from the distributions of its up and down
-times by the renewal equation, solved numerically to about `1e-8`, from
+times by the renewal equation, solved numerically from
 the first minutes on, however short the repairs are against the life (a
 component with an exponential life and an exponential repair, new at 0,
-has it in closed form); the
+has it in closed form; [Accuracy](../accuracy.md) says how close); the
 components fail and are repaired independently, so the system's is the
 exact system computation at theirs, at each time (see
 [Concepts](../concepts.md#availability)). The curve starts at 1 (less any
@@ -855,14 +855,14 @@ E[system failures in [0, t)] = ∫₀ᵗ Σᵢ I_B,i(s) dMᵢ(s)
 ```
 
 with `Mᵢ(s)` component *i*'s expected failures by `s`, which its renewal
-equation gives on the grid of its point availability (to about `1e-7`;
-in closed form for an exponential life and repair). In
-the long run they come at `system_failure_frequency()`: `3.497` per 100
-here. [`ExpectedEvents`][repyability.ExpectedEvents] holds the system's
-expected failures, planned outages and downtime, and each component's
-failures, corrective actions (at which its repair and replace costs are
-charged: its failures, or for hidden failures those a test finds),
-preventive replacements, tests and downtime.
+equation gives on the grid of its point availability (in closed form for an
+exponential life and repair). In the long run they come at
+`system_failure_frequency()`: `3.497` per 100 here.
+[`ExpectedEvents`][repyability.ExpectedEvents] holds the system's expected
+failures, planned outages and downtime, and each component's failures,
+corrective actions (at which its repair and replace costs are charged: its
+failures, or for hidden failures those a test finds), preventive replacements,
+tests and downtime.
 
 - **Events at exact times are counted exactly.** An event at `t` itself
   falls after the window, as in the simulation, so windows one after
@@ -1424,7 +1424,7 @@ birth-death chain, and the system is down when all three are.)
 - **Over time.** From new, or from the components' states, the same chain
   is followed over time by uniformization: its state after a Poisson
   number of steps of a discrete chain, taken until it has settled at its
-  long run, to about 1e-13. (A chain of up to 64 states takes a short time
+  long run. (A chain of up to 64 states takes a short time
   so, and then doubles it, so its rates may be as far apart as you like.)
   `point_availability`, `mission_availability`,
   `expected_failures`, `failure_frequency`, `expected_events`,
@@ -1652,7 +1652,7 @@ the pair is up 0.9910.)
   other ready, so a cycle lasts `max(X, R)` (the operating unit's life, the
   other's repair) and is down `(R - X)+` of it. Its long-run availability,
   failure frequency and repairs (and so its costs) are worked out from that
-  cycle by quadrature, to about 1e-10, for Weibull wear-out lives as for
+  cycle by quadrature, for Weibull wear-out lives as for
   any: Weibull(1,000 h, 2.5) lives and Weibull(300 h, 1.5) repairs give
   0.98830, and 400 runs of 1,000,000 h 0.98834 (+0.4 standard errors).
   With both units repaired at once (a crew each, the default) the pair is
@@ -1660,7 +1660,7 @@ the pair is up 0.9910.)
   into it. Each time a unit starts to operate, what follows depends only
   on how long the other's repair has run, so the pair is a Markov renewal
   process on that time, and its equation is solved on a grid, halved
-  until two solutions agree to 1e-8. The same lives and repairs give
+  until two solutions agree. The same lives and repairs give
   0.991724 (down 0.0083 of the time against 0.0117 with one crew), and
   400 runs of 1,000,000 h 0.991722 (0.0 standard errors). A pair under
   repair nearly all the time (lives a small fraction of the repairs) may
@@ -1669,8 +1669,7 @@ the pair is up 0.9910.)
   time is followed too: it first starts afresh when the first unit fails,
   and then after each cycle, so its unavailability and its expected
   failures and repairs solve a renewal equation, on a grid as a single
-  unit's are (to about 1e-9 at the grid's points, the curve linear
-  between them). `point_availability`, `mission_availability`,
+  unit's are. `point_availability`, `mission_availability`,
   `expected_failures`, the expected costs and the other values over a
   window take it, and `availability()` reports its exact mean. The pair
   above is up 0.99225 of its first 2,500 h and has failed 0.1279 times by
@@ -1689,7 +1688,7 @@ the pair is up 0.9910.)
   time a unit starts its repair, what follows depends only on how much
   of its life the operating unit has used, so the pair is a Markov
   renewal process on that, solved on a grid halved until two solutions
-  agree to 1e-9. The pair above with a spare ageing at half the rate is
+  agree. The pair above with a spare ageing at half the rate is
   up 0.95318 of the time (400 runs of 1,000,000 h: 0.95300, -1.0
   standard errors), against 0.98830 cold and 0.92219 hot. Lives whose
   hazard falls steeply from 0 (a Weibull shape below 1) settle slowly,
@@ -1708,22 +1707,20 @@ the pair is up 0.9910.)
   -0.1 standard errors), against 0.95318 with one crew. With a switch that
   works nine times in ten it is up 0.93960 of the time (1,600 runs: 0.93958,
   -0.2), against 0.92583.
-  Over time, with one repair at a time, a switch that can fail is
-  followed too: the pair then starts afresh in two states (the other unit
-  starting its repair, or ready), whose renewal equations are solved
-  together on the same grid. With the switch working nine times in ten
-  the pair above is up 0.97116 of its first 2,500 h and has failed 0.3365
-  times by then (20,000 runs: 0.97092, -0.6 standard errors, and 0.3388,
-  +0.6).
-  With a crew each it is followed over time as well, with a switch that can
-  fail or not: from one start of a unit to the next, by how long the other
-  has left of its repair (within 0.1% of each value; it warns where it
-  cannot). The pair above, with a sure switch, is then up 0.99434 of its
-  first 2,500 h and has failed 0.1261 times by then (100,000 runs: 0.99441,
-  +1.1 standard errors, and 0.1263, +0.2).
-  A warm pair is followed over time with a sure switch. With one repair at a
-  time it is from one unit's run to the next, by how long it lasts (within 0.1%
-  too, or it warns). Its spare ageing at half the rate, the pair above is up
+  Over time, with one repair at a time, a switch that can fail is followed too:
+  the pair then starts afresh in two states (the other unit starting its
+  repair, or ready), whose renewal equations are solved together on the same
+  grid. With the switch working nine times in ten the pair above is up 0.97116
+  of its first 2,500 h and has failed 0.3365 times by then (20,000 runs:
+  0.97092, -0.6 standard errors, and 0.3388, +0.6). With a crew each it is
+  followed over time as well, with a switch that can fail or not: from one
+  start of a unit to the next, by how long the other has left of its repair (it
+  warns where that does not settle). The pair above, with a sure switch, is
+  then up 0.99434 of its first 2,500 h and has failed 0.1261 times by then
+  (100,000 runs: 0.99441, +1.1 standard errors, and 0.1263, +0.2). A warm pair
+  is followed over time with a sure switch. With one repair at a time it is
+  from one unit's run to the next, by how long it lasts (or it warns). Its
+  spare ageing at half the rate, the pair above is up
   0.96242 of its first 2,500 h and has failed 0.5222 times by then (60,000
   runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). With a crew each it
   is followed by how long a repair has left as well: the same pair is then up
@@ -1941,7 +1938,8 @@ moves from a working state to a failed one, along its chain:
 used = line.spares_demand(8760.0, nodes=["pump"])["pump"]
 used.mean, used.std                      # -> (16.77, 4.05)
 used.stock(0.95)                         # -> 24
-line.spares_stock(500.0, nodes=["pump"], fill_rate=0.95)["pump"].stock  # -> 4
+stock = line.spares_stock(500.0, nodes=["pump"], fill_rate=0.95)["pump"]
+stock.stock, stock.exact                 # -> (4, False)   it warns of that
 ```
 
 In [`plan_vs_actual`](costs.md#a-plan-against-what-happened), a log says
@@ -2130,22 +2128,21 @@ patched.expected_failures(8760.0)     # -> 227.12   = (8760 / 1000) ** 2.5
 patched.expected_cost(8760.0).mean    # -> 113561   500 a repair
 ```
 
-- **Minimal repair whose repairs take time is numerical over a window**
-  (#318). The unit then fails at its life's hazard at its *operating* age,
-  the time it has been up, which its repairs leave as it is, and is down
-  for each repair. Its failures by operating age `a` are Poisson with mean
-  `H(a)`, and the repairs so far make reaching that age take `a` plus
-  their total, a compound Poisson sum: its availability and expected
-  failures at each time are sums over the number of repairs so far of
-  that Poisson probability against the distribution of their total, worked
-  out on a grid of its operating age (about 1,000 steps over a life, to
-  about 1e-7). A fitted Crow-AMSAA, Duane or HPP process with a repair
-  time is this component. The values over a window from new take it in,
-  as numerical as any component's, and a run's means are theirs by
-  default; its long-run values still refuse, as before. The grid is
-  followed to the window's end, a few FFTs of it for each repair the
-  unit can have in the window: a window of a few lives takes well under a
-  second, one of twenty lives of a fast-wearing unit a few.
+- **Minimal repair whose repairs take time is numerical over a window** (#318).
+  The unit then fails at its life's hazard at its *operating* age, the time it
+  has been up, which its repairs leave as it is, and is down for each repair.
+  Its failures by operating age `a` are Poisson with mean `H(a)`, and the
+  repairs so far make reaching that age take `a` plus their total, a compound
+  Poisson sum: its availability and expected failures at each time are sums
+  over the number of repairs so far of that Poisson probability against the
+  distribution of their total, worked out on a grid of its operating age (about
+  1,000 steps over a life). A fitted Crow-AMSAA, Duane or HPP process with a
+  repair time is this component. The values over a window from new take it in,
+  as numerical as any component's, and a run's means are theirs by default; its
+  long-run values still refuse, as before. The grid is followed to the window's
+  end, a few FFTs of it for each repair the unit can have in the window: a
+  window of a few lives takes well under a second, one of twenty lives of a
+  fast-wearing unit a few.
 
 ```python
 repaired = RepairableRBD(

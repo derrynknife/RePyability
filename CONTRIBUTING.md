@@ -51,6 +51,10 @@ release pull request.
 - A test that asks for the compiled engine (`engine="numba"`) skips without
   numba (`pytest.importorskip("numba")`). With numba installed, also check
   such tests with it hidden, as CI's plain jobs have none.
+- A test that uses mpmath (in the `dev` extra) skips without it, as in CI's
+  job on the oldest dependencies, by `pytest.importorskip("mpmath")` inside
+  the test; the accuracy check needs it, and refuses to run without it
+  (`repyability/tests/accuracy/digits.py`).
 - The documentation's code is run too: every ```` ```python ```` block in
   `docs/` and the README runs in order, and a value quoted after `# ->` is
   checked against what the line returns (`test_docs_examples.py`).
@@ -63,8 +67,9 @@ release pull request.
 [docs/accuracy.md](docs/accuracy.md) says how close every result is, for
 which problems, and how that is checked. It is the only measure of whether a
 number is wrong. `repyability/tests/accuracy/` holds its numbers
-(`standard.py`) and its problems, `test_accuracy.py` runs them, and so does
-`python -m repyability.tests.accuracy`.
+(`standard.py`) and its problems. `python -m repyability.tests.accuracy` runs
+them, for as many seeds as you ask for, and `test_accuracy.py` runs them with
+one seed of each drawn one.
 
 - **A new result comes with its problems**: one with fixed numbers, whose
   right answer is a closed form or a published example, and one drawn from
@@ -149,8 +154,11 @@ nothing. To release:
 1. On a branch, bump `repyability/_version.py` and roll the `CHANGELOG.md`
    `[Unreleased]` section into a dated `## [X.Y] - YYYY-MM-DD` section. Its
    opening paragraphs become the summary at the top of the release notes.
-   Update the version in `docs/guide/saving.md`. Merge to `dev`, then open
-   the pull request from `dev` into `main`, which runs the full suite.
+   Update the version in `docs/guide/saving.md`. Check the accuracy standard
+   and write its table with
+   `python -m repyability.tests.accuracy --drawn 20 --jobs 4 --write`, which
+   writes nothing if any result misses. Merge to `dev`, then open the pull
+   request from `dev` into `main`, which runs the full suite.
 2. Once it has passed, merge it and run the `release` workflow on main
    with the version: Actions → release → Run workflow, or
    `gh workflow run release.yml --ref main -f version=X.Y`. Add

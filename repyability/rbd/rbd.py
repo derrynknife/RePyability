@@ -1580,7 +1580,13 @@ class RBD:
         False
         """
         method = structure_method(method)
-        return self._decomposition().works(component_status, method)
+        try:
+            return self._decomposition().works(component_status, method)
+        except KeyError as error:
+            raise KeyError(
+                f"component_status has no entry for {error.args[0]!r}: say of "
+                "every component whether it works (a junction always does)."
+            ) from None
 
     def system_timeline(self, timelines: Mapping) -> Any:
         """The system's up/down history from its components': the
@@ -2000,7 +2006,7 @@ class RBD:
         p, size = self._node_arrays(node_probabilities)
         if node_failures is None:
             return p, {node: 1.0 - value for node, value in p.items()}, size
-        q, length = self._node_arrays(node_failures)
+        q, length = self._node_arrays(node_failures, failures=True)
         if length != size:
             raise ValueError("Probability arrays must be same length")
         return p, q, size
@@ -2042,14 +2048,23 @@ class RBD:
         add to them, see ``_event_curves.Structured``)."""
         return self.nodes
 
-    def _node_arrays(self, node_probabilities: Dict) -> tuple[dict, int]:
-        """Each intermediate node's probability as a 1-d array, and their
-        common length."""
-        arrays: dict = {}
-        lengths = set()
-        for node in self._evaluated_nodes():
-            arrays[node] = np.atleast_1d(node_probabilities[node])
-            lengths.add(len(arrays[node]))
+    def _node_arrays(
+        self, node_probabilities: Dict, failures: bool = False
+    ) -> tuple[dict, int]:
+        """Each intermediate node's probability (of failing, where they are
+        ``failures``) as a 1-d array, and their common length."""
+        nodes = self._evaluated_nodes()
+        try:
+            arrays = {n: np.atleast_1d(node_probabilities[n]) for n in nodes}
+        except KeyError:
+            missing = [n for n in nodes if n not in node_probabilities]
+            given = "node_failures" if failures else "node_probabilities"
+            raise KeyError(
+                f"{given} has no entry for {missing}: give every component's, "
+                f"and {0 if failures else 1} for a junction, as it never "
+                "fails."
+            ) from None
+        lengths = {len(values) for values in arrays.values()}
         if len(lengths) > 1:
             raise ValueError("Probability arrays must be same length")
         return arrays, lengths.pop() if lengths else 1
@@ -2322,8 +2337,8 @@ class RBD:
         The pipe, not the pumps, limits the plant when both run.
         """
         self._require_numbered_capacities()
-        scalar = all(np.ndim(node_probabilities[n]) == 0 for n in self.nodes)
         arrays, size = self._node_arrays(node_probabilities)
+        scalar = all(np.ndim(node_probabilities[n]) == 0 for n in self.nodes)
         levels, probabilities = self._capacity_arrays(arrays, size)
         return CapacityDistribution(
             levels, probabilities[:, 0] if scalar else probabilities
@@ -3253,14 +3268,21 @@ class RBD:
         importance, current value, maximum and feasibility.
 
         It is solved with ``scipy.optimize.minimize`` (SLSQP), from the
-        point where every node costs the same, using exact gradients. The
-        system probability is handled on the log-odds scale, computed from
-        both ends of the exact engine, and the cost on a scale that grows
-        as evenly, so neither loses precision nor overflows, however near 0
-        or 1 the probabilities are.
-        The allocation returned meets the target. The solver's result is
-        stored on the RBD as ``res``, replacing any earlier one; its ``fun``
-        is the log of the total cost of the nodes allowed to change.
+        point where every node costs the same, using exact gradients, and
+        then by Newton's method to where every node improved pays one price
+        for the last it adds to the system's log-odds, and a node left as it
+        is would pay no less. The system probability is handled on the
+        log-odds scale, computed from both ends of the exact engine, and the
+        cost on a scale that grows as evenly, so neither loses precision nor
+        overflows, however near 0 or 1 the probabilities are.
+
+        The allocation returned meets the target, and no small change of it
+        is cheaper. Where parts side by side seldom work, improving fewer of
+        them by more can cost less than some for each: such allocations are
+        tried too, for as long as one is found that costs less. The solver's
+        result is stored on the RBD as ``res``, replacing any earlier one;
+        its ``fun`` is the log of the total cost of the nodes allowed to
+        change.
 
         Parameters
         ----------
@@ -3300,7 +3322,7 @@ class RBD:
         Warns
         -----
         UserWarning
-            If the solver stops before converging; the allocation returned
+            If the search stops before converging; the allocation returned
             still meets the target, but may not be the cheapest.
 
         References
@@ -3366,9 +3388,9 @@ class RBD:
         def probabilities(v: np.ndarray) -> tuple[Dict, Dict]:
             p = dict(current)
             q = {n: 1.0 - current[n] for n in self.nodes}
-            shrunk = gap * np.exp(-v)
+            gained, shrunk = -gap * np.expm1(-v), gap * np.exp(-v)
             for i, n in enumerate(free):
-                p[n] = maximum[n] - shrunk[i]
+                p[n] = current[n] + gained[i]
                 q[n] = (1.0 - maximum[n]) + shrunk[i]
             return p, q
 

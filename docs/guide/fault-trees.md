@@ -362,7 +362,7 @@ A diagram's and a network's `sf_uncertainty` take the same distributions.
 With lifetime models the top event has a time, and the tree gives what a
 diagram gives of its lifetime (see [Reliability of a
 system](reliability.md)), worked out on the tree's own evaluation: the mean
-time to the top event, the area under `sf` (to about `1e-10`); the first
+time to the top event, the area under `sf`; the first
 time by which `sf` is down to a reliability, or the top event has occurred
 in `x` percent of systems, by root-finding; and the density, hazard and
 cumulative hazard. The density is each event's own, times the probability
@@ -490,11 +490,12 @@ plant.vesely_rate()                 # -> 3.961e-05 in the long run
 ```
 
 Each event's probability of being down at `t` is worked out as a
-`RepairableRBD`'s component's is (in closed form for an exponential life
-and repair, otherwise from its renewal or test cycle's curve, to about
-`1e-7`), and the top event's from the tree's own decision diagram, so
-repeated events, VOTE and NOT gates stay exact; a small `Q` keeps its
-digits. The importance measures at `t` read the same probabilities:
+`RepairableRBD`'s component's is (in closed form for an exponential life and
+repair, otherwise from its renewal or test cycle's curve;
+[Accuracy](../accuracy.md) says how close), and the top event's from the tree's
+own decision diagram, so repeated events, VOTE and NOT gates stay exact; a
+small `Q` keeps its digits. The importance measures at `t` read the same
+probabilities:
 
 ```python
 plant.birnbaum_importance(700.0)    # {'pump 1': 0.0098, 'pump 2': 0.0098, 'valve': 0.9999}
@@ -852,16 +853,13 @@ plant.analysis_routes()["ff"].route        # 'numerical'
 ```
 
 **How it is worked out.** Each dynamic gate that is an independent module
-(nothing below it is shared with the rest of the tree, and its inputs
-share nothing with each other) is integrated over its inputs'
-distributions, as in the table: on a grid fine at every scale below `t`,
-halved until two Richardson-extrapolated passes, and the spline between
-their points, agree (to about `1e-9` for smooth lives, `1e-7` or so for a
-spare whose life has an unbounded density at 0, a Weibull shape below 1;
-a warning says if a grid reached its limit first). Its inputs'
-distributions are the events' models or an independent gate's own; the
-static gates around the dynamic ones are exact, by the tree's own engine,
-the dynamic gates its events.
+(nothing below it is shared with the rest of the tree, and its inputs share
+nothing with each other) is integrated over its inputs' distributions, as in
+the table: on a grid fine at every scale below `t`, halved until two
+Richardson-extrapolated passes, and the spline between their points, agree (a
+warning says if a grid reached its limit first). Its inputs' distributions are
+the events' models or an independent gate's own; the static gates around the
+dynamic ones are exact, by the tree's own engine, the dynamic gates its events.
 
 A dynamic gate that shares events with the rest of the tree (here the duty
 pump also feeds the PAND) is not a module, and cannot be integrated: the

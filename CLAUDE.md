@@ -354,7 +354,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   for a unit dead on arrival, or a fixed length) gives that failure in its
   `atoms`, and its `events(x)` counts what comes before `x` alone: one
   that says nothing of 0 leaves the dead units out of its system's
-  failures. A change to the rule changes seeded results
+  failures. **Times that only rounding tells apart are one instant**
+  (`vectors.ROUNDED`): as the first event of an instant is taken, both
+  loops put every other within it at one time, the last of theirs
+  (`_EventQueue.at_one_time`, `_kernel._at_one_time`; a group's units,
+  `_StandbyGroup._at_one_time`), and a schedule's `due` and `finds` look
+  past, or from, the instant they are given. A change to the rule changes seeded results
   where events tie, and `engines.API`.
 - **The random streams (`repyability/rbd/_streams.py`) define every seeded
   result** (#209): uniform `k` of simulation `r` is numpy's Philox's with
@@ -1105,14 +1110,24 @@ and tested against: an offset fit's draws are its case bootstrap's).
   write no second version of either. A cycle is followed until an interval
   adds next to nothing to any value, relative to that value (never to a
   fixed chance, which lost a tiny unavailability).
-- **A window's end is compared with an event's time as floats, once.** An
-  event at the end is outside the window. A curve's `atoms` give its
+- **What only rounding tells apart is one instant, and what falls as a
+  window ends is outside it**, in the exact methods as in the simulation.
+  A diagram's windows enter at `_windows._window`, their ends as
+  `vectors.just_before` gives them (by some 60 last bits, not by
+  `ROUNDED`: a window that ends just after a unit can first fail has a
+  small count, whose digits a longer step takes), and a priced event is
+  put in its period by `vectors.just_after` (`value/_flows.Ledger`); a
+  new analysis over windows goes through `_window`. Below it an event's
+  time and an end are compared as floats, once: a curve's `atoms` give its
   events' times and its `events` count them, on the same side of each
   (`StartedBlockCurve._since`), and an end past the time everything has
   settled is folded into the first period on the side of each event that
-  it is on in its own (`_windows._in_the_period`).
-  `test_event_order.py`'s last two tests check a system's counts against
-  its parts' at ends on their events.
+  it is on in its own (`_windows._in_the_period`). A value at a time is the
+  one just after what happens then: `_windows.at_instants` puts a time a
+  rounding before a date at which a curve may jump at it. So a test that
+  wants the value just before a date asks for `date * (1 - 2**-40)`, not
+  for the float before it. `test_event_order.py` checks each in five units
+  of time.
 - **A time asked for is placed by comparing it with the dates, never by
   dividing by the interval**: `floor(t / T)` puts `3 * 0.7` before the
   third date of every 0.7. The dates are worked out as they are scheduled
@@ -1152,7 +1167,10 @@ and tested against: an offset fit's draws are its case bootstrap's).
 - **Units under age replacement that run to plan are followed apart from
   their grid** (`_on_schedule.py`), as each is put in at a time all but
   known: one unit's own curve from then (`Own`), summed over all of them
-  (`Following`), until each has failed and been repaired once. A unit down
+  (`Following`), until each has failed and been repaired once. So are those
+  put in late of a guaranteed life that no task replaces (`_starts_late`),
+  and a life that is surely over at an age is one replaced at it, in a
+  repair's time, whose events are failures (`_failing_at_age`). A unit down
   at 0 for a known time is a `BackCurve`: down for that long, and then a
   new unit's curve. A curve that may change at once says when
   (`may_jump`, `_point_availability.curve_jumps`): a rate of change is
@@ -1432,8 +1450,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   on the public forms. 0.21 and 0.22 deprecate nothing, so 0.22 and
   0.23 remove nothing (`NEXT_REMOVAL`, which
   `test_what_0_22_deprecates_goes_in_0_23` in `test_api_consistency.py`
-  reminds); a deprecation in 0.23's development goes in
-  `REMOVED_IN_0_24`. A new
+  reminds). 0.23 deprecates, for 0.24 to refuse (`REMOVED_IN_0_24`,
+  `test_what_0_23_deprecates_goes_in_0_24`), a life's times taken as
+  hours at stops on dates where it names no unit of time and no plan
+  runs it (`_shutdowns._Layout`), and a forecast's `calendar=` timed
+  from another day or plan than the forecast
+  (`_site_policy.on_a_forecast`). A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.

@@ -257,12 +257,12 @@ prices a rule given as the age from which each kind of replacement replaces):
 **How exact it is.** The grid's step is not an argument: it is a numerical
 setting, sized from the life and put on the shuts' periods (here 0.875 days),
 not a choice of when decisions are made, which the calendar says by its
-opportunities. A periodic calendar keeps its period on the grid whatever
-its offsets: an offset or date off the grid (a shut 0.1234 days, three
-hours, into the day, as dates turned into model time give) is laid at the
-grid time nearest it, within half a step, with a warning, to find the ages.
-What the ages cost is then worked out with every shut at its own time, so the
-cost is the policy's own to about a part in a million: for this plant
+opportunities. A periodic calendar keeps its period on the grid whatever its
+offsets: an offset or date off the grid (a shut 0.1234 days, three hours, into
+the day, as dates turned into model time give) is laid at the grid time nearest
+it, within half a step, with a warning, to find the ages. What the ages cost is
+then worked out with every shut at its own time, so the cost is the policy's
+own: for this plant
 2.5272586 a year. With no replacement on any day, `method="integration"`
 finds the ages between the shuts in continuous time (2.5272583 a year here). A plan of given dates is extended past its
 last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
@@ -417,15 +417,15 @@ best.solver, best.long_run_route   # ('grid', 'averaged')
 round(best.cost, 2)                # -> 1.9   a year, after the window
 round(best.dated_cost, 2)          # -> 3.31  expected to 9 Sep 2028
 best.route_text.split(" Expected")[0]   # "Dated window to 9 Sep 2028, then the long-run average: $1.90 a year. Using the turnarounds on 3 Mar 2027 and 9 Sep 2028 as dated, then the recurring shuts' long-run average after 9 Sep 2028."
-best.rule.dated                    # [('2027-03-03', 'turnaround', 1532.6...), ('2028-09-09', 'turnaround', 794.3...)]
+best.rule.dated                    # [('2027-03-03', 'turnaround', 1533.8...), ('2028-09-09', 'turnaround', 796.6...)]
 str(best.next_replacement)         # 'At the turnaround, 3 Mar 2027, part 4,332 old'
 [k for d, k, a in best.schedule("2031-12-31")]
 # ['annual shut', 'turnaround', 'annual shut', 'annual shut', 'annual shut']   a bearing fitted today
 ```
 
 `best.rule.text` gives both phases: "To 9 Sep 2028: replace at the
-turnaround on 3 Mar 2027 if older than 1,533 hours; at the turnaround on
-9 Sep 2028 if older than 794.4 hours; ... After 9 Sep 2028: Replace at an
+turnaround on 3 Mar 2027 if older than 1,534 hours; at the turnaround on
+9 Sep 2028 if older than 796.6 hours; ... After 9 Sep 2028: Replace at an
 annual shut if older than 1,949 hours; ...". The long-run figure is the
 recurring shuts' own: the same site without the turnarounds gives $1.90 a
 year too. Were the turnarounds to go on every four years,
@@ -948,12 +948,12 @@ its cost and chance, most likely first). How it is worked out:
   their number is known, and the failures are a sum of independent counts,
   one per stretch between them. The times need not be evenly apart:
   `replace_at=` takes them, from now, in place of `every`.
-- **Precision:** the grid's step is halved until every chance is right to
-  about a ten-thousandth of itself, down to 1e-12, whatever the life: one of
-  which many fail in their first moments (a Weibull shape well below 1) too.
-  What cannot happen has the chance 0. `precision` is the largest change of
-  any probability at the last halving, plus any mass left out; typically
-  1e-10 to 1e-7.
+- **Precision:** the grid's step is halved until every chance has settled, the
+  small ones too, whatever the life: one of which many fail in their first
+  moments (a Weibull shape well below 1) too. [Accuracy](../accuracy.md) says
+  how close that is. What cannot happen has the chance 0. `precision` is the
+  largest change of any probability at the last halving, plus any mass left
+  out.
 - **Many intervals:** the work goes with the failures there can be, not
   with the planned replacements, so a part replaced every hour for 20,000
   hours takes a fraction of a second.
@@ -1046,8 +1046,8 @@ counts so far (failures, and planned replacements by kind); each count's
 failures are a convolution of its renewals, cut at their planned times, so
 the counts are taken in order without a sweep in time, and before the
 window the renewals are followed forward uncounted. `precision` compares
-it with the policy's own step, as above (about 3e-7 for the bearing,
-half a second a window). A policy worked out by `method="integration"` has
+it with the policy's own step, as above (half a second a window for the
+bearing). A policy worked out by `method="integration"` has
 no grid, so it is simulated (`method="simulate"`).
 
 **Inspected for a warning.** Some failures show first, a P-F interval
@@ -1179,18 +1179,18 @@ is 9,010, as not every part has a bad year at once. (It can go the other
 way: over a month each part may be unlikely to fail, while one of them
 failing is not so unlikely.)
 
-Every total the parts can make is kept with its chance, up to 5,000 of them
-in a window (fewer where two parts each have thousands of amounts of their
-own). The larger the step the prices have in common, the fewer there are: a
-dozen parts priced in hundreds make 1,600 or so in a year. Priced in tens, or
-to the cent, they make more than 5,000, and then those lying closest together
-are put at their mean: `moved` is the furthest any total was moved, a bound,
-so no percentile is off by more, and 0 says that every total was kept. For
-the dozen priced to the cent it was under 50 each month and 180 over the
-year, which had a standard deviation of 13,500. The mean and the standard
-deviation come from the parts' own, whatever was moved. A part that was
-simulated makes the total's `method` `"simulated"`: its chances are estimates
-and so are the total's, which then has no `precision`, and a
+Every total the parts can make is kept with its chance, up to 50,000 of them
+in a window (fewer where a part has hundreds of amounts of its own). The
+larger the step the prices have in common, the fewer there are: a dozen
+parts priced in hundreds make 1,600 or so in a year. Priced to the cent they
+can make more than 50,000, and then those lying closest together are put at
+their mean: `moved` is the furthest any total was moved, a bound, so no
+percentile is off by more, and 0 says that every total was kept. For a dozen
+at odd prices it was 21 over a year that had a standard deviation of 5,786.
+A warning says so where a percentile may be 0.1% off. The mean and the
+standard deviation come from the parts' own, whatever was moved. A part that
+was simulated makes the total's `method` `"simulated"`: its chances are
+estimates and so are the total's, which then has no `precision`, and a
 `standard_error` for the mean.
 
 **A layered package of visits.** A cheap task at every visit and a deeper
@@ -1335,8 +1335,7 @@ By default (`demands_reveal=False`) only a test finds a failure, and a
 Where it is a full test every few years that finds what the others miss, the
 device is a [tested component of a diagram](system-maintenance.md#hidden-failures-and-inspection),
 with a `"coverage"` and a `"full_test"`. These numbers are exact for an
-exponential life. For any other they are numerical, to about one part in a
-million.
+exponential life. For any other they are numerical.
 
 **A tolerable risk in place of a cost.** A failure mode with safety or
 environmental consequences has no cost to trade, only a limit on its risk

@@ -6,13 +6,13 @@ import math
 from dataclasses import dataclass, replace
 from typing import Optional
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.any_life import a_shape
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.repairable import (
     FAR,
     HOW,

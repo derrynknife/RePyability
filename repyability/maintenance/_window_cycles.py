@@ -98,10 +98,11 @@ class _New:
     or the first ``cells``."""
 
     def __init__(self, model, T: float, h: float, cells: int):
-        from repyability.rbd._measures import life_edges
+        from repyability.rbd._measures import aged, life_edges
         from repyability.rbd._point_availability import knots
 
         self.model, self.T, self.h = working(model), T, h
+        self._aged = aged(model)
         finite = math.isfinite(T)
         self.cells = round(T / h) if finite else cells
         self.p = float(self.lasts(T)) if finite else 0.0
@@ -120,11 +121,11 @@ class _New:
 
     def lasts(self, x) -> np.ndarray:
         """The chance that a new part gets to the age ``x``, unreplaced."""
-        return _survival_at(self.model, x)
+        return _survival_at(self.model, self._aged(x))
 
     def failed(self, x) -> np.ndarray:
         """The chance that a new part fails by the age ``x``, unreplaced."""
-        return _failed_at(self.model, x)
+        return _failed_at(self.model, self._aged(x))
 
     def means(self, chance, first: float, cells: int) -> np.ndarray:
         """The mean of a ``chance`` by age over each of so many cells from

@@ -4,6 +4,7 @@ Tests allocation cases for the RBD class.
 Uses pytest fixtures located in conftest.py in the tests/ directory.
 """
 
+import itertools
 import math
 
 import numpy as np
@@ -699,3 +700,180 @@ def test_cost_based_allocation_to_a_target_near_one(fail, recwarn):
     assert 1.0 - new["a"] == pytest.approx(a, **close)
     assert 1.0 - new["b"] == pytest.approx(other(a), **close)
     assert not recwarn
+
+
+@pytest.mark.parametrize("fail", [1e-1, 1e-2, 1e-4, 1e-8])
+def test_every_part_improved_pays_one_price(fail, recwarn):
+    """Two pumps beside each other before a valve, each at a cost of its
+    own. What one pays for the last it adds to the system's reliability,
+    worked out here by hand, was up to 1 in 1,000 off the others'."""
+    began = {"p1": 0.2, "p2": 0.3, "v": 0.15}
+    hard = {"p1": 0.5, "p2": 0.8, "v": 0.3}
+    new = _pumps_and_valve().cost_based_allocation(
+        1.0 - fail,
+        {name: 1.0 - q for name, q in began.items()},
+        feasibility={name: 1.0 - share for name, share in hard.items()},
+    )
+    q = {name: 1.0 - p for name, p in new.items()}
+    both = q["p1"] * q["p2"]
+    assert q["v"] + (1.0 - q["v"]) * both == pytest.approx(fail, rel=1e-7)
+    matters = {
+        "p1": (1.0 - q["v"]) * q["p2"],
+        "p2": (1.0 - q["v"]) * q["p1"],
+        "v": 1.0 - both,
+    }
+    prices = [
+        hard[name] * (began[name] / q[name] - 1.0)
+        + math.log(hard[name] * began[name] / q[name] ** 2)
+        - math.log(matters[name])
+        for name in began
+    ]
+    # (A number next to 1 tells q to 1e-16.)
+    close = 1e-7 + max(hard[n] * began[n] / q[n] ** 2 for n in q) * 3e-16
+    assert prices == pytest.approx([np.mean(prices)] * 3, abs=close)
+    assert not recwarn
+
+
+def test_a_search_that_ends_well_does_not_warn(recwarn):
+    """Two in five of these were said to have "stopped before converging"."""
+    g = np.random.default_rng(1)
+    for _ in range(40):
+        current = dict(zip("abc", g.uniform(0.7, 0.99, 3)))
+        fails = (1.0 - math.prod(current.values())) * 10 ** g.uniform(-6, 0)
+        rbd = _chain("abc")
+        rbd.cost_based_allocation(
+            1.0 - fails,
+            current,
+            feasibility=dict(zip("abc", g.uniform(0, 0.9, 3))),
+        )
+        assert rbd.res.success
+    assert not recwarn
+
+
+def test_a_part_that_cannot_matter_is_left_as_it_is():
+    """``c`` is on one of two ways on from ``a``: it was improved to 0.998,
+    at no cost beside theirs."""
+    edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    rbd = RBD(edges + [("a", "c"), ("c", "t")])
+    new = rbd.cost_based_allocation(1.0 - 1e-6, dict.fromkeys("abc", 0.9))
+    assert new == pytest.approx({"a": 0.999, "b": 0.999, "c": 0.9}, rel=1e-9)
+    assert new["c"] == 0.9
+
+
+@pytest.mark.parametrize("past", [-1e-3, -1e-9, 0.0, 1e-9, 1e-3])
+def test_a_part_as_it_starts_to_be_worth_its_price(past, recwarn):
+    """Two in series, to where what the better one asks for its first bit is
+    what the other asks for its last, and either side of it."""
+
+    def price(r, began):
+        return 0.5 * (r - began) / (1.0 - r) + math.log(
+            0.5 * (1.0 - began) * r / (1.0 - r) ** 2
+        )
+
+    began = {"a": 0.99, "b": 0.9999}
+    rbd = _chain("ab")
+    at = brentq(
+        lambda r: price(r, began["a"]) - price(began["b"], began["b"]),
+        began["a"],
+        1.0 - 1e-9,
+        xtol=1e-16,
+    )
+    target = at * began["b"] * (1.0 + past * (1.0 - at * began["b"]))
+    new = rbd.cost_based_allocation(target, began)
+    assert new["a"] * new["b"] == pytest.approx(target, rel=1e-12)
+    assert (new["b"] > began["b"]) == (past > 0.0)
+    if past > 0.0:
+        prices = [price(new[name], began[name]) for name in "ab"]
+        assert prices[0] == pytest.approx(prices[1], rel=1e-9)
+    assert rbd.res.success
+    assert not recwarn
+
+
+@pytest.mark.parametrize("fail", [1e-1, 1e-4, 1e-8])
+def test_the_cheapest_wherever_the_solver_stops(fail, monkeypatch, recwarn):
+    """Newton's method goes the rest of the way, from its first step."""
+    from repyability.rbd import _least_cost
+
+    rbd, began = _pumps_and_valve(), {"p1": 0.8, "p2": 0.7, "v": 0.85}
+    whole = rbd.cost_based_allocation(1.0 - fail, began)
+    real = _least_cost.minimize
+
+    def one_step(*args, **options):
+        return real(*args, **{**options, "options": {"maxiter": 1}})
+
+    monkeypatch.setattr(_least_cost, "minimize", one_step)
+    new = rbd.cost_based_allocation(1.0 - fail, began)
+    assert new == pytest.approx(whole, rel=1e-12)
+    assert not recwarn
+
+
+def _lines(number, length):
+    """``number`` lines beside each other, each of ``length`` parts."""
+    parts = [[(i, j) for j in range(length)] for i in range(number)]
+    edges = [
+        edge
+        for line in parts
+        for edge in [("s", line[0]), *zip(line, line[1:]), (line[-1], "t")]
+    ]
+    return RBD(edges), parts
+
+
+def test_one_line_improved_can_cost_less_than_some_for_each():
+    """Two lines of two parts that work one time in ten. One of them does
+    all of it: 4.3103, where both at 0.2265 cost 4.3409."""
+    rbd, _ = _lines(2, 2)
+    new = rbd.cost_based_allocation(0.1, dict.fromkeys(rbd.nodes, 0.1))
+    better = math.sqrt(1.0 - 0.9 / 0.99)
+    assert sorted(new.values()) == pytest.approx([0.1, 0.1, better, better])
+    assert sorted(new.values())[:2] == [0.1, 0.1]  # left as they are
+    cost = 2.0 + 2.0 * _mettas_cost(better, 0.1, 1.0, 0.5)
+    assert math.exp(rbd.res.fun) == pytest.approx(cost, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "number, seed",
+    [(3, 2), (3, 20), (3, 28), (3, 91), (3, 158), (3, 189), (5, 34), (5, 53)],
+)
+def test_the_cheapest_of_the_lines_to_improve(number, seed):
+    """Lines of two parts that seldom work, against a search from every
+    choice of the lines to improve, with the system's reliability written
+    out. One search stops short of the cheapest in each of these: where the
+    costs curve little, or where no small change is cheaper and only where
+    it set out from tells that others may be; of five lines, so does a
+    second."""
+    g = np.random.default_rng(seed)
+    began = g.uniform(0.05, 0.3) * g.uniform(0.9, 1.1, (number, 2))
+    ease = np.full((number, 2), g.uniform(0.1, 0.9))
+
+    def cost(r):
+        costs = _mettas_cost(r.reshape(number, 2), began, 1.0, ease)
+        return np.log(costs.sum())
+
+    def works(r):
+        return 1.0 - np.prod(1.0 - np.prod(r.reshape(number, 2), axis=1))
+
+    target = works(began) + (1.0 - works(began)) * g.uniform(0.05, 0.7)
+    found = []
+    for lines in itertools.product([False, True], repeat=number):
+        better = np.array(lines)[:, None] * (1.0 - began)
+        if not any(lines) or works(began + 0.999 * better) < target:
+            continue
+        some = brentq(lambda s: works(began + s * better) - target, 0, 0.999)
+        least = minimize(
+            cost,
+            (began + some * better).ravel(),
+            method="SLSQP",
+            bounds=[(low, 1.0 - 1e-6) for low in began.ravel()],
+            constraints=[{"type": "ineq", "fun": lambda r: works(r) - target}],
+            options={"ftol": 1e-12, "maxiter": 500},
+        )
+        if works(least.x) > target - 1e-9:
+            found.append(least.fun)
+    rbd, lines = _lines(number, 2)
+    names = [part for line in lines for part in line]
+    rbd.cost_based_allocation(
+        target,
+        dict(zip(names, began.ravel())),
+        feasibility=dict(zip(names, ease.ravel())),
+    )
+    assert rbd.res.fun <= min(found) + 1e-6

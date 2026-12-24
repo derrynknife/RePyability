@@ -93,6 +93,7 @@ from repyability.rbd._measures import failed_by
 from repyability.rbd._model_utils import (
     always_works,
     distribution_name,
+    from_age,
     hazard_ratio,
     is_diagram_life,
     life_parameters,
@@ -389,8 +390,9 @@ def _aged_life(model, age: float, u: float) -> float:
         fails, works = (
             float(np.ravel(f(age))[0]) for f in (model.ff, model.sf)
         )
-        gone = np.array([fails + (1.0 - u) * works])
-        return max(float(failed_by(model.sf, model.ff, gone)[0]) - age, 0.0)
+        gone, left = np.array([[fails + (1.0 - u) * works], [u * works]])
+        ends = failed_by(model.sf, model.ff, gone, left)
+        return max(float(ends[0]) - age, 0.0)
     from surpyval.recurrent import conditional_gaps
 
     ratio = hazard_ratio(model)
@@ -1255,28 +1257,6 @@ def _validate_priority(node, priority) -> float:
             f"Component {node!r}: priority must be finite, got {priority!r}."
         )
     return float(priority)
-
-
-def _failures_between(model, ages: np.ndarray) -> np.ndarray:
-    """The probability that a unit of ``model`` that has survived to each
-    of ``ages`` but the last fails before the next, ``1 - sf(next) /
-    sf(age)``: from its cumulative hazard where the model gives one, which
-    keeps a small probability precise."""
-    ages = np.asarray(ages, dtype=float)
-    out = np.full(len(ages) - 1, np.nan)
-    Hf = getattr(model, "Hf", None)
-    if Hf is not None:
-        with np.errstate(all="ignore"):
-            hazard = np.asarray(Hf(ages), dtype=float)
-            out = -np.expm1(-np.maximum(np.diff(hazard), 0.0))
-    missing = np.flatnonzero(np.isnan(out))
-    if missing.size:
-        with np.errstate(all="ignore"):
-            survival = np.asarray(model.sf(ages), dtype=float)
-            now, later = survival[missing], survival[missing + 1]
-            fails = np.where(now > 0.0, 1.0 - later / now, 1.0)
-        out[missing] = np.clip(np.nan_to_num(fails, nan=1.0), 0.0, 1.0)
-    return out
 
 
 def _on_duty(components: dict) -> Tuple[dict, dict, dict]:
@@ -3046,7 +3026,7 @@ def _replaced_at(
     else:
         ages = plan.operating(times) - plan.operating(renewed)
         life = plan.model
-    likely = _failures_between(life, ages)
+    _, likely = from_age(life, ages[:-1], ages[1:])
     above = np.flatnonzero(likely > schedule.threshold)
     return dues[above[0]] if above.size else math.inf
 

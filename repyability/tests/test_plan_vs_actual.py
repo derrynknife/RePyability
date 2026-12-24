@@ -951,14 +951,14 @@ def test_a_yearly_review_of_a_yearly_replacement():
 @pytest.mark.parametrize("policy", ["block", "age"])
 @pytest.mark.parametrize(
     "every, horizon, dates",
-    [(1 / 12, 1.0, 11), (0.7, 2.1, 3)],
-    ids=["at the end", "just before it"],
+    [(1 / 12, 1.0, 11), (0.7, 2.1, 2)],
+    ids=["at the end", "a rounding before it"],
 )
 def test_a_replacement_at_the_end_of_a_plan(policy, every, horizon, dates):
     # It cannot fail, so whenever the plan is reviewed what is left of it is
     # what it had to come: 100 on each of its dates. The twelfth month ends
-    # with the year, outside it; three times 0.7 is just before 2.1 to a
-    # computer, inside.
+    # with the year, outside it, and so does the third date of every 0.7
+    # with 2.1, though to a computer it is just before it.
     preventive = {"interval": every, "policy": policy, "cost": 100.0}
     part = RepairableRBD(
         LINE,
@@ -1140,3 +1140,32 @@ def test_the_route_says_what_the_method_refuses(what):
         rbd.plan_vs_actual(logs, 100.0, 1000.0)
     route = rbd.analysis_routes()["plan_vs_actual"]
     assert (route.route, route.reason) == ("refused", str(refused.value))
+
+
+def test_a_late_period_s_work_is_worth_what_it_is():
+    # Planned work on dates, discounted hard: each period's, however little
+    # it is worth beside the first's.
+    pump = {
+        "reliability": E([1e-5]),
+        "repairability": "instant",
+        "replace_cost": 13_000.0,
+        "preventive": {
+            "interval": 900_000.0,
+            "policy": "block",
+            "duration": "instant",
+            "cost": 31.0,
+        },
+    }
+    ends = np.array([1.2e6, 3.4e6, 5.0e6])
+    plan = RepairableRBD(LINE, {"p": pump}).expected_npv(
+        5.0e6, discount_rate=5e-6, periods=ends
+    )
+    dates = 900_000.0 * np.arange(1, 6)
+    for period, dues in enumerate(([0], [1, 2], [3, 4]), 1):
+        (row,) = (
+            r
+            for r in plan.cash_flows
+            if (r["period"], r["category"]) == (period, "preventive")
+        )
+        right = -31.0 * np.exp(-5e-6 * dates[dues]).sum()
+        assert row["present_value"] == pytest.approx(right, rel=1e-6)

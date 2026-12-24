@@ -141,12 +141,12 @@ lifetime; the system fails when its last working path is broken.
 rbd.random(5, seed=1)   # array([ 0.47, 42.19, 65.11, 87.97, 18.34])
 ```
 
-The mean time to failure is exact: the area under the system reliability,
-`MTTF = ∫ R(t) dt`, which is integrated numerically to about `1e-10`.
-`mean` and `mean_time_to_failure` are the same. `method="simulate"`
-estimates it instead, as the mean of `mc_samples` such lifetimes (default
-100 000), and `mean_time_to_failure_interval` gives that estimate with its
-sampling uncertainty, as a
+The mean time to failure is exact: the area under the system reliability, `MTTF
+= ∫ R(t) dt`, which is integrated numerically ([Accuracy](../accuracy.md) says
+how closely). `mean` and `mean_time_to_failure` are the same.
+`method="simulate"` estimates it instead, as the mean of `mc_samples` such
+lifetimes (default 100 000), and `mean_time_to_failure_interval` gives that
+estimate with its sampling uncertainty, as a
 [`ConfidenceInterval`][repyability.ConfidenceInterval]:
 
 ```python

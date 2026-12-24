@@ -1562,8 +1562,8 @@ answers back into dates is Reliafy's too.)
     (the quarterly shut falls 84 to 98 days apart, the annual 364 or 371).
     Averaged long run: **$1.90 a year** after the window (the recurring
     shuts' own figure); in the window replace at the turnaround of 3
-    March 2027 if older than 1,533 h and at that of 9 September 2028 if
-    older than 794.4 h; after it at the annual shut if older than 1,949
+    March 2027 if older than 1,534 h and at that of 9 September 2028 if
+    older than 796.6 h; after it at the annual shut if older than 1,949
     h; the part in service next at the turnaround of 3 March 2027, 4,332
     h old; $3.31 expected to 9 September 2028. To 16 November 2036 at 7%:
     $12.30, the turnaround of 3 March 2027 next, then the annual shuts,
@@ -6004,10 +6004,11 @@ coarsest grid's refusal.
     unlikely).
   - *The cut is needed unless the prices have a large step in common.* A
     dozen parts priced in hundreds have 1,649 likely totals over a year,
-    and none is moved. Priced in tens they pass 5,000 (`moved` 174), and to
-    the cent 60,000: kept to 5,000, `moved` was 180, on a standard
-    deviation of 13,500; kept to 60,000 it was 11, and no percentile
-    differed by more than 13.
+    and none is moved. Priced to the cent they have 60,000 or more. Up to
+    50,000 are kept, those past that put together in cells a share of the
+    amount wide: in cells all as wide, a low percentile was 0.5% off, as the
+    cells span every total there is any chance of. A percentile that may be
+    0.1% off is warned of.
   - *A sum takes every pair of amounts.* Two parts of dozens of failures
     each at awkward prices have thousands of amounts of their own, and
     their 25 million pairs took 2 GB: the second's are cut first, so that a
