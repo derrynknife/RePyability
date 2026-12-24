@@ -874,19 +874,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
-- **A planned replacement put off past the unit's age**
-  (`NodeState(due_in=)`, under age replacement) left out later replacements
-  of the units put in after the first one failed: up to all of them, and with
-  them their downtime and cost. A unit 696 h old, replaced at 783 h and put
-  off for 842 h more, was to be replaced 1.1 times in 3,000 h, for the right
-  2.9.
 - **An upgrade under age replacement** gives the right values at the very
   times that its new unit is back, comes to its age and is back from that,
   where these are known (it read those of an instant before, or something
-  between). A unit back from a repair or a replacement at the instant of the
-  upgrade is no longer replaced again, as in the simulation.
-- The chance that a planned replacement of varying length is over very soon
-  (below about one in a million) is worked out as finely as larger ones.
+  between), and a unit back from a repair or a replacement at the instant of
+  the upgrade is no longer replaced again, as in the simulation. Replaced at
+  the age of 783 hours for 24, and upgraded at 807 hours as the first
+  replacement ends, a part was given 52.7 hours of planned downtime in 2,000
+  where 43.3 is right.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
   drawn faster: under additive hazards about 0.01 s a life where it was 0.1
@@ -981,8 +976,17 @@ release between minors that only adds (0.19.1).
   an hour and the third tested in no time (a failure in 1,000 hours), have
   2.323 planned outages in 681.25 hours; 0.22 gave 2.006 in hours, and 2.165
   with the same system in months. Dates within a rounding of each other are now
-  one instant, over a window as in the long run. (A simulation still takes them
-  in the order of their last digits.)
+  one instant, over a window as in the long run.
+- **A simulation takes times that only rounding tells apart as one instant**
+  too, whatever the unit of time. Work that falls due together could be taken
+  one thing after another: of two units, either enough, one is off line for 24
+  hours every 3,000 and the other tested every 1,000; they had 0.94 planned
+  outages in 30,000 hours simulated in months, and 0.85 in hours, where 0.856
+  is right. Runs given one node's history (`conditional=True`) are cured the
+  same way. Seeded results move only where such times met. A simulation is a
+  little slower (by up to 14% where many units are tested on the same dates),
+  and `engines.API` is 5: an engine from another package must take its events
+  so.
 - **Units that fail in step.** The expected failures of a diagram over a window
   (`expected_failures`, `expected_events`) now count units that fail together
   because their lives and repairs are of fixed lengths. Two side by side, each
