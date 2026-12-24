@@ -824,10 +824,10 @@ release between minors that only adds (0.19.1).
   to four times as long for replacement on a period, and up to ten times for
   one replaced at an age (typically 0.1 to 1 seconds of processor time; 1 to
   4 where units may be dead on arrival).
-- What a window counts is integrated once for all the times it is read at:
-  six calls of `plan_vs_actual` took 31 s and take 7 s, and a discounted
-  `expected_npv` of two units replaced at an age 7.8 s, now 1.5 s. The values
-  are the same.
+- What a window counts is integrated once for all the times it is read at.
+  Of two units replaced at an age, six calls of `plan_vs_actual` took 34 s and
+  take 20 s, and a discounted `expected_npv` over a year took 6 s and takes 3.
+  The values are the same.
 - `analysis_routes()` says that `plan_vs_actual` is refused where it is: a
   diagram of several components of which one has a `"retire_at"` of its own,
   and a `"salvage"` that goes by the unit's age.
@@ -853,9 +853,8 @@ release between minors that only adds (0.19.1).
   a pair in parallel (a `NonRepairableRBD` of lives of 1,000 hours, shape 2,
   and 1,500, shape 1.5), replaced whole every 700 hours, fails 0.427 times in
   3,000 hours.
-- The values over time of units replaced at an age, discounted costs and NPVs,
-  a `MarkovComponent`'s simulated life and the long-run values of warm standby
-  pairs are worked out faster, and are the same.
+- The long-run values of a warm standby pair are worked out several times
+  faster (0.9 s, now 0.15 s), and are the same.
 - `RepairableRBD.availability(demand=)` refuses a `DemandSchedule` by name:
   what is delivered against one is `delivery`'s to say.
 - `spares_front` and `spares_allocation` take about a quarter of the time
@@ -2031,9 +2030,11 @@ release between minors that only adds (0.19.1).
   lasts 54.5 hours every time fails twice in 163.5 hours and four times in the
   218 after them, whether run to failure, replaced at an age of 54.5 or on
   fixed times that far apart. It was given 2.79 and 5.04 failures, 2.79 and
-  4.38, and 3 and 4. And a window that ends a moment after a planned
-  replacement has it: one of 8,760.000001 hours, with a replacement every
-  8,760, had none.
+  4.38, and 3 and 4. Simulated, on a calendar too, it was replaced each time
+  and never failed: the failure now comes first there as well, and a seeded
+  simulation changes only where the two fall at one instant. And a window that
+  ends a moment after a planned replacement has it: one of 8,760.000001 hours,
+  with a replacement every 8,760, had none.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
@@ -2305,6 +2306,15 @@ release between minors that only adds (0.19.1).
   `is_system_working` of a diagram that were given no entry for one of its
   nodes said its name alone (`KeyError: 'v'`). They say which are missing and
   what to give, a junction included.
+- **Parts that fail together at an age, or in their first moments**
+  (`counts_by_window`, `cost_by_window`, `cost_distribution`,
+  `failures_by_period`): lives that end at a fixed time if nothing ends them
+  before, of steep infant mortality, replaced on fixed times as far apart. A
+  part put in a moment after a replacement was taken to reach that age by the
+  next, which only one put in at the replacement does. Of a gamma life of
+  shape 0.12 and mean 1,000 h that ends at 100 h if not before, replaced
+  every 100 h whatever fails, 5.127 fail in 250 h, not 5.358; at a shape of
+  0.2, 3.565 and not 3.684 (and the chance of so many was up to 28% off).
 
 ## [0.22] - 2026-12-23
 
