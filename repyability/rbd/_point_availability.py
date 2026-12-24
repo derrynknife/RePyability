@@ -2432,11 +2432,14 @@ class _Sum(NamedTuple):
     """How long some times come to together: the ``least`` they can and, by
     how much more it is, the chances that they are over by then (``by``) and
     that they are not (``left``), each kept as itself so that a small one
-    keeps its digits. (None: they come to the least exactly.)"""
+    keeps its digits. (None: they come to the least exactly.) ``before`` is
+    the sum of all of them but the last, on the same grids: what one less the
+    other comes to, however small, is then not lost in how they are read."""
 
     least: float
     by: Optional[_Nested] = None
     left: Optional[_Nested] = None
+    before: Any = None
 
     def started(self, y: np.ndarray) -> np.ndarray:
         """The chance that they are over ``y`` past the least."""
@@ -2471,6 +2474,16 @@ class Span(NamedTuple):
     later: np.ndarray
     until: np.ndarray
     numbers: np.ndarray
+
+    @property
+    def together(self) -> _Sum:
+        """``begins``, on the grids of ``ends``, for how much less likely the
+        one is than the other by a time. (Not for what that adds up to: read
+        as it is, each span's lack is the next one's.)"""
+        before = self.ends.before
+        if before is None or self.begins.by is self.ends.by:
+            return self.begins
+        return before
 
     def starts(self) -> np.ndarray:
         """The first time each can begin."""
@@ -2544,11 +2557,12 @@ class Spans:
         def under_way(span: Span, y: np.ndarray, z: np.ndarray):
             # Soon after it can begin few have, and later on few are not
             # over: from the small chances, whose digits are kept.
-            started = span.begins.started(y)
+            begins = span.together
+            started = begins.started(y)
             out = started - span.ends.started(z)
             late = started >= 0.5
             out[late] = span.ends.waiting(z[late])
-            out[late] -= span.begins.waiting(y[late])
+            out[late] -= begins.waiting(y[late])
             return out
 
         out = self._summed(x, under_way, lambda span: 0.0)
@@ -2824,7 +2838,7 @@ class ChainDips:
             step = max(step, widest / _CHAIN_MOST)
             most = max(most, int(2.0 * widest / step))
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
-        grids: list = [([], [], []) for _ in range(last + 1)]
+        grids: list = [([], [], [], [], []) for _ in range(last + 1)]
         for level in range(_EARLY_GRIDS + 1):
             sums = self._distributions(step, most, early=level > 0)
             for grid, of_step in zip(grids, sums):
@@ -2835,20 +2849,22 @@ class ChainDips:
             if max(float(at[0] - at[1]) for at in ends) <= _CHAIN_SOON:
                 break
             step /= _CHAIN_RATIO
-        self._sums = [
-            (
-                _Sum(0.0, _Nested(by, until), _Nested(left, until))
-                if by
-                else _Sum(0.0)
-            )
-            for by, left, until in grids
-        ]
+        self._sums = []
+        for by, left, until, *before in grids:
+            one = _Sum(0.0)
+            if by:
+                one = _Sum(0.0, _Nested(by, until), _Nested(left, until))
+            if before[0]:
+                sums = (_Nested(each, until) for each in before)
+                one = one._replace(before=_Sum(0.0, *sums))
+            self._sums.append(one)
 
     def _distributions(self, step: float, most: int, early: bool):
         """The chances ``by`` and ``left`` of each of ``_sums`` in turn, on a
         grid of ``step`` from the least it can be (nothing, for one that is
-        that exactly), and the time up to which they are read there: of all
-        of it (but what is past ``within``), in ``most`` cells or fewer; or,
+        that exactly), the time up to which they are read there, and those of
+        the sum before it (if that varies) on the same grid: of all of it
+        (but what is past ``within``), in ``most`` cells or fewer; or,
         ``early``, of its first ``_EARLY_STEPS`` steps alone, for the sums
         that may end in them."""
 
@@ -2875,23 +2891,34 @@ class ChainDips:
                 passing(self._start).none,
                 passing(self._start).first,
             )
+
+        def fine(none: float, first: int, coming: np.ndarray, cut) -> tuple:
+            """``by`` and ``left`` of a sum that is its least with the chance
+            ``none``, and the masses ``coming`` from the ``first`` cell on
+            (``cut`` short, by what is past the grid)."""
+            by = none + np.append(0.0, np.cumsum(coming[0]))
+            left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
+            if cut:
+                left += 1.0 - by[-1]
+            self._keep(2 * len(by))
+            start = first * step
+            return _Fine(start, step, by), _Fine(start, step, left)
+
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
+        before: tuple = ()
         for k in range(last + 1):
             if none == 1.0:
                 yield ()
             else:
-                by = none + np.append(0.0, np.cumsum(coming[0]))
-                if early and by[-1] < _NEVER:
+                if early and none + float(np.sum(coming[0])) < _NEVER:
                     return
-                left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
-                if first + coming.shape[1] >= reach():
-                    left += 1.0 - by[-1]  # the rest of it is past the grid
-                self._keep(2 * len(by))
-                start = first * step
-                fine = _Fine(start, step, by), _Fine(start, step, left)
-                yield (*fine, until)
+                cut = first + coming.shape[1] >= reach()
+                own = fine(none, first, coming, cut)
+                yield (*own, until, *before)
+                before = own
             if k == last:
                 return
+            alone, start, old = none, first, coming
             # The next sum is a time more.
             time = passing(self._turn(k))
             after = none * time.first
@@ -2913,6 +2940,9 @@ class ChainDips:
                 coming, first = self._wider(coming, first)
                 step *= 2.0
                 known.clear()
+                if before:
+                    old, start = self._wider(old, start)
+                    before = fine(alone, start, old, cut)
 
     def _keep(self, values: int) -> None:
         """Count what is kept, up to ``_CHAIN_VALUES``."""
@@ -4007,15 +4037,11 @@ class GridCurve:
     @cached_property
     def exact_times(self) -> np.ndarray:
         """The times at which it may jump, or its events be counted, for many
-        units at once, in order: of those that only rounding tells apart, the
-        last, at which all of them have."""
+        units at once, in order."""
         times = self._jumps
         if self.unit_events is not None:
             times = np.append(times, self.atoms(np.inf).times)
-        times = np.unique(times)
-        if not times.size:
-            return times
-        return times[np.append(np.diff(times) > ROUNDED * times[1:], True)]
+        return np.unique(times)
 
     def grids(self) -> list:
         """Its grid, to its end, and its early grids, each to its own
@@ -5907,8 +5933,14 @@ class BackCurve(StartedBlockCurve):
         times = self.tail.exact_times
         if not times.size:
             return None
-        halfway = 0.5 * (times[:-1] + times[1:])
-        own = times[np.searchsorted(halfway, since)]
+        # The nearest: the time itself, if it is one of two that only their
+        # rounding tells apart.
+        after = np.minimum(np.searchsorted(times, since), len(times) - 1)
+        before = times[np.maximum(after - 1, 0)]
+        own = times[after]
+        own = np.where(
+            np.abs(since - before) < np.abs(own - since), before, own
+        )
         return own, own + self.shift
 
     def atoms(self, stop: float) -> Atoms:

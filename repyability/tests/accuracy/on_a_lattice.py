@@ -154,7 +154,7 @@ class Kept:
         once = [2.0 * b - a for a, b in zip(found, found[1:])]
         before, last = [(4.0 * b - a) / 3.0 for a, b in zip(once, once[1:])]
         settled = np.abs(last - before) <= 1e-4 * np.abs(last)
-        settled &= last > 1e-6
+        settled &= last > 1e-7
         return dict(zip(VALUES, zip(last, settled)))
 
 
@@ -346,7 +346,8 @@ def with_a_replacement_moved(rng):
         due = moved if rng.random() < 0.8 else unit.at - age
         unit = replace(unit, start=("up", age, due))
     until = unit.start[2] if unit.start else unit.at
-    end = int(max(2.5 * unit.at, until + 0.5 * unit.at))
+    ages = float(rng.choice([2.5, 2.5, 15.0]))
+    end = int(max(ages * unit.at, until + 0.5 * unit.at))
     t = np.append(rng.integers(1, end, 12), [until, end])
     yield from compared(unit, np.unique(t).astype(float), 1.0)
 

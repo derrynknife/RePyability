@@ -8,7 +8,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from repyability.tests.accuracy.lives import exponential, weibull
+from repyability import RepairableRBD
+from repyability.tests.accuracy.lives import Life, exponential, weibull
 from repyability.tests.accuracy.on_a_lattice import Kept, Time, compared
 
 EIGHT = Time(life=exponential(8.0))
@@ -92,6 +93,48 @@ def test_the_replacements_of_a_unit_put_off_past_its_life():
     assert events.node_preventive["a"] > 3.0
 
 
+LOGNORMAL = Time(life=Life(((1.0, "lognormal", 0.2, 0.45),)))
+LATE = {
+    # One in a million is dead on arrival: how long until a live one is in is
+    # all but how long the first takes.
+    "few dead, put in late": replace(
+        UNIT,
+        life=weibull(1000.0, 6.0, dead=1e-6),
+        at=149.0,
+        repair=LOGNORMAL,
+        takes=Time(),
+        start=("repair", 0.0),
+    ),
+    # What follows a replacement of varying length rises and falls.
+    "some dead, replaced in a varying time": replace(
+        UNIT,
+        life=weibull(1000.0, 1.757, offset=162.0, dead=0.02),
+        at=1141.0,
+        repair=Time(life=exponential(4.0)),
+        takes=Time(life=exponential(23.0)),
+        start=("up", 263.0, 878.0),
+    ),
+    # Repairs one after another of a time that is a whole number of times
+    # in what is asked for: the next is in at those times.
+    "a third dead, in fixed repairs": replace(
+        UNIT,
+        life=weibull(1000.0, 3.0, dead=1 / 3),
+        repair=Time(50.0),
+        start=("replacement", 0.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("unit", LATE.values(), ids=LATE)
+def test_units_put_in_late(unit):
+    at = np.array([unit.at, 2 * unit.at])
+    soon = np.add.outer(at, [0.5, 1.375, 2, 4, 50, 54, 104, 204]).ravel()
+    t = np.append(soon, [4, 54, 104, 154, 2700, 2800, 2850])
+    t = np.unique(t[t < 2.6 * unit.at])
+    for answer in compared(unit, t, 0.125):
+        assert not answer.check().missed, answer.check()
+
+
 UPGRADED = replace(UNIT, upgrade=(338.0, weibull(1500.0, 3.8)))
 BACK = {
     "at any time": UPGRADED,
@@ -129,3 +172,44 @@ def test_the_instants_after_an_upgrade(unit):
     t = np.unique(np.concatenate([t, t + 1.0, t - 1.0]))
     for answer in compared(unit, t[t > 0], 0.5):
         assert not answer.check().missed, answer.check()
+
+
+def test_units_repaired_for_many_ages():
+    """The times of many replacements and repairs together spread past what
+    is asked about: the rest of them is not forgotten."""
+    unit = replace(
+        UNIT,
+        life=weibull(960.0, 2.0, offset=144.0, dead=0.1),
+        at=96.0,
+        repair=Time(life=weibull(470.0, 2.9)),
+        takes=Time(life=weibull(60.0, 3.8)),
+        start=("up", 48.0, 16.0),
+    )
+    t = np.array([700.0, 1500, 2100, 2336, 2340])
+    for answer in compared(unit, t, 4.0):
+        assert not answer.check().missed, answer.check()
+
+
+def test_an_upgrade_after_the_repair_a_unit_starts_in():
+    """The unit in service at the upgrade is kept. One 40 h into a repair of
+    100 h is new, of the old life, at 60 h; upgraded at 180 h, or at 50 h, to
+    a life that is ten times as long, it keeps the old one, or has the new."""
+    old, new = weibull(100.0, 3.0), weibull(1000.0, 3.0)
+    unit = replace(
+        UNIT, life=old, at=400.0, repair=Time(100.0), start=("repair", 40.0)
+    )
+    t = np.array([70.0, 100, 130, 155])
+    for when, life in ((180.0, old), (50.0, new)):
+        spec = {
+            "reliability": old.model(),
+            "repairability": unit.repair.model(),
+            "preventive": {"interval": 400.0, "duration": unit.takes.model()},
+            "upgrade": {
+                "at": when,
+                "reliability": new.model(),
+                "replace_in_service": False,
+            },
+        }
+        rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+        down = rbd.point_unavailability(np.append(t, 1000.0), state=unit.state)
+        np.testing.assert_allclose(down[:-1], life.failed(t - 60.0), rtol=1e-3)
