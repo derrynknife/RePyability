@@ -122,7 +122,8 @@ from repyability.maintenance._dead_on_arrival import (
 from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
 from repyability.rbd._common import _cdf_values
-from repyability.rbd._model_utils import reached
+from repyability.rbd._model_utils import reached, require_told
+from repyability.rbd._sampling import lives_left, stream_sampler
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
 from repyability.utils import checks
@@ -391,6 +392,8 @@ def _plan(
         others = (every, resets, since_renewal, calendar)
         if any(given is not None for given in others):
             raise ValueError(at._ALONE)
+        if at._POLICY == SERVICED:
+            require_told(part.reliability, 0.0, age, "The unit")
         price = at._price(part) if priced else None
         return _Plan(at._POLICY, math.inf, age, None, at=at, price=price)
     if calendar is not None:
@@ -1101,8 +1104,6 @@ def _trim(pmf: np.ndarray) -> np.ndarray:
 
 
 def _sampler(part):
-    from repyability.rbd._sampling import stream_sampler
-
     quantile = stream_sampler(part.reliability)
     if quantile is None:
         raise NotImplementedError(
@@ -1140,12 +1141,10 @@ def _simulate(
     factor at its time. Nothing else here needs the part's prices."""
     rng = np.random.default_rng(seed)
     cu = getattr(part, "cu", 0.0)
-    quantile = _sampler(part)
-    life = _Life(part, plan.age)
-    dead = dead_share(part.reliability)
-    # What each draw is out of: a part that has reached its age, or that
-    # worked as it was put in.
-    alive = life.base * (1.0 - dead)
+    quantile, model = _sampler(part), part.reliability
+    if plan.policy != SERVICED:  # (told by its hazard, at any age)
+        _Life(part, plan.age)  # refuses an age that next to none gets to
+    dead = dead_share(model)
     horizon = float(edges[-1])
     windows = len(edges) - 1
     failures = np.zeros((windows, mc_samples), dtype=int)
@@ -1157,10 +1156,9 @@ def _simulate(
         if n == 0:  # (a regression's quantiles take one share or more)
             return np.empty(0)
         u = rng.random(n)
-        if aged:
-            return np.asarray(quantile((1.0 - alive) + u * alive)) - plan.age
-        if dead:
-            u = dead + u * (1.0 - dead)
+        age = plan.age if aged else 0.0
+        if age > 0.0 or dead:  # those that work at it
+            return lives_left(model, age, 1.0 - u)
         return np.asarray(quantile(u), dtype=float)
 
     def put_in(counts, who, when, rows=None, at=None):

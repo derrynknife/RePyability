@@ -183,9 +183,9 @@ def _rate(model) -> Optional[float]:
     if not callable(getattr(model, "sf", None)):
         return None
     try:
-        from repyability.rbd._mission_settings import _inverse
+        from repyability.rbd._sampling import age_by_hazard
 
-        scale = float(_inverse(model, np.array([1.0]))[0])
+        scale = float(age_by_hazard(model, np.array([1.0]))[0])
         t = scale * np.array([0.01, 0.5, 1.0, 2.0, 5.0])
         hazard = model_hazard(model, t)
     except MODEL_ERRORS:

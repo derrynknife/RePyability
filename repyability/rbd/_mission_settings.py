@@ -58,7 +58,7 @@ from repyability.rbd._model_utils import (
     model_hazard,
     require_told,
 )
-from repyability.rbd._sampling import RowSampler
+from repyability.rbd._sampling import RowSampler, age_by_hazard, lives_left
 from repyability.utils.checks import (
     is_number,
     no_distribution,
@@ -702,23 +702,6 @@ def _jump(model, ages: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     )
 
 
-def _inverse(model, target: np.ndarray) -> np.ndarray:
-    """The ages at which the life ``model`` has spent ``target``."""
-    from repyability.rbd.regression_node import _inverse_hazard
-
-    return _inverse_hazard(lambda t: model_hazard(model, t), target)
-
-
-def fails_from(model, age: float, budget: np.ndarray) -> np.ndarray:
-    """The ages at which units of the life ``model`` that work at ``age``
-    fail, each once it has spent its ``budget`` of the cumulative hazard
-    from then on. One past the end of its life fails at once."""
-    spent = float(model_hazard(model, age))
-    if np.isposinf(spent):
-        return np.full(budget.shape, float(age))
-    return np.maximum(_inverse(model, spent + budget), age)
-
-
 def _time_ratio(before, after) -> Optional[float]:
     """The factor by which a block's age is rescaled, carried from the
     model ``before`` to ``after``: where both are one fitted regression
@@ -1000,9 +983,8 @@ class Life(NamedTuple):
 
     def fails_at(self, age: float, u: np.ndarray) -> np.ndarray:
         """The ages at which blocks that work at ``age``, on the model of the
-        first phase, fail, from uniforms ``u`` in [0, 1): where each has
-        spent an exponential budget (``fails_from``)."""
-        return fails_from(self.at(0), age, -np.log1p(-u))
+        first phase, fail, from uniforms ``u`` in [0, 1) (``lives_left``)."""
+        return age + lives_left(self.at(0), age, 1.0 - u)
 
     def budget(
         self, phase: int, end: np.ndarray, place: Optional[np.ndarray] = None
@@ -1067,7 +1049,7 @@ class Life(NamedTuple):
             left = self.budget(phase - 1, end, place) - used
         # (One past the end of its life on either fails at once.)
         ended = np.isposinf(used) | np.isposinf(base)
-        ends = _inverse(after, np.where(ended, 0.0, base + left))
+        ends = age_by_hazard(after, np.where(ended, 0.0, base + left))
         return age, np.where(ended, age, ends)
 
     def spare(
@@ -1095,7 +1077,7 @@ class Life(NamedTuple):
             # Not before the phase's end: rounding cannot fail it in it.
             out[moved] = np.where(
                 np.isfinite(over[moved]),
-                np.maximum(_inverse(self.at(phase), target), last[moved]),
+                np.maximum(age_by_hazard(self.at(phase), target), last[moved]),
                 last[moved],
             )
         return out

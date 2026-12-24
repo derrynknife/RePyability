@@ -7,11 +7,10 @@ left to each unit the campaigns start with (the places in the campaign's
 order, a column of uniforms each), then, at each swap, the lives of the
 units fitted (in the order ``play`` serves the places), and at each
 repair window the lives of the units repaired (by member, the job under
-way first, then the campaign's order). A life is drawn
-through the model's inverse survival function: a unit ``a`` old fails at
-the age its survival falls to ``u R(a)``, ``isf(u R(a))`` (see
-``life_left``). The same seed and campaign give the same campaigns, so
-nothing is kept between calls.
+way first, then the campaign's order). ``_sampling.lives_left`` draws them:
+a unit ``a`` old fails at the age at which its survival has fallen to ``u
+R(a)``. The same seed and campaign give the same campaigns, so nothing is
+kept between calls.
 """
 
 import math
@@ -22,15 +21,9 @@ import numpy as np
 from repyability.rbd import _campaign_play
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd._campaign_play import Place
-from repyability.rbd._measures import failed_by
 from repyability.rbd._mission_results import wilson_band
-from repyability.rbd._mission_settings import fails_from
-from repyability.rbd._model_utils import (
-    MODEL_ERRORS,
-    is_diagram_life,
-    is_mixture,
-    reached,
-)
+from repyability.rbd._model_utils import MODEL_ERRORS
+from repyability.rbd._sampling import age_at, lives_left
 
 #: An estimate with its interval's ends.
 Estimate = Tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -63,30 +56,23 @@ class Runs(NamedTuple):
     flown: List[Dict[Hashable, np.ndarray]]
 
 
-def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
-    """The age at which ``model``'s survival falls to ``survival``: its
-    inverse survival function, which keeps the far tail's digits; that of a
-    mixture or a diagram, which have none, the first by which no more are
-    left (``inf`` for those that never fail); or the quantile function at one
-    less, of a life read off records, whose tail is as long as they are."""
-    survival = np.ravel(survival)
-    if is_diagram_life(model) or is_mixture(model):
-        return failed_by(model.sf, model.ff, 1.0 - survival, survival)
-    if hasattr(model, "isf"):
-        return np.ravel(model.isf(survival)).astype(float)
-    return np.ravel(model.qf(1.0 - survival)).astype(float)
+def _is_drawn(model: Any) -> bool:
+    """Whether a life ``model`` gives an inverse survival function, or a
+    quantile function, that works."""
+    if not (hasattr(model, "isf") or hasattr(model, "qf")):
+        return False
+    try:
+        drawn = age_at(model, np.array([0.5]))
+    except MODEL_ERRORS:
+        return False
+    return drawn.size == 1 and not math.isnan(drawn[0])
 
 
 def drawable(campaign) -> None:
     """Raise unless every component's life can be drawn through its
     inverse survival function (or its quantile function)."""
     for node, model in campaign.components.items():
-        try:
-            drawn = _age_at(model, np.array([0.5]))
-            fine = drawn.size == 1 and not math.isnan(drawn[0])
-        except MODEL_ERRORS:
-            fine = False
-        if not fine:
+        if not _is_drawn(model):
             raise NotImplementedError(
                 "A campaign is simulated by drawing each unit's life "
                 "through its model's inverse survival function (isf) or "
@@ -94,19 +80,6 @@ def drawable(campaign) -> None:
                 f"{node!r} gives neither. Its exact values "
                 '(method="exact") need no draws.'
             )
-
-
-def life_left(model: Any, age: float, u: np.ndarray) -> np.ndarray:
-    """The life left to units ``age`` old and working, from uniforms
-    ``u`` in (0, 1]: each fails at the age its survival falls to ``u
-    R(age)``, which past what a float tells of that is where it has spent
-    ``-log(u)`` more of its cumulative hazard."""
-    alive = float(np.ravel(model.sf(age))[0]) if age > 0.0 else 1.0
-    if not reached(alive):
-        return fails_from(model, age, -np.log(u)) - age
-    with np.errstate(all="ignore"):
-        fails_at = _age_at(model, u * alive)
-    return np.maximum(fails_at - age, 0.0)
 
 
 def simulate(campaign, size: int, seed) -> Runs:
@@ -119,14 +92,17 @@ def simulate(campaign, size: int, seed) -> Runs:
     for member, node in campaign._places:
         unit = campaign.members[member][node]
         if unit.alive:
-            fleet.fails[member, node] = life_left(
-                campaign.components[node], unit.age, 1.0 - rng.random(size)
+            fleet.fails[member, node] = lives_left(
+                campaign.components[node],
+                unit.age,
+                1.0 - rng.random(size),
+                new=unit.age == 0.0,
             )
             arrived[member, node] = fleet.failed((member, node))
 
     def renew(place: Place, which: np.ndarray, now: float) -> np.ndarray:
         model = campaign.components[place[1]]
-        return life_left(model, 0.0, 1.0 - rng.random(which.size))
+        return lives_left(model, 0.0, 1.0 - rng.random(which.size), new=True)
 
     runs = Runs(size, [], [], [], [], [], [], [], [])
     for leg in campaign.legs:

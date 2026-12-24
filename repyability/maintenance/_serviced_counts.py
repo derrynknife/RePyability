@@ -32,6 +32,7 @@ runs through in it: exact. (Not under Kijima I: the age gained since the last
 action counts from the last repair, whose time is not known.)
 """
 
+import math
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Callable, Iterator, List, Sequence, Tuple, Union
@@ -55,6 +56,7 @@ from repyability.maintenance._inspection_window import (
 )
 from repyability.maintenance._renewal_chain import Chain, counted_chain
 from repyability.maintenance._window_cost import _TAIL, _Counted, windows
+from repyability.rbd._sampling import age_spent
 
 #: The most services in a window.
 MAX_SERVICES = 2000
@@ -388,9 +390,9 @@ def simulated_serviced(
     """``_window_cost._simulate``'s failures, of a serviced unit: each fails
     where the hazard it has run through since the last failure reaches an
     exponential draw, whatever the services leave its age at."""
-    from repyability.rbd._campaign_runs import _age_at
-
     services, hazard = plan.at, hazard_in(part.reliability)
+    if services.in_place:  # refuses one that would fail without end
+        _in_place(part, [plan.age], services, edges)
     dead = dead_share(part.reliability)
     failures = np.zeros((len(edges) - 1, mc_samples), dtype=int)
     horizon = float(edges[-1])
@@ -411,10 +413,9 @@ def simulated_serviced(
         while active.size:
             level = services._level(hazard, v[active], late[active])
             own = services._own(hazard, level + left[active], late[active])
-            survive = np.exp(-own)
-            if dead:
-                survive *= 1.0 - dead
-            fails_at = _age_at(part.reliability, survive)
+            if dead:  # those dead on arrival have failed before them
+                own = own - math.log1p(-dead)
+            fails_at = age_spent(part.reliability, own)
             when = now[active] + np.maximum(fails_at - v[active], 0.0)
             fails = when < end
             on = active[~fails]
