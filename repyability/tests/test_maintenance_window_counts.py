@@ -1100,6 +1100,9 @@ def test_a_total_cut_to_size_is_within_what_it_says(monkeypatch):
     assert window.mean == pytest.approx(mean, rel=1e-9)
     deviation = math.sqrt(chances[order] @ (totals - mean) ** 2)
     assert window.standard_deviation == pytest.approx(deviation, rel=1e-9)
+    # Those put together are at their own mean, which theirs is then too.
+    cut = window.costs @ window.cost_probabilities
+    assert cut == pytest.approx(mean, rel=1e-9)
     # A budget's chance is that of one within ``moved`` of it.
     near = [12_345.0 + window.moved, 12_345.0 - window.moved]
     low, high = (chances[order][totals > b].sum() for b in near)
