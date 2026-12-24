@@ -282,14 +282,14 @@ def on_known_dates(rng, life: Life):
         ).npv,
         best,
     )
-    # With no day to give it up, what it costs up to the last stop.
+    # With no day to give it up, what it costs to the end of the last stop's
+    # day.
     yield Answer(
         said + "opportunity_policy_cost dated_cost",
         lambda: part.opportunity_policy_cost(
             site, {"stop": 0.0}, now=date(0), unit="days"
         ).dated_cost,
-        Stops(life, days[:-1], days[-1], failure, price, 0.0).cost(True)
-        + price,
+        Stops(life, days, days[-1] + 1, failure, price, 0.0).cost(True),
     )
 
 

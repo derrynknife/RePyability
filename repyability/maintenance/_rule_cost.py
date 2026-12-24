@@ -39,8 +39,8 @@ and each rule is priced here.
 
 import itertools
 import math
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -69,6 +69,8 @@ MOST_TERMS = 4_000_000
 AT_ONCE = 1_000_000
 #: Two ages this share of a mean life (or of themselves) apart are one.
 SAME = 1e-5
+#: The parts of a long time whose costs say how close its mean is.
+BATCHES = 20
 #: The most rules tried in turn for the best.
 MOST_RULES = 50
 #: Ages a mean life, and past it a doubling or so of the age, at which the
@@ -172,7 +174,8 @@ class RuleCost:
     ``"failure"``, and ``costs`` what they cost, none discounted, whatever
     ``cost`` is. ``each`` is the replacements at each of the rule's
     opportunities, at ``times`` (in the long run, in a cycle), and those on
-    any day fall at ``others``, ``chances`` of each."""
+    any day fall at ``others``, ``chances`` of each. ``spent`` is when parts
+    are put in, and what each time's cost."""
 
     cost: float
     rates: Dict[str, float]
@@ -181,6 +184,7 @@ class RuleCost:
     each: np.ndarray
     others: np.ndarray
     chances: np.ndarray
+    spent: Tuple[np.ndarray, np.ndarray]
 
     def at(self, step: float, n: int, repeats: bool = False) -> np.ndarray:
         """The chance of a planned replacement at each of ``n`` steps of a
@@ -667,7 +671,8 @@ class _Equations:
     def _charged(self, *parts) -> np.ndarray:
         """What parts put in so often are charged, each way in turn, and
         then the replacements at each opportunity (of a cycle, a unit of
-        time). When those on any day fall is kept (``others``)."""
+        time). When those on any day fall is kept (``others``), and what the
+        parts put in at each node cost (``spent``)."""
         charged = sum(often @ rows.charged for rows, often in parts)
         ends = np.concatenate([rows.ends for rows, _ in parts])
         which = np.concatenate([rows.which for rows, _ in parts])
@@ -678,6 +683,8 @@ class _Equations:
             np.add.at(each, which[here] % each.size, chances[here])
         other = ~here & (chances > 0.0)
         self.others = ends[other], chances[other]
+        rows, often = parts[0]
+        self.spent = self.put_in, often * rows.charged[:, 0]
         return np.concatenate([charged, each])
 
     def _long_run(self):
@@ -805,10 +812,11 @@ def _halved(equations, solve, agree: float = AGREE):
 
 
 def _counted(
-    rule: Rule, failure, charged, others, time: float = 1.0
+    rule: Rule, failure, charged, others, spent, time: float = 1.0
 ) -> RuleCost:
     """The result from what is charged (``_Equations._charged``) and when
-    the replacements on any day fall, their chances over ``time``."""
+    the replacements on any day fall, their chances over ``time``, and
+    what is ``spent`` when."""
     names = rule.names()
     k = len(names)
     rates = dict(zip(names, map(float, charged[2 : 2 + k])))
@@ -824,6 +832,7 @@ def _counted(
         each,
         others[0],
         time * others[1],
+        spent,
     )
 
 
@@ -847,7 +856,7 @@ def cost_to(
         ),
         lambda equations: equations.to_the_end(age),
     )
-    found = _counted(rule, failure, charged, last.others)
+    found = _counted(rule, failure, charged, last.others, last.spent)
     return found
 
 
@@ -871,7 +880,32 @@ def over_a_window(
         whole.each[here],
         whole.others[others],
         whole.chances[others],
+        whole.spent,
     )
+
+
+def over_many_lives(
+    part, rule: Rule, failure: float, start: float, end: float, whole: bool
+) -> Tuple[RuleCost, float]:
+    """What ``rule`` costs a unit of time from ``start``, long after the
+    first part was put in, to ``end``, and that cost's standard error: none
+    where that is a ``whole`` cycle of its opportunities, else by the means of
+    ``BATCHES`` equal parts of it, which say how much depends on how the
+    opportunities happen to fall there."""
+    found, time = over_a_window(part, rule, failure, start, end), end - start
+    average = replace(
+        found,
+        cost=found.cost / time,
+        rates={kind: rate / time for kind, rate in found.rates.items()},
+        costs={kind: cost / time for kind, cost in found.costs.items()},
+    )
+    if whole:
+        return average, 0.0
+    put_in, costs = found.spent
+    edges = np.linspace(start, end, BATCHES + 1)
+    batches, _ = np.histogram(put_in, edges, weights=costs)
+    spread = float(np.std(batches * BATCHES / time, ddof=1))
+    return average, spread / math.sqrt(BATCHES)
 
 
 def run_to_failure(part, failure: float, rate: float, ages=None):
@@ -918,12 +952,13 @@ def long_run_cost(part, rule: Rule, failure: float, cycle: float) -> RuleCost:
         cost, _ = run_to_failure(part, failure, 0.0)
         charged = np.zeros(2 + 2 * len(rule.names()) + rule.times.size)
         charged[:2] = cost, run_to_failure(part, 1.0, 0.0)[0]
-        return _counted(rule, failure, charged, (np.zeros(0),) * 2)
+        none = np.zeros(0), np.zeros(0)
+        return _counted(rule, failure, charged, none, none)
     charged, last = _halved(
         _repeating(part, rule, failure, cycle, 0.0),
         _Equations.a_unit_of_time,
     )
-    return _counted(rule, failure, charged, last.others, cycle)
+    return _counted(rule, failure, charged, last.others, last.spent, cycle)
 
 
 def discounted_cost(

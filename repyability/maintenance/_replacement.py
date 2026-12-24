@@ -31,9 +31,11 @@ count parts as old enough that are not. Phase 2 (``_integration``) finds the
 decisions in continuous time.
 """
 
+import itertools
 import math
 import warnings
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, ClassVar, Dict, Optional, cast
 
 import numpy as np
@@ -63,6 +65,7 @@ from repyability.maintenance._rule_cost import (
     discounted_cost,
     long_run_cost,
     over_a_window,
+    over_many_lives,
 )
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
@@ -80,8 +83,9 @@ SETTLE_GAPS = 2
 SETTLE_SPANS = 3
 
 #: The mean lives a rule, given or best, is followed for, over a cycle too
-#: long to go round: a part's own cost is then a small share.
+#: long to go round, and the share of the cost it may be off by unsaid.
 LIVES = 1_000.0
+ROUGH = 1e-3
 
 METHODS = ("auto", "dp", "integration", "sampling")
 TAILS = ("repeat", "anytime")
@@ -391,8 +395,9 @@ class CalendarPolicy(_ResultMapping):
         The long-run average cost a unit of time, ``g``, whatever the
         start.
     cost_rate_se : float or None
-        Its standard error, where it is estimated by sampling (None where
-        it is worked out).
+        Its standard error, where it is estimated by sampling or is a mean
+        over part of a cycle too long to go round (None where it is worked
+        out).
     replacement_rates : dict
         Replacements a unit of time in the long run, by kind: each
         opportunity's name, ``"anytime"`` (a day with no shut, where the
@@ -1028,38 +1033,86 @@ def _cycle_policy(
 
 
 def _run_in(grid, ages, failure, start, settle, span):
-    """A window from grid index ``start``: a new unit run in over
-    ``settle`` steps, then ``span`` steps, and a settling length for the
-    end. What the policy costs over the ``span`` steps, and whether it is
+    """The best decisions over a window from grid index ``start``: a new
+    unit run in over ``settle`` steps, then ``span`` steps, and a settling
+    length for the end; as a rule to the end of the span, and whether it is
     one of thresholds."""
     n = settle + span
     first, kinds, ranges = _window(grid, start, n + settle, ages, failure)
     end = n * grid.step
     rule = _decided_rule(grid, first[:n], kinds[:n], ranges, start, end)
-    found = over_a_window(ages.part, rule, failure, settle * grid.step, end)
-    return found, ranges
+    return rule, ranges
 
 
-def _long_span(grid, ages) -> int:
-    """The steps that a cycle too long to sweep again and again is followed
-    for, once: all of it, or ``LIVES`` mean lives where that is less."""
-    span = math.ceil(LIVES * ages.mean / grid.step)
-    return span if grid.cycle is None else min(span, grid.cycle)
+def _long_run(grid, ages, failure, settle):
+    """What the best decisions cost a unit of time over a cycle too long to
+    sweep again and again, followed once for all of it, or for ``LIVES`` mean
+    lives where that is less, and that cost's standard error; whether they are
+    thresholds; and for how many steps."""
+    span, start = math.ceil(LIVES * ages.mean / grid.step), settle * grid.step
+    whole = grid.cycle is not None and grid.cycle <= span
+    if whole:
+        span = grid.cycle
+    rule, ranges = _run_in(grid, ages, failure, 0, settle, span)
+    end = start + span * grid.step
+    found, error = over_many_lives(ages.part, rule, failure, start, end, whole)
+    if not whole:
+        _warn_rough(grid.calendar, end - start, found.cost, error)
+    return found, error, ranges, span
+
+
+def _slowest_drift(calendar) -> float:
+    """The longest that two kinds of opportunity whose periods are all but in
+    a ratio of small whole numbers take to drift past each other."""
+    periods = [o.period for o in calendar.opportunities if o.periodic]
+    slowest = 0.0
+    for p, q in itertools.combinations(periods, 2):
+        near = Fraction(q / p).limit_denominator(10)
+        apart = abs(near.denominator * q - near.numerator * p)
+        if apart > 1e-9 * max(p, q):
+            slowest = max(slowest, p * q / apart)
+    return slowest
+
+
+def _warn_rough(calendar, span: float, cost: float, error: float) -> None:
+    """Say how far a cost over ``span``, part of a long cycle, may be off,
+    where that may be more than ``ROUGH`` of it."""
+    drift = _slowest_drift(calendar)
+    if drift > span:
+        warnings.warn(
+            "Two of the opportunities' periods are nearly in step: they take "
+            f"{drift:,.4g} to drift past each other, and the cost is a mean "
+            f"over {span:,.4g}, as they fall in it. Give periods that are in "
+            "step, or method='sampling', which takes times from all of the "
+            "cycle.",
+            UserWarning,
+            stacklevel=outside_level(),
+        )
+    elif 2.0 * error > ROUGH * abs(cost):
+        warnings.warn(
+            "The opportunities fall together again only after a very long "
+            f"time, so the cost is a mean over {LIVES:,.0f} of the part's "
+            f"mean lives, and may be off by about {200.0 * error / cost:.2g}% "
+            f"(two standard errors: {cost:.6g}, give or take "
+            f"{2.0 * error:.2g}). Periods that share a shorter cycle are "
+            "worked out exactly.",
+            UserWarning,
+            stacklevel=outside_level(),
+        )
 
 
 def _differenced_policy(
     grid, ages, failure, settle, names, life
 ) -> CalendarPolicy:
     """A periodic calendar too long to sweep again and again, by a long
-    finite horizon: the cost over a long span (``_long_span``), after a
+    finite horizon: the cost over a long span (``_long_run``), after a
     settling length."""
-    span = _long_span(grid, ages)
-    found, ranges = _run_in(grid, ages, failure, 0, settle, span)
+    found, error, ranges, span = _long_run(grid, ages, failure, settle)
     _warn_not_threshold(ranges)
-    rates, spent = _by_kind(names, grid.anytime, found, span * grid.step)
+    rates, spent = _by_kind(names, grid.anytime, found)
     policy = CalendarPolicy(
-        cost_rate=found.cost / (span * grid.step),
-        cost_rate_se=None,
+        cost_rate=found.cost,
+        cost_rate_se=error or None,
         replacement_rates=rates,
         cost_rates=spent,
         method="dp",
@@ -1096,8 +1149,13 @@ def _sampled_rate(grid, ages, failure, settle, samples, rng):
     found = []
     for _ in range(samples):
         start = int(rng.integers(0, cycle)) - settle
-        window, _ = _run_in(grid, ages, failure, start, settle, span)
-        found.append(window)
+        rule, _ = _run_in(grid, ages, failure, start, settle, span)
+        begin = settle * grid.step
+        found.append(
+            over_a_window(
+                ages.part, rule, failure, begin, begin + span * grid.step
+            )
+        )
     time = span * grid.step
     rates = np.array([window.cost for window in found]) / time
     by_kind = [
@@ -1169,18 +1227,17 @@ def _dated_policy(
         *_, rule, _ = _best_cycle(
             repeated, ages, failure, repeated.cycle_start, 0.0
         )
-        time, basis = 1.0, "exact"
+        basis, error = "exact", 0.0
         length = repeated.cycle * step
         found = long_run_cost(ages.part, rule, failure, length)
     else:
-        span = _long_span(repeated, ages)
-        found, _ = _run_in(repeated, ages, failure, 0, settle, span)
-        time, basis = span * step, "differenced"
-    rates, spent = _by_kind(names, anytime, found, time)
+        found, error, _, _ = _long_run(repeated, ages, failure, settle)
+        basis = "differenced"
+    rates, spent = _by_kind(names, anytime, found)
     _warn_not_threshold(ranges)
     policy = CalendarPolicy(
-        cost_rate=found.cost / time,
-        cost_rate_se=None,
+        cost_rate=found.cost,
+        cost_rate_se=error or None,
         replacement_rates=rates,
         cost_rates=spent,
         method="dp",
@@ -1324,7 +1381,11 @@ def calendar_policy_cost(
             return rate * npv
         return long_run_cost(part, priced, failure, cycle).cost
     settle = SETTLE_SPANS * _span(part)
-    end = settle + LIVES * _mean(part, _survival(part))
+    span = LIVES * _mean(part, _survival(part))
+    end = settle + min(cycle, span)
     priced = given_rule(calendar, anytime, rule, start, start + end, repeat)
-    window = over_a_window(part, priced, failure, settle, end)
-    return window.cost / (end - settle)
+    whole = cycle <= span
+    found, error = over_many_lives(part, priced, failure, settle, end, whole)
+    if not whole:
+        _warn_rough(calendar, span, found.cost, error)
+    return found.cost
