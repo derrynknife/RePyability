@@ -12,10 +12,12 @@ worth what the days it can fall on are.
 import dataclasses
 import functools
 import math
+from datetime import date, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
-from scipy import stats
+import surpyval as surv
+from scipy import special, stats
 from scipy.interpolate import PchipInterpolator
 
 from repyability import NonRepairable
@@ -50,11 +52,15 @@ from repyability.tests.accuracy.calendar import (
     the_days,
 )
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.lives import (
+    SPREADS,
+    Life,
     Replaced,
     a_life,
     drawn_again,
     halved,
+    of_spread,
 )
 from repyability.tests.accuracy.on_site import (
     BEFORE,
@@ -65,7 +71,7 @@ from repyability.tests.accuracy.on_site import (
 )
 from repyability.tests.accuracy.repairable import a_life as staged_life
 from repyability.tests.accuracy.schedules import a_device, a_plan, costs, finds
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages
 from repyability.tests.accuracy.tended import (
     Service,
@@ -91,7 +97,7 @@ class Clock:
         meter, scale = UNITS[unit]
         self.plant, self.meter, self.scale = plant, meter, scale
         added = plant.working.added[meter][plant.begin : plant.end] / scale
-        self.quarters = np.arange(added.size + 1)
+        self.added, self.quarters = added, np.arange(added.size + 1)
         self.ran = np.r_[0.0, np.cumsum(added)]
         self.rate = rate / (DAY * YEAR)  # a quarter of an hour
         # (A start comes as its quarter does, and hours all through it.)
@@ -109,6 +115,10 @@ class Clock:
         return np.interp(
             np.asarray(real) - self.plant.begin, self.quarters, self.ran
         )
+
+    def exactly(self, real: int) -> float:
+        """What it has run by a whole quarter, to the last digit."""
+        return math.fsum(self.added[: real - self.plant.begin])
 
     def first(self, ran: np.ndarray) -> np.ndarray:
         """The first real quarter at which it has run so much, whichever
@@ -312,6 +322,10 @@ class Tasked:
         every, since = self.an_interval(rng), 0.0
         if rng.random() < 0.5:
             since = every * float(rng.uniform())
+        return self.changed(every, since)
+
+    def changed(self, every: float, since: float):
+        """When it is, ``every`` so much that it runs, the last ``since``."""
         self.policy = {"every": every, "resets": False, "since_renewal": since}
         ran = np.arange(1, self.clock.total / every + 2) * every - since
         when = self.clock.first(ran)
@@ -692,6 +706,31 @@ class Aged(Tasked):
         return total[:, :periods]
 
 
+class Early(Tasked):
+    """A part many of whose lives are short (gamma ones of a shape from 0.11
+    to 0.4), changed every so much that it runs, once as its clock comes to
+    what it reads at the end of a period: the new part has run nothing by
+    then, and what fails in its first moments is the next period's."""
+
+    def __init__(self, rng, most: float = 8.0, days=(30, 350)):
+        super().__init__(rng, "changed", most, days)
+        self.named = "changed as a period ends"
+        end = int(rng.choice(self.asked.ends[self.ends > 0]))
+        ran, total = self.clock.exactly(end), self.clock.total
+        times = int(rng.integers(1, 2 + int(15 * ran / total)))
+        past = float(rng.choice([0.0, rng.uniform()]))  # of an interval
+        every = ran / (times - past)
+        self.done, self.ran = self.changed(every, past * every)
+        # Its mean as the range has it, and at most so many lives in all.
+        low = np.log(max(total / most, every / 10))
+        high = np.log(min(total * 20, every * 100))
+        mean = float(np.exp(rng.uniform(low, high)))
+        spread = float(rng.uniform(1.6, SPREADS["gamma"][1]))
+        lives = of_spread("gamma", mean, spread)
+        self.life = Life(((1.0, "gamma", *lives),))
+        self.age = mean * float(rng.choice([0.0, rng.uniform(0.01, 1.5)]))
+
+
 def by_fields(asked: Callable, name: str, rows, words: str = ""):
     """An answer for each of ``rows``, ``(field, right, size)``, of what
     ``asked`` gives; a field of its ``total`` after a point."""
@@ -713,11 +752,14 @@ def by_fields(asked: Callable, name: str, rows, words: str = ""):
 KINDS = ("run to failure", "changed", "replaced", "inspected", "serviced")
 
 
-def _a_part(rng, **more) -> Tasked:
-    kind = str(
-        rng.choice(("aged", *KINDS), p=[0.1, 0.1, 0.12, 0.2, 0.2, 0.28])
-    )
-    return Aged(rng, **more) if kind == "aged" else Tasked(rng, kind, **more)
+def _a_part(rng, early: float = 0.0, **more) -> Tasked:
+    """A part of any kind, one of ``Early`` with a chance of ``early``."""
+    share = [0.1, 0.1, 0.12, 0.2, 0.2, 0.28 - early, early]
+    kind = str(rng.choice(("aged", *KINDS, "early"), p=share))
+    others = {"aged": Aged, "early": Early}
+    if kind in others:
+        return others[kind](rng, **more)
+    return Tasked(rng, kind, **more)
 
 
 @drawn(FOLLOWED)
@@ -727,7 +769,7 @@ def failures_in_each_month(rng):
     inspected or serviced on dates, in each month (or week, or quarter) of a
     plant that stands at times, with their cost and what it is worth
     today."""
-    part = _a_part(rng)
+    part = _a_part(rng, early=0.08)
     fails, worth, planned, planned_worth, none = part.expected()
     asked = functools.cache(lambda: part.by_period(mc_samples=20, seed=1))
     cost = part.failure * fails + part.change * planned
@@ -747,6 +789,131 @@ def failures_in_each_month(rng):
     if part.policy or part.kind in ("replaced", "inspected"):
         rows.append(("expected_planned", planned, None))
     yield from by_fields(asked, "failures_by_period", rows, f", {part.named}")
+
+
+TRANSFORM = "the renewal equation's transform, inverted (mpmath)"
+
+
+def renewed(lives, x: float) -> float:
+    """The failures by ``x`` of a part put in new at 0, and replaced by a new
+    one at once as it fails, whose life is one of some gamma ``lives``,
+    ``(share, shape, rate)``."""
+
+    def transform(s):
+        by = mpmath.fsum(p * (1 + s / rate) ** -k for p, k, rate in lives)
+        return by / (s * (1 - by))
+
+    if x == 0.0:
+        return 0.0
+    with mpmath.workdps(25):
+        found = mpmath.invertlaplace(transform, x, method="talbot")
+        return float(found)
+
+
+def lasting(lives, x: float) -> float:
+    """The chance that such a part has not failed by ``x``."""
+    return math.fsum(
+        p * special.gammaincc(k, rate * x) for p, k, rate in lives
+    )
+
+
+@problem(TRANSFORM)
+def a_change_as_a_month_s_last_shift_ends():
+    """The failures in each month of a part many of whose lives are short, on
+    shifts from 08:00 to 16:00 every day, changed every 248 h: the first
+    change falls due as the last shift of January ends, and the new part runs
+    nothing until February."""
+    lives, every = ((1.0, 0.2, 0.2 / 500),), 31 * 8.0
+    # (In March the second part runs its last 24 h and the third its first
+    # 224 h: together what one does from new until it is changed.)
+    whole, short = renewed(lives, every), renewed(lives, 28 * 8.0)
+    fails, changed = np.array([whole, short, whole]), np.array([1.0, 0.0, 1.0])
+    lasts = lasting(lives, every), lasting(lives, 28 * 8.0)
+    none = lasts[0] * np.array([1.0, lasts[1], lasts[0] * lasts[1]])
+    model = surv.Gamma.from_params([0.2, 0.2 / 500])
+    part = NonRepairable(model, planned_cost=100, unplanned_cost=1000)
+    asked = functools.cache(
+        lambda: failures_by_period(
+            part,
+            DutyPlan(Shifts("Mon-Sun", "08:00", "16:00")).forecast(
+                "2027-01-01", "2027-04-01"
+            ),
+            "month",
+            unit="hours",
+            every=every,
+            resets=False,
+            mc_samples=20,
+            seed=1,
+        )
+    )
+    rows = [
+        ("expected_failures", fails, None),
+        ("expected_planned", changed, None),
+        ("expected_cost", 1000 * fails + 100 * changed, None),
+        ("probability", 1 - none, None),
+        ("total.expected_failures", fails.sum(), None),
+    ]
+    yield from by_fields(asked, "failures_by_period", rows, ", changed")
+
+
+@problem(TRANSFORM)
+def a_change_at_a_month_s_last_start():
+    """The failures in each month, and what they are worth today, of a part
+    counted in starts, some of whose lives are short, on a plant that runs
+    four in five of its shifts on Thursdays and Saturdays, changed every 12.8
+    starts: the first change falls due at the sixteenth, the last of April,
+    and the new part makes none until May."""
+    lives = (0.42, 2.23, 0.0115), (0.58, 0.124, 0.000294)
+    failure, change, share, often = 15_000, 120, 0.8, 16
+    first, last = date(2027, 3, 5), date(2027, 8, 19)
+    days = np.arange((last - first).days)
+    days = days[np.isin((days + first.weekday()) % 7, (3, 5))]
+    month = np.array([(first + timedelta(int(d))).month - 3 for d in days])
+    # By each start, its own counted: those of the parts changed, and the
+    # last one's.
+    changed, since = np.divmod(np.arange(1, days.size + 1), often)
+    by = np.array([renewed(lives, share * k) for k in range(often + 1)])
+    fails = np.diff(changed * by[often] + by[since], prepend=0.0)
+    changes = np.diff(changed, prepend=0)
+    lasts = np.array([lasting(lives, share * k) for k in range(often + 1)])
+    at_end = np.flatnonzero(np.diff(month, append=9))
+    none = (lasts[often] ** changed * lasts[since])[at_end]
+    net, years = 1.084 / 1.02 - 1, (last - first).days / YEAR
+    worth = (1 + net) ** (-(days + 15 / 24) / YEAR)
+    cost = failure * fails + change * changes
+    npv = np.bincount(month, cost * worth)
+    asked = functools.cache(
+        lambda: failures_by_period(
+            NonRepairable(
+                surv.MixtureModel.from_params(
+                    surv.Gamma, [each[1:] for each in lives], [0.42, 0.58]
+                ),
+                planned_cost=change,
+                unplanned_cost=failure,
+            ),
+            DutyPlan(
+                Shifts("Thu,Sat", "15:00", "21:45"), utilisation=share
+            ).forecast(str(first), str(last)),
+            "month",
+            unit="starts",
+            every=share * often,
+            resets=False,
+            discount=0.084,
+            escalation=0.02,
+            mc_samples=20,
+            seed=1,
+        )
+    )
+    rows = [
+        ("expected_failures", np.bincount(month, fails), None),
+        ("expected_planned", np.bincount(month, changes), None),
+        ("expected_cost", np.bincount(month, cost), None),
+        ("probability", 1 - none, None),
+        ("expected_npv", npv, None),
+        ("npv", npv.sum(), None),
+        ("eac", a_year(npv.sum(), net, years), None),
+    ]
+    yield from by_fields(asked, "failures_by_period", rows, ", changed")
 
 
 def least_with(values, chances, share: float) -> Optional[float]:
