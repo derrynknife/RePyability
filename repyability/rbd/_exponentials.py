@@ -27,7 +27,9 @@ They are found in three steps (``exponentials``).
   ages before it are at least so many pieces: a fixed time is that many. As
   what begins at 0 passes them all, no piece is longer than one after it: a
   sharp end must arrive sharp. The model's distribution function is all that
-  is asked of it, never its density.
+  is asked of it, never its density. A repair may rise within a piece, as a
+  fixed one does: what matters is what else fails in it, and the others'
+  lives are spread over far longer.
 - **The few directions that matter.** Of the matrix's space, the directions
   are kept that what has begun comes to and that its end, or what is left
   of it, depends on (balanced truncation; B. C. Moore, *Principal component
@@ -74,6 +76,8 @@ from repyability.rbd._point_availability import knots
 _GAUSS = 16
 #: The most points the ages are written on: beyond, no fit is tried.
 MAX_POINTS = 1500
+#: How many pieces of the ages before it, for each part, a rise is within.
+_SHARP = 4
 #: The chance that what ends begins again, as a share of the tolerance.
 _AGAIN = 0.1
 #: How many times as much may end soon past a ``last`` age as by it.
@@ -119,7 +123,11 @@ def time_of(model, age: float = 0.0) -> Time:
     """The time of a ``model``, or what is left of it at an ``age``."""
     ends = np.asarray(knots(model), dtype=float) - age
     ends = ends[ends > 0.0]
-    breaks = np.asarray(model_breaks(model), dtype=float) - age
+    at = np.asarray(model_breaks(model), dtype=float)
+    at = at[(at > age) & np.isfinite(at)]
+    # (By each of them, as rounded, the unit is that old.)
+    breaks = at - age
+    breaks += np.where(age + breaks < at, np.spacing(at), 0.0)
     over: Callable = partial(_cdf_values, model)
     left: Callable = partial(_sf_values, model.sf)
     never = never_fails(model)
@@ -133,7 +141,7 @@ def time_of(model, age: float = 0.0) -> Time:
     return Time(
         over,
         left,
-        breaks[(breaks > 0.0) & np.isfinite(breaks)],
+        breaks,
         never,
         _constant_rate(model) or 0.0,
         float(np.median(ends)) if ends.size else math.inf,
@@ -205,11 +213,15 @@ def _pieces(
     least: float,
     count: int,
     parts: int,
-) -> np.ndarray:
-    """The edges of the pieces of ages up to ``end`` on each of which the
-    chance ``over`` of having ended is a polynomial of degree ``count``, to
-    within ``tol``, none (but by a break) shorter than ``least``, and so many
-    ``parts`` at least of the ages before a break."""
+    sharp: bool,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The edges of the pieces of ages up to ``end``, and the cuts of them
+    on each of which the chance ``over`` of having ended is a polynomial of
+    degree ``count``, to within ``tol``, none (but by a break) shorter than
+    ``least``. A piece is one of these, or part of one; but unless a
+    ``sharp`` rise is to be followed as it is, none need be shorter than a
+    share of its age (``_SHARP`` for each of the ``parts``). The ages before
+    a break are so many ``parts`` at least."""
     points = np.append(0.0, radau(count)[0])
     between = (np.arange(2 * count) + 0.5) / (2 * count)
     through = lagrange(points, between)
@@ -231,18 +243,24 @@ def _pieces(
         else:
             done.append((a, b))
     # From the last: none is longer than one after it.
-    edges, shortest = [end], math.inf
+    edges, shortest, must = [end], math.inf, set(cuts)
     for a, b in sorted(done, reverse=True):
-        shortest = min(shortest, b - a)
-        more = max(math.ceil((b - a) / shortest * (1.0 - 1e-9)), 1)
-        edges += np.linspace(b, a, more + 1)[1:].tolist()
-    return np.array(edges[::-1])
+        enough = 0.0 if sharp else b / (_SHARP * parts)
+        shortest = min(shortest, max(b - a, enough))
+        share = (edges[-1] - a) / shortest * (1.0 + 1e-9)
+        if share >= 1.0 or a in must:
+            more = max(math.ceil(share * (1.0 - 2e-9)), 1)
+            edges += np.linspace(edges[-1], a, more + 1)[1:].tolist()
+    return np.array(edges[::-1]), np.unique([a for a, _ in done] + edges)
 
 
-def _passing(over: Callable, edges: np.ndarray, count: int) -> tuple:
-    """``(start, S, ends)`` of a time on pieces of ages: what has begun
-    passes them by ``S``, whatever ends, and ``ends`` says how fast what is
-    at each point would end; none is left past the last edge."""
+def _passing(
+    over: Callable, edges: np.ndarray, cuts: np.ndarray, count: int
+) -> tuple:
+    """``(start, S, ends)`` of a time on pieces of ages, by their ``edges``:
+    what has begun passes them by ``S``, whatever ends, and ``ends`` says how
+    fast what is at each point would end, integrated between the ``cuts``;
+    none is left past the last edge."""
     points, weights, slopes, begins = radau(count)
     x, _, against = gauss()
     size = (len(edges) - 1) * count
@@ -256,13 +274,17 @@ def _passing(over: Callable, edges: np.ndarray, count: int) -> tuple:
         matrix[last, last] -= out
         if last + 1 < size:
             matrix[last, last + 1 : last + 1 + count] = begins * out
-        before = np.nextafter(b, a)
-        gone = over(np.concatenate([[a], a + long * x, [before, b]]))
-        by = against @ gone[:-1]
-        ends[own] = lagrange(points, x) @ by / (weights * long)
+        inner = cuts[(cuts >= a) & (cuts <= b)]
+        inner[-1] = before = np.nextafter(b, a)
+        for c, d in zip(inner[:-1], inner[1:]):
+            at = c + (d - c) * x
+            by = against @ over(np.concatenate([[c], at, [d]]))
+            ends[own] += lagrange(points, (at - a) / long) @ by
+        ends[own] /= weights * long
         # What ends at the edge itself: a fixed time's end, or what is left.
-        there = gone[-1] if last + 1 < size else 1.0
-        ends[last] += (there - gone[-2]) * out
+        gone = over(np.array([before, b]))
+        there = gone[1] if last + 1 < size else 1.0
+        ends[last] += (there - gone[0]) * out
     start = np.zeros(size)
     start[:count] = begins
     return start, matrix, ends
@@ -342,11 +364,13 @@ def exponentials(
     count: int,
     parts: int,
     last: float = math.inf,
+    sharp: bool = True,
 ) -> Exponentials:
     """The exponentials of a ``time``, as close as ``tol`` (see the module's
     notes), told apart down to an age of ``least``, on pieces of ``count``
-    points each, so many ``parts`` at least of the ages before a jump; those
-    of its ages up to ``last`` where only these matter."""
+    points each, so many ``parts`` at least of the ages before a jump, and
+    fine enough for a ``sharp`` rise or not; those of its ages up to ``last``
+    where only these matter."""
     if time.rate:
         return Exponentials(np.array([time.rate + 0j]), np.ones(1, complex))
     whole, over, breaks = 1.0 - time.never, time.over, list(time.breaks)
@@ -367,14 +391,16 @@ def exponentials(
         end *= 1.25
     if breaks and over(np.array([max(breaks)]))[0] >= 1.0 - 1e-2 * tol:
         end = min(end, max(breaks))
-    edges = _pieces(over, breaks, end, 0.1 * tol, least, count, parts)
+    edges, cuts = _pieces(
+        over, breaks, end, 0.1 * tol, least, count, parts, sharp
+    )
     if len(edges) * count > MAX_POINTS:
         raise Unaffordable(
             "A life or a repair of its components takes "
             f"{len(edges) * count:,} points of ages to follow, more than the "
             f"{MAX_POINTS:,} it is followed on"
         )
-    found = _reduced(*_passing(over, edges, count), tol)
+    found = _reduced(*_passing(over, edges, cuts, count), tol)
     if whole == 1.0:
         return found
     return Exponentials(

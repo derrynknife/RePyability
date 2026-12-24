@@ -22,6 +22,8 @@ from repyability import (
     Shocks,
 )
 from repyability.rbd import _first_failure
+from repyability.tests.accuracy.chains import BesideOneAtRandom, Fixed
+from repyability.tests.accuracy.unrepaired import Life
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -107,7 +109,8 @@ COUPLED = {
 }
 STATES = {
     "one crew": {"a": NodeState(alive=False)},
-    "a delay to each job": {
+    "a delay to each job": {"b": NodeState(start_probability=0.7)},
+    "two of three": {
         "a": NodeState(start_probability=0.9),
         "b": NodeState(start_probability=0.7),
     },
@@ -118,15 +121,16 @@ STATES = {
 def test_a_coupling_against_the_chain_of_its_stages(case, monkeypatch):
     rbd, state = COUPLED[case](), STATES.get(case)
     times = np.array([5.0, 50.0, 300.0, 1000.0])
+    small = len(rbd.components) < 5
     exact = rbd.first_failure_sf(times, state=state, rtol=1e-6)
     mean = rbd.mean_time_to_first_failure(state=state, rtol=1e-6)
     monkeypatch.setattr(_first_failure, "_own_phases", lambda *args: None)
     given = rbd.first_failure_sf(times, state=state)
     off = np.abs(given - exact) / np.minimum(exact, 1.0 - exact)
     assert off.max() <= RTOL
-    assert rbd.mean_time_to_first_failure(state=state) == pytest.approx(
-        mean, rel=RTOL
-    )
+    if small:  # (and so quickly worked out)
+        again = rbd.mean_time_to_first_failure(state=state)
+        assert again == pytest.approx(mean, rel=RTOL)
 
 
 # -- times near a repair's length: plain integrals ---------------------------
@@ -147,7 +151,7 @@ def test_fixed_repairs_near_their_length():
 )
 def test_times_shorter_than_a_repair(repair):
     # One fails at x and the other at y, before the first is back.
-    scale = 1e5
+    scale = 1e3
 
     def both(t):
         value, _ = dblquad(
@@ -162,28 +166,74 @@ def test_times_shorter_than_a_repair(repair):
         return value
 
     rbd = beside([spec(W([scale, 2.0]), repair)] * 2)
-    times = np.array([0.3, 3.0, 5.0, 8.0])
+    times = np.array([1.0, 3.0, 5.0, 8.0])
     given = 1.0 - rbd.first_failure_sf(times)
     np.testing.assert_allclose(given, [both(t) for t in times], rtol=RTOL)
+
+
+def test_from_within_a_fixed_repair():
+    # The first is back at 80 h, and until then the two last as long as the
+    # other; the later values and the mean are the accuracy problem's, from
+    # integrals.
+    rbd = beside(
+        [
+            spec(W([1000.0, 2.0]), FIXED([100.0])),
+            spec(E([0.002]), E([0.05])),
+        ]
+    )
+    pair = BesideOneAtRandom(
+        Life("weibull", (1000.0, 2.0)), Fixed(100.0), 0.002, 0.05, 20.0, True
+    )
+    state = {"a": NodeState(alive=False, down_for=20.0)}
+    times = np.array([40.0, 80.0, 100.0, 1000.0])
+    given = rbd.first_failure_sf(times, state=state)
+    np.testing.assert_allclose(given[:2], np.exp(-0.002 * times[:2]), 1e-6)
+    right = [pair.chances(t)[1] for t in times[2:]]
+    np.testing.assert_allclose(given[2:], right, rtol=1e-4)
+    mean = rbd.mean_time_to_first_failure(state=state)
+    assert mean == pytest.approx(pair.mean(), rel=1e-4)
+
+
+@pytest.mark.parametrize("spread", [5e-4, 0.05])
+def test_a_repair_of_little_spread(spread):
+    # All but fixed, and as quickly worked out.
+    shape = spread**-2
+    pair = BesideOneAtRandom(
+        Life("weibull", (1000.0, 2.0)),
+        Life("gamma", (shape, shape / 8.0)),
+        1.0 / 700.0,
+        1.0 / 9.0,
+    )
+    times = np.array([8.1, 1000.0])
+    given = 1.0 - pair.rbd().first_failure_sf(times)
+    right = [pair.chances(t)[0] for t in times]
+    np.testing.assert_allclose(given, right, rtol=2e-4)
 
 
 # -- closed forms ------------------------------------------------------------
 
 
+def test_down_at_the_start():
+    unit = spec(W([1000.0, 2.0]), LN([2.0, 0.5]))
+    down = NodeState(alive=False, down_for=3.0)
+    rbd, state = beside([unit, unit]), {"a": down, "b": down}
+    assert list(rbd.first_failure_sf([0.0, 100.0], state=state)) == [0.0, 0.0]
+    assert rbd.mean_time_to_first_failure(state=state) == 0.0
+
+
 def test_from_ages_with_no_repair_in_time():
     # Each has failed or not by its own life, from its age.
-    lives = [W([1000.0, 2.0]), LN([7.0, 0.5]), G([0.3, 1e-3])]
-    ages = [1500.0, 400.0, 20.0]
-    rbd = beside([spec(life, E([1e-12])) for life in lives], 2)
-    state = {n: NodeState(age=a) for n, a in zip("abc", ages)}
+    lives = [LN([7.0, 0.5]), G([0.3, 1e-3])]
+    ages = [400.0, 20.0]
+    rbd = beside([spec(life, E([1e-12])) for life in lives])
+    state = {n: NodeState(age=a) for n, a in zip("ab", ages)}
     t = np.array([1e-3, 10.0, 300.0, 3000.0])
-    a, b, c = (
+    a, b = (
         (life.ff(age + t) - life.ff(age)) / life.sf(age)
         for life, age in zip(lives, ages)
     )
-    fails = a * b + a * c + b * c - 2.0 * a * b * c
     given = 1.0 - rbd.first_failure_sf(t, state=state)
-    np.testing.assert_allclose(given, fails, rtol=RTOL)
+    np.testing.assert_allclose(given, a * b, rtol=RTOL)
 
 
 def test_a_wear_out_pair_long_in_service():

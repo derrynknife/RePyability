@@ -787,7 +787,17 @@ wear.mean_time_to_first_failure()               # -> 35541
 
 Each series factor of the structure is chained on its own (the first failure of independent parts in series is the first of theirs), and components that are alike are counted rather than told apart. So what limits this route is the largest redundant part, and how many of its components that are not exponential differ:
 
-@@TABLE@@
+| The redundant part | Time taken |
+|---|---|
+| Two units, alike or different | 1 s |
+| Three units, alike or different | 2 to 4 s |
+| Four units that are alike | 3 to 4 s |
+| Four different units | 7 to 21 s |
+| Three needed of five alike, or four of six | 5 to 12 s |
+| Two trains of six different components each, one in each train wearing out, the others exponential | 8 to 10 s |
+| Three trains of three different components each, one in each train wearing out, the others exponential | 16 to 23 s |
+
+Each unit here has a Weibull life and a lognormal repair of its own (the trains' repairs are exponential), and the times are one processor core's for three values of `first_failure_sf`, or for the mean. A coupling between the units (limited repair crews, dependencies) and lives of very wide spread take longer.
 
 A part too large, or values that do not settle to `rtol`, refuse, saying how far they agreed (a looser `rtol` takes them); `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
 

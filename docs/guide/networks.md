@@ -297,7 +297,7 @@ standby.mean_unavailability()        # -> 1.8541e-05   0.02 times the line's
   mean time to its first loss: not `sf`'s, since an element can fail and
   be repaired while the others keep the terminals joined. They are exact
   for elements in series and from the Markov chain of the elements'
-  states (exponential lives and repairs, others as phases), and
+  states (exponential lives and repairs, others followed over time), and
   `method="simulate"` reads each simulated history's first loss
   otherwise. Both need every element repaired.
 - **Levers.** `levers()` lists the parameters of the elements' specs (their

@@ -4503,7 +4503,8 @@ class Network:
         seed : int, optional
             Seeds the simulation.
         rtol : float, optional
-            The relative accuracy of a chain of phases, by default 1e-3.
+            The relative accuracy where lives or repairs that are not
+            exponential are followed over time, by default 1e-3.
 
         Returns
         -------
@@ -4573,7 +4574,8 @@ class Network:
         confidence : float, optional
             The confidence level of a simulated mean's interval.
         rtol : float, optional
-            The relative accuracy of a chain of phases, by default 1e-3.
+            The relative accuracy where lives or repairs that are not
+            exponential are followed over time, by default 1e-3.
 
         Returns
         -------

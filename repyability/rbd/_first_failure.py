@@ -292,27 +292,15 @@ def _components_are_plain(rbd) -> None:
                 "The exact values do not cover a nested diagram "
                 f"(component {node!r}), which has repairs of its own"
             )
-        for table, what, why in (
-            (
-                rbd._preventive,
-                "scheduled maintenance",
-                " (a fixed interval is no time a Markov chain's phases "
-                "follow)",
-            ),
-            (
-                rbd._inspection,
-                "inspections",
-                " (tests at fixed intervals are no times a Markov chain's "
-                "phases follow)",
-            ),
-            (rbd._imperfect, "imperfect repair", ""),
+        for table, what in (
+            (rbd._preventive, "scheduled maintenance"),
+            (rbd._inspection, "inspections"),
+            (rbd._imperfect, "imperfect repair"),
         ):
             if node in table:
-                if table is rbd._standby and table[node].key == "markov":
-                    what = "a Markov component's own chain"
                 _refuse(
                     f"The exact values do not cover {what}, which "
-                    f"component {node!r} has{why}"
+                    f"component {node!r} has"
                 )
         _requirements._require_reliabilities(rbd, node)
     _groups_fit(rbd)
@@ -882,8 +870,8 @@ def _followed(rbd, states: dict, nodes: list) -> Union["_Absorbing", _Runs]:
 def _runs_fit(rbd) -> None:
     """Raise if the diagram's lives and repairs cannot be followed: a time
     with no distribution function, a redundant component's life that may be
-    over at 0, or a series factor with too many states at the first level
-    that they are followed at."""
+    over at 0, or a series factor with too many states at the second of the
+    levels that they are followed at, as two have to agree."""
     for module in _modules(rbd)[1]:
         for node in module:
             if node in rbd._standby:
@@ -910,7 +898,7 @@ def _runs_fit(rbd) -> None:
             factor = _followed(rbd, {}, module)
             if isinstance(factor, _Runs):
                 _any_lives.AnyLives(
-                    factor.units, factor.places, _any_lives.LEVELS[0]
+                    factor.units, factor.places, _any_lives.LEVELS[1]
                 )
         except _phase_type.Unaffordable as error:
             _refuse(f"The first failure of components {module}: {error}")

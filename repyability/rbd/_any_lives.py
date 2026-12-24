@@ -481,11 +481,14 @@ class AnyLives:
         last: float = math.inf,
     ):
         self.units, self.places, self.level = units, found, level
-        self.at_start = sum(found.starts.values())
-        self._runs(last)
-        self._lay_out()
-        self._matrices()
-        self._begin()
+        self.at_start = float(sum(found.starts.values()))
+        self.now, self.failed, self.over = 0.0, 0.0, not found.runs
+        self.steps: List[_Step] = []
+        if found.runs:  # (none where it is down at the start)
+            self._runs(last)
+            self._lay_out()
+            self._matrices()
+            self._begin()
 
     def _runs(self, last: float) -> None:
         """Each kind of run in its terms, and those known from the start in
@@ -506,11 +509,11 @@ class AnyLives:
             if kind in self.runs:
                 continue
             unit, time = self.units[kind[0]], times[kind]
-            by = math.inf
-            if unit.fastest and kind[1] < unit.lives:
+            life, by = kind[1] < unit.lives, math.inf
+            if unit.fastest and life:
                 by = last * unit.fastest
-            if (id(time), by) not in told:
-                told[id(time), by] = _in_terms(
+            if (id(time), by, life) not in told:
+                told[id(time), by, life] = _in_terms(
                     exponentials(
                         time,
                         self.level.tol,
@@ -518,9 +521,10 @@ class AnyLives:
                         self.level.points,
                         self.level.parts,
                         by,
+                        life,
                     )
                 )
-            self.runs[kind] = told[id(time), by]
+            self.runs[kind] = told[id(time), by, life]
 
     def _size(self, kind: Kind, units: int) -> int:
         return math.comb(len(self.runs[kind].rates) + units - 1, units)
@@ -735,9 +739,7 @@ class AnyLives:
     # -- in time
 
     def _begin(self) -> None:
-        self.now, self.failed, self.over = 0.0, 0.0, self.at_start == 0.0
         self.long = self.least = _FIRST * self.level.step * self.short
-        self.steps: List[_Step] = []
         self.chance = np.zeros(self.size, dtype=complex)
         for place, chance in self.places.starts.items():
             put = _beside(
@@ -788,9 +790,11 @@ class AnyLives:
             chances, failed = self._stepped(long, known)
             off = self._off(chances, long, known[1, :, :1])
             room = self.level.step / max(off, 1e-300)
-            if off <= self.level.step or long <= least:
+            if off <= self.level.step or long <= 2.0 * least:
                 break
-            self.long = long * max(0.1, 0.8 * room ** (1.0 / _POINTS))
+            # At most half as long, so that a step to a stop is one no more.
+            share = min(0.5, max(0.1, 0.8 * room ** (1.0 / _POINTS)))
+            self.long = max(share * long, least)
         grown = long * min(4.0, 0.9 * room ** (1.0 / _POINTS))
         self.long = max(grown, self.long if end == stop else least)
         rates = [self.failing @ y for y in (self.chance, *chances)]
@@ -806,8 +810,9 @@ class AnyLives:
         )
         self._take(chances, failed)
         self.now = end
-        going = self._going(self.knows, self._known_at(np.array([end]))[1])
-        self.over = bool(self.steps[-1].lasts[:, -1] @ going[:, 0] < _ENDED)
+        # (Before what happens at the very end of the step.)
+        going = self._going(self.knows, known[1, :, -1:])[:, 0]
+        self.over = bool(self.steps[-1].lasts[:, -1] @ going < _ENDED)
         if len(self.steps) >= _STEPS:
             raise Unaffordable(
                 f"Its first failure takes more than the {_STEPS:,} steps it "
@@ -956,8 +961,7 @@ class AnyLives:
     # -- the answers
 
     def _follow(self, until: float) -> None:
-        until = min(until, _FOR_EVER * self.short)
-        while self.now <= until and not self.over:
+        while not self.over and self.now <= min(until, _FOR_EVER * self.short):
             self._advance()
 
     def chances(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
@@ -1017,6 +1021,9 @@ class AnyLives:
         and again, as one that does end is then sure to come."""
         from scipy import sparse
         from scipy.sparse.csgraph import connected_components
+
+        if not self.places.runs:
+            return True
 
         def never(kind: Kind) -> float:
             return self.units[kind[0]].times[kind[1]].never
@@ -1124,6 +1131,6 @@ def settled(
         before = got
     raise NotSettled(
         f"{short}Lives and repairs that are not exponential are followed "
-        "closer and closer, as phases, until two levels in a row agree, and "
+        "closer and closer, until two levels in a row agree, and "
         f"{reached}.{instead}"
     )
