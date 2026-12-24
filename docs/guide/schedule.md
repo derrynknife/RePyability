@@ -207,9 +207,9 @@ visits.number("2027-01-02")  # -> 3
 (`every`, `unit`, `anchor`, `pattern`) and a task's interval (`interval`,
 `unit`, `start`) as earlier tools stored them. `to_rrule()` writes the
 rule as iCalendar text, which python-dateutil (and calendar programs) read
-back. iCalendar cannot count working days round excluded dates, nor move a
-date: such a rule is refused, and the message says how to write its dates
-instead.
+back. iCalendar has no intervals in working days, no working days counted round
+excluded dates and no moved dates: such a rule is refused, and the message says
+what to do.
 
 ```python
 Recurrence.from_dict(overhaul.to_dict()) == overhaul  # True
