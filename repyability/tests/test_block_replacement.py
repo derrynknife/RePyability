@@ -437,3 +437,23 @@ def test_a_nested_rbd_on_the_same_calendar():
     )
     with pytest.raises(NotImplementedError, match="block replacement"):
         outer.mean_availability()
+
+
+def test_repairs_under_way_at_a_date_end_all_through_a_step():
+    # A unit with no memory, mended in about 100 h and replaced in no time
+    # every 14,508 h: a step of the grid is 7 h, in which its repairs do not
+    # end at the grid's points alone. It is down as one never replaced is.
+    fails, mends, every = 0.00048, 0.00979, 14_508.0
+    unit = {
+        "reliability": surv.Exponential.from_params([fails]),
+        "repairability": surv.Exponential.from_params([mends]),
+        "preventive": {
+            "policy": "block",
+            "interval": every,
+            "duration": "instant",
+        },
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    t = every + np.array([20.0, 50.0, 100.0, 200.0, 400.0, 1000.0])
+    never = fails / (fails + mends) * -np.expm1(-(fails + mends) * t)
+    np.testing.assert_allclose(rbd.point_unavailability(t), never, rtol=5e-7)

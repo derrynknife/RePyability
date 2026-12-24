@@ -539,6 +539,16 @@ class _Grid:
         failures = self.new.events(self.grid)["failures"]
         self.D = self.new.failed_at(self.grid)
         self.fails = _failing(failures)
+        # How far the means of the two over each cell are from those of the
+        # lines between the points.
+        ends = np.array([self.D, failures])
+        inside = 0.5 + np.array([[-0.5], [0.5]]) / math.sqrt(3.0)
+        inside = (self.grid[:-1] + h * inside).ravel()
+        means = np.array(
+            [self.new.failed_at(inside), self.new.events(inside)["failures"]]
+        )
+        means = means.reshape(2, 2, steps).mean(axis=1)
+        self.bent = means - 0.5 * (ends[:, 1:] + ends[:, :-1])
         self.renewals = np.diff(failures - self.D)
         self._own: dict = {}
         self._going_on: dict = {}
@@ -678,11 +688,12 @@ class _Grid:
         still = failed + down.going[: steps + 1]
         fails, rate = np.zeros((2, steps)), down.rate
         put_in = _masses(still[0], still, down.held, steps, h)
+        coming = still[:-1] - still[1:]
         starts: Dict[Union[Own, Lasting], float] = {}
         # Those in what ends faster than the grid may follow, on their own.
         spread = put_in
         if down.lasting is not None:
-            spread = np.zeros(steps + 1)
+            spread, coming = np.zeros(steps + 1), np.zeros(steps)
             chance = float(down.lasting.still[0])
             own = Own(
                 0.0, self._unit(self.interval, first=down.lasting.first())
@@ -696,6 +707,7 @@ class _Grid:
             failed = failed + mending
             after = _masses(0.0, -back, -_over_cells(back, h), steps, h)
             put_in, spread = put_in + after, spread + after
+            coming = coming + np.diff(back)
             # The failures of those kept go on past the start.
             fails, rate = fails + kept, rate - _rate(kept, 0, h)
 
@@ -707,6 +719,12 @@ class _Grid:
                 fails = fails + theirs[:, :steps]
 
         add(spread, self.D, self.fails)
+        if coming.any():
+            # (As masses on the points, they have a new unit's values on a
+            # line across each cell: they come all through it.)
+            bent = fftconvolve(coming[None], self.bent, axes=1)[:, :steps]
+            failed = failed + np.append(0.0, bent[0])
+            fails = fails + [np.diff(bent[1], prepend=0.0), np.zeros(steps)]
         if self.switch is not None:
             at, other = self.switch
             later = _switched_starts(spread, self, at)
