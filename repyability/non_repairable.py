@@ -2066,7 +2066,7 @@ class NonRepairable:
         whatever its age (``replace_at``), or on condition (``rounds``:
         inspected at given times for a warning, and changed when one is
         found); replacements take no time. Numerical by default (to the
-        ``precision`` reported, about 1e-6), simulated with
+        ``precision`` reported), simulated with
         ``method="simulate"``. How it is worked out: the
         [maintenance guide](../guide/maintenance.md).
 
@@ -3456,9 +3456,8 @@ def _window_for_cost(part, age: float, cost):
     if part.cu > 0.0 and limit / part.cu < _COUNT_RESOLUTION:
         raise ValueError(
             f"A limit of {limit:g} is {limit / part.cu:g} expected "
-            "failures, fewer than the expected counts resolve (they are "
-            "worked out to about 1e-16, so to 1e-4 of themselves from "
-            f"{_COUNT_RESOLUTION:g}): give a limit of at least "
+            "failures, fewer than the expected counts resolve: give a "
+            "limit of at least "
             f"{_COUNT_RESOLUTION * part.cu:g}, or use the chance of a "
             "failure (target_failure_probability), which keeps its digits."
         )

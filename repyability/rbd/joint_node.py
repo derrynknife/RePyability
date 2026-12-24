@@ -550,7 +550,7 @@ class JointNode(LifeRoutes):
 
     def mean(self) -> float:
         """The unit's mean residual life: the integral of ``sf`` from now,
-        to a relative 1e-10 on pieces split at its quantiles; ``inf`` where
+        on pieces split at its quantiles; ``inf`` where
         its survival stays above 0 for ever (a marker path that falls
         away can leave a chance of never failing).
 

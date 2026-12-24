@@ -3191,7 +3191,7 @@ class Network:
         ----------
         method : str, optional
             ``"exact"`` (the default): the exact reliability integrated over
-            time by quadrature (to about 1e-10). ``"simulate"``: the mean of
+            time by quadrature. ``"simulate"``: the mean of
             ``mc_samples`` simulated lifetimes.
         mc_samples : int, optional
             The number of simulated networks, by default 10_000.
@@ -3519,7 +3519,7 @@ class Network:
         [`RepairableRBD`][repyability.RepairableRBD]'s component is (in
         closed form for an exponential life and repair, ``lambda /
         (lambda + mu) (1 - exp(-(lambda + mu) x))``, else from its
-        renewal cycle's curve, to about 1e-7), independently of the
+        renewal cycle's curve), independently of the
         others, and up with one less; the connection's probability
         follows from the network's decision diagram at those, exactly,
         so it is one less
@@ -5598,7 +5598,7 @@ class Network:
             else built(
                 r.NUMERICAL,
                 "The exact reliability, integrated over time by adaptive "
-                "Gauss-Kronrod quadrature (to about 1e-10, relative).",
+                "Gauss-Kronrod quadrature.",
             )
         )
         failures = r.refusal(self._require_failures)
@@ -5774,7 +5774,7 @@ class Network:
                 r.NUMERICAL,
                 "Each element's expected failures weighed by its Birnbaum "
                 "importance over time, integrated on pieces between the "
-                "elements' curves' bends (to about 1e-7), and extended "
+                "elements' curves' bends, and extended "
                 "exactly once they have settled.",
             ),
             (

@@ -668,7 +668,7 @@ def _exact(layout: _Layout, decision: _Decision, mc_samples, seed):
             raise ValueError(
                 f"failure_timing='exact' is refused here ({error}): use "
                 "failure_timing='half_step' (the default), whose ages cost "
-                "the same to about 1e-6."
+                "all but the same."
             ) from None
     step = R._resolve_step(None, calendar, part)
     ages = R._Ages(part, step, None)
@@ -729,7 +729,7 @@ def _warn_slow(decision: _Decision) -> None:
             "failure_timing='exact' works this out by quadrature, which "
             "takes "
             f"{_seconds_text(decision.seconds)}; failure_timing='half_step' "
-            "(the default) finds ages that cost the same to about 1e-6, "
+            "(the default) finds ages that cost all but the same, "
             "faster.",
             SlowSolverWarning,
             stacklevel=outside_level(),
