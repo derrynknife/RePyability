@@ -798,13 +798,13 @@ def test_the_walk_is_every_unit_s_age_carried_from_test_to_test(repair, test):
     origin = first - place * setup.h
     size = (lags + 2) * steps
     lasts = ht._Survival(setup, origin, spread=not at_once)
-    lasts = lasts.window(0, size + steps)
+    lasts = lasts.window(0, size + steps)[0]
     ages, new = np.zeros(size), np.zeros(steps + 1)
     for lag in range(lags):
         works = np.correlate(lasts, ages, "valid")
         if not at_once and 0 < lag <= restart.lags:
             # First tested now: as they went in, and from now on by age.
-            works = works + new.sum() - restart.later(lag - 1)
+            works = works + restart.lasting(lag - 1)
             ages[: steps + 1] += new[::-1]
         failures = setup.failed_after(works[0] - works) + restart.failed(lag)
         assert cycle.p[lag] == pytest.approx(works[0], rel=1e-10, abs=1e-14)
@@ -898,3 +898,44 @@ def test_a_window_follows_its_own_tests_alone():
     np.testing.assert_allclose(rbd.point_unavailability(t), right, rtol=1e-5)
     unit = _requirements._tested_unit(rbd, "a")
     assert unit._cycle is None and unit._long_run is None
+
+
+def test_few_units_still_working_at_a_test_far_off():
+    # Units put in after a test have nearly all failed by the next, a mean
+    # life or more of ages later: those that work then are no difference of
+    # two chances near 1, nor are they as they are read just before it.
+    every, fails, mends = 6000.0, 0.034, 0.0055
+    life = surv.Gamma.from_params([34.0, fails])
+    unit = ht.TestedUnit(life, E([mends]), None, every)
+    right = quad(
+        lambda t: mends * np.exp(-mends * t) * float(life.sf(every - t)),
+        *(0.0, every),
+        points=every - np.array([3000.0, 2000.0, 1000.0, 500.0]),
+        epsabs=1e-20,
+    )[0]
+    assert 1e-12 < right < 1e-9
+    assert ht._walk(unit.setup, unit.setup.restart).p[1] == pytest.approx(
+        right, rel=1e-4
+    )
+    curve = unit.curve(3.0 * every, 0.0, 1)
+    just = np.nextafter(2.0 * every, 0.0)
+    assert 1.0 - curve.down_at(np.array([just]))[0] == pytest.approx(
+        right, rel=1e-4
+    )
+    # And where there are none to speak of (a chance of 9.2e-18).
+    life, repair = (surv.Gamma.from_params(p) for p in ([20, 0.02], [2, 10.3]))
+    unit = ht.TestedUnit(life, repair, None, 4209.0)
+    assert ht._walk(unit.setup, unit.setup.restart).p[1] < 1e-15
+
+
+def test_few_units_failed_after_many_tests():
+    # A life of sixty stages, tested at every hundredth of it: of the first
+    # units next to none fail for half their life, test after test.
+    life = surv.Gamma.from_params([60.0, 0.06])
+    unit = hidden(life, INSTANT, LN([-1.0, 0.3]), interval=10.0)
+    x = np.array([105.0, 205.0, 305.0, 405.0])
+    count = single(unit).expected_events(x).system_failures
+    # (Tests take the unit off line for some of the time.)
+    off = np.floor(x / 10.0) * float(LN([-1.0, 0.3]).mean())
+    most, least = life.ff(x), life.ff(0.98 * (x - off))
+    assert (count <= most * (1 + 1e-9)).all() and (count >= least).all()
