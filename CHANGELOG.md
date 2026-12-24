@@ -865,6 +865,12 @@ release between minors that only adds (0.19.1).
   refusal no longer says that `expected_npv` takes every plan it refuses. The
   warnings of opportunities off the grid, and of older ages kept, say what to
   do.
+- **`spares_stock` warns where a stock is an approximation**, or comes from runs
+  of the shelf, and says how to get the shelf's own numbers
+  (`method="simulate"`, over a horizon of many lead times). It is exact for
+  units of one constant failure rate replaced in no time. For others it can be
+  several percent off where stock-outs are common, and only the result's
+  `method` said so.
 
 ### Fixed
 
@@ -1971,6 +1977,12 @@ release between minors that only adds (0.19.1).
   events asks what the methods ask: it said that a tested event whose life the
   tests' model refuses is worked out, and that the long run of tested or
   wearing events is exact where it is numerical.
+- **How many spares are used where repairs and planned replacements take no
+  time** (`spares_demand`) is counted as a part's replacements in a window are,
+  each chance to about 0.01% of itself. Over whole replacement ages the counts
+  were off where units often fail early: for a gamma life of shape 0.111 and
+  mean 700 h, replaced at 700 h, the chance that one is used by then was 0.137
+  for 0.159, and the mean 3.730 for 3.696.
 
 ## [0.22] - 2026-12-23
 
