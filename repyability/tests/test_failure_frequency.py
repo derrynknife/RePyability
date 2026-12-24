@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy import stats
+from scipy.integrate import solve_ivp
 
 from repyability import (
     BetaFactor,
@@ -778,3 +779,63 @@ def test_dead_on_arrival_again_and_again(dead, shape, rate, task):
     np.testing.assert_allclose(given, right, rtol=1e-6)
     later = rbd.failure_frequency(np.append(times, 2830.0))[:-1]
     np.testing.assert_allclose(later, right, rtol=1e-6)
+
+
+@pytest.mark.parametrize("takes", [None, 10.0], ids=["no time", "10 h"])
+def test_dead_on_arrival_and_replaced_at_an_age_with_quick_repairs(takes):
+    # Up at a constant rate of failure, in repair, or replaced at 500 h (for
+    # an exponential time, or at once): each unit put in is dead with its
+    # chance. Until 1000 h, those replaced were put in by ``x - 500``.
+    lam, mu, dead, age = 0.001, 1.0, 0.1, 500.0
+    settles = lam + mu * (1 - dead)
+    long_up = mu * (1 - dead) / settles
+
+    def down(x):
+        return 1 - long_up - (1 - dead - long_up) * np.exp(-settles * x)
+
+    left = np.exp(-lam * age)
+    planned = {"interval": age}
+    if takes is not None:
+        planned["duration"] = E([1 / takes])
+    unit = one(E([lam], f0=dead), E([mu]), preventive=planned)
+
+    x = np.array([0.0, 0.001, 0.01, 0.5, 3.0, 40.0, 499.0])
+    right = lam * (1 - down(x)) + mu * dead * down(x)
+    later = np.array([500.001, 500.5, 505.0, 560.0, 999.0])
+    given = unit.failure_frequency(np.append(x, later))
+    np.testing.assert_allclose(given[: len(x)], right, rtol=1e-6)
+
+    # Beyond it, the chances of being up, in repair and being replaced.
+    def replaced(t):
+        return mu * (1 - dead) * down(t - age) * left
+
+    def moves(t, chances):
+        up, mended, planned = chances
+        falls = lam * up + dead * mu * mended
+        put_in, due = mu * mended, replaced(t)
+        if takes is None:
+            at_work, back = 0.0, due
+        else:
+            at_work, back = due - planned / takes, planned / takes
+        return [
+            (1 - dead) * (put_in + back) - lam * up - due,
+            falls + dead * back - put_in,
+            at_work,
+        ]
+
+    first = (1 - dead) * left
+    at_age = [1 - down(age) - first, down(age), first]
+    if takes is None:
+        at_age = [1 - down(age) - dead * first, down(age) + dead * first, 0]
+    followed = solve_ivp(
+        moves,
+        (age, later[-1]),
+        at_age,
+        "LSODA",
+        later,
+        rtol=1e-11,
+        atol=1e-14,
+    ).y
+    back = replaced(later) if takes is None else followed[2] / takes
+    right = lam * followed[0] + dead * (mu * followed[1] + back)
+    np.testing.assert_allclose(given[len(x) :], right, rtol=1e-5)

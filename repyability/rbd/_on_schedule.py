@@ -38,6 +38,9 @@ from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+#: A unit's life: its CDF, quantiles and density (None: not known).
+Life = Tuple[Callable, Any, Optional[Callable]]
+
 #: The least steps an age has on a grid of a unit's own curve.
 _STEPS = 64
 #: How close ``Tables`` are to what they stand for between their times, as a
@@ -87,6 +90,19 @@ def _no_steeper(slope: np.ndarray, rise: np.ndarray) -> np.ndarray:
     return np.where(over & (slope * rise > 0.0), 3.0 * rise, slope)
 
 
+def _cubics(width: np.ndarray, v0, s0, v1, s1) -> np.ndarray:
+    """The cubics (see ``_cubic_over``) over cells of these widths, from the
+    values ``v0`` and slopes ``s0`` at their starts to those at their ends."""
+    return np.array(
+        [
+            (s0 + s1 - 2.0 * (v1 - v0) / width) / width**2,
+            (3.0 * (v1 - v0) / width - 2.0 * s0 - s1) / width,
+            s0,
+            v0,
+        ]
+    )
+
+
 class Tables:
     """Functions of the time since something started, one after another, each
     from 0 to its ``end`` and ``last`` after it.
@@ -124,19 +140,32 @@ class Tables:
         self.total = running[first[1:]] - running[first[:-1]]
 
     @staticmethod
-    def of(pieces: List[Tuple[np.ndarray, np.ndarray]]) -> "Tables":
+    def of(pieces: List[tuple]) -> "Tables":
         """One function, of smooth parts one after another: the times from
         each jump or bend to the next, and the values at them (the last from
-        the left), between which it rises or falls only as they do (PCHIP)."""
+        the left), between which it rises or falls only as they do (PCHIP); or
+        as fast at them as its rates there, given after those, say."""
         from scipy.interpolate import PchipInterpolator
 
-        curves = [PchipInterpolator(*piece) for piece in pieces]
-        left = np.concatenate([curve.x[:-1] for curve in curves])
-        ends = np.array([[0.0, *(curve.x[-1] for curve in curves)]])
+        cubics = []
+        for times, values, *rates in pieces:
+            if not rates:
+                cubics.append(PchipInterpolator(times, values).c)
+                continue
+            width = np.diff(times)
+            rise = np.diff(values) / width
+            # (A rate may start with no bound.)
+            s0, s1 = (
+                _no_steeper(np.where(np.isfinite(s), s, 4.0 * rise), rise)
+                for s in (rates[0][:-1], rates[0][1:])
+            )
+            cubics.append(_cubics(width, values[:-1], s0, values[1:], s1))
+        left = np.concatenate([piece[0][:-1] for piece in pieces])
+        ends = np.array([[0.0, *(piece[0][-1] for piece in pieces)]])
         return Tables(
             np.zeros(len(left), dtype=int),
             left,
-            np.concatenate([curve.c for curve in curves], axis=1),
+            np.concatenate(cubics, axis=1),
             ends[:, -1],
             ends,
             ends,
@@ -355,13 +384,8 @@ class Late:
         width = right - left
         rise = (v1 - v0) / width
         s0, s1 = _no_steeper(s0, rise), _no_steeper(s1, rise)
-        cubic = [
-            (s0 + s1 - 2.0 * rise) / width**2,
-            (3.0 * rise - 2.0 * s0 - s1) / width,
-            s0,
-            v0,
-        ]
-        return Tables(k, left, np.array(cubic), end, self.bends, self.jumps)
+        cubic = _cubics(width, v0, s0, v1, s1)
+        return Tables(k, left, cubic, end, self.bends, self.jumps)
 
 
 def apart(times: np.ndarray, end: float) -> np.ndarray:
@@ -581,17 +605,19 @@ def parted(
 def own(
     cdf: Callable,
     splits,
+    pdf: Optional[Callable],
     due: float,
     repair: tuple,
     step: float,
     end: float,
     known: Optional[Own] = None,
 ) -> Own:
-    """The ``Own`` of a unit of life ``cdf`` (quantiles ``splits``) that comes
-    to its age at ``due``, and of ``repair`` (its survival function and
-    quantiles), to ``end`` at most: from ``unit_curve`` alone, on a grid of
-    ``step`` or less and its early grids, from when it can first fail. Or what
-    is ``known`` of such a unit already, if that goes as far."""
+    """The ``Own`` of a unit of life ``cdf`` (quantiles ``splits``, and density
+    ``pdf``, if that is known) that comes to its age at ``due``, and of
+    ``repair`` (its survival function and quantiles), to ``end`` at most: from
+    ``unit_curve`` alone, on a grid of ``step`` or less and its early grids,
+    from when it can first fail. Or what is ``known`` of such a unit already,
+    if that goes as far."""
     from ._point_availability import (
         First,
         _atoms,
@@ -605,7 +631,7 @@ def own(
 
     sf, sf_splits = repair
     begin = _guaranteed(cdf, splits, np.linspace(0.0, due, 1025), due)
-    life = First(cdf, splits).after(begin)
+    life = First(cdf, splits, pdf=pdf).after(begin)
     assert life.cdf is not None
     due = due - begin
     last = due + min(float(np.max(sf_splits, initial=0.0)), end)
@@ -641,19 +667,44 @@ def own(
         finest = finest.early
     least = float(finest.times[1])
 
-    def table(function: Callable, size: Callable) -> Tables:
+    # (How fast they change is not known of a life that may end at exact times,
+    # or of one with no density.)
+    changing = not _atoms(cdf, splits, due + begin)
+    dense = changing and pdf is not None
+
+    def table(
+        function: Callable, size: Callable, rate: Optional[Callable]
+    ) -> Tables:
         largest = float(np.max(size(curve.times)))
-        # (What has failed is known within a step too, however soon.)
-        pieces = sampled(function, edges, least / _SOONEST, largest)
+        pieces: List[tuple] = []
         if begin > 0.0:
-            pieces = [(begin + times, values) for times, values in pieces]
-            pieces.insert(0, (np.array([0.0, begin]), np.zeros(2)))
+            pieces.append((np.array([0.0, begin]), np.zeros(2)))
+        # (What has failed is known within a step too, however soon.)
+        soonest = least / _SOONEST
+        for times, values in sampled(function, edges, soonest, largest):
+            piece: tuple = (begin + times, values)
+            if rate is not None:
+                # (Just before the last, where it may jump.)
+                until = np.nextafter(times[-1], 0.0)
+                piece += (rate(np.minimum(times, until)),)
+            pieces.append(piece)
         return Tables.of(pieces)
 
+    def falling(y: np.ndarray) -> np.ndarray:
+        return -curve.derivative(y, fine)
+
+    def failing(y: np.ndarray) -> np.ndarray:
+        assert life.pdf is not None
+        return np.where(y < due, life.pdf(y), 0.0)
+
     return Own(
-        table(curve.down_at, curve.down_at),
-        table(lambda y: failed(y) - curve.down_at(y), failed),
-        table(failed, failed),
+        table(curve.down_at, curve.down_at, falling if changing else None),
+        table(
+            lambda y: failed(y) - curve.down_at(y),
+            failed,
+            (lambda y: failing(y) - falling(y)) if dense else None,
+        ),
+        table(failed, failed, failing if dense else None),
     )
 
 
@@ -738,8 +789,8 @@ def on_schedule(
     chain: Any,
     follow: int,
     link: float,
-    first: Optional[Tuple[Callable, Any]],
-    new: Tuple[Callable, Any],
+    first: Optional[Life],
+    new: Life,
     repair: Tuple[Callable, Any],
     step: float,
     end: float,
@@ -750,8 +801,8 @@ def on_schedule(
     after another with probability ``link``: the first, and the ``follow``
     after it.
 
-    ``first`` is the life of the unit up at 0 (its CDF and quantiles; None
-    for one put in at 0 or later, which is then like those put in after a
+    ``first`` is the life of the unit up at 0 (its CDF, quantiles and density;
+    None for one put in at 0 or later, which is then like those put in after a
     maintenance), and ``new`` theirs. ``repair`` is the time of their
     repairs, and ``step`` the grid's. ``later`` is what follows from one of
     them, where that is known (see ``own``).

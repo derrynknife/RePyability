@@ -132,20 +132,22 @@ def _values(curve, *points: np.ndarray) -> np.ndarray:
     return np.where(down.max(axis=0) < 0.5, -down, up)
 
 
-def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
+def differences(
+    curve, x: np.ndarray, scale: float, within: Any = np.inf
+) -> np.ndarray:
     """``curve``'s rate of change at each time ``x`` by differences of its
     values (see ``derivative``).
 
     A curve linear on a grid (see ``curve_grids``) is differenced a grid
     step either side, which is second order between its points as at them;
-    another over ``1e-6 * scale``. The differences keep to the curve's
-    pieces (``curve_breaks``): central where its next break either side is
-    more than a step away, else one-sided, second order, on the side with
-    more room, its points short of the next break. A step is never below
-    a millionth of the grid's, so that a cluster of breaks just past ``x``
-    (the quantiles a down time's quadrature is split at) cannot shrink it
-    to rounding. A time at a break, or just before it, is taken a ``hair``
-    from it, on its own side."""
+    another over ``1e-6 * scale``; either no further than ``within``. The
+    differences keep to the curve's pieces (``curve_breaks``): central where
+    its next break either side is more than a step away, else one-sided,
+    second order, on the side with more room, its points short of the next
+    break. A step is never below a millionth of the grid's, so that a cluster
+    of breaks just past ``x`` (the quantiles a down time's quadrature is split
+    at) cannot shrink it to rounding. A time at a break, or just before it, is
+    taken a ``hair`` from it, on its own side."""
     x = np.asarray(x, dtype=float).ravel()
     out = np.zeros(x.shape)
     if not x.size:
@@ -154,6 +156,7 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     for grid in curve_grids(curve):
         on = (x >= grid.start) & (x < grid.until)
         step = np.where(on, grid.step, step)
+    step = np.minimum(step, within)
     reach = float(x.max() + 4.0 * step.max())
     breaks = np.unique(
         np.concatenate([[0.0], curve_breaks(curve, 0.0, reach)])

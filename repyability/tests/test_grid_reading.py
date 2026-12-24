@@ -8,6 +8,7 @@ values worked out with mpmath (40 digits, recorded here)."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.special import gammainc
 
 from repyability import NodeState, NonRepairable, RepairableRBD
@@ -575,3 +576,42 @@ def test_just_after_a_guaranteed_life_with_units_dead_on_arrival():
     live = NonRepairable(lasting).failures(at).expected_failures
     found = NonRepairable(life).failures(at).expected_failures
     assert found == pytest.approx((live + 0.1) / 0.9, rel=2e-5)
+
+
+@pytest.mark.parametrize("shape, takes", [(0.5, 1.0), (0.5, 50.0), (0.7, 1.0)])
+def test_just_after_a_repair_of_an_exact_time_is_over(shape, takes):
+    # Down are those that failed within the last repair time, ``N(x) - N(x -
+    # takes)`` of them, ``N`` the failures by then: the first, and a second a
+    # repair and another life after it. The first to fail are back as steeply
+    # as they failed, within a step of the grid (0.4% off there once).
+    life = W([1000.0, shape])
+    rbd = one(life, FIXED(takes))
+
+    def second(x):
+        if x <= takes:
+            return 0.0
+
+        def by(u):
+            # The first failed as ``u ** (1 / shape)`` of the time left.
+            first = (x - takes) * u ** (1.0 / shape)
+            ahead = (first / 1000.0) ** shape
+            slope = (x - takes) ** shape / 1000.0**shape
+            return life.ff(x - takes - first) * np.exp(-ahead) * slope
+
+        return quad(by, 0.0, 1.0, epsabs=0.0, epsrel=1e-10)[0]
+
+    def failed(x):
+        return float(life.ff(x)) + second(x) if x > 0.0 else 0.0
+
+    x = takes * (1.0 + np.array([1e-6, 1e-5, 1e-4, 1e-3, 1e-2]))
+    right = [failed(t) - failed(t - takes) for t in x]
+    np.testing.assert_allclose(rbd.point_unavailability(x), right, rtol=1e-4)
+    # And the time down until then: ``N`` over the last repair time.
+    stop = float(x[-2])
+    parts = [stop - takes, 0.5 * takes, takes, stop]
+    lost = sum(
+        quad(failed, a, b, epsabs=0.0, epsrel=1e-9)[0]
+        for a, b in zip(parts, parts[1:])
+    )
+    found = float(rbd.mission_unavailability(stop)) * stop
+    assert found == pytest.approx(lost, rel=1e-5)

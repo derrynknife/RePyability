@@ -157,6 +157,7 @@ def live_alone(
     up_splits,
     repair_sf: Callable,
     repair_splits,
+    up_pdf: Optional[Callable],
     stages: Optional[Callable],
     age: Optional[float],
     end: float,
@@ -166,12 +167,12 @@ def live_alone(
     """The unit whose life has the CDF ``up_cdf`` (quantiles ``up_splits``)
     and whose repair the survival function ``repair_sf`` (``repair_splits``),
     as that of its live ones alone, for ``_point_availability._grid_curve``:
-    those four, and what else is not as the unit has it. ``stages`` and
-    ``age`` are as ``unit_curve`` has them, and ``end`` the last time asked
-    for. How long it is until a live one is in may be ``known`` already, if
-    that goes as far. (None, if it is never dead on arrival, or always; or if
-    those put in after 0 are at times that vary, which the grid follows, but
-    for those that first fail as ``late``: see
+    those four, and what else is not as the unit has it. ``up_pdf``,
+    ``stages`` and ``age`` are as ``unit_curve`` has them, and ``end`` the
+    last time asked for. How long it is until a live one is in may be
+    ``known`` already, if that goes as far. (None, if it is never dead on
+    arrival, or always; or if those put in after 0 are at times that vary,
+    which the grid follows, but for those that first fail as ``late``: see
     ``_point_availability._starts_late``.)"""
     dead = float(np.asarray(up_cdf(np.zeros(1)))[0])
     if not 0.0 < dead < 1.0:
@@ -193,7 +194,10 @@ def live_alone(
         one that is live."""
         return lambda x: (function(x) - less) / (1.0 - dead)
 
-    if stages is not None:
-        stages = of_live(stages, 0.0)
+    others = dict(up_pdf=up_pdf, stages=stages)
+    given = {
+        name: None if function is None else of_live(function, 0.0)
+        for name, function in others.items()
+    }
     unit = (of_live(up_cdf, dead), up_splits, *repair)
-    return unit, dict(stages=stages, until_live=until_live)
+    return unit, dict(given, until_live=until_live)
