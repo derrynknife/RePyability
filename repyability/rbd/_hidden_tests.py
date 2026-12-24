@@ -1728,12 +1728,18 @@ class TestedLongRun:
 
     def failed(self, phase, apart) -> np.ndarray:
         """The failures from a test by each of the times ``apart`` (a row
-        for each) from a ``phase`` in the interval after it."""
+        for each) from a ``phase`` in the interval after it, units dead on
+        arrival included (but for those put in at an exact time: see
+        ``arrivals``)."""
         position, s = self._place(phase)
         s = np.clip(s[:, None] + apart, 0.0, self.interval)
         index = np.broadcast_to(position[:, None], s.shape)
         entered, _ = _entered(self.setup, self.rows, index, s)
-        return _failed_at(self.setup, self.rows, index, s, entered)
+        failed = _failed_at(self.setup, self.rows, index, s, entered)
+        for each in entered[1:]:
+            if each.entry.atom is None:
+                failed = failed + self.setup.dead * each.weight * each.cdf
+        return failed
 
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``: an exponential life's

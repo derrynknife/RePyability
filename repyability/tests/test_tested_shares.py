@@ -223,16 +223,27 @@ def three(life, repair, test, find):
     return RepairableRBD(edges, {**parts, "b": other})
 
 
+exact = surv.ExactEventTime.from_params
+
+
 @pytest.mark.parametrize("dead", [0.0, 0.25])
-@pytest.mark.parametrize("back, find", [(95.0, 1.0), (130.0, 0.6)])
-def test_units_back_at_one_time_in_the_long_run(back, find, dead):
+@pytest.mark.parametrize(
+    "back, find",
+    [
+        (exact([95.0]), 1.0),
+        (exact([130.0]), 0.6),
+        (surv.LogNormal.from_params([4.0, 0.7]), 0.6),
+    ],
+)
+def test_how_often_tested_units_side_by_side_fail_in_the_long_run(
+    back, find, dead
+):
     """The long run's events against a late window's: units put in at one
-    exact time, and with a test and a repair as long as the interval, just as
-    the next test falls."""
-    exact = surv.ExactEventTime.from_params
+    exact time (with a test and a repair as long as the interval, just as the
+    next test falls), or at any."""
     shares = {"f0": dead} if dead else {}
     life = surv.Weibull.from_params([150.0, 1.7], **shares)
-    rbd = three(life, exact([back]), exact([5.0]), find)
+    rbd = three(life, back, exact([5.0]), find)
     late, later = (rbd.expected_events(n * T) for n in (60, 63))
     failures = later.system_failures - late.system_failures
     assert rbd.system_failure_frequency() * 3 * T == pytest.approx(

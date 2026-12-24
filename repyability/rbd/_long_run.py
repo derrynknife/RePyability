@@ -67,8 +67,8 @@ from repyability.utils.checks import (
 #: not exponential, are found (#159).
 _TESTED_CYCLE = (
     "hidden failures with tests or repairs that take time, tests that miss, "
-    "or units that never fail: the cycle from one test that finds a failure to the next, "
-    "followed test by test on a grid"
+    "or units that never fail: the cycle from one test that finds a failure "
+    "to the next, followed test by test on a grid"
 )
 
 
