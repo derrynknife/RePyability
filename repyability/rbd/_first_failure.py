@@ -293,8 +293,8 @@ def _components_are_plain(rbd) -> None:
                 f"(component {node!r}), which has repairs of its own"
             )
         for table, what in (
-            (rbd._preventive, "scheduled maintenance"),
-            (rbd._inspection, "inspections"),
+            (rbd._preventive, "scheduled maintenance at a fixed interval"),
+            (rbd._inspection, "inspections at a fixed interval"),
             (rbd._imperfect, "imperfect repair"),
         ):
             if node in table:
@@ -974,9 +974,10 @@ _MAY_REFUSE = {
     "large) for the times asked.",
     AS_PHASES: "the values are refused (NotSettled, a NotImplementedError) "
     "when no two levels agree to rtol within the states that they may be "
-    "followed over, which grow with each level: a looser rtol takes them, "
-    "method='simulate' estimates them, and first_failure_bounds brackets "
-    "them.",
+    "followed over, which grow with each level (a looser rtol takes them), "
+    "and when a chance of lasting is so small that it comes of lives longer "
+    "than any that are followed: method='simulate' estimates them, and "
+    "first_failure_bounds brackets them.",
 }
 
 
@@ -1448,6 +1449,15 @@ class _Factored:
             waiting = later
         return np.stack([lasts, gone])
 
+    def told(self, x: np.ndarray, share: float) -> np.ndarray:
+        """Whether each chance of no failure leaves out no more than a
+        ``share`` of itself (``AnyLives.told``)."""
+        out = np.ones(x.shape, dtype=bool)
+        for chain in self.chains:
+            if isinstance(chain, _any_lives.AnyLives):
+                out &= chain.told(x, share)
+        return out
+
     def mean(self) -> float:
         if not self.parts and len(self.chains) == 1:
             return self.chains[0].mean()
@@ -1536,7 +1546,8 @@ def _sf_by_phases(rbd, states: dict, x: np.ndarray, rtol: float) -> np.ndarray:
             lasts, gone = at.chances(x[on])
             if fails is None:  # at the first level
                 fails = gone < lasts
-            return np.where(fails, gone, lasts)
+            told = fails | at.told(x[on], 0.1 * rtol)
+            return np.where(fails, gone, np.where(told, lasts, np.nan))
 
         values = _settled(
             factored,

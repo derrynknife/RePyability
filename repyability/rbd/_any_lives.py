@@ -982,6 +982,45 @@ class AnyLives:
         out = np.stack([left, 1.0 - self.at_start + gone])
         return out.reshape(2, *np.shape(x))
 
+    def told(self, x: np.ndarray, share: float) -> np.ndarray:
+        """Whether the chance of no failure by each time leaves out no more
+        than a ``share`` of itself. A later life that outlasts all its terms,
+        as so few do that it hardly matters otherwise, may be most of a tiny
+        one: so about how many go on at each time, of those begun before a
+        failure, is held against it."""
+        lasts = self.chances(x)[0]
+        # (Of a life's, fewer than 1e-2 of the tolerance outlast its terms.)
+        small = np.flatnonzero((lasts < 1e-2) & (lasts > 0.0))
+        if not small.size or not self.steps:
+            return np.ones(x.shape, dtype=bool)
+        nodes, weights, _ = gauss()
+        begins, long = (
+            np.array([getattr(step, name) for step in self.steps])[:, None]
+            for name in ("begins", "long")
+        )
+        at = (begins + long * nodes).ravel()
+        going = self.chances(at)[0] * (long * weights).ravel()
+        more = np.zeros(x.shape)
+        for (i, k), run in self.runs.items():
+            time = self.units[i].times[k]
+            if run is _KNOWN or k >= self.units[i].lives or time.rate:
+                continue
+            units = max(
+                m
+                for each in self.places.runs
+                for kind, m in each
+                if kind == (i, k)
+            )
+            ends, shares = run.rates != 0.0, run.begins * run.left
+            mean = np.real(np.sum(shares[ends] / run.rates[ends]))
+            for j in small:
+                ages = x[j] - at[at < x[j]]
+                left = time.left(ages)
+                terms = np.exp(-np.multiply.outer(ages, run.rates)) @ shares
+                left = np.where(np.real(terms) < 0.5 * left, left, 0.0)
+                more[j] += units / mean * (left @ going[: len(ages)])
+        return more <= share * lasts
+
     def _in_step(self, step: _Step, x: np.ndarray) -> tuple:
         """``chances`` at times in a step, before either is taken from the
         other."""
@@ -1123,10 +1162,14 @@ def settled(
             left &= ~(apart <= rtol)
             if not left.any():
                 return out
+            worst = apart[left].max()
             reached = (
-                f"the last two it could take agree to {apart[left].max():.1e}"
-                f" of their size, short of rtol={rtol:g} (a looser rtol "
-                "takes them)"
+                "so small a chance of lasting so long comes of lives longer "
+                "than any that are followed"
+                if np.isnan(worst)
+                else f"the last two it could take agree to {worst:.1e} of "
+                f"their size, short of rtol={rtol:g} (a looser rtol takes "
+                "them)"
             )
         before = got
     raise NotSettled(

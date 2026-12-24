@@ -440,6 +440,8 @@ class Plant:
         starts with it down."""
         start = self.begins(down)[0]
         alive = sum(p for s, p in start.items() if self._works(self.up(s)))
+        if not alive:
+            return 0.0
         return alive / self.until_failure(down, True).long_run()["ends"]
 
 

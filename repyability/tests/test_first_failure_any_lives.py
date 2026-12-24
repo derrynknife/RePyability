@@ -210,6 +210,20 @@ def test_a_repair_of_little_spread(spread):
     np.testing.assert_allclose(given, right, rtol=2e-4)
 
 
+def test_a_chance_that_rests_on_the_longest_lives_is_refused():
+    # At 141 mean lives it is 2.55e-11, most of it of one lognormal life in
+    # the far tail, which no level's terms follow: they agree on 9.3e-12.
+    rbd = beside(
+        [
+            spec(LN([7.28, 0.761]), FIXED([104.5])),
+            spec(E([2.62e-4]), E([5.17e-4])),
+        ]
+    )
+    with pytest.raises(NotImplementedError, match="lives longer than") as e:
+        rbd.first_failure_sf([1000.0, 274000.0])
+    assert "method='simulate'" in str(e.value)
+
+
 # -- closed forms ------------------------------------------------------------
 
 
