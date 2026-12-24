@@ -121,7 +121,8 @@ class Kept:
     new at 0, or ``("up", its age, when its replacement is due)``, or
     ``(kind, how long it has been down)``, ``kind`` ``"repair"`` or
     ``"replacement"``. From ``upgrade``, ``(when, the life)``, units have
-    another life, and the one up then is replaced."""
+    another life, and the one up then is replaced, or stays until it fails or
+    comes to its age if not ``swapped``."""
 
     life: Union[Life, Exact]
     at: float
@@ -129,6 +130,7 @@ class Kept:
     takes: Time
     start: Optional[tuple] = None
     upgrade: Optional[Tuple[float, Union[Life, Exact]]] = None
+    swapped: bool = True
 
     def diagram(self) -> RepairableRBD:
         spec: Dict[str, Any] = {
@@ -142,7 +144,11 @@ class Kept:
             }
         if self.upgrade:
             when, life = self.upgrade
-            spec["upgrade"] = {"at": when, "reliability": life.model()}
+            spec["upgrade"] = {
+                "at": when,
+                "reliability": life.model(),
+                "replace_in_service": self.swapped,
+            }
         return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
 
     @property
@@ -209,6 +215,15 @@ class _Lattice:
         old = new * before
         of_old, _ = self.ends(life.failed, unit.at)
         ends = ends + np.array([_times(old, each) for each in of_old])
+        if not unit.swapped:
+            back = self.over(ends)
+            if start and start[0] != "up":
+                back = back + first
+            ends, _ = self.ends(better.failed, unit.at)
+            new = _put_in(back * ~before, self.over(ends))
+            self.values = begun + self.follows(old, life, unit.at)
+            self.values = self.values + self.follows(new, better, unit.at)
+            return
         ends = ends * before
         after = self.told(ends)
         if start and start[0] != "up":
@@ -367,6 +382,28 @@ def with_a_replacement_moved(rng):
     end = int(max(ages * unit.at, until + 0.5 * unit.at))
     t = np.append(rng.integers(1, end, 12), [until, end])
     yield from compared(unit, np.unique(t).astype(float), 1.0)
+
+
+@drawn(HOW)
+def kept_through_an_upgrade(rng):
+    """A unit upgraded at a time, the one up then left in until it fails or
+    comes to its age: soon after either, when the new ones are first in, and
+    as those come to their age."""
+    unit = a_unit(rng)
+    if rng.random() < 0.5:
+        age = float(rng.integers(1, int(unit.at)))
+        unit = replace(unit, start=("up", age, unit.at - age))
+    when = float(rng.integers(10, int(1.5 * unit.at) + 20))
+    better = weibull(1500.0, float(rng.uniform(1.0, 4.0)))
+    unit = replace(unit, upgrade=(when, better), swapped=False)
+    due = unit.start[2] if unit.start else unit.at
+    turn = unit.at + (unit.takes.fixed or 30.0)
+    due += turn * np.ceil(max(when - due, 0.0) / turn)
+    end = int(due + 1.5 * turn)
+    near = np.array([when, when, due, due, due + turn])
+    t = near + rng.integers(1, 40, 5) * [1, 1, -1, 1, 1]
+    t = np.append(t, [when, due, due + 1, *rng.integers(1, end, 4)])
+    yield from compared(unit, np.unique(t[t > 0]).astype(float), 1.0)
 
 
 @drawn(HOW)

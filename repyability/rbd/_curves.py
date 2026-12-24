@@ -119,13 +119,14 @@ from repyability.rbd._point_availability import (
     settled_within,
     since_block,
     soon_step,
+    tabulated,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
 from repyability.utils.checks import structure_method
-from repyability.utils.vectors import ROUNDED
+from repyability.utils.vectors import ROUNDED, WITHIN
 
 
 def _draws_start(start) -> bool:
@@ -2346,6 +2347,7 @@ def _unit_curve(
     unscheduled: bool = False,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Any, Any]] = None,
+    kept_at: Optional[float] = None,
 ):
     """A component's point availability from new over ``[0, horizon]``
     (see ``_point_availability.unit_curve``): on a grid of
@@ -2364,8 +2366,11 @@ def _unit_curve(
     place of a ``start``, gives the unit at 0 itself (see
     ``_upgraded_curve``). ``switch``, ``(at, life, after)``, gives the
     units put into service from ``at`` the life ``life`` (an upgrade
-    that keeps the unit in service; ``after`` the diagram once upgraded,
-    whose long run the curve settles at), see ``unit_curve``."""
+    that keeps the unit in service, of a component that nothing maintains;
+    ``after`` the diagram once upgraded, whose long run the curve settles
+    at), see ``unit_curve``. ``kept_at`` is the time of such an upgrade of a
+    unit under age replacement, for the curve to have when the first unit from
+    then on is put in (its ``first_since``, see ``_kept_curve``)."""
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
     _requirements._require_full_restoration(rbd, node)
@@ -2430,6 +2435,11 @@ def _unit_curve(
                 stages,
                 unscheduled=unscheduled,
                 switch=switch,
+                kept_at=(
+                    kept_at - back
+                    if kept_at is not None and kept_at > back
+                    else None
+                ),
             )
             return BackCurve(new, back, planned=start.maintenance)
     if not (stages or unscheduled or first or switch):
@@ -2508,6 +2518,7 @@ def _unit_curve(
         stage_model=stage_model,
         first=first,
         switch=switched,
+        kept_at=kept_at,
     )
     if curve.failed_curve is not None and long_run is not None:
         curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
@@ -2550,13 +2561,15 @@ def _followed_curve(
     stage_model=None,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
+    kept_at: Optional[float] = None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
     ``repair`` over ``[0, horizon]``: on a grid of ``_POINT_STEPS`` steps over
     ``scale``, its typical up time, until it has settled at ``long_run``, its
     long-run probability of being down (None: to the horizon), some
-    ``cycle``s of its up and down times on, after which its events go on at
-    ``rates``. The rest as ``_unit_curve`` has them."""
+    ``cycle``s of its up and down times on (past any ``switch``, or the time
+    ``kept_at``), after which its events go on at ``rates``. The rest as
+    ``_unit_curve`` has them."""
     up_sf = life.sf
     up_splits = point_knots(life)
 
@@ -2601,8 +2614,7 @@ def _followed_curve(
         survive = float(_sf_values(up_sf, np.array([age]))[0]) / (1.0 - dead)
     end = max(horizon, 16.0 * step)
     settles = age is None or survive ** (horizon // age) < 1e-10
-    # With a switch, the grid reaches past it before it settles.
-    reach = 0.0 if switch is None else switch[0]
+    changed = switch[0] if switch is not None else kept_at or 0.0
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
         first_end = max(8.0 * cycle, 16.0 * step)
         if age is not None and survive > 0.0:
@@ -2611,7 +2623,7 @@ def _followed_curve(
             # and a cycle more (as ``_settling_end``).
             faded = math.log(settled_within(long_run)) / math.log(survive)
             first_end = max(first_end, faded * age / 0.75 + cycle)
-        end = min(end, reach + first_end)
+        end = min(end, changed + first_end)
     while True:
         n = _steps_to(end, step)
         if n > _POINT_MAX:
@@ -2650,6 +2662,7 @@ def _followed_curve(
                     first=first,
                     switch=switch,
                     up_pdf=up_pdf,
+                    successors=kept_at is not None,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -2670,7 +2683,7 @@ def _followed_curve(
         tail = curve.times[len(curve.times) - len(curve.times) // 4 :]
         if (
             long_run is not None
-            and tail[0] > reach
+            and tail[0] > changed
             and np.all(
                 np.abs(curve.down_at(tail) - long_run)
                 < settled_within(long_run)
@@ -2986,10 +2999,11 @@ def _upgraded_curve(
     ``MixedCurve``), as ``StartedBlockCurve`` joins them.
 
     A unit kept in service past the upgrade (``replace_in_service``
-    False) is followed on one grid, each unit with the life in service
-    when it is put in (see ``_unit_curve``'s ``switch``). Otherwise,
-    at ``at`` the unit up is replaced: under age replacement as at its
-    age (at its cost and in its time; a replacement due then is that
+    False) has the life in service when it is put in: one that nothing
+    maintains is followed on one grid throughout (see ``_unit_curve``'s
+    ``switch``), and one under age replacement as ``_kept_curve`` has it.
+    Otherwise, at ``at`` the unit up is replaced: under age replacement as
+    at its age (at its cost and in its time; a replacement due then is that
     one), with tests in no time (a unit failed unseen too, uncounted; a
     test due then is not done, the new unit working). A unit in a
     repair, or in its age replacement, at ``at`` is back with the new
@@ -3012,6 +3026,13 @@ def _upgraded_curve(
         # life in service when it is put in.
         kept = (at, rbd._upgrades[node].life, after)
         task = _requirements._kept_task(rbd, node)
+        if task != "tests" and start is not None and start.stationary:
+            raise NotImplementedError(
+                f"Component {node!r} keeps its unit in service past its "
+                "upgrade (replace_in_service=False), which is not followed "
+                "from its long run (state='stationary'): give its age now "
+                "(NodeState(age=...)), or leave it out (new)."
+            )
         if task == "block replacement":
             # The block stretch that holds the upgrade split there.
             return _plan_curve(before, node, horizon, start, kept=kept)
@@ -3019,7 +3040,8 @@ def _upgraded_curve(
             if not _requirements._instant_tests_found(rbd, node):
                 return _kept_timed_curve(rbd, node, horizon, start)
             return _kept_tested_curve(rbd, node, start)
-        # On one grid throughout.
+        if task == "age":
+            return _kept_curve(before, after, node, at, horizon, start)
         return _unit_curve(
             before, node, horizon, counts=True, start=start, switch=kept
         )
@@ -3170,6 +3192,46 @@ def _swapped_tested_curve(rbd, node, horizon: float, start):
     return StartedBlockCurve(
         head, MixedCurve(parts, (up, 0.0, 0.0), swaps), at
     )
+
+
+def _kept_curve(before, after, node, at: float, horizon: float, start):
+    """An upgraded component under age replacement whose unit in service at
+    the upgrade's time ``at`` is kept until it fails or comes to its age (see
+    ``_upgraded_curve``), ``before`` and ``after`` the diagram before and
+    after its upgrade.
+
+    It is the component's own curve, with the old life throughout, less that
+    of the first unit put in from ``at`` on with the old life, plus the same
+    with the new, from each time that unit may be put in (see
+    ``_kept_in_service``). Before then it is down in both, which the two
+    cancel."""
+    plain = _unit_curve(
+        before, node, horizon, counts=True, start=start, kept_at=at
+    )
+    if not at < horizon:
+        return plain
+    starts = plain.first_since(at / WITHIN, horizon)
+    if not starts:
+        return plain
+
+    def from_then(rbd) -> MixedCurve:
+        new = _unit_curve(rbd, node, horizon - at, counts=True)
+        parts = []
+        for chance, time, later in starts:
+            unit = new
+            if later is not None:
+                first = First(
+                    down_sf=later[0], down_splits=later[1], later=new.later
+                )
+                unit = _unit_curve(
+                    rbd, node, horizon - time, counts=True, first=first
+                )
+            # (What happens to it as to the component is at the same time.)
+            curve = BackCurve(unit, time, False, clock=plain.exact_times)
+            parts.append((chance, curve))
+        return MixedCurve(parts)
+
+    return SwitchedCurve(plain, from_then(before), from_then(after))
 
 
 def _kept_timed_curve(rbd, node, horizon: float, start):
@@ -3402,27 +3464,7 @@ def _ongoing(
     total = float(left[0])
     if not (total > 0.0 and chance > 0.0):
         return _Ongoing(known, [])
-    left = np.clip(left / total, 0.0, 1.0)
-    left = np.minimum.accumulate(left)
-
-    # Between the table's points by a monotone cubic: taken as linear, a
-    # repair's survival function a cell apart (a 2,000th of its longest)
-    # was 2e-5 off, as much as the curve after the upgrade then was.
-    from scipy.interpolate import PchipInterpolator
-
-    table = PchipInterpolator(s, left, extrapolate=False)
-
-    def sf(x):
-        x = np.asarray(x, dtype=float)
-        inside = np.clip(x, 0.0, s[-1])
-        return np.where(x > s[-1], 0.0, np.clip(table(inside), 0.0, 1.0))
-
-    # Its quantiles, for the grid's cells (see ``point_knots``).
-    from repyability.rbd._point_availability import _KNOT_PROBABILITIES
-
-    wanted = 1.0 - _KNOT_PROBABILITIES
-    falls = np.interp(wanted, left[::-1], s[::-1])
-    return _Ongoing(known, [(chance, sf, np.unique(falls[falls > 0.0]))])
+    return _Ongoing(known, [(chance, *tabulated(s, left / total))])
 
 
 def _under_way(rbd, node, start: NodeState) -> Optional[Begun]:

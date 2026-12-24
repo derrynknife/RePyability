@@ -558,7 +558,7 @@ class _Grid:
                 after = time.fixed - since
                 curve = self.new
                 if self.switch is not None:
-                    curve = self._unit(self.interval - after, after)
+                    curve = self._unit(self.interval, after)
                 own = Own(after, curve)
             else:
                 if since > 0.0:
