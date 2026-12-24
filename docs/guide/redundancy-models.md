@@ -129,7 +129,7 @@ and a check on an exact one.
 
 A `StandbyModel` is one lifetime: in a repairable RBD the whole arrangement
 is replaced as one unit when it fails. For a duty unit and a standby that
-are repaired one at a time, the failed unit returning as the new spare, make
+are each repaired on their own, the failed unit returning as the new spare, make
 the node a [standby group](repairable.md#standby-groups) instead.
 
 ## Repeated nodes: n identical copies
@@ -209,10 +209,11 @@ p = RegressionNode(unit, covariates=[1.0]).sf(50)
   `cs` and `mean()` raise `NotImplementedError`, and
   `mean(method="simulate", mc_samples=..., seed=...)` estimates its mean
   life.
-- Two or more different units, or some that are repaired, or a load that
-  falls on components elsewhere in the diagram: a `RepairableRBD` with
-  [`Cascade`s](dependencies.md#when-a-failure-loads-the-others) has a
-  numerical answer for a few of them, whatever their lives.
+- For units that differ, units that are repaired, or a load that falls on
+  components elsewhere in the diagram, use a `RepairableRBD` with
+  [`Cascade`s](dependencies.md#when-a-failure-loads-the-others): with a few
+  such units its first failure is worked out without simulating, whatever
+  their lives.
 - With no load effect the units neither share stress nor accelerate, and the
   group reduces exactly to `k`-out-of-`n` parallel.
 - The units must be AFT models (they need the time-scaling `phi(load)`);
