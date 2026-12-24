@@ -6,7 +6,10 @@ tests) that the checks and the exact methods share.
 """
 
 import math
+import weakref
 from typing import (
+    Any,
+    Dict,
     List,
     Optional,
     Tuple,
@@ -556,6 +559,27 @@ def _minimal_cycle_blocker(rbd, node) -> Optional[str]:
     return None
 
 
+#: By life, the ages at which so many failures are expected of it (a search
+#: over ages of replacement asks for the same one each time).
+_DUE: "weakref.WeakKeyDictionary[Any, Dict[int, float]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _due(life, hazard, n: int) -> float:
+    """The age at which ``n`` failures are expected of a minimally repaired
+    unit of ``life``, kept while the life is."""
+    from repyability.rbd._minimal_cycle import time_at
+
+    try:
+        kept = _DUE.setdefault(life, {})
+    except TypeError:  # not weakly referenced
+        kept = {}
+    if n not in kept:
+        kept[n] = time_at(hazard, float(n))
+    return kept[n]
+
+
 def _minimal_cycle_model(rbd, node):
     """The replacement cycle of a minimally repaired component (see
     ``_minimal_cycle_blocker``) in its operating time, a
@@ -582,6 +606,7 @@ def _minimal_cycle_model(rbd, node):
                 imperfect.replace_after,
                 age,
                 _minimal_cycle.power_law(life),
+                lambda: _due(life, hazard, imperfect.replace_after),
             )
         except NotImplementedError as error:
             cache[key] = error
