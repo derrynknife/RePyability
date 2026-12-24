@@ -1225,6 +1225,19 @@ def repairable_kinds():
             "block replacement": system(
                 unit(preventive={"interval": 300.0, "policy": "block"})
             ),
+            # Units put in one after another until one works, at each
+            # replacement and failure: repaired in no time.
+            "block replacement, some dead on arrival": system(
+                unit(
+                    reliability=W([500, 1.5], f0=0.1),
+                    repairability="instant",
+                    preventive={
+                        "interval": 300.0,
+                        "policy": "block",
+                        "duration": E([0.25]),
+                    },
+                )
+            ),
             # One unit's maintenance plan as a node: the node its spec
             # gives (UC-63 of the maintenance README).
             "a maintenance plan": system(

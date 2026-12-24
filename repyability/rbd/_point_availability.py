@@ -138,12 +138,16 @@ import copy
 import heapq
 import math
 import weakref
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from fractions import Fraction
 from functools import cached_property, partial
 from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -510,10 +514,11 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
 
 def _points(step: float, size: int, splits) -> np.ndarray:
     """The first ``size`` points of a grid of ``step``, each that only
-    rounding tells from one of a life's quantiles ``splits`` at it: a last
-    digit past the time it is guaranteed for, many units may have failed."""
+    rounding tells from one of a life's quantiles ``splits`` at the first of
+    those: a last digit past the time it is guaranteed for, many units may
+    have failed."""
     t = step * np.arange(size)
-    splits = np.asarray(splits, dtype=float)
+    splits = -np.sort(-np.asarray(splits, dtype=float))
     k = np.rint(splits / step)
     near = (k > 0.0) & (k < size)
     k, splits = k[near].astype(int), splits[near]
@@ -581,6 +586,89 @@ def _sf_moments(
     return np.array(rows)
 
 
+class _OnGrids:
+    """A function of time that a curve asks again and again for its values at
+    a grid's points and its integrals over the cells: how likely a model's
+    time is to be over by then, or not (``of(model, x)``). It keeps those it
+    has worked out (of the integrals ``powers``, see ``_sf_moments``), by the
+    grid's step, and works out only those further on that a longer grid
+    has."""
+
+    def __init__(self, of: Callable, model, powers: int = 1):
+        self.of, self.model, self.powers = of, model, powers
+        self._points: Dict[float, np.ndarray] = {}
+        self._cells: Dict[float, np.ndarray] = {}
+
+    def __call__(self, x) -> np.ndarray:
+        return self.of(self.model, x)
+
+    def at(self, t: np.ndarray) -> np.ndarray:
+        """Its values at the points ``t`` of a grid from 0."""
+        step = float(t[1] - t[0])
+        known = self._points.get(step, np.empty(0))
+        if len(known) < len(t):
+            known = np.append(known, self(t[len(known) :]))  # noqa: E203
+            self._points[step] = known
+        return known[: len(t)]
+
+    def moments(self, t: np.ndarray, splits) -> np.ndarray:
+        """``_sf_moments`` over the grid's cells, each from its start."""
+        step = float(t[1] - t[0])
+        known = self._cells.get(step, np.empty((self.powers, 0)))
+        have = known.shape[1]
+        if have < len(t) - 1:
+            on = t[have:]
+            more = _sf_moments(self, on, on[:-1], step, splits, self.powers)
+            self._cells[step] = known = np.append(known, more, axis=1)
+        return known[:, : len(t) - 1]
+
+    @cached_property
+    def ended(self) -> "_OnGrids":
+        """One less it: of a survival function, the CDF."""
+        return _OnGrids(lambda model, x: 1.0 - self.of(model, x), self.model)
+
+
+#: The times of models whose integrals are kept from one curve to the next,
+#: within ``keeping_times``; and how many, the last used.
+_TIMES: ContextVar[Optional[OrderedDict]] = ContextVar("times", default=None)
+_MOST_TIMES = 8
+
+
+@contextmanager
+def keeping_times():
+    """Within it, curves of the same models (the very objects) share their
+    integrals (``on_grids``): a lever moved of a unit's life leaves its
+    repair as it was."""
+    token = _TIMES.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _TIMES.reset(token)
+
+
+def on_grids(of: Callable, model, powers: int = 1) -> _OnGrids:
+    """``of(model, x)`` as a function of ``x`` that keeps its integrals over
+    grids' cells."""
+    times = _TIMES.get()
+    if times is None:
+        return _OnGrids(of, model, powers)
+    key = of, id(model)
+    if key not in times:
+        times[key] = _OnGrids(of, model, powers)
+    times.move_to_end(key)
+    while len(times) > _MOST_TIMES:
+        times.popitem(last=False)
+    return times[key]
+
+
+def _grid_moments(f: Callable, t: np.ndarray, splits, powers: int):
+    """``_sf_moments`` of ``f`` over the cells of the grid ``t`` from 0, each
+    from its own start: as kept, where ``f`` keeps them."""
+    if isinstance(f, _OnGrids):
+        return f.moments(t, splits)[:powers]
+    return _sf_moments(f, t, t[:-1], t[1] - t[0], splits, powers)
+
+
 def _lag_kernels(moments: np.ndarray) -> np.ndarray:
     """The integrals over each cell of time of a unit of down periods
     started on the grid (see ``GridCurve._cell_downtime``), from
@@ -638,8 +726,8 @@ def _cells(cdf: Callable, t: np.ndarray, splits):
     """A (sub-)distribution with cumulative distribution function ``cdf``
     on the grid: its atom at 0, each cell's mass, and where in the cell
     (from 0 to 1) the cell's mean falls."""
-    F = cdf(t)
-    integral = _cell_integrals(cdf, t, splits)
+    F = cdf.at(t) if isinstance(cdf, _OnGrids) else cdf(t)
+    integral = _grid_moments(cdf, t, splits, 1)[0]
     mass = np.diff(F)
     # E[X - t[k-1]; X in (t[k-1], t[k]]], by parts: from the cell's start,
     # so that its rounding is of the step, not of the time.
@@ -692,6 +780,8 @@ def _without(cdf: Callable, jumps: list) -> Callable:
 
 def _ended(sf: Callable) -> Callable:
     """The CDF of a time with survival function ``sf``."""
+    if isinstance(sf, _OnGrids):
+        return sf.ended
     return lambda s: 1.0 - sf(s)
 
 
@@ -789,7 +879,7 @@ def _survival_weights(sf: Callable, t: np.ndarray, splits):
     """
     h = t[1] - t[0]
     # Its integrals over each cell, and weighted by the position in it.
-    whole, rising = _sf_moments(sf, t, t[:-1], h, splits, powers=2)
+    whole, rising = _grid_moments(sf, t, splits, 2)
     flat = whole / h
     slope = (0.5 * whole - rising) / h
     hat = np.zeros(len(t))
@@ -1333,6 +1423,7 @@ def unit_curve(
     ``_kept_in_service``).
     """
     from ._dead_on_arrival import live_alone
+    from ._sure_again import again_soon
 
     unit = up_cdf, up_splits, repair_sf, repair_splits
     arguments = dict(
@@ -1407,6 +1498,18 @@ def unit_curve(
         begin = _guaranteed(first.cdf, first.splits, curve.times, first.due)
     if switch is not None and switch[0] <= begin:
         begin = 0.0
+    follow = None
+    if (
+        counts
+        and age is None
+        and switch is None
+        and first.cdf is not None
+        and float(repair_sf(np.zeros(1))[0]) == 0.0
+    ):
+        # (Repairs that take time spread when it can fail again.)
+        follow = again_soon(first, up_cdf, up_splits, curve.times)
+    if follow is not None:
+        follow(curve, 0.0)
     if begin > 0.0:
         arguments["first"] = first = first.after(begin)
         n = max(n - int(begin / step), 1)
@@ -1450,6 +1553,8 @@ def unit_curve(
             n = int(np.ceil(end / finer - 1e-9))
         step = finer
         last.early = followed(step, n)
+        if follow is not None:
+            follow(last.early, begin)
         if last.failed_curve is not None:
             last.failed_curve.early = last.early.failed_curve
         last = last.early
@@ -3456,6 +3561,9 @@ class UnitEvents:
         self.arrivals = arrivals
         self.failure_rate: Optional[float] = None
         self.preventive_rate: Optional[float] = None
+        #: What to add to them just after a multiple of a guaranteed life
+        #: (``_sure_again.AgainSoon``).
+        self.again_soon: Optional[Callable] = None
         #: Whether what is counted as maintenance is of units that fail then
         #: (see ``_failing_at_age``).
         self.all_failures = False
@@ -3506,6 +3614,8 @@ class UnitEvents:
         early = inside < self.times[1]
         later[early] = self.first_later(inside[early])
         failures = first + later
+        if self.again_soon is not None:
+            failures += self.again_soon(inside)
         if self.schedule is not None:
             failures += self.schedule.counted().failures.before(begun)
         preventive = self._maintained(begun)
@@ -4129,9 +4239,7 @@ class GridCurve:
         total = np.zeros(n - 1)
         for term in self.terms:
             if id(term.sf) not in kernels:
-                moments = _sf_moments(
-                    term.sf, edges, edges[:-1], h, term.splits
-                )
+                moments = _grid_moments(term.sf, edges, term.splits, 3)
                 kernels[id(term.sf)] = _lag_kernels(
                     np.concatenate([np.zeros((3, 1)), moments], axis=1)
                 )
@@ -4566,7 +4674,8 @@ class BlockCurve:
     read as it is (``Bends``); and exactly where it began at a time known: its
     replacements, and what it was in at the start. Its expected failures are
     read as its repairs are, so that they, the probability of being down and
-    its integral go together."""
+    its integral go together; those of units dead on arrival, which are put
+    in together with the others, are counted by these (``_dead``)."""
 
     def __init__(self, result):
         self.interval = float(result.interval)
@@ -4583,6 +4692,7 @@ class BlockCurve:
             if one.time.fixed is not None
         )
         self.inspected = result.inspected
+        self.odds = result.odds
         self.bends = result.bends
         self.weights = result.weights
         #: Its probability of being in a repair and its expected failures at
@@ -4609,47 +4719,101 @@ class BlockCurve:
         inside = np.minimum(k, rows).astype(int)
         return running[inside] + np.maximum(k - rows, 0.0) * values[-1]
 
-    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
-        """The unit's expected events before each time ``x`` (see
-        ``GridCurve.events``): its failures, interval by interval, and its
-        replacements at the block times, which take it down if they take
-        time (have a time model); replaced on condition, its inspections,
-        one at each block time it is up at."""
-        x = np.asarray(x, dtype=float)
+    def _blocks_before(self, x: np.ndarray) -> np.ndarray:
+        """How many block times, 0 among them, are before each ``x``."""
+        due = multiples_before(x, self.interval)
+        return np.where(x > 0.0, due + 1.0, 0.0)
+
+    def _followed(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The expected failures, before each time ``x``, of the units that
+        work as they are put in, interval by interval, and the replacements
+        at the block times: the k-th with probability ``replaced[k]`` (none
+        at 0 from new)."""
         k, s = self._place(x)
         failures = self._whole(self.failures[:, -1], k) + self._read(
             k, s, self._counted, self.bends.failures, rising=True
         )
-        # The replacements at the block times before x: the k-th is
-        # replaced with probability ``replaced[k]`` (none at 0 from new).
-        due = multiples_before(x, self.interval)
-        before = np.where(x > 0.0, due + 1.0, 0.0)
-        preventive = self._whole(self.replaced, before)
+        return failures, self._whole(self.replaced, self._blocks_before(x))
+
+    def _put_in(self, x: np.ndarray) -> np.ndarray:
+        """The expected units put into service before each time ``x`` that
+        work as they are: one for each failure of one and each replacement,
+        and one if it was down as its first block time was taken, but that
+        which it waits for."""
+        up = self.replaced if self.inspected is None else self.inspected
+        waits = self.down_at(np.nextafter(x, 0.0))
+        put_in = 1.0 - up[0] - waits + sum(self._followed(x))
+        return np.where(x > 0.0, put_in, 0.0)
+
+    def _dead(self, x: np.ndarray) -> np.ndarray:
+        """The expected failures of units dead on arrival before each time
+        ``x``: of those put in from each time after the start, the ``odds``
+        for each that works."""
+        out, last = np.zeros(len(x)), 0.0
+        for at, odds in self.odds:
+            if odds != last:
+                put_in = self._put_in(x) - self._put_in(np.array([at]))
+                out = out + (odds - last) * np.where(x > at, put_in, 0.0)
+            last = odds
+        return out
+
+    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+        """The unit's expected events before each time ``x`` (see
+        ``GridCurve.events``): its failures, and its replacements at the
+        block times, which take it down if they take time (have a time
+        model); replaced on condition, its inspections, one at each block
+        time it is up at."""
+        x = np.asarray(x, dtype=float)
+        failures, preventive = self._followed(x)
         planned = preventive if self.replace.model is not None else None
         inspections = None
         if self.inspected is not None:
-            inspections = self._whole(self.inspected, before)
+            inspections = self._whole(self.inspected, self._blocks_before(x))
         return _events(
-            failures, planned, preventive=preventive, inspections=inspections
+            failures + self._dead(x),
+            planned,
+            preventive=preventive,
+            inspections=inspections,
         )
 
+    def gradual_failures(self, x: np.ndarray) -> np.ndarray:
+        """In the long run, its expected failures before each time ``x`` but
+        for those at exact times (see ``atoms``): of units dead on arrival
+        that a replacement puts in after no time, or a time that is known."""
+        failures, preventive = self._followed(x)
+        put_in = failures
+        if self.replace.fixed is None:
+            at_once = float(self.replace.cdf(np.zeros(1))[0])
+            put_in = self._put_in(x) - at_once * preventive
+        return failures + self.odds[0][1] * put_in
+
     def atoms(self, stop: float) -> Atoms:
-        """The replacements at the block times before ``stop`` (see
-        ``Atoms``)."""
-        if stop <= 0.0:
-            return Atoms.none()
-        count = int(multiples_before(np.array([stop]), self.interval)[0])
-        k = np.arange(count + 1)
+        """The replacements at the block times before ``stop``, and the units
+        dead on arrival of those put in at an exact time before it (see
+        ``Atoms``): as a replacement ends that takes no time, or a time that
+        is known, or as what the unit was in at the start does."""
+        k = np.arange(int(self._blocks_before(np.array([stop]))[0]))
         weights = self.replaced[np.minimum(k, len(self.replaced) - 1)]
-        times = k[weights > 0.0] * self.interval
-        weights = weights[weights > 0.0]
-        none = np.zeros(len(times))
-        if self.replace.model is None:
-            planned = drop = none
+        times, zero = k * self.interval, np.zeros(len(k))
+        takes, at_once = self.replace, float(self.replace.cdf(np.zeros(1))[0])
+        planned = zero if takes.model is None else weights
+        drop = planned * (1.0 - at_once)
+        replaced = np.array([times, zero, planned, weights, drop, zero])
+        rows = [replaced[:, weights > 0.0]]
+        if takes.fixed is not None:
+            times = times + takes.fixed
         else:
-            planned = weights
-            drop = weights * (1.0 - float(self.replace.cdf(np.zeros(1))[0]))
-        return Atoms(times, none, planned, weights, drop, none)
+            weights = weights * at_once
+        known = [one for one in self.begun if one.time.fixed is not None]
+        back = [one.time.fixed - one.since for one in known]
+        times = np.concatenate([times, np.array(back, dtype=float)])
+        live = np.concatenate([weights, [one.chance for one in known]])
+        since, odds = np.transpose(self.odds)
+        zero = np.zeros(len(times))
+        dead = live * odds[np.searchsorted(since, times, side="right") - 1]
+        put_in = np.array([times, zero, zero, zero, zero, dead])
+        rows.append(put_in[:, (dead > 0.0) & (times < stop)])
+        return Atoms(*np.concatenate(rows, axis=1))
 
     def _place(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The interval each time falls in (``k``), and the time since its
@@ -5741,19 +5905,25 @@ class PlanCurve:
             for key in totals[0]
         }
 
-    def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
-        """``value(stretch, s, k)`` for the times ``x`` in each stretch,
-        ``s`` after its start (short of its end, where the next begins)."""
-        x = np.asarray(x, dtype=float)
-        out = np.empty(x.shape)
+    def _within(self, x: np.ndarray) -> Iterator[Tuple[int, Any, np.ndarray]]:
+        """Each stretch, by its place, that some of the times ``x`` fall in:
+        which of them do, and how long after its start they are."""
         last = len(self.stretches) - 1
         k = np.clip(np.searchsorted(self.starts, x, side="right") - 1, 0, last)
         for index in np.unique(k):
             inside, stretch = k == index, self.stretches[index]
             ends = [stretch.replace.fixed or 0.0, *stretch.ends]
             s = since_start(x[inside], self.starts[index], sorted(ends))
-            s = np.clip(s, 0.0, np.nextafter(self.lengths[index], 0.0))
-            out[inside] = value(stretch, s, index)
+            yield index, inside, np.clip(s, 0.0, self.lengths[index])
+
+    def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
+        """``value(stretch, s, k)`` for the times ``x`` in each stretch,
+        ``s`` after its start (short of its end, where the next begins)."""
+        x = np.asarray(x, dtype=float)
+        out = np.empty(x.shape)
+        for index, inside, s in self._within(x):
+            s = np.minimum(s, np.nextafter(self.lengths[index], 0.0))
+            out[inside] = value(self.stretches[index], s, index)
         return out
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -5778,17 +5948,11 @@ class PlanCurve:
         its own stretch's up to it (the replacement at a time of the plan
         is its stretch's first event, counted after that time)."""
         x = np.minimum(np.asarray(x, dtype=float), self.end)
-        last = len(self.stretches) - 1
-        k = np.clip(np.searchsorted(self.starts, x, side="right") - 1, 0, last)
-        out = {key: before[k] for key, before in self._before.items()}
-        for index in np.unique(k):
-            inside = k == index
-            s = np.clip(
-                x[inside] - self.starts[index], 0.0, self.lengths[index]
-            )
+        out = {key: np.empty(x.shape) for key in self._before}
+        for index, inside, s in self._within(x):
             own = self.stretches[index].events(s)
-            for key in out:
-                out[key][inside] += own[key]
+            for key, before in self._before.items():
+                out[key][inside] = before[index] + own[key]
         return out
 
     def atoms(self, stop: float) -> Atoms:
@@ -6084,9 +6248,15 @@ class StartedBlockCurve:
     def _here(self, own: np.ndarray) -> np.ndarray:
         """When ``own``, times at which something happens to the tail, are on
         this curve's clock."""
+        times = self.shift + own
         if isinstance(self.tail, BlockCurve):
-            return _nearest_block(own, self.length, self.tail.interval)[1]
-        return self.shift + own
+            # Those of its block times, and those a known time after them.
+            for after in (self.tail.replace.fixed or 0.0, 0.0):
+                block, here = _nearest_block(
+                    own - after, self.length, self.tail.interval
+                )
+                times = np.where(block + after == own, here + after, times)
+        return times
 
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its

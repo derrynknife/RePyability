@@ -170,7 +170,9 @@ release between minors that only adds (0.19.1).
   availability, at each time and in the long run. The guide says how it
   differs from a hazard rate, and gives the standard's names for the rates.
   It gives the values that Vesely and Narum's KITT printed for its sample
-  problem (1970).
+  problem (1970). It is nan, with a warning, at a time when the chance of
+  being up is so small (some 1e-12 and less) that rounding leaves nothing of
+  it.
 - Repair during a mission that has blocks on standby (UC-150), which was
   refused: `PhasedMission.from_diagram(..., repairability=)` takes both, so
   that a pump can stand by for another while the crew repairs whichever
@@ -797,7 +799,10 @@ release between minors that only adds (0.19.1).
 - `first_failure_sf` of units that wear answers at times it refused (2 of 3
   units with a wearing life, at 1 and 5 hours): each time has a grid of its
   own unless another is within a factor of 2 of it (it was 8), which kept the
-  later ones needlessly fine.
+  later ones needlessly fine. Units far older than their lives, whose values it
+  could not settle, are worked out too: two pumps in parallel, each a Weibull
+  life of 1,000 hours (shape 2) and repaired in 10 hours, both 6,000 hours old,
+  have a chance of 0.0260 of being down together within 20 hours.
 - One-way networks with many terminals are exact in many cases that were
   refused as too large (UC-204); no value changes. A repaired network with
   capacities is simulated by its own loop, in Python, not as its block
@@ -837,6 +842,17 @@ release between minors that only adds (0.19.1).
   part's `renewal_forecast` on fixed dates, which refused them. Each part put
   in, at the start, at a failure or by the plan, comes after those that do
   not work, `f0 / (1 - f0)` of them on average.
+- **Units that may be dead on arrival, replaced on dates.** The values of a
+  diagram's component under block replacement, replaced on condition by its age
+  or at given times are worked out where its repairs take no time, however long
+  a replacement takes (over time, in the long run, from a state, and kept in
+  service at an upgrade); they were refused. Where a repair takes time they
+  still are, and `availability()` simulates them.
+- `NonRepairable.renewal_forecast(resets=False)` (replacement on fixed dates,
+  whenever the part last failed) takes a part of any life, which it refused:
+  a pair in parallel (a `NonRepairableRBD` of lives of 1,000 hours, shape 2,
+  and 1,500, shape 1.5), replaced whole every 700 hours, fails 0.427 times in
+  3,000 hours.
 - The values over time of units replaced at an age, discounted costs and NPVs,
   a `MarkovComponent`'s simulated life and the long-run values of warm standby
   pairs are worked out faster, and are the same.
@@ -844,6 +860,21 @@ release between minors that only adds (0.19.1).
   what is delivered against one is `delivery`'s to say.
 - `spares_front` and `spares_allocation` take about a quarter of the time
   they did, with the same results.
+- **`spares_stock` takes a fleet's units that are block-replaced or tested as
+  on the same dates.** Every system of a fleet is swapped, and tested, on the
+  same dates, as `method="simulate"` has always run them, so a date's spares
+  are asked for at one instant: the last of 20 pumps finds the other 19 just
+  taken. The long run took each system to be on dates of its own and each
+  demand to come alone. For 20 pumps swapped every 1,000 hours, a spare taking
+  2,016, it gave 52 for a fill rate of 0.95 ("0.9618"), of which the shelf in
+  the runs meets 0.39; it now gives 67 (0.9647, and 0.966 in the runs). 50
+  valves tested every 4,380 hours, a spare taking 4,368, were given 13 where 10
+  do. The values take the units as going on asking while they wait for a spare
+  (`sources` is None), which holds a little more than is needed, as the warning
+  says. The [guide](docs/guide/spares.md#a-fleets-stock-on-the-same-dates)
+  shows how to add up a fleet whose systems have dates of their own. The
+  components of a part that are block-replaced on one interval, refused until
+  now, are counted together too.
 - A `Network`'s element that is given no capacity, but whose model has levels
   of its own (a `DegradingNode`, a `MarkovComponent` with a `capacity`, a
   diagram with capacities), carries what its model says; it was taken to
@@ -921,7 +952,8 @@ release between minors that only adds (0.19.1).
   where 43.3 is right.
 - **A part guaranteed for a time whose units often fail just after it** has its
   expected failures right: in 2,000 h, guaranteed for 1,000, a gamma life of
-  shape 0.111 gave 0.8749 for 0.8184, and a Weibull of shape 0.4 0.6330 for
+  shape 0.111 gave 0.8749 for 0.8184 (and in 2,000.1 h 0.8822 for 0.9055: some
+  of the second units have failed), and a Weibull of shape 0.4 0.6330 for
   0.6321.
 - **Small amounts keep their digits**: a discounted cost by category, component
   and period is held to its own size (`expected_npv` gave 4.7610e-7 for
@@ -1029,7 +1061,10 @@ release between minors that only adds (0.19.1).
   an hour and the third tested in no time (a failure in 1,000 hours), have
   2.323 planned outages in 681.25 hours; 0.22 gave 2.006 in hours, and 2.165
   with the same system in months. Dates within a rounding of each other are now
-  one instant, over a window as in the long run.
+  one instant, over a window as in the long run. A set-up that two such
+  replacements share was paid for twice where their dates came apart: 681.25
+  hours of two units replaced every 54.5 and 163.5 hours, a set-up costing 500,
+  cost 6,068 in set-ups given in hours, and 8,060 with the same units in days.
 - **A simulation takes times that only rounding tells apart as one instant**
   too, whatever the unit of time. Work that falls due together could be taken
   one thing after another: of two units, either enough, one is off line for 24
@@ -1773,8 +1808,15 @@ release between minors that only adds (0.19.1).
   hours in of 10, and replaced at the age of 200 hours for 3 hours, the part
   was given as down 38% of the time at 412 hours where 1.1% is right; one
   replaced for half an hour, by units of a much better life, 54% too often an
-  hour after its second replacement since the upgrade. Such a part takes 1 to
-  4 seconds of processor time, where it took 0.1 to 0.6.
+  hour after its second replacement since the upgrade. From its long run
+  (`state="stationary"`) such a unit, unless it is tested, is refused, saying
+  what to give instead: it was given its long run after the upgrade, from the
+  start on.
+- **Replacements at given times close together, long after the start.** The
+  repairs under way at one of them were carried on a grid made for the long
+  time before, whose steps may be longer than they last: 0.3 hours after the
+  second of two replacements half an hour apart, at 3,300 hours, a part was
+  given as down 0.476% of the time where 0.417% is right.
 - **Planned replacements on condition of a part that is rarely inspected**
   (at an interval of a mean life or more) were miscounted, by up to 1.1%: the
   first inspection of a part of mean life 1,000 hours, inspected every 9,000
@@ -1896,9 +1938,26 @@ release between minors that only adds (0.19.1).
   close it was could be satisfied by chance. Thirty years of a $900
   replacement every 7,000 hours at 20% a year: 2056 is worth $4.119, not
   $4.092 (0.65% too little), and the whole $5,716.34, not $5,716.15. It
-  takes less time, as the times the cost jumps at are now known. A diagram's
+  takes less time, as the times the cost jumps at are now known. Units that
+  often fail early have theirs right in the first months too: a gamma life of
+  shape 0.4 and mean 200 days, replaced at the age of 100, is worth $368.08 in
+  a year at 10%, not $367.91. A diagram's
   `expected_cost(t, discount_rate=)` at several `t` is worked out the same
   way, and moves by about 1e-9 of itself.
+- **Windows that end soon after a planned replacement** (`cost_distribution`,
+  `cost_by_window`, `counts_by_window`, and what is worked out from them:
+  `failures_by_period`'s ranges, `spares_demand` of units replaced in no
+  time). Such a window leaves little time for the failures of a part that has
+  its last planned replacement in it, and the grid's step was longer than
+  that time. A part of a gamma life of shape 0.7 and mean 1,000 h, replaced
+  100 h old, had over 1,200.1 h twelve planned replacements and two failures
+  with a chance of 1.94e-5, for 1.26e-5, and four with 2.2e-9 for 1.0e-10. The
+  grid now starts from the shortest such time and is halved until each chance
+  has settled; one that the finest grid leaves unsure by more than 0.1% of
+  itself is warned of, with how far off it may be. The expected failures of a
+  life of steep infant mortality settle too: a gamma life of shape 0.111 and
+  mean 1,000 h, 400 h old and so overdue for its replacement at 333 h, expects
+  1.766 between 700 h and 1,000 h from now, which was 1.730.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
@@ -2123,6 +2182,9 @@ release between minors that only adds (0.19.1).
   those past that together in cells a share of the amount wide. A percentile
   far below the rest of the totals could be 0.5% off; it warns now where one
   may still be 0.1% off.
+- `RepairableRBD.availability_allocation` and `mttf_mttr_allocation` keep their
+  solver's result in `rbd.res` on a diagram with an upgrade too; asking for it
+  raised an `AttributeError`.
 - **Expected failures at whole multiples of a guaranteed life.** A unit
   guaranteed for a time, of whose kind many then fail at once, was given too
   many failures at twice that time and later multiples: 5% at 194 h, of a

@@ -38,12 +38,14 @@ from repyability.tests.accuracy.lives import (
     Fleet,
     Life,
     Replaced,
+    a_gamma_life,
     a_life,
     counted,
     drawn_again,
     edges,
     few_digits,
     halved,
+    in_a_row,
     integral,
     least,
     on_dates,
@@ -53,6 +55,8 @@ from repyability.tests.accuracy.lives import (
     summed,
     together,
     unseen,
+    with_the_dead,
+    working,
 )
 from repyability.tests.accuracy.repairable import SHAPES, a_time, drawn_times
 from repyability.tests.accuracy.standard import (
@@ -1215,6 +1219,48 @@ def a_fleet_and_a_machine(rng):
             return low + given - float(np.clip(given, low, high))
 
         yield Answer(said + "percentiles", percentile, low)
+
+
+@drawn("closed form: so many gamma lives in a row (lives.in_a_row)")
+def soon_after_a_planned_replacement(rng):
+    """The failures in a window that ends a short time after so many planned
+    replacements, by age, can all have come. Whichever of those they come
+    between, the failures have that time together, each as if the part were
+    run to failure from new. (The part in now is new or, older than that
+    time, goes at its planned replacement.)"""
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    life = a_gamma_life(rng, mean)
+    alive = working(life)
+    every = mean * 10 ** rng.uniform(-2, 0)
+    left = every * 10 ** rng.uniform(-4, -0.5)
+    planned = int(rng.integers(1, 14))
+    age = 0.0 if rng.random() < 0.4 else float(rng.uniform(left, every))
+    if alive.lasts(age) < 1e-3:
+        age = 0.0
+    fails = in_a_row(alive, left)
+    orders = [math.comb(i + planned - (age > 0), i) for i in range(len(fails))]
+    right = np.zeros((len(fails), planned + 1))
+    right[:, planned] = orders * fails / alive.lasts(age)
+    right[:, planned] *= alive.lasts(every) ** planned
+    if life.dead:
+        right = with_the_dead(right, life.dead, age == 0)
+
+    part = NonRepairable(life.model(), planned_cost=1.0, unplanned_cost=10.0)
+    end = planned * every - age + left
+
+    def chances():
+        """Its chances, on the right ones' cells."""
+        given = part.cost_distribution(end, every, resets=True, age=age)
+        found = np.zeros(right.shape)
+        rows, columns = np.minimum(given.probabilities.shape, right.shape)
+        found[:rows, :columns] = given.probabilities[:rows, :columns]
+        return found[:, planned]
+
+    yield Answer(
+        "NonRepairable.cost_distribution probabilities",
+        chances,
+        right[:, planned],
+    )
 
 
 def some_dead(rng, life: Life) -> Life:
@@ -2473,4 +2519,37 @@ def known_states(rng):
         lambda: draws().mean(),
         mean_life(chain),
         standard_error=lambda _: draws().std() / math.sqrt(2000),
+    )
+
+
+@drawn("closed form: so many gamma lives in a row, each after its own wait")
+@drawn_again
+def just_after_it_can_fail_again(rng):
+    """The failures of a part that cannot fail for a while after it is put in
+    and may well at once after that, by some moments after two, three and
+    more of those whiles: some dead on arrival, and from an age."""
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    stages = float(np.exp(rng.uniform(math.log(0.111), math.log(0.5))))
+    sure = float(mean * 10 ** rng.uniform(-1, 0.3))
+    dead = float(rng.uniform(0.01, 0.2)) if rng.random() < 0.3 else 0.0
+    age = float(sure * rng.uniform(0, 1)) if rng.random() < 0.4 else 0.0
+    model = surv.Gamma.from_params(
+        [stages, stages / mean], gamma=sure, **({"f0": dead} if dead else {})
+    )
+    whiles = rng.integers(1, 6, 6)
+    since = mean * 10 ** rng.uniform(-6, -1, 6)
+    order = np.argsort(sure * whiles + since)
+    whiles, since = whiles[order], since[order]
+    k = np.arange(1, 7)
+    ran = np.maximum(sure * (whiles[:, None] - k) + since[:, None], 0.0)
+    ran[whiles[:, None] < k] = 0.0
+    live = special.gammainc(stages * k, ran * stages / mean).sum(axis=1)
+    # (Each that works comes after the dead ones, and the first if it is new.)
+    right = (live + (0.0 if age else dead)) / (1 - dead)
+    yield Answer(
+        "NonRepairable.failures, just after it can fail again",
+        lambda: NonRepairable(model)
+        .failures(sure * whiles + since - age, age=age)
+        .expected_failures,
+        right,
     )
