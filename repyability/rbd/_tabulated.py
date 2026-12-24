@@ -65,15 +65,14 @@ _AGREE, _ADDS_UP = 1e-6, 1e-4
 #: end is off by a few of them.
 LEAST = 1e-30
 _LEFT_OUT = 1e-29
+#: A chance beside which what a table leaves out is next to nothing.
+TOLD = LEAST / _CLOSE
 #: What stands for a chance of nothing, whose log is wanted.
 _NOTHING = 1e-40
 #: How much the log-odds must rise to an e-fold of the time since a break
 #: for how fast to be known, and how many times over what a table tells
 #: from nothing the chance must be.
 _RISING, _SURE = 1e-3, 1e5
-#: How many times over a chance's last digit it may be off, worked out from
-#: a life that may end before 0 (a Normal one).
-_ROUNDED = 128.0
 #: A time nearer than this to a break, relative, is the break's own.
 INSTANT = 1e-12
 #: The cells each stretch between breaks starts from, and the most that a
@@ -142,6 +141,9 @@ class Tabulated:
         The breaks, and the ends of the cells (the breaks among them).
     jumps, where : numpy.ndarray
         The chances of its happening at each of the instants ``where``.
+    rounding : float
+        How small a chance of its happening after 0 is not to be told beside
+        that of its happening at 0.
     settled : bool
         Whether every cell came to agree with what is worked out, and the
         two chances add up.
@@ -160,7 +162,10 @@ class Tabulated:
         self.ever, self.least, self.settled = ever, least, settled
         dead, alive = (float(chance[0]) for chance in chances(np.zeros(1)))
         self._at_once = dead / max(dead + alive, _NOTHING)
-        least = (least[0] + _ROUNDED * _EPS * dead, least[1])
+        # A chance is known to its last digit, times the hazard that it is
+        # the exponential of (a Normal life's, of ending before 0).
+        self.rounding = _EPS * dead * (1.0 - np.log(max(dead, _NOTHING)))
+        least = (least[0] + self.rounding, least[1])
         told = LEAST + 2.0 * np.array(least)
 
         def worked_out(cells):
@@ -181,7 +186,7 @@ class Tabulated:
             )
             odds = np.log(by) - np.log(later)
             # Where nothing is left that can be told a cell is flat.
-            over = later[:, :1] <= told[1]
+            over = np.max(later, axis=1, keepdims=True) <= told[1]
             odds = np.where(over, odds[:, :1], odds)
             # A time is known to its last digit.
             steepest = np.abs(np.diff(odds)).max(axis=1, keepdims=True)
