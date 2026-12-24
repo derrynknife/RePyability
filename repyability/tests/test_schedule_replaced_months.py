@@ -396,10 +396,10 @@ def test_a_service_on_a_day_the_pump_stands_is_in_its_own_month():
     sunday, monday = by_month("2027-01-31"), by_month("2027-02-01")
     both = by_month("2027-01-30", "2027-01-31")
     assert sunday.model_ends.tolist() == [320.0, 640.0]
-    assert sunday.expected_planned.tolist() == [1.0, 0.0]
-    assert monday.expected_planned.tolist() == [0.0, 1.0]
+    assert sunday.expected_planned == pytest.approx([1.0, 0.0], abs=1e-12)
+    assert monday.expected_planned == pytest.approx([0.0, 1.0], abs=1e-12)
     # Each date takes a seal, whether or not the pump ran in between.
-    assert both.expected_planned.tolist() == [2.0, 0.0]
+    assert both.expected_planned == pytest.approx([2.0, 0.0], abs=1e-12)
     life = part.reliability
     january = 1.0 - life.sf(1_170.0) / life.sf(850.0)
     for got in (sunday, monday, both):
@@ -439,7 +439,7 @@ def test_a_service_as_the_forecast_starts_is_a_new_part():
         Replaces(part), usage, task=task, age=850.0, **asked
     )
     new = failures_by_period(part, usage, **asked)
-    assert got.expected_planned.tolist() == [1.0, 0.0]
+    assert got.expected_planned == pytest.approx([1.0, 0.0], abs=1e-12)
     np.testing.assert_allclose(
         got.expected_failures, new.expected_failures, atol=1e-9
     )
@@ -464,7 +464,9 @@ def test_a_pump_that_never_runs_still_takes_its_seals():
     )
     assert np.all(got.expected_failures == 0.0)
     assert np.all(got.probability == 0.0)
-    assert got.expected_planned.tolist() == [0.0, 1.0, 0.0, 1.0]
+    assert got.expected_planned == pytest.approx(
+        [0.0, 1.0, 0.0, 1.0], abs=1e-12
+    )
     days = np.array([(d - START).days for d in SERVICES[:2]])
     worth = NEW * 1.07 ** (-days / 365.25)
     np.testing.assert_allclose(

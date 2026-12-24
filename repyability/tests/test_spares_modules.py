@@ -416,8 +416,9 @@ def least_of_all(systems, rate, unit, most, method):
 @pytest.mark.parametrize(
     "systems, rate, fraction, prices",
     [
-        # Cheap modules, and modules nearly as dear as the unit; units
-        # repaired at the depot, at the bases and at both.
+        # One module, and two; cheap modules, and modules nearly as dear as
+        # the unit; units repaired at the depot, at the bases and at both.
+        ((15, 4), 1.5e-4, 1.0, (435.0,)),
         ((14, 6), 1.4e-4, 1.0, (718.0, 745.0)),
         ((12, 10), 1.0e-4, 1.0, (51.0, 547.0)),
         ((9, 4), 4.0e-4, 0.3, (300.0, 90.0)),
@@ -427,6 +428,22 @@ def least_of_all(systems, rate, unit, most, method):
 def test_each_point_is_the_best_of_every_stock_at_its_spend(
     systems, rate, fraction, prices, method
 ):
+    modules = {
+        "a": {
+            "share": 0.6,
+            "base_repair_fraction": 0.0,
+            "base_repair_time": 100.0,
+            "depot_repair_time": 600.0,
+            "ship_time": 150.0,
+        },
+        "b": {
+            "share": 0.1,
+            "base_repair_fraction": 0.5,
+            "base_repair_time": 240.0,
+            "depot_repair_time": 680.0,
+            "ship_time": 146.0,
+        },
+    }
     unit = {
         "price": 1000.0,
         "base_repair_fraction": fraction,
@@ -434,22 +451,8 @@ def test_each_point_is_the_best_of_every_stock_at_its_spend(
         "depot_repair_time": 120.0,
         "ship_time": 88.0,
         "modules": {
-            "a": {
-                "price": prices[0],
-                "share": 0.6,
-                "base_repair_fraction": 0.0,
-                "base_repair_time": 100.0,
-                "depot_repair_time": 600.0,
-                "ship_time": 150.0,
-            },
-            "b": {
-                "price": prices[1],
-                "share": 0.1,
-                "base_repair_fraction": 0.5,
-                "base_repair_time": 240.0,
-                "depot_repair_time": 680.0,
-                "ship_time": 146.0,
-            },
+            name: {**modules[name], "price": price}
+            for name, price in zip(modules, prices)
         },
     }
     most = {None: (2, 2), "a": (3, 1), "b": (2, 1)}

@@ -42,6 +42,7 @@ from repyability.maintenance._life import (
     _age_where,
     _mean,
     _survival,
+    dead_cost,
     never_failing,
 )
 from repyability.maintenance._replacement import (
@@ -379,12 +380,14 @@ def integrated_policy(
             f"{oldest:g} need {points}: use method='dp'."
         )
     grid = np.arange(points) * spacing
+    # What each part put in costs first, for those dead on arrival.
+    dead = dead_cost(part, failure)
     shapes: Dict[float, _Gap] = {}
 
     def gap(width):
         key = round(width, 9)
         if key not in shapes:
-            shapes[key] = _Gap(width, sf, mean, grid, failure, rate)
+            shapes[key] = _Gap(width, sf, mean, grid, failure + dead, rate)
         return shapes[key]
 
     def decide(after):
@@ -393,10 +396,9 @@ def integrated_policy(
             shape = gap(gaps[k])
             g_nodes = shape.new_unit(after, grid)
             w = shape.kept(g_nodes, after, grid)
-            stretches[k] = replaced_from(
-                shape, g_nodes, after, w, prices[k], grid
-            )
-            after = np.minimum(w, prices[k] + w[0])
+            price = prices[k] + dead
+            stretches[k] = replaced_from(shape, g_nodes, after, w, price, grid)
+            after = np.minimum(w, price + w[0])
         limits = np.array([ages[i][0] for ages in stretches for i in (0, -1)])
         return stretches, limits, after
 

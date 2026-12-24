@@ -116,6 +116,7 @@ from repyability.rbd._tally import (
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.rbd.node_state import NodeState
 from repyability.utils.checks import (
+    is_whole,
     simulation_window,
 )
 from repyability.utils.wrappers import SIMULATIONS
@@ -1213,7 +1214,7 @@ def _validate_crews(crews) -> Optional[int]:
     None for as many as are needed."""
     if crews is None:
         return None
-    if isinstance(crews, bool) or int(crews) != crews or crews < 1:
+    if not is_whole(crews) or crews < 1:
         raise ValueError(
             f"repair_crews must be a whole number, 1 or more, or None; got "
             f"{crews!r}."

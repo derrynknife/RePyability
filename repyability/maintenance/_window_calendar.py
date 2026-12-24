@@ -15,10 +15,12 @@ step or a whole multiple of it, so the planned replacements fall on it. A
 failure in a cell ``(t_(c-1), t_c]`` renews the part half at each end of
 the cell (the trapezoidal rule in the measure, as ``_window_cost``'s
 convolutions), and counts in the window by the cell's share in it. A
-renewal at a grid time stands for those in the two cells beside it: half
-takes the planned time of a unit put in in the middle of the cell
+failure's renewal at a grid time stands for those in the two cells beside
+it: half takes the planned time of a unit put in in the middle of the cell
 before, half of one in the cell after, so a threshold that falls on a
-grid time splits its renewals rather than giving them all to one side.
+grid time splits its renewals rather than giving them all to one side. A
+planned replacement's is at that time, and takes the planned time of a unit
+put in then.
 
 **Before the window** nothing is counted: the renewals at each grid time
 before the window's start (the expected number there, the renewal
@@ -118,8 +120,9 @@ def _plus(J: Tuple[int, ...], k: int) -> Tuple[int, ...]:
 
 class _Planned:
     """When the renewals at each grid time are next replaced as planned:
-    ``pi`` of a unit put in at the middle of the cell before and of the
-    cell after, each with half the weight (one entry where they agree).
+    after a failure, ``pi`` of a unit put in at the middle of the cell before
+    and of the cell after, each with half the weight (one entry where they
+    agree); after a planned replacement (``exact``), of one put in then.
     Kept by grid time, for every window on one grid; ``known`` keeps
     ``pi`` by the time a unit is put in, for every grid."""
 
@@ -128,6 +131,7 @@ class _Planned:
         self.known = known
         self.done = 0
         self.source: List[int] = []
+        self.exact: List[bool] = []
         self.weight: List[float] = []
         self.planned: List[int] = []  # a grid time, or -1 for none
         self.kind: List[int] = []
@@ -146,22 +150,28 @@ class _Planned:
         return int(round(time / self.h)), k
 
     def entries(self, n: int):
-        """``(source, weight, planned, kind)`` arrays for the grid times 0
-        to ``n``."""
+        """``(source, exact, weight, planned, kind)`` arrays for the grid
+        times 0 to ``n``."""
         for s in range(self.done, n + 1):
             before = self._one((s - 0.5) * self.h)
             after = self._one((s + 0.5) * self.h)
             halves = [before] if before == after else [before, after]
-            for at, k in halves:
-                self.source.append(s)
-                self.weight.append(1.0 / len(halves))
-                self.planned.append(at)
-                self.kind.append(k)
+            for exact, ways in (
+                (False, halves),
+                (True, [self._one(s * self.h)]),
+            ):
+                for at, k in ways:
+                    self.source.append(s)
+                    self.exact.append(exact)
+                    self.weight.append(1.0 / len(ways))
+                    self.planned.append(at)
+                    self.kind.append(k)
         self.done = max(self.done, n + 1)
         source = np.array(self.source, dtype=np.int64)
         keep = source <= n
         return (
             source[keep],
+            np.array(self.exact)[keep],
             np.array(self.weight)[keep],
             np.array(self.planned, dtype=np.int64)[keep],
             np.array(self.kind, dtype=np.int64)[keep],
@@ -189,7 +199,11 @@ class _Window:
         self.d = np.concatenate([[0.0], self.R[:-1] - self.R[1:]])
         self.before_start = _shares(h, n + 1, start)
         self.before_end = _shares(h, n + 1, end)
-        self.source, self.weight, self.at, self.kind = planned.entries(n)
+        entries = planned.entries(n)
+        self.source, exact, self.weight, self.at, self.kind = entries
+        # Where each finds its renewals in a deposit: those after failures by
+        # grid time, and then those after planned replacements.
+        self.place = self.source + np.where(exact, n + 1, 0)
         reach = np.maximum(self.at - self.source, 0)
         self.chance = np.where(self.at >= 0, self._R(reach), 0.0)
         # The grid times before the window's start: nothing counted yet.
@@ -210,7 +224,7 @@ class _Window:
 
     def _deposit(self, key: Counts, at, amount) -> None:
         if key not in self.deposits:
-            self.deposits[key] = np.zeros(self.n + 1)
+            self.deposits[key] = np.zeros(2 * (self.n + 1))
         np.add.at(self.deposits[key], at, amount)
 
     def _end(self, key: Counts, amount: float) -> None:
@@ -223,9 +237,9 @@ class _Window:
         if t >= self.end - self.tol:
             self._end(NONE, amount)
         elif t < self.start - self.tol:
-            self._deposit(NONE, at, amount)
+            self._deposit(NONE, self.n + 1 + at, amount)
         else:
-            self._deposit((0, (0,) * k + (1,)), at, amount)
+            self._deposit((0, (0,) * k + (1,)), self.n + 1 + at, amount)
 
     # -- before the window: nothing counted, followed in time ------------
 
@@ -249,7 +263,7 @@ class _Window:
             if not half.any():
                 continue
             if key not in self.deposits:
-                self.deposits[key] = np.zeros(n + 1)
+                self.deposits[key] = np.zeros(2 * (n + 1))
             into = self.deposits[key]
             into[s + 1 : s + top + 1] += half[:top]
             if back or key != NONE:
@@ -269,24 +283,21 @@ class _Window:
             self._planned_at(cap, k, chance)
         a = 0.5 * self.d[1]
         for s in range(self.uncounted):
-            m = self.deposits.get(NONE, np.zeros(1 + s))[s]
-            if m == 0.0:
-                continue
-            self.deposits[NONE][s] = 0.0
-            cell = s + 1
-            x = m / (1.0 - a * self.before_start[cell])
-            inside = self.before_end[cell] - self.before_start[cell]
-            if inside:
-                self._deposit((1, ()), s, a * inside * x)
-            self._end(NONE, a * (1.0 - self.before_end[cell]) * x)
-            for e in np.flatnonzero(self.source == s):
-                share = x * self.weight[e]
-                at = int(self.at[e])
-                cap = at - s if at >= 0 else -1
-                self._push(share, s, self.R, cap, self.chance[e], False)
-                if at >= 0:
-                    amount = share * self.chance[e]
-                    self._planned_at(at, int(self.kind[e]), amount)
+            # Those after a failure first: some are replaced as planned then.
+            for place in (s, self.n + 1 + s):
+                m = self.deposits[NONE][place] if NONE in self.deposits else 0
+                if m == 0.0:
+                    continue
+                self.deposits[NONE][place] = 0.0
+                m /= 1.0 - a * self.before_start[s + 1]
+                for e in np.flatnonzero(self.place == place):
+                    share = m * self.weight[e]
+                    at = int(self.at[e])
+                    cap = at - s if at >= 0 else -1
+                    chance = self.chance[e]
+                    self._push(share, s, self.R, cap, chance, False)
+                    if at >= 0:
+                        self._planned_at(at, int(self.kind[e]), share * chance)
 
     # -- in the window: by counts ---------------------------------------
 
@@ -300,7 +311,7 @@ class _Window:
         if total < _TAIL:
             self.dropped += total
             return
-        mass = m[self.source] * self.weight
+        mass = m[self.place] * self.weight
         counted = 0.0
         planned = self.at >= 0
         for k in np.unique(self.kind[planned]):
@@ -312,12 +323,14 @@ class _Window:
             inside = inside[inside * self.h < self.end - self.tol]
             if len(inside):
                 target = (key[0], _plus(key[1], int(k)))
-                self._deposit(target, inside, amount[inside])
+                self._deposit(target, self.n + 1 + inside, amount[inside])
                 counted += float(amount[inside].sum())
         # Failures by cell: one convolution for each planned time.
         cells = np.zeros(self.n + 2)
         for at in np.unique(self.at):
             these = (self.at == at) & (mass > 0.0)
+            if at >= 0:  # (One put in as it is due is replaced at once.)
+                these &= self.source < at
             if not these.any():
                 continue
             low = int(self.source[these].min())

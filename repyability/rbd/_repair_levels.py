@@ -6,11 +6,12 @@ What a level costs a part over the horizon is its own but for the
 equipment: the work, the transport, the new ones bought, the spares held
 and the systems that wait for one. The spares are ``_echelons``' (a part
 thrown away is one that the depot has back once a new one is delivered),
-each held for as long as it saves more waiting than it costs. The
-equipment a level needs is bought once for all the parts that need it
-there, which is what makes the parts' levels one question (Basten,
-Schutten and van der Heijden 2009): ``_cheapest`` answers it exactly, by
-branch and bound on what is bought.
+those that cost the least with the waiting they leave
+(``_cheapest_stock``, for a part with modules). The equipment a level
+needs is bought once for all the parts that need it there, which is what
+makes the parts' levels one question (Basten, Schutten and van der Heijden
+2009): ``_cheapest`` answers it exactly, by branch and bound on what is
+bought.
 
 A module is handled no nearer the systems than the part it is in, and goes
 with a part thrown away.
@@ -33,7 +34,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _echelons, _requirements
+from repyability.rbd import _cheapest_stock, _echelons, _requirements
 from repyability.rbd._common import (
     _discount_rate,
     _horizons,
@@ -261,14 +262,15 @@ def _handled(
 
 
 def _hold(curve: Any, worth: float) -> float:
-    """Hold each spare that saves more waiting than it costs, where a part
-    always waited for costs ``worth``, and give what the waiting left
-    costs."""
-    while worth > 0.0:
-        step = curve.step()
-        if step is None or step[0] * worth <= 1.0:
-            break
-        curve.take(step[1])
+    """Hold the spares that cost the least with the waiting they leave,
+    where a part always waited for costs ``worth``, and give what that
+    waiting costs."""
+    if worth > 0.0 and curve.part.modules:
+        _cheapest_stock.settle(curve, worth)
+    elif worth > 0.0:
+        # Each spare that saves more waiting than it costs.
+        while (step := curve.step()) is not None and step[0] * worth > 1.0:
+            curve.take(step[1])
     return worth * math.fsum(map(curve.short, range(len(curve.part.demand))))
 
 

@@ -1367,13 +1367,14 @@ def _best(part, target: Optional[float], how, prices) -> FailureFinding:
 
 def _typical_life(model) -> float:
     """A life to size a search by: the mean or, where that is infinite,
-    the median of the units that fail."""
+    the median of the units that work at first and fail."""
     from repyability.rbd._model_utils import never_fails
 
     mean = _mean_life(model)
     if math.isfinite(mean):
         return mean
-    return float(np.ravel(model.qf(0.5 * (1.0 - never_fails(model))))[0])
+    share = 0.5 * (_failed_by(model, 0.0) + 1.0 - never_fails(model))
+    return float(np.ravel(model.qf(share))[0])
 
 
 @refuses_removed_names

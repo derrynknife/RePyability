@@ -388,36 +388,18 @@ def test_any_day_false_allows_no_other_day():
 # ------------------------------------------------------------ the helper
 
 
-def test_units_dead_on_arrival_are_priced_in_or_refused():
-    # The policies follow each new unit from working. A share of 0.3 dead
-    # on arrival is 0.3 / 0.7 failures at once after each replacement, on
-    # average, and the refusal says to put them in the prices, which gives
-    # the part's own cost by age.
+def test_units_dead_on_arrival_cost_what_they_do_by_age():
+    # With a replacement on any day and no opportunities, the policy is the
+    # part's own by age.
     prices = {"planned_cost": 1.0, "unplanned_cost": 5.0}
     part = NonRepairable(
         surv.Weibull.from_params([1000.0, 2.5], f0=0.3), **prices
     )
-    visit = Opportunities([Opportunity("visit", every=50.0)])
-    shut = Opportunities(
-        [Opportunity("shut", Recurrence.yearly(month=3, day=1))]
-    )
-    for policy in (
-        lambda: part.optimal_opportunity_policy(visit),
-        lambda: part.opportunity_policy_cost(visit, {"visit": 400.0}),
-        lambda: part.optimal_opportunity_policy(shut, now=NOW, unit="days"),
-        lambda: part.optimal_next_replacement(9.0, site=shut, now=NOW),
-    ):
-        with pytest.raises(NotImplementedError, match="add 0.428571 times"):
-            policy()
-    more = 0.3 / 0.7 * prices["unplanned_cost"]
-    priced_in = NonRepairable(
-        LIFE, **{name: price + more for name, price in prices.items()}
-    )
-    policy = priced_in.optimal_opportunity_policy(Opportunities())
+    policy = part.optimal_opportunity_policy(Opportunities())
     by_age = part.optimal_replacement_policy()
     assert policy.cost_rate == pytest.approx(by_age.cost_rate, rel=1e-6)
-    assert policy.next_replacement(age=0.0).time == pytest.approx(
-        by_age.interval, rel=1e-3
+    assert policy.next_replacement(age=1.0).time == pytest.approx(
+        by_age.interval - 1.0, rel=1e-3
     )
 
 

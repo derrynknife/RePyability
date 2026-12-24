@@ -149,8 +149,10 @@ def test_one_kind_every_t_days_is_the_calendar_policy_at_the_next_shut():
         part, Calendar([Opportunity("m", 1.0, period=30.0)], anytime=None)
     )
     assert best.cost_rate == pytest.approx(old.cost_rate, rel=1e-12)
+    # (478.2537 by value iteration on a grid of a day and of half a day, the
+    # age where keeping and replacing cost the same read between its points.)
     assert best.rule.thresholds["monthly stop"][0] == pytest.approx(
-        479.1, abs=0.05
+        478.254, abs=0.05
     )
     assert best.route_text.startswith("Exact long-run average: $1.27 a year.")
     assert "repeats every 30 days" in best.route_text
@@ -222,7 +224,10 @@ def test_a_use_on_the_lifes_own_meter_is_exact_whatever_the_duty():
     two = optimal_calendar_policy(gearbox, depot, plan=rostered, **road)
     assert one.route == two.route == "exact"
     assert one.cost_rate == pytest.approx(two.cost_rate, rel=1e-12)
-    assert one.rule.thresholds["service"][0] == pytest.approx(89_000.0)
+    # (88,878.0 by value iteration at steps of 300 and 150 km.)
+    assert one.rule.thresholds["service"][0] == pytest.approx(
+        88_878.0, rel=1e-5
+    )
     # Only the dates differ.
     assert one.schedule("2027-12-31") != two.schedule("2027-12-31")
 
@@ -403,9 +408,13 @@ def test_early_decisions_do_not_depend_on_a_horizon_past_five_years():
         for end in ("2036-11-16", "2046-11-16")
     )
     early = ten.schedule("2031-11-16")
-    assert early and early == twenty.schedule("2031-11-16")
-    first_years = [row for row in ten.rule.by_period[:5]]
-    assert first_years == twenty.rule.by_period[:5]
+    late = twenty.schedule("2031-11-16")
+    assert early and [row[:2] for row in early] == [row[:2] for row in late]
+    assert [row[2] for row in early] == pytest.approx([r[2] for r in late])
+    for one, other in zip(ten.rule.by_period[:5], twenty.rule.by_period[:5]):
+        assert one[:2] == other[:2] and one[2].keys() == other[2].keys()
+        for name, ages in one[2].items():
+            assert ages == pytest.approx(other[2][name], rel=1e-6)
     assert "depend on where the horizon ends" in ten.route_text
 
 

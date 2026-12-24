@@ -1884,7 +1884,8 @@ def _summary(p: Package, visits: Sequence[Visit]) -> PackageSummary:
     count = dict.fromkeys((*_DONE, "covered", "skipped"), 0)
     for v in visits:
         count[v.status] += 1
-    days = sorted({v.date for v in visits if v.status != "skipped"})
+    attended = [v for v in visits if v.status != "skipped"]
+    days = sorted({v.date for v in attended})
     if p.last_done is not None and (not days or p.last_done < days[0]):
         days.insert(0, p.last_done)
     gaps = [(b - a).days for a, b in zip(days, days[1:])]
@@ -1892,8 +1893,8 @@ def _summary(p: Package, visits: Sequence[Visit]) -> PackageSummary:
         package=p.name,
         due=len(visits),
         **count,
-        most_early=max([-v.moved for v in visits] + [0]),
-        most_late=max([v.moved for v in visits] + [0]),
+        most_early=max([-v.moved for v in attended] + [0]),
+        most_late=max([v.moved for v in attended] + [0]),
         longest_gap=max(gaps) if gaps else None,
         past_limit=sum(v.past_limit for v in visits),
     )
