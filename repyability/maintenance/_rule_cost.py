@@ -14,14 +14,16 @@ one equation in one unknown function of time. The opportunities are at
 their own times and the parts of their own ages: nothing is laid on a grid
 of ages.
 
-**In pieces.** ``G`` is followed at nodes, and is a line between them:
-every opportunity's time is a node, and every time put in at which
-``pi(s)`` jumps (an opportunity's time less its age), where ``G`` has a
-value just before, at, and just after. A piece's failures are the life's
-own chance of failing over it, and what follows them is the line where they
-fall on average. The error falls as the square of a piece, so each halving
-of the pieces is taken on to where it leads, until that no longer moves by
-more than ``AGREE`` of itself.
+**In pieces.** ``G`` is followed at nodes, and is a line between them: every
+opportunity's time is a node, and every time put in at which ``pi(s)`` jumps
+(an opportunity's time less its age), where ``G`` has a value just before, at,
+and just after. A piece's failures are the life's own chance of failing over
+it, and what follows them is the line where they fall on average. A life that
+ends only at the times in its data (a Kaplan-Meier estimate's) fails at those
+ages alone, so its parts are followed from one of them to the next, and where
+they fall is exact. The error falls as the square of a piece, so each halving
+of the pieces is taken on to where it leads, until that no longer moves by more
+than ``AGREE`` of itself.
 
 **To an end** (nothing is counted after it) the equations are solved from
 the last node back. **In the long run** the opportunities repeat with a
@@ -37,8 +39,10 @@ those decisions are the next rule (Howard's policy iteration). The solvers
 and each rule is priced here.
 """
 
+import heapq
 import itertools
 import math
+import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -53,12 +57,15 @@ from repyability.maintenance._life import (
     never_failing,
 )
 from repyability.rbd._common import _cdf_values
+from repyability.utils.wrappers import outside_level
 
 #: The pieces are halved until the cost moves by no more than this share
 #: of itself.
 AGREE = 2e-6
 #: And while the best rule is looked for, by no more than this.
 NEAR = 1e-5
+#: And one that has not settled to this is warned of.
+ROUGH = 1e-3
 #: Pieces of a mean life to start from.
 PIECES = 16
 #: The most halvings, and the most terms (a part's failures in a piece)
@@ -81,6 +88,9 @@ FAR = 1e-12
 #: The most replacements on any day, one an age after another, that a jump
 #: in the cost is followed back through.
 ROUNDS = 200
+#: The most times put in that the failures of a life by steps are followed
+#: back to.
+MOST_FOLLOWED = 1000
 
 
 @dataclass
@@ -217,6 +227,7 @@ class _Planned:
         first = self.times - rule.until[order]
         last = self.times - self.ages - tiny * (self.ages <= tiny)
         on = ~rule.between[order]
+        self.between = not on.all()
         self.stops = self.times[on]
         ends = on & (first > -np.inf)
         self.jumps = np.concatenate(
@@ -310,12 +321,19 @@ class _Equations:
         repeats: bool,
         level: int,
         worth: Callable[[np.ndarray], np.ndarray],
+        kept: dict,
     ):
         self.life, self.sf = working(part.reliability), _survival(part)
         #: How many fail at once, on average, before a part put in works.
         self.dead_first = dead_first(part.reliability)
         self.mean = mean = _mean(part, self.sf)
         self.far = _age_where(self.sf, FAR, mean)
+        #: The only ages a part can fail at, if there are such, and the
+        #: chances that it has by none of them, the first, the first two, ...
+        self.steps = _steps(part.reliability)
+        if self.steps is not None:
+            at = np.append(0.0, self.steps)
+            self.stepped = _cdf_values(self.life, at), self.sf(at)
         self.failure, self.end = failure, end
         self.opportunities = rule.times.size
         self.repeats, self.worth = repeats, worth
@@ -325,7 +343,10 @@ class _Equations:
         )
         self.names = rule.names()
         self.any_day_kind = rule.any_day_kind
-        marks = self._marks()
+        # (The same however often the pieces are halved: ``kept``.)
+        if "marks" not in kept:
+            kept["marks"] = self._marks()
+        marks, jumps = kept["marks"]
         # Pieces of one width from each mark on, the last what is left (so
         # that they are the same whatever the end), each then halved.
         width = mean / PIECES
@@ -342,7 +363,7 @@ class _Equations:
         # The unknowns: where the cost jumps, just before, at and just after
         # it; elsewhere the three are one.
         marked = np.zeros(self.x.size, bool)
-        marked[at_marks] = self._jumps(marks)
+        marked[at_marks] = jumps
         several = np.where(marked, 3, 1)
         start = np.cumsum(several) - several
         self.before = start
@@ -364,10 +385,10 @@ class _Equations:
                 ids[-1] = ids[0]
         self.rows = self._rows(self.put_in, self.side)
 
-    def _marks(self) -> np.ndarray:
-        """The times between which the cost is smooth, from 0 to the end:
-        the opportunities, where the planned time jumps, and where that is
-        an age after one of these."""
+    def _marks(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The times between which the cost is smooth, from 0 to the end,
+        and whether it may jump at each: the opportunities, where the
+        planned time jumps, and where that is an age after one of these."""
         found = np.array([0.0, self.end])
         jumps = self._within(self.planned.jumps)
         new = np.concatenate([self.planned.stops, jumps[self._jumps(jumps)]])
@@ -384,7 +405,59 @@ class _Equations:
                 break
             found = np.sort(np.concatenate([found, new]))
             after, new = new, np.zeros(0)
-        return found
+        if self.steps is None or self.planned.between:
+            # (Of a rule that has times between opportunities, with ages of
+            # their own, the planned time itself changes all the way.)
+            return found, self._jumps(found)
+        found = self._followed_back(found)
+        return found, np.ones(found.size, bool)
+
+    def _followed_back(self, found: np.ndarray) -> np.ndarray:
+        """``found``, and the times put in at which a part fails, at one of
+        its ``steps``, or is replaced on any day, at one of these or of those
+        so found: at each the cost may jump, by the chance of that times as
+        much as there. Those of the greatest chances first, until there are
+        ``MOST_FOLLOWED``. If that is all of them, the cost is a line between
+        them and nothing is left to the halving."""
+        assert self.steps is not None
+        cdf, _ = self.stepped
+        ages, chances = self.steps, np.diff(cdf)
+        if self.planned.by_age():
+            assert self.planned.any_day is not None
+            age = self.planned.any_day.age
+            young = ages < age
+            left = 1.0 - chances[young].sum()
+            ages = np.append(ages[young], age)
+            chances = np.append(chances[young], left)
+        ages, chances = ages[chances > 0.0], chances[chances > 0.0]
+        wide = 4.0 * self.tiny
+
+        def new(t: float) -> bool:
+            """Whether ``t`` is none of those there are."""
+            place = round(t / wide)
+            return seen.isdisjoint((place - 1, place, place + 1))
+
+        seen = {round(t / wide) for t in found.tolist()}
+        times = found.tolist()
+        first = [(-1.0, t) for t in times]
+        heapq.heapify(first)
+        while first and len(times) < MOST_FOLLOWED:
+            much, at = heapq.heappop(first)
+            if much > -1.0:
+                if not new(at):
+                    continue
+                seen.add(round(at / wide))
+                times.append(at)
+            before = at - ages
+            if self.repeats:
+                before = before % self.end
+            inside = (before > self.tiny) & (before < self.end - self.tiny)
+            for t, chance in zip(
+                before[inside].tolist(), chances[inside].tolist()
+            ):
+                if new(t):
+                    heapq.heappush(first, (much * chance, t))
+        return np.sort(times)
 
     def _jumps(self, t: np.ndarray) -> np.ndarray:
         """Whether the cost may jump at each of ``t``: the planned time
@@ -475,50 +548,30 @@ class _Equations:
         rows = put_in.size
         low = self._piece(begins + 2 * self.tiny)
         high = self._piece(stops)
-        pieces = np.where(stops > begins + self.tiny, high - low + 1, 0)
-        first = np.cumsum(pieces) - pieces
-        row = np.repeat(np.arange(rows), pieces)
-        k = low[row] + np.arange(pieces.sum()) - first[row]
-        left = np.maximum(self._time(k), begins[row])
-        right = np.minimum(self._time(k + 1), stops[row])
-        # Each piece's chance of failing, given working at the start, and
-        # how far through it a part that does fails on average (Simpson's
-        # rule over the piece).
-        size, young = row.size, left - put_in[row]
-        ages = [young, 0.5 * (young + right - put_in[row]), stops - put_in]
-        cdf, sf = self._chances(np.concatenate(ages))
-        begin, middle = np.arange(size), np.arange(size, 2 * size)
-        later = begin + 1
-        last = np.append(row[1:] != row[:-1], True)[:size]
-        later[last] = 2 * size + row[last]
-
-        def between(a, b):
-            """The chance of failing between two ages, from the life's CDF
-            where it is small, so that a small chance keeps its digits."""
-            small = cdf[b] < 0.5
-            found = np.where(small, cdf[b] - cdf[a], sf[a] - sf[b])
-            return np.maximum(found, 0.0)
-
-        failed = between(begin, later)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            half = between(begin, middle) / failed
-            power = -np.log2(half)
-            power = power / (1.0 + power)
-        through = np.where(failed > 0.0, (5.0 - 4.0 * half) / 6.0, 0.5)
-        # (Of a new part, as if failures came as a power of its age.)
-        first = (young <= 0.0) & (half > 0.0) & (half < 1.0)
-        through[first] = power[first]
+        going = stops > begins + self.tiny
         held = np.ones(rows)
         aged = begins > put_in
         held[aged] = self.sf(begins[aged] - put_in[aged])
+        follow = self._over_pieces if self.steps is None else self._at_steps
+        pieces = np.where(going, high - low + 1, 0)
+        # (One put in just after another reaches a time the other does a
+        # little younger; an age, no sooner.)
+        young = (side > 0) & (which >= 0)
+        row, k, failed, found, left_in = follow(
+            put_in,
+            begins,
+            stops,
+            low,
+            pieces,
+            young,
+        )
         with np.errstate(divide="ignore", invalid="ignore"):
             chance = np.where(held[row] > 0.0, failed / held[row], 0.0)
-            lasting = np.where(held > 0.0, sf[2 * size :] / held, 0.0)
+            lasting = np.where(held > 0.0, left_in / held, 0.0)
         reached = lasting * (planned <= stops + self.tiny)
         if not self.repeats:
             # (An opportunity given at the end is before it; any day is not.)
             reached[(which < 0) & (planned >= self.end - self.tiny)] = 0.0
-        found = left + through * (right - left)
         lasts = np.bincount(row, chance * (found - begins[row]), rows)
         lasts = lasts + lasting * (stops - begins)
         # What a cost then is worth: to an end, now; and for ever, when the
@@ -527,19 +580,19 @@ class _Equations:
         worth = np.exp(now[row] - self.worth(found))
         worth_then = np.exp(now - self.worth(stops))
         kept = reached.copy()
-        found = chance.copy()
+        falls = chance.copy()
         if self.repeats:
-            found, kept = found * worth, kept * worth_then
+            falls, kept = falls * worth, kept * worth_then
         # What follows a failure: the line's value there.
         start_of, end_of = self._time(k), self._time(k + 1)
-        high_end = left + through * (right - left) - start_of
-        high_end = np.clip(high_end / (end_of - start_of), 0.0, 1.0)
+        high_end = (found - start_of) / (end_of - start_of)
+        high_end = np.clip(high_end, 0.0, 1.0)
         # What follows a planned replacement: the value there.
         ends = high + 1
         here = np.where(
-            pieces > 0, np.abs(self._time(ends) - stops) <= self.tiny, True
+            going, np.abs(self._time(ends) - stops) <= self.tiny, True
         )
-        ends = np.where(pieces > 0, ends, low)
+        ends = np.where(going, ends, low)
         part = np.ones(rows)
         part[~here] = (
             (stops - self._time(high)) / (self._time(ends) - self._time(high))
@@ -551,9 +604,18 @@ class _Equations:
                 so = (side == one) & (which < 0)
                 follows[so] = self._node(ids, ends[so])
         index = np.arange(rows)
+        by = self._node(self.before, k + 1)
+        if self.steps is not None:
+            # A failure at a node is just before or after it, or at it, as
+            # the part was put in.
+            on = end_of - found <= self.tiny
+            for one, ids in ((0, self.at), (1, self.after)):
+                so = on & (side[row] == one)
+                by[so] = self._node(ids, k[so] + 1)
+            high_end[on] = 1.0
         entries = [
-            (row, self._node(self.after, k), found * (1.0 - high_end)),
-            (row, self._node(self.before, k + 1), found * high_end),
+            (row, self._node(self.after, k), falls * (1.0 - high_end)),
+            (row, by, falls * high_end),
             (index[here], follows[here], kept[here]),
             (
                 index[~here],
@@ -604,8 +666,72 @@ class _Equations:
             reached,
             self.planned.given[which],
             lasting - reached,
-            row.size,
+            int(pieces.sum()),
         )
+
+    def _over_pieces(self, put_in, begins, stops, low, pieces, _):
+        """The failures of parts put in at ``put_in`` and working at
+        ``begins``, until ``stops``, over so many ``pieces`` each from the
+        ``low``-th on: whose (``row``), in which piece (``k``), the chance,
+        and when they fall on average; and the chance that each has not
+        failed. (All of a new part, not of one that works at ``begins``.)"""
+        rows = put_in.size
+        first = np.cumsum(pieces) - pieces
+        row = np.repeat(np.arange(rows), pieces)
+        k = low[row] + np.arange(pieces.sum()) - first[row]
+        left = np.maximum(self._time(k), begins[row])
+        right = np.minimum(self._time(k + 1), stops[row])
+        # Each piece's chance of failing, given working at the start, and
+        # how far through it a part that does fails on average (Simpson's
+        # rule over the piece).
+        size, young = row.size, left - put_in[row]
+        ages = [young, 0.5 * (young + right - put_in[row]), stops - put_in]
+        cdf, sf = self._chances(np.concatenate(ages))
+        begin, middle = np.arange(size), np.arange(size, 2 * size)
+        later = begin + 1
+        last = np.append(row[1:] != row[:-1], True)[:size]
+        later[last] = 2 * size + row[last]
+
+        def between(a, b):
+            """The chance of failing between two ages, from the life's CDF
+            where it is small, so that a small chance keeps its digits."""
+            small = cdf[b] < 0.5
+            found = np.where(small, cdf[b] - cdf[a], sf[a] - sf[b])
+            return np.maximum(found, 0.0)
+
+        failed = between(begin, later)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            half = between(begin, middle) / failed
+            power = -np.log2(half)
+            power = power / (1.0 + power)
+        through = np.where(failed > 0.0, (5.0 - 4.0 * half) / 6.0, 0.5)
+        # (Of a new part, as if failures came as a power of its age.)
+        first = (young <= 0.0) & (half > 0.0) & (half < 1.0)
+        through[first] = power[first]
+        return row, k, failed, left + through * (right - left), sf[2 * size :]
+
+    def _at_steps(self, put_in, begins, stops, low, pieces, young):
+        """The same of a life that ends only at its ``steps``: a failure for
+        each of them that comes until then, or before it for those a little
+        too ``young`` to have failed at it."""
+        assert self.steps is not None
+        cdf, sf = self.stepped
+        first = np.searchsorted(self.steps, begins - put_in, side="right")
+        # (One as old as that when it is replaced has failed.)
+        old = stops - put_in + np.where(young, -1.0, 1.0) * self.tiny
+        last = np.searchsorted(self.steps, old, side="right")
+        last = np.where(pieces > 0, last, first)
+        many = np.maximum(last - first, 0)
+        row = np.repeat(np.arange(put_in.size), many)
+        nth = np.arange(many.sum()) - (np.cumsum(many) - many)[row]
+        nth += first[row]
+        small = cdf[nth + 1] < 0.5
+        failed = np.where(
+            small, cdf[nth + 1] - cdf[nth], sf[nth] - sf[nth + 1]
+        )
+        found = np.minimum(put_in[row] + self.steps[nth], stops[row])
+        k = np.maximum(self._piece(found), low[row])
+        return row, k, np.maximum(failed, 0.0), found, sf[last]
 
     def _chances(self, ages: np.ndarray):
         """The chances that the life has ended by each of ``ages``, and that
@@ -788,6 +914,24 @@ class _Equations:
 LAST_ONES = 1 / 3
 
 
+def _steps(life) -> Optional[np.ndarray]:
+    """The only ages at which a ``life`` can end, in order, if there are
+    such: the times in the data of an estimate by steps. None for any
+    other."""
+    from surpyval import NonParametric
+
+    if not isinstance(life, NonParametric):
+        return None
+    at = np.unique(np.asarray(life.x, dtype=float))
+    at = at[(at > 0.0) & np.isfinite(at)]
+    if not at.size:
+        return None
+    # (An estimate may be read between its times too: not one by steps.)
+    between = 0.5 * (np.append(0.0, at[:-1]) + at)
+    same = life.ff(np.append(between, 2.0 * at[-1]))
+    return at if np.array_equal(same, life.ff(np.append(0.0, at))) else None
+
+
 def _solved(equations):
     """What solves ``equations`` for a right-hand side, or turned about
     (``transposed``)."""
@@ -809,12 +953,14 @@ def _undiscounted(t: np.ndarray) -> np.ndarray:
     return np.zeros(np.shape(t))
 
 
-def _halved(equations, solve, agree: float = AGREE):
+def _halved(equations, solve, agree: float = AGREE, says: bool = True):
     """``solve`` of the ``equations`` of pieces halved ``level`` times, and
     the last equations: values whose error falls as the square of a piece,
     each time taken on to where that leads (Richardson's extrapolation),
-    until the first settles to ``agree`` of itself."""
+    until the first settles to ``agree`` of itself. If it has not to
+    ``ROUGH`` where the work ends, a warning ``says`` so."""
     last = equations(0)
+    moved = 0.0
     coarse, taken = solve(last), None
     for level in range(1, HALVINGS):
         if taken is not None and 4 * last.rows.terms > MOST_TERMS:
@@ -825,8 +971,20 @@ def _halved(equations, solve, agree: float = AGREE):
         coarse = fine
         if before is None:
             continue
-        if abs(taken[0] - before[0]) <= agree * abs(taken[0]):
+        moved = abs(taken[0] - before[0])
+        if moved <= agree * abs(taken[0]):
             break
+    if says and taken is not None and moved > ROUGH * abs(taken[0]):
+        share = moved / abs(taken[0])
+        warnings.warn(
+            f"The cost of the rule has not settled: it moved by {share:.1%} "
+            "as its last steps were halved, and may be as far out. A life "
+            "read off its records ends at certain ages alone, which steps of "
+            "a rule for any day may fall either side of: allow replacement "
+            "at the opportunities only (any_day=False), or give a life "
+            "fitted to a distribution.",
+            stacklevel=outside_level(),
+        )
     return taken, last
 
 
@@ -869,9 +1027,11 @@ def cost_to(
     replacement at its price, worth ``exp(-exponent(t))`` of it at time
     ``t`` (all of it, by default)."""
 
+    kept: dict = {}
+    worth = exponent or _undiscounted
     charged, last = _halved(
         lambda level: _Equations(
-            part, rule, failure, end, False, level, exponent or _undiscounted
+            part, rule, failure, end, False, level, worth, kept
         ),
         lambda equations: equations.to_the_end(age),
     )
@@ -919,9 +1079,10 @@ def over_many_lives(
     sooner, so that the last of them are over by the end."""
     sooner = start * LAST_ONES
     first, last = start - sooner, end - sooner
+    kept: dict = {}
     charged, equations = _halved(
         lambda level: _Equations(
-            part, rule, failure, end, False, level, _undiscounted
+            part, rule, failure, end, False, level, _undiscounted, kept
         ),
         lambda equations: equations.of_those_put_in(first, last),
     )
@@ -1012,8 +1173,9 @@ def _repeating(part, rule, failure, cycle, rate):
     def worth(t):
         return rate * np.asarray(t)
 
+    kept: dict = {}
     return lambda level: _Equations(
-        part, rule, failure, cycle, True, level, worth
+        part, rule, failure, cycle, True, level, worth, kept
     )
 
 
@@ -1045,6 +1207,7 @@ def best_rule(
             _repeating(part, rule, failure, cycle, rate),
             _Equations.for_ever if rate > 0.0 else _Equations.a_unit_of_time,
             NEAR,
+            says=False,
         )
         return charged[0], equations
 
