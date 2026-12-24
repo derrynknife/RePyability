@@ -74,10 +74,12 @@ def just_after(times):
 def on_dates(times: np.ndarray, dates: np.ndarray) -> np.ndarray:
     """``times`` as the values there are read: one a rounding before one of
     ``dates`` is at it, once what happens then has. Any other is as it is,
-    to its last digit."""
+    to its last digit. (A date worked out in two ways may be two of
+    ``dates``, a few last bits apart: what happens then has at the later.)"""
     dates = np.append(np.sort(dates), np.inf)
     after = dates[np.searchsorted(dates, times, side="left")]
-    return np.where(after <= times * (1.0 + _SHORT), after, times)
+    again = np.searchsorted(dates, after * (1.0 + _SHORT), side="right") - 1
+    return np.where(after <= times * (1.0 + _SHORT), dates[again], times)
 
 
 def running(steps: np.ndarray) -> np.ndarray:

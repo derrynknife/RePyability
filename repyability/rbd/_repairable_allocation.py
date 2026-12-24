@@ -289,14 +289,7 @@ def allocate_redundancy(
     # long-run values average over, and each component's own cost.
     _in_step.warn(rbd, [node for node, more in copied.items() if more])
     times, weights = _long_run._long_run_grid(rbd)
-    up = {
-        node: np.atleast_1d(np.asarray(a, dtype=float))
-        for node, a in _long_run._availabilities_at(rbd, times).items()
-    }
-    down = {
-        node: np.atleast_1d(np.asarray(u, dtype=float))
-        for node, u in _long_run._unavailabilities_at(rbd, times).items()
-    }
+    up, down = _long_run._states_at(rbd, times)
     copy_cost = {}
     for node in rbd.components:
         rate = _costs._node_cost_rate(

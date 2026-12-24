@@ -268,9 +268,7 @@ class LevelModel:
         self.node = node
         self.life = life
         check_models(life, repair, duration, level, interval, node)
-        self.g = _Grid(
-            life, repair, duration, interval, node, life_checked=False
-        )
+        self.g = _Grid(life, repair, duration, interval, node)
         self.levels = _levels(life, float(level), self.g, node)
         self._cycle: Optional[BlockCycle] = None
 

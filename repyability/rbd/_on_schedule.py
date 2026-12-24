@@ -63,8 +63,9 @@ _RESOLVED = 8
 #: What follows from late starts is worked out at first ever closer to where
 #: it bends, each time by so much, so many times.
 _CLOSER = 0.25 ** np.arange(1, 25)
-#: The times at once that what follows from late starts is worked out at.
-_AT_ONCE = 1024
+#: The times at once that what follows from late starts is worked out at: few
+#: enough for what is worked out to stay where the processor has it at hand.
+_AT_ONCE = 32
 
 
 def _cubic_over(c: Any, u: np.ndarray, times: int) -> np.ndarray:
@@ -180,6 +181,15 @@ class Tables:
         return (self.last, none) if times == 0 else (self.total, self.last)
 
 
+def _with_its_rate(value: Any) -> Any:
+    """``value`` (scipy's ``PPoly``) and the rate at which it changes, as one
+    of two columns: a time's piece is then looked for once."""
+    from scipy.interpolate import PPoly
+
+    rate = np.append(np.zeros((1, value.c.shape[1])), value.derivative().c, 0)
+    return PPoly(np.stack([value.c, rate], axis=2), value.x)
+
+
 class Late:
     """What follows from starts that are late by a time that varies, as
     ``table``, one function, has it from each. Of each of ``laws``, one after
@@ -193,7 +203,8 @@ class Late:
     def __init__(self, table: Tables, laws: list):
         self.table = table
         value = table.alone()
-        self._of = value.antiderivative(), value, value.derivative()
+        self._of = _with_its_rate(value)
+        self._integral = _with_its_rate(value.antiderivative())
         each = [self._weighed(law) for law in laws]
         #: Where each last changes, where it may jump (as the first starts),
         #: and that and where it bends most, around the mean start.
@@ -257,11 +268,11 @@ class Late:
         for start in range(0, len(y), _AT_ONCE):
             at = slice(start, start + _AT_ONCE)
             for late, weights, of in (
-                (self._edges, self._density, self._of[:2]),
-                (self._once, self._chance, self._of[1:]),
+                (self._edges, self._density, self._integral),
+                (self._once, self._chance, self._of),
             ):
                 since, weight = y[at, None] - late[k[at]], weights[k[at]]
-                value, rate = (weight * each(since) for each in of)
+                value, rate = weight * np.moveaxis(of(since), 2, 0)
                 out[0, at] += value.sum(axis=1)
                 out[1, at] += rate.sum(axis=1)
                 out[2, at] += np.abs(value).sum(axis=1)

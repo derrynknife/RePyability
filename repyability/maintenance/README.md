@@ -681,10 +681,19 @@ from now to the end of each quarter, as Reliafy would turn them.)
     stretch (the first from the part's age), and their distribution is the
     stretches' convolved. The times need not be evenly apart:
     `replace_at=` takes them (the schedule README's UC-105).
-  - **Precision.** The step is halved until each chance, by Richardson's
-    step from two grids, changes by no more than 1e-4 of itself (of 1e-11,
-    for one below it); the largest change, plus the mass the counts leave
-    out, is reported as `precision`.
+  - **Precision.** The first step goes a few times into the shortest time
+    that a chance turns on: of a year, a part replaced 364 days old leaves
+    a day and a quarter, in which all the failures come of those that have
+    one planned replacement in it too. It is then halved until each chance,
+    by Richardson's step from two grids, changes by no more than 1e-4 of
+    itself (of 1e-11, for one below it); the largest change, plus what the
+    chances lack of 1, is reported as `precision`. A chance that the finest
+    grid leaves unsure (its last change is more than 0.1% of itself) is
+    warned of: the likeliest such, and how far off it may be. (From a first
+    step longer than that short time, two grids in a row agreed on next to
+    nothing: a gamma life of shape 0.7 and mean 1,000 h, replaced 100 h
+    old, over 1,200.1 h, had 12 replacements and two failures 12% off, and
+    four 40%, with no warning.)
   - **Simulated** (`method="simulate"`, seeded): the part's cycles drawn
     from its life, each count's share of the simulations.
 - **As built** (the bearing, 224 days old, the next shut in 21 days):

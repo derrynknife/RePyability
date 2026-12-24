@@ -23,14 +23,19 @@ planned replacements (the first from the part's age), each from run to
 failure, and its distribution their convolution. The times need not be even
 (``ReplacementsAt``: a service's dates on the part's clock).
 
-**The grid.** Its step is sized from the lives (``_STEPS_PER_SPREAD`` steps
-per interquartile range of the life new and of the part's life left, at
-least ``_MIN_STEPS`` over the span; never in absolute time) and halved. The
-error of a chance falls as the square of the step, or for the first moments of
-a life whose density has no bound at 0 nearly so: each chance is taken from
-two grids by Richardson's step, until two such differ by no more than
-``CLOSE`` of it. ``precision`` is the largest difference of a chance between
-those two, plus the mass the counts leave out.
+**The grid.** Its first step is sized from the lives (``_STEPS_PER_SPREAD``
+steps per interquartile range of the life new and of the part's life left, at
+least ``_MIN_STEPS`` over the span; never in absolute time), and has some
+chances to follow that turn on a short time: of a year, a part replaced 364
+days old leaves a day and a quarter, in which all the failures come of those
+that have one planned replacement in it too. The first step goes a few times
+into the shortest such time (``_IN_SHORTEST``, ``Cycles.shortest``), and is
+then halved. The error of a chance falls as the square of the step: each
+chance is taken from two grids by Richardson's step, until two such differ by
+no more than ``CLOSE`` of it (``in_the_limit``). Where the finest grid there
+is (``_MAX_STEPS``) leaves some chance unsure, the call says so (``TOLD``).
+``precision`` is the largest difference of a chance between the last two,
+plus what the chances lack of 1 or have too much.
 
 **A calendar policy** (a ``CalendarPolicy``: at each opportunity, replace
 the part if it is at least that time's threshold age) prices its planned
@@ -52,6 +57,7 @@ each probability's share of the simulations.
 """
 
 import math
+import warnings
 from collections import Counter
 from dataclasses import dataclass
 from functools import partial
@@ -77,24 +83,29 @@ from repyability.maintenance._dead_on_arrival import (
 )
 from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
-from repyability.maintenance._two_grids import extrapolated
-from repyability.maintenance._window_cycles import (
-    CLOSE,
-    SMALL,
-    Cycles,
-    planned_before,
-)
+from repyability.maintenance._window_cycles import Cycles, planned_before
 from repyability.rbd._model_utils import reached, require_told
 from repyability.rbd._sampling import lives_left, stream_sampler
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
 from repyability.utils import checks
+from repyability.utils.wrappers import outside_level
 
-#: Grid steps per interquartile range of a life, at least over the span,
-#: and at most, on the first grid and on the last.
+#: Grid steps per interquartile range of a life, at least over the span and
+#: in the shortest time that a chance turns on; and the most, on the first grid
+#: and on the last.
 _STEPS_PER_SPREAD = 100
 _MIN_STEPS = 500
+_IN_SHORTEST = 4
 _FIRST_STEPS, _MAX_STEPS = 2**14, 2**18
+#: The grid is halved until the last step changes a chance by no more than
+#: this share of itself, or of ``SMALL``.
+CLOSE = 1e-4
+SMALL = 1e-11
+#: A chance the last step changes by more than this share of itself, or of
+#: ``LEAST``, on the finest grid there is, is unsure: the call warns.
+TOLD = 1e-3
+LEAST = 1e-12
 #: Chances that together are below this are left out.
 _TAIL = 1e-13
 #: The most of the policy's intervals the grid is as long as.
@@ -553,6 +564,31 @@ class _Blocks(NamedTuple):
         first = self.times[:1] if self.times.size else [span]
         return min(float(np.max([*first, *self.gaps])), span)
 
+    def stretches(self, edges, age: float, i: int, j: int) -> "_Stretches":
+        """Those from the ``i``-th of ``edges`` to the ``j``-th, of a part
+        ``age`` old now."""
+        start, end = float(edges[i]), float(edges[j])
+        before = int(self.before[i])
+        these = slice(before, int(self.before[j]))
+        inside = self.times[these]
+        lengths = np.minimum(self.gaps[these], end - inside)
+        put_in = 0.0
+        if before:
+            age, put_in = 0.0, float(self.times[before - 1])
+        out = float(inside[0]) if len(inside) else end
+        return _Stretches(age, start - put_in, out - put_in, lengths)
+
+
+class _Stretches(NamedTuple):
+    """A window cut at block replacement's planned replacements: the part in
+    at its start is ``age`` old at 0, and in from ``start`` to ``end`` in it;
+    each one after, put in new, is in for one of ``lengths``."""
+
+    age: float
+    start: float
+    end: float
+    lengths: np.ndarray
+
 
 def planned_times(plan: _Plan, span: float) -> np.ndarray:
     """When, before ``span`` from now, the policy can replace many parts at
@@ -574,41 +610,26 @@ def planned_times(plan: _Plan, span: float) -> np.ndarray:
     return _Blocks.of(plan._replace(since=since), window).times
 
 
-def _block_window(
-    cycles: Cycles, blocks: _Blocks, edges, age: float, i: int, j: int, step
-):
-    """``P[i, j]`` from the ``i``-th of ``edges`` to the ``j``-th under
-    block replacement: the planned replacements fall at fixed times, so
-    their number is known, and the failures are the sum of each stretch's,
-    run to failure (the first from the part in service at the start, ``age``
-    old now, the others from new)."""
-    start, end = float(edges[i]), float(edges[j])
-    before = int(blocks.before[i])
-    these = slice(before, int(blocks.before[j]))
-    inside = blocks.times[these]
-    if before:
-        age, start = 0.0, start - float(blocks.times[before - 1])
-        end -= float(blocks.times[before - 1])
-        inside = inside - float(blocks.times[before - 1])
-    pmf = _failures(
-        cycles, age, start, float(inside[0]) if len(inside) else end, step
-    )
+def _block_window(cycles: Cycles, cut: _Stretches, h: float) -> np.ndarray:
+    """``P[i, j]`` in a window under block replacement, on the grid of step
+    ``h``: the planned replacements fall at fixed times, so their number is
+    known, and the failures are the sum of each stretch's, run to failure."""
+    pmf = _failures(cycles, cut.age, cut.start, cut.end, h)
     # The stretches of one length are alike: worked out once.
-    lengths = np.minimum(blocks.gaps[these], end - inside)
-    for length, alike in Counter(lengths.tolist()).items():
-        each = _failures(cycles, 0.0, 0.0, length, step)
+    for length, alike in Counter(cut.lengths.tolist()).items():
+        each = _failures(cycles, 0.0, 0.0, length, h)
         pmf = np.convolve(pmf, _power(each, alike))
-    P = np.zeros((len(pmf), len(inside) + 1))
-    P[:, len(inside)] = pmf
+    P = np.zeros((len(pmf), len(cut.lengths) + 1))
+    P[:, len(cut.lengths)] = pmf
     return P
 
 
-def _failures(cycles: Cycles, age, start, end, step) -> np.ndarray:
+def _failures(cycles: Cycles, age, start, end, h: float) -> np.ndarray:
     """The chance of each number of failures in ``[start, end)`` of a part
     of ``age`` run to failure."""
     if end <= start:
         return np.ones(1)
-    return cycles.counts(age, start, end, step)[:, 0]
+    return cycles.counts(age, start, end, h)[:, 0]
 
 
 def _power(pmf: np.ndarray, k: int) -> np.ndarray:
@@ -924,22 +945,20 @@ class _ByKind(NamedTuple):
 class _Counted(NamedTuple):
     """A window's counts, worked out: ``P[i, j]`` the chance of ``i``
     failures and ``j`` planned replacements, the same from grids twice as
-    coarse, any chance dropped on the way and, for a calendar policy, the
-    counts by kind."""
+    coarse, any chance dropped on the way, for a calendar policy the counts
+    by kind and, where the finest grid there is leaves some chance unsure
+    (``TOLD``), the likeliest such and the share of it that it may be off
+    by."""
 
     P: np.ndarray
     coarse: np.ndarray
     dropped: float = 0.0
     by_kind: Optional[_ByKind] = None
+    unsure: Optional[Tuple[float, float]] = None
 
     def on_both_grids(self) -> np.ndarray:
         """``P`` and ``coarse``, stacked, each as large as the larger."""
-        tables = (self.P, self.coarse)
-        rows, columns = np.max([P.shape for P in tables], axis=0)
-        out = np.zeros((2, rows, columns))
-        for into, P in zip(out, tables):
-            into[: P.shape[0], : P.shape[1]] = P
-        return out
+        return _padded(self.P, self.coarse)
 
     def expected_by_kind(self) -> Dict[str, float]:
         """The expected number of planned replacements of each kind, under
@@ -955,10 +974,82 @@ class _Counted(NamedTuple):
     @property
     def precision(self) -> float:
         """The largest change of a probability from the coarser grid, plus
-        the chance left out."""
+        what the chances lack of 1, or have too much, and any left out."""
         fine, coarse = self.on_both_grids()
-        missing = max(0.0, 1.0 - float(self.P.sum())) + self.dropped
+        missing = abs(1.0 - float(self.P.sum())) + self.dropped
         return float(np.abs(fine - coarse).max()) + missing
+
+
+def in_the_limit(
+    tables: Callable[[int], List[np.ndarray]],
+    finest: Callable[[int], bool],
+    powers: Tuple[float, ...] = (2.0,),
+) -> List[_Counted]:
+    """The tables of chances that ``tables(m)`` works out on a grid halved
+    ``m`` times, as its step goes to 0.
+
+    From each grid and the one before it, Richardson's step takes off an
+    error that falls as the step to each of ``powers``, one after another.
+    The grid is halved until two tables found so agree on every chance, to
+    ``CLOSE`` of it or of ``SMALL``, or until ``finest(m)`` says that the
+    next would be too fine. (They are compared as they are: where a grid is
+    too coarse for a chance the step can overshoot 0, and two such, cut
+    there, would seem to agree.)"""
+    m = 0
+    last: List[List[np.ndarray]] = []
+    while True:
+        new = [tables(m)]
+        for power, coarse in zip(powers, last):
+            pairs = [_padded(f, c) for f, c in zip(new[-1], coarse)]
+            new.append([f + (f - c) / (2.0**power - 1.0) for f, c in pairs])
+        if last:
+            pairs = [_padded(f, c) for f, c in zip(new[-1], last[-1])]
+            settled = len(last) > len(powers) and all(
+                (abs(f - c) <= CLOSE * np.maximum(f, SMALL)).all()
+                for f, c in pairs
+            )
+            if settled or finest(m):
+                return [_found(f, c) for f, c in pairs]
+        m, last = m + 1, new
+
+
+def _padded(P: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """Two tables of chances, stacked, each as large as the larger."""
+    out = np.zeros((2, *np.maximum(P.shape, other.shape)))
+    for into, table in zip(out, (P, other)):
+        into[: table.shape[0], : table.shape[1]] = table
+    return out
+
+
+def _found(P: np.ndarray, last: np.ndarray) -> _Counted:
+    """The chances ``P``, and those before them, with what is unsure of
+    them. One below 0, by no more than the two are apart, is next to none,
+    and 0 is nearer it."""
+    apart = np.abs(P - last)
+    far = apart > TOLD * np.maximum(P, LEAST)
+    unsure = None
+    if far.any():
+        size = np.maximum(np.maximum(np.abs(P), np.abs(last)), LEAST)
+        at = np.argmax(np.where(far, size, 0.0))
+        unsure = float(size.flat[at]), float((apart / size).flat[at])
+    P, last = np.maximum(P, 0.0), np.maximum(last, 0.0)
+    return _Counted(P, last, unsure=unsure)
+
+
+def _warn_unsure(unsure: List[Tuple[float, float, float, float]]) -> None:
+    """Says, once, how sure the chances in windows are that the finest grid
+    leaves unsure: each the likeliest such, the share of it that it may be
+    off by, and the window's start and end."""
+    chance, share, start, end = max(unsure)
+    others = f" (and in {len(unsure) - 1} more)" if unsure[1:] else ""
+    warnings.warn(
+        f"Not every chance of a number of failures between {start:g} and "
+        f"{end:g}{others} is sure to {TOLD:.1%} of itself, on the finest "
+        f"grid there is: the likeliest that is not, {chance:.2g}, may be "
+        f"{share:.1%} off. Those that are likelier are sure. Ask for a "
+        "shorter window, or for method='simulate' and its standard errors.",
+        stacklevel=outside_level(),
+    )
 
 
 def _all_failed(
@@ -1021,29 +1112,25 @@ class _Counter:
             return self._by_calendar(
                 float(self.edges[i]), float(self.edges[j])
             )
-        # From each two grids, Richardson's step; until two such agree.
-        step, best = self.step, None
-        coarse = self._on(2.0 * step, i, j)
-        while True:
-            fine = self._on(step, i, j)
-            both = _Counted(fine, coarse).on_both_grids()
-            last, best = best, np.maximum(extrapolated(*both), 0.0)
-            if last is not None:
-                found = _Counted(best, last)
-                new, old = found.on_both_grids()
-                close = np.abs(new - old) <= CLOSE * np.maximum(new, SMALL)
-                if close.all() or 2.0 * self.length > _MAX_STEPS * step:
-                    return found
-            step, coarse = 0.5 * step, fine
-
-    def _on(self, step: float, i: int, j: int) -> np.ndarray:
-        """The counts in the window on a grid of ``step``."""
-        age, edges = self.plan.age, self.edges
+        age = self.plan.age
+        start, end = float(self.edges[i]), float(self.edges[j])
+        runs, times = [(age, start, end)], [age, start, end]
+        on = partial(self.cycles.counts, *runs[0])
         if self.plan.policy == BLOCK:
-            return _block_window(
-                self.cycles, self.blocks, edges, age, i, j, step
-            )
-        return self.cycles.counts(age, float(edges[i]), float(edges[j]), step)
+            cut = self.blocks.stretches(self.edges, age, i, j)
+            on, times = partial(_block_window, self.cycles, cut), []
+            runs = [(0.0, 0.0, length) for length in cut.lengths]
+            runs += [(cut.age, cut.start, cut.end)]
+        h = self.cycles.step(2.0 * self.step, times)
+        least = min(self.cycles.shortest(*run) for run in runs)
+        # (With room for the three grids that a chance takes to settle.)
+        while _IN_SHORTEST * h > least and 8 * self.length <= _MAX_STEPS * h:
+            h *= 0.5
+        (found,) = in_the_limit(
+            lambda m: [on(0.5**m * h)],
+            lambda m: 2.0 ** (m + 1) * self.length > _MAX_STEPS * h,
+        )
+        return found
 
     def _by_calendar(self, start: float, end: float) -> _Counted:
         """Under a calendar policy: on grids of half the policy's step and
@@ -1081,13 +1168,18 @@ def counted(
     dead = dead_share(part.reliability)
     new = [plan.age == 0.0 for plan in plans]
     in_place = getattr(plans[0].at, "in_place", False)
-    for (i, _), each in zip(
+    unsure = []
+    for (i, j), each in zip(
         windows(range(len(edges)), whole), _counted(part, plans, edges, whole)
     ):
+        window = float(edges[i]), float(edges[j])
+        unsure += [(*c.unsure, *window) for c in each if c.unsure]
         yield [
             _all_failed(c, one and i == 0, dead, in_place)
             for c, one in zip(each, new)
         ]
+    if unsure:
+        _warn_unsure(unsure)
 
 
 def _counted(

@@ -1751,3 +1751,32 @@ def test_a_group_s_capacity_at_a_date_is_the_one_just_after_it(unit):
             np.testing.assert_allclose(
                 rbd.point_capacity(dates + at * hour).mean, carried, atol=1e-6
             )
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"replace_at": [71.71667999917653 * n for n in range(1, 41)]},
+        # (Of a time that varies: the date is in its curve twice, summed in
+        # two ways, a rounding apart at the 23rd.)
+        {"policy": "block", "interval": 71.71667999917653},
+    ],
+)
+def test_a_value_just_before_a_date_is_the_one_just_after(task):
+    # Off line on each date, for more than a moment: a time a rounding before
+    # one is at it, asked alone or with a later one. A little sooner is not.
+    task["duration"] = surv.Exponential.from_params([1.7])
+    unit = {
+        "reliability": W([200.0, 3.0]),
+        "repairability": surv.Gamma.from_params([2.0, 0.15]),
+        "preventive": task,
+    }
+    rbd = arrange("in series", unit)
+    for n in (1, 10, 23):
+        date = n * 71.71667999917653
+        for by in (0.0, 2e-16, 4e-16):
+            t = date * (1.0 - by)
+            for asked in ([t], [t, 2.0 * date]):
+                down = rbd.point_unavailability(np.array(asked))[0]
+                assert down == pytest.approx(1.0, abs=1e-9)
+        assert rbd.point_unavailability(date * (1.0 - 1e-9)) < 0.9

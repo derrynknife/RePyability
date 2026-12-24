@@ -14,6 +14,7 @@ import math
 import signal
 from collections import Counter
 from dataclasses import dataclass, fields, replace
+from datetime import date, timedelta
 from typing import Dict
 
 import numpy as np
@@ -24,12 +25,18 @@ from repyability import NodeState, Timeline, ValueSchedule, value_plan
 from repyability.maintenance import (
     AgePolicy,
     BlockPolicy,
+    ImperfectRepair,
     Inspection,
     OnRule,
     Prices,
     UnitPlan,
 )
-from repyability.schedule import CalendarContext, UsageForecast
+from repyability.schedule import (
+    CalendarContext,
+    Recurrence,
+    Task,
+    UsageForecast,
+)
 from repyability.tests.accuracy.by_rule import a_rule
 from repyability.tests.accuracy.calendar import (
     YEAR,
@@ -1317,3 +1324,115 @@ def a_plan_asked_for_in_writing(rng):
                 size=None if run else size,
                 standard_error=of_runs if run else None,
             )
+
+
+@drawn("closed form: a Poisson process's mean, and a life known by its log")
+def a_service_and_a_fit_asked_for_in_writing(rng):
+    """Two questions more, each asked and answered as a JSON document: what a
+    service that takes off part of a unit's age is worth, and how sure what
+    the unit's failures cost is, its life fitted to so many of them."""
+
+    def sent(analysis: str, plan: UnitPlan, inputs: dict) -> dict:
+        request = {
+            "schema": 1,
+            "analysis": analysis,
+            "diagram": plan.to_dict(),
+            "inputs": inputs,
+        }
+        said = value_plan(json.loads(json.dumps(request)))
+        return json.loads(json.dumps(said))["result"]
+
+    price, visit = an_amount(rng), an_amount(rng)
+    days, every = int(rng.integers(200, 2000)), int(rng.integers(20, 200))
+    scale, shape = float(rng.uniform(50, 1000)), float(rng.uniform(1, 5))
+    start = date(2027, 1, 4)
+    first = int(rng.integers(1, every + 1))
+    kept, age = float(rng.uniform(0, 0.9)), float(rng.uniform(0, 500))
+    # It is repaired as it was, in no time: its failures are those of its
+    # hazard, at the age that each service leaves.
+    ends = np.r_[np.arange(first, days, every), days]
+    fails, old = 0.0, age
+    for span in np.diff(ends, prepend=0):
+        fails += ((old + span) / scale) ** shape - (old / scale) ** shape
+        old = kept * (old + span)
+    alone = ((age + days) / scale) ** shape - (age / scale) ** shape
+    visits = visit * (ends.size - 1)
+    anchor = (start + timedelta(first)).isoformat()
+    task = Task(
+        "service", every=Recurrence.every(every, "days", anchor), cost=visit
+    )
+    unit = UnitPlan(
+        surv.Weibull.from_params([scale, shape]),
+        "instant",
+        imperfect_repair=ImperfectRepair(q=1),
+        prices=Prices(repair=price),
+    )
+    serviced = functools.cache(
+        lambda: sent(
+            "task_value",
+            unit,
+            {
+                "task": task.to_dict(),
+                "usage": {
+                    "start": start.isoformat(),
+                    "end": (start + timedelta(days)).isoformat(),
+                },
+                "effect": {
+                    "kind": "restoration",
+                    "model": "kijima2",
+                    "q": kept,
+                },
+                "unit": "days",
+                "age": age,
+            },
+        )["total"]
+    )
+    for name, right in {
+        "failures_with": fails,
+        "failures_without": alone,
+        "with_task": price * fails + visits,
+        "without_task": price * alone,
+        "value": price * (alone - fails) - visits,
+    }.items():
+        yield Answer(
+            f"value_plan task_value, {name}",
+            functools.partial(lambda name: serviced()[name], name),
+            right,
+            size=price * (alone + fails) + visits if name == "value" else None,
+        )
+
+    # A rate fitted to ``seen`` failures is known by its log, to one over the
+    # root of their number, and what its failures cost goes with it.
+    seen, draws = int(rng.integers(5, 200)), 1000
+    lives = rng.exponential(scale, seen)
+    rate = float(10 ** rng.uniform(-2, 0.5)) / days
+    whole = price * -math.expm1(-rate * days) / rate
+    plan = UnitPlan(
+        surv.Exponential.fit(lives), "instant", prices=Prices(repair=price)
+    )
+    how_sure = functools.cache(
+        lambda: sent(
+            "expected_npv_uncertainty",
+            plan,
+            {
+                "horizon": float(days),
+                "discount_rate": rate,
+                "n_draws": draws,
+                "seed": int(seen),
+            },
+        )
+    )
+    said = "value_plan expected_npv_uncertainty, "
+    likely = -whole / lives.mean()
+    yield Answer(said + "nominal", lambda: how_sure()["nominal"], likely)
+    for share in (0.1, 0.5, 0.9):
+        dearest = likely * math.exp(stats.norm.isf(share) / math.sqrt(seen))
+        yield Answer(
+            f"{said}share of the draws below",
+            functools.partial(
+                lambda level: np.mean(np.array(how_sure()["samples"]) < level),
+                dearest,
+            ),
+            share,
+            standard_error=math.sqrt(share * (1 - share) / draws),
+        )

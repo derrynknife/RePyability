@@ -110,9 +110,9 @@ class Plan:
 
     @property
     def ends(self) -> float:
-        """When the plan ends, a hair before the step it does: a date that
-        falls then is past it, whichever way its own time is rounded."""
-        return self.until * self.step * (1.0 - 1e-9)
+        """When the plan ends: a rounding before the step it does, on it or
+        after it, by which step. A date that falls then is past it."""
+        return self.until * self.step * (1.0 + (self.until % 3 - 1) * 4e-16)
 
     def happens(self, stories, t: int, name: str, what: str, more) -> float:
         """It happens to a unit; what that cost, at the plan's price if it

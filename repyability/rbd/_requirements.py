@@ -20,8 +20,8 @@ from repyability.rbd import (
     _shutdowns,
 )
 from repyability.rbd._block_replacement import (
-    _check_life,
     _Duration,
+    live_units,
 )
 from repyability.rbd._common import (
     MOST_INTERVALS,
@@ -932,8 +932,8 @@ def _require_block_models(rbd, node) -> None:
             node,
         )
         return
-    _check_life(component.reliability, node, schedule.interval)
-    _Duration(component.time_to_replace, "repair", node)
+    repair = component.time_to_replace
+    live_units(component.reliability, repair, node, schedule.interval)
     _Duration(schedule.duration, "replacement", node)
 
 

@@ -344,7 +344,8 @@ def counted_serviced(
         steps,
         0,
         renewals,
-        whole,
+        windows(range(edges.size), whole),
+        part.reliability,
         f"{number} services and {edges.size - 1} windows",
     )
 
