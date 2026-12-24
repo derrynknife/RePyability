@@ -63,6 +63,7 @@ from typing import Callable, Literal, Optional, Tuple
 import numpy as np
 
 from repyability.rbd._common import _cdf_from, _cdf_values
+from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
@@ -403,7 +404,7 @@ def _hidden(
     def survival(times) -> np.ndarray:
         return _survival_at(model, times)
 
-    if not survival(np.array([age]))[0] > 0.0:
+    if not reached(survival(np.array([age]))):
         raise ValueError(
             f"The device has no chance of reaching age={age:g}: give "
             "the age of a working device."

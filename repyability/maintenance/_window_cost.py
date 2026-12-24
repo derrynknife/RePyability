@@ -121,6 +121,7 @@ from repyability.maintenance._dead_on_arrival import (
 )
 from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
+from repyability.rbd._model_utils import reached
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
 from repyability.utils import checks
@@ -475,7 +476,7 @@ class _Life:
         self.sf = partial(_survival_at, working(part.reliability))
         self.age = age
         self.base = float(np.ravel(self.sf(age))[0])
-        if not self.base > 0.0:
+        if not reached(self.base):
             raise ValueError(
                 f"The life gives no chance of a part working at age {age:g}."
             )

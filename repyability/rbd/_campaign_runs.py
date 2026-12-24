@@ -24,7 +24,7 @@ from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd._campaign_play import Place
 from repyability.rbd._mission_results import wilson_band
 from repyability.rbd._mission_settings import _inverse, fails_from
-from repyability.rbd._model_utils import MODEL_ERRORS, TOLD_TO
+from repyability.rbd._model_utils import MODEL_ERRORS, reached
 
 #: An estimate with its interval's ends.
 Estimate = Tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -97,7 +97,7 @@ def life_left(model: Any, age: float, u: np.ndarray) -> np.ndarray:
     R(age)``, which past what a float tells of that is where it has spent
     ``-log(u)`` more of its cumulative hazard."""
     alive = float(np.ravel(model.sf(age))[0]) if age > 0.0 else 1.0
-    if alive < math.exp(-TOLD_TO):
+    if not reached(alive):
         return fails_from(model, age, -np.log(u)) - age
     with np.errstate(all="ignore"):
         fails_at = _age_at(model, u * alive)

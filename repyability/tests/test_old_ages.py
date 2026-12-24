@@ -16,13 +16,16 @@ from repyability import (
     MissionPhase,
     MissionProgramme,
     NodeState,
+    NonRepairable,
     NonRepairableRBD,
     PerfectReliability,
     PhasedMission,
     RegressionNode,
+    RepairableRBD,
     RepeatedNode,
     StandbyModel,
 )
+from repyability.maintenance import InspectionRounds, failure_finding_window
 
 WEARS = surv.Weibull.from_params([1.0, 12.0])
 CONSTANT = surv.Exponential.from_params([1.0])
@@ -164,6 +167,21 @@ def test_a_block_put_on_a_life_that_has_ended_fails_as_the_phase_begins():
     assert abs(drawn["out"] - out) < 5 * math.sqrt(out * (1 - out) / 2000)
 
 
+def test_a_block_whose_life_ended_while_guaranteed_fails_once_it_is_not():
+    """It ages while it is guaranteed: past the end of its life it is spared
+    until the phase is over, whatever model it goes on with."""
+    other = BlockSetting(model=surv.Exponential.from_params([0.5]))
+    mission = held(
+        one(surv.Uniform.from_params([0.0, 10.0])),
+        12.0,
+        1.0,
+        blocks={"x": other},
+    )
+    for how in ({}, {"method": "simulate", "mc_samples": 100, "seed": 1}):
+        phases = mission.phase_failure_probabilities(**how)
+        assert phases["held"] == 0.0 and phases["used"] == 1.0
+
+
 @pytest.fixture(scope="module")
 def fitted():
     """A fitted proportional-hazards Weibull, and its hazard at 0.4."""
@@ -214,6 +232,16 @@ def test_a_campaign_of_old_units(life, age, used, hazard):
     )
 
 
+def test_a_campaign_s_unit_past_the_end_of_its_life_fails_at_once():
+    ends = one(surv.Uniform.from_params([0.0, 10.0]))
+    leg = Leg("l", PhasedMission([("fly", 1.0, ends)]))
+    campaign = Campaign([leg], {"old": {"x": 12.0}, "new": {}})
+    for how in ({}, {"method": "simulate", "mc_samples": 4000, "seed": 1}):
+        done = campaign.completion(**how).campaign
+        assert done["old"] == 0.0
+        assert done["new"] == pytest.approx(0.9, abs=5 * 0.3 / 4000**0.5)
+
+
 @pytest.mark.parametrize("age", [20.0, 70.0, 76.0, 2000.0])
 def test_a_campaign_of_a_mixture_s_old_units_simulated(age):
     """A mixture has no inverse survival function: its units' lives were
@@ -235,6 +263,7 @@ COMPOSITES = [
     (StandbyModel([CONSTANT, CONSTANT]), 800.0),
     (RepeatedNode(WEARS, 2, "parallel"), 1.8),
     (one(WEARS), 1.8),
+    (one(WEARS), 1.7345),  # (its reliability a float of one digit)
 ]
 
 
@@ -257,9 +286,89 @@ def test_what_is_left_of_a_life_known_by_its_reliability_is_refused(life, age):
         one(life), [MissionPhase("held", age, blocks={"x": "guaranteed"})]
     )
     assert never_used.reliability() == 1.0
-    long_gone = PhasedMission(
-        [("long", age, one(life)), ("on", 0.1, one(life))]
-    )
-    assert long_gone.unreliability() == 1.0
+    for how in ("working", "guaranteed"):
+        long_gone = PhasedMission.from_diagram(
+            one(life),
+            [
+                MissionPhase("long", 2 * age),
+                MissionPhase("then", age, blocks={"x": how}),
+                MissionPhase("on", 0.1),
+            ],
+        )
+        assert long_gone.unreliability() == 1.0
     failed = {"m": {"x": NodeState(age=age, alive=False)}}
     assert Campaign([Leg("l", fly)], failed).completion().campaign["m"] == 0.0
+
+
+def priced():
+    return NonRepairable(CONSTANT, planned_cost=1.0, unplanned_cost=5.0)
+
+
+def repaired(**task):
+    unit = {
+        "reliability": CONSTANT,
+        "repairability": surv.Exponential.from_params([10.0]),
+        **task,
+    }
+    return RepairableRBD([("s", "x"), ("x", "t")], {"x": unit})
+
+
+def under_test(age):
+    state = {"x": NodeState(age=age, since_scheduled=0.0)}
+    unit = repaired(inspection={"interval": 0.3})
+    return unit.point_unavailability([0.1, 0.4], state=state)
+
+
+def first_failure(age):
+    state = {"x": NodeState(age=age)}
+    return repaired().first_failure_sf([0.1, 0.4], state=state)
+
+
+#: What takes the values of a unit from its age over its chance of getting
+#: there, and what each says where that cannot be told.
+PART, UNIT = "chance of a part working", "chance of a unit working"
+ASKED = {
+    "failures": (
+        UNIT,
+        lambda age: priced().failures(0.4, age=age).probability,
+    ),
+    "costs over a window": (
+        PART,
+        lambda age: priced().cost_distribution(0.4, age=age).mean,
+    ),
+    "rounds of inspection": (
+        "chance of reaching age",
+        lambda age: priced()
+        .cost_distribution(
+            0.4, age=age, rounds=InspectionRounds((0.1, 0.3), pf_interval=0.05)
+        )
+        .mean,
+    ),
+    "a task put off": (
+        UNIT,
+        lambda age: priced()
+        .delay_effect(age, 0.1, 0.3)
+        .added_failure_probability,
+    ),
+    "failures found by tests": (
+        "chance of reaching age",
+        lambda age: failure_finding_window(
+            NonRepairable(CONSTANT), [0.2], 0.4, age=age
+        ).mean_unavailability,
+    ),
+    "a tested unit": ("cannot be up at age", under_test),
+    "a first failure": ("cannot be up at age", first_failure),
+}
+
+
+@pytest.mark.parametrize("name", ASKED)
+def test_an_age_that_none_reaches_is_refused_before_a_value_goes_wrong(name):
+    """A unit of a constant rate has no memory: from any age its values are
+    the same. Its chance of getting to 741 of its mean lives has lost its
+    digits, and from there the values were off by a third or nan, until they
+    were refused from 746 on."""
+    said, ask = ASKED[name]
+    np.testing.assert_allclose(ask(700.0), ask(10.0), rtol=1e-9)
+    for age in (741.0, 800.0):
+        with pytest.raises(ValueError, match=said):
+            ask(age)

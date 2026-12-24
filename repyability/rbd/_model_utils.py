@@ -485,6 +485,14 @@ def from_age(
     return np.where(ended, 0.0, works), np.where(ended, 1.0, fails)
 
 
+def reached(survival) -> bool:
+    """Whether any of a life's units get to an age that they have the chance
+    ``survival`` of getting to, as far as a float can tell (``TOLD_TO``):
+    below the smallest that it holds in full the digits go one by one, and
+    with them what is worked out over that chance."""
+    return bool(np.ravel(survival)[0] >= np.finfo(float).tiny)
+
+
 def require_told(model, first: float, age: float, who: str) -> None:
     """Refuse to take a unit of the life ``model`` (``who`` names it) from
     the age ``first`` to ``age`` working, if what is left of it there cannot
