@@ -430,6 +430,13 @@ def compared(unit: _Unit, t: np.ndarray, step: float):
     def events():
         return rbd.expected_events(t, state=state)
 
+    def told(field: str, on: np.ndarray) -> np.ndarray:
+        found = getattr(events(), field)
+        if found is None:
+            # (The warning that it is came with the first field asked for.)
+            raise NotImplementedError(f"{field} is left out, with a warning")
+        return found["a"][on]
+
     for field, name in (
         ("node_downtime", "downtime"),
         ("node_planned_downtime", "planned downtime"),
@@ -439,7 +446,7 @@ def compared(unit: _Unit, t: np.ndarray, step: float):
         value, seen = right[name]
         yield Answer(
             f"RepairableRBD.expected_events {field}",
-            lambda f=field, on=seen: getattr(events(), f)["a"][on],
+            lambda f=field, on=seen: told(f, on),
             value[seen],
         )
 

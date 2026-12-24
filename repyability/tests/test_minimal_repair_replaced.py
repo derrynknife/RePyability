@@ -381,3 +381,39 @@ def test_an_interval_as_long_as_was_looked_at_warns():
     assert plan.cost_rate == pytest.approx(
         1000.0 / plan.intervals["a"] + 5.0 * 1e-3, rel=1e-9
     )
+
+
+def test_the_best_age_to_replace_a_unit_whose_failures_quicken():
+    # Its cost by hand at each age of a fine grid: the second failure
+    # replaces it. At the long ages first looked at, more failures are
+    # expected than a float can hold.
+    spec = dict(repair_cost=1.0, replace_cost=10.0, replace_after=2)
+    plan = {"interval": 400.0, "duration": "instant", "cost": 5.0}
+    unit = one(COX, preventive=plan, **spec)
+    ages = np.linspace(1.0, 900.0, 200_001)
+    h = 0.2 * np.expm1(0.005 * ages)
+    fewer = gammaincc(2, h)
+    up = integrate.cumulative_trapezoid(fewer, ages, initial=0.0) + 1.0
+    failures = h * np.exp(-h) + 2.0 * (1.0 - fewer)
+    cost = failures + 10.0 * (1.0 - fewer) + 5.0 * fewer
+    rate = cost / (up + MTTR * failures)
+    best = unit.optimal_replacement_intervals()
+    assert best.cost_rate == pytest.approx(rate.min(), rel=1e-5)
+    assert best.intervals["a"] == pytest.approx(ages[rate.argmin()], rel=2e-3)
+
+
+def test_a_search_over_ages_stops_where_no_shorter_one_can_be_best(
+    monkeypatch,
+):
+    # It looked as far as intervals of 1e-12 hours, at a cost each.
+    asked, cycle = [], _minimal_cycle.cycle
+    monkeypatch.setattr(
+        _minimal_cycle,
+        "cycle",
+        lambda *given: asked.append(given[2]) or cycle(*given),
+    )
+    plan = {"interval": 400.0, "duration": "instant", "cost": 5.0}
+    one(
+        COX, preventive=plan, replace_after=2, repair_cost=1.0
+    ).optimal_replacement_intervals()
+    assert min(asked) > 1.0 and len(asked) < 80

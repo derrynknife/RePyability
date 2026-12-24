@@ -90,12 +90,14 @@ def cycle(
     n: Optional[int],
     age: float,
     power: Optional[Tuple[float, float]] = None,
+    due: Optional[Callable[[], float]] = None,
 ) -> Cycle:
     """The replacement cycle (see the module's notes) of a unit whose
     failures by the operating age ``t`` number ``hazard(t)`` on average,
     replaced at its ``n``-th failure (None: never) or at the operating
     age ``age`` (``inf``: never), one of them finite; ``power`` the power
-    law ``hazard`` is, if it is one (``power_law``). Raises
+    law ``hazard`` is, if it is one (``power_law``), and ``due()`` its
+    ``time_at`` ``n``, where that is known. Raises
     ``NotImplementedError`` if the cycle may never end: with no age, a
     ``hazard`` that levels off below ``n`` failures in expectation (a
     falling intensity)."""
@@ -107,7 +109,7 @@ def cycle(
     h = float(hazard(age)) if finite else math.inf
     replaced = 1.0 if not finite else float(gammainc(n, h))
     maintained = 0.0 if not finite else float(gammaincc(n, h))
-    if finite:
+    if math.isfinite(h):
         failures = h * _upper(n - 1, h) + n * replaced
     else:
         failures = float(n)
@@ -119,11 +121,12 @@ def cycle(
             return Cycle(nth, failures, 1.0, 0.0, "exact")
         up = age * maintained + nth * float(gammainc(n + 1.0 / beta, h))
         return Cycle(min(up, age), failures, replaced, maintained, "exact")
-    up = _integral(hazard, n, age)
+    middle = time_at(hazard, float(n)) if due is None else due()
+    up = _integral(hazard, n, age, middle)
     return Cycle(up, failures, replaced, maintained, "numerical")
 
 
-def _time_at(hazard: Callable[[float], float], level: float) -> float:
+def time_at(hazard: Callable[[float], float], level: float) -> float:
     """The age at which ``hazard`` reaches ``level``, or ``inf`` if it
     never does (it levels off below it)."""
     from ._point_availability import _inverted
@@ -136,18 +139,19 @@ def _time_at(hazard: Callable[[float], float], level: float) -> float:
     return float(_inverted(short, np.array([-level]))[0])
 
 
-def _integral(hazard: Callable[[float], float], n: int, age: float) -> float:
+def _integral(
+    hazard: Callable[[float], float], n: int, age: float, middle: float
+) -> float:
     """``integral from 0 to age of Q(n, hazard(t)) dt`` (``age`` may be
     ``inf``), by adaptive quadrature on pieces that double in length from
-    an eighth of the age at which ``hazard`` reaches ``n`` (where ``Q``
-    falls through one half), up to ``age``; with no age, until a piece
-    adds less than ``_TAIL`` of the total."""
+    an eighth of ``middle``, the age at which ``hazard`` reaches ``n``
+    (where ``Q`` falls through one half), up to ``age``; with no age, until
+    a piece adds less than ``_TAIL`` of the total."""
 
     def survival(t: float) -> float:
         with np.errstate(all="ignore"):
             return float(gammaincc(n, float(hazard(t))))
 
-    middle = _time_at(hazard, float(n))
     if not math.isfinite(middle):
         if not math.isfinite(age):
             # Fewer than n failures expected ever: T_n may be infinite.

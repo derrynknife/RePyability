@@ -27,7 +27,8 @@ from scipy.stats import binom
 from ._block_replacement import _values
 from ._dependent_lifetimes import InTurnSurvival, TabulatedLife, _cdf
 from ._mean_lifetime import model_breaks
-from ._tabulated import Tabulated, dead_apart, never_ends, tabulated_life
+from ._model_utils import dead_apart
+from ._tabulated import Tabulated, never_ends, tabulated_life
 
 #: How close the answers at two steps must come for the finer to be kept: it
 #: is many times closer still, as the error falls with the sixth power of the

@@ -21,6 +21,7 @@ from repyability import (
     PhasedMission,
     RegressionNode,
 )
+from repyability.rbd._model_utils import from_age
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 F = surv.FixedEventProbability.from_params
@@ -133,6 +134,29 @@ def test_guaranteed_exponential_in_series():
         },
         rel=1e-12,
     )
+
+
+@pytest.mark.parametrize("extras", [{}, {"lfp_p": 0.9}, {"hr": 2.0}])
+def test_a_small_chance_beside_a_large_share_dead_on_arrival(extras):
+    # One known to have worked as it was put in is of the live units, whose
+    # chance of failing later is some 1e-16: a quarter of all are not live.
+    a, b = W([1e7, 3.0], f0=0.25, **extras), E([1e-10])
+    mission = PhasedMission.from_diagram(
+        NonRepairableRBD(SERIES, {"a": a, "b": b}),
+        [P("one", 30.0, blocks={"a": "guaranteed"}), P("two", 20.0)],
+    )
+    live = (extras.get("lfp_p", 1.0) - 0.25) / 0.75
+    fails = live * extras.get("hr", 1.0) * (50.0**3 - 30.0**3) / 1e21
+    other = -math.expm1(-50.0 * 1e-10)
+    gained = mission.improvement_potential()["a"]
+    assert gained == pytest.approx(fails * (1.0 - other), rel=1e-3, abs=0.0)
+    critical = mission.criticality_importance()["a"]
+    assert critical == pytest.approx(
+        fails * (1.0 - other) / other, rel=1e-3, abs=0.0
+    )
+    left = from_age(a, 30.0, np.array([31.0, 50.0]))[1]
+    right = fails * np.array([(31.0**3 - 30.0**3) / (50.0**3 - 30.0**3), 1.0])
+    assert left == pytest.approx(right, rel=1e-9, abs=0.0)
 
 
 def test_guaranteed_weibull_ages_through_the_phase():

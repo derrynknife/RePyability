@@ -150,6 +150,12 @@ class LifeCurve:
     def grids(self) -> list:
         return []
 
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The times of its ``jumps`` in ``[start, stop]``: its quantiles,
+        where it only bends, may lie next to a time asked for."""
+        at = np.array([time for time, _ in self.jumps], dtype=float)
+        return at[(at >= start) & (at <= stop)]
+
 
 class Structured(RepairableRBD):
     """A ``RepairableRBD`` of the events (in series, as drawn), evaluated
