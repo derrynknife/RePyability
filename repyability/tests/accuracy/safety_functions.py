@@ -1323,13 +1323,15 @@ def a_channel_repaired_after_its_test(rng):
     """One channel of any life, a part of which may come after an offset, be
     dead on arrival or never fail, whose failure a test finds and whose
     repair then takes a set time or one of any spread: of up to the whole
-    mean life, and so of many tests, or a moment."""
+    mean life, and so of several tests, or a moment."""
     life = a_life(rng)
     every = life.mean * within(rng, "planned interval, in mean lives")
     # (A long tail against a short interval is refused, after a while.)
     if life.lasts(100 * every) - life.never > 0.05:
         every *= 10
     share = within(rng, "mean repair or task, as a share of the mean life")
+    # (One that spreads over many tests takes minutes.)
+    share = min(share, 3 * every / life.mean)
     if rng.random() < 0.3:
         takes, chance = np.array([life.mean * share]), np.ones(1)
         repair = surv.ExactEventTime.from_params(float(takes[0]))
