@@ -34,7 +34,6 @@ decisions in continuous time.
 import math
 import warnings
 from dataclasses import dataclass, field
-from fractions import Fraction
 from typing import Any, ClassVar, Dict, Optional, cast
 
 import numpy as np
@@ -43,7 +42,7 @@ from repyability.maintenance._calendar import (
     ANYTIME,
     NUMBERED,
     Calendar,
-    _fraction,
+    _common_divisor,
     _Grid,
 )
 from repyability.maintenance._life import (
@@ -79,6 +78,10 @@ MAX_CYCLE = 20_000
 SETTLE_GAPS = 2
 SETTLE_SPANS = 3
 
+#: The mean lives a given rule is followed for, over a cycle too long to go
+#: round: a part's own cost is then a small share.
+LIVES = 1_000.0
+
 METHODS = ("auto", "dp", "integration", "sampling")
 TAILS = ("repeat", "anytime")
 
@@ -107,20 +110,6 @@ class _Ages:
         self.size = size
 
 
-def _common_divisor(values) -> Optional[float]:
-    """The largest step every one of ``values`` (read as fractions, 0
-    left out) is a whole number of; None with none."""
-    fractions = [_fraction(abs(v)) for v in values if v != 0.0]
-    if not fractions:
-        return None
-    return float(
-        Fraction(
-            math.gcd(*(f.numerator for f in fractions)),
-            math.lcm(*(f.denominator for f in fractions)),
-        )
-    )
-
-
 def _default_step(calendar: Calendar, mean: float) -> float:
     """About ``mean / STEPS_PER_LIFE``, but a whole fraction of the
     largest step every period (and the period a plan of given dates
@@ -130,7 +119,6 @@ def _default_step(calendar: Calendar, mean: float) -> float:
     when each is laid at the grid time nearest it (``_Grid``, which
     warns). An offset of a few hours on a period of days is what dates
     turned into model time give, and must not cost the period."""
-    base = mean / STEPS_PER_LIFE
     periods = [o.period for o in calendar.opportunities if o.periodic]
     if not calendar.periodic:
         periods.append(calendar._repeat())
@@ -138,6 +126,13 @@ def _default_step(calendar: Calendar, mean: float) -> float:
     others += [
         d for o in calendar.opportunities if not o.periodic for d in o.dates
     ]
+    return _step_on(periods, others, mean)
+
+
+def _step_on(periods, others, mean: float) -> float:
+    """The step for ``periods``, and the ``others`` where it need not be
+    far finer for them (see ``_default_step``)."""
+    base = mean / STEPS_PER_LIFE
     for common in (
         _common_divisor(periods + others),
         _common_divisor(periods),
@@ -1299,9 +1294,7 @@ def calendar_policy_cost(
             return rate * npv
         return long_run_cost(part, priced, failure, cycle).cost
     settle = SETTLE_SPANS * _span(part)
-    end = 2.0 * settle + SETTLE_GAPS * max(
-        o.period for o in calendar.opportunities if o.periodic
-    )
+    end = settle + LIVES * _mean(part, _survival(part))
     priced = given_rule(calendar, anytime, rule, start, start + end, repeat)
     window = over_a_window(part, priced, failure, settle, end)
     return window.cost / (end - settle)

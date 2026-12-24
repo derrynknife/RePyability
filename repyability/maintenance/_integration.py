@@ -29,7 +29,6 @@ is repeated past its last date. The threshold at an opportunity is where
 """
 
 import math
-from fractions import Fraction
 from typing import Dict
 
 import numpy as np
@@ -37,7 +36,6 @@ import numpy as np
 from repyability.maintenance._calendar import (
     ANYTIME,
     _common_multiple,
-    _fraction,
 )
 from repyability.maintenance._life import (
     FAR,
@@ -95,18 +93,18 @@ def _cycle(calendar, repeat) -> tuple:
     periods = [o.period for o in calendar.opportunities if o.periodic]
     if repeat is not None:
         periods.append(repeat)
-    length = float(_common_multiple(periods))
+    length = _common_multiple(periods)
     times, prices, kinds = [], [], []
     for k, o in enumerate(calendar.opportunities):
         if o.periodic:
-            count = Fraction(_fraction(length)) / _fraction(o.period)
+            count = round(length / o.period)
             if count > MAX_OPPORTUNITIES:
                 raise NotImplementedError(
                     "method='integration' needs a cycle of at most "
                     f"{MAX_OPPORTUNITIES} opportunities; this one has more: "
                     "use method='dp' or 'sampling'."
                 )
-            local = o.offset % o.period + np.arange(int(count)) * o.period
+            local = o.offset % o.period + np.arange(count) * o.period
         else:
             dates = np.asarray(o.dates, float) % repeat
             copies = int(round(length / repeat))
