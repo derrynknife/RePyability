@@ -1,0 +1,131 @@
+"""Units replaced at an age whose replacement is put off, some of them dead on
+arrival or guaranteed for a time, or that are upgraded: cases that were far
+off, against the units put in at each step of a lattice
+(``accuracy.on_a_lattice``); and the lattice against closed forms."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from repyability.tests.accuracy.lives import exponential, weibull
+from repyability.tests.accuracy.on_a_lattice import Kept, Time, compared
+
+EIGHT = Time(life=exponential(8.0))
+
+
+@pytest.mark.parametrize("dead", [0.0, 0.2])
+def test_the_lattice_of_exponential_times(dead):
+    """Never replaced: a chain of two states. Of those put in, a share is dead
+    on arrival, so a repair ends as often as one puts in a live one."""
+    unit = Kept(exponential(300.0, dead=dead), 5000.0, EIGHT, Time())
+    t = np.array([1.0, 5, 50, 200, 800])
+    fails, back = 1 / 300, (1 - dead) / 8
+    long_run = fails / (fails + back)
+    fades = np.exp(-(fails + back) * t)
+    down, settled = unit.values(t, 1.0)["down"]
+    assert settled.all()
+    right = long_run + (dead - long_run) * fades
+    np.testing.assert_allclose(down, right, rtol=1e-6)
+
+
+def test_the_lattice_of_a_unit_that_never_fails():
+    """A guaranteed life, replaced every 100 h for 8 h."""
+    unit = Kept(weibull(1.0, 2.0, offset=1e6), 100.0, EIGHT, Time(8.0))
+    t = np.array([99.0, 100, 107, 108, 207, 208, 216, 324])
+    values = unit.values(t, 1.0)
+    np.testing.assert_allclose(
+        values["down"][0], [0, 1, 1, 0, 0, 1, 0, 0], atol=1e-9
+    )
+    np.testing.assert_allclose(
+        values["preventive"][0], [0, 0, 1, 1, 1, 1, 2, 3], atol=1e-9
+    )
+
+
+#: A unit of a mean life of about 900 h, replaced at 200 h.
+UNIT = Kept(weibull(1000.0, 2.0), 200.0, EIGHT, Time(4.0))
+WORN = weibull(300.0, 6.0)
+
+CASES = {
+    # Those put in once the first has failed come to their age on time,
+    # however late its own replacement is put off to ...
+    "put off": replace(UNIT, start=("up", 10.0, 380.0)),
+    "put off for long": replace(UNIT, start=("up", 10.0, 800.0)),
+    "put off, in no time": replace(
+        UNIT, start=("up", 10.0, 800.0), takes=Time()
+    ),
+    # ... and however sure it is to fail before (these were never replaced).
+    "put off past its life": replace(
+        UNIT, life=WORN, start=("up", 190.0, 900.0)
+    ),
+    "put off past its life, some dead": replace(
+        UNIT, life=replace(WORN, dead=1e-4), start=("up", 190.0, 900.0)
+    ),
+    # Those dead on arrival at 0 were not counted.
+    "guaranteed, some dead, repaired in no time": replace(
+        UNIT,
+        life=weibull(800.0, 2.0, offset=150.0, dead=0.1),
+        repair=Time(),
+    ),
+    # A repair and an age that are both on the grid's points.
+    "a fixed repair, soon due": replace(
+        UNIT, repair=Time(1.75), start=("up", 162.0, 38.0)
+    ),
+}
+
+
+@pytest.mark.parametrize("unit", CASES.values(), ids=CASES)
+def test_a_replacement_put_off(unit):
+    t = np.array([1.75, 30, 180, 203, 230, 399, 410, 640, 790, 830, 1000])
+    for answer in compared(unit, t, 0.25):
+        assert not answer.check().missed, answer.check()
+
+
+def test_the_replacements_of_a_unit_put_off_past_its_life():
+    """By hand: a unit 200 h old that all but surely fails by 400 h, though
+    its replacement is put off to 900 h; those after it hardly ever fail, and
+    are replaced each 200 h: more than three by 1,100 h."""
+    unit = replace(UNIT, life=weibull(300.0, 12.0), start=("up", 200.0, 900.0))
+    state = unit.state
+    assert state is not None
+    events = unit.diagram().expected_events(1100.0, state=state)
+    assert events.node_preventive["a"] > 3.0
+
+
+UPGRADED = replace(UNIT, upgrade=(338.0, weibull(1500.0, 3.8)))
+BACK = {
+    "at any time": UPGRADED,
+    "as its first replacement ends": replace(
+        UPGRADED, upgrade=(204.0, UPGRADED.life)
+    ),
+    "as the repair it is in ends": replace(
+        UPGRADED,
+        repair=Time(100.0),
+        start=("repair", 40.0),
+        upgrade=(60.0, UPGRADED.life),
+    ),
+    "as the replacement it is in ends": replace(
+        UPGRADED,
+        takes=Time(30.0),
+        start=("replacement", 10.0),
+        upgrade=(20.0, UPGRADED.life),
+    ),
+    "soon after a repair of a known time": replace(
+        UPGRADED,
+        life=weibull(1000.0, 3.0, dead=0.4),
+        repair=Time(6.0),
+        takes=Time(6.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("unit", BACK.values(), ids=BACK)
+def test_the_instants_after_an_upgrade(unit):
+    """The unit up is replaced, and is back, and comes to its age, and is
+    back from that, at times that are known. One back at the instant of the
+    upgrade itself was down as it fell due, and is not replaced again."""
+    when, takes = unit.upgrade[0], unit.takes.fixed
+    t = np.cumsum([when, takes, unit.at, takes, unit.at])
+    t = np.unique(np.concatenate([t, t + 1.0, t - 1.0]))
+    for answer in compared(unit, t[t > 0], 0.5):
+        assert not answer.check().missed, answer.check()

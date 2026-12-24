@@ -3025,7 +3025,22 @@ def _upgraded_curve(
         at,
         own[1] if own is not None and not own[0] else None,
     )
+    # Those whose repair or replacement is over at ``at`` itself were still
+    # down as the upgrade fell due: back, new, and not replaced.
+    known = None if start is None else _back_after(rbd, node, start)
+    in_repair, in_task = (
+        _over_at(head, key, model, at)
+        + float(own is not None and own[0] is planned and known == at)
+        for key, model, planned in (
+            ("failures", rbd.components[node].time_to_replace, False),
+            ("planned", duration, True),
+        )
+    )
+    repairing = max(repairing - in_repair, 0.0)
+    over = in_repair + in_task
     parts = []
+    if over > 0.0:
+        parts.append((over, _unit_curve(after, node, rest, counts=True)))
     if repair is not None and repairing > 0.0:
         sf, splits = repair
         parts.append(
@@ -3042,7 +3057,7 @@ def _upgraded_curve(
         )
     else:
         repairing = 0.0
-    replaced = 1.0 - repairing
+    replaced = 1.0 - repairing - over
     if duration is None:
         # Replaced in no time: new at ``at``.
         parts.append((replaced, _unit_curve(after, node, rest, counts=True)))
@@ -3058,29 +3073,36 @@ def _upgraded_curve(
             at,
             own[1] if own is not None and own[0] else None,
         )
-        splits = point_knots(duration)
-        if going is None:
-            maintained = 0.0
+        # (Apart, so that those just replaced are back, and at their age
+        # again, when they are known to be. What rounding leaves is none.)
+        if going is not None and maintained > 1e-15:
+            parts.append(
+                (
+                    maintained,
+                    _unit_curve(
+                        after,
+                        node,
+                        rest,
+                        counts=True,
+                        first=First(
+                            down_sf=going[0],
+                            down_splits=going[1],
+                            maintenance=True,
+                        ),
+                    ),
+                )
+            )
         else:
-            splits = np.union1d(splits, going[1])
-
-        def left(s, going=going, maintained=maintained):
-            out = up * _sf_values(duration.sf, s)
-            if maintained > 0.0:
-                out = out + maintained * going[0](s)  # type: ignore
-            return out / (up + maintained)
-
+            maintained = 0.0
         parts.append(
             (
-                replaced,
+                replaced - maintained,
                 _unit_curve(
                     after,
                     node,
                     rest,
                     counts=True,
-                    first=First(
-                        down_sf=left, down_splits=splits, maintenance=True
-                    ),
+                    start=NodeState(alive=False, maintenance=True),
                 ),
             )
         )
@@ -3285,6 +3307,19 @@ def _own_down(rbd, node, start: NodeState):
 #: The cells a down period's start is counted in, back from the time at
 #: which what is left of it is worked out (see ``_ongoing``).
 _ONGOING_CELLS = 2000
+
+
+def _over_at(head, key: str, model, at: float) -> float:
+    """The chance that a down period of a unit's curve ``head`` that starts
+    at an exact time, at an event ``key`` (see ``_ongoing``), and always
+    lasts the same time by ``model``, is over at ``at`` itself."""
+    fixed = None if model is None else _fixed_length(model)
+    if not fixed:
+        return 0.0
+    atoms = head.atoms(at)
+    weights = getattr(atoms, "failure" if key == "failures" else "planned")
+    ends = np.abs(atoms.times + fixed - at) <= ROUNDED * at
+    return float(weights[ends].sum())
 
 
 def _ongoing(head, key: str, model, at: float, own=None):

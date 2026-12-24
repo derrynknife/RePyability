@@ -1,0 +1,383 @@
+"""Units replaced at an age whose times are of any kind, on a lattice.
+
+Every fixed time (the age, a repair that always takes as long, when the first
+replacement is due) and every time asked about is a whole number of steps. A
+time that varies is put on the steps: what of it falls between two goes to
+both, so that its mean is kept. The units put in at each step are then the
+sum of those put in before, each by the chance that its turn is over, and
+are found at once by a Fourier transform. The step is halved three times, and
+the answers taken on to where the steps are leading.
+
+``test_on_a_lattice.py`` holds it to closed forms.
+"""
+
+import functools
+from dataclasses import dataclass, replace
+from typing import Any, Callable, Dict, Optional, Tuple
+
+import numpy as np
+import surpyval as surv
+from scipy.fft import irfft, next_fast_len, rfft
+
+from repyability import NodeState, RepairableRBD
+from repyability.tests.accuracy.lives import Life, weibull
+from repyability.tests.accuracy.standard import Answer, drawn
+
+HOW = "the units put in at each step of a lattice, ever finer (on_a_lattice)"
+_X, _W = np.polynomial.legendre.leggauss(6)
+#: What is worked out: down just after each time; and before it, the time
+#: down, that in planned replacements, the failures and the replacements.
+VALUES = ("down", "downtime", "planned downtime", "failures", "preventive")
+
+
+def _transformed(n: int) -> tuple:
+    """A transform of ``n`` terms and its inverse, each term weighed ever
+    less, so that what wraps around is next to none."""
+    size, less = next_fast_len(2 * n, True), np.exp(-12.0 / n * np.arange(n))
+    return (
+        lambda a: rfft(a * less, size),
+        lambda a: irfft(a, size)[:n] / less,
+    )
+
+
+def _times(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The sums of ``a[i] b[j]`` over each ``i + j``."""
+    there, back = _transformed(len(a))
+    return back(there(a) * there(b))
+
+
+def _put_in(first: np.ndarray, turn: np.ndarray) -> np.ndarray:
+    """All those put in: the ``first``, and one as each ``turn`` is over."""
+    there, back = _transformed(len(first))
+    return back(there(first) / (1.0 - there(turn)))
+
+
+def _means(f: Callable, n: int, h: float) -> np.ndarray:
+    """The mean of ``f`` over each of ``n`` steps."""
+    at = h * (np.arange(n)[:, None] + (1.0 + _X) / 2.0)
+    return f(at) @ (_W / 2.0)
+
+
+@dataclass(frozen=True)
+class Time:
+    """How long a repair or a replacement takes: always ``fixed``, or a time
+    that varies as ``life`` does. ``since`` is how much of it is over."""
+
+    fixed: float = 0.0
+    life: Optional[Life] = None
+    since: float = 0.0
+
+    def model(self) -> Any:
+        """What RePyability is given."""
+        if self.life is not None:
+            return self.life.model()
+        if not self.fixed:
+            return "instant"
+        return surv.ExactEventTime.from_params([self.fixed])
+
+    def over(self, t) -> np.ndarray:
+        """The chance that it is over by ``t`` from now."""
+        assert self.life is not None
+        gone = self.life.failed(self.since)
+        return (self.life.failed(t + self.since) - gone) / (1.0 - gone)
+
+    def on(self, n: int, h: float) -> Tuple[np.ndarray, ...]:
+        """The chance that it is over at each step, that it is not yet, and
+        how much of it there has been by then, on average."""
+        t = h * np.arange(n + 1)
+        if self.life is None:
+            left = self.fixed - self.since
+            ends = np.arange(n) == round(left / h)
+            return (
+                ends * 1.0,
+                (t[:n] < left - h / 2) * 1.0,
+                np.minimum(t[:n], left),
+            )
+        by, mean = self.over(t), _means(self.over, n, h)
+        ends = np.append(by[0] + mean[0], np.diff(mean))
+        lasted = np.append(0.0, np.cumsum(h * (1.0 - mean)))
+        return ends - by[0] * (np.arange(n) == 0), 1.0 - by[:n], lasted[:n]
+
+
+@dataclass(frozen=True)
+class Kept:
+    """A unit of ``life`` replaced at the age ``at``, in a time ``takes``, and
+    repaired in ``repair``. ``start`` is None if it is new at 0, or
+    ``("up", its age, when its replacement is due)``, or ``(kind, how long it
+    has been down)``, ``kind`` ``"repair"`` or ``"replacement"``. From
+    ``upgrade``, ``(when, the life)``, units have another life, and the one
+    up then is replaced."""
+
+    life: Life
+    at: float
+    repair: Time
+    takes: Time
+    start: Optional[tuple] = None
+    upgrade: Optional[Tuple[float, Life]] = None
+
+    def diagram(self) -> RepairableRBD:
+        spec: Dict[str, Any] = {
+            "reliability": self.life.model(),
+            "repairability": self.repair.model(),
+            "preventive": {
+                "interval": self.at,
+                "duration": self.takes.model(),
+            },
+        }
+        if self.upgrade:
+            when, life = self.upgrade
+            spec["upgrade"] = {"at": when, "reliability": life.model()}
+        return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+
+    @property
+    def state(self) -> Optional[dict]:
+        if self.start is None:
+            return None
+        kind, since = self.start[:2]
+        if kind != "up":
+            down = NodeState(
+                alive=False, down_for=since, maintenance=kind != "repair"
+            )
+            return {"a": down}
+        due = self.start[2]
+        moved = due != self.at - since
+        return {"a": NodeState(age=since, due_in=due if moved else None)}
+
+    def values(self, t: np.ndarray, step: float) -> Dict[str, tuple]:
+        """``VALUES`` at each time ``t``, and which have settled: the last two
+        steps lead to the same, and it is more than the transform's rounding.
+        """
+        found = []
+        for h in step / 2.0 ** np.arange(4):
+            at = np.round(t / h).astype(int)
+            found.append(_Lattice(self, h, int(at.max()) + 2).values[:, at])
+        once = [2.0 * b - a for a, b in zip(found, found[1:])]
+        before, last = [(4.0 * b - a) / 3.0 for a, b in zip(once, once[1:])]
+        settled = np.abs(last - before) <= 1e-4 * np.abs(last)
+        settled &= last > 1e-6
+        return dict(zip(VALUES, zip(last, settled)))
+
+
+class _Lattice:
+    """A ``Kept`` unit on ``n`` steps of ``h``."""
+
+    def __init__(self, unit: Kept, h: float, n: int):
+        self.h, self.n = h, n
+        self.repair, self.takes = unit.repair.on(n, h), unit.takes.on(n, h)
+        self.fixed = unit.repair.fixed if unit.repair.life is None else None
+        first = np.eye(1, n)[0]
+        begun = np.zeros((5, n))
+        ends, due = np.zeros((2, n)), unit.at
+        life, start = unit.life, unit.start
+        if start and start[0] == "up":
+            _, age, due = start
+            gone = life.failed(age) if age else 0.0
+
+            def by(t):
+                return (life.failed(age + t) - gone) / (1.0 - gone)
+
+            ends, begun = self.ends(by, due)
+            first = self.over(ends)
+        elif start:
+            time = unit.repair if start[0] == "repair" else unit.takes
+            first, down, lasted = replace(time, since=start[1]).on(n, h)
+            planned = lasted * (start[0] != "repair")
+            begun = np.array([down, lasted, planned, 0 * down, 0 * down])
+        late = np.arange(n) * h
+        new = _put_in(first, self.over(self.ends(life.failed, unit.at)[0]))
+        if unit.upgrade is None:
+            self.values = begun + self.follows(new, life, unit.at)
+            return
+        when, better = unit.upgrade
+        before = late < when - h / 2
+        old = new * before
+        of_old, _ = self.ends(life.failed, unit.at)
+        ends = ends + np.array([_times(old, each) for each in of_old])
+        ends = ends * before
+        after = self.told(ends)
+        if start and start[0] != "up":
+            after = after + begun
+        now = (np.arange(n) == round(when / h)) * 1.0
+        # (One back at the time itself was still down as it fell due.)
+        just_before = round(when / h)
+        back = self.over(ends) + (first if start and start[0] != "up" else 0)
+        up = 1.0 - after[0, just_before] - back[just_before]
+        swapped = np.array([0 * now, up * now])
+        after = after + self.told(swapped)
+        first = back * ~before + self.over(swapped)
+        new = _put_in(first, self.over(self.ends(better.failed, unit.at)[0]))
+        whole = begun + self.follows(old, life, unit.at)
+        self.values = np.where(before, whole, after)
+        self.values = self.values + self.follows(new, better, unit.at)
+
+    def ends(self, by: Callable, due: float) -> tuple:
+        """When a unit that has failed ``by`` each age, and is replaced at
+        ``due``, fails and is replaced; and the ``VALUES`` that follow."""
+        n, h = self.n, self.h
+        stop = min(round(due / h), n)
+        t = h * np.arange(n + 1)
+        failed, mean = by(t), _means(by, n, h)
+        dead, sooner = float(failed[0]), np.arange(n) < stop
+        fails, rest = np.zeros((2, n + 1))
+        fails[1:] += (failed[1:] - mean) * sooner
+        fails[:-1] += (mean - failed[:-1]) * sooner
+        fails[0] += dead
+        left = 1.0 - failed[stop]
+        if stop < n:
+            rest[stop] = left
+        ends = np.array([fails[:-1], rest[:-1]])
+        # Those that fail within a step, at the mean of its two ends.
+        each = np.diff(failed) * sooner
+        until = np.minimum(np.arange(n), stop)
+        _, down, lasted = self.repair
+        repairs = []
+        for since in (down, lasted):
+            found = _times(each, since)
+            found = found - each * since[0] + np.append(0.0, found[:-1])
+            repairs.append(0.5 * found + dead * since)
+        if self.fixed is not None:
+            back = np.arange(n) - round(self.fixed / h)
+            backs = np.where(back < 0, 0.0, failed[np.minimum(back, stop)])
+            repairs[0] = failed[until] - backs
+        _, down, lasted = self.takes
+        planned = [
+            left * np.append(np.zeros(stop), x)[:n] for x in (down, lasted)
+        ]
+        before = failed[until] * (np.arange(n) > 0)
+        return ends, np.array(
+            [
+                repairs[0] + planned[0],
+                repairs[1] + planned[1],
+                planned[1],
+                before,
+                left * (np.arange(n) > stop),
+            ]
+        )
+
+    def over(self, ends: np.ndarray) -> np.ndarray:
+        """When the repairs and replacements that start at ``ends`` are."""
+        return _times(ends[0], self.repair[0]) + _times(ends[1], self.takes[0])
+
+    def told(self, ends: np.ndarray) -> np.ndarray:
+        """The ``VALUES`` of the failures and replacements at ``ends``."""
+        fails, rest = ends
+        planned = _times(rest, self.takes[2])
+        counts = np.cumsum(ends, axis=1) - ends
+        return np.array(
+            [
+                _times(fails, self.repair[1]) + _times(rest, self.takes[1]),
+                _times(fails, self.repair[2]) + planned,
+                planned,
+                *counts,
+            ]
+        )
+
+    def follows(self, new: np.ndarray, life: Life, at: float) -> np.ndarray:
+        """The ``VALUES`` of the units put in, ``new`` of them at each step."""
+        _, values = self.ends(life.failed, at)
+        return np.array([_times(new, each) for each in values])
+
+
+def compared(unit: Kept, t: np.ndarray, step: float):
+    """What a diagram of the ``unit`` says of the times ``t``, beside it on
+    the lattice where that has settled."""
+    right, rbd, state = unit.values(t, step), unit.diagram(), unit.state
+    value, seen = right["down"]
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(t, state=state)[seen],
+        value[seen],
+    )
+
+    @functools.cache
+    def events():
+        return rbd.expected_events(t, state=state)
+
+    for field, name in (
+        ("node_downtime", "downtime"),
+        ("node_planned_downtime", "planned downtime"),
+        ("node_failures", "failures"),
+        ("node_preventive", "preventive"),
+    ):
+        value, seen = right[name]
+        yield Answer(
+            f"RepairableRBD.expected_events {field}",
+            lambda f=field, on=seen: getattr(events(), f)["a"][on],
+            value[seen],
+        )
+
+
+def a_time(rng, mean: int) -> Time:
+    """A repair or replacement time of about ``mean``, a whole number."""
+    kind = rng.choice(["none", "fixed", "steady", "wears", "lognormal"])
+    if kind == "none":
+        return Time()
+    if kind == "fixed":
+        return Time(float(mean))
+    if kind == "lognormal":
+        spread = float(rng.uniform(0.2, 1.0))
+        first = float(np.log(mean) - spread**2 / 2)
+        return Time(life=Life(((1.0, "lognormal", first, spread),)))
+    shape = 1.0 if kind == "steady" else float(rng.uniform(1.3, 5))
+    return Time(life=weibull(float(mean), shape))
+
+
+def a_unit(rng) -> Kept:
+    """A unit of a mean life of about 1,000 h, some dead on arrival, some
+    guaranteed for a time, of a repair and a replacement of any kind."""
+    dead = float(rng.choice([0.0, 1e-4, 0.02, 0.4]))
+    offset = float(rng.choice([0, 0, rng.integers(50, 500)]))
+    shape = float(rng.uniform(1.0, 5.0))
+    life = weibull(1000.0, shape, offset=offset, dead=dead)
+    at = float(rng.integers(100, 1200))
+    repair = a_time(rng, int(rng.choice([4, 20, rng.integers(5, 400)])))
+    return Kept(life, at, repair, a_time(rng, int(rng.integers(4, 60))))
+
+
+@drawn(HOW)
+def with_a_replacement_moved(rng):
+    """A unit new, or up at an age and its replacement due as any other's, or
+    sooner, or put off past the age (which those put in once it has failed
+    are not): some may be dead on arrival, or guaranteed for a time."""
+    unit = a_unit(rng)
+    if rng.random() < 0.8:
+        age = float(rng.integers(1, int(unit.at)))
+        moved = float(rng.integers(1, int(3 * unit.at)))
+        due = moved if rng.random() < 0.8 else unit.at - age
+        unit = replace(unit, start=("up", age, due))
+    until = unit.start[2] if unit.start else unit.at
+    end = int(max(2.5 * unit.at, until + 0.5 * unit.at))
+    t = np.append(rng.integers(1, end, 12), [until, end])
+    yield from compared(unit, np.unique(t).astype(float), 1.0)
+
+
+@drawn(HOW)
+def upgraded_at_an_instant(rng):
+    """A unit upgraded at a time, at times just as it is back from a repair
+    or a replacement of a known length (it was down as the upgrade fell due,
+    and is not replaced again): then, and as the new units come to their age
+    and are back from their replacement."""
+    unit = a_unit(rng)
+    lasts = float(rng.integers(5, 60))
+    if rng.random() < 0.6:
+        unit = replace(unit, takes=Time(lasts))
+    when = float(rng.integers(10, int(1.5 * unit.at) + 20))
+    if rng.random() < 0.5:
+        since = float(rng.integers(0, int(lasts)))
+        kind = str(rng.choice(["repair", "replacement"]))
+        unit = replace(unit, start=(kind, since))
+        if kind == "repair":
+            unit = replace(unit, repair=Time(lasts))
+        else:
+            unit = replace(unit, takes=Time(lasts))
+        if rng.random() < 0.6:
+            when = lasts - since
+    elif unit.takes.fixed and rng.random() < 0.6:
+        when = unit.at + unit.takes.fixed
+    better = weibull(1500.0, float(rng.uniform(1.0, 4.0)))
+    unit = replace(unit, upgrade=(when, better))
+    known = when + unit.takes.fixed
+    t = np.array([when, known, known + unit.at])
+    t = np.append(t, [t[2] + unit.takes.fixed, when + 1, t[2] + 90])
+    t = np.append(t, rng.integers(1, int(t.max()), 5))
+    yield from compared(unit, np.unique(t).astype(float), 1.0)

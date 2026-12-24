@@ -161,10 +161,12 @@ _CHAIN_STEPS = 40
 _CHAIN_POINTS = 4096
 #: The finer grids from the least such a sum can be: each of the step of the
 #: one before it over ``_CHAIN_RATIO``, and ``_EARLY_STEPS`` steps long,
-#: until a maintenance is over within a step with a chance of at most
+#: until a maintenance is over within ``_CHAIN_FIRST`` steps, which a cubic
+#: may not follow the first small chances between, with a chance of at most
 #: ``_CHAIN_SOON`` (``_EARLY_GRIDS`` of them at most).
 _CHAIN_RATIO = 16
-_CHAIN_SOON = 1e-10
+_CHAIN_FIRST = 16
+_CHAIN_SOON = 1e-12
 #: The parts of a finer grid up to where it is read, from the one before it
 #: on: each to twice it (see ``_Nested.knots``).
 _HALVED = 2.0 ** np.arange(-4, 1)
@@ -183,9 +185,9 @@ _CHAIN_MOST = 2**14
 _CHAIN_PARTS = np.concatenate(
     [
         [0.0],
-        0.1 * 0.6 ** np.arange(50, 0, -1.0),
+        0.1 * 0.85 ** np.arange(157, 0, -1.0),
         np.linspace(0.1, 0.9, 33),
-        1.0 - 0.1 * 0.6 ** np.arange(1, 47),
+        1.0 - 0.1 * 0.85 ** np.arange(1, 145),
         [1.0],
     ]
 )
@@ -418,11 +420,11 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
     where the two are whole multiples of a time no shorter than half of
     ``step`` (else ``time`` alone)."""
     if other is not None and other > 0.0 and time > 0.0:
-        ratio = Fraction(other / time).limit_denominator(_COMMON)
-        common = time / ratio.denominator
+        less, more = sorted((time, other))
+        ratio = Fraction(more / less).limit_denominator(_COMMON)
+        common = less / ratio.denominator
         if (
-            ratio > 0
-            and abs(ratio.numerator * common - other) <= 1e-12 * other
+            abs(ratio.numerator * common - more) <= 1e-12 * more
             and common >= 0.5 * step
         ):
             return common / max(np.ceil(common / step), 1.0)
@@ -1301,7 +1303,8 @@ def unit_curve(
     repair time bends the curve at exactly that time
     (the first unit's repairs start to end), so the early grids have it
     on their points where it is longer than their step (but where a
-    replacement age falls within them, which they keep on theirs). For a
+    replacement age falls within them, which they keep on theirs, and it too
+    if they can: ``on_grid``). For a
     unit that starts down, what is left of that time is followed as a repair
     is: the new unit starts at its end.
 
@@ -1347,11 +1350,12 @@ def unit_curve(
     downs = [repair_scale(repair_sf, repair_splits)]
     # Whether the grid is to follow what a unit down at 0 does once back.
     again = False
-    # Where the early grids start: at 0, if one new then may be in a repair.
+    # Where the early grids start: at 0, if one new then may be dead on
+    # arrival (and in a repair, or replaced in no time: one that failed).
     begin, dead = 0.0, False
     if first is None:
         first = First(up_cdf, up_splits, age, stages=stages, pdf=up_pdf)
-        dead = live is not None and live[1]["until_live"].time is not None
+        dead = live is not None
     elif first.down_sf is not None and curve.plan is None:
         downs.append(repair_scale(first.down_sf, first.down_splits))
         again = True
@@ -1400,6 +1404,10 @@ def unit_curve(
         fixed = [down.fixed for down in downs if down.fixed is not None]
         if fixed and (limit is None or limit > n * finer):
             finer = on_grid(finer, *fixed)
+        elif len(fixed) == 1 and limit is not None:
+            # Both, if they can be, and as far.
+            end, finer = n * finer, on_grid(finer, limit, *fixed)
+            n = int(np.ceil(end / finer - 1e-9))
         step = finer
         last.early = followed(step, n)
         if last.failed_curve is not None:
@@ -1526,14 +1534,19 @@ def _grid_curve(
     else:
         assert first is not None
         first_cdf, first_splits = first.cdf, first.splits
-        if first.due is not None:
-            due = max(float(first.due), 0.0)
-            if due <= t[-1]:
-                assert first.cdf is not None
-                F_due = float(first.cdf(np.array([due]))[0]) if due else 0.0
-                first_cdf = _capped(first.cdf, due, F_due)
-                first_splits = np.append(np.asarray(first.splits), due)
-                first_due, first_survive = due, 1.0 - F_due
+        due = np.inf if first.due is None else max(float(first.due), 0.0)
+        if due <= t[-1]:
+            assert first.cdf is not None
+            F_due = float(first.cdf(np.array([due]))[0]) if due else 0.0
+            first_cdf = _capped(first.cdf, due, F_due)
+            first_splits = np.append(np.asarray(first.splits), due)
+            first_due, first_survive = due, 1.0 - F_due
+        if preventive > 0.0 and switch is None:
+            # Those put in after it come to their age, if it never does (or
+            # not on the grid): they are followed as those after one that
+            # all but never does.
+            first_due = min(due, 2.0 * float(t[-1]))
+            first_survive = max(first_survive, _LEAST)
 
     # The first unit's failure times: its lattice, and its cells with the
     # atoms of a lifetime that ends at a few exact times kept apart (dips),
@@ -1808,15 +1821,20 @@ def _grid_curve(
         count, within = -1, float(t[-1])
         if first_survive > 0.0:
             assert first_due is not None
-            on_plan_for = within - (0.0 if as_new else first_due)
+            # (Those put in once the first, up at 0, has failed are followed
+            # too: they come to their age after as long as any, however late
+            # the first is due, and however rarely it lasts until then.)
+            soonest = min(first_due, limit)
+            on_plan_for = within - (0.0 if as_new else soonest)
             count = 0
             if preventive > 0.0:
                 count = max(int(np.floor(on_plan_for / limit)) - as_new, 0)
             if 0.0 < preventive < 1.0:
-                ever = np.log(1e-15 / first_survive) / np.log(preventive)
+                reach_it = first_survive if as_new else 1.0
+                ever = np.log(1e-15 / reach_it) / np.log(preventive)
                 count = min(count, int(max(ever, 0.0)))
             if not delays:
-                within -= first_due
+                within -= soonest
         chain = ChainDips(
             limit,
             preventive,
@@ -2663,7 +2681,8 @@ def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
         lambda s: np.asarray(sf(least + s), dtype=float),
         splits[splits > least] - least,
         top - least,
-        math.sqrt(variance) / _CHAIN_STEPS,
+        # (With the most it can be on its points.)
+        on_grid(math.sqrt(variance) / _CHAIN_STEPS, top - least),
     )
 
 
@@ -2811,7 +2830,8 @@ class ChainDips:
             for grid, of_step in zip(grids, sums):
                 for kept, each in zip(grid, of_step):
                     kept.insert(0, each)
-            ends = [time.sf(np.array([0.0, step])) for time in varying]
+            near = np.array([0.0, _CHAIN_FIRST * step])
+            ends = [time.sf(near) for time in varying]
             if max(float(at[0] - at[1]) for at in ends) <= _CHAIN_SOON:
                 break
             step /= _CHAIN_RATIO
@@ -3987,11 +4007,15 @@ class GridCurve:
     @cached_property
     def exact_times(self) -> np.ndarray:
         """The times at which it may jump, or its events be counted, for many
-        units at once, in order."""
+        units at once, in order: of those that only rounding tells apart, the
+        last, at which all of them have."""
         times = self._jumps
         if self.unit_events is not None:
             times = np.append(times, self.atoms(np.inf).times)
-        return np.unique(times)
+        times = np.unique(times)
+        if not times.size:
+            return times
+        return times[np.append(np.diff(times) > ROUNDED * times[1:], True)]
 
     def grids(self) -> list:
         """Its grid, to its end, and its early grids, each to its own
