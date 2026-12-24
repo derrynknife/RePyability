@@ -180,6 +180,11 @@ _POINT_STEPS = 1000
 #: moves with how often they are by many times what this curve does, and so
 #: does its error.
 _BETWEEN_DATES_STEPS = 4000
+#: Over so much of the middle 80% of a life that is steep at 0, where that is
+#: more: a life of which most units fail almost at once and the rest last long
+#: (a Weibull's of a shape under 0.4, say) would need millions of steps of its
+#: median (see ``_steep_scale``).
+_STEEP = 16.0
 #: And over the ages at which it may fail, of one replaced at an age soon after
 #: a guaranteed life: but no more than so many times as fine, as one that may
 #: fail for so short a time has hardly ever failed more than once.
@@ -263,6 +268,28 @@ def _up_scale(model, age: Optional[float]) -> float:
     if age is not None:
         scale = age if not np.isfinite(scale) else min(scale, age)
     return float(scale)
+
+
+def _steep_scale(model) -> float:
+    """The width of the middle 80% of a life that is steep at 0, ever less
+    likely to end as it goes on: each tenth of the units takes longer to fail
+    than the tenth before it. 0 for any other life. However many of its units
+    fail soon after 0, the early grids follow them (see
+    ``_point_availability.unit_curve``), and it bends no more sharply later
+    than at ages as long."""
+    try:
+        with np.errstate(all="ignore"):
+            tenths = np.ravel(
+                np.asarray(
+                    before_nudge(model).qf(np.linspace(0.1, 0.9, 9)), float
+                )
+            )
+    except (AttributeError, *MODEL_ERRORS):  # no quantiles
+        return 0.0
+    width = float(tenths[-1] - tenths[0])
+    each = np.diff(tenths, prepend=0.0)
+    steep = np.isfinite(width) and np.all(each[1:] >= each[:-1])
+    return width if steep else 0.0
 
 
 def _settling(curves) -> Tuple[float, Optional[float]]:
@@ -2590,6 +2617,8 @@ def _unit_curve(
             pdf=lambda x: density(life, x),
         )
     scale = _up_scale(life, age)
+    if age is None and switch is None:
+        scale = max(scale, _steep_scale(life) / _STEEP)
     if first is not None and start is not None and start.own_life:
         # The grid follows the first life too, which may be the shorter.
         own, _ = _overrides.life_now(node, component, start)
