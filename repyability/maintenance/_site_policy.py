@@ -1099,7 +1099,7 @@ class _FixedTable:
     def at(self, index):
         index = np.asarray(index, np.int64)
         inside = (index >= 0) & (index < self.first.size)
-        first = np.full(index.shape, -1, np.int64)
+        first = np.full(index.shape, -1.0)
         kinds = np.full(index.shape, -1, np.int64)
         first[inside] = self.first[index[inside]]
         kinds[inside] = self.kinds[index[inside]]
@@ -1118,7 +1118,7 @@ def _rule_on_grid(grid, rule: Dict[str, float], n: int):
     each replaces from (-1: none does) and the kind, which is the one that
     replaces from the youngest age (the cheapest of them)."""
     step = grid.step
-    first = np.full(n, -1, np.int64)
+    first = np.full(n, -1.0)
     kinds = np.full(n, -1, np.int64)
     options = [
         (rule[o.name], o.cost, k, grid._dates(o, -step, (n + 1) * step))
@@ -1135,7 +1135,7 @@ def _rule_on_grid(grid, rule: Dict[str, float], n: int):
         if math.isfinite(age):
             index = np.rint(times / step).astype(np.int64)
             index = index[(index >= 0) & (index < n)]
-            first[index] = int(math.ceil(age / step - 1e-9))
+            first[index] = age / step
             kinds[index] = k
     return first, kinds
 
