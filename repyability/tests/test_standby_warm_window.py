@@ -91,6 +91,24 @@ def test_lives_in_stages_are_their_chain(life, repair, dormancy, dead):
     )
 
 
+@pytest.mark.parametrize("crews", [1, 2])
+def test_a_spare_that_has_hardly_aged_by_the_first_failures(crews):
+    # What the spare has used by then is under every node of the life used
+    # but the first two: 3% too much once, however fine the rest.
+    units = Stages(((1.0, 5, 0.01),))
+    states = Standby(units, Stages(((1.0, 2, 0.005),)), 0.08, crews=crews)
+    at, step = np.array([4, 10, 15]), 10.0
+    chain, t = states.chain().follow(at, step), at * step
+    rbd = states.rbd()
+    expected = rbd.expected_events(t)
+    assert rbd.point_unavailability(t) == pytest.approx(
+        chain.probability(down), rel=1e-3, abs=0
+    )
+    assert expected.system_failures == pytest.approx(
+        chain.count("pair"), rel=1e-3, abs=0
+    )
+
+
 def test_the_first_hours_by_hand():
     # Before a repair can be over (from 100 h), the pair is down at t if both
     # units have failed. The spare ages at half the pace until the first

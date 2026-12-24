@@ -318,8 +318,10 @@ class Cells:
         cells = np.log(used / low) / math.log(USED_RATIO)
         cells += WIDTH_CELLS * np.minimum(used, WAVES * typical) / width
         cells += self._rising(used)
-        cells = self.pair.closer * cells
-        return np.append(0.0, _lagged.shared_out(used, cells, k))
+        nodes = _lagged.shared_out(used, self.pair.closer * cells, k)
+        # The first stretch is halved too: early on, that is where all of what
+        # a spare has used is.
+        return np.append(np.linspace(0.0, low, 2**k + 1)[:-1], nodes)
 
 
 class _Kinds(Cells):
