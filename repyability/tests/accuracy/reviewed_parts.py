@@ -345,16 +345,20 @@ def stops_every_so_many_days(rng):
     clock = Opportunities([Opportunity("stop", period=gap)], any_day=False)
     n = 32
 
-    def cost(cells) -> float:
+    def cost(cells, finer=1) -> float:
         at = (0.0, float(cells) * gap / n, price)
-        return on_shuts(life, gap, [at], failure, 0.0, None, n)
+        return on_shuts(life, gap, [at], failure, 0.0, None, n * finer)
 
     last = max(2 * n, round(4 * life.mean / gap * n))
     tried = np.unique(np.linspace(0, last, 40).astype(int))
     i = int(np.argmin([cost(cells) for cells in tried]))
     near = np.arange(tried[max(i - 1, 0)], tried[min(i + 1, 39)] + 1)
     near = near[:: max(1, near.size // 60)]
-    best = min(cost(cells) for cells in near)
+    # And between those, on cells an eighth as long.
+    at = near[int(np.argmin([cost(cells) for cells in near]))]
+    apart = np.diff(near).max(initial=1)
+    nearer = at + apart * np.arange(-8, 9) / 8
+    best = min(cost(cells, 8) for cells in nearer[nearer >= 0])
     best = min(best, eac(life, 0.0, failure, 0.0, math.inf))
     for method in ("dp", "integration"):
         yield Answer(

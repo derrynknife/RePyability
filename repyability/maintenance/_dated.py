@@ -318,7 +318,7 @@ def _settled(layout: _Layout, decision: _Decision):
     found: Any = None
     for _ in range(DOUBLINGS + 1):
         if decision.failure_timing == "exact":
-            shuts = _quadrature_solve(layout, end + extra, discount)
+            shuts = _quadrature_solve(layout, end + extra, discount, end)
             inside = _within(shuts.times, end)
             seen = (
                 tuple(np.asarray(shuts.kinds, object)[inside]),
