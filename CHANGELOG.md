@@ -813,6 +813,12 @@ release between minors that only adds (0.19.1).
   points and breakpoints now reach surpyval's quadrature, so a life near a
   sharp change is right to 1e-10 of its cumulative hazard, where it
   could be 1.5e-4 out; seeded results on such a path may move by as much.
+
+- The long-run values of a `RepairableRBD` in which two or more components
+  have cycles made of fixed times alone (a life known exactly, with a fixed or
+  instant repair), or one does beside work done on a calendar, warn: such
+  components never lose step, and the number given is the average over every
+  way they could be in step. It was given with no word.
 - A unit already in service (a state's age) whose covariates change
   continuously on the diagram's clock (a surpyval `CovariatePath` as its
   `"covariates"`) can be simulated: it stopped with "The path starts at 0: it

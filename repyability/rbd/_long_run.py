@@ -28,6 +28,7 @@ from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _ccf_groups,
     _crews,
+    _in_step,
     _requirements,
     _shutdowns,
     _standby_chain,
@@ -1105,6 +1106,7 @@ def _long_run_cells(rbd) -> Optional[_Cells]:
     _requirements._require_no_shelves(rbd)
     _crews._require_unlimited_crews(rbd)
     _requirements._require_calendars(rbd)
+    _in_step.warn(rbd)
     blocks = _block_nodes(rbd)
     units = _unit_nodes(rbd)
     shut = bool(_shutdowns.timed(rbd))
