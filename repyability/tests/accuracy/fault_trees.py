@@ -21,6 +21,7 @@ from repyability import (
     error_factor,
 )
 from repyability.tests.accuracy import (
+    any_life,
     diagrams,
     networks,
     parts,
@@ -35,7 +36,12 @@ from repyability.tests.accuracy.diagrams import (
     simulated,
     times_for,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    problem,
+    within,
+)
 from repyability.tests.accuracy.systems import Unit
 from repyability.tests.accuracy.unrepaired import (
     Counted,
@@ -216,7 +222,7 @@ def values(rng):
     )
     density = system.density
     yield from diagrams.densities(SAID + "df", tree, system, t, density)
-    some = works > 1e-200
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(
@@ -683,7 +689,8 @@ def some_units(rng, tree) -> networks.Mended:
     first of a life and a repair of any shape (at times, some are dead on
     arrival, or never fail) and the others of constant rates; or as units
     whose failures only a test finds, at dates of its own for each."""
-    units, every = {}, int(rng.integers(100, 3000))
+    units = {}
+    every = max(1, round(1000 * within(rng, networks.INTERVAL)))
     tested = rng.random() < 0.5
     for i, event in enumerate(tree.parts):
         mean, stages = shared.a_mean(rng), 1 if i else 3
@@ -696,7 +703,7 @@ def some_units(rng, tree) -> networks.Mended:
             )
         else:
             a_life = repairable.a_time if i else repairable.a_life
-            repair = mean * 10 ** rng.uniform(-5, -0.3)
+            repair = mean * within(rng, networks.REPAIR)
             units[event] = Unit(
                 a_life(rng, mean, stages),
                 repairable.a_time(rng, repair, min(2, stages)),
@@ -713,7 +720,7 @@ def repaired_events(rng):
     tree = a_tree(rng, 5)
     system = some_units(rng, tree)
     asked = system.network()
-    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    steps = networks.some_times(rng, system)
     t, (chain, at, ever) = steps * system.step, followed(system, steps)
     yield from over_time(asked, system, t, chain, at, ever)
     p, q = (
@@ -740,6 +747,20 @@ def repaired_events(rng):
     )
     chance = {cut: math.prod(q[e][-1] for e in cut) for cut in counted.cuts}
     yield from of_cut_sets(counted, asked, float(t[-1]), chance, top[-1])
+
+
+@drawn(any_life.HOW + ", and every state of the events counted")
+def repaired_of_any_lives(rng):
+    """Two or three events that are repaired, of lives and repairs of any
+    shapes: at some times, from new."""
+    events = ["a", "b", "c"][: int(rng.integers(2, 4))]
+    kind = str(rng.choice(["or", "and", "vote"]))
+    if kind == "vote" and len(events) == 3:
+        gates = {"top": (kind, 2, events)}
+    else:
+        gates = {"top": (kind if kind != "vote" else "and", events)}
+    tree = Tree(gates, events)
+    yield from networks.of_any_lives(SAID, rng, tree, events)
 
 
 class Under(parts.Diagram):
@@ -794,7 +815,7 @@ def one_system_drawn_three_ways(rng):
     ends = {"a": ("s", "x"), "b": ("s", "y"), "c": ("x", "y")}
     ends |= {"d": ("x", "t"), "e": ("y", "t")}
     links = networks.Joined(ends, ["s", "t"])
-    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    steps = networks.some_times(rng, system)
     beside = steps * system.step, *followed(system, steps)
     for said, asked in (
         ("RepairableRBD.", replace(system, edges=edges).rbd()),

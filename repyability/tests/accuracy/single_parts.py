@@ -1022,7 +1022,6 @@ def by_window(rng):
     """What a part's maintenance costs in each of three windows and in all
     of them, and how many failures and planned replacements there are."""
     life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
-    life = Life(life.modes, life.offset, never=life.never)
     costs = prices(rng)
     kind, step, age, asked, right = a_policy(rng, life)
     ends = some_ends(rng, step)
@@ -1089,7 +1088,6 @@ def a_fleet_and_a_machine(rng):
     and what several different parts cost together in one."""
     mean = 1000 * 10 ** rng.uniform(-1, 2)
     life = a_life(rng, mean)
-    life = Life(life.modes, life.offset, never=life.never)
     step, every, _, _ = on_a_grid(rng, life)
     ages = [float(k) * step for k in rng.integers(0, round(every / step), 3)]
     ages = [age for age in ages if life.lasts(age) > 1e-3] or [0.0]

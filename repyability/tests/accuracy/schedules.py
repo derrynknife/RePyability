@@ -14,7 +14,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import surpyval as surv
-from scipy import optimize
+from scipy import optimize, special
 
 from repyability import (
     NonRepairable,
@@ -55,6 +55,11 @@ from repyability.tests.accuracy.by_day import (
     walked,
 )
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.lives import (
+    Life,
+)
+from repyability.tests.accuracy.lives import a_life as any_life
+from repyability.tests.accuracy.lives import halved, summed, unseen
 from repyability.tests.accuracy.repairable import a_life, a_time
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 
@@ -110,21 +115,34 @@ def in_place(life, price) -> UnitPlan:
     )
 
 
-def a_service(scale, price, hours):
-    """A service that makes a unit new, of a Weibull life of shape 2, its
-    failures repaired in place: what a ``Job`` is given of it, and what a
-    ``TaskChoice`` is."""
+def a_quick_life(rng, mean, shares=False) -> Life:
+    """A life of any spread in the standard's range, some with a time in which
+    none fails; but no gamma and no mixture (those made of stages are both),
+    which take many times as long to work with."""
+    while True:
+        life = any_life(rng, mean, shares=shares)
+        if len(life.modes) == 1 and life.modes[0][1] != "gamma":
+            return life
 
-    def fails(days):
-        return (days / scale) ** 2
 
-    life = surv.Weibull.from_params([scale, 2.0])
+def run_through(life, age) -> float:
+    """The hazard a unit of such a ``life`` has run through by an age."""
+    ((_, kind, a, b),), past = life.modes, max(age - life.offset, 0.0)
+    if kind == "weibull" or not past:
+        return (past / a) ** b if past else 0.0
+    return -float(special.log_ndtr((a - math.log(past)) / b))
+
+
+def a_service(life, price, hours):
+    """A service that makes a unit new, its failures repaired in place: what a
+    ``Job`` is given of it, and what a ``TaskChoice`` is."""
+    fails = functools.partial(run_through, life)
     return {
         "loses": lambda days: price * fails(days),
         "fails": fails,
         "lost": hours,
     }, {
-        "does": Services(in_place(life, price), Restoration(0.0)),
+        "does": Services(in_place(life.model(), price), Restoration(0.0)),
         "unit": "days",
         "failure_downtime": hours,
     }
@@ -176,7 +194,7 @@ def a_choice(rng, most=3):
             price, hours = float(rng.integers(100, 9000)), rng.uniform(0, 20)
             scale, between = rng.uniform(50, 900, 2)
             more, lives[name] = (
-                a_service(scale, price, hours)
+                a_service(a_quick_life(rng, scale), price, hours)
                 if kind == 1
                 else a_test(1 / scale, 1 / between, price, hours)
             )
@@ -584,11 +602,48 @@ def finds(life, asked) -> Finds:
     )
 
 
-@drawn(FOLLOWED)
+def of_any_life(rng):
+    """``in_days`` for a life of any kind and spread, some with a time in
+    which none fails, whose tests take no time and see every failure."""
+    _, asked = in_days(rng)
+    mean = float(10 ** rng.uniform(2.3, 3.3))
+    asked |= {"test_duration": 0.0, "coverage": 1.0}
+    return a_quick_life(rng, mean, shares=True), asked
+
+
+def summed_up(life, shows, age, tests, starts, rate) -> dict:
+    """What ``a_device`` counts in each period between ``starts``, for a life
+    of any kind (``lives.unseen``), in the money of time 0 at ``rate``."""
+    marks, days = np.array(starts), starts[-1]
+    tests = np.array(tests, int)
+
+    def work(steps):
+        n = days * steps
+        before, after = unseen(life, tests, float(days), shows, age, n)
+        worth = np.exp(-rate * np.linspace(0, days, n + 1))
+        each = worth[:-1] * after[:-1] + worth[1:] * before[1:]
+        failed = np.add.reduceat(each, marks[:-1] * steps) / (2 * steps)
+        return np.r_[failed, before[tests * steps]]
+
+    found = halved(work, 1, agree=1e-4, small=1e-7)
+    failed, seen = np.split(found, [marks.size - 1])
+    when = np.searchsorted(marks, tests, "right") - 1
+    worth = np.exp(-rate * tests)
+    return {
+        "tests": np.bincount(when, worth, failed.size),
+        "found": np.bincount(when, worth * seen, failed.size),
+        "shown": shows * failed,
+        "failed": failed,
+        "testing": np.zeros(failed.size),
+    }
+
+
+@drawn(FOLLOWED + ", or for any life summed over when each unit was put in")
 def tested_by_month(rng):
     """The same device tested on a few dates of a year or two: what it comes
     to month by month, in today's money and not."""
-    life, asked = in_days(rng)
+    any_kind = rng.random() < 0.5
+    life, asked = of_any_life(rng) if any_kind else in_days(rng)
     lasting, days = int(asked["test_duration"]), int(rng.integers(200, 800))
     tests = np.cumsum(lasting + rng.integers(1, 300, rng.integers(1, 6)))
     tests = [int(day) for day in tests if day < days]
@@ -615,6 +670,8 @@ def tested_by_month(rng):
     shows = asked["demand_rate"] * asked["demands_reveal"]
 
     def monthly(rate, tests):
+        if any_kind:
+            return summed_up(life, shows, age, tests, sorted(starts), rate)
         chain = a_device(life, shows, asked["coverage"], age, rate)
         told = chain.follow(sorted(starts), 1.0, tests_on(tests, lasting))
         # (What is left of rounding, in a month with no test, is nothing.)
@@ -699,10 +756,11 @@ def _by_the_day(task, rate):
 # -- what a task comes to, for ever ------------------------------------------
 
 
-def a_rule(rng):
+def a_rule(rng, even=False):
     """A task's dates: its ``Recurrence``, whether it is due on a day (its
-    number, and the date), and after how many days they come round again."""
-    if rng.random() < 0.5:
+    number, and the date), and after how many days they come round again; or
+    ``even`` ones."""
+    if even or rng.random() < 0.5:
         every, first = int(rng.integers(20, 400)), int(rng.integers(1, 200))
         return (
             Recurrence.every(every, "days", START + timedelta(first)),
@@ -719,14 +777,14 @@ def a_rule(rng):
     )
 
 
-def ever(rng, does, age, cost, spent, settled=None):
+def ever(rng, does, age, cost, spent, settled=None, even=False):
     """The answers for a task that ``does`` so, on its dates without end:
     what it comes to in today's money, the task done and never done; or, at
     times, what a year costs in the long run. ``spent(days, due, rate)`` is
     what it costs over so many days, done on those ``due`` of them, in the
     money of the first at ``rate`` a day; and ``settled(days, due)`` over so
     many that come round without end, where it does settle."""
-    rule, is_on, again = a_rule(rng)
+    rule, is_on, again = a_rule(rng, even)
     discount, window = rng.uniform(0.05, 0.2), int(rng.integers(30, 800))
     if settled and rng.random() < 0.5:
         discount = None
@@ -775,10 +833,105 @@ def _total(asked, name):
     return asked().total[name]
 
 
-@drawn(FOLLOWED)
+@problem("closed form: so many services and failures a year")
+def first_mondays_for_ever():
+    """A unit of a constant rate, made new on the first Monday of each
+    quarter without end: four services a year, though four quarters most
+    often take 52 weeks and not a year."""
+    mondays = Recurrence.monthly(
+        weekday="Monday", nth=1, every=3, anchor="2027-01-01"
+    )
+    does = Services(
+        UnitPlan(
+            surv.Exponential.from_params([1 / 300]),
+            "instant",
+            prices=Prices(replace=100.0),
+        ),
+        Restoration(0.0),
+    )
+    yield Answer(
+        "task_value eac_for_ever",
+        lambda: task_value(
+            Task("service", every=mondays, cost=1000.0),
+            does,
+            UsageForecast.calendar("2027-01-01", "2028-08-15"),
+            unit="days",
+            for_ever=True,
+        ).eac_for_ever["with_task"],
+        4 * 1000 + 100 * 365.25 / 300,
+    )
+
+
+def shown_by_tests(life, asked, age):
+    """What ``ever`` is given to ask of a device of any life, whose failures
+    only its tests show: a sum over the tests each unit is put in at."""
+
+    def spent(days, due, rate):
+        lasts = float(life.lasts(age)) if age else 1.0
+        marks = np.array([0, *(day for day in due if day > 0), days])
+        worth = np.exp(-rate * np.arange(days + 1.0))
+
+        def by_day(begun):
+            """The chance of having failed by each day of a unit ``begun`` so
+            old, and the time it has been failed by then, discounted."""
+            ends = np.arange(days + 1.0)
+            pieces = np.unique(np.r_[ends, max(life.offset - begun, 0.0)])
+            pieces = pieces[pieces <= days]
+            each = summed(
+                lambda x: np.exp(-rate * x) * life.failed(begun + x), pieces
+            )
+            by = np.r_[0.0, np.cumsum(each)]
+            return life.failed(begun + ends), by[np.isin(pieces, ends)]
+
+        def between(unit, low, high, known):
+            """What of a unit fails between two days, and its time failed
+            then, where it was ``known`` to be working at the first."""
+            failed, by = unit
+            before = failed[low] * known
+            time = by[high] - by[low]
+            return (
+                failed[high] - before,
+                time - before * (worth[low] - worth[high]) / rate,
+            )
+
+        first, new = by_day(age), by_day(0.0)
+        put_in, failed, seen = np.zeros(marks.size), 0.0, 0.0
+        for j in range(1, marks.size):
+            low, high = marks[j - 1], marks[j]
+            # The first unit, and those put in since, the last of them not
+            # looked at before.
+            more, time = between(first, low, high, j > 1 or age > 0)
+            began = marks[1:j]
+            known = began < low
+            mores, times = between(new, low - began, high - began, known)
+            put_in[j] = more / lasts + put_in[1:j] @ mores
+            failed += time / lasts
+            failed += (put_in[1:j] * worth[began]) @ times
+            if j < marks.size - 1:
+                seen += put_in[j] * worth[high]
+        counts = {"tests": worth[due].sum(), "found": seen, "failed": failed}
+        return costs(dict.fromkeys(COUNTS, 0.0) | counts, asked)
+
+    return spent
+
+
+@drawn(FOLLOWED + ", or for any life summed over the tests it is put in at")
 def tested_on_dates_for_ever(rng):
     """A protective device tested on its dates: what the tests, the repairs
     and the demands that meet it failed or off line come to."""
+    if rng.random() < 0.5:
+        life, asked = of_any_life(rng)
+        asked["demands_reveal"], age = False, float(rng.uniform(0, 500))
+        age *= life.lasts(age) > 1e-6
+        yield from ever(
+            rng,
+            finds(life, asked),
+            age,
+            asked["test_cost"],
+            shown_by_tests(life, asked, age),
+            even=True,  # (which it takes no minute to follow)
+        )
+        return
     life, asked = in_days(rng, one=True)
     lasting, age = int(asked["test_duration"]), float(rng.uniform(0, 500))
     shows = asked["demand_rate"] * asked["demands_reveal"]
@@ -842,15 +995,15 @@ def inspected_for_ever(rng):
 
 @drawn(WALKED)
 def serviced_for_ever(rng):
-    """A unit of Weibull life repaired where it stands, each service leaving
-    it a share of its age: what the services and the failures come to."""
-    scale, shape = 10 ** rng.uniform(2, 3.3), rng.uniform(1, 4)
-    keeps, age = float(rng.uniform(0, 0.7)), float(rng.uniform(0, scale))
+    """A unit repaired where it stands, each service leaving it a share of its
+    age: what the services and the failures come to."""
+    life = a_quick_life(rng, 10 ** rng.uniform(2, 3.3))
+    keeps, age = float(rng.uniform(0, 0.7)), float(rng.uniform(0, life.mean))
     each, failure = (float(x) for x in 10 ** rng.uniform(1, 4, 2))
 
     def spent(days, due, discount):
         failures = serviced(
-            lambda t: (t / scale) ** shape, keeps, days, set(due), age
+            functools.partial(run_through, life), keeps, days, set(due), age
         )
         worth = np.exp(-discount * np.arange(days))
         half = math.exp(-0.5 * discount)
@@ -858,7 +1011,7 @@ def serviced_for_ever(rng):
         return failure * half * (worth @ failures) + each * done
 
     does = Services(
-        in_place(surv.Weibull.from_params([scale, shape]), failure),
+        in_place(life.model(), failure),
         Restoration(keeps),
     )
     yield from ever(rng, does, age, each, spent)

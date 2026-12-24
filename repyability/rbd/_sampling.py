@@ -159,3 +159,16 @@ def stream_sampler(model) -> Optional[Sampler]:
         # own quantile function.
         return lambda u: np.asarray(model.qf(u), dtype=float)
     return sampler
+
+
+def replayed_sampler(model) -> Optional[RowSampler]:
+    """What a ``model``'s lives or times are drawn by from uniforms that
+    are given, where they need not be the ones that its own ``random``
+    draws (common random numbers, antithetic pairs, rare events):
+    :func:`lifetime_sampler`'s, or, for a model that draws its own way (a
+    mixture), its quantile function at one uniform (see
+    :func:`stream_sampler`). None if it has neither."""
+    found, one = lifetime_sampler(model), stream_sampler(model)
+    if found is None and one is not None:
+        return RowSampler(1, lambda u: column(u, 0, one))
+    return found

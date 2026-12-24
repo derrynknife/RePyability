@@ -13,6 +13,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.special import digamma
 
 from repyability import BetaFactor, CCFGroup, RepairableRBD
 from repyability.rbd import _sensitivity
@@ -144,58 +145,63 @@ def test_over_time_the_component_alone_is_the_system(lever, key):
         "reliability.alpha": 200.0,
         "preventive.duration.failure_rate": 0.5,
     }[lever]
-    h = 1e-3 * value
     t = np.array([30.0, 150.0, 420.0])
+
+    def moved(evaluate):
+        return slope(
+            lambda v: by_hand(rbd, "b", key, model(v), evaluate),
+            value,
+            1e-3 * value,
+        )
+
     at = rbd.parameter_sensitivity(x=t, rel_step=1e-3)["b"][lever]
-    up = by_hand(
-        rbd, "b", key, model(value + h), lambda r: r.point_availability(t)
-    )
-    down = by_hand(
-        rbd, "b", key, model(value - h), lambda r: r.point_availability(t)
-    )
     np.testing.assert_allclose(
-        at, (up - down) / (2 * h), rtol=1e-6, atol=1e-12
+        at, moved(lambda r: r.point_availability(t)), rtol=1e-6, atol=1e-12
     )
     window = rbd.parameter_sensitivity(window=500.0, rel_step=1e-3)["b"][lever]
-    up = by_hand(
-        rbd,
-        "b",
-        key,
-        model(value + h),
-        lambda r: r.mission_availability(500.0),
+    assert window == pytest.approx(
+        moved(lambda r: r.mission_availability(500.0)), rel=1e-5
     )
-    down = by_hand(
-        rbd,
-        "b",
-        key,
-        model(value - h),
-        lambda r: r.mission_availability(500.0),
+
+
+def slope(evaluate, value, h):
+    """The slope of ``evaluate`` at ``value``: central differences at ``h``
+    and half of it, taken on to a step of 0 (one alone is off by the square
+    of its step, more than the sensitivities are)."""
+    wide, narrow = (
+        (evaluate(value + x) - evaluate(value - x)) / (2.0 * x)
+        for x in (h, h / 2.0)
     )
-    assert window == pytest.approx((up - down) / (2 * h), rel=1e-5)
+    return (4.0 * narrow - wide) / 3.0
 
 
 def test_a_lever_that_moves_the_curve_s_breaks_over_a_window():
     # The interval moves b's replacements: differenced on the system.
     rbd = plant()
-    window = rbd.parameter_sensitivity(window=500.0, rel_step=1e-3)["b"][
-        "preventive.interval"
-    ]
-    h = 1e-3 * 100.0
-    up = by_hand(
-        rbd,
-        "b",
-        ("preventive", "interval"),
-        100.0 + h,
-        lambda r: r.mission_availability(500.0),
+
+    def available(interval, window):
+        return by_hand(
+            rbd,
+            "b",
+            ("preventive", "interval"),
+            interval,
+            lambda r: r.mission_availability(window),
+        )
+
+    found = rbd.parameter_sensitivity(window=460.0, rel_step=1e-3)
+    assert found["b"]["preventive.interval"] == pytest.approx(
+        slope(lambda v: available(v, 460.0), 100.0, 0.1), rel=1e-6
     )
-    down = by_hand(
-        rbd,
-        "b",
-        ("preventive", "interval"),
-        100.0 - h,
-        lambda r: r.mission_availability(500.0),
-    )
-    assert window == pytest.approx((up - down) / (2 * h), rel=1e-9)
+    # The fifth replacement is at the end of a window of 500: a shorter
+    # interval has its down time in the window, and a longer one does not,
+    # so that there is a slope either way and none at it.
+    at = available(100.0, 500.0)
+    longer = (available(100.01, 500.0) - at) / 0.01
+    shorter = (at - available(99.99, 500.0)) / 0.01
+    assert abs(longer) < 1e-6 and shorter > 8e-4
+    with pytest.warns(UserWarning, match="no slope in 'preventive.interval'"):
+        found = rbd.parameter_sensitivity(window=500.0, rel_step=1e-3)
+    assert math.isnan(found["b"]["preventive.interval"])
 
 
 def test_calendar_levers_in_the_long_run():
@@ -360,7 +366,6 @@ def test_both_quantities_at_once():
     window = rbd.parameter_sensitivity(
         window=300.0, of="cost_rate", rel_step=1e-3
     )
-    h = 1e-3 * 200.0
 
     def mean_rate(alpha):
         return by_hand(
@@ -372,7 +377,7 @@ def test_both_quantities_at_once():
         )
 
     assert window["b"]["reliability.alpha"] == pytest.approx(
-        (mean_rate(200.0 + h) - mean_rate(200.0 - h)) / (2 * h), rel=1e-6
+        slope(mean_rate, 200.0, 1e-3 * 200.0), rel=1e-6
     )
 
 
@@ -445,21 +450,19 @@ STEP = 1e-2
 
 
 def _rebuilt_difference(rbd, lever, of: str) -> float:
-    """The lever's derivative by a central difference of the whole
-    diagram rebuilt with it moved each way; NaN where a side is not
-    worked out."""
-    h = STEP * abs(lever.value)
-    sides = []
-    for value in (lever.value + h, lever.value - h):
-        try:
-            moved = rbd.with_levers({lever: value})
-            if of == "availability":
-                sides.append(-float(moved.mean_unavailability()))
-            else:
-                sides.append(float(moved.expected_cost_rate()))
-        except (ValueError, NotImplementedError):
-            return math.nan
-    return (sides[0] - sides[1]) / (2.0 * h)
+    """The lever's derivative by the ``slope`` of the whole diagram rebuilt
+    with it moved each way; NaN where a side is not worked out."""
+
+    def value(v) -> float:
+        moved = rbd.with_levers({lever: v})
+        if of == "availability":
+            return -float(moved.mean_unavailability())
+        return float(moved.expected_cost_rate())
+
+    try:
+        return slope(value, lever.value, STEP * abs(lever.value))
+    except (ValueError, NotImplementedError):
+        return math.nan
 
 
 @pytest.mark.parametrize("of", ["availability", "cost_rate"])
@@ -504,7 +507,9 @@ def test_a_lever_of_one_component_against_the_diagram_rebuilt(kind, of):
             if math.isnan(rebuilt) or math.isnan(value):
                 assert math.isnan(rebuilt) and math.isnan(value), lever
                 continue
-            rounding = 64.0 * np.finfo(float).eps * scale / h
+            # (Three times one difference's: ``slope`` has four of a half
+            # step's less one, over three.)
+            rounding = 3.0 * 64.0 * np.finfo(float).eps * scale / h
             assert abs(value - rebuilt) <= 1e-6 * abs(rebuilt) + rounding, (
                 lever,
                 value,
@@ -523,9 +528,22 @@ def test_a_lever_of_one_component_keeps_its_digits_at_a_small_step():
         b={"reliability": W([500.0, 1.5]), "repairability": E([0.5])},
         c=exponential(1e-3, 0.5),
     )
-    # (The whole system's difference is off by 5e-6 to 5e-5 of each
-    # derivative at this step.)
+    # In closed form: 1 - u^2 of the pair, u the unavailability of each, in
+    # series with c.
+    life = 500.0 * math.gamma(1.0 + 1.0 / 1.5)
+    down = 2.0 / (2.0 + life)
+    c = 0.5 / (0.5 + 1e-3)
+    worth = c * down * down * (1.0 - down)  # per unit of the log of the life
+    right = {
+        "reliability.alpha": worth / 500.0,
+        "reliability.beta": -worth * float(digamma(1.0 + 1.0 / 1.5)) / 1.5**2,
+        "repairability.failure_rate": worth / 0.5,
+    }
+    # (The smallest step taken is a quarter of the first, at which the
+    # whole system's difference is off by 5e-6 to 5e-5 of each derivative.)
     coarse = rbd.parameter_sensitivity(rel_step=1e-5)["a"]
-    fine = rbd.parameter_sensitivity(rel_step=1e-9)["a"]
-    for name, value in coarse.items():
+    fine = rbd.parameter_sensitivity(rel_step=4e-9)["a"]
+    assert set(coarse) == set(right)
+    for name, value in right.items():
+        assert coarse[name] == pytest.approx(value, rel=1e-8)
         assert fine[name] == pytest.approx(value, rel=1e-6)

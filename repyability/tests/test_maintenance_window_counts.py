@@ -1340,10 +1340,7 @@ def test_what_does_not_make_a_fleet_is_refused(pump, given, error, message):
         pump.counts_by_window([100.0, 200.0], **given)
 
 
-def test_a_life_that_can_fail_at_age_0_is_refused_and_a_mixture_is_not():
-    dead = NonRepairable(surv.Weibull.from_params([1500.0, 2.5], f0=0.3))
-    with pytest.raises(ValueError, match="fails at age 0 with a chance of"):
-        dead.counts_by_window([4380.0])
+def test_a_mixture_is_not_taken_as_dead_on_arrival():
     # 0.7 + 0.2 + 0.1 is just under 1 as floats, and so is the mixture's
     # survival at 0: it was refused as a part that can be dead on arrival.
     scales = [[1500.0, 2.5], [3000.0, 3.0], [900.0, 1.5]]

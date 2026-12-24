@@ -22,6 +22,8 @@
         "npv_distribution",
         "compare_npv",
         "plan_vs_actual",
+        "value_now",
+        "next_actions",
         "task_value"
       ]
     },
@@ -137,6 +139,44 @@
                 "type": "object",
                 "required": ["end"]
               }
+            },
+            "now": {"type": "number", "minimum": 0},
+            "history": {
+              "description": "value_now, next_actions: what has happened, each event a PlanEvent's to_dict().",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "at": {"type": "number", "minimum": 0},
+                  "what": {
+                    "enum": [
+                      "failed",
+                      "restored",
+                      "replaced",
+                      "rescheduled",
+                      "skipped",
+                      "aged",
+                      "paid"
+                    ]
+                  },
+                  "component": {},
+                  "paid": {"type": ["number", "null"]},
+                  "due": {"type": ["number", "null"], "minimum": 0},
+                  "age": {"type": ["number", "null"], "minimum": 0}
+                },
+                "required": ["at", "what"],
+                "additionalProperties": false
+              }
+            },
+            "defer_by": {
+              "description": "next_actions: how long to put a planned replacement off by, one or several.",
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0}
+                }
+              ]
             },
             "seed": {"type": ["integer", "null"]},
             "mc_samples": {"type": ["integer", "null"], "minimum": 1},

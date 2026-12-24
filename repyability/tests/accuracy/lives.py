@@ -353,8 +353,9 @@ def drawn_again(problem: Callable) -> Callable:
 class Replaced:
     """A part replaced by a new one, in no time, whenever it fails and,
     with ``every``, when it reaches that age; the one in now is up at
-    ``age``. It is followed on a grid of ``n`` steps up to ``until``, which
-    ``every`` and ``every - age`` must be on. The life has no share dead on
+    ``age``, and replaced after ``due`` more if that is given. It is followed
+    on a grid of ``n`` steps up to ``until``, which ``every`` and ``due``
+    (without it, ``every - age``) must be on. The life has no share dead on
     arrival.
 
     The chances and the expected numbers by a time that it adds up all
@@ -363,16 +364,24 @@ class Replaced:
     age in it of those that do, so that for a constant failure rate it is
     exact."""
 
-    def __init__(self, life: Life, until: float, n: int, every=None, age=0.0):
+    def __init__(
+        self, life: Life, until: float, n: int, every=None, age=0.0, due=None
+    ):
         assert not life.dead
         self.life, self.n, self.step = life, n, until / n
         self.age = age
         self.last = self.steps(every)
-        self.due = self.steps(None if every is None else every - age)
         self.kept = 0.0 if every is None else float(life.lasts(every))
         self.kept_now = self.kept / float(life.lasts(age))
+        if due is not None:
+            self.kept_now = float(life.lasts(age + due) / life.lasts(age))
+        elif every is not None:
+            due = every - age
+        self.due = self.steps(due)
         self.new = self._ended(0.0, self.last)
-        self.now = self._ended(age, self.due) if age else self.new
+        self.now = self.new
+        if age or self.due != self.last:
+            self.now = self._ended(age, self.due)
 
     def steps(self, time) -> int:
         """``time`` in steps (past the end of the grid for None)."""
@@ -532,25 +541,31 @@ class Replaced:
 
 @functools.lru_cache(maxsize=None)
 def replacements(
-    life: Life, until: float, age=0.0, rate=0.0, every=None, unit=None
+    life: Life,
+    until: float,
+    age=0.0,
+    rate=0.0,
+    every=None,
+    unit=None,
+    due=None,
 ) -> tuple:
     """The expected number of failures up to ``until`` of a part replaced
     in no time whenever it fails and at the age ``every``, and of those
     planned replacements before then, each discounted to now at ``rate``;
-    the one in now is ``age`` old and working, or put in now if that is 0.
-    ``until``, ``every`` and ``every - age`` are whole numbers of
-    ``unit``s. Good to about 1e-6.
+    the one in now is ``age`` old and working, or put in now if that is 0,
+    and replaced after ``due`` more where that is not when it is ``every``
+    old. ``until``, ``every`` and ``due`` (or ``every - age``) are whole
+    numbers of ``unit``s. Good to about 1e-6.
 
     A share dead on arrival is replaced at once, by a unit that may be
     dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
     lives as those that are not dead."""
-    dead = life.dead
-    alive = Life(life.modes, life.offset, 0.0, life.never / (1 - dead))
+    dead, alive = life.dead, working(life)
     whole = 1 if unit is None else round(until / unit)
     each = max(1, math.ceil(256 / whole))
 
     def work(steps):
-        part = Replaced(alive, until, whole * steps, every, age)
+        part = Replaced(alive, until, whole * steps, every, age, due)
         failures = part.failures()
         numbers = np.stack([failures, part.planned(failures)])
         now = np.exp(-rate * np.linspace(0, until, whole * steps + 1))
@@ -570,7 +585,11 @@ def counted(
     replacements (columns) from ``start`` on and before ``end``, of a part
     replaced in no time whenever it fails and at the age ``every``, and
     ``age`` old now. The times are whole numbers of ``unit``s. A chance is
-    good to a few 1e-5 of itself down to 1e-12."""
+    good to a few 1e-5 of itself down to 1e-12. Any dead on arrival are
+    counted by ``with_the_dead``."""
+    if life.dead:
+        table = counted(working(life), start, end, age, every, unit)
+        return with_the_dead(table, life.dead, start == 0 == age)
     whole = 1 if unit is None else round(end / unit)
     each = max(1, math.ceil(128 / whole))
 
@@ -633,6 +652,29 @@ def a_gamma_life(rng, mean: float, shares=True) -> Life:
     return Life(((1.0, "gamma", *numbers),), offset, **more)
 
 
+def working(life: Life) -> Life:
+    """The life of a unit that was not dead on arrival."""
+    return Life(life.modes, life.offset, 0.0, life.never / (1 - life.dead))
+
+
+def with_the_dead(table: np.ndarray, dead: float, new: bool) -> np.ndarray:
+    """``table``, the chances of the numbers of failures and of planned
+    replacements of units that worked as they were put in, with those that
+    were ``dead``: before each unit put in, at a failure, at a planned
+    replacement and, if it is ``new``, at the start, each number ``k`` of
+    them has the chance ``dead ** k (1 - dead)``, one unit at a time."""
+    before = [np.ones(1)]
+    each = (1 - dead) * dead ** np.arange(math.ceil(-35 / math.log(dead)))
+    for _ in range(sum(table.shape) - 1):
+        before.append(np.convolve(before[-1], each))
+    found = np.zeros((table.shape[0] + len(before[-1]), table.shape[1]))
+    for (i, j), chance in np.ndenumerate(table):
+        more = before[i + j + new]
+        found[i : i + len(more), j] += chance * more
+    seen = np.flatnonzero(found.max(axis=1) > 1e-16)
+    return found[: seen[-1] + 1]
+
+
 def together(*tables: np.ndarray) -> np.ndarray:
     """The chances of the counts of independent parts added up."""
     found = np.ones((1, 1))
@@ -647,6 +689,9 @@ def on_dates(
     """``counted``, of a part replaced on ``dates`` whatever its age (and
     whenever it fails) in place of at an age: between two dates it is run
     to failure from new, apart from what came before."""
+    if life.dead:
+        table = on_dates(working(life), dates, start, end, age, unit)
+        return with_the_dead(table, life.dead, start == 0 == age)
     marks = [0.0, *dates, math.inf]
     tables = []
     for low, high in zip(marks, marks[1:]):

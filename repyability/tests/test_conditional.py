@@ -253,6 +253,11 @@ def test_modules_and_exact_nodes_dead_on_arrival():
     )
 
 
+#: A pair whose spare ages while it waits: its values over time are
+#: simulated, where a cold pair's are worked out.
+WARM_PAIR = {"units": 2, "dormancy_factor": 0.5}
+
+
 def plant(**more):
     """A Weibull standby pair and a 2-out-of-3 group with one repair crew
     (both modules), among independent units."""
@@ -280,7 +285,7 @@ def plant(**more):
     pair = {
         "reliability": W([500.0, 2.0]),
         "repairability": W([30.0, 1.5]),
-        "standby": {"units": 2},
+        "standby": WARM_PAIR,
         "repair_cost": 50.0,
     }
     edges = [("s", "u0"), ("u0", "u1"), ("u1", "pair"), ("s", "u2")]
@@ -829,7 +834,9 @@ def test_the_routes_say_when_it_applies():
 
 def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
     """The issue's plant: a pair of pumps on standby (the module) before a
-    valve; the pair rarely goes down in a window of 500."""
+    valve; the pair rarely goes down in a window of 500. (Its spare
+    ages a thousandth as fast while it waits: next to a cold pair's
+    histories, but simulated, as ``WARM_PAIR`` is.)"""
     from surpyval import LogNormal
 
     def unit(life):
@@ -838,9 +845,10 @@ def standby_and_valve(scale: float = 500.0) -> RepairableRBD:
             "repairability": LogNormal.from_params([2.5, 0.5]),
         }
 
+    pair = {**unit(scale), "standby": {**WARM_PAIR, "dormancy_factor": 1e-3}}
     return RepairableRBD(
         [("s", "pp"), ("pp", "v"), ("v", "t")],
-        {"pp": {**unit(scale), "standby": {"units": 2}}, "v": unit(2000.0)},
+        {"pp": pair, "v": unit(2000.0)},
         downtime_cost_rate=10000.0,
     )
 
@@ -940,7 +948,7 @@ def test_the_delivered_fraction_is_taken_given_the_modules():
     pumps = {
         "reliability": W([8.0, 2.0]),
         "repairability": E([0.5]),
-        "standby": {"units": 2},
+        "standby": WARM_PAIR,
     }
     names = [*line, "pumps"]
     rbd = RepairableRBD(
