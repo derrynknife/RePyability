@@ -295,7 +295,8 @@ def shelf_of(units: int, load: float, stock: int) -> tuple:
     on = np.arange(units + stock + 1)
     working = np.minimum(units, units - (on - stock))
     logs = np.log(np.maximum(working, 1e-300) * load) - np.log(on + 1)
-    chance = np.exp(np.r_[0.0, np.cumsum(logs[:-1])])
+    total = np.r_[0.0, np.cumsum(logs[:-1])]
+    chance = np.exp(total - total.max())
     chance /= chance.sum()
     asked = chance * working
     return (

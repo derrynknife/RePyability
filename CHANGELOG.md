@@ -548,11 +548,20 @@ release between minors that only adds (0.19.1).
   availability, their expected failures and the costs that rest on them. Two
   pumps of `Weibull(1000, 2.5)` lives and `Weibull(300, 1.5)` repairs, the
   spare ageing at half the rate, are up 97.35% of their first 2,500 hours with
-  a crew each and 96.24% with one; 0.22 refused both. Where a pair is all that
+  a crew each and 96.24% with one; 0.22 refused both. A cold pair with one
+  repair at a time may have repairs of a fixed length (UC-115): with 300 hours
+  each, the same pumps are up 99.64% of that time. Where a pair is all that
   limited crews work on, a `crew_delay` before every repair is taken with them.
   Still simulated over time, unless the units are exponential: a warm pair
-  whose switch can fail, more than two units, and lives or repairs of a fixed
-  length.
+  whose switch can fail, more than two units, lives of a fixed length, and
+  repairs of one for any other pair.
+- **Opportunity policies for parts some of which are dead on arrival**
+  (`optimal_opportunity_policy`, `opportunity_policy_cost`,
+  `optimal_next_replacement(site=)`, and the counts and costs of a window under
+  such a policy), which 0.22 refused. Each part put in comes after those that
+  fail at once, each charged as a failure: at 1 a stop and 5 a failure, with a
+  stop every 30 hours, a `Weibull(1000, 2.5)` part costs 0.003998 an hour at
+  best where one in 20 is dead on arrival, and 0.003464 where none is.
 - **`analysis_routes()` on a single part and on every life**:
   `NonRepairable`, `Repairable`, `RepairOrReplace` and the nodes that are
   lives (`StandbyModel`, `DegradingNode`, `LoadSharingModel`, ...) say how
@@ -846,6 +855,16 @@ release between minors that only adds (0.19.1).
   converted to the life's unit share one cycle. A policy's `settings` have
   `improved`, the times its rule was made better, in place of `sweeps`,
   `converged`, `cost_rate_bounds` and `npv_bounds`.
+- **The age from which a rule replaces at an opportunity** is the one at which
+  keeping the part and replacing it cost the same, read between the steps of
+  the grid. It was the first step past it, so that a part just old enough was
+  kept, up to 0.6% dearer for one stop on a date of its own: the guide's annual
+  shut replaces from 87.96 days, not 88.375.
+- What a `UnitPlan` refuses names methods that a plan can reach
+  (`diagram().availability()`, `diagram().cost()`), and `npv_distribution`'s
+  refusal no longer says that `expected_npv` takes every plan it refuses. The
+  warnings of opportunities off the grid, and of older ages kept, say what to
+  do.
 
 ### Fixed
 
@@ -1398,6 +1417,11 @@ release between minors that only adds (0.19.1).
     0.392 an hour; now every 16.2 h, at 0.0983. For 30% of units of
     Weibull(2,000 h, 2) and the rest of Weibull(20,000 h, 4), at the same
     prices: every 12,098 h, at 0.0442; now every 116 h, at 0.0173.
+  - A tested unit that is sure to work for a time was given a test interval far
+    from the best: its cost dips once for each number of tests that fill that
+    time, and the search stepped over the dips. For a mean life of 1,000 h after
+    2,493 h guaranteed, a test at 1.6, a failure at 1,000 and 119 an hour down:
+    every 34.8 h, at 0.919 an hour; now every 9.72 h, at 0.616.
   - Never replacing is `inf` where it is as good as any interval (for
     Weibull(1,000 h, 2) at 90 and 100 it was given as 886,227 h).
   - **Tests that cost more than they save are never made**: the interval
@@ -1919,6 +1943,34 @@ release between minors that only adds (0.19.1).
 - The availability over time of a unit whose life is a `DegradingNode` or a
   `StandbyModel` with a share that never fails is followed on a grid of its own
   life, not of the window: at 120 mean lives it was 0.5% out.
+- `RepairableRBD(repair_crews="one")` is refused naming the argument; it said
+  "invalid literal for int() with base 10".
+- A phased mission whose repairs are too quick for its Markov chain to be
+  followed (time for more than a million of them in a phase) is refused, saying
+  what to give instead. It went on for minutes.
+- **The counts and costs of a window for lives that many fail of in their first
+  moments, and small chances** (`cost_distribution`, `cost_by_window`,
+  `counts_by_window`). A failure was placed at the middle of its step, so those
+  came late, and each chance was a difference of larger ones. For a gamma life
+  of shape 0.15 the expected cost of a short window long after the start was
+  0.3% low (0.6724 for 0.6744), and a part of `Weibull(1000, 0.5)` replaced at
+  500 h had a chance of 2.6e-6 that nothing was done to it from 300 h to 800 h,
+  which cannot be. Each chance is now a sum of chances, right to a share of
+  itself down to 1e-12, and what cannot happen has the chance 0.
+- `optimal_failure_finding_interval` raised "math domain error" for a device of
+  which some units never fail and at least half of the others are dead on
+  arrival. It gives the interval, or refuses and says what to ask instead: an
+  exponential device of 0.001 failures an hour, renewed at each test, with 6 in
+  10 dead on arrival and 3 in 10 that never fail, is best tested every 433 hours
+  (a test costs 10, a repair 100 and a missed demand 10,000, one demand in
+  1,000 hours).
+- `failures_by_period(calendar=)` refuses a policy worked out from another day,
+  or on another duty plan, than the forecast's. It took the policy's stops as
+  counted from the forecast's start.
+- `analysis_routes()` of a fault tree, an event tree or a network of repaired
+  events asks what the methods ask: it said that a tested event whose life the
+  tests' model refuses is worked out, and that the long run of tested or
+  wearing events is exact where it is numerical.
 
 ## [0.22] - 2026-12-23
 

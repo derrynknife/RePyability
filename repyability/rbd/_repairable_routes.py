@@ -745,11 +745,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             else r.AnalysisRoute(
                 r.NUMERICAL,
                 "Each part's costs at each level from its components' "
-                "long-run replacement rates, its spares those that save more "
-                "waiting than they cost by spares_front's backorders "
-                "(METRIC's approximation, or VARI-METRIC's); the cheapest "
-                "levels together, their equipment shared, by branch and "
-                "bound, which is exact.",
+                "long-run replacement rates, its spares the stock that "
+                "costs the least with the waiting it leaves, by "
+                "spares_front's backorders (METRIC's approximation, or "
+                "VARI-METRIC's); the cheapest levels together, their "
+                "equipment shared. Both searches are exact (branch and "
+                "bound).",
             )
         ),
     )

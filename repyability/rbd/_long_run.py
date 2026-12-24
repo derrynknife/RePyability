@@ -1449,7 +1449,7 @@ def _standby_cycle_blocker(
         if not has_density(component.reliability):
             reason = "its life is a fixed time (it has no density)"
         elif over_time and not has_density(_group_repair(rbd, node)):
-            reason = "its repair takes a fixed time (it has no density)"
+            reason = _fixed_repair_blocker(rbd, node)
     if reason is None:
         return None
     if over_time:
@@ -1468,6 +1468,29 @@ def _standby_cycle_blocker(
         f"pair, one needed) from its cycle; {reason}: simulate it with "
         "availability() or cost()."
     )
+
+
+def _fixed_repair_blocker(rbd, node) -> Optional[str]:
+    """Why a standby pair whose repair has no density is not followed over
+    time, or None: a cold one with one repair at a time is, where every repair
+    is as long and no unit is dead on arrival (see ``_standby_cycle``)."""
+    lengths = _repair_delay._lengths(_group_repair(rbd, node))
+    if (
+        len(lengths) != 1
+        or _standby_crews(rbd) != 1
+        or rbd._standby[node].dormancy_factor != 0.0
+    ):
+        return (
+            "its repair takes a fixed time (it has no density), which is "
+            "followed over time for a cold spare with one repair at a time "
+            "(repair_crews=1), where every repair takes as long"
+        )
+    if float(rbd.components[node].reliability.ff(np.zeros(1))[0]) > 0.0:
+        return (
+            "its repair takes a fixed time (it has no density) and some of "
+            "its units are dead on arrival"
+        )
+    return None
 
 
 def _standby_by_cycle(rbd, node) -> bool:
