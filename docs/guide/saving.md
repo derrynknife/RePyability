@@ -302,7 +302,7 @@ bearing = surv.Weibull.from_params([1000, 2.5])
 pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned_cost=5)
 routes = pair.analysis_routes()
 routes["optimal_replacement_policy"].route   # -> 'numerical'
-routes["cost_distribution"].route            # -> 'refused'
+routes["cost_distribution"].route            # -> 'numerical'
 StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 
