@@ -6,10 +6,13 @@ present values). Past its end the duty plan goes on as it is, and where
 it keeps a steady pace (one part with no end, no season, no specific part
 or outage past the window) the part's clock runs at that pace's average:
 ``pace`` units of operating time a second, so a yearly rate is a rate
-``r`` per unit of operating time. How far the plan's moments are from
-that average (``lag``, the most a moment is ahead of or behind it over
-four years of the plan) bounds what the average can move a cost's
-present value by, ``exp(r_s lag) - 1`` of it.
+``r`` per unit of operating time. What the average leaves out is when in
+the plan's cycle the running falls: a roster of four weeks on and four off
+runs its first four weeks sooner than the average would. A cost that
+comes evenly over the running is worth ``Duty.factor`` times as much as at
+the average pace; and as failures come unevenly at first (or always, where
+a part is replaced on dates in step with the roster), the rest is summed
+run by run (``Duty.uneven``).
 
 Run to failure from the window's end, a part's discounted cost is that
 of the first failure after it, then a renewal from new. With ``W`` the
@@ -33,24 +36,24 @@ end so many dates in a row cost the same a year wherever they are taken.
 ``repeated`` takes the forecast further, the duty plan and the task going
 on as they are, values it as the window is valued, and goes on for ever at
 what its last dates cost a year. How many dates repeat, and how far is far
-enough, are shown and not assumed: see ``_steady`` and ``_settling``. So is
-that the last of them stand for all that follow: the first Monday of January
-comes 364 days after the last for five or six years together, and then 371, so
-what so many dates cost is set against how long as many take on average over
-the 28 years in which the calendar comes round (``_uneven``).
+enough, are shown and not assumed: see ``_steady`` and ``_settling``. The
+dates themselves are known however far on (``_Coming``).
 """
 
 from __future__ import annotations
 
-import functools
 import math
+import warnings
 from datetime import date, timedelta
 from typing import Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from repyability.utils.wrappers import outside_level
+
 from . import _discount
 from ._does import done_instants
+from ._duty import Roster
 from ._on_dates import dead_first
 from ._recurrence import Recurrence
 
@@ -64,9 +67,26 @@ GRID = 2048
 SETTLED = 1e-4
 #: The most it may be out where the forecast can be taken no further.
 CLOSE = 1e-3
+#: The years after which weekdays fall on the same dates again.
+CYCLE = 28.0
+#: Stretches of dates no further apart than this, a tenth of a day in years,
+#: are as long as each other: the clocks may change in one of them.
+_SAME = 0.1 / _discount.DAYS_A_YEAR
 #: The fewest of a task's dates past the forecast that say anything of its
 #: long run.
 FEWEST = 8
+#: The days in 28 years, after which weekdays fall on the same dates again:
+#: a whole number of weeks and of leap years.
+CALENDAR = 10_227
+#: The most days a duty plan is followed for, to where it repeats.
+LONGEST = 8 * CALENDAR
+
+#: The most that the discount falls by, over the running that failures are
+#: taken to come evenly in.
+SLICE = 2e-4
+#: From how many lives on failures come evenly over the running: by then a
+#: life of a spread of 0.1 comes within 1e-5 of it.
+LIVES = 60.0
 
 _YEAR = _discount.DAYS_A_YEAR * 86400.0
 
@@ -111,61 +131,106 @@ def longer(usage, years: float):
     )
 
 
+class _Coming(NamedTuple):
+    """When a task's dates fall, in years: those a forecast is taken to
+    (``since``), and from the last of them on (``ahead``), of which the
+    first ``many`` are what repeats, ``CYCLE`` years of them."""
+
+    since: np.ndarray
+    ahead: np.ndarray
+    many: int
+    rate: float
+
+    @classmethod
+    def of(cls, since: np.ndarray, dates: np.ndarray, rate: float):
+        ahead = np.append(since[-1], dates[dates > since[-1]])
+        many = int(np.searchsorted(ahead, since[-1] + CYCLE - _SAME))
+        return cls(since, ahead, many, rate)
+
+    def a_year(self, a_year: np.ndarray, n: int) -> Tuple[float, float]:
+        """What the dates ahead cost a year (a discounted year with a
+        discount), and how far ``apart`` that is from sure: from
+        ``a_year``, of each stretch of ``n`` dates so far.
+
+        Its later half says what a stretch costs by how long it is, on a
+        line: the first Mondays of four quarters take in 52 weeks or 53. The
+        stretches ahead then cost what theirs do, the last one's distance
+        from the line kept. One longer or shorter than any seen may cost
+        anything in proportion."""
+        if self.ahead.size < self.many + n:
+            return 0.0, math.inf
+        late = slice(a_year.size // 2, None)
+        spans = (self.since[n:] - self.since[:-n])[late]
+        rates = a_year[late]
+        level, slope = float(rates[-1]), 0.0
+        middle = float(spans.mean())
+        if np.ptp(spans) > _SAME:
+            costs, off = rates * spans, spans - middle
+            slope = float(off @ costs / (off @ off))
+            level = float(costs.mean())
+
+            def line(x):
+                return (level + slope * (x - middle)) / x
+
+        else:
+
+            def line(x):
+                return np.full(np.shape(x), level)
+
+        off_line = rates - line(spans)
+        ahead = self.ahead[n:] - self.ahead[:-n]
+        cycle = ahead[: self.many]
+        beyond = np.maximum(cycle - spans.max(), spans.min() - cycle)
+        beyond = np.where(beyond > _SAME, beyond, 0.0).sum() / cycle.sum()
+        costs_ahead = line(ahead) + off_line[-1]
+        long_run = float(costs_ahead[: self.many] @ cycle / cycle.sum())
+        apart = float(np.ptp(off_line)) + abs(long_run) * float(beyond)
+        if not self.rate:
+            return long_run, apart
+        # Each stretch in its turn, and then the average.
+        left = np.exp(-self.rate * (self.ahead[::n] - self.ahead[0]))
+        each = -np.diff(left)
+        found = costs_ahead[::n][: each.size] @ each + long_run * left[-1]
+        return float(found), apart
+
+
 def _steady(
-    by: np.ndarray, years: np.ndarray, off: np.ndarray
-) -> Tuple[float, float, float, int]:
+    by: np.ndarray, years: np.ndarray, off: np.ndarray, coming: _Coming
+) -> Tuple[float, float, float]:
     """What a side comes to cost a year, ``by`` having been spent by each of
     the task's dates, ``years`` from the start (discounted years with a
-    discount): ``(a year, apart, error, n)``.
+    discount): ``(a year, apart, error)``.
 
     Where the dates and the duty repeat every ``n`` dates, any ``n`` of them
-    in a row cost the same a year once the unit has forgotten its start.
-    Which ``n``, and whether there are dates enough to see it, is found from
-    what they cost: each ``n`` up to a quarter of the dates is tried, by how
-    far ``apart`` the later half of the stretches of ``n`` dates are, and
-    the one for which they are the least so is taken, at its last stretch.
+    in a row cost the same a year once the unit has forgotten its start, but
+    for how long they take, and as many of the dates ahead cost as they do
+    (``_Coming.a_year``). Which ``n``, and whether there are dates enough to
+    see it, is found from what they cost: each ``n`` up to a quarter of the
+    dates is tried, by how far ``apart`` the later half of the stretches of
+    ``n`` dates are, and the one for which they are the least so is taken.
     (A quarter, so that what they are compared over is longer than what is
     left of the dates: a cost that goes on growing is then out by less than
     it has grown.) ``error`` is how far what is spent from its first date
     may be ``off``, a year, which is less over more dates and so counts in
     the choice.
     """
-    best = (0.0, math.inf, 0.0, 1)
+    best = (0.0, math.inf, 0.0)
     for n in range(1, by.size // 4 + 1):
-        a_year = (by[n:] - by[:-n]) / (years[n:] - years[:-n])
-        apart = float(np.ptp(a_year[a_year.size // 2 :]))
+        a_year, apart = coming.a_year(
+            (by[n:] - by[:-n]) / (years[n:] - years[:-n]), n
+        )
         error = float(off[-1 - n] / (years[-1] - years[-1 - n]))
         if apart + error < best[1] + best[2]:
-            best = float(a_year[-1]), apart, error, n
+            best = a_year, apart, error
     return best
-
-
-def _uneven(task, usage, edges: np.ndarray, n: int) -> float:
-    """How far, as a share, the last ``n`` of the ``task``'s dates ``edges``
-    are from taking as long as ``n`` of them do on average from there on, over
-    the years in which the calendar comes round."""
-    from repyability.maintenance._shutdowns import SPAN_YEARS
-
-    last, took = float(edges[-1]), float(edges[-1] - edges[-1 - n])
-    end = usage._end_s - usage._start_s
-    try:
-        on = longer(usage, SPAN_YEARS + 1.0 + (last + took - end) / _YEAR)
-    except OverflowError:
-        return math.inf  # (the calendar ends first)
-    done = done_instants(task, on, [])[2]
-    done = done[done >= last - 1.0]
-    begun = np.searchsorted(done, last + SPAN_YEARS * _YEAR - 1.0)
-    each = done[n:] - done[: max(done.size - n, 0)]
-    each = each[: max(int(begun), 1)]
-    return abs(took / float(each.mean()) - 1.0) if each.size else 0.0
 
 
 def _settling(
     worth: Callable[[bool], Spent],
-    uneven: Callable[[int], float],
     edges: np.ndarray,
     rate: float,
     window: np.ndarray,
+    dates: np.ndarray,
 ) -> Tuple[np.ndarray, float, float]:
     """What each side costs past the first of ``edges`` for ever (a year, at
     no discount), how far the two may be out, and how far they are from
@@ -173,22 +238,23 @@ def _settling(
 
     ``worth(other)`` is what they cost between ``edges`` (seconds), of a
     unit that starts at another age with ``other``; ``window`` what each
-    cost before them. A side has settled where its last dates cost the same
-    a year as those before them (``_steady``), and as those of a unit that
-    started at another age, or as it is known to in the long run; and, with
-    the task, where they take as long as as many do on average (``uneven``,
-    of how many).
+    cost before them; and ``dates`` the task's, taken a cycle and more past
+    the last of ``edges``. A side has settled where its last dates cost the
+    same a year as those before them (``_steady``), and as those of a unit that
+    started at another age, or as it is known to in the long run.
     """
     since = edges / _YEAR
     factors = np.exp(-rate * since)
     years = -factors / rate if rate else since
     # (All the discounted years left after the last date.)
     left = -float(years[-1]) if rate else 1.0
+    coming = _Coming.of(since, dates / _YEAR, rate)
     spent = worth(False)
     off = spent.off * factors
     by = np.cumsum(spent.costs, axis=1)
-    found = [_steady(b, years, off) for b in by]
-    a_year, apart, errors, _ = np.array(found).T
+    a_year, apart, errors = np.array(
+        [_steady(b, years, off, coming) for b in by]
+    ).T
     if spent.known is not None:
         apart[1] = abs(a_year[1] - spent.known)
     if rate:
@@ -207,10 +273,7 @@ def _settling(
     if share() <= SETTLED:
         other = np.cumsum(worth(True).costs, axis=1)
         for i, side in enumerate(other):
-            apart[i] += abs(_steady(side, years, off)[0] - a_year[i])
-        if share() <= SETTLED:
-            # (With no task, no cost falls on its dates.)
-            apart[0] += a_year[0] * uneven(found[0][3])
+            apart[i] += abs(_steady(side, years, off, coming)[0] - a_year[i])
     settled = share()
     if not rate and spent.known is not None:
         apart[1] = 0.0
@@ -245,6 +308,7 @@ def repeated(
     while True:
         try:
             on = longer(usage, years)
+            ahead = longer(usage, 1.25 * years + CYCLE + 2.0)
         except OverflowError:
             why = "the calendar ends"
             break
@@ -256,10 +320,10 @@ def repeated(
             try:
                 costs, error, share = _settling(
                     lambda other: worth(on, done[:-1], edges, other),
-                    functools.partial(_uneven, task, usage, edges),
                     edges,
                     rate,
                     window,
+                    done_instants(task, ahead, [])[2],
                 )
             except NotImplementedError as refused:
                 why = str(refused)
@@ -312,19 +376,116 @@ def replaced_at_once(part) -> None:
         )
 
 
-def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
-    """The duty past ``usage``'s end where it keeps a steady pace: its
-    average (units of operating time, the meter's reading over ``scale``,
-    a second) and the most a moment of the plan is ahead of or behind
-    that average (seconds). Refused, saying why, where it does not."""
-    pace, lag, _ = steady_cycle(usage, meter, scale)
-    return pace, lag
+class Duty(NamedTuple):
+    """The duty past a forecast's end, where it keeps a steady pace."""
+
+    #: Its average: units of operating time a second.
+    pace: float
+    #: The most a moment of the plan is ahead of or behind that (seconds).
+    lag: float
+    #: The plan's own cycle from the end, 28 years or more, which repeats:
+    #: the seconds, and the operating time by each.
+    seconds: np.ndarray
+    operating: np.ndarray
+    #: Whether it does repeat, or is only taken to.
+    repeats: bool
+
+    def after(self, seconds: np.ndarray) -> np.ndarray:
+        """The operating time from the end to each of ``seconds`` after
+        it, through the plan's cycle repeated."""
+        t, y = self.seconds, self.operating
+        whole = np.floor(np.asarray(seconds, float) / t[-1])
+        return whole * y[-1] + np.interp(seconds - whole * t[-1], t, y)
+
+    def factor(self, rate: float) -> float:
+        """What a cost that comes evenly over the running is worth for
+        ever, discounted at ``rate`` a unit of operating time, over what it
+        is at the average pace."""
+        t, y = self.seconds, self.operating
+        at_moments = float(_worth(self.pace * t, rate) @ np.diff(y))
+        return at_moments / (-math.expm1(-rate * y[-1]) / rate)
+
+    def runs(self, until: float, longest: float, breaks=()) -> Tuple:
+        """The running up to the operating time ``until``, in pieces of
+        ``longest`` at most that also end at ``breaks``: ``(operating times,
+        a row (start, end) a piece; the seconds they fall at)``."""
+        t, y = self.seconds, self.operating
+        cycles = np.arange(math.ceil(until / y[-1]))[:, None]
+        begins, ends = (
+            (cycles * y[-1] + y[side][np.diff(y) > 0.0]).ravel()
+            for side in (slice(None, -1), slice(1, None))
+        )
+        starts = (cycles * t[-1] + t[:-1][np.diff(y) > 0.0]).ravel()
+        stops = (cycles * t[-1] + t[1:][np.diff(y) > 0.0]).ravel()
+        cuts = np.asarray(breaks, dtype=float)
+        cuts = np.r_[begins, cuts, np.arange(0.0, until, longest), until]
+        cuts = np.unique(cuts[cuts <= until])
+        low, high = cuts[:-1], cuts[1:]
+        # Each piece is within one run, at one speed.
+        run = np.searchsorted(begins, (low + high) / 2.0, "right") - 1
+        speed = (stops - starts)[run] / (ends - begins)[run]
+        at = [starts[run] + (x - begins[run]) * speed for x in (low, high)]
+        return np.stack([low, high], axis=1), np.stack(at, axis=1)
+
+    def uneven(self, count, until, rate, breaks=()) -> Tuple[float, float]:
+        """What the failures expected up to the operating time ``until``
+        are worth at the moments they come at, over ``factor`` times what
+        they are at the average pace, at 1 each; and how far that may be
+        out. ``count(times)`` is how many are expected in each piece of
+        ``runs`` (``times`` a row a piece, its start and end); any that
+        come evenly for ever can be left out of it, as they add nothing."""
+        factor = self.factor(rate)
+        ran, at = self.runs(until, SLICE / rate, breaks)
+        failures = count(ran)
+        more = _worth_each(self.pace * at, rate)
+        more -= factor * _worth_each(ran, rate)
+        # In a piece they are taken to come evenly.
+        ends = np.exp(-rate * self.pace * at) - factor * np.exp(-rate * ran)
+        off = np.abs(np.diff(ends, axis=1)[:, 0]) / 2.0
+        return float(failures @ more), float(np.abs(failures) @ off)
+
+    def valued(self, even: float, uneven, rate: float) -> Tuple:
+        """What costs ``even`` for ever at the average pace, with what
+        ``uneven`` gives: its value, and how far that may be out."""
+        value, error = self.factor(rate) * even + uneven[0], uneven[1]
+        if self.repeats:
+            return value, error
+        # What follows may be ahead of the cycle or behind it, and so may
+        # the pace be over it.
+        over = math.expm1(rate * self.pace * self.lag)
+        over *= math.exp(-rate * self.operating[-1])
+        error += value * (over + self.lag / self.seconds[-1])
+        if error > CLOSE * value:
+            years = self.seconds[-1] / _YEAR
+            warnings.warn(
+                "The value for ever may be out by "
+                f"{error / value:.2g} of itself (npv_precision_for_ever has "
+                "it): the parts of the duty plan and its outages come round "
+                f"together only after centuries, and {years:.0f} years of "
+                "them are taken to repeat, in which the duty runs up to "
+                f"{self.lag / 86400:.3g} days ahead of its average or behind "
+                "it.",
+                stacklevel=outside_level(),
+            )
+        return value, error
 
 
-def steady_cycle(usage, meter: str, scale: float):
-    """``steady_pace``'s pace and lag, and the plan's own cycle past the
-    end: ``(seconds, operating time)`` from the end over 28 years, which
-    repeat (``operating_after``)."""
+def _worth_each(spans: np.ndarray, rate: float) -> np.ndarray:
+    """The mean of ``exp(-rate x)`` over each of ``spans`` (rows)."""
+    wide = rate * np.diff(spans, axis=1)[:, 0]
+    mean = np.where(wide > 0.0, -np.expm1(-wide) / np.maximum(wide, 1e-300), 1)
+    return np.exp(-rate * spans[:, 0]) * mean
+
+
+def _worth(at: np.ndarray, rate: float) -> np.ndarray:
+    """``_worth_each`` of the spans between the moments ``at``."""
+    return _worth_each(np.stack([at[:-1], at[1:]], axis=1), rate)
+
+
+def steady_duty(usage, meter: str, scale: float) -> Duty:
+    """The duty past ``usage``'s end where it keeps a steady pace, in units
+    of operating time (the meter's reading over ``scale``). Refused, saying
+    why, where it does not."""
     plan = usage.plan
     clock_ = usage._clock
     end = clock_.instant(usage.end, "end")
@@ -335,14 +496,13 @@ def steady_cycle(usage, meter: str, scale: float):
             f"({why}): the discounted long run needs one. Forecast to "
             "where the plan settles, or value the window alone."
         )
-    from repyability.maintenance._shutdowns import SPAN_YEARS
-
     local = clock_.local(end)
-    # Over 28 years weekdays fall on the same dates again: a whole number
-    # of weeks and of leap years, as the dated policies take a pace.
-    ahead = plan.forecast(
-        local, local + timedelta(days=round(SPAN_YEARS * 365.25))
-    )
+    days, repeats = _cycle(plan, clock_, end, meter)
+    try:
+        ahead = plan.forecast(local, local + timedelta(days=days))
+    except OverflowError:  # past the calendar's end
+        days, repeats = CALENDAR, False
+        ahead = plan.forecast(local, local + timedelta(days=days))
     knots, values = ahead._map(meter)
     t = knots - ahead._start_s
     y = (values[0] - float(ahead._at_s(meter, ahead._start_s))) / scale
@@ -355,15 +515,36 @@ def steady_cycle(usage, meter: str, scale: float):
             "long run to value."
         )
     lag = float(np.max(np.abs(y / pace - t)))
-    return pace, lag, (t, y)
+    return Duty(pace, lag, t, y, repeats)
 
 
-def operating_after(cycle, seconds: np.ndarray) -> np.ndarray:
-    """The operating time from the end to each of ``seconds`` after it,
-    through the plan's own cycle repeated."""
-    t, y = cycle
-    whole = np.floor(np.asarray(seconds, float) / t[-1])
-    return whole * y[-1] + np.interp(seconds - whole * t[-1], t, y)
+def _cycle(plan, clock_, end, meter: str) -> Tuple[int, bool]:
+    """How many days a steady plan's running is followed for, and whether it
+    repeats after them: a whole number of its rosters' and its rules' own
+    cycles, and of ``CALENDAR`` where a rule goes by the month or the year;
+    or, where that is more than ``LONGEST``, of the first alone."""
+    layers = plan._layers(clock_)
+    back, _ = layers.get(meter, layers.get("hours", ([], [])))
+    ((_, _, part),) = [
+        each for each in back if each[1] is None or each[1] > end
+    ]
+    cycle, by_month = 1, False
+    if isinstance(part, Roster):
+        cycle = sum(part.pattern)
+    for rule, *_ in (*plan.outages, *getattr(part, "windows", ())):
+        if not isinstance(rule, Recurrence):
+            every = 7 if isinstance(rule, tuple) else 1  # (days of the week)
+        elif rule.rule == "weekly" or rule.unit == "weeks":
+            every = 7 * rule.every_n
+        elif rule.unit == "days":
+            every = rule.every_n
+        else:
+            every, by_month = 1, by_month or rule.rule != "on"
+        cycle = math.lcm(cycle, every)
+    both = math.lcm(cycle, CALENDAR) if by_month else cycle
+    if both <= LONGEST:
+        return both * math.ceil(CALENDAR / both), True
+    return cycle * math.ceil(CALENDAR / cycle), False
 
 
 def _unsteady(plan, clock_, end, meter: str) -> str:
@@ -432,12 +613,16 @@ def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
     return out
 
 
-def run_to_failure_beyond(part, age: float, end: float, rate: float):
+def run_to_failure_beyond(
+    part, age: float, end: float, rate: float, duty: Optional[Duty] = None
+):
     """The expected cost of ``part`` (run to failure, from ``age`` at 0)
     past the operating time ``end``, discounted to ``end`` at ``rate`` a
     unit of operating time, and how far it may be from the true one:
-    ``(value, error)``."""
+    ``(value, error)``. ``duty`` is when the running falls (evenly
+    without it)."""
     from repyability.non_repairable import _from
+    from repyability.rbd._model_utils import failure_time_scale, model_mean
 
     cu = float(part.cu)
     R_age, _ = _from(part, age)
@@ -461,7 +646,22 @@ def run_to_failure_beyond(part, age: float, end: float, rate: float):
     # decreasing G against it by at most 2 dM G(0) (by parts), and the
     # value by cu r / (r G(0)) times that.
     error = abs(fine - coarse) + 2.0 * cu * part._failures_error(end, age)
-    return fine, error
+    if duty is None or not fine > 0.0:
+        return fine, error
+
+    often = 1.0 / model_mean(part.reliability)
+
+    def failures(ran: np.ndarray) -> np.ndarray:
+        """Those of each piece, over what it has in the long run (a failure
+        each mean life), which come evenly and so are ``factor``'s."""
+        by = part.failures(end + ran.ravel(), age=age).expected_failures
+        more = np.reshape(by, ran.shape) - often * ran
+        return cu * np.diff(more, axis=1)[:, 0]
+
+    settled = LIVES * failure_time_scale(part.reliability)
+    until = float(np.fmin(settled, 40.0 / rate))  # (nan: not known)
+    value, off = duty.valued(fine, duty.uneven(failures, until, rate), rate)
+    return value, error + off
 
 
 def replacement_beyond(
@@ -471,6 +671,7 @@ def replacement_beyond(
     end: float,
     later: np.ndarray,
     rate: float,
+    duty: Optional[Duty] = None,
 ):
     """The expected failure cost past the operating time ``end`` of
     ``part`` replaced at ``window_times`` (in the window) and at
@@ -479,7 +680,8 @@ def replacement_beyond(
     from the true one: ``(value, error)``. The stretch the window's end
     falls in goes on from the window (from new after its last
     replacement, or from ``age`` with none); each later one is from
-    new. (As the part runs: one put in on a date and dead on arrival fails
+    new. ``duty`` is when the running falls (evenly without it). (As the
+    part runs: one put in on a date and dead on arrival fails
     on that date, ``_on_dates.Renewed``.)"""
     cu = float(part.cu)
     times = np.asarray(window_times, dtype=float)
@@ -523,4 +725,30 @@ def replacement_beyond(
     counted = part._failures_error(first_end - begun, first_age) + (
         part._failures_error(longest, 0.0) * weights if longest else 0.0
     )
-    return value, 2.0 * cu * counted
+    error = 2.0 * cu * counted
+    if duty is None or not value > 0.0:
+        return value, error
+
+    def failures(ran: np.ndarray) -> np.ndarray:
+        """Those of each piece, by the part's age as it starts and ends (one
+        put in dead has failed on its date)."""
+        put_in = np.r_[begun, later][
+            np.searchsorted(later, end + ran.mean(axis=1), "right")
+        ]
+        ages = end + ran - put_in[:, None]
+        first = put_in == begun
+        found = np.zeros(len(ran))
+        for some, at_first in (first, first_age), (~first, 0.0):
+            if some.any():
+                after = np.maximum(ages[some], np.nextafter(0.0, 1.0))
+                by = part.failures(after.ravel(), age=at_first)
+                by = np.reshape(by.expected_failures, after.shape)
+                found[some] = cu * np.diff(by, axis=1)[:, 0]
+        return found
+
+    until = float(later[-1]) - end
+    if not until > 0.0:
+        return value, error
+    uneven = duty.uneven(failures, until, rate, later - end)
+    value, off = duty.valued(value, uneven, rate)
+    return value, error + off

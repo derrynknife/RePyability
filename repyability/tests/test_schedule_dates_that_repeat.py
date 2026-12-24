@@ -34,6 +34,7 @@ from repyability.schedule import (
     _beyond,
     task_value,
 )
+from repyability.tests.accuracy import load
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 RHO = math.log(1.07)
@@ -639,6 +640,41 @@ def test_a_few_units_that_outlast_the_rest_settle_late():
         )
 
 
+@pytest.mark.parametrize("to", ["2028-01-01", "2028-08-15"])
+@pytest.mark.parametrize(
+    "a_year, rule",
+    [
+        (4, dict(weekday="Monday", nth=1, every=3, anchor="2027-01-01")),
+        (12, dict(weekday="Monday", nth=1)),
+        (12, dict(day=1)),
+    ],
+)
+def test_a_year_of_first_mondays_is_not_always_52_weeks(to, a_year, rule):
+    # A unit of a constant rate, made new at each date: so many services a
+    # year in the long run, and its failures. Four quarters' first Mondays
+    # are most often 52 weeks, as if there were 4.014 of them a year.
+    part = UnitPlan(E([1 / 300]), "instant", prices=Prices(replace=100.0))
+    value = task_value(
+        Task("service", every=Recurrence.monthly(**rule), cost=1000.0),
+        Services(part, Restoration(0.0)),
+        _calendar(to),
+        unit="days",
+        for_ever=True,
+    )
+    assert value.eac_for_ever["with_task"] == pytest.approx(
+        1000.0 * a_year + 100.0 * 365.25 / 300, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("seed", [20020, 20024])
+def test_quarterly_mondays_drawn(seed):
+    # Services that make a unit new on the first Monday of each quarter, a
+    # year's cost and at a discount, against every state followed.
+    for answer in load()["schedules.renewed_for_ever"].answers(seed):
+        check = answer.check()
+        assert not check.missed and not check.refused, str(check)
+
+
 def test_how_many_dates_cost_the_same_a_year():
     # What each date costs repeats every 7 (a year holds 10 of them), and
     # what it costs before it has settled dies away.
@@ -650,38 +686,34 @@ def test_how_many_dates_cost_the_same_a_year():
         paid = costs * np.exp(-rate * years[1:])
         by = np.append(0.0, np.cumsum(paid))
         clock = -np.exp(-rate * years) / rate if rate else years
-        return _beyond._steady(by, clock, off)
+        coming = _beyond._Coming.of(years, np.arange(800) / 10.0, rate)
+        return _beyond._steady(by, clock, off, coming)
 
-    a_year, apart, _, dates = steady(np.tile(each, 30))
-    assert dates % 7 == 0
+    a_year, apart, _ = steady(np.tile(each, 30))
     assert a_year == pytest.approx(10.0 * each.mean(), rel=1e-12)
     assert apart < 1e-10
-    a_year, apart, *_ = steady(np.tile(each, 30) + 50.0 * np.exp(-n / 6.0))
+    a_year, apart, _ = steady(np.tile(each, 30) + 50.0 * np.exp(-n / 6.0))
     assert abs(a_year - 10.0 * each.mean()) < apart < 1e-3
     # A cost that grows for ever is not said to have settled; at a discount
     # what is left of it is out by less than what it is said to be.
     rate, slope = 0.5, 0.2
-    a_year, apart, *_ = steady(1.0 + slope * n)
+    a_year, apart, _ = steady(1.0 + slope * n)
     assert apart > 0.1 * a_year
-    a_year, apart, *_ = steady(1.0 + slope * n, rate)
+    a_year, apart, _ = steady(1.0 + slope * n, rate)
     m = np.arange(210, 4000)
     left = np.exp(-rate * years[-1]) / rate
     rest = float(np.sum((1.0 + slope * m) * np.exp(-rate * (m + 1) / 10.0)))
     assert abs(rest - a_year * left) < apart * left
     # Its own error counts less over more dates.
-    a_year, _, error, _ = steady(np.full(210, 2.0), off=np.full(211, 0.3))
+    a_year, _, error = steady(np.full(210, 2.0), off=np.full(211, 0.3))
     assert (a_year, error) == pytest.approx((20.0, 0.3 / 5.2))
 
 
-@pytest.mark.parametrize(
-    "from_another_start, uneven, apart",
-    [(3.0, 0, 0), (3.3, 0, 0.1), (3.0, 0.02, 0.02)],
-)
+@pytest.mark.parametrize("from_another_start, apart", [(3.0, 0), (3.3, 0.1)])
 def test_dates_that_cost_the_same_have_settled_if_from_any_start(
-    from_another_start, uneven, apart
+    from_another_start, apart
 ):
-    # Four dates a year, each at 3 with the task and at 2 without it; they
-    # take as long as those that follow, or a share more or less.
+    # Four dates a year, each at 3 with the task and at 2 without it.
     edges = np.arange(41) * _beyond._YEAR / 4
 
     def worth(other):
@@ -689,7 +721,7 @@ def test_dates_that_cost_the_same_have_settled_if_from_any_start(
         return _beyond.Spent(np.tile(each, edges.size))
 
     a_year, error, share = _beyond._settling(
-        worth, lambda n: uneven, edges, 0.0, np.zeros(2)
+        worth, edges, 0.0, np.zeros(2), np.arange(200) * _beyond._YEAR / 4
     )
     np.testing.assert_allclose(a_year, [12.0, 8.0], rtol=1e-12)
     assert (error, share) == pytest.approx((12 * apart, apart), abs=1e-12)

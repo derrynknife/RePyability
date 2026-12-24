@@ -617,6 +617,8 @@ def test_times_of_any_shape_and_at_the_ends(build):
         assert np.shape(f(np.array([]))) == (0,)
         assert (found[2, 0], found[1, 0]) == ends
         assert np.isnan(found[1, 1]) and np.isfinite(found[2, 1])
+    # At 0 none has failed, exactly: each unit works when it starts.
+    assert (node.sf(0.0), node.ff(0.0)) == (1.0, 0.0)
 
 
 def test_a_repaired_part_of_exponential_stages_has_expected_failures():

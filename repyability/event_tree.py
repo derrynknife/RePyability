@@ -41,10 +41,10 @@ from typing import (
 import numpy as np
 from numpy.typing import ArrayLike
 
-from repyability._ft_levels import is_distribution
 from repyability.fault_tree import FaultTree
 from repyability.rbd import _measures
 from repyability.rbd._importances import with_importances
+from repyability.rbd.capacity import is_distribution
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes, Refused
 from repyability.utils.checks import is_number, is_whole, one_of, real_array
 from repyability.utils.deprecation import refuse_removed_names
@@ -1574,8 +1574,8 @@ class EventTree:
             out[None] = self._out({"frequency": total}, shape)
         for event in self.events:
 
-            def alone(model, event=event):
-                return _sensitivity._outcomes(event, model, times)
+            def alone(model, which=..., event=event):
+                return _sensitivity._outcomes(event, model, times[which])
 
             # A frequency rises with the event as a reliability falls.
             worth = -np.asarray(birnbaum[event]).reshape(times.shape)

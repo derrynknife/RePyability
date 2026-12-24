@@ -17,6 +17,8 @@ from repyability.rbd import (
     _standby_warm,
     _standby_warm_both,
 )
+from repyability.tests.accuracy.standby_pairs import Standby
+from repyability.tests.accuracy.systems import Stages
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -177,15 +179,75 @@ def test_the_pair_costs_its_repairs_and_its_down_time():
     )
 
 
-def test_a_failing_switch_with_both_repaired_at_once_is_refused():
-    rbd = pair(
-        W([1000.0, 2.5]),
-        W([300.0, 1.5]),
-        dormancy_factor=0.5,
-        switching_probability=0.9,
+# A switch that can fail (UC-207): the spare that it does not reach waits on,
+# ageing, through the failed unit's repair, and may fail in it.
+
+
+@pytest.mark.parametrize(
+    "lam, mu, dormancy, switching",
+    [
+        (1e-3, 1 / 300, 0.5, 0.8),
+        (1e-3, 0.05, 1.0, 0.3),
+        (0.1, 0.1, 0.1, 0.95),
+        (1e-3, 1 / 300, 0.5, 0.0),
+    ],
+)
+def test_a_failing_switch_with_exponential_units_is_the_chain(
+    lam, mu, dormancy, switching
+):
+    chain = _standby_chain.long_run(
+        2, 1, lam, mu, dormancy=dormancy, switching=switching
     )
-    with pytest.raises(NotImplementedError, match="repair_crews=1") as error:
-        rbd.mean_availability()
+    found = _standby_warm_both.long_run(E([lam]), E([mu]), dormancy, switching)
+    for field in chain._fields:
+        assert getattr(found, field) == pytest.approx(
+            getattr(chain, field), rel=1e-7
+        ), field
+
+
+@pytest.mark.parametrize(
+    "life, repair, ageing, switches",
+    [
+        # Some dead on arrival, and repairs of a few hours or of weeks.
+        (
+            Stages(((1.0, 5, 0.005),), at_once=0.2),
+            Stages(((0.7, 2, 0.02), (0.3, 1, 1 / 600))),
+            0.5,
+            0.8,
+        ),
+        (Stages(((1.0, 3, 0.003),)), Stages(((1.0, 4, 0.04),)), 0.1, 0.5),
+    ],
+)
+def test_a_failing_switch_with_lives_in_stages(life, repair, ageing, switches):
+    # Every state of the pair followed, by its rules as the guide has them.
+    ever = Standby(life, repair, ageing, 2, switches).chain().long_run()
+    found = _standby_warm_both.long_run(
+        life.model(), repair.model(), ageing, switches
+    )
+    assert found.unavailability == pytest.approx(ever["downtime"], rel=1e-6)
+    assert found.failure_frequency == pytest.approx(ever["pair"], rel=1e-6)
+    assert found.unit_failure_frequency == pytest.approx(
+        ever["units"], rel=1e-6
+    )
+
+
+def test_a_switch_that_hardly_fails_is_the_sure_one():
+    life, repair = W([1000.0, 2.5]), W([300.0, 1.5])
+    sure = _standby_warm_both.long_run(life, repair, 0.5)
+    nearly = _standby_warm_both.long_run(life, repair, 0.5, 1.0 - 1e-9)
+    for field in sure._fields:
+        assert getattr(nearly, field) == pytest.approx(
+            getattr(sure, field), rel=1e-6
+        ), field
+
+
+def test_a_failing_switch_against_the_simulation():
+    life, repair = W([1000.0, 2.5]), W([300.0, 1.5])
+    rbd = pair(life, repair, dormancy_factor=0.5, switching_probability=0.9)
+    values = _standby_warm_both.long_run(life, repair, 0.5, 0.9)
+    assert rbd.mean_availability() == values.availability
+    up, rates = simulated(rbd, 5)
+    assert within(up, values.availability)
+    assert within(rates, values.failure_frequency)
     route = rbd.analysis_routes()["mean_availability"]
-    assert route.route == "refused" and route.reason == str(error.value)
-    assert "simulate it with availability()" in route.reason
+    assert route.route == "numerical" and "both units" in route.reason

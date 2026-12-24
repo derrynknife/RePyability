@@ -14,6 +14,7 @@ from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.any_life import a_shape
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.repairable import (
+    FAR,
     HOW,
     SHAPES,
     a_life,
@@ -202,7 +203,7 @@ def units_that_wait(rng):
             delay=delay if rng.random() < 0.8 else None,
         )
     system = System(units, edges, votes, step=1 / 64)
-    yield from compared(system, drawn_times(rng, 20_000, system.step))
+    yield from compared(system, drawn_times(rng, FAR, system.step))
 
 
 @drawn(HOW)
@@ -368,8 +369,8 @@ def a_fixed_delay(rng):
 @drawn(HOW)
 def a_crew_asked_for_after_the_delay(rng):
     """Three alike units and one crew, which each asks for once its delay is
-    over and which takes them in turn: the simulated downtime, by its own
-    standard error."""
+    over and which takes them in turn: the simulated downtime, from new, and
+    from one just failed and one that may not start."""
     lam = 1e-3
     delay, repair = (1 / (1000 * 10 ** rng.uniform(-2, -0.5)) for _ in "ab")
 
@@ -398,14 +399,25 @@ def a_crew_asked_for_after_the_delay(rng):
         k=votes,
         repair_crews=1,
     )
-    end = 5000
-    chain = Chain({(0, 0): 1.0}, moves, gains)
-    right = 1 - chain.follow([end]).count("downtime")[0] / end
-    run = rbd.availability(
-        float(end), mc_samples=500, seed=1, control_variate=False
-    )
-    yield estimated(
-        "RepairableRBD.availability mean_availability",
-        run.mean_availability_interval(),
-        right,
-    )
+    starts = float(rng.uniform(0.2, 0.8))
+    called = {
+        names[0]: NodeState(alive=False),
+        names[1]: NodeState(start_probability=starts),
+    }
+    for end, state, begun in (
+        (5000, None, {(0, 0): 1.0}),
+        (500, called, {(1, 0): starts, (2, 0): 1 - starts}),
+    ):
+        chain = Chain(begun, moves, gains)
+        run = rbd.availability(
+            float(end),
+            mc_samples=500,
+            seed=1,
+            control_variate=False,
+            state=state,
+        )
+        yield estimated(
+            "RepairableRBD.availability mean_availability",
+            run.mean_availability_interval(),
+            1 - chain.follow([end]).count("downtime")[0] / end,
+        )

@@ -1,8 +1,9 @@
 """The long-run values of a warm standby pair with general lives and
 repairs whose units are both repaired at once: ``units=2``, ``k=1``, a
-spare that ages at ``dormancy_factor`` ``d`` (above 0) while it waits
-and switches in surely, and a crew for each unit. (With one repair at a
-time: ``_standby_warm``; a spare that does not age: ``_standby_both``.)
+spare that ages at ``dormancy_factor`` ``d`` (above 0) while it waits,
+and a crew for each unit. (With one repair at a time: ``_standby_warm``; a
+spare that does not age: ``_standby_both``.) The switch is sure in what
+follows; one that can fail is taken up after it.
 
 **The process.** Look at the pair each time a unit starts its repair
 with the other operating, and each time a unit starts to operate after
@@ -63,6 +64,31 @@ life's grid is still followed.
   repair (see ``_standby_warm``), and a tie between two repairs'
   ends is counted half.
 
+**A switch that can fail** (``switching_probability`` ``p`` below 1;
+UC-207). When the operating unit fails with the spare alive, at ``y`` of its
+life, the switch works with probability ``p``, as above. If it does not, the
+pair is down as the failed unit's repair (``R'``) starts, and the spare waits
+on, ageing: a time ``K(y)`` that it is stuck. Either
+
+- the repair ends first (``d R' < L - y``, ``L`` the spare's life), and the
+  repaired unit operates, new, with the spare waiting at ``y + d R'``: a
+  third family of starts, ``S(y)``;
+- or the spare fails first, after ``s``, and starts a repair at once with the
+  other ``R' - s`` from the end of its own: the pair is down as it is when
+  the other of two failures comes, but had already failed.
+
+From ``S(y)``, with ``X`` the operating unit's life, the spare fails first
+(``A`` at ``(L - y) / d``) or the operating unit does, with the spare at ``y
++ d X``, and the switch works (``A`` there) or not (``K`` there). The switches
+from ``A`` and ``B`` go the same two ways.
+
+``S`` is followed on the life's grid, as ``A`` is, with ``d X`` and ``d R'``
+measures on it that keep three moments of each cell, and the spare's failing
+first read as ``_standby_warm`` reads it. The time left as the spare fails
+while the pair is stuck is put on the fine grid as it is from ``A``. How often
+it does, and how long the pair is stuck, are quadratures over the repair
+(``_Stuck``). With ``p = 1`` it is the sure switch's arithmetic, to the bit.
+
 The measure is stepped, and scaled to a mass of 1, until it no longer
 changes. The error falls as the square of the step, so both grids are
 halved together until two solutions agree to ``RTOL``, each
@@ -84,6 +110,9 @@ from repyability.utils.wrappers import outside_level
 
 #: The relative agreement of two solutions that ends the halving.
 RTOL = 1e-9
+#: And with a switch that can fail, whose every grid takes some three times as
+#: long: a ten-thousandth of what the accuracy standard allows.
+FAILING_RTOL = 1e-7
 #: The steps of the life's grid to begin with, and at most.
 FIRST_STEPS = 2**7
 MAX_STEPS = 2**15
@@ -128,6 +157,28 @@ def _stationary(k_step, weights: np.ndarray) -> Optional[np.ndarray]:
     return None
 
 
+class _Stuck:
+    """The ``quadrature`` over a repair's time ``s`` of what a spare that
+    waits for it, stuck, makes of it: having used ``y`` of its life, and
+    ageing at the pace ``d``."""
+
+    def __init__(self, quadrature: "_standby_warm._Quadrature", d: float):
+        self.quadrature, self.d = quadrature, d
+
+    def at(self, y: np.ndarray) -> np.ndarray:
+        """At each ``y``, a row each: ``int (1 - G(s)) (1 - F(y + d s)) ds``
+        (the time both last) and ``int (1 - G(s)) d f(y + d s) ds`` (the
+        spare fails first)."""
+        life, out = self.quadrature.life, np.zeros((2, len(y)))
+        for rows, s, w in self.quadrature.pieces(y, self.d):
+            at = y[rows][:, None] + self.d * s
+            with np.errstate(all="ignore"):
+                density = np.nan_to_num(_of(life, "df", at))
+            out[0, rows] += _of(life, "sf", at) @ w
+            out[1, rows] += self.d * (density @ w)
+        return out
+
+
 def _before(sf, t: np.ndarray, splits) -> np.ndarray:
     """``int_0^t sf`` at each point of the grid ``t``."""
     out = np.zeros(len(t))
@@ -139,8 +190,10 @@ class _Grids:
     """The pair on nested grids: of its operating unit's exposure, and
     of a repair's time left, each of half the last one's step."""
 
-    def __init__(self, life, repair, dormancy: float):
+    def __init__(self, life, repair, dormancy: float, switching: float = 1.0):
         self.life, self.repair, self.dormancy = life, repair, dormancy
+        self.switching = switching
+        self.rtol = RTOL if switching >= 1.0 else FAILING_RTOL
         self.end = float(
             _of(life, "qf", np.array([1.0 - _standby_warm.TAIL]))[0]
         )
@@ -155,19 +208,28 @@ class _Grids:
             0, int(np.ceil(np.log2(FINE_FIRST * first / self.reach)))
         )
         self.b = self.b_switched = np.empty((4, 0))
+        # With a switch that can fail: what a unit that operates beside a
+        # spare makes of the time, and a repair beside a spare that is stuck,
+        # at the grid's points and at ``dormancy`` times each.
+        self.waiting = _standby_warm._Waiting(life, dormancy, self.end)
+        self.stuck = _Stuck(self.quadrature, dormancy)
+        self.beside = self.held = self.held_switched = np.empty((2, 0))
 
     def fine_steps(self, steps: int) -> int:
         """The fine grid's steps where the life's grid has ``steps``."""
         fine = self.end / steps / self.shares
         return int(np.ceil(self.reach / fine - 1e-9))
 
-    def _refined(self, b: np.ndarray, x: np.ndarray) -> np.ndarray:
+    def _refined(
+        self, b: np.ndarray, x: np.ndarray, quadrature=None
+    ) -> np.ndarray:
         """See ``_standby_warm._Grids._refined``."""
+        quadrature = quadrature or self.quadrature
         if b.shape[1] != (len(x) + 1) // 2:
-            return self.quadrature.at(x)
+            return quadrature.at(x)
         out = np.empty((len(b), len(x)))
         out[:, ::2] = b
-        out[:, 1::2] = self.quadrature.at(x[1::2])
+        out[:, 1::2] = quadrature.at(x[1::2])
         return out
 
     def solution(self, steps: int) -> Optional[np.ndarray]:
@@ -178,11 +240,14 @@ class _Grids:
         from scipy import fft
 
         life, repair, d = self.life, self.repair, self.dormancy
+        p = self.switching
         size = steps + 1
         h = self.end / steps
         t = h * np.arange(size)
         self.b = self._refined(self.b, t)
-        self.b_switched = self._refined(self.b_switched, d * t)
+        self.b_switched = (
+            self.b if d == 1.0 else self._refined(self.b_switched, d * t)
+        )
         survival, _, fails, before = self.b
         length = fft.next_fast_len(2 * size, real=True)
 
@@ -239,7 +304,7 @@ class _Grids:
         inside = place <= steps
         lower = np.floor(place[inside]).astype(int)
         upper = place[inside] - lower
-        read_first, read_shares = _standby_warm._cubic(place[inside], size)
+        read = (inside, *_standby_warm._cubic(place[inside], size))
 
         def fine_correlated(a: np.ndarray, b_hat: np.ndarray) -> np.ndarray:
             """``sum_l a[l] b[i + l]`` for each ``i`` of the fine grid."""
@@ -266,23 +331,29 @@ class _Grids:
                 )
             return out[:size]
 
-        def downs(on: np.ndarray, hat: np.ndarray, left: np.ndarray):
-            """The measure of the other unit's time left as the pair
-            goes down: from a repair's start, and from a start to
-            operate."""
+        def still_on(hat: np.ndarray, read, total: float) -> np.ndarray:
+            """The measure, ``total`` in all, of a repair's time left as a
+            unit fails that had used a measure of its life (its transform
+            ``hat``) as the repair began: ``read`` is where each of the fine
+            grid's points falls on the life's, by the pace it ages at."""
             apart = correlated(hat, used_hat)
+            within, first, shares = read
             sooner = np.zeros(m + 1)
-            sooner[inside] = sum(
-                share * apart[read_first + k]
-                for k, share in enumerate(read_shares)
+            sooner[within] = sum(
+                share * apart[first + k] for k, share in enumerate(shares)
             )
             sooner[0] *= 0.5
             out = fine_correlated(sooner, ends_hat)
             out[0] *= 0.5
             np.maximum(out, 0.0, out=out)
-            total = out.sum()
-            if total > 0.0:
-                out *= dot(on, fails) / total
+            found = out.sum()
+            return out * (total / found) if found > 0.0 else out
+
+        def downs(on: np.ndarray, hat: np.ndarray, left: np.ndarray):
+            """The measure of the other unit's time left as the pair
+            goes down: from a repair's start, and from a start to
+            operate."""
+            out = still_on(hat, read, dot(on, fails))
             # ``sum_x f[x] left[x + w]``: the operating unit's life
             # ends ``w`` before the other's repair.
             new = fft.irfft(
@@ -313,32 +384,91 @@ class _Grids:
             moved += switches(waiting, waiting_hat, used_hat, survival)
             return moved, waiting, waiting_hat
 
-        def k_step(measure: np.ndarray) -> np.ndarray:
-            on, left = measure[:size], measure[size:]
+        def onward(measure: np.ndarray):
+            """What a step makes of the ``measure``: that of the next starts,
+            what is switched to each ``d j h``, the starts whose other unit
+            is repaired first, and the time left of the other's repair each
+            time the pair goes down."""
+            on, left = measure[:size], measure[size : size + m + 1]
             hat = transform(on)
-            moved, _, waiting_hat = moves(on, hat, left)
+            moved, waiting, waiting_hat = moves(on, hat, left)
             out = convolved(hat, later_hat)
             out += convolved(waiting_hat, waited_hat)
-            for k, share in enumerate(shares):
-                out += np.bincount(first + k, moved * share, minlength=size)
+            down = downs(on, hat, left)
+            parts = [moved, waiting, down]
+            if p >= 1.0:
+                shared(out, moved)
+            else:
+                beside = measure[size + m + 1 :]
+                beside_hat = transform(beside)
+                shared(out, p * moved)
+                # Beside a spare: it fails first, or the unit that operates
+                # does, and the switch works.
+                apart = correlated(beside_hat, used_hat)
+                died = sum(
+                    share * apart[first + k] for k, share in enumerate(shares)
+                )
+                died[0] *= 0.5
+                out += d * died + p * convolved(beside_hat, slow_life_hat)
+                # A switch that fails: the spare waits on through a repair.
+                stuck = (1.0 - p) * convolved(beside_hat, slow_life_hat)
+                np.maximum(stuck, 0.0, out=stuck)
+                lost = dot(stuck, self.held[1])
+                lost += (1.0 - p) * dot(moved, self.held_switched[1])
+                parts += [beside, stuck]
+                shared(stuck_all := stuck.copy(), (1.0 - p) * moved)
+                stuck_hat = transform(stuck_all)
+                down = down + still_on(stuck_hat, read_slow, lost)
+                next_beside = np.maximum(
+                    convolved(stuck_hat, slow_repair_hat), 0.0
+                )
             # Down: the first back operates, the other |w - R'| from
             # its end (both at once counted once).
-            down = downs(on, hat, left)
             down_hat = fft.rfft(down, fine_length)
             new = fft.irfft(np.conj(down_hat) * ends_hat, fine_length)
             new += fft.irfft(np.conj(ends_hat) * down_hat, fine_length)
             new = new[: m + 1]
             new[0] *= 0.5
-            return np.concatenate([out, new])
+            starts = [out, new] if p >= 1.0 else [out, new, next_beside]
+            return np.concatenate(starts), [*parts, down]
+
+        def shared(out: np.ndarray, moved: np.ndarray) -> None:
+            """Add to ``out`` what is ``moved`` to each ``d j h``, shared
+            among the grid's points about it."""
+            for k, share in enumerate(shares):
+                out += np.bincount(first + k, moved * share, minlength=size)
 
         weights = np.concatenate([survival, np.ones(m + 1)])
-        measure = _stationary(k_step, weights)
+        if p < 1.0:
+            weights = np.append(weights, survival)
+            self.beside = self._refined(self.beside, t, self.waiting)
+            self.held = self._refined(self.held, t, self.stuck)
+            self.held_switched = (
+                self.held
+                if d == 1.0
+                else self._refined(self.held_switched, d * t, self.stuck)
+            )
+            with np.errstate(divide="ignore", invalid="ignore"):
+                slow_life_hat, slow_repair_hat = (
+                    transform(
+                        _standby_warm._three_points(
+                            lambda x: _of(model, "ff", x / d), t, knots * d
+                        )
+                    )
+                    for model, knots in (
+                        (life, life_knots),
+                        (repair, repair_knots),
+                    )
+                )
+            slow = d * place
+            within = slow <= steps
+            read_slow = (within, *_standby_warm._cubic(slow[within], size))
+        measure = _stationary(lambda now: onward(now)[0], weights)
         if measure is None:
             return None
-        on, left = measure[:size], measure[size:]
-        hat = transform(on)
-        moved, waiting, _ = moves(on, hat, left)
-        down = downs(on, hat, left)
+        on, left = measure[:size], measure[size : size + m + 1]
+        _, (moved, waiting, down_first, *others) = onward(measure)
+        down = others[-1] if others else down_first
         # The time up after a repair, int (1 - F(d s)) P(U - R > x + s)
         # ds, and after a wait begins, with U for U - R: the trapezoid
         # rule on the grid.
@@ -349,14 +479,13 @@ class _Grids:
         after_wait = correlated(spare_hat, transform(survival))
         both_down = _before(lambda x: _of(repair, "sf", x), v, repair_knots)
         alone = _before(lambda x: _of(life, "sf", x), v, life_knots)
-        failures = down.sum()
-        units = dot(on, survival) + failures
+        failures = down_first.sum()
+        units = dot(on, survival) + down.sum()
         down_time = dot(down, both_down)
         time = (
             dot(on, before + after)
             + dot(waiting, after_wait)
             + dot(left, alone)
-            + down_time
         )
         # What the step to each ``d j h`` adds there, as itself, for
         # what the grid's points about it made of it.
@@ -365,25 +494,38 @@ class _Grids:
             share * np.stack([survival, before])[:, first + k]
             for k, share in enumerate(shares)
         )
-        units += dot(there - between[0], moved)
-        time += dot(there_before - between[1], moved)
-        return np.array([units, down_time, failures]) / time
+        units += p * dot(there - between[0], moved)
+        time += p * dot(there_before - between[1], moved)
+        if p < 1.0:
+            # Each switch that fails is a unit's failure and the system's,
+            # and the time that the pair is then stuck.
+            beside, stuck = others[:2]
+            outlives, both_last = self.beside
+            fails_to = (1.0 - p) * (dot(there, moved) + dot(outlives, beside))
+            failures += fails_to
+            units += fails_to
+            down_time += dot(self.held[0], stuck)
+            down_time += (1.0 - p) * dot(self.held_switched[0], moved)
+            time += dot(both_last, beside)
+        return np.array([units, down_time, failures]) / (time + down_time)
 
 
-def long_run(life, repair, dormancy: float) -> StandbyLongRun:
+def long_run(
+    life, repair, dormancy: float, switching: float = 1.0
+) -> StandbyLongRun:
     """The long-run values of a warm standby pair whose units are both
     repaired at once, lives ``life`` and repairs ``repair`` (any models
     with ``ff``, ``sf``, ``qf`` and a density ``df``), whose spare uses
-    its life at ``dormancy`` (above 0) while it waits and switches in
-    surely."""
+    its life at ``dormancy`` (above 0) while it waits, and whose switch works
+    with probability ``switching``."""
     try:
-        return _KEPT[life][repair][dormancy]
+        return _KEPT[life][repair][dormancy, switching]
     except (KeyError, TypeError):  # not kept yet, or not kept at all
         pass
-    values = _worked_out(life, repair, dormancy)
+    values = _worked_out(life, repair, dormancy, switching)
     try:
         kept = _KEPT.setdefault(life, weakref.WeakKeyDictionary())
-        kept.setdefault(repair, {})[dormancy] = values
+        kept.setdefault(repair, {})[dormancy, switching] = values
     except TypeError:  # a model that is not weakly referenced
         pass
     return values
@@ -391,13 +533,19 @@ def long_run(life, repair, dormancy: float) -> StandbyLongRun:
 
 def _settled(grids: _Grids) -> Tuple[Optional[np.ndarray], float]:
     return _standby_both.halved(
-        grids.solution, FIRST_STEPS, MAX_STEPS, RTOL, twice=True
+        grids.solution,
+        FIRST_STEPS,
+        MAX_STEPS,
+        grids.rtol,
+        twice=True,
     )
 
 
-def _worked_out(life, repair, dormancy: float) -> StandbyLongRun:
+def _worked_out(
+    life, repair, dormancy: float, switching: float = 1.0
+) -> StandbyLongRun:
     """See ``long_run``."""
-    grids = _Grids(life, repair, dormancy)
+    grids = _Grids(life, repair, dormancy, switching)
     limit = None
     if grids.fine_steps(MAX_STEPS) <= FINE_MOST:
         limit, apart = _settled(grids)
@@ -412,7 +560,7 @@ def _worked_out(life, repair, dormancy: float) -> StandbyLongRun:
     if apart > _standby_both.CLOSE:
         warnings.warn(
             "The long-run values of a warm standby pair with both units "
-            f"repaired at once did not settle to {RTOL:g} on a grid of "
+            f"repaired at once did not settle to {grids.rtol:g} on a grid of "
             f"{MAX_STEPS} steps: the last two solutions agree to "
             f"{apart:.1e} (relative). Check them with a simulation "
             "(availability()).",
