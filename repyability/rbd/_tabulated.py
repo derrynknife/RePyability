@@ -49,7 +49,12 @@ from ._block_replacement import _values
 from ._mean_lifetime import _G7_W, _GK_W, _GK_X, model_breaks
 from ._measures import density as model_density
 from ._measures import differenced
-from ._model_utils import failure_time_scale, has_none_of, never_fails
+from ._model_utils import (
+    distribution_name,
+    failure_time_scale,
+    has_none_of,
+    never_fails,
+)
 
 #: The degree of a cell's polynomial, and the points it goes through, of
 #: [-1, 1] (Chebyshev's, both ends among them).
@@ -503,9 +508,13 @@ def tabulated_life(model) -> Tabulated:
 
 def dead_apart(model) -> Tuple[Any, float]:
     """A model of a model's units that are not dead on arrival, and the
-    share that is: the model itself, and 0, where a surpyval model has none,
-    or the two cannot be told apart."""
-    if has_none_of(model, ("f0",)) or not has_none_of(model, ("hr",)):
+    share that is: the model itself, and 0, where it has none, or the two
+    cannot be told apart (a Bayesian fit has a share for each draw)."""
+    if (
+        distribution_name(model) is None
+        or has_none_of(model, ("f0",))
+        or not has_none_of(model, ("hr",))
+    ):
         return model, 0.0
     dead, ever, given = float(model.f0), float(model.lfp_p), {}
     if ever < 1.0:
