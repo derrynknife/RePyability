@@ -1333,6 +1333,98 @@ def at_shuts(rng):
     )
 
 
+#: How many days apart each kind of stop may be: no two fall together but
+#: at the multiples of both.
+PRIMES = [5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+
+
+def on_many_stops(life: Life, stops, unplanned: float, begin: int, end: int):
+    """What a rule over stops costs a day from the day ``begin`` to ``end``,
+    from a part put in at a day before 0, each as likely: at each multiple of a
+    stop's ``every`` days a part at least its ``age`` old (a hair less than a
+    whole number) is replaced for its ``price`` (``stops`` of ``(every, age,
+    price)``; of two on a day, by the one that takes the younger parts), and a
+    failure at once for ``unplanned``.
+
+    How many parts were put in at each day, and through the day before it, are
+    followed a day at a time, those of a day as if put in at its middle, and
+    fail by the life."""
+    # No part gets to be older than this: its stop has come. (Of those in at
+    # 0, none is more than half as old.)
+    oldest = 2 * min(int(age) + every + 2 for every, age, _ in stops)
+    ages = np.arange(2 * oldest) / 2
+    # Of those put in so long before a day begins, the oldest first.
+    fails = np.diff(life.failed(np.stack([ages, ages + 1])), axis=0)[0][::-1]
+    lasts = life.lasts(ages)[::-1]
+    early = float(life.failed(0.5))
+    put_in = np.zeros(2 * (oldest + end))
+    # (In as many places, as a rule may keep parts' dates as far apart.)
+    put_in[oldest + 1 : 2 * oldest : 2] = 2 / oldest / lasts[oldest + 1 :: 2]
+    spent = 0.0
+    for day in range(end):
+        # Those in place as the day begins, its stops over.
+        here = put_in[2 * day : 2 * (day + oldest)]
+        failed = float(here @ fails)
+        # (One put in may fail in what is left of the day.)
+        failed += failed * early
+        put_in[2 * (day + oldest)] = failed
+        cost = unplanned * failed
+        due = [
+            (age, price)
+            for every, age, price in stops
+            if (day + 1) % every == 0
+        ]
+        if due:
+            age, price = min(due)
+            here = put_in[2 * (day + 1) : 2 * (day + 1 + oldest)]
+            old = slice(0, max(2 * oldest - math.ceil(2 * age), 0))
+            replaced = float(here[old] @ lasts[old])
+            here[old] = 0.0
+            put_in[2 * (day + 1 + oldest) - 1] = replaced
+            cost += price * replaced
+        if day >= begin:
+            spent += cost
+    return spent / (end - begin)
+
+
+@drawn("a chain over the day that each part is put in")
+def at_stops_that_seldom_fall_together(rng):
+    """Replacing a part at stops of four kinds, each every so many days, which
+    all fall on one day again only after tens of thousands of others: what a
+    rule costs in the long run, over a whole such cycle."""
+    life = a_life(rng, float(rng.uniform(300, 900)), wears=True, shares=False)
+    life, stops, many = Life(life.modes), [], 0
+    while not 22_000 < many < 60_000:
+        every = rng.choice(PRIMES, 4, replace=False)
+        cycle = math.prod(map(int, every))
+        many = sum(cycle // int(each) for each in every)
+        if cycle > 200_000:
+            many = 0
+    unplanned = prices(rng)[1]
+    costs = {}
+    for each in map(int, every):
+        price = float(unplanned * 10 ** rng.uniform(-2, -0.1))
+        age = round(life.mean * rng.uniform(0.1, 1.2)) - 2.0**-10
+        costs[f"every {each}"] = price
+        stops.append((each, age, price))
+    part = NonRepairable(
+        life.model(),
+        planned_cost=0.95 * unplanned,
+        unplanned_cost=unplanned,
+        opportunity_costs=costs,
+    )
+    days = [Opportunity(f"every {n}", period=float(n)) for n, _, _ in stops]
+    begin = round(15 * life.mean)
+    yield Answer(
+        "NonRepairable.opportunity_policy_cost over a long cycle",
+        lambda: part.opportunity_policy_cost(
+            Opportunities(days, any_day=False),
+            {f"every {n}": age for n, age, _ in stops},
+        ),
+        on_many_stops(life, stops, unplanned, begin, begin + 3 * cycle),
+    )
+
+
 @drawn("a chain over where in the shuts' cycle each part is put in")
 @drawn_again
 def best_age_at_shuts(rng):
@@ -1373,9 +1465,14 @@ def best_age_at_shuts(rng):
     near = np.linspace(tried[max(i - 1, 0)], tried[min(i + 1, 39)], 33)
     near = np.unique(near.round()).astype(int)
     best = near[int(np.argmin([cost(int(cells)) for cells in near]))]
-    # The best few, each worked out until it has settled.
-    few = range(max(best - 1, 0), best + 2)
-    found = halved(lambda finer: [cost(int(c), finer) for c in few], 1, 1e-5)
+    # Between those too, and the best few, each worked out until it settles.
+    apart = np.diff(near).max(initial=1)
+    fine = max(1, math.ceil(8 / apart))  # (No finer cells than that takes.)
+    nearer = best + np.round(apart * np.arange(-8, 9) / 8 * fine) / fine
+    nearer = np.unique(np.maximum(nearer, 1 / fine))  # (An age over 0.)
+    j = int(np.argmin([cost(cells, fine) for cells in nearer]))
+    few = nearer[max(j - 1, 0) : j + 2]
+    found = halved(lambda finer: [cost(c, finer) for c in few], fine, 1e-5)
     yield Answer(
         "NonRepairable.optimal_opportunity_policy "
         + ("eac" if rate else "cost_rate"),
@@ -1678,7 +1775,7 @@ def warned_of_failure(rng):
     what is left and what it costs, and the best time between
     inspections."""
     warning = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2), shares=False)
-    # (Of one mode: the best interval for two takes the package minutes.)
+    # (Of one kind: two are ``warned_of_two_kinds_of_failure``.)
     warning = Life(((1.0, *warning.modes[-1][1:]),), warning.offset)
     interval = warning.model()
     if rng.random() < 0.3:
@@ -1715,9 +1812,6 @@ def warned_of_failure(rng):
         },
         failure_rate=onsets * max(1 - seen, 1e-9),
     )
-    if finds < 1 and callable(getattr(interval, "sf", None)):
-        if rng.random() < 0.7:  # (one of these takes the package 10 s)
-            return
     said = "optimal_on_condition_interval "
     # (Any shorter, the inspections alone cost more than none being made.)
     never = onsets * harm
@@ -1750,6 +1844,46 @@ def warned_of_failure(rng):
             ),
             limit,
         )
+
+
+@drawn("the chance that the next inspection comes in the warning")
+@drawn_again
+def warned_of_two_kinds_of_failure(rng):
+    """The best time between inspections for a warning that is of one kind or
+    another, one of them longer."""
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    warning = a_life(rng, mean, shares=False)
+    while len(warning.modes) < 2:
+        warning = a_life(rng, mean, shares=False)
+    onsets = float(10 ** rng.uniform(-3, 0)) / warning.mean
+    harm = float(10 ** rng.uniform(0, 6))
+    look, act = harm * 10 ** rng.uniform(-4, 0, 2)
+    finds = 1.0 if rng.random() < 0.3 else float(rng.uniform(0.5, 1.0))
+
+    def cost(every):
+        seen = seen_in_time(warning, every, finds)
+        return look / every + onsets * (act * seen + harm * (1 - seen))
+
+    never = onsets * harm
+    low = min(0.03 * warning.mean, look / never)
+    _, found = least(cost, low, 1e3 * warning.mean, points=150)
+
+    def chosen():
+        best = optimal_on_condition_interval(
+            warning.model(),
+            onset_rate=onsets,
+            detection_probability=finds,
+            inspection_cost=look,
+            found_cost=act,
+            failure_cost=harm,
+        ).interval
+        return cost(best) if math.isfinite(best) else never
+
+    yield Answer(
+        "optimal_on_condition_interval cost, two kinds",
+        chosen,
+        min(found, never),
+    )
 
 
 @drawn(STEPS)

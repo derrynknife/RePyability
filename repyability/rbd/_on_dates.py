@@ -68,6 +68,7 @@ from repyability.rbd._durations import (
     MAX_COUNT,
     TOO_MANY,
     Time,
+    between,
     chances,
     fitting,
     in_steps,
@@ -76,9 +77,10 @@ from repyability.rbd._durations import (
 )
 
 #: The steps of the coarsest grid, to the shorter of the lead time and the
-#: interval; the most of the finest, to the interval; and the most cells of the
-#: rows that work which takes time is followed in.
-STEPS, MOST_STEPS, MOST_CELLS = 32, 2**15, 2**22
+#: interval; the most of the finest, to the interval; the most cells of the
+#: rows that work which takes time is followed in; and the most steps that a
+#: unit new at 0 is followed for.
+STEPS, MOST_STEPS, MOST_CELLS, MOST_NEW = 32, 2**15, 2**22, 2**17
 #: What is left out of the chances added up: the demands are small differences
 #: of many windows, whose rounding must be far below a chance worth giving.
 _NONE = 1e-24
@@ -90,13 +92,14 @@ _LONGEST, _LONGER = 64, 1e-12
 class Block(NamedTuple):
     """What a component under block replacement replaces on: its life, its
     repair time and its block replacement's duration (None for one in no
-    time), its block interval, and the ``component`` itself."""
+    time), its block interval, the ``component`` itself and its ``node``."""
 
     life: Time
     repair: Time
     maintenance: Optional[Time]
     interval: float
     component: Any
+    node: Any
 
 
 class Tested(NamedTuple):
@@ -138,6 +141,7 @@ def in_a_lead_time(
             lambda m: _added_up(_block_windows(models, lead, m), fleet),
             fitting(STEPS, lead, every),
             _most_steps(models, lead),
+            *(model.node for model in models),
         )
     used, asked = found[:, : np.flatnonzero(found.max(axis=0) > LEAST)[-1] + 1]
     return used, asked / asked.sum(), float(asked.sum()) / every
@@ -347,7 +351,7 @@ def _block_windows(models: Sequence[Block], lead: float, m: int) -> _Windows:
     """The windows of units block-replaced on the same dates, on a grid of
     ``m`` steps to the interval."""
     x = in_steps(lead, models[0].interval, m)
-    parts = _between(x, m)
+    parts = between(x, m)
     lengths = parts[0][0] - 1, parts[-1][0] + 1
     laws = [_law_of(model, m, *lengths) for model in models]
     points = np.arange(m)
@@ -370,21 +374,6 @@ def _block_windows(models: Sequence[Block], lead: float, m: int) -> _Windows:
                 yield (part * share, part * asked), [
                     law(*alike) for law in laws
                 ]
-
-
-def _between(x: float, m: int) -> List[Tuple[int, float]]:
-    """The whole numbers of steps that a lead time of ``x`` steps is read
-    from, and the weight of each: itself; or the nearest three between the
-    whole numbers of intervals (``m`` steps) either side of it, by the parabola
-    through them."""
-    if x == int(x):
-        return [(int(x), 1.0)]
-    side = int(x) // m * m
-    first = min(max(round(x) - 1, side), side + m - 2)
-    at = (first, first + 1, first + 2)
-    return [
-        (a, math.prod((x - b) / (a - b) for b in at if b != a)) for a in at
-    ]
 
 
 def _law_of(model: Block, m: int, least: int, most: int) -> _Law:
@@ -612,9 +601,49 @@ def per_time(model: Block) -> float:
     """The replacements per unit of time in the long run of a unit whose
     repairs or block replacements take time."""
     used = refined(
-        lambda m: np.array([_settled(model, m).used]), STEPS, MOST_STEPS
+        lambda m: np.array([_settled(model, m).used]),
+        STEPS,
+        MOST_STEPS,
+        model.node,
     )
     return float(used[0]) / model.interval
+
+
+def from_new(model: Block, end: float) -> np.ndarray:
+    """The chances of 0, 1, 2, ... replacements by ``end``, past the first
+    date, of a unit put in at 0 whose repairs or block replacements take
+    time."""
+
+    def by_the_end(m: int) -> np.ndarray:
+        parts = between(in_steps(end, model.interval, m), m)
+        size = parts[-1][0]
+        unit = _Unit(model, m, 0, size)
+        now = unit.out(np.zeros(size), np.eye(1, len(unit.at))[0])
+        tails: List[float] = []
+        while not tails or tails[-1] >= LEAST:
+            if len(tails) > MAX_COUNT:
+                raise NotImplementedError(TOO_MANY)
+            if tails:
+                now = unit.out(*unit.back(*now))
+            fails, dead, up = now
+            tails.append(
+                sum(
+                    part
+                    * float(
+                        fails[:steps].sum()
+                        + (dead + up)[unit.at < steps].sum()
+                    )
+                    for steps, part in parts
+                )
+            )
+        return chances(np.array(tails))
+
+    return refined(
+        by_the_end,
+        fitting(STEPS, end, model.interval),
+        int(MOST_NEW * model.interval / end),
+        model.node,
+    )
 
 
 def _with_work(model: Block, m: int, least: int, most: int):

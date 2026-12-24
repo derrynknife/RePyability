@@ -185,14 +185,23 @@ def _shares(h: float, n: int, edge: float) -> np.ndarray:
     return np.clip((edge - (c - 1) * h) / h, 0.0, 1.0)
 
 
-class _Window:
-    """The counts in ``[start, end)`` on a grid of step ``h``."""
+#: One of a window's edges: when it is, and whether what is due then is done
+#: by it (see ``_window_cost._Plan.stood``).
+Edge = Tuple[float, bool]
 
-    def __init__(self, life, planned: _Planned, start: float, end: float):
+
+class _Window:
+    """The counts between two edges on a grid of step ``h``."""
+
+    def __init__(self, life, planned: _Planned, first: Edge, last: Edge):
         h = planned.h
         self.life, self.h, self.kinds = life, h, planned.kinds
-        self.start, self.end = start, end
-        self.tol = 1e-9 * h
+        (start, _), (end, _) = first, last
+        # The planned replacements in it are from the one on and up to the
+        # other: one at an edge but for rounding is before it, or after.
+        self.first, self.last = (
+            at + (1e-9 if done else -1e-9) * h for at, done in (first, last)
+        )
         # Grid times 0 .. n; cells 1 .. n + 1 (the last wholly after end).
         self.n = n = int(math.ceil(end / h - 1e-9)) + 1
         self.R = life.R(h * np.arange(n + 2))  # a new unit's, by cell
@@ -234,9 +243,9 @@ class _Window:
         """An uncounted renewal's planned replacement at grid time ``at``:
         before the window, in it, or after it."""
         t = at * self.h
-        if t >= self.end - self.tol:
+        if t >= self.last:
             self._end(NONE, amount)
-        elif t < self.start - self.tol:
+        elif t < self.first:
             self._deposit(NONE, self.n + 1 + at, amount)
         else:
             self._deposit((0, (0,) * k + (1,)), self.n + 1 + at, amount)
@@ -320,7 +329,7 @@ class _Window:
                 self.at[these], weights=mass[these] * self.chance[these]
             )
             inside = np.flatnonzero(amount)
-            inside = inside[inside * self.h < self.end - self.tol]
+            inside = inside[inside * self.h < self.last]
             if len(inside):
                 target = (key[0], _plus(key[1], int(k)))
                 self._deposit(target, self.n + 1 + inside, amount[inside])
@@ -368,8 +377,8 @@ def _first(life, policy, h: float, kinds: Kinds, n: int):
     return surv, cap, kinds.kind(name, float(price)), float(life.S(time))
 
 
-def window_counts(life, policy, start: float, end: float, h: float, cache):
-    """The chance of each count in ``[start, end)``, on a grid of step
+def window_counts(life, policy, first: Edge, last: Edge, h: float, cache):
+    """The chance of each count between two edges, on a grid of step
     ``h`` (``cache`` keeps the planned times between windows): ``(P,
     by_vector, dropped)``, ``P[i, j]`` the chance of ``i`` failures and
     ``j`` planned replacements, ``by_vector`` each count of failures'
@@ -380,7 +389,7 @@ def window_counts(life, policy, start: float, end: float, h: float, cache):
     if planned is None:
         known = cache.setdefault("known", {})
         planned = cache[h] = _Planned(policy, h, kinds, known)
-    window = _Window(life, planned, start, end)
+    window = _Window(life, planned, first, last)
     window.run(_first(life, policy, h, kinds, window.n))
     final = window.final
     rows = max(i for i, _ in final) + 1

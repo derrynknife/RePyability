@@ -191,6 +191,7 @@ def window_costs(
     since_renewal=None,
     calendar=None,
     at=None,
+    stood=None,
     budget=None,
     levels=LEVELS,
     method: str = "exact",
@@ -199,7 +200,8 @@ def window_costs(
 ) -> WindowCosts:
     """``cost_by_window`` between ``edges``, from 0, none before the last
     (a calendar period the part does not run in is a window of no length,
-    which may still have an inspection in it)."""
+    which may still have an inspection in it, or what fell due as the clock
+    ``stood`` at its end: see ``_window_cost.Due``)."""
     found = distributions(
         part,
         edges,
@@ -215,6 +217,7 @@ def window_costs(
         whole=True,
         calendar=calendar,
         at=at,
+        stood=stood,
     )
     windows, total = found[:-1], found[-1]
     precisions = [w.precision for w in found if w.precision is not None]

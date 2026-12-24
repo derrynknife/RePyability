@@ -88,6 +88,7 @@ class _Late(NamedTuple):
             np.array([0.0, last]),
             1e-12 * last,
             1.0,
+            whole=chance,
         )
         return [PutIn(chance, self.time, tabulated(y, left / left[0]))]
 
@@ -324,7 +325,7 @@ class Successors:
 
         age = self.plan[0].age
         if age <= self.t[-1]:
-            return parted(*self.repair, age)
+            return parted(*self.repair, age, float(self.t[-1]))
         return self.repair, None
 
     @cached_property
@@ -335,7 +336,7 @@ class Successors:
         None)."""
         from ._on_schedule import Tables, apart, own, sampled
 
-        chain, _, schedule = self.plan
+        chain, _, schedule, _ = self.plan
         if not self.odds:
             return schedule.unit, schedule.first, None
         # (The curve's own have a repair and, after it, those of the dead ones
@@ -352,14 +353,15 @@ class Successors:
             return unit, first, None
         top = min(float(np.max(self.repair[1])), end)
         edges = apart(self._exactly, top)
-        dead = Tables.of(sampled(self.repair[0], edges, 1e-12 * top, 1.0))
-        return unit, first, dead
+        repair_sf = self.repair[0]
+        dead = sampled(repair_sf, edges, 1e-12 * top, 1.0, whole=1.0)
+        return unit, first, Tables.of(dead)
 
     def _own(self, n: int) -> Any:
         """The ``Own`` of those put in after the ``n``-th maintenance; None
         for those that the grid follows (after the last that is followed by
         itself), and for a first unit that comes to its age at 0."""
-        chain, follow, _ = self.plan
+        chain, follow, *_ = self.plan
         if n >= (follow if follow < chain.count else follow + 1):
             return None
         return self._tables[n < 0 and self.first is not None]
@@ -475,7 +477,7 @@ class Successors:
     ) -> _Some:
         """Those put in after the maintenance of one not on schedule, which,
         put in before, has come to its age then."""
-        chain, _, schedule = self.plan
+        chain, _, schedule, _ = self.plan
         least, most = chain.takes
         begin = max(since - most, 0.0)
         stop = min(since + chain.age, end - least)

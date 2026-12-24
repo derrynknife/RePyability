@@ -1314,7 +1314,13 @@ def _change(
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses
 #: for the components it shares (see ``_rebuilt``): the cycles and tested
 #: units keyed by their models' identities and their own schedules.
-_REUSED = ("age_cycles", "block_cycles", "tested_lives", "tested_units")
+_REUSED = (
+    "age_cycles",
+    "block_cycles",
+    "settled_curves",
+    "tested_lives",
+    "tested_units",
+)
 
 
 def _rebuilt(rbd, lever: _Lever, value: float):
@@ -1886,9 +1892,11 @@ def _tornado_span(lever: _Lever, given, relative: float):
 def _built(rbd, lever: _Lever, value: float):
     """``rbd`` built with ``lever`` at ``value`` (raising what its
     constructor raises), reusing what a repairable diagram has worked out
-    for the components the lever leaves as they are (``_REUSED``, and the
-    curves it keeps of them, ``_curves._kept_for``), and a phased
-    mission's decision diagrams (``PhasedMission._rebuilt``)."""
+    for the components the lever leaves as they are (``_REUSED``, the
+    curves it keeps of them, ``_curves._kept_for``, and its joint groups'
+    long-run states, for a component's own lever: one that is a member of a
+    group has none), and a phased mission's decision diagrams
+    (``PhasedMission._rebuilt``)."""
     from .phased_mission import PhasedMission
     from .repairable_rbd import RepairableRBD
 
@@ -1896,7 +1904,10 @@ def _built(rbd, lever: _Lever, value: float):
         return rbd._rebuilt(lever.build(value))
     changed = type(rbd)(**lever.build(value))
     if isinstance(rbd, RepairableRBD):
-        changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
+        tied = {node for group in rbd._joint_groups for node in group.members}
+        apart = lever.node is not None and lever.node not in tied
+        reused = (*_REUSED, "ccf_tables") if apart else _REUSED
+        changed.__dict__["_kept"] = rbd._cache.copied(*reused)
         _hand_curves(rbd, lever, changed)
     return changed
 

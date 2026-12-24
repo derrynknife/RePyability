@@ -370,7 +370,11 @@ base's order to its arrival once the depot has one to send. Its demand
 is, by default, the long-run replacement rate of its components in the
 diagram (its `"nodes"`, or the component of its name), as `spares_stock`
 counts them, and its `"quantity"` in a system the number of those nodes;
-`"demand_rate"` (failures per system per unit time) gives it directly.
+`"demand_rate"` (failures per system per unit time) gives it directly. The
+systems are taken to ask for their spares one at a time: where they are swapped
+or tested on the same dates, and ask all at once, it warns, as it then holds too
+little for a date ([one site's stock](#a-fleets-stock-on-the-same-dates) counts
+them together).
 
 `spares_front` returns every point on the way, from nothing held, until
 a `budget` or a `target_availability` is reached:
@@ -984,25 +988,35 @@ every 1,000 hours, against 1.165), and the same stock fills more of it.
 
 A component is replaced at each failure and each preventive replacement, then
 repaired or maintained, and starts again as new: its replacements are a renewal
-process. Its `n`-th replacement comes after `n − 1` whole cycles (an up time,
-the smaller of its life and its replacement age, then a repair or maintenance
-time) and one more up time, so the probability of `n` or more by the horizon is
-that of their sum falling within it. Where its repairs and replacements take no
-time, they are the replacements of a [single part](maintenance.md) in a window,
-and `spares_demand` counts them as that does (in closed form at a constant
-failure rate). Otherwise it works them out on a grid, refined until the
-probabilities agree (see [Accuracy](../accuracy.md)). The atoms (a replacement
-age, work in no time) are kept exact, and the count is over `[0, horizon)`, as
-the simulation counts: a replacement at the horizon itself falls after it, so
-that horizons one after another add up.
+process. Where its repairs and replacements take no time, they are the
+replacements of a [single part](maintenance.md) in a window, and
+`spares_demand` counts them as that does (in closed form at a constant failure
+rate). Otherwise its new units are followed one after another, each put in a
+whole cycle after the one before (an up time, the shorter of its life and its
+replacement age, then a repair or maintenance time). Just `n` replacements fall
+within the horizon if the unit put in after the `n`-th is up to its end, or if
+the one before is replaced within it and is not back by then. Nothing is taken
+from 1 on the way, so a small chance is as close as a large one. The count is
+over `[0, horizon)`, as the simulation counts: a replacement at the horizon
+itself falls after it, so that horizons one after another add up.
 
-`spares_stock` counts the same way in a lead time in the long run. From a
-random time, the first replacement ends what is left of an up time, or
-follows what is left of a repair or maintenance and an up time. The
-stock-out probability is that of `S` or more replacements in a lead time
-from a random time; the fill rate, that of fewer than `S` in the lead time
-before a replacement. Both methods report `numerical` in
+`spares_stock` counts the same way in a lead time in the long run. A random
+time finds a unit with what is left of an up time, or of a repair or
+maintenance. The stock-out probability is that of `S` or more replacements in
+a lead time from a random time; the fill rate, that of fewer than `S` in the
+lead time before a replacement. Both methods report `numerical` in
 [`analysis_routes`](saving.md#what-is-exact-and-what-is-simulated).
+
+The cycles are followed on a grid of time with the replacement age (or the
+block times) on it. A replacement at the age, and a unit put in at once, are
+kept on its points in full. Nothing else is rounded to it: a life, or a repair
+far shorter than a step, moves what follows it on by the steps either side of
+it, in the shares that keep its mean. The error falls as the square of the
+step, so a grid of half the step and a third of what changed on it takes most
+of the error away; the step is halved until no chance moves by more than a few
+parts in ten thousand (see [Accuracy](../accuracy.md)). Swaps of minutes counted
+over years can ask for more steps than it takes: it then warns, naming the
+component.
 
 Under block replacement, a new unit's next replacement is at its failure,
 if that comes before the next block time, and at the block time otherwise.
@@ -1042,13 +1056,8 @@ counted on a grid of the interval. With its work in no time, each interval
 starts with a new unit, so the window is cut at its dates, each piece counted
 on its own. With work that takes time, intervals are followed one after another
 until each is as the one before, which gives where a unit is at any place, and
-its replacements are followed from there. Nothing is rounded to the grid: a
-life, or a repair far shorter than a step, moves what follows it on by the
-steps either side of it, in the shares that keep its mean. The error falls as
-the square of the step, so a grid of half the step and a third of what changed
-on it takes most of the error away; the step is halved until no chance moves by
-more than a few parts in ten thousand. The `calendar` pumps' stock takes a few
-seconds, the `shelf` pumps' a fraction of one.
+its replacements are followed from there. The `calendar` pumps' stock takes a
+few seconds, the `shelf` pumps' a fraction of one.
 
 A [Markov component](repairable.md#markov-components)'s replacements are its
 chain's moves from a working state to a failed one. The chance of each number

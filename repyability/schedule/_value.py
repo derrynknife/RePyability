@@ -602,14 +602,14 @@ def _amounts(
 def _costs(plan: _Plan):
     """What each side (with the task, without it) costs as the part's time
     passes, but for what it costs at instants: in each stretch of it ending
-    at ``ends``."""
+    at ``ends``, whether or not its clock has stood there."""
     each = plan.event_cost
 
-    def with_task(ends: np.ndarray) -> np.ndarray:
+    def with_task(ends: np.ndarray, _=None) -> np.ndarray:
         failed = each * plan.with_events(ends)
         return failed + plan.off_cost * plan.with_off(ends)
 
-    def without(ends: np.ndarray) -> np.ndarray:
+    def without(ends: np.ndarray, _=None) -> np.ndarray:
         return each * plan.without_events(ends)
 
     return with_task, without
@@ -1359,7 +1359,8 @@ def task_value(
         total["found"] = float(np.sum(plan.found))
     if plan.with_hidden is not None:
         starts_s = np.concatenate([[0.0], seconds[:-1]])
-        begun = np.searchsorted(done_s, starts_s, side="right")
+        # (The device's tests: several dates while its clock stands are one.)
+        begun = np.searchsorted(plan.extra_seconds, starts_s, side="right")
         for side, device, tests in (
             ("with", plan.with_hidden, begun),
             ("without", plan.without_hidden, np.zeros(n, int)),

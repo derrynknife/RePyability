@@ -74,7 +74,7 @@ cells of ages (a Weibull's of shape below 1 rises as that power of the
 age) is taken as it is. The same density takes them through the test
 after and the interval after it (``_Restart.lasting``), where the last
 cells' units are still new; from the test after that they are masses on
-the age grid, which stand for the same units (``_Survival``). A unit put
+the age grid, as widely spread as they are (``_Restart.spread``). A unit put
 into service at a fixed time is followed on an age grid through its exact
 ages.
 
@@ -321,6 +321,12 @@ class _Spread:
     def tail(self) -> float:
         return self._tail
 
+    @cached_property
+    def bends(self) -> np.ndarray:
+        """Its quantiles (see ``_bends_of``)."""
+        quantiles = _inverted(self.sf, 1.0 - _KNOT_PROBABILITIES)
+        return quantiles[np.isfinite(quantiles)]
+
     @classmethod
     def of(cls, duration) -> "_Spread":
         """A ``_Duration`` (or ``_Left``) as one."""
@@ -402,6 +408,8 @@ def _bends_of(duration) -> np.ndarray:
     ``_Left`` or ``_Spread`` that is not fixed) is smooth: its quantiles."""
     if isinstance(duration, _Duration):
         return knots(duration.model)
+    if isinstance(duration, _Spread):
+        return duration.bends
     quantiles = _inverted(duration.sf, 1.0 - _KNOT_PROBABILITIES)
     return quantiles[np.isfinite(quantiles)]
 
@@ -606,11 +614,18 @@ class _Restart:
         masses = np.zeros((lags, steps + 1))
         masses[:, :-1] += left
         masses[:, 1:] += right
+        #: The same units from a point before each interval to one after it,
+        #: each cell's as widely spread as they go in, by its ``bend``:
+        #: ``bend`` second differences, the mean of those at its two ends.
+        self.spread = np.zeros((lags, steps + 3))
+        self.spread[:, 1:-1] = masses
+        for shift, sign in enumerate((0.5, -0.5, -0.5, 0.5)):
+            self.spread[:, shift : steps + shift] += sign * bend  # noqa: E203
         # The intervals it can fall in.
         in_each = masses.sum(axis=1)
         last = np.flatnonzero(in_each > 0.0)
         count = int(last[-1]) + 1 if last.size else 1
-        self.masses = masses[:count]
+        self.masses, self.spread = masses[:count], self.spread[:count]
         self.setup = setup
         #: Each cell's two shares and bend, by interval, and what they were
         #: divided by to add up to 1.
@@ -784,7 +799,7 @@ class _Restart:
         h, steps = setup.h, setup.steps
         begin = lag * self.T
         origin = max(self.shift - begin, 0.0)
-        if origin >= self.T:
+        if origin / h >= steps - 1e-9:  # (At its end, but for rounding.)
             return None
         first = int(np.ceil(origin / h - 1e-9))
         last = min(first + _NEAR, steps)
@@ -931,17 +946,19 @@ class _Starts(_Restart):
             self.kinds.setdefault(kind, []).append(part)
         lags = max(lag + r.lags for _, r, lag in parts)
         masses = np.zeros((lags, self.steps + 1))
+        spread = np.zeros((lags, self.steps + 3))
         #: The parts in each interval: (weight, restart, its own lag).
         self._by_lag: List[list] = [[] for _ in range(lags)]
         for w, r, lag in parts:
             share = w / self.weight
             masses[lag : lag + r.lags] += share * r.masses  # noqa: E203
+            spread[lag : lag + r.lags] += share * r.spread  # noqa: E203
             for own in range(r.lags):
                 self._by_lag[lag + own].append((share, r, own))
         in_each = masses.sum(axis=1)
         last = np.flatnonzero(in_each > 0.0)
         count = int(last[-1]) + 1 if last.size else 1
-        self.masses = masses[:count]
+        self.masses, self.spread = masses[:count], spread[:count]
         self._by_lag = self._by_lag[:count]
         share = in_each[:count]
         self._pending = np.concatenate([np.cumsum(share[::-1])[::-1], [0.0]])
@@ -1252,23 +1269,11 @@ class _Setup:
 class _Survival:
     """A life's survival function and its CDF on the age grid ``origin + i
     h``, times the share of the units whose life it is (see ``_Setup``), each
-    as itself, worked out a block at a time as the ages a walk reaches grow.
-    With ``spread``, for units put into service over a time, whose masses on
-    the grid's ages keep each cell's probability and mean: a mass at an
-    age stands for units of the ages a cell either side, so their
-    survival is the life's less a twelfth of its second difference there
-    (the masses are spread wider than the units, by a sixth of a step
-    squared; as ``_Restart.failed`` takes them, to the step's fourth
-    power where the life is smooth). The units working at a test are
-    then those not failed before it, to rounding, where the survival at
-    the grid's ages alone left a cycle's failures 1e-9 off. (The masses
-    join the walk at their units' second test, of an interval's age or
-    more: see ``_Restart.lasting``.)"""
+    as itself, worked out a block at a time as the ages a walk reaches grow."""
 
-    def __init__(self, setup: _Setup, origin: float, spread=False):
+    def __init__(self, setup: _Setup, origin: float):
         self.life, self.share = setup.life, setup.share
         self.origin, self.h, self.node = origin, setup.h, setup.node
-        self.spread = spread
         self.lo = 0
         self.values = np.empty((2, 0))
         self.count = 0
@@ -1279,15 +1284,10 @@ class _Survival:
         if lo < self.lo or hi > self.lo + self.values.shape[1]:
             # As far again as it has come, up to a few windows more.
             stop = hi + min(self.count, 16 * (hi - lo))
-            # (Odd about age 0, so that a life linear from 0 has no second
-            # difference there.)
-            x = self.origin + self.h * np.arange(lo - 1, stop + 1)
-            failed = np.clip(_values(self.life.ff, np.abs(x)), 0.0, 1.0)
-            failed = np.where(x < 0.0, -failed, failed)
-            both = np.array([_values(self.life.sf, x[1:-1]), failed[1:-1]])
-            if self.spread:
-                bend = failed[2:] - 2.0 * failed[1:-1] + failed[:-2]
-                both += np.array([[1.0], [-1.0]]) * bend / 12.0
+            x = self.origin + self.h * np.arange(lo, stop)
+            both = np.array(
+                [_values(of, x) for of in (self.life.sf, self.life.ff)]
+            )
             self.values = self.share * np.clip(both, 0.0, 1.0)
             self.lo = lo
             self.count += stop - lo
@@ -1360,7 +1360,7 @@ def _trimmed(lo: int, ages: np.ndarray):
     return lo + first, ages[first:last]
 
 
-def _one_unit(setup: _Setup, start: float, spread: int, masses: bool):
+def _one_unit(setup: _Setup, start: float, spread: int):
     """A unit working at a test at the age ``start``, followed through that
     test and those after it: at each, ``(all_, lost)``, the chance that it
     (and, for a unit ``i`` steps younger, up to ``spread`` of them, that it)
@@ -1368,13 +1368,12 @@ def _one_unit(setup: _Setup, start: float, spread: int, masses: bool):
     test not counted, from ``spread`` steps before the test on, out of
     ``all_``. While it probably works that is the chance that it has failed,
     out of its share; and after that less the chance that it works, out of 0:
-    of the two, the smaller keeps its digits, and so do its changes. Its ages
-    may stand for ``masses`` on them (see ``_Survival``). It ends with the
-    first test at which it has surely failed."""
+    of the two, the smaller keeps its digits, and so do its changes. It ends
+    with the first test at which it has surely failed."""
     steps, g = setup.steps, setup.g
     reach = len(g) - 1
     lo = int(np.floor(start / setup.h))
-    survival = _Survival(setup, start - lo * setup.h, spread=masses)
+    survival = _Survival(setup, start - lo * setup.h)
     ages = np.ones(1)
     while True:
         lasts, failed = survival.window(lo - spread, lo + len(ages) + steps)
@@ -1417,12 +1416,14 @@ def _working(
     else:
         assert restart is not None
         # At their first test they are as they went in, over a time
-        # (``_Restart.lasting``), and masses on the ages from then on.
-        spread = int(np.flatnonzero(restart.masses.any(axis=0))[-1])
-        put_in, start = restart.masses[:, : spread + 1], setup.interval
+        # (``_Restart.lasting``), and masses on the ages from then on, from
+        # a step before the test (``_Restart.spread``).
+        spread = int(np.flatnonzero(restart.spread.any(axis=0))[-1])
+        put_in, start = restart.spread[:, : spread + 1], setup.interval
+        start += setup.h
         lags = range(restart.lags)
         first.append(-np.array([restart.lasting(lag) for lag in lags]))
-    unit = _one_unit(setup, start, spread, masses=len(first) > 1)
+    unit = _one_unit(setup, start, spread)
     if len(first) > 1:
         next(unit)
     # In turn, by as many of the unit's tests as intervals it may go in in;
@@ -1875,19 +1876,23 @@ class TestedLongRun:
         )
 
 
-def _bends(setup: _Setup, restart: Optional[_Restart] = None) -> list:
+def _bends(
+    setup: _Setup, restart: Optional[_Restart] = None, near: bool = True
+) -> list:
     """Where across an interval a row bends other than at its grid's
     points: the test's and the restarts' knots (``restart``, by default
     the setup's), and, for a life that is not exponential, times closing
     in on where new units start going into service, where their rate of
     failing may rise as a power of their age (or fall as one, without
     bound, from a fixed time), and on where their lives' offsets then end
-    (``life_edges``)."""
+    (``life_edges``): or, without those ``near`` it, just where that is."""
     restart = setup.restart if restart is None else restart
-    parts = [setup.test_knots]
-    parts += [restart.knots(lag) for lag in range(restart.lags)]
+    parts = [setup.test_knots if near else np.array([setup.test.fixed or 0.0])]
+    within = restart.knots if near else restart.starts
+    parts += [within(lag) for lag in range(restart.lags)]
     if setup.rate is None:
         closing = setup.h * 2.0 ** -np.arange(40.0, -1.0, -1.0)
+        closing = closing if near else np.empty(0)
         ends = life_edges(setup.life)
         edges = [] if ends is None else ends.tolist()
         for lag in range(restart.lags):
@@ -2804,15 +2809,18 @@ class TestedCurve:
         times = (tests[:, None] + within[None, :]).ravel()
         return times[(times >= start) & (times <= stop)]
 
-    def _head_breaks(self, start: float, stop: float) -> np.ndarray:
+    def _head_breaks(
+        self, start: float, stop: float, near: bool = True
+    ) -> np.ndarray:
         parts = [np.array([0.0, self.first])]
-        # Closing in on 0, where a new unit's life may not be smooth.
-        parts.append(self.first * 2.0 ** -np.arange(40.0, 0.0, -1.0))
+        if near:
+            # Closing in on 0, where a new unit's life may not be smooth.
+            parts.append(self.first * 2.0 ** -np.arange(40.0, 0.0, -1.0))
         if self.first_restart is not None:
             frame = self.interval - self.first
             parts += [
                 bend - frame
-                for bend in _bends(self.setup, self.first_restart)[1:]
+                for bend in _bends(self.setup, self.first_restart, near)[1:]
             ]
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop) & (times >= 0.0)]
@@ -2837,13 +2845,25 @@ class TestedCurve:
         """The times in ``[start, stop]`` at which the curve bends other
         than at its grid's points (see ``curve_breaks``): the tests, and
         where the test's and the restarts' CDFs bend after each."""
-        parts: List[np.ndarray] = [np.zeros(1)] + _bends(self.setup)
+        return self._breaks(start, stop)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """Those of its breaks that do not only close in on another (see
+        ``curve_jumps``): a value at a test is the one at its start, and not
+        a rounding after it."""
+        return self._breaks(start, stop, near=False)
+
+    def _breaks(
+        self, start: float, stop: float, near: bool = True
+    ) -> np.ndarray:
+        parts: List[np.ndarray] = [np.zeros(1)]
+        parts += _bends(self.setup, near=near)
         within = np.unique(np.concatenate(parts))
         within = within[(within >= 0.0) & (within < self.interval)]
         return np.unique(
             np.concatenate(
                 [
-                    self._head_breaks(start, stop),
+                    self._head_breaks(start, stop, near),
                     self._offsets(within, start, stop),
                 ]
             )

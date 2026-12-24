@@ -31,6 +31,7 @@ from repyability.maintenance._serviced_counts import (
     expected_serviced,
     ran_through,
 )
+from repyability.non_repairable import _failing_chance
 
 from . import _discount
 from ._does import (
@@ -59,7 +60,7 @@ class _Dated(AtTimes):
         # The windows are the forecast's periods, every one.
         return np.searchsorted(self.periods, np.arange(edges.size))
 
-    def _factors(self, factor) -> np.ndarray:
+    def _worth(self) -> np.ndarray:
         return self.worth
 
     def expected(self, part, age: float, window: float):
@@ -214,19 +215,25 @@ class Renewed:
 
         return self._summed(ends, failed)
 
+    def _none(self, ran, age: float) -> np.ndarray:
+        """The logarithm of the chance that a part put in at ``age`` that
+        worked has not failed as it has ``ran``."""
+        if self.dead and age == 0.0:
+            age = np.nextafter(0.0, 1.0)  # one known to work
+        with np.errstate(divide="ignore"):  # (sure to fail)
+            return np.log1p(-_failing_chance(self.part, age, ran))
+
+    def lasted(self, ends) -> np.ndarray:
+        """The chance that none that worked has failed by each of
+        ``ends``."""
+        return np.exp(self._summed(ends, self._none))
+
     def failed_by(self, ends, done_by) -> np.ndarray:
         """The chance it fails at least once by each of ``ends``, by which so
         many of the times are ``done_by``."""
-
-        def none(ran, age) -> np.ndarray:
-            if self.dead and age == 0.0:
-                age = np.nextafter(0.0, 1.0)  # one known to work
-            with np.errstate(divide="ignore"):  # (sure to fail)
-                return np.log1p(-self.part.failures(ran, age=age).probability)
-
         put_in = np.asarray(done_by) + (self.age == 0.0)
         works = put_in * -np.log1p(self.dead)
-        return -np.expm1(self._summed(ends, none) + works)
+        return -np.expm1(self._summed(ends, self._none) + works)
 
     def error(self, window: float) -> float:
         """How far ``failures`` can be out anywhere in ``[0, window]``:

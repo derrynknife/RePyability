@@ -442,6 +442,45 @@ def test_a_day_in_which_a_device_can_first_fail(shape, within):
         )
 
 
+@pytest.mark.parametrize("coverage", [1.0, 0.8])
+def test_dates_while_the_plant_stands_are_one_test(coverage):
+    """Tested every midnight on a plant that runs 16 hours a day, Monday to
+    Friday: Saturday's test finds what Friday left, and Sunday's and Monday's
+    nothing more. So each working day starts from a test, and over a weekend,
+    the forecast's last too, the device is failed only by what the tests
+    miss. (More dates than tests on the device's clock ended in an
+    IndexError, and as the forecast ended the last test was left out.)"""
+    usage = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(
+        "2027-01-04", "2027-02-01"
+    )
+    rate = 1e-3
+    value = task_value(
+        Task("test", every=Recurrence.every(1, "days", "2027-01-04"), cost=1),
+        Finds(
+            NonRepairable(surv.Exponential.from_params([rate])),
+            demand_rate=0.001,
+            consequence_cost=1.0,
+            demands_reveal=False,
+            coverage=coverage,
+        ),
+        usage,
+        unit="hours",
+        period="day",
+    )
+    assert value.total["count"] == 28
+    ran, missed, right = 16 * rate, 0.0, []
+    for day in range(28):
+        if day % 7 >= 5:
+            right.append(missed)
+            continue
+        works = 1.0 - missed  # as the day starts, just tested
+        right.append(1.0 + works * math.expm1(-ran) / ran)
+        missed -= (1.0 - coverage) * works * math.expm1(-ran)
+    assert value.unavailability_with == pytest.approx(
+        right, rel=1e-6, abs=1e-12
+    )
+
+
 def test_a_replacement_has_no_hidden_failures(three_years):
     part = NonRepairable(
         surv.Weibull.from_params([3.0, 2.0]), unplanned_cost=100.0

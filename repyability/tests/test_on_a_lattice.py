@@ -11,6 +11,7 @@ import surpyval as surv
 from scipy import stats
 
 from repyability import NodeState, RepairableRBD
+from repyability.tests.accuracy import load
 from repyability.tests.accuracy.lives import Life, exponential, weibull
 from repyability.tests.accuracy.on_a_lattice import (
     Exact,
@@ -290,6 +291,21 @@ def test_a_repair_at_first_of_two_kinds():
     np.testing.assert_allclose(down, right, rtol=5e-5)
 
 
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        ("with_a_replacement_moved", 150006),
+        ("kept_through_an_upgrade", 150001),
+    ],
+)
+def test_units_in_after_all_but_a_known_time(name, seed):
+    """Some dead on arrival, so that the sum of the replacements' times and
+    those until a live one is in all but jumps, from one number to its
+    neighbour: what is between them was halved for ever."""
+    for answer in load()[f"on_a_lattice.{name}"].answers(seed):
+        assert not answer.check().missed, answer.result
+
+
 def test_units_repaired_for_many_ages():
     """The times of many replacements and repairs together spread past what
     is asked about: the rest of them is not forgotten."""
@@ -511,3 +527,32 @@ def test_dead_on_arrival_long_before_the_last_time_asked_for():
     for last in (400.0, 1705.677, 5000.0):
         given = rbd.point_unavailability(np.append(times, last))[:2]
         np.testing.assert_allclose(given, right, rtol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # Few are put in soon after an upgrade: by then as few are down.
+        ("kept_through_an_upgrade", 13),
+        # All that fail do so from 345 h to 366 h, at which they are replaced.
+        ("with_a_replacement_moved", 150003),
+    ],
+)
+def test_as_few_as_are_down(name, seed):
+    for answer in load()[f"on_a_lattice.{name}"].answers(seed):
+        check = answer.check()
+        assert not check.missed, check
+
+
+def test_dead_on_arrival_and_no_live_one_fails():
+    """Exponential repairs of 1.7 h, and live units guaranteed past the last
+    time asked for: a closed form, down to its last digits."""
+    dead, mean = 0.314, 1.7
+    life = surv.Weibull.from_params([1000.0, 8.0], gamma=9000.0, f0=dead)
+    repair = surv.Exponential.from_params([1.0 / mean])
+    spec = {"reliability": life, "repairability": repair}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    times = mean * np.array([1.0, 5.0, 20.0, 30.0, 38.0, 115.0])
+    given = rbd.point_unavailability(times)
+    right = dead * np.exp(-(1.0 - dead) * times / mean)
+    np.testing.assert_allclose(given, right, rtol=3e-4, atol=1e-15)

@@ -11,12 +11,24 @@ takes three quarters of the error away, and a third of that change again most
 of what is left (``refined``).
 """
 
-from typing import Callable, NamedTuple, Optional, Tuple
+import math
+import warnings
+from functools import partial
+from typing import (
+    Any,
+    Callable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 
-from repyability.rbd._common import _cdf
+from repyability.rbd._common import _cdf, _sf_values
 from repyability.rbd._point_availability import _cells, _lattice, knots
+from repyability.utils.wrappers import outside_level
 
 #: Next to no chance: replacements are followed one after another until that
 #: of any more is below it.
@@ -32,17 +44,24 @@ TOO_MANY = (
 #: the error is several times less.
 CLOSE = 3e-4
 SEEN = 1e-11
+#: One that still moves by more than this share is not known to 0.1%.
+FAR = 1e-3
 
 
 class Time(NamedTuple):
     """A duration: its CDF, for arrays of times, and quantiles of it to split
-    a grid's cells at."""
+    a grid's cells at; and its survival function, where it has its own."""
 
     cdf: Callable[[np.ndarray], np.ndarray]
     knots: np.ndarray
+    sf: Optional[Callable[[np.ndarray], np.ndarray]] = None
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
         return self.cdf(x)
+
+    def over(self, x: np.ndarray) -> np.ndarray:
+        """The chances that it is more than each of ``x``."""
+        return 1.0 - self.cdf(x) if self.sf is None else self.sf(x)
 
     def cells(
         self, points: np.ndarray
@@ -60,19 +79,30 @@ class Time(NamedTuple):
 
 def time_of(model) -> Time:
     """The duration that ``model`` is a distribution of."""
-    return Time(_cdf(model), knots(model))
+    return Time(_cdf(model), knots(model), partial(_sf_values, model.sf))
 
 
 def moved(rows: np.ndarray, by: np.ndarray) -> np.ndarray:
     """What falls in each step (the last axis of ``rows``) moved on ``by`` 0,
     1, 2, ... steps, each by its chance. What goes past the last step is left
     out."""
+    return moving(by[: rows.shape[-1]])(rows)
+
+
+def moving(by: np.ndarray) -> Callable[[np.ndarray], np.ndarray]:
+    """What ``moved`` makes of rows as long as ``by``, for one after another:
+    each of its own rows moves them on."""
     from scipy import fft
 
-    n = rows.shape[-1]
+    n = by.shape[-1]
     size = fft.next_fast_len(2 * n - 1, real=True)
-    both = fft.rfft(rows, size, axis=-1) * fft.rfft(by[:n], size)
-    return fft.irfft(both, size, axis=-1)[..., :n]
+    wave = fft.rfft(by, size, axis=-1)
+
+    def move(rows: np.ndarray) -> np.ndarray:
+        both = fft.rfft(rows, size, axis=-1) * wave
+        return fft.irfft(both, size, axis=-1)[..., :n]
+
+    return move
 
 
 def chances(tails: np.ndarray) -> np.ndarray:
@@ -100,12 +130,29 @@ def fitting(least: int, time: float, every: float) -> int:
     return int(tries[np.argmin(np.round(np.abs(x - np.round(x)), 9))])
 
 
+def between(x: float, m: int) -> List[Tuple[int, float]]:
+    """The whole numbers of steps that a lead time of ``x`` steps is read
+    from, and the weight of each: itself; or the nearest three between the
+    whole numbers of intervals (``m`` steps) either side of it, by the parabola
+    through them."""
+    if x == int(x):
+        return [(int(x), 1.0)]
+    side = int(x) // m * m
+    first = min(max(round(x) - 1, side), side + m - 2)
+    at = (first, first + 1, first + 2)
+    return [
+        (a, math.prod((x - b) / (a - b) for b in at if b != a)) for a in at
+    ]
+
+
 def refined(
-    on: Callable[[int], np.ndarray], steps: int, most: int
+    on: Callable[[int], np.ndarray], steps: int, most: int, *nodes: Any
 ) -> np.ndarray:
     """The chances (along the last axis) that ``on`` gives from a grid, as its
     step goes to 0: from ``steps`` steps, and twice as many each time, until
-    they are ``CLOSE`` or the next would be more than ``most``."""
+    they are ``CLOSE`` or the next would be more than ``most``. Warn, of the
+    components ``nodes`` that they are of, where one is ``FAR`` from settled
+    then."""
     coarse = on(steps)
     best: Optional[np.ndarray] = None
     while True:
@@ -116,9 +163,24 @@ def refined(
         if best is not None:
             best, now = _alike(best, now)
             off = np.abs(now - best) / np.maximum(now, SEEN)
+            if off.max() > FAR and 2 * steps > most:
+                _say_far(nodes, now.flat[off.argmax()], off.max())
             if off.max() <= CLOSE or 2 * steps > most:
                 return now
         coarse, best = fine, now
+
+
+def _say_far(nodes: Sequence[Any], chance: float, off: float) -> None:
+    warnings.warn(
+        f"The spares of {' and '.join(map(repr, nodes))} are counted on a "
+        "grid that cannot be made fine enough for them, as their repairs or "
+        "planned work are so short beside the time counted: some chances of "
+        "a number of spares are not known to 0.1% (one of about "
+        f"{max(chance, SEEN):.2g} still moved by {off:.1%} as the step was "
+        "last halved). Count them by simulation (method='simulate'), over a "
+        "shorter time, or, where the work hardly matters, as work in no time.",
+        stacklevel=outside_level(),
+    )
 
 
 def _alike(a: np.ndarray, b: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

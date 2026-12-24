@@ -32,12 +32,14 @@ from repyability.rbd import (
     _curves,
     _in_step,
     _measures,
+    _near_an_age,
     _quadrature,
     _rates,
     _requirements,
     _shutdowns,
     _unplanned,
 )
+from repyability.rbd._chain_transient import CrewNodeEvents
 from repyability.rbd._common import (
     _crew_salaries,
     _crew_salaries_to,
@@ -68,12 +70,7 @@ from repyability.utils.checks import (
     nonnegative_times,
     structure_method,
 )
-from repyability.utils.vectors import (
-    ROUNDED,
-    just_after,
-    just_before,
-    on_dates,
-)
+from repyability.utils.vectors import ROUNDED, just_after, on_dates, outside
 from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
@@ -239,7 +236,7 @@ def _point(
     horizon = just_after(horizon * (1.0 + ahead))
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, curves, _ = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, value
+        rbd, horizon, working_nodes, broken_nodes, method, states, value, True
     )
     values = system_at(at_instants(curves, times.ravel()))
     if np.ndim(x) == 0:
@@ -258,6 +255,24 @@ def at_instants(curves, times: np.ndarray) -> np.ndarray:
     return on_dates(times, np.concatenate([np.empty(0), *jumps]))
 
 
+def _counted_to(rbd, curves: dict, ends: np.ndarray) -> np.ndarray:
+    """``ends``, of windows, as what falls in each is counted to: one that
+    is a rounding after something happens, to one of the nodes (whose
+    ``curves`` say when) or at a date of the diagram's own, is at that (see
+    ``vectors.outside``)."""
+    if not ends.size:
+        return ends
+    stop = just_after(float(ends.max()))
+    dates = [np.empty(0)]
+    dates += [shut.starts(stop) for shut in rbd._shutdowns.values()]
+    dates += [np.array([upgrade.at]) for upgrade in rbd._upgrades.values()]
+    for curve in curves.values():
+        # (A component whose jobs wait for a crew has no dates.)
+        if not isinstance(curve, CrewNodeEvents):
+            dates += [curve_breaks(curve, 0.0, stop), curve.atoms(stop).times]
+    return outside(ends, np.concatenate(dates))
+
+
 def _system_at(
     rbd,
     horizon,
@@ -266,14 +281,16 @@ def _system_at(
     method,
     states,
     value: str = "at",
+    asked: bool = False,
 ):
     """The system's point availability over ``[0, horizon]``, as a function
     of the times (with ``value`` ``"down_at"`` its unavailability, and with
     ``"intensity"`` its failures per unit of time, as a curve's methods of
     those names give them, and with ``"at_most"`` the most it may be, see
-    ``_up_at_most``); the curves whose bends its integral's pieces follow;
-    and the crews' curve, where a component can wait for a crew (else
-    None)."""
+    ``_up_at_most``; of the times ``asked`` for, it warns where a component
+    is not followed closely, see ``_near_an_age``); the curves whose bends
+    its integral's pieces follow; and the crews' curve, where a component can
+    wait for a crew (else None)."""
     _shutdowns.require_over_time(rbd)
     forced = working_nodes | broken_nodes
     counts = value == "intensity"
@@ -301,7 +318,17 @@ def _system_at(
         }
 
         def system_at(x):
-            return of_nodes[value](rbd, curves, x, working_nodes, broken_nodes)
+            held = working_nodes, broken_nodes
+            values = of_nodes[value](rbd, curves, x, *held)
+            if asked and value == "down_at":
+                of_system = _curves._system_down
+                _near_an_age.warn(
+                    curves,
+                    x,
+                    values,
+                    lambda down: of_system(rbd, down, len(x), *held),
+                )
+            return values
 
         pieces = list(curves.values())
     if counts:
@@ -605,7 +632,7 @@ def _window(
     causes: bool = False,
 ):
     """The windows ``t`` checked, their ends as what falls in them is
-    counted to (flat; see ``vectors.just_before``), and the nodes' curves and
+    counted to (flat; see ``_counted_to``), and the nodes' curves and
     the system's expected events over them (see ``_window_counts``): the
     forced nodes have no curves. With ``setups``, the stops of each
     maintenance group with a set-up cost are counted too; with
@@ -616,8 +643,8 @@ def _window(
     windows = nonnegative_times(t)
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     forced = working | broken
-    horizon = float(windows.max()) if windows.size else 0.0
-    ends = just_before(windows.ravel())
+    ends = windows.ravel()
+    horizon = float(ends.max()) if ends.size else 0.0
     states = _curves._states(rbd, state, forced)
     groups = None
     if setups:
@@ -626,19 +653,28 @@ def _window(
             for name, spec in rbd._maintenance.items()
             if spec.setup_cost
         }
-    if rbd._crews_couple():
-        curves, counts = _curves._crew_window(
-            rbd, ends, working, broken, method, states, nodes, groups, causes
+    if rbd._crews_couple() or rbd._joint_groups:
+        together = (
+            _curves._crew_window
+            if rbd._crews_couple()
+            else _curves._groups_window
         )
-        return windows, ends, curves, counts, working, broken
-    if rbd._joint_groups:
-        curves, counts = _curves._groups_window(
-            rbd, ends, working, broken, method, states, nodes, groups, causes
-        )
-        return windows, ends, curves, counts, working, broken
+
+        def counted(to):
+            return together(
+                rbd, to, working, broken, method, states, nodes, groups, causes
+            )
+
+        # (The curves, which say when things happen, come with the counts.)
+        curves, counts = counted(ends)
+        to = _counted_to(rbd, curves, ends)
+        if np.any(to != ends):
+            curves, counts = counted(to)
+        return windows, to, curves, counts, working, broken
     curves = _curves._availability_curves(
         rbd, horizon, forced, counts=True, state=states
     )
+    ends = _counted_to(rbd, curves, ends)
     counts = _window_counts(
         rbd,
         curves,
@@ -1185,7 +1221,8 @@ def _atom_groups(
     order, and one dead on arrival (``arriving``) fails before the next is
     in: it fails the system with that probability times its importance,
     the nodes before it as they are after the time, and those after it as
-    they are once the stops are made.
+    they are once the stops are made and the shutdowns that end there have
+    let go of them (``_shutdowns.let_go``).
 
     With limited repair crews (``crew``, see
     ``_chain_transient.CrewSystem``), the nodes are the nested RBDs, and
@@ -1276,17 +1313,21 @@ def _atom_groups(
     # The units put into service, one at a time.
     arriving = np.zeros(len(times))
     place = {node: k for k, node in enumerate(rbd.components)}
-    for node, a in atoms.items():
-        dead = _matched(times, a.times, a.arriving)
-        if not dead.any():
-            continue
+    dead = {
+        node: _matched(times, a.times, a.arriving)
+        for node, a in atoms.items()
+        if a.arriving.any()
+    }
+    if dead:
+        free = _shutdowns.let_go(curves, atoms, planned, times, just, over)
+    for node, chance in dead.items():
         state = {
-            other: at[other] if place[other] < place[node] else planned[other]
+            other: at[other] if place[other] < place[node] else free[other]
             for other in curves
         }
         served = crew.served if crew is not None else ()
         chains = once(*(m for m in served if place[m] < place[node]))
-        fails = dead * importances(state, times, chains)[node]
+        fails = chance * importances(state, times, chains)[node]
         arriving = arriving + fails
         if caused is not None:
             caused[node] = caused[node] + fails

@@ -5991,8 +5991,18 @@ coarsest grid's refusal.
       which they round apart it was counted in the window before, or the
       ones after it were not counted (a part of scale 5 replaced every
       0.7, windows ending at 2.1, 4.9, 7 and 10.5: 0.88 planned
-      replacements in the last, where there are 4.98, as in sevens). One
-      less than 1e-7 of an interval from an edge is now at it.
+      replacements in the last, where there are 4.98, as in sevens). The
+      times are now the plan's own, whole intervals from the first, and an
+      edge that only rounding tells from one of them is at it
+      (`_window_cost.Due`). So is a failure of a life that is always the
+      same: windows that end as the third and the seventh fail have 2 and 4
+      of them, where they had 2.8 and 5.0.
+    - On dates it can be the window's that ends there: a month whose last
+      run stops as a replacement falls due has it done then, in the month.
+      Each edge says whether the part's clock had stood there
+      (`_Plan.stood`), and the new part has run exactly nothing by it. A
+      moment is not nothing: 3 in 100 of a gamma life of shape 0.2 and mean
+      500 h fail within a fifth of a second.
     - With thousands of the policy's intervals in the span, a failure can
       come after any of thousands of planned replacements, and a tail left
       out for each added up: to a `precision` of 0.04 where it was seen,

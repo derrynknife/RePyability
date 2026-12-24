@@ -97,11 +97,12 @@ def test_uc53_trip_tested_at_uneven_times():
 @pytest.mark.parametrize("discount", [0.0, 0.08])
 def test_exponential_closed_form(reveal, discount):
     rate, demand = 0.3, 0.7
-    tests = [0.4, 1.0, 1.1, 2.5, 4.0]
-    window = 4.0
+    tests, window = [0.4, 1.0, 1.1, 2.5], 4.0
+    # (A test as the window ends is the next window's.)
+    given = [*tests, window]
     found = failure_finding_window(
         exponential(rate),
-        tests,
+        given,
         window,
         demand_rate=demand,
         test_cost=10.0,
@@ -117,7 +118,7 @@ def test_exponential_closed_form(reveal, discount):
     assert found.failed_time == pytest.approx(failed, rel=1e-9)
     assert found.demands_on_failed == pytest.approx(demand * failed, rel=1e-9)
     each = 900.0 + (40.0 if reveal else 0.0)
-    cost = 10.0 * 5 + 40.0 * q.sum() + each * demand * failed
+    cost = 10.0 * 4 + 40.0 * q.sum() + each * demand * failed
     factors = np.exp(-discount * np.array(tests))
     present = (
         10.0 * factors.sum() + 40.0 * factors @ q + each * demand * discounted
@@ -134,7 +135,7 @@ def test_exponential_closed_form(reveal, discount):
     since = np.array([0.0, 0.2, 0.4, 0.3, 1.5])
     curve = failure_finding_window(
         exponential(rate),
-        tests,
+        given,
         window,
         demand_rate=demand,
         times=at,
@@ -194,10 +195,11 @@ def test_even_tests_reproduce_the_long_run():
     )
     valve = exponential(0.05)
     long_run = failure_finding(valve, 2.0, **prices)
+    # (To just after the last test: one on the end is the next window's.)
     window = failure_finding_window(
         valve,
         np.arange(1, 26) * 2.0,
-        50.0,
+        50.0 * (1.0 + 1e-11),
         demands_reveal=False,
         **prices,
     )
@@ -227,6 +229,45 @@ def test_even_tests_reproduce_the_long_run():
     assert window.failures_found / span == pytest.approx(
         long_run.failures_found_rate, rel=0.01
     )
+
+
+@pytest.mark.parametrize("hours", [1.0, 24.0, 168.0, 8766.0])
+@pytest.mark.parametrize("summed", [False, True])
+@pytest.mark.parametrize(
+    "life",
+    [
+        lambda hours: surv.Exponential.from_params([hours / 20_000]),
+        lambda hours: surv.Weibull.from_params([20_000 / hours, 2.0]),
+        lambda hours: surv.Weibull.from_params(
+            [20_000 / hours, 1.5], gamma=700.0 / hours
+        ),
+        lambda hours: surv.LogNormal.from_params(
+            [math.log(9_000 / hours), 1.0]
+        ),
+    ],
+)
+def test_a_test_as_the_window_ends_is_outside_it(life, summed, hours):
+    """Tested every month over seven: six tests in the window, whatever the
+    unit of time and however the dates are added up. (In hours, days, weeks
+    and years seven were paid for, and a sum that rounded past the end was
+    refused.)"""
+    month = 730.5 / hours
+    tests = np.arange(1, 8) * month
+    if summed:
+        tests = np.cumsum(np.full(7, month))
+    device = NonRepairable(life(hours))
+    found = failure_finding_window(
+        device, tests, 7 * month, test_cost=10.0, times=tests
+    )
+    assert found.test_times.size == found.found_at_tests.size == 6
+    assert found.tests_cost == 60.0
+    left_out = failure_finding_window(
+        device, tests[:6], 7 * month, test_cost=10.0
+    )
+    for name in ("failures_found", "failed_time"):
+        assert getattr(found, name) == pytest.approx(
+            getattr(left_out, name), rel=1e-9
+        )
 
 
 def _simulated(tests, window, age, demand, reveal, discount, rng, runs):
