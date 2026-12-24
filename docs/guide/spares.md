@@ -8,6 +8,11 @@ from the models behind its availability and costs. (For systems that are
 flown on missions, so many a day, by whichever of a fleet is ready, see
 [mission programmes](programmes.md#the-spares-to-hold).)
 
+For a fleet at several [bases with a depot](#bases-and-a-depot),
+`spares_front` and `spares_allocation` give the stock of each site, and
+`repair_levels` [where each part is best
+repaired](#where-each-part-is-repaired).
+
 ## Demand over a horizon
 
 A pump that wears out (Weibull, MTTF 1,775 hours) and takes about 8 hours to
@@ -851,11 +856,9 @@ opened.total_cost                           # -> 2557240
   of what equipment to buy (branch and bound) that ends only once no other
   choice can cost less.
 - **The spares** come from the backorders of [bases and a
-  depot](#bases-and-a-depot), an approximation. By those they are the ones
-  that cost the least, but for a part with modules, whose spares are found as
-  [above](#parts-within-parts): the least of every stock in 1,580 of 1,589
-  parts drawn, and in the others at most 6% more than it, of what the spares
-  and the waiting cost.
+  depot](#bases-and-a-depot), an approximation. By those they are the stock
+  that costs the least with the waiting it leaves, a part's modules weighed
+  with it: that search too ends only once no other stock can cost less.
 - **The price of waiting** is the diagram's `downtime_cost_rate` and the
   component's own `"downtime_cost"`. A system that waits for two parts is
   charged for each, so this is for a fleet that is seldom down. For a target
@@ -869,9 +872,10 @@ opened.total_cost                           # -> 2557240
   bases are refused: give the level found to `spares_front`.
 - **How long it takes.** A part with modules is weighed at every way its level
   and theirs go together (6 with one module, 14 with two, 36 with three),
-  each with its own stock: seconds for two bases, and about 15 for five bases
-  and one module. Leaving out a level that is out of the question saves the
-  most.
+  each with its own stock: a second or two with one module at up to five
+  bases, several seconds with two modules at two bases, and a minute or more
+  with three, or with two in a fleet whose parts fail ten times as often.
+  Leaving out a level that is out of the question saves the most.
 
 ## Block replacement and proof tests
 

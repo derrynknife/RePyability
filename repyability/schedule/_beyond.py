@@ -72,6 +72,11 @@ CYCLE = 28.0
 #: Stretches of dates no further apart than this, a tenth of a day in years,
 #: are as long as each other: the clocks may change in one of them.
 _SAME = 0.1 / _discount.DAYS_A_YEAR
+#: What may be left of the discount past the dates laid out; the most cycles of
+#: them there are; and how many years pass before the calendar comes round
+#: exactly (1900 and 2100 have no 29 February), laid out as they are for dates
+#: no more than ``_SELDOM`` a year.
+_GONE, _MOST_CYCLES, _EXACTLY, _SELDOM = 1e-7, 200, 400.0, 13.0
 #: The fewest of a task's dates past the forecast that say anything of its
 #: long run.
 FEWEST = 8
@@ -134,7 +139,10 @@ def longer(usage, years: float):
 class _Coming(NamedTuple):
     """When a task's dates fall, in years: those a forecast is taken to
     (``since``), and from the last of them on (``ahead``), of which the
-    first ``many`` are what repeats, ``CYCLE`` years of them."""
+    first ``many`` are what repeats, ``CYCLE`` years of them; the last of
+    those are laid out again and again until next to nothing is left of the
+    discount, as dates a few years apart and then many cost more or less for
+    when each of them falls."""
 
     since: np.ndarray
     ahead: np.ndarray
@@ -145,7 +153,23 @@ class _Coming(NamedTuple):
     def of(cls, since: np.ndarray, dates: np.ndarray, rate: float):
         ahead = np.append(since[-1], dates[dates > since[-1]])
         many = int(np.searchsorted(ahead, since[-1] + CYCLE - _SAME))
+        if many < ahead.size:
+            # (And as far on as any stretch of the dates so far is long.)
+            times = 2 + since.size // many
+            if rate:
+                gone = -math.log(_GONE) / rate - (ahead[-1] - ahead[0])
+                times += min(max(math.ceil(gone / CYCLE), 0), _MOST_CYCLES)
+            waits = np.tile(np.diff(ahead[-many - 1 :]), times)
+            ahead = np.append(ahead, ahead[-1] + np.cumsum(waits))
         return cls(since, ahead, many, rate)
+
+    def _long(self, years: np.ndarray) -> np.ndarray:
+        """How long stretches of so many ``years`` are, in the money of when
+        each starts: what comes at the end of one, and at a steady rate in
+        it, are both on a line by that."""
+        if not self.rate:
+            return years
+        return -np.expm1(-self.rate * years) / self.rate
 
     def a_year(self, a_year: np.ndarray, n: int) -> Tuple[float, float]:
         """What the dates ahead cost a year (a discounted year with a
@@ -157,10 +181,10 @@ class _Coming(NamedTuple):
         stretches ahead then cost what theirs do, the last one's distance
         from the line kept. One longer or shorter than any seen may cost
         anything in proportion."""
-        if self.ahead.size < self.many + n:
+        if self.ahead.size <= self.many:
             return 0.0, math.inf
         late = slice(a_year.size // 2, None)
-        spans = (self.since[n:] - self.since[:-n])[late]
+        spans = self._long(self.since[n:] - self.since[:-n])[late]
         rates = a_year[late]
         level, slope = float(rates[-1]), 0.0
         middle = float(spans.mean())
@@ -178,20 +202,39 @@ class _Coming(NamedTuple):
                 return np.full(np.shape(x), level)
 
         off_line = rates - line(spans)
-        ahead = self.ahead[n:] - self.ahead[:-n]
-        cycle = ahead[: self.many]
+        cycle = self._long(
+            self.ahead[n : n + self.many] - self.ahead[: self.many]
+        )
         beyond = np.maximum(cycle - spans.max(), spans.min() - cycle)
         beyond = np.where(beyond > _SAME, beyond, 0.0).sum() / cycle.sum()
-        costs_ahead = line(ahead) + off_line[-1]
-        long_run = float(costs_ahead[: self.many] @ cycle / cycle.sum())
+        long_run = line(cycle) + off_line[-1]
+        long_run = float(long_run @ cycle / cycle.sum())
         apart = float(np.ptp(off_line)) + abs(long_run) * float(beyond)
         if not self.rate:
             return long_run, apart
         # Each stretch in its turn, and then the average.
-        left = np.exp(-self.rate * (self.ahead[::n] - self.ahead[0]))
-        each = -np.diff(left)
-        found = costs_ahead[::n][: each.size] @ each + long_run * left[-1]
+        starts = self.ahead[::n]
+        left = np.exp(-self.rate * (starts - starts[0]))
+        ahead = line(self._long(np.diff(starts))) + off_line[-1]
+        found = ahead @ -np.diff(left) + long_run * left[-1]
         return float(found), apart
+
+
+def _dates_ahead(task, usage, years: float, rate: float) -> np.ndarray:
+    """The ``task``'s dates (seconds from ``usage``'s start), a cycle and more
+    past ``years`` after its end; and where they are few, to where next to
+    nothing is left of the discount."""
+    years = 1.25 * years + CYCLE + 2.0
+    done = done_instants(task, longer(usage, years), [])[2]
+    if rate and done.size <= _SELDOM * years:
+        # (No use has a say in them, so no more of the duty is laid out.)
+        far = max(years, min(-math.log(_GONE) / rate, _EXACTLY))
+        end = usage.end + timedelta(days=far * _discount.DAYS_A_YEAR)
+        plain = type(usage).calendar(
+            usage.start, end, time_zone=usage.time_zone
+        )
+        done = done_instants(task, plain, [])[2]
+    return done
 
 
 def _steady(
@@ -279,7 +322,9 @@ def _settling(
         apart[1] = 0.0
     error = (float(apart.sum()) + float(errors.max())) * left
     if rate:
-        error += spent.halved + float(off[0])
+        # (What is left is taken from what is followed, and so are its errors.)
+        followed = np.maximum(by[:, -1] - by[:, 0], 1e-300)
+        error += spent.halved * float(np.max(costs / followed)) + float(off[0])
     return costs, error, settled
 
 
@@ -308,7 +353,7 @@ def repeated(
     while True:
         try:
             on = longer(usage, years)
-            ahead = longer(usage, 1.25 * years + CYCLE + 2.0)
+            ahead = _dates_ahead(task, usage, years, rate)
         except OverflowError:
             why = "the calendar ends"
             break
@@ -323,7 +368,7 @@ def repeated(
                     edges,
                     rate,
                     window,
-                    done_instants(task, ahead, [])[2],
+                    ahead,
                 )
             except NotImplementedError as refused:
                 why = str(refused)

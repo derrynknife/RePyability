@@ -86,6 +86,7 @@ from ._slopes import (
     slopes_at,
     warn_undefined,
 )
+from .dependencies import Cascade, as_dependencies
 from .markov_node import MarkovComponent
 
 #: What the sensitivities can be of.
@@ -451,8 +452,8 @@ def _as_spec(component) -> Optional[dict]:
 
 def _levers(rbd) -> List[_Lever]:
     """Every lever of a repairable ``rbd`` (see ``_Lever``), in the order
-    of its components, then its common-cause groups and its repair
-    crews."""
+    of its components, then its common-cause groups, its shutdowns, its
+    cascades and its repair crews."""
     from .ccf import CCFGroup
     from .ccf import parameter_bounds as ccf_parameter_bounds
     from .ccf import parameters as ccf_parameters
@@ -579,6 +580,7 @@ def _levers(rbd) -> List[_Lever]:
         # members may differ in more than one).
         out += sorted(members_own, key=lambda lever: names.index(lever.key))
     out += _shutdown_levers(args)
+    out += _cascade_levers(args)
     crews = args.get("repair_crews")
     if crews is not None:
 
@@ -635,6 +637,28 @@ def _delay_levers(name: str, time, rebuild) -> List[_Lever]:
         _Lever(None, own, value, False, build, None, bounds, scale)
         for own, value, build, bounds, scale in found
     ]
+
+
+def _cascade_levers(args: dict) -> List[_Lever]:
+    """The factor of each of a diagram's cascades (the system's, key None),
+    by its place among the ``dependencies``."""
+    given = as_dependencies(args.get("dependencies"))
+    out: List[_Lever] = []
+    for i, cascade in enumerate(given):
+        if not isinstance(cascade, Cascade):
+            continue
+
+        def build(v, i=i, cascade=cascade):
+            changed = list(given)
+            changed[i] = cascade._with_factor(v)
+            return {**args, "dependencies": changed}
+
+        name, value = f"dependencies.{i}.factor", cascade.factor
+        bounds = (0.0, math.inf)
+        out.append(
+            _Lever(None, name, value, False, build, None, bounds, value)
+        )
+    return out
 
 
 def _nonrepairable_levers(rbd) -> List[_Lever]:
@@ -817,9 +841,10 @@ def _own_levers(model) -> List[tuple]:
     return _model_levers("", model, lambda m: m)
 
 
-def _alone(name, spec, repair_crews=None):
+def _alone(name, spec, repair_crews=None, crew_delay=None):
     """The repairable diagram of the one component ``name`` alone, its
-    ``spec`` as a diagram's constructor takes it."""
+    ``spec`` as a diagram's constructor takes it, with the repair crews and
+    their delay that a standby group's units may have."""
     from .repairable_rbd import RepairableRBD
 
     start, end = ("in", name), ("out", name)
@@ -829,6 +854,7 @@ def _alone(name, spec, repair_crews=None):
         input_node=start,
         output_node=end,
         repair_crews=repair_crews,
+        crew_delay=crew_delay,
     )
 
 
@@ -1453,7 +1479,9 @@ class _Apart:
             if spec.get("group") is not None:
                 return None
         try:
-            alone = _alone(node, spec, args.get("repair_crews"))
+            alone = _alone(
+                node, spec, args.get("repair_crews"), args.get("crew_delay")
+            )
             # (Its curve as it is, for the slopes' base, is kept.)
             alone._curve_keep = _curves._kept_for(self.rbd, alone)
             if self.times is None:
@@ -1699,7 +1727,8 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
         holders = "transition (from, to) with a rate"
     elif isinstance(rbd, RepairableRBD):
         holders = (
-            "node with a model, common-cause group or the repair crews (None)"
+            "node with a model or common-cause group, nor the system's own "
+            "(None: its repair crews, shutdowns and cascades)"
         )
     else:
         holders = "node with a model or common-cause group"

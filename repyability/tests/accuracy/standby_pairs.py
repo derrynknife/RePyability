@@ -28,7 +28,9 @@ One = Tuple[str, Hashable]
 Outcome = Tuple[float, Tuple[One, One], Dict[str, float]]
 
 
-def the_diagram(life, repair, crews: int, **options) -> RepairableRBD:
+def the_diagram(
+    life, repair, crews: int, crew_delay=None, **options
+) -> RepairableRBD:
     """A pair alone, of these models."""
     return RepairableRBD(
         [("s", "pair"), ("pair", "t")],
@@ -39,7 +41,8 @@ def the_diagram(life, repair, crews: int, **options) -> RepairableRBD:
                 "standby": {"units": 2, "k": 1, **options},
             }
         },
-        repair_crews=1 if crews == 1 else None,
+        repair_crews=1 if crews == 1 else 2 if crew_delay else None,
+        crew_delay=crew_delay,
     )
 
 
@@ -54,12 +57,21 @@ class Standby:
     ageing: float = 0.0
     crews: int = 2
     switches: float = 1.0
+    #: How many of the repair's stages, alike, are the crew's delay.
+    delay: int = 0
 
     def rbd(self) -> RepairableRBD:
+        repair, delay = self.repair, None
+        if self.delay:
+            ((_, count, rate),) = repair.routes
+            work = replace(repair, routes=((1.0, count - self.delay, rate),))
+            wait = replace(repair, routes=((1.0, self.delay, rate),))
+            repair, delay = work, wait.model()
         return the_diagram(
             self.life.model(),
-            self.repair.model(),
+            repair.model(),
             self.crews,
+            delay,
             dormancy_factor=self.ageing,
             switching_probability=self.switches,
         )
@@ -279,6 +291,36 @@ def warm_with_one_crew(rng):
     )
 
 
+@drawn(HOW)
+def warm_with_a_crew_each(rng):
+    """A warm or hot pair, both units repaired at once, over time."""
+    ageing = float(rng.choice([rng.uniform(0.02, 1), 1.0], p=[0.8, 0.2]))
+    pair, mean = a_pair(rng, 6, crews=2, ageing=ageing)
+    yield from over_time(
+        replace(pair, switches=1.0), some_times(rng), mean / 64
+    )
+
+
+@drawn(HOW)
+def with_a_crew_s_delay(rng):
+    """A pair whose crews take time to come before every repair: the first of
+    its stages. In the long run, and a cold one over time."""
+    ageing = float(rng.choice([0.0, rng.uniform(0.02, 1)]))
+    crews = int(rng.integers(1, 3))
+    pair, mean = a_pair(rng, 6, crews=crews, ageing=ageing)
+    count = int(rng.integers(2, 9))
+    rate = count / (mean * 10 ** float(rng.uniform(-4, 0)))
+    pair = replace(
+        pair,
+        repair=Stages(((1.0, count, rate),)),
+        delay=int(rng.integers(1, count)),
+    )
+    if not pair.life.never:
+        yield from for_ever(pair)
+    if not ageing:
+        yield from over_time(pair, some_times(rng), mean / 64)
+
+
 def guaranteed(rng, at_once: bool):
     """A cold pair's life with a guaranteed time and its repair, at times
     with one too: each its model and its ``Shape``; and the mean of what
@@ -293,7 +335,9 @@ def guaranteed(rng, at_once: bool):
     kind, params, its = a_shape(rng, typical)
     wait = 0.0
     if rng.random() < 0.3:
-        wait = typical * float(rng.uniform(0.1, 3))
+        # Beside the repairs, or beside the lives' guarantee.
+        beside = typical if rng.random() < 0.5 else offset
+        wait = beside * float(rng.uniform(0.1, 3))
     repair = kind.from_params(params, **({"gamma": wait} if wait else {}))
     return life, Shape(law, offset, dead), repair, Shape(its, wait), mean
 

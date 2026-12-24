@@ -341,9 +341,7 @@ class InTurnSurvival(TabulatedLife):
             return others
         others[1] += ready * (1.0 - self._never[m]) * call.later(t)
         life, rate = self._lives[m], self.dormancy - 1.0
-        return others + ready * over(
-            call, life, -np.inf, t, t, rate, beside=others / ready
-        )
+        return others + ready * over(call, life, -np.inf, t, t, rate)
 
     @functools.cached_property
     def _stays(self) -> List[Tabulated]:

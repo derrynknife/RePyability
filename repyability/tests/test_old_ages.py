@@ -259,6 +259,27 @@ def test_a_campaign_of_a_mixture_s_old_units_simulated(age):
     assert abs(1 - found.campaign["m"] - fails) < five
 
 
+@pytest.mark.parametrize("age", [1.2, 1.5, 1.7])
+def test_an_old_subassembly_simulated(age):
+    """How few of a nested diagram's units are left is lost in one less it:
+    from a hazard of some 36 (here 9, 130 and 580) such a unit never failed
+    in a campaign's simulation, nor in a repaired diagram's."""
+    used, size = 0.5 / (12 * age**11), 1000
+    fails = -math.expm1(-spent(12.0, age, used))
+    five = 5 * math.sqrt(fails * (1 - fails) / size)
+    drawn = {"mc_samples": size, "seed": 1}
+
+    leg = Leg("l", PhasedMission([("fly", used, one(one(WEARS)))]))
+    campaign = Campaign([leg], {"m": {"x": age}})
+    done = campaign.completion(method="simulate", **drawn).campaign["m"]
+    assert abs(1 - done - fails) < five
+
+    run = repaired(reliability=one(WEARS)).availability(
+        used, state={"x": NodeState(age=age)}, control_variate=False, **drawn
+    )
+    assert abs(run.system_failures / size - fails) < five
+
+
 COMPOSITES = [
     (StandbyModel([CONSTANT, CONSTANT]), 800.0),
     (RepeatedNode(WEARS, 2, "parallel"), 1.8),

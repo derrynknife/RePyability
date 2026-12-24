@@ -15,7 +15,7 @@ import surpyval as surv
 from scipy import stats
 from scipy.linalg import expm
 
-from repyability import NodeState, RepairableRBD
+from repyability import NodeState, NonRepairableRBD, RepairableRBD
 from repyability.maintenance import AgePolicy, UnitPlan
 from repyability.rbd._repair_delay import DelayedRepair, time_down
 
@@ -258,6 +258,41 @@ def test_a_pair_apart_and_a_nested_one():
     assert both.mean_unavailability() == pytest.approx(right, rel=1e-9)
     nested = RepairableRBD([("in", "x"), ("x", "out")], {"x": both})
     assert nested.mean_unavailability() == pytest.approx(right, rel=1e-9)
+
+
+def test_two_units_apart_in_their_delay_or_their_repair_are_not_alike():
+    # Two in parallel are both down with the product of their own chances,
+    # though everything else about them is the same.
+    life, short, long = W([100.0, 2.0]), W([5.0, 2.0]), W([500.0, 2.0])
+    first = one(life, short, short).components["a"]
+    for takes, delay in ((short, long), (long, short)):
+        both = pair(
+            {
+                "reliability": life,
+                "repairability": short,
+                "repair_delay": short,
+            },
+            {
+                "reliability": life,
+                "repairability": takes,
+                "repair_delay": delay,
+            },
+        )
+        apart = one(life, short, short), one(life, takes, delay)
+        right = np.prod([rbd.point_unavailability(200.0) for rbd in apart])
+        assert both.point_unavailability(200.0) == pytest.approx(
+            right, rel=1e-9
+        )
+        other = apart[1].components["a"]
+        assert not NonRepairableRBD._same_model(
+            first.time_to_replace, other.time_to_replace
+        )
+    # (Made apart but of equal models, they are alike, and share a curve.)
+    again = one(life, W([5.0, 2.0]), W([5.0, 2.0])).components["a"]
+    assert again.time_to_replace is not first.time_to_replace
+    assert NonRepairableRBD._same_model(
+        first.time_to_replace, again.time_to_replace
+    )
 
 
 def test_a_state_part_way_through_a_delay():

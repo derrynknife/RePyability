@@ -30,9 +30,11 @@ from surpyval import Parametric
 
 from ._degradation import is_degradation
 from ._from_zero import _FromZero
+from ._measures import failed_by
 from ._model_utils import (
     by_functions,
     has_none_of,
+    is_diagram_life,
     is_fixed_probability,
     is_mixture,
 )
@@ -157,6 +159,10 @@ def stream_sampler(model) -> Optional[Sampler]:
         # A degradation process's first-passage time from its starting
         # level (#271), by its own quantile function.
         return lambda u: np.asarray(model.qf(u), dtype=float)
+    if sampler is None and is_diagram_life(model):
+        # A diagram's units that never fail live for ever, where its ``qf``
+        # refuses the share.
+        return lambda u: failed_by(model.sf, model.ff, np.ravel(u))
     if sampler is None and by_functions(model):
         # Any other surpyval model taken by its functions (#93): by its
         # own quantile function.

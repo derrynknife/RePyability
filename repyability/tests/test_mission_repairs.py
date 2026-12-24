@@ -9,6 +9,7 @@ order stated.
 """
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -590,3 +591,31 @@ def test_a_repaired_block_keeps_its_node_s_life():
         math.exp(-LA * 30.0) * math.exp(-LB * 20.0), rel=1e-12
     )
     within_four_errors(mission, 12)
+
+
+def test_repairs_too_quick_for_the_chain_are_refused_with_what_to_give():
+    # The chain would take minutes and more to be carried through a phase
+    # with time for so many repairs. The mean repair time it says to give is
+    # long enough for every phase.
+    phases = [("first", 10.0, PAIR), ("then", 20.0, PAIR)]
+
+    def mission(rate):
+        repairs = {"a": E(rate), "b": E(rate)}
+        return PhasedMission(phases, repairability=repairs)
+
+    quick = mission(1e6)
+    with pytest.raises(NotImplementedError, match="too quick") as refused:
+        quick.reliability()
+    assert quick.analysis_routes()["reliability"].route == "refused"
+    assert "method='simulate'" in str(refused.value)
+    assert quick.reliability(method="simulate", seed=1) == 1.0
+    given = float(re.search(r"time of (\S+) or more", str(refused.value))[1])
+    slowest = mission(1.0 / given)
+    for phase in slowest.phases:
+        assert phase.duration / given <= _mission_chain.MAX_MOVES
+    # One a hundred times slower takes no time to work out: a mission fails
+    # as a block does with the other in its repair, of a mean d.
+    d = 100.0 * given
+    assert mission(1.0 / d).unreliability() == pytest.approx(
+        2.0 * LA * LB * d * 30.0, rel=1e-3
+    )

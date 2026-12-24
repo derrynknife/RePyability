@@ -17,6 +17,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD, SimulationChunk
+from repyability.tests.accuracy.lives import Life, replacements
 
 W = surv.Weibull.from_params
 E = surv.Exponential.from_params
@@ -76,6 +77,61 @@ def test_a_unit_reaches_the_time_its_replacement_was_moved_to(age, due):
         planned, lasts(due) if due < 400.0 else 0.0, rtol=1e-6
     )
     assert down == 0.0
+
+
+@pytest.mark.parametrize("due", [5.0, 12.0, 16.0, 20.0, 40.0])
+@pytest.mark.parametrize("until", [18.0, 31.0, 50.0, 75.0])
+def test_units_put_in_before_a_date_put_off_come_to_their_own_age(due, until):
+    # At a constant rate, replaced in no time, a unit is put in for a failure
+    # at that rate at any time, whatever has been planned. So after 12 h one
+    # that lives comes to its age, 12 h after a failure's or a plan's.
+    rate, age = 0.01, 12.0
+
+    def planned(t):
+        if t <= 0.0:
+            return 0.0
+        first = math.exp(-rate * due) * (t > due)
+        put_in = rate * max(t - age, 0.0) + planned(t - age)
+        return first + math.exp(-rate * age) * put_in
+
+    life = E([rate])
+    spec = pump(interval=age, life=life, duration="instant")
+    failures, given, _ = counts(spec, until, age=4.0, due_in=due)
+    np.testing.assert_allclose(failures, rate * until, rtol=1e-5)
+    np.testing.assert_allclose(given, planned(until), rtol=1e-5)
+
+
+def test_a_date_put_off_with_replacements_that_take_an_hour():
+    # As above, each replacement now off line for an hour: by 31 h, the first
+    # unit's at 20 h; and 12 h after each unit is put in by 19 h, for a
+    # failure (of a unit in service: a replacement began for one put in by
+    # 7 h, and those within the last hour are not over) or after one.
+    lives = math.exp(-0.01 * 12.0)
+    off_line = 0.01 * lives * (6.0 + 0.5)
+    put_in = 0.01 * (19.0 - off_line) + 0.01 * lives * 6.0
+    spec = pump(
+        interval=12.0,
+        life=E([0.01]),
+        duration=surv.ExactEventTime.from_params(1.0),
+    )
+    _, planned, _ = counts(spec, 31.0, age=4.0, due_in=20.0)
+    right = math.exp(-0.2) + lives * put_in
+    np.testing.assert_allclose(planned, right, rtol=1e-5)
+
+
+@pytest.mark.parametrize("age, interval", [(160.0, 20.0), (165.0, 10.0)])
+def test_a_date_put_off_for_a_unit_all_but_sure_to_fail_before_it(
+    age, interval
+):
+    # It reaches the date with a chance of 1e-14 or so, and what matters is
+    # the one put in when it fails, and those after it as each comes to its
+    # age. The right answer follows the unit's age step by step.
+    life = Life(((1.0, "weibull", 30.0, 3.0),), 0.0, 0.0, 0.0)
+    failed, right = replacements(life, 200.0, age, 0.0, interval, 1.0, 11.0)
+    spec = pump(interval=interval, life=life.model(), duration="instant")
+    failures, planned, _ = counts(spec, 200.0, age=age, due_in=11.0)
+    np.testing.assert_allclose(failures, failed, rtol=1e-5)
+    np.testing.assert_allclose(planned, right, rtol=1e-5)
 
 
 def test_a_replacement_left_out_leaves_a_unit_run_to_its_failure():

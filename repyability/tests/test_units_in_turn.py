@@ -9,6 +9,7 @@ worked out here by quadrature; both the chance of failing and the chance
 of working are checked relative to themselves, from the first instants to
 the far tail."""
 
+import itertools
 import warnings
 
 import numpy as np
@@ -209,6 +210,23 @@ def test_dead_on_arrival_and_never_failing():
     # At the instant it starts, and before it.
     assert life.ff(0.0) == pytest.approx(0.04, rel=1e-12)
     assert life.ff(-1.0) == 0.0
+
+
+def test_the_first_to_fail_are_told_from_the_dead_on_arrival():
+    # Some of each unit are dead on arrival, and 3% of the arrangements then
+    # fail at 0. The next, one in 2e11 in the first hour, are told from them.
+    # (The lives are gammas of one rate, and so are their sums.)
+    shapes, dead = (3.0, 8.0, 8.0), (0.5, 0.2, 0.3)
+    units = [G([a, 1e-3], f0=d) for a, d in zip(shapes, dead)]
+    life = InTurnSurvival(units)
+    t = np.array([1.0, 10.0, 100.0, 1000.0])
+    since = np.zeros(4)
+    for alive in list(itertools.product([False, True], repeat=3))[1:]:
+        shape = sum(a for a, some in zip(shapes, alive) if some)
+        chance = [1.0 - d if some else d for d, some in zip(dead, alive)]
+        since += np.prod(chance) * G([shape, 1e-3]).ff(t)
+    assert life.ff(0.0) == pytest.approx(0.03, rel=1e-12)
+    np.testing.assert_allclose(life.ff(t) - life.ff(0.0), since, rtol=1e-4)
 
 
 @pytest.mark.parametrize("dead", [0.2, 1e-4])
@@ -436,6 +454,8 @@ def test_a_stage_that_empties_and_fills_again():
         for x in t
     ]
     np.testing.assert_allclose(turns.running(1, t), right, rtol=1e-5)
+    # Its table does not follow rounding while there are none.
+    assert len(turns._stays[0].times) < 100
 
 
 def test_a_stage_that_next_to_none_have_come_to_yet():

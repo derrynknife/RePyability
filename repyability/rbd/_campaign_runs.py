@@ -22,9 +22,15 @@ import numpy as np
 from repyability.rbd import _campaign_play
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd._campaign_play import Place
+from repyability.rbd._measures import failed_by
 from repyability.rbd._mission_results import wilson_band
-from repyability.rbd._mission_settings import _inverse, fails_from
-from repyability.rbd._model_utils import MODEL_ERRORS, reached
+from repyability.rbd._mission_settings import fails_from
+from repyability.rbd._model_utils import (
+    MODEL_ERRORS,
+    is_diagram_life,
+    is_mixture,
+    reached,
+)
 
 #: An estimate with its interval's ends.
 Estimate = Tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -59,17 +65,16 @@ class Runs(NamedTuple):
 
 def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
     """The age at which ``model``'s survival falls to ``survival``: its
-    inverse survival function, which keeps the far tail's digits; or, where
-    the model has no ``isf`` (a mixture), its quantile function at one less,
-    and past the median, where that would lose them, the age at which its
-    cumulative hazard comes to as much."""
+    inverse survival function, which keeps the far tail's digits; that of a
+    mixture or a diagram, which have none, the first by which no more are
+    left (``inf`` for those that never fail); or the quantile function at one
+    less, of a life read off records, whose tail is as long as they are."""
+    survival = np.ravel(survival)
+    if is_diagram_life(model) or is_mixture(model):
+        return failed_by(model.sf, model.ff, 1.0 - survival, survival)
     if hasattr(model, "isf"):
         return np.ravel(model.isf(survival)).astype(float)
-    ages = np.ravel(model.qf(1.0 - survival)).astype(float)
-    late = np.ravel(survival) < 0.5
-    if late.any():
-        ages[late] = _inverse(model, -np.log(np.ravel(survival)[late]))
-    return ages
+    return np.ravel(model.qf(1.0 - survival)).astype(float)
 
 
 def drawable(campaign) -> None:

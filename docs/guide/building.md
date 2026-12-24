@@ -296,7 +296,7 @@ identical* copies.
 
 A supply that others only *need* need not be drawn at all: say what it
 feeds with a `FunctionalDependency`, once, wherever its loads are drawn
-([Components that need others](dependencies.md)).
+([Components that depend on others](dependencies.md)).
 
 ## Nested RBDs
 

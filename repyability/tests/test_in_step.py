@@ -1,15 +1,17 @@
 """Components whose cycles are made of fixed times alone never lose step
 with each other (``_in_step``): what the long-run values give is then the
 average over every way they could be in step, and each analysis says so,
-once a call."""
+once a call. Over a window they are followed as they are, each failure at its
+exact time."""
 
 import warnings
+from fractions import Fraction
 
 import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -193,3 +195,111 @@ def test_what_is_right_as_it_is_says_nothing():
         lambda: rbd.availability(100.0, mc_samples=5, seed=1),
     ):
         assert said(ask) == []
+
+
+# Over a window.
+
+SERIES = [("s", "a"), ("a", "b"), ("b", "t")]
+
+
+def walked(units, works, until):
+    """The system's failures and time down before ``until``, one event at a
+    time in fractions: at one instant the failures come first, and then
+    those that are back. A unit is ``(its first failure, its life, its
+    repair)``, and is up until the first."""
+    due = [(Fraction(first), 0, k) for k, (first, *_) in enumerate(units)]
+    up, now = [True] * len(units), Fraction(0)
+    failures, down = 0, Fraction(0)
+    while True:
+        due.sort()
+        t, back, k = due.pop(0)
+        if t >= until:
+            t = Fraction(until)
+        down += 0 if works(up) else t - now
+        if t == until:
+            return failures, float(down)
+        now, worked = t, works(up)
+        up[k] = bool(back)
+        failures += worked and not works(up)
+        due.append((t + Fraction(units[k][1 if back else 2]), 1 - back, k))
+
+
+@pytest.mark.parametrize("edges, works", [(PAIR, any), (SERIES, all)])
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        (("10", "2"), ("10", "2")),
+        (("10", "2"), ("7", "1")),
+        # One is back just as the other fails.
+        (("3", "3"), ("6", "3")),
+        (("10", "0"), ("10", "0")),
+        (("10", "0"), ("4", "1")),
+        # Times that are no whole number of any power of a half.
+        (("0.7", "0.1"), ("0.3", "0.1")),
+    ],
+)
+def test_the_failures_of_units_in_step_are_taken_together(edges, works, a, b):
+    each = {}
+    for name, (life, repair) in zip("ab", (a, b)):
+        takes = fixed(float(repair)) if repair != "0" else "instant"
+        each[name] = unit(fixed(float(life)), takes)
+    rbd = RepairableRBD(edges, each)
+    lives = [(life, life, repair) for life, repair in (a, b)]
+    ends = np.array([9.5, 23.0, 100.25, 1000.5]) * float(a[0]) / 10
+    counts = [walked(lives, works, Fraction(end)) for end in ends]
+    for end, (failures, down) in zip(ends, counts):
+        events = rbd.expected_events(end)
+        assert events.system_failures == pytest.approx(failures, abs=1e-9)
+        assert events.system_downtime == pytest.approx(down, abs=1e-6 * end)
+    assert rbd.expected_failures(ends) == pytest.approx(
+        [failures for failures, _ in counts], abs=1e-9
+    )
+
+
+def test_units_in_step_from_what_they_are_in_now():
+    # a, 4 hours old, fails at 6; b is back in 1.5 hours and fails at 11.5.
+    state = {
+        "a": NodeState(age=4.0),
+        "b": NodeState(alive=False, down_for=0.5),
+    }
+    rbd = pair(unit(), unit())
+    series = RepairableRBD(SERIES, {"a": unit(), "b": unit()})
+    # In series: down at first, and then for 2 hours at 6, 11.5, 18, 23.5.
+    events = series.expected_events(24.0, state=state)
+    assert events.system_failures == pytest.approx(4.0, abs=1e-9)
+    assert events.system_downtime == pytest.approx(1.5 + 6 + 0.5, abs=1e-9)
+    assert rbd.expected_events(500.0, state=state).system_failures == 0.0
+
+
+def test_a_unit_in_step_with_replacements_on_a_calendar():
+    # b is taken off line for 2 hours every 12, just as a is back: the stop
+    # comes first, so both are down for an instant, at 12, 24, ..., 108.
+    block = {"policy": "block", "interval": 12.0, "duration": fixed(2.0)}
+    b = unit(W([1e6, 3.0]), E([0.5]), preventive=block)
+    events = pair(unit(), b).expected_events(120.0)
+    assert events.system_planned_outages == pytest.approx(9.0, abs=1e-6)
+    assert events.system_failures == pytest.approx(0.0, abs=1e-6)
+    assert events.system_downtime == pytest.approx(0.0, abs=1e-6)
+
+
+def test_units_in_step_inside_a_node():
+    inner = pair(unit(), unit(fixed(7.0), fixed(1.0)))
+    # Down for the last hour of every 24, as c is too.
+    outer = pair(inner, unit(fixed(23.0), fixed(1.0)))
+    events = outer.expected_events(240.0)
+    assert events.system_failures == pytest.approx(10.0, abs=1e-9)
+    assert events.system_downtime == pytest.approx(10.0, abs=1e-6)
+
+
+def test_cycles_of_one_of_several_lengths_say_what_is_not_counted():
+    some = surv.MixtureModel.from_params(
+        surv.ExactEventTime, [[0.0], [10.0]], [0.3, 0.7]
+    )
+    ((message, _),) = said(
+        lambda: pair(unit(some), unit(some)).expected_events(50.0)
+    )
+    assert "only a first failure is counted as at an exact time" in message
+    both = pair(unit(some), unit(some))
+    assert said(lambda: both.availability(50.0, mc_samples=5, seed=1)) == []
+    assert said(lambda: pair(unit(some), VARIES).expected_events(50.0)) == []
+    assert said(lambda: pair(unit(), unit()).expected_events(50.0)) == []

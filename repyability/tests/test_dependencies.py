@@ -20,6 +20,7 @@ from repyability import (
     CCFGroup,
     FaultTree,
     FunctionalDependency,
+    MarkovComponent,
     MissionPhase,
     NodeState,
     NonRepairableRBD,
@@ -103,8 +104,8 @@ def pair(dependencies, a=UNIT, b=UNIT, **more):
 @pytest.mark.parametrize(
     "dependencies, more, message",
     [
-        ("s", {}, "dependencies must be a FunctionalDependency or a list"),
-        ([("s", ["a"])], {}, "must hold FunctionalDependency objects"),
+        ("s", {}, "must be a FunctionalDependency, a Cascade or a list"),
+        ([("s", ["a"])], {}, "must hold FunctionalDependency and Cascade obj"),
         ([needs("s", ["a", "x"])], {}, "'x' is not a component"),
         (
             [needs("s", ["a"])],
@@ -879,6 +880,51 @@ def test_the_first_failure_of_lives_that_wear(effect, crews):
     )
 
 
+@pytest.mark.parametrize("crews", [None, 1])
+def test_the_first_failure_on_a_supply_with_a_chain_of_its_own(crews):
+    """A Markov component's states are not in the others' chain: the first
+    failure of what stops or fails with one is refused, but where the loss
+    is the system's first failure."""
+    supply = MarkovComponent(
+        ["on", "off"],
+        {("on", "off"): 1 / 900, ("off", "on"): 1 / 50},
+        up=["on"],
+    )
+    for effect in EFFECTS:
+        plant = tied_plant(effect, crews)
+        parts = {name: part.spec() for name, part in plant.parts.items()}
+        plain = plant.rbd()
+        rbd = RepairableRBD(
+            plant.edges,
+            {**parts, "s": supply},
+            repair_crews=crews,
+            dependencies=plant.rbd().dependencies,
+        )
+        # a and b on it are each other's spares, and out together: s is in
+        # series with the rest.
+        assert rbd.mean_time_to_first_failure() == pytest.approx(
+            plain.mean_time_to_first_failure(), rel=1e-9
+        )
+        alone = RepairableRBD(
+            plant.edges,
+            {**parts, "s": supply},
+            repair_crews=crews,
+            dependencies=[needs("s", ["a"], effect)],
+        )
+        if effect == "runs":
+            alone.mean_time_to_first_failure()
+            continue
+        match = r"\(component 's'\), as that of component 'a'"
+        for ask in (
+            alone.mean_time_to_first_failure,
+            lambda: alone.first_failure_sf(100.0),
+        ):
+            with pytest.raises(NotImplementedError, match=match):
+                ask()
+        for name in ("mean_time_to_first_failure", "first_failure_sf"):
+            assert alone.analysis_routes()[name].route == "refused"
+
+
 def test_the_supply_held_with_limited_crews():
     plant = tied_plant("fails", 1)
     rbd = plant.rbd()
@@ -908,6 +954,24 @@ def test_a_start_that_is_never_come_to():
             rbd.point_availability(5.0, state=down)
         run = rbd.availability(5.0, mc_samples=10, seed=1, state=down)
         assert run.availability[0] == 0.0
+
+
+@pytest.mark.parametrize("effect", ["stops", "fails"])
+def test_a_start_in_the_long_run_is_the_whole_set_s(effect):
+    """Which is a joint one, so that some of the set alone have none."""
+    plant = tied_plant(effect)
+    rbd = plant.rbd()
+    settled = NodeState(stationary=True)
+    tied = {node: settled for node in rbd._tied_groups[0].members}
+    right = plant.chain().long_run()["system down"]
+    for state in ("stationary", dict.fromkeys(plant.names, settled)):
+        found = rbd.point_unavailability([0.0, 20.0], state=state)
+        assert found == pytest.approx(right, rel=1e-9)
+    assert len(tied) < len(plant.names)
+    rbd.point_unavailability(20.0, state=tied)
+    first = next(iter(tied))
+    with pytest.raises(NotImplementedError, match="the long run is a joint"):
+        rbd.point_unavailability(20.0, state={first: settled})
 
 
 @pytest.mark.parametrize("effect", EFFECTS)
@@ -1077,7 +1141,7 @@ def test_a_run_s_means_are_the_chain_s():
 
 def test_numba_s_loop_leaves_them_to_python():
     rbd = on_board("stops")
-    with pytest.raises(NotImplementedError, match="for want of others"):
+    with pytest.raises(NotImplementedError, match="lives depend on others"):
         rbd.availability(100.0, mc_samples=5, seed=1, engine="numba")
     pytest.importorskip("numba")
     running = on_board("runs").simulate_timelines(

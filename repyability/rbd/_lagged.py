@@ -92,7 +92,8 @@ class Lag:
     one, the function at the middle."""
 
     def __init__(self, low: np.ndarray, high: np.ndarray, h: float):
-        self.h, self.width = h, high - low
+        self.h, self.low, self.high = h, low, high
+        self.width = high - low
         wide = self.width >= h
         self.wide, self.short = np.flatnonzero(wide), np.flatnonzero(~wide)
         self.middle = self._place(0.5 * (low + high)[self.short])
@@ -157,6 +158,12 @@ def follow(
     """The expected starts of each kind (a row) by each point of a grid of
     steps ``lag.h`` from 0 (see the module's notes): until ``done(starts,
     i)``, if given, says at the point ``i`` that no more are to come."""
+    ending = np.flatnonzero(lag.low < lag.h * (first.shape[1] - 1))
+    if done is None and len(ending) < len(onto):
+        # Those that last longer than the grid lead to nothing on it.
+        within = Lag(lag.low[ending], lag.high[ending], lag.h)
+        among = follow(first[ending], onto[np.ix_(ending, ending)], within)
+        return first + onto[:, ending] @ within.over(among)
     solve = np.linalg.inv(np.eye(len(onto)) - onto * lag.now)
     first, onto = solve @ first, solve @ onto
     starts, integral = np.zeros((2, *first.shape))
@@ -200,13 +207,16 @@ def settled(
     sizes: Callable[[np.ndarray], np.ndarray],
     what: str,
     rtol: Optional[float] = None,
+    solutions: Optional[int] = None,
 ) -> Tuple[List[Grid], List[np.ndarray]]:
     """The limit of ``solution(k)``, the values on each of the ``grids`` with
     every step and cell halved ``k`` times (``first``, that for 0), relative
     to the ``sizes(times)`` of the values and to themselves (see the module's
     notes); and the grids it is on, those of the last solution but one. It
-    warns if no two limits of ``what`` agree to ``rtol`` (``RTOL``)."""
+    warns if no two limits of ``what`` agree to ``rtol`` (``RTOL``) by so many
+    ``solutions`` (``SOLUTIONS``)."""
     rtol = RTOL if rtol is None else rtol
+    solutions = solutions or SOLUTIONS
     times = times_of(grids)
     read = [times[0] > 0.0] + [
         after > before[-1] for before, after in zip(times, times[1:])
@@ -221,13 +231,13 @@ def settled(
         )
 
     size = sizes(joined(times))
-    solutions, before = [first], None
+    found, before = [first], None
     apart = math.inf
-    for k in range(1, SOLUTIONS):
-        solutions.append(solution(k))
+    for k in range(1, solutions):
+        found.append(solution(k))
         limit = [
             np.maximum((4.0 * b[:, ::2] - a) / 3.0, 0.0)
-            for a, b in zip(*solutions[-2:])
+            for a, b in zip(*found[-2:])
         ]
         last = joined(limit, 2 ** (k - 1))
         if before is not None:

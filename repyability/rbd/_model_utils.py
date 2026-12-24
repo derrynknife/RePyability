@@ -316,11 +316,12 @@ def has_density(model) -> bool:
 
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
-    limited-failure-population model; for a life made of others (a standby
-    arrangement, a degrading part), some of which may never end, the
-    probability that it never fails; for a Bayesian fit's posterior
-    predictive, or a model taken by its functions (see
-    ``life_functions``), the share its survival function levels off at;
+    limited-failure-population model, to the power of its hazard ratio;
+    for a life made of others (a standby arrangement, a degrading part),
+    some of which may never end, the probability that it never fails; for
+    a Bayesian fit's posterior predictive, or a model taken by its
+    functions (see ``life_functions``), the share its survival function
+    levels off at;
     0 for any other."""
     if distribution_name(model) is None:
         own = getattr(model, "never_fails", None)
@@ -335,7 +336,7 @@ def never_fails(model) -> float:
     p = lfp_p(model)
     if p is None:
         return 0.0
-    return max(0.0, 1.0 - float(p))
+    return max(0.0, 1.0 - float(p)) ** hazard_ratio(model)
 
 
 def always_works(model) -> bool:
@@ -532,11 +533,17 @@ def failure_time_scale(model) -> float:
         if np.isfinite(mean):
             return mean
     share = never_fails(model)
-    if 0.0 < share < 1.0 and callable(getattr(model, "qf", None)):
+    if 0.0 < share < 1.0:
         # The median life of the units that fail.
+        failed = 0.5 * (1.0 - share)
         try:
             with np.errstate(all="ignore"):
-                median = float(np.ravel(model.qf(0.5 * (1.0 - share)))[0])
+                if callable(getattr(model, "qf", None)):
+                    median = float(np.ravel(model.qf(failed))[0])
+                else:
+                    from ._measures import quantiles
+
+                    median = float(quantiles(model.sf, model.ff, failed))
         except MODEL_ERRORS:
             median = float("nan")
         if np.isfinite(median) and median > 0.0:

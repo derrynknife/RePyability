@@ -34,7 +34,6 @@ decisions in continuous time.
 import math
 import warnings
 from dataclasses import dataclass, field
-from fractions import Fraction
 from typing import Any, ClassVar, Dict, Optional, cast
 
 import numpy as np
@@ -43,7 +42,7 @@ from repyability.maintenance._calendar import (
     ANYTIME,
     NUMBERED,
     Calendar,
-    _fraction,
+    _common_divisor,
     _Grid,
 )
 from repyability.maintenance._life import (
@@ -79,6 +78,10 @@ MAX_CYCLE = 20_000
 SETTLE_GAPS = 2
 SETTLE_SPANS = 3
 
+#: The mean lives a given rule is followed for, over a cycle too long to go
+#: round: a part's own cost is then a small share.
+LIVES = 1_000.0
+
 METHODS = ("auto", "dp", "integration", "sampling")
 TAILS = ("repeat", "anytime")
 
@@ -107,20 +110,6 @@ class _Ages:
         self.size = size
 
 
-def _common_divisor(values) -> Optional[float]:
-    """The largest step every one of ``values`` (read as fractions, 0
-    left out) is a whole number of; None with none."""
-    fractions = [_fraction(abs(v)) for v in values if v != 0.0]
-    if not fractions:
-        return None
-    return float(
-        Fraction(
-            math.gcd(*(f.numerator for f in fractions)),
-            math.lcm(*(f.denominator for f in fractions)),
-        )
-    )
-
-
 def _default_step(calendar: Calendar, mean: float) -> float:
     """About ``mean / STEPS_PER_LIFE``, but a whole fraction of the
     largest step every period (and the period a plan of given dates
@@ -130,7 +119,6 @@ def _default_step(calendar: Calendar, mean: float) -> float:
     when each is laid at the grid time nearest it (``_Grid``, which
     warns). An offset of a few hours on a period of days is what dates
     turned into model time give, and must not cost the period."""
-    base = mean / STEPS_PER_LIFE
     periods = [o.period for o in calendar.opportunities if o.periodic]
     if not calendar.periodic:
         periods.append(calendar._repeat())
@@ -138,6 +126,13 @@ def _default_step(calendar: Calendar, mean: float) -> float:
     others += [
         d for o in calendar.opportunities if not o.periodic for d in o.dates
     ]
+    return _step_on(periods, others, mean)
+
+
+def _step_on(periods, others, mean: float) -> float:
+    """The step for ``periods``, and the ``others`` where it need not be
+    far finer for them (see ``_default_step``)."""
+    base = mean / STEPS_PER_LIFE
     for common in (
         _common_divisor(periods + others),
         _common_divisor(periods),
@@ -164,7 +159,7 @@ def _sweep(
 
     Returns each step's first replacing age index (-1: none), and, for the
     steps whose replacing ages are not all those from it, the indices they
-    start and stop at in turn.
+    start and stop at in turn; and the values at the first step.
     """
     first = np.full(costs.size, -1, dtype=np.int64)
     ranges: Dict[int, np.ndarray] = {}
@@ -190,7 +185,7 @@ def _sweep(
             v = np.minimum(keep, replace)
         else:
             v = keep
-    return first, ranges
+    return first, ranges, v
 
 
 def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
@@ -198,7 +193,7 @@ def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
     each step's first replacing age index, its kind, and the ages that
     replace where they are not a threshold's (``_sweep``)."""
     costs, kinds = grid.prices(start, n)
-    first, ranges = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
+    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
     return first, kinds, ranges
 
 
@@ -941,19 +936,28 @@ def _best_cycle(grid, ages, failure, start: int, rate: float):
     beta = math.exp(-rate * grid.step)
 
     def decide(after):
-        first, ranges = _sweep(after, costs, ages.p, failure, beta)
-        rule = _decided_rule(grid, first, kinds, ranges, start, length)
-        limits = np.where(first >= 0, first * ages.step, math.inf)
-        return limits, (first, ranges, rule), rule
+        first, ranges, before = _sweep(after, costs, ages.p, failure, beta)
+        last = first.copy()
+        last[list(ranges)] = [edges[-1] for edges in ranges.values()]
+        limits = np.concatenate([first, last])
+        limits = np.where(limits >= 0, limits * ages.step, math.inf)
+        return (first, ranges), limits, before
 
-    (first, ranges, rule), improved = best_rule(
+    def rule_of(decided):
+        first, ranges = decided
+        return _decided_rule(grid, first, kinds, ranges, start, length)
+
+    decided, improved = best_rule(
         decide,
+        rule_of,
         ages.part,
         failure,
         length,
         rate,
         np.arange(ages.size + 1) * ages.step,
     )
+    first, ranges = decided
+    rule = rule_of(decided)
     return first, kinds, ranges, rule, improved
 
 
@@ -1177,7 +1181,10 @@ def _warn_not_threshold(ranges) -> None:
             "At some times the ages that replace are not all those from "
             "the youngest (a life whose hazard falls): the threshold given "
             "is the youngest age that replaces, and some older ones are "
-            "kept.",
+            "kept. The cost keeps them; next_replacement() and schedule() go "
+            "by the threshold, and replace them. For a rule to follow as it "
+            "is priced, compare one age for each opportunity, with "
+            "opportunity_policy_cost().",
             stacklevel=outside_level(),
         )
 
@@ -1290,9 +1297,7 @@ def calendar_policy_cost(
             return rate * npv
         return long_run_cost(part, priced, failure, cycle).cost
     settle = SETTLE_SPANS * _span(part)
-    end = 2.0 * settle + SETTLE_GAPS * max(
-        o.period for o in calendar.opportunities if o.periodic
-    )
+    end = settle + LIVES * _mean(part, _survival(part))
     priced = given_rule(calendar, anytime, rule, start, start + end, repeat)
     window = over_a_window(part, priced, failure, settle, end)
     return window.cost / (end - settle)

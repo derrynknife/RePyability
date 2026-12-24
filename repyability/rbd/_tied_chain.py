@@ -2,10 +2,11 @@
 chain of each set of them that dependencies tie together (see
 ``dependencies``, whose rules it follows).
 
-A component that stops or fails for want of others is not independent of
-them. Such a component, with everything it needs and everything else tied
-to that, is a set apart (``dependencies.clusters``), independent of the
-rest of the diagram: a ``TiedGroup``, which the exact methods take as they
+A component that stops or fails for want of others, or whose life runs
+faster without them, is not independent of them. Such a component, with
+everything it depends on and everything else tied to that, is a set apart
+(``dependencies.clusters``), independent of the rest of the diagram: a
+``TiedGroup``, which the exact methods take as they
 take a common-cause group (``RepairableRBD._joint_groups``, see
 ``_ccf_groups``), given which of its members are up together. That comes
 from the members' Markov chain, built as the repair crews' is
@@ -71,7 +72,7 @@ def rates(rbd, group) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
     def refuse(why: str) -> NoReturn:
         raise NotImplementedError(
             f"Components {list(group.members)} are tied together by "
-            "dependencies (some of them stop or fail for want of others), "
+            "dependencies (the lives of some depend on others being up), "
             "and their exact values come from a Markov chain of them all: "
             f"{why}. Estimate the values by simulation, with availability() "
             "or cost()."
@@ -212,6 +213,7 @@ def over_time(rbd, group, states: dict) -> _ccf_chain.OverTime:
     )
     out = _ccf_chain.OverTime(group.members, ~solved.up, followed.settle, None)
     out._chain = followed
+    out.failing = solved.failing()
     out.moves = [
         (i, sources[mine], targets[mine], moving[mine])
         for i in range(len(group.members))

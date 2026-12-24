@@ -1,5 +1,6 @@
-"""Components that need others to work, followed from state to state: the
-right answers for diagrams with dependencies.
+"""Components that need others to work, or wear faster without them,
+followed from state to state: the right answers for diagrams with
+dependencies.
 
 The rules are written here from the guide's words, not from the code's: a
 ``Plant`` is told what its parts are and what they need, and makes the
@@ -23,12 +24,18 @@ from typing import (
     List,
     Optional,
     Tuple,
+    Union,
 )
 
 import numpy as np
 import surpyval as surv
 
-from repyability import FunctionalDependency, NodeState, RepairableRBD
+from repyability import (
+    Cascade,
+    FunctionalDependency,
+    NodeState,
+    RepairableRBD,
+)
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.standard import Answer
@@ -85,6 +92,17 @@ class Need:
     k: int
 
 
+@dataclass(frozen=True)
+class Load:
+    """While fewer than ``k`` of the ``triggers`` are of use, the life of
+    each of the ``dependents`` runs ``factor`` times as fast."""
+
+    triggers: Tuple[Hashable, ...]
+    dependents: Tuple[Hashable, ...]
+    factor: float
+    k: int
+
+
 #: A state: whether each part is up, and the stage it is in; and which wait
 #: for a crew, the first to be served first.
 State = Tuple[Tuple[Tuple[bool, int], ...], Tuple[int, ...]]
@@ -94,10 +112,10 @@ State = Tuple[Tuple[Tuple[bool, int], ...], Tuple[int, ...]]
 class Plant:
     """Parts drawn between ``"in"`` and ``"out"`` by ``edges`` (a node of
     ``votes`` works while so many of those that feed it do), some of which
-    need others, with a crew for every job or so many ``crews``. Those
-    ``held`` are up (True) or down (False) for good, and no crew's job. A
-    shock fails the parts it names that are up, at once, at its rate
-    (``shocks``)."""
+    need others or bear ``loads``, with a crew for every job or so many
+    ``crews``. Those ``held`` are up (True) or down (False) for good, and no
+    crew's job. A shock fails the parts it names that are up, at once, at
+    its rate (``shocks``)."""
 
     edges: List[Tuple[Hashable, Hashable]]
     parts: Dict[Hashable, Part]
@@ -106,6 +124,7 @@ class Plant:
     crews: Optional[int] = None
     held: Dict[Hashable, bool] = field(default_factory=dict)
     shocks: Dict[Tuple[Hashable, ...], float] = field(default_factory=dict)
+    loads: List[Load] = field(default_factory=list)
 
     def __post_init__(self):
         self.names = list(self.parts)
@@ -130,10 +149,16 @@ class Plant:
             output_node="out",
             repair_crews=self.crews,
             dependencies=[
-                FunctionalDependency(
-                    list(need.triggers), need.dependents, need.effect, need.k
-                )
-                for need in self.needs
+                *(
+                    FunctionalDependency(
+                        list(n.triggers), n.dependents, n.effect, n.k
+                    )
+                    for n in self.needs
+                ),
+                *(
+                    Cascade(list(on.triggers), on.dependents, on.factor, on.k)
+                    for on in self.loads
+                ),
             ],
             **more,
         )
@@ -144,11 +169,22 @@ class Plant:
 
     # -- what the system has ----------------------------------------------
 
-    def fed(self, need: Need, usable: Collection[Hashable]) -> bool:
-        """Whether a need is met by those ``usable`` (what is no part here
-        always works)."""
+    def fed(
+        self, need: Union[Need, Load], usable: Collection[Hashable]
+    ) -> bool:
+        """Whether a need is met, or a load borne elsewhere, by those
+        ``usable`` (what is no part here always works)."""
         here = sum(t in usable or t not in self.parts for t in need.triggers)
         return here >= need.k
+
+    def speed(self, name: Hashable, usable: Collection[Hashable]) -> float:
+        """How many times as fast as by itself a part's life runs, while
+        it runs, with those ``usable``."""
+        return math.prod(
+            load.factor
+            for load in self.loads
+            if name in load.dependents and not self.fed(load, usable)
+        )
 
     def usable(self, up: FrozenSet[Hashable]) -> FrozenSet[Hashable]:
         """Those of use to the system, of those ``up``: the most of them
@@ -313,11 +349,13 @@ class Plant:
     def moves(self, state: State) -> list:
         out = []
         running = self.running(state) - set(self.held)
+        usable = self._usable(self.up(state))
         for i, (up, stage) in enumerate(state[0]):
             name = self.names[i]
             part = self.parts[name]
             if up and name in running and stage != SOUND:
-                rate, last = part.fails, stage + 1 == part.stages
+                rate = part.fails * self.speed(name, usable)
+                last = stage + 1 == part.stages
                 comes = (
                     self.after(state, [name], running)
                     if last
@@ -673,6 +711,40 @@ def draw(rng, decades: float = 3.0) -> Plant:
                     feeds |= set(need.triggers)
         if feeds.issuperset(parts):
             return Plant(edges, parts, needs, votes, crews)
+
+
+def loaded(plant: Plant, rng) -> Plant:
+    """The plant with one to three loads among any of its parts and,
+    half the time, one part more that nothing else names; its needs kept
+    half the time. A load has a life run from a third of its speed to ten
+    times as fast."""
+    parts = dict(plant.parts)
+    if rng.random() < 0.5:
+        mends = 10.0 ** rng.uniform(-2, 0)
+        parts["f"] = Part(mends * 10.0 ** rng.uniform(-2, 0), mends)
+    loads = []
+    for _ in range(rng.integers(1, 4)):
+        some = [str(name) for name in rng.permutation(list(parts))]
+        first = int(rng.integers(1, 3))
+        last = first + min(int(rng.integers(1, 3)), len(some) - first)
+        loads.append(
+            Load(
+                tuple(some[:first]),
+                tuple(some[first:last]),
+                float(10.0 ** rng.uniform(-0.5, 1.0)),
+                int(rng.integers(1, first + 1)),
+            )
+        )
+    needs = plant.needs if rng.random() < 0.5 else []
+    named = {node for edge in plant.edges for node in edge}
+    for each in [*needs, *loads]:
+        named |= {*each.triggers, *each.dependents}
+    return replace(
+        plant,
+        parts={name: part for name, part in parts.items() if name in named},
+        needs=needs,
+        loads=loads,
+    )
 
 
 def generalised(plant: Plant, rng) -> Plant:
