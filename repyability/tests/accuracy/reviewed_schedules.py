@@ -955,11 +955,11 @@ def dates_on_a_model_s_clock(rng):
     usage = functools.cache(plant.forecast)
     yield Answer(
         "CalendarContext.rule_times",
-        lambda: shaped(
+        lambda many=inside.size: shaped(
             CalendarContext(usage(), unit=unit).rule_times(
                 rule.given, at=clock
             ),
-            inside.size,
+            many,
         ),
         (inside - begin) / 4 / hours,
         1.0,
