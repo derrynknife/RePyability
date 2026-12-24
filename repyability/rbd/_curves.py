@@ -2684,10 +2684,11 @@ def _followed_curve(
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     kept_at: Optional[float] = None,
-    steps: int = _POINT_STEPS,
+    steps: Optional[int] = None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
-    ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps over
+    ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps
+    (``_POINT_STEPS``, if not given) over
     ``scale``, its typical up time (and ``_FAILING_STEPS`` over the ages it
     may fail at before it is replaced), until it has settled at
     ``long_run``, its long-run probability of being down (None: to the
@@ -2711,7 +2712,7 @@ def _followed_curve(
         horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
-        step = min(step, scale / steps)
+        step = min(step, scale / (steps or _POINT_STEPS))
     if not np.isfinite(step):
         step = 1.0
     if age is not None:
