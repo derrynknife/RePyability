@@ -285,7 +285,7 @@ def compared(unit: Kept, t: np.ndarray, step: float):
     value, seen = right["down"]
     yield Answer(
         "RepairableRBD.point_unavailability",
-        lambda: rbd.point_unavailability(t, state=state)[seen],
+        lambda on=seen: rbd.point_unavailability(t, state=state)[on],
         value[seen],
     )
 
