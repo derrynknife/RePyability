@@ -576,6 +576,23 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
     assert values[3] == pytest.approx(1.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("repairs", [0.1, 0.25, 1.0])
+@pytest.mark.parametrize("t", [1e-4, 1e-3, 1.0])
+def test_the_first_moments_of_units_dead_on_arrival(repairs, t):
+    """One in five is dead on arrival, and none that works fails so soon: it
+    is down from 0 for a repair, and for another with each that is dead. (The
+    law of so long a time, cut into even parts at the middles of those that
+    were not, was cut without end where a part ended just past a bend: at
+    0.1 and 0.25 repairs an hour, over 1e-3 hours.)"""
+    dead = 0.2
+    rbd = alone(unit(W([9e5, 2.0], f0=dead), E([repairs])))
+    out = 1.0 - math.exp(-repairs * (1.0 - dead) * t)
+    failures = dead + dead**2 / (1.0 - dead) * out
+    assert rbd.expected_failures(t) == pytest.approx(failures, rel=1e-8)
+    down = dead * (1.0 - out)
+    assert rbd.point_unavailability(t) == pytest.approx(down, rel=1e-8)
+
+
 def test_a_lifetime_known_exactly():
     # Failing at exactly 10 and repaired at rate 1: up to 10, then down
     # until the first repair ends (the next unit fails after 20).
@@ -889,6 +906,48 @@ def test_identical_components_share_one_curve(monkeypatch):
     )
     np.testing.assert_array_equal(shared[0], apart[0])
     assert shared[1:] == apart[1:]
+
+
+def test_identical_units_replaced_at_an_age_share_one_curve(monkeypatch):
+    # The same life, repair, age and time that a replacement takes: one curve,
+    # giving what a curve each gives. Another age, or time, is another curve.
+    def spec(age=60.0, takes=0.3, **more):
+        return dict(
+            unit(W([100.0, 2.5]), LN([0.5, 0.6])),
+            preventive={
+                "policy": "age",
+                "interval": age,
+                "duration": takes and LN([takes, 0.3]),
+            },
+            **more,
+        )
+
+    upgrade = {"reliability": W([200.0, 2.5]), "at": 90.0, "cost": 0.0}
+    specs = {
+        "a": spec(),
+        "b": spec(),
+        "older": spec(70.0),
+        "slower": spec(takes=0.4),
+        "at once": spec(takes=None),
+        "at once too": spec(takes=None),
+        "upgraded": spec(upgrade=upgrade),
+    }
+    nodes = ["s", *specs, "t"]
+    rbd = RepairableRBD(list(zip(nodes[:-1], nodes[1:])), specs)
+    x = np.array([0.0, 30.0, 62.0, 300.0])
+    curves = _curves._availability_curves(rbd, 300.0, (), True)
+    assert curves["a"] is curves["b"]
+    assert curves["at once"] is curves["at once too"]
+    assert len({id(curve) for curve in curves.values()}) == 5
+    monkeypatch.setattr(_curves, "_curve_twin", lambda *a: None)
+    for node, curve in _curves._availability_curves(
+        rbd, 300.0, (), True
+    ).items():
+        np.testing.assert_array_equal(
+            curves[node].down_at(x), curve.down_at(x)
+        )
+        for ours, own in zip(curves[node].events(x), curve.events(x)):
+            np.testing.assert_array_equal(ours, own)
 
 
 def test_a_curve_components_share_is_asked_once(monkeypatch):

@@ -8,6 +8,7 @@ methods of ``RepairableRBD`` of those names call these.
 """
 
 import math
+import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
@@ -47,6 +48,7 @@ from repyability.utils.checks import (
     nonnegative_times,
     one_of,
 )
+from repyability.utils.wrappers import outside_level
 
 #: The most that may jump at one instant with a hidden common-cause
 #: group's tests among them (the Shapley value takes every subset).
@@ -440,6 +442,16 @@ def _independent_rates(
         node: importance[node] * _rates.derivative(curves[node], flat, scale)
         for node in curves
     }
+    if np.any(flat == 0.0):
+
+        def at_down(down: dict) -> dict:
+            size = len(next(iter(down.values())))
+            return rbd._importances(
+                *_windows._filled_pair(rbd, down, size, working, broken)
+            )[0]
+
+        for node, start in _rates.just_after_0(curves, at_down, scale).items():
+            parts[node] = np.where(flat == 0.0, start, parts[node])
     jump_times, before, after = _rates.jumps(curves, horizon)
     return (
         parts,
@@ -746,6 +758,15 @@ def availability_rate(
     else:
         parts, jump_times, split = _independent_rates(
             rbd, flat, horizon, scale, working, broken, states
+        )
+    lost = [key for key, part in parts.items() if np.any(np.isnan(part))]
+    if lost:
+        warnings.warn(
+            "The availability has no rate at 0, given as nan: just after it "
+            f"the failures or repairs of {', '.join(map(repr, lost))} come "
+            "at a rate without end (as those of a life or repair time of "
+            "shape under 1 do). Ask for the rate a little after 0.",
+            stacklevel=outside_level(),
         )
     keys = list(rbd.components) + [
         key for key in {**parts, **split} if key not in rbd.components

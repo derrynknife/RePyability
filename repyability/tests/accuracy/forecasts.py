@@ -23,6 +23,8 @@ from scipy.interpolate import PchipInterpolator
 from repyability import NonRepairable
 from repyability.maintenance import (
     ImperfectRepair,
+    Opportunities,
+    Opportunity,
     Prices,
     Restoration,
     UnitPlan,
@@ -62,6 +64,7 @@ from repyability.tests.accuracy.lives import (
     drawn_again,
     halved,
     of_spread,
+    on_dates,
 )
 from repyability.tests.accuracy.on_site import (
     BEFORE,
@@ -801,6 +804,52 @@ def failures_in_each_month(rng):
 
 
 TRANSFORM = "the renewal equation's transform, inverted (mpmath)"
+
+
+@drawn("each stretch between two stops on its own (lives.on_dates)")
+def changed_at_a_site_s_stops(rng):
+    """The failures in each week of a part changed for nothing at every one
+    of a site's stops, whatever its age, and what they cost."""
+    weeks, gap = int(rng.integers(2, 9)), int(rng.integers(3, 25))
+    mean = 10 ** float(rng.uniform(0.3, 2))
+    life = a_life(rng, mean, wears=True, shares=False)
+    life = Life(((1.0, *life.modes[-1][1:]),), float(round(life.offset)))
+    price = float(10 ** rng.uniform(0, 5))
+    part = NonRepairable(
+        life.model(),
+        planned_cost=0.0,
+        unplanned_cost=price,
+        opportunity_cost=0.0,
+    )
+    start = date(2027, 1, 4)
+    asked = functools.cache(
+        lambda: failures_by_period(
+            part,
+            UsageForecast.calendar(
+                str(start), str(start + timedelta(7 * weeks))
+            ),
+            "week",
+            unit="days",
+            calendar=part.optimal_opportunity_policy(
+                Opportunities(
+                    [Opportunity("stop", period=float(gap))], any_day=False
+                )
+            ),
+        )
+    )
+    stops = [float(k * gap) for k in range(1, 7 * weeks // gap + 1)]
+    fails = []
+    for week in range(weeks):
+        table = on_dates(life, stops, 7.0 * week, 7.0 * week + 7, unit=1.0)
+        fails.append(float(np.arange(len(table)) @ table.sum(axis=1)))
+    fails = np.array(fails)
+    size = np.maximum(fails, 1e-9)
+    rows = [
+        ("expected_failures", fails, size),
+        ("expected_cost", price * fails, price * size),
+        ("total.expected_failures", fails.sum(), size.sum()),
+    ]
+    yield from by_fields(asked, "failures_by_period", rows, ", at stops")
 
 
 def renewed(lives, x: float) -> float:

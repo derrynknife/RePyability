@@ -1678,7 +1678,7 @@ def warned_of_failure(rng):
     what is left and what it costs, and the best time between
     inspections."""
     warning = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2), shares=False)
-    # (Of one mode: the best interval for two takes the package minutes.)
+    # (Of one kind: two are ``warned_of_two_kinds_of_failure``.)
     warning = Life(((1.0, *warning.modes[-1][1:]),), warning.offset)
     interval = warning.model()
     if rng.random() < 0.3:
@@ -1715,9 +1715,6 @@ def warned_of_failure(rng):
         },
         failure_rate=onsets * max(1 - seen, 1e-9),
     )
-    if finds < 1 and callable(getattr(interval, "sf", None)):
-        if rng.random() < 0.7:  # (one of these takes the package 10 s)
-            return
     said = "optimal_on_condition_interval "
     # (Any shorter, the inspections alone cost more than none being made.)
     never = onsets * harm
@@ -1750,6 +1747,46 @@ def warned_of_failure(rng):
             ),
             limit,
         )
+
+
+@drawn("the chance that the next inspection comes in the warning")
+@drawn_again
+def warned_of_two_kinds_of_failure(rng):
+    """The best time between inspections for a warning that is of one kind or
+    another, one of them longer."""
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    warning = a_life(rng, mean, shares=False)
+    while len(warning.modes) < 2:
+        warning = a_life(rng, mean, shares=False)
+    onsets = float(10 ** rng.uniform(-3, 0)) / warning.mean
+    harm = float(10 ** rng.uniform(0, 6))
+    look, act = harm * 10 ** rng.uniform(-4, 0, 2)
+    finds = 1.0 if rng.random() < 0.3 else float(rng.uniform(0.5, 1.0))
+
+    def cost(every):
+        seen = seen_in_time(warning, every, finds)
+        return look / every + onsets * (act * seen + harm * (1 - seen))
+
+    never = onsets * harm
+    low = min(0.03 * warning.mean, look / never)
+    _, found = least(cost, low, 1e3 * warning.mean, points=150)
+
+    def chosen():
+        best = optimal_on_condition_interval(
+            warning.model(),
+            onset_rate=onsets,
+            detection_probability=finds,
+            inspection_cost=look,
+            found_cost=act,
+            failure_cost=harm,
+        ).interval
+        return cost(best) if math.isfinite(best) else never
+
+    yield Answer(
+        "optimal_on_condition_interval cost, two kinds",
+        chosen,
+        min(found, never),
+    )
 
 
 @drawn(STEPS)

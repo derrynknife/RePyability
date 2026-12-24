@@ -663,18 +663,20 @@ class _Cache:
     """What a diagram has worked out and keeps between analyses, each made
     when it is first wanted (``kept``): its common-cause plans
     (``ccf_plans``), the renewal cycles of age and block replacement by
-    interval (``age_cycles``, ``block_cycles``), its minimally repaired
-    units' replacement cycles (``minimal_cycles``), its tested units' lives
-    and cycles (``tested_lives``, ``tested_units``), its repair crews'
-    chains (``crew_chains``) and its common-cause groups' long-run tables
-    (``ccf_tables``). A shallow copy of the diagram shares what is made
-    when it is taken, but for what it works out again for itself
-    (``RBD._shallow_copy``)."""
+    interval (``age_cycles``, ``block_cycles``, and the curves of the
+    second's, ``settled_curves``), its minimally repaired units' replacement
+    cycles (``minimal_cycles``), its tested units' lives and cycles
+    (``tested_lives``, ``tested_units``), its repair crews' chains
+    (``crew_chains``) and its common-cause groups' long-run tables
+    (``ccf_tables``, with the times they are at). A shallow copy of the
+    diagram shares what is made when it is taken, but for what it works out
+    again for itself (``RBD._shallow_copy``)."""
 
     __slots__ = (
         "ccf_plans",
         "age_cycles",
         "block_cycles",
+        "settled_curves",
         "minimal_cycles",
         "tested_lives",
         "tested_units",
@@ -711,7 +713,7 @@ class _Cache:
         return out
 
     def copied(self, *names: str) -> "_Cache":
-        """A cache with copies of this one's dictionaries ``names``, for a
+        """A cache with copies of what this one keeps as ``names``, for a
         diagram rebuilt with most of this one's models (a lever moved):
         what those keep is keyed by the models' identities (and a node's
         schedule), so the rebuilt diagram reuses what was worked out for
@@ -721,7 +723,7 @@ class _Cache:
         for name in names:
             kept = getattr(self, name)
             if kept is not None:
-                setattr(out, name, dict(kept))
+                setattr(out, name, copy.copy(kept))
         return out
 
 

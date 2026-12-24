@@ -321,6 +321,12 @@ class _Spread:
     def tail(self) -> float:
         return self._tail
 
+    @cached_property
+    def bends(self) -> np.ndarray:
+        """Its quantiles (see ``_bends_of``)."""
+        quantiles = _inverted(self.sf, 1.0 - _KNOT_PROBABILITIES)
+        return quantiles[np.isfinite(quantiles)]
+
     @classmethod
     def of(cls, duration) -> "_Spread":
         """A ``_Duration`` (or ``_Left``) as one."""
@@ -402,6 +408,8 @@ def _bends_of(duration) -> np.ndarray:
     ``_Left`` or ``_Spread`` that is not fixed) is smooth: its quantiles."""
     if isinstance(duration, _Duration):
         return knots(duration.model)
+    if isinstance(duration, _Spread):
+        return duration.bends
     quantiles = _inverted(duration.sf, 1.0 - _KNOT_PROBABILITIES)
     return quantiles[np.isfinite(quantiles)]
 
@@ -1477,7 +1485,10 @@ def _walk(
     failures_by = np.zeros((per, setup.steps + 1))
     for lag, (all_, lost) in enumerate(_working(setup, restart, alive)):
         p = max(float(all_ - lost[0]), 0.0)
-        failures = setup.failed_after(np.maximum(lost - lost[0], 0.0))
+        # Ever more of them, but for the rounding: where none are in service
+        # yet, that is all there is, and nothing is to be measured by it.
+        by_age = np.maximum.accumulate(np.maximum(lost - lost[0], 0.0))
+        failures = setup.failed_after(by_age)
         if restart is not None and lag < restart.lags:
             failures = failures + restart.failed(lag)
         p_list.append(p)

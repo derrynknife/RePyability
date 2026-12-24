@@ -15,6 +15,7 @@ too (``BySteps``): the time is taken in parts that every delay is a whole
 number of, one part after another.
 """
 
+import math
 from dataclasses import dataclass, replace
 from itertools import product
 from typing import Optional, Tuple, Union
@@ -228,12 +229,20 @@ class ByAge(Replaced):
         A, first = self.solved(float(times.max()) * (1 + 1e-9) + 1e-9)
         size, k = first.shape[1], equations(self.life)[0].shape[0]
         busy = size - len(COUNTS)
+
+        def at(j, gone):
+            """All that is followed, ``gone`` of the ``j``-th part by."""
+            upto = (j + 1) * size
+            move = expm(A[:upto, :upto] * gone)
+            return move[-size:] @ first[: j + 1].ravel()
+
         out = np.empty((len(times), size))
         for row, t in enumerate(times):
             j = min(int(t / self.part * (1 + 1e-14)), len(first) - 1)
-            upto = (j + 1) * size
-            move = expm(A[:upto, :upto] * (t - j * self.part))
-            out[row] = move[-size:] @ first[: j + 1].ravel()
+            out[row] = at(j, t - j * self.part)
+            if j and math.isclose(t, j * self.part, rel_tol=1e-12):
+                # What happens as a part begins is not before it.
+                out[row, busy:] = at(j - 1, self.part)[busy:]
         counts = dict(zip(COUNTS, out[:, busy:].T))
         return out[:, k:busy].sum(axis=1), counts
 
@@ -500,6 +509,8 @@ def replaced_by_age(rng):
     visit = unit.at * rng.integers(1, 4, 3) - unit.age
     busy = unit.time.mean if unit.time else unit.repair.mean
     t = np.r_[t, visit + busy * 10 ** rng.uniform(-2, 0.5, 3)]
+    # And at those times themselves, the first of which many come to.
+    t = np.r_[t, visit, unit.at - unit.age]
     yield from compared(units, edges, votes, np.sort(t[(t > 0) & (t <= most)]))
 
 

@@ -260,7 +260,8 @@ def replaced_units(rng):
             replaced=(every * int(rng.integers(1, 4)), time),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, on_dates(mean, every), 1))
+    times = drawn_times(rng, on_dates(mean, every), 1)
+    yield from compared(system, and_on_dates(rng, times, every))
 
 
 @drawn("the state's delay equations (by_age)")
@@ -334,6 +335,14 @@ def a_first_test(rng, every, soonest=1000):
     return int(every / min(every, soonest) ** rng.random())
 
 
+def and_on_dates(rng, times, every):
+    """The ``times``, and some of the dates of work done ``every`` so often:
+    a value there is the one just after it, and a window that ends there is
+    without it."""
+    dates = every * rng.integers(1, 2 + times[-1] // every, 3)
+    return np.union1d(times, dates)
+
+
 def and_after_tests(rng, times, tested):
     """The ``times``, and some soon after a test (``tested``: how often,
     and the first), where what a test and its repair take shows."""
@@ -365,9 +374,10 @@ def units_replaced_at_given_times(rng):
         )
     system = System(units, edges, votes)
     times = drawn_times(rng, 100 * mean, 1)
-    # Soon after some of the times too.
+    # Soon after some of the times too, and at some of them.
     soon = rng.choice(dates, 3) + rng.integers(1, 50, 3)
-    yield from compared(system, np.union1d(times, soon), long_run=False)
+    times = np.unique(np.r_[times, soon, rng.choice(dates, 2)])
+    yield from compared(system, times, long_run=False)
 
 
 @drawn(HOW)
@@ -429,7 +439,8 @@ def units_replaced_on_condition(rng):
             on_condition=(every, age, time),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, on_dates(mean, interval), 1))
+    times = drawn_times(rng, on_dates(mean, interval), 1)
+    yield from compared(system, and_on_dates(rng, times, interval))
 
 
 @drawn(HOW)
@@ -511,7 +522,9 @@ def units_rarely_inspected(rng):
     times = drawn_times(rng, 100 * mean, step)
     # Soon after some of the inspections too.
     soon = every * rng.integers(1, 4, 3) + (every ** rng.random(3)).astype(int)
-    yield from compared(system, np.union1d(times, soon))
+    yield from compared(
+        system, and_on_dates(rng, np.union1d(times, soon), every)
+    )
 
 
 @drawn(HOW)
