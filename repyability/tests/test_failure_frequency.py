@@ -6,6 +6,7 @@ fault tree and a network) work it out in one place."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import stats
 
 from repyability import (
     BetaFactor,
@@ -749,3 +750,31 @@ def test_a_limit_that_cannot_be_told_is_not_a_number(monkeypatch):
     )
     found = _windows._failing(None, {"a": curve}, np.array([0.0, 5.0]))
     assert np.isnan(found).all()
+
+
+@pytest.mark.parametrize("task", [None, 80.0])
+@pytest.mark.parametrize(
+    "dead, shape, rate", [(0.35, 1 / 9, 0.0046), (0.3, 0.5, 0.05)]
+)
+def test_dead_on_arrival_again_and_again(dead, shape, rate, task):
+    """Some units dead on arrival, and no live one that fails within 93 h: the
+    failures before that are of dead ones, each at the end of so many gamma
+    repairs one after another, which are gamma together."""
+    unit = {
+        "reliability": surv.Gamma.from_params(
+            [0.437, 3.78e-4], gamma=93.3, f0=dead
+        ),
+        "repairability": surv.Gamma.from_params([shape, rate]),
+    }
+    if task is not None:
+        unit["preventive"] = {"interval": task, "duration": "instant"}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    times = np.array([0.01, 0.5, 1.6, 12.0, 40.0, 79.0])
+    right = sum(
+        dead ** (n + 1) * stats.gamma.pdf(times, n * shape, scale=1 / rate)
+        for n in range(1, 80)
+    )
+    given = rbd.failure_frequency(times)
+    np.testing.assert_allclose(given, right, rtol=1e-6)
+    later = rbd.failure_frequency(np.append(times, 2830.0))[:-1]
+    np.testing.assert_allclose(later, right, rtol=1e-6)

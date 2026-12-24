@@ -99,14 +99,15 @@ class Answer:
     ``standard_error`` is a simulated result's own, a function of what was
     given where that holds it. ``whole`` is what a time or an amount of money
     is a chance of, the window's length or the price, which ``SMALLEST`` is a
-    share of; a probability or a count is one of 1."""
+    share of (one for each value, or one for all); a probability or a
+    count is one of 1."""
 
     result: str
     given: Any
     right: Any
     size: Optional[Any] = None
     standard_error: Optional[Any] = None
-    whole: float = 1.0
+    whole: Any = 1.0
 
     @property
     def method(self) -> str:
