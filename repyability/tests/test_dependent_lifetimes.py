@@ -303,6 +303,31 @@ def test_two_operating_with_spares_that_differ(units):
     agrees_with_simulation(model)
 
 
+def test_two_operating_followed_through_where_they_are_as_likely_to_last():
+    # The first unit's life is over within the hour, the others' last
+    # thousands. On the first lines, far apart, the chance of having failed
+    # and that of not, integrals of their own, did not make up one, and what
+    # is kept of the less of the two jumped at a half: more and more lines
+    # were put there until two were one, and `sf` raised a ValueError.
+    units = [
+        LN([-0.39707035, 0.42128293]),
+        surv.MixtureModel.from_params(
+            surv.Weibull,
+            [[2761.72907, 1.57719832], [258.71586, 0.504857054]],
+            [0.08089449, 0.91910551],
+        ),
+        LN([5.65185503, 1.4194909]),
+        E([0.00048263]),
+    ]
+    switches = [0.8602060810353382, 0.5241488061449318]
+    model = StandbyModel(units, k=2, switching_probability=switches)
+    # By the accuracy page's integral over which units fail first.
+    t = np.array([1315.53795113, 3359.7362318, 9685.91777687])
+    right = [8.85494261e-02, 1.14083889e-02, 7.64620913e-05]
+    np.testing.assert_allclose(model.sf(t), right, rtol=1e-5)
+    np.testing.assert_allclose(model.ff(t) + model.sf(t), 1.0, rtol=1e-12)
+
+
 @pytest.mark.parametrize(
     "rates, s, p",
     [

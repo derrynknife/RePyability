@@ -552,7 +552,9 @@ class ColdPairSurvival(TwoWaySurvival):
                         fails = self._density(x, u) * width
                         both[:, j] += read(u, left) @ fails
             out += chance * both
-        return out / max(sum(chance for chance, _, _ in two), _TINY)
+        # (Each integral is off by its own error: shared out so that the two
+        # make up one, the hazard does not jump where one becomes the less.)
+        return out / np.maximum(out.sum(axis=0), _TINY)
 
     def _across(self, lines, both) -> Callable:
         """Reads the two chances ``both``, worked out at times ``lines``, or
