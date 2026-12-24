@@ -175,7 +175,8 @@ def numbers_of(model, shape):
 @drawn(HOW)
 def one_unit_moved(rng):
     """How far one unit's unavailability moves with each number of its life
-    and its repair, from when a failure is next to impossible on."""
+    and its repair, from when a failure is next to impossible on, at times
+    and over the time to one of them."""
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     models, shapes = {}, {}
     for role, drawn_one in {
@@ -188,9 +189,10 @@ def one_unit_moved(rng):
     age = float(mean * rng.uniform(0.1, 1.5)) if rng.random() < 0.3 else 0.0
     t = np.sort(mean * 10 ** rng.uniform(-3, 1.2, 3))
 
-    def down(role, shape, other):
-        both = {**shapes, role: shape}
-        return Repaired(*both.values(), age).values(t, other)[0]
+    def down(shapes, other=False):
+        """At the times, and up to each as a share of it."""
+        found = Repaired(*shapes.values(), age).values(t, other)
+        return np.array([found[0], found[3] / t])
 
     asked, sizes, right = [], [], []
     for role, model in models.items():
@@ -200,29 +202,42 @@ def one_unit_moved(rng):
             # By the differences of four points, in proportion.
             ways = [
                 sum(
-                    share * down(role, moved(by * STEP), other)
+                    share * down({**shapes, role: moved(by * STEP)}, other)
                     for by, share in ((1, 8), (-1, -8), (2, -1), (-2, 1))
                 )
                 / (12 * STEP)
                 for other in (False, True)
             ]
             right.append(agreed(*ways, rtol=1e-4))
-    now = Repaired(*shapes.values(), age).values(t)[0]
-    keep = np.isfinite(right).all(axis=0)  # those it can say
+    now, right_ = down(shapes), np.array(right)
+    keep = np.isfinite(right_).all(axis=0)  # those it can say
     rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": models})
     state = {"a": NodeState(age=age)} if age else None
+    until = int(rng.integers(len(t)))
 
-    def given():
-        found = rbd.parameter_sensitivity(x=t, state=state)["a"]
-        return [-size * found[n][keep] for n, size in zip(asked, sizes)]
+    def given(**when):
+        found = rbd.parameter_sensitivity(state=state, **when)["a"]
+        return np.array([-size * found[n] for n, size in zip(asked, sizes)])
 
-    slopes = np.array(right)[:, keep]
-    yield Answer(
-        "RepairableRBD.parameter_sensitivity any life",
-        given,
-        slopes,
-        size=slopes_beside(slopes, now[keep], 1e-2),
-    )
+    for said, some, when in (
+        ("", keep[0], {"x": t[keep[0]]}),
+        (
+            " window",
+            keep[1] & (np.arange(len(t)) == until),
+            {"window": t[until]},
+        ),
+    ):
+        if some.any():
+            i = int("window" in when)
+            slopes = right_[:, i, some]
+            yield Answer(
+                "RepairableRBD.parameter_sensitivity any life" + said,
+                lambda when=when, some=some: given(**when).reshape(
+                    -1, some.sum()
+                ),
+                slopes,
+                size=slopes_beside(slopes, now[i, some]),
+            )
 
 
 def integrals(values, edges, rtol=1e-4, most=40):
