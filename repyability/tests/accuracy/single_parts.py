@@ -440,17 +440,23 @@ def failures_from_an_age(rng):
     limit = least_chance + (most - least_chance) * float(
         10 ** rng.uniform(-4, -0.01)
     )
-    yield Answer(
-        said + "target_failure_probability",
-        lambda: fails_within(
-            life,
-            part.failures(age=age, target_failure_probability=limit).window,
-            age,
-        ),
-        limit,
-    )
+    if limit > 0:  # (Of an age that only those that never fail come to, 0.)
+        yield Answer(
+            said + "target_failure_probability",
+            lambda: fails_within(
+                life,
+                part.failures(
+                    age=age, target_failure_probability=limit
+                ).window,
+                age,
+            ),
+            limit,
+        )
     at_once = 0.0 if age else life.dead / (1 - life.dead)
-    if number > at_once + 1e-8 and rng.random() < 0.5:
+    # (Sooner or later a unit that never fails is in, and costs no more.)
+    in_all = most / life.never if life.never else math.inf
+    some = at_once + 1e-8 < number < (1 - 1e-6) * in_all
+    if some and rng.random() < 0.5:
         yield Answer(
             said + "target_expected_cost",
             lambda: unplanned
