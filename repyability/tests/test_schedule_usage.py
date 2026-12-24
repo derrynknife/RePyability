@@ -469,3 +469,16 @@ def test_uc10_pump_every_500_hours():
         datetime(2026, 12, 8, 10),
         datetime(2027, 1, 20, 14),
     )
+
+
+def test_the_last_of_many_readings_is_not_lost():
+    # Due every 0.4 h run from 28,785.2 h, over the 280 h that 35 runs of 8 h
+    # come to: the 700th, at 29,065.2 h, as the last of them stops.
+    plan = DutyPlan(Shifts("Mon-Sun", "00:00", "08:00"))
+    usage = plan.forecast(
+        "2027-01-01", "2027-02-05", readings={"hours": 28_785.2}
+    )
+    due = usage.due(Usage(0.4, "hours"), 28_785.2)
+    assert due.count == 700
+    assert due.readings[-1] == pytest.approx(29_065.2, abs=1e-11)
+    assert str(due.moments[-1]) == "2027-02-04 08:00:00"

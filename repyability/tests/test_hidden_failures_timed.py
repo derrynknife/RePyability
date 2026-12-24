@@ -1044,3 +1044,27 @@ def test_soon_after_a_guaranteed_life_can_first_end(shape, starts, takes):
         unplanned = events.node_downtime["c"] - back
         unplanned -= events.node_planned_downtime["c"]
         assert unplanned == pytest.approx(lost[i], rel=1e-5, abs=1e-12)
+
+
+@pytest.mark.parametrize("first", [1500.0, 2000.0, 2197.0])
+def test_the_few_that_last_to_a_late_first_test(first):
+    # Of units that hardly vary, one in 1e4 to 1e14 lasts to its first test.
+    # It is off line for it, and 5 h on, when the test is long over, it may
+    # have failed: as one does in the 5 h less what the test took.
+    life = surv.Gamma.from_params([66.0, 0.066])
+    unit = {
+        "reliability": life,
+        "repairability": "instant",
+        "inspection": {
+            "interval": 8875.0,
+            "offset": first,
+            "duration": surv.ExactEventTime.from_params(0.25),
+        },
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    lasts = float(life.sf(first))
+    outages = rbd.expected_events(first + 5.0).system_planned_outages
+    assert outages == pytest.approx(lasts, rel=1e-3, abs=1e-17)
+    down = lasts - float(life.sf(first + 4.75))
+    found = float(rbd.point_unavailability(first + 5.0))
+    assert found == pytest.approx(down, rel=1e-3)
