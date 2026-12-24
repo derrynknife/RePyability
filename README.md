@@ -464,7 +464,7 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | A fitted degradation process | N | E | N | N | N | N |
 | A non-parametric estimate | – | – | E N | ✗ | ✗ | N |
 | A nested RBD (a subassembly) | N | N | N | N | N | N |
-| A standby or degrading life | N | N | N | ✗ | ✗ | N |
+| A standby or degrading life | N | N | N | ✗ | N | N |
 | A standby life, only simulated | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Replaced over a time, not at once | N | E | N | N | – | N |
 
