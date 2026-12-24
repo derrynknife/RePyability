@@ -28,7 +28,12 @@ from repyability import (
     stress_strength_over_time,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.systems import Stages
 from repyability.tests.accuracy.unrepaired import (
     NODES,
@@ -204,7 +209,7 @@ def held_parts(rng):
 def lives(rng):
     """The mean life and the times by which given shares have failed."""
     system, rbd = a_system(rng)
-    yield Answer(SAID + "mean", rbd.mean, system.mean)
+    yield from how_long(SAID, rng, system, rbd)
     yield Answer(
         SAID + "node_mttf",
         rows(system.parts, rbd.node_mttf),
@@ -213,23 +218,31 @@ def lives(rng):
             for life in system.lives.values()
         ],
     )
+
+
+def how_long(said, rng, system, asked):
+    """The mean life and the times by which given shares have failed."""
+    yield Answer(said + "mean", asked.mean, system.mean)
     shares = drawn_shares(rng, system)
     times = [system.failed_by(share) for share in shares]
-    yield Answer(SAID + "bx_life", lambda: rbd.bx_life(100 * shares), times)
-    yield Answer(SAID + "qf", lambda: rbd.qf(shares), times)
+    yield Answer(said + "bx_life", lambda: asked.bx_life(100 * shares), times)
+    if hasattr(asked, "qf"):
+        yield Answer(said + "qf", lambda: asked.qf(shares), times)
     yield Answer(
-        SAID + "time_to_reliability",
-        lambda: rbd.time_to_reliability(1 - shares),
+        said + "time_to_reliability",
+        lambda: asked.time_to_reliability(1 - shares),
         times,
     )
 
 
 def drawn_shares(rng, system) -> np.ndarray:
-    """Shares that fail by some time: few, some and most."""
-    ranges = (1e-6, 0.1), (0.1, 0.9), (0.9, 0.9999)
-    return ever(
-        system, [math.exp(rng.uniform(*np.log(each))) for each in ranges]
-    )
+    """Shares that fail by some time: few, some and most, each rounded so
+    that what is left tells it too. (Next to a share that fails at once, as
+    few as the smallest chance would be lost in its rounding.)"""
+    few = 1e-6 if system.fails(0.0) else SMALLEST
+    ranges = (few, 0.1), (0.1, 0.9), (0.9, 0.9999)
+    drawn = [math.exp(rng.uniform(*np.log(each))) for each in ranges]
+    return 1 - (1 - ever(system, drawn))
 
 
 @drawn(HOW)

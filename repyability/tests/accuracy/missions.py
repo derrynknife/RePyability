@@ -45,7 +45,12 @@ from repyability.tests.accuracy.flown import (
     Use,
     chance_of_failing,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.unrepaired import (
     Diagram,
     Life,
@@ -217,7 +222,7 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
         given.expected_mission_time,
         mission.runs,
     )
-    if fails < 1e-12:
+    if fails < SMALLEST:
         return
     yield in_one(mission, given, t)
     yield Answer(SAID + "df", lambda: t * given.df(t), t * mission.density(t))
@@ -236,7 +241,8 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
             given.mean_time_to_failure,
             mission.failed_at,
         )
-    shares = fails * 10 ** rng.uniform(-3, 0, 4)
+    few = math.exp(rng.uniform(math.log(SMALLEST), math.log(fails)))
+    shares = np.r_[few, fails * 10 ** rng.uniform(-3, 0, 4)]
     yield Answer(
         SAID + "bx_life",
         lambda: given.bx_life(100 * shares),
@@ -249,7 +255,7 @@ def in_one(mission: Mission, given: PhasedMission, t) -> Answer:
     failing = mission.failing()
     fails, left = failing.sum(), 1 - np.cumsum(np.r_[0, failing])
     # A phase that hardly any reach, or fail in, is not asked for.
-    some = (left[:-1] > 1e-9) & (failing > 1e-12)
+    some = (left[:-1] > 1e-9) & (failing > SMALLEST)
 
     def said():
         found = given.summary(t)
@@ -460,7 +466,7 @@ def measures(mission: Mission, given: PhasedMission):
         ("proportional", "failure", of("up")),
         ("proportional", "success", of("down")),
     ):
-        if moved.sum() > 1e-12:
+        if moved.sum() > SMALLEST:
             options = (("change", change), ("kind", kind))
             right["differential_importance", options] = moved / moved.sum()
     for (method, options), values in right.items():
@@ -494,7 +500,7 @@ def importances(rng):
     """Every measure of a part's importance over the mission."""
     plan = a_plan(rng, most=5)
     mission, given = plan.mission(), plan.given()
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     each = [*measures(mission, given)]
     yield from each
@@ -569,11 +575,11 @@ def causes_of_failure(rng):
 def causes(rng, mission: Mission, given: PhasedMission):
     """Each part's share of the failures within the phases, by the end and
     by a time drawn."""
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     for x in None, mission.lasts * float(rng.uniform(0.1, 0.9)):
         ways = mission.caused(x)
-        if ways.sum() > 1e-12:
+        if ways.sum() > SMALLEST:
             yield Answer(
                 SAID + "barlow_proschan_importance",
                 rows(mission.names, given.barlow_proschan_importance, x),
@@ -587,7 +593,7 @@ def numbers_moved(rng):
     phase's length, and what a range of it does."""
     plan = a_plan(rng, most=4, chances=0.0)
     mission, given = plan.mission(), plan.given()
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     ends = np.array(mission.starts[1:])
     named, right, sizes = [], [], []
@@ -839,7 +845,7 @@ def one_diagram_set(rng):
 def importances_set(rng):
     """The importances over a mission whose phases set its blocks."""
     mission, given = one_diagram(rng, most=4)
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     yield from measures(mission, given)
     yield pairs(mission, given)
@@ -928,7 +934,7 @@ def common_causes(rng):
         ]
     )
     yield from compared(rng, mission, given, mean=len(lives) < 5)
-    if mission.result(mission.chances())[1] > 1e-12:
+    if mission.result(mission.chances())[1] > SMALLEST:
         yield from measures(mission, given)
         yield structural(mission, given, names)
 
@@ -1087,7 +1093,7 @@ def played(rng, follow, given: PhasedMission):
             given.expected_mission_time,
             lasting[-1],
         )
-    if whole < 1e-12:
+    if whole < SMALLEST:
         return
     states = len(mission.chain.states)
     density = at.rows[:, :states] @ mission.losing

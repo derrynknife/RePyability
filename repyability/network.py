@@ -2616,7 +2616,7 @@ class Network:
 
     def time_to_reliability(self, target, upper_bound: Optional[float] = None):
         """The time at which the reliability falls to ``target``: the
-        inverse of ``sf``, by root-finding, as
+        inverse of ``sf``, the first time it is there, as
         [`NonRepairableRBD.time_to_reliability`][repyability.NonRepairableRBD.time_to_reliability]
         finds it.
 
@@ -2625,8 +2625,8 @@ class Network:
         target : float or array_like
             The reliability to solve for, in (0, 1), or several.
         upper_bound : float, optional
-            A time at which the reliability is below ``target``; found by
-            doubling from 1 if None.
+            A time at which the reliability is down to ``target``; found by
+            doubling if None.
 
         Returns
         -------
@@ -2639,7 +2639,8 @@ class Network:
         ValueError
             If ``target`` is not in (0, 1), or exceeds the reliability at
             0; if every model is a fixed probability (the reliability does
-            not vary with time); or if no upper bound is found.
+            not vary with time); or if the reliability never falls so far,
+            or is still above ``target`` at ``upper_bound``.
         NotImplementedError
             As for ``sf``.
 
@@ -2654,13 +2655,31 @@ class Network:
         32.46
         """
         self._require_time_varying()
-        return _measures.invert_reliability(
-            lambda t: float(self.sf(t)), target, upper_bound
-        )
+        return self._time_to(_measures.reliability_level(target), upper_bound)
+
+    def _time_to(
+        self,
+        level: "_measures.Level",
+        upper_bound: Optional[float],
+        models: Optional[Mapping] = None,
+    ):
+        """The time the reliability falls to each of a ``level``'s, with
+        ``models`` (by name) for the elements' own if given (a draw's)."""
+        models = self.models if models is None else models
+
+        def joined(t: np.ndarray) -> np.ndarray:
+            return self._value(t, models=models)
+
+        def parted(t: np.ndarray) -> np.ndarray:
+            return self._value(t, _PARTED, models=models)
+
+        close = _measures.rounding(models.values())
+        return _measures.time_to(joined, parted, level, upper_bound, close)
 
     def bx_life(self, x, upper_bound: Optional[float] = None):
         """The Bx life: the time by which ``x`` percent of networks have
-        failed, ``time_to_reliability(1 - x / 100)``.
+        failed, found as ``time_to_reliability`` finds the time to ``1 - x /
+        100``.
 
         Parameters
         ----------
@@ -2693,10 +2712,9 @@ class Network:
         >>> round(chain.bx_life(10), 2)
         32.46
         """
-        x = real_array(x, "x")
-        if not np.all((0.0 < x) & (x < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
-        return self.time_to_reliability(1.0 - x / 100.0, upper_bound)
+        level = _measures.percent_failed(x)
+        self._require_time_varying()
+        return self._time_to(level, upper_bound)
 
     # ------------------------------------------------------------------
     # Parameter uncertainty
@@ -2969,40 +2987,45 @@ class Network:
         >>> round(result.nominal, 4)  # 0.1 * 2 per unit time: -ln(0.9) / 0.2
         0.5268
         """
+        return self._time_to_uncertainty(
+            _measures.reliability_level(target),
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+            upper_bound,
+        )
+
+    def _time_to_uncertainty(
+        self,
+        level: "_measures.Level",
+        uncertainty: Optional[Dict[Hashable, Any]],
+        n_draws: int,
+        seed,
+        sampling: str,
+        upper_bound: Optional[float],
+    ) -> UncertaintyResult:
+        """The time the reliability falls to each of a ``level``'s, over
+        draws of the uncertain models."""
         self._require_time_varying()
-        targets = np.asarray(target, dtype=float)
-        if not np.all((targets > 0.0) & (targets < 1.0)):
-            raise ValueError(
-                "target reliability must be in (0, 1) (or an array of "
-                f"such), got {target!r}."
-            )
         drawn, kind = self._uncertain_draws(
             uncertainty, n_draws, seed, sampling
         )
-        flat = np.atleast_1d(targets).ravel()
-        out = np.empty((n_draws, len(flat)))
-        for i in range(n_draws):
-            models = {
-                name: drawn[name][i] if name in drawn else model
-                for name, model in self.models.items()
-            }
-
-            def sf(t: float, models=models) -> float:
-                return float(self._value(np.asarray([t]), models=models)[0])
-
-            for j, level in enumerate(flat):
-                out[i, j] = _measures.invert_reliability(
-                    sf, float(level), upper_bound
-                )
         # A row of draws for each target, in its shape (#226).
-        samples = (
-            out[:, 0]
-            if targets.ndim == 0
-            else out.reshape((n_draws,) + targets.shape)
-        )
+        samples = [
+            self._time_to(
+                level,
+                upper_bound,
+                {
+                    name: drawn[name][i] if name in drawn else model
+                    for name, model in self.models.items()
+                },
+            )
+            for i in range(n_draws)
+        ]
         return UncertaintyResult(
-            samples=samples,
-            nominal=self.time_to_reliability(target, upper_bound),
+            samples=np.array(samples),
+            nominal=self._time_to(level, upper_bound),
             n_draws=n_draws,
             band=kind,
         )
@@ -3019,8 +3042,7 @@ class Network:
     ) -> UncertaintyResult:
         """The Bx life, the time by which ``x`` percent of networks have
         failed (the B10 life for ``x = 10``), over plausible models of the
-        links and nodes (parameter uncertainty):
-        ``time_to_reliability_uncertainty(1 - x / 100, ...)``, as
+        links and nodes (parameter uncertainty), as
         [`NonRepairableRBD.bx_life_uncertainty`][repyability.NonRepairableRBD.bx_life_uncertainty]
         gives a diagram's.
 
@@ -3066,16 +3088,13 @@ class Network:
         >>> round(b10.nominal, 4)
         0.5268
         """
-        percent = real_array(x, "x")
-        if not np.all((0.0 < percent) & (percent < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
-        return self.time_to_reliability_uncertainty(
-            1.0 - percent / 100.0,
+        return self._time_to_uncertainty(
+            _measures.percent_failed(x),
             uncertainty,
-            n_draws=n_draws,
-            seed=seed,
-            sampling=sampling,
-            upper_bound=upper_bound,
+            n_draws,
+            seed,
+            sampling,
+            upper_bound,
         )
 
     def _mean_of(self, models: Mapping) -> float:

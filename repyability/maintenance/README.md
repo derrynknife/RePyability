@@ -5157,8 +5157,8 @@ coarsest grid's refusal.
   - *The B-life* `inf {t : R(t) <= 1 - x/100}`: the phase whose start
     or span takes `R` past the target is found from `R` at the phases'
     starts and ends; a target passed in a step is that phase's start,
-    one passed within a phase is found there by Brent's method
-    (`_measures.invert_reliability`). A target below `R` at the
+    one passed within a phase is found there, from `1 - R` where that is
+    the smaller (`_measures.first_times`). A target below `R` at the
     mission's end is never reached (the mission does not lose that
     many), and is refused with what it does lose.
   - *The mean time to failure* of the missions that fail: `E[T | T <=

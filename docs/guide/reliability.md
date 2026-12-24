@@ -176,8 +176,10 @@ design's MTTF is than another's, with common random numbers: see
 
 ## From a target reliability to a time
 
-`time_to_reliability(target)` solves `R(t) = target`; `bx_life(x)` is the time
-by which `x` percent have failed, `time_to_reliability(1 − x/100)`.
+`time_to_reliability(target)` is the first time by which the reliability is
+down to `target`, and `bx_life(x)` the first by which `x` percent have failed,
+`time_to_reliability(1 − x/100)`. For a very small share ask for its `x`,
+which keeps its digits: `1 − x/100` rounds it.
 
 ```python
 rbd.time_to_reliability(0.9)                           # -> 38.84

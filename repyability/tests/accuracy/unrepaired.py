@@ -361,6 +361,33 @@ class Works:
         return np.zeros(np.shape(t))
 
 
+@dataclass(frozen=True)
+class Recorded:
+    """A life known by the ``ages`` at which some units failed, in order:
+    the share of them that had by each, in steps."""
+
+    ages: Tuple[float, ...]
+    never: float = 0.0
+
+    def model(self):
+        """The surpyval fit of this life."""
+        return surv.KaplanMeier.fit(list(self.ages))
+
+    def lasts(self, t):
+        return 1 - self.fails(t)
+
+    def fails(self, t):
+        return np.searchsorted(self.ages, t, side="right") / len(self.ages)
+
+    @property
+    def mean(self) -> float:
+        return sum(self.ages) / len(self.ages)
+
+    @property
+    def bends(self) -> Set[float]:
+        return {0.0, *self.ages}
+
+
 def a_life(rng, mean=None, plain=False) -> Life:
     """A life drawn from the whole range: of any kind, its spread from 0.1
     to 3 and its mean about 1,000. Unless ``plain``, now and then some are

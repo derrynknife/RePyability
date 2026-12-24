@@ -74,7 +74,7 @@ from repyability.rbd import bdd, modular, routes
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
 from repyability.rbd._importances import with_importances
-from repyability.rbd._measures import Stretch, SystemValues, gained
+from repyability.rbd._measures import Level, Stretch, SystemValues, gained
 from repyability.rbd._mission_results import (
     MissionDrivers,
     MissionPhaseSummary,
@@ -2910,8 +2910,9 @@ class PhasedMission:
         phase's start, where the phase needs a block that has already
         failed, so a B-life often sits on a phase's start: a target the
         step takes the reliability past is that phase's start. One
-        passed within a phase is found there by Brent's method, on the
-        exact reliability. A target below the mission's reliability at
+        passed within a phase is found there from the exact reliability, as
+        [`NonRepairableRBD.time_to_reliability`][repyability.NonRepairableRBD.time_to_reliability]
+        finds a diagram's. A target below the mission's reliability at
         its end is never reached.
 
         Parameters
@@ -2947,11 +2948,9 @@ class PhasedMission:
         >>> round(mission.bx_life(10), 6)
         10.536052
         """
-        shares = real_array(x, "x")
-        if not np.all((0.0 < shares) & (shares < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
+        level = _measures.percent_failed(x)
         self._require_lifetime("B-life")
-        out = self._first_below(1.0 - shares / 100.0)
+        out = self._first_below(level)
         if np.any(np.isinf(out)):
             raise ValueError(
                 f"x must be at most the share of missions that fail, "
@@ -2960,40 +2959,45 @@ class PhasedMission:
             )
         return float(out) if out.ndim == 0 else out
 
-    def _first_below(self, targets: np.ndarray) -> np.ndarray:
+    def _first_below(self, level: Level) -> np.ndarray:
         """The first mission time at which the exact reliability is each
-        of ``targets`` or less: ``inf`` for one below the reliability at
+        of a ``level``'s or less: ``inf`` for one below the reliability at
         the mission's end."""
         starts = np.asarray(self._starts())
-        # The reliability at each phase's start (after any step there),
-        # and at its end, the phase whole.
-        at_start = np.ravel(self._exact_over_time(starts))
-        through = 1.0 - np.cumsum(self._phase_failures())
+        # The reliability and unreliability at each phase's start (after any
+        # step there), and at its end, the phase whole.
+        at_start = [np.ravel(side) for side in self._over_time(starts)]
+        failed = np.cumsum(self._phase_failures())
+        through = [1.0 - failed, failed]
 
-        def life(target: float) -> float:
-            if target < through[-1]:
+        def life(one: Level) -> float:
+            def there(values: Sequence[np.ndarray], j: int) -> bool:
+                if one.fails <= 0.5:
+                    return bool(values[1][j] >= one.fails)
+                return bool(values[0][j] <= one.works)
+
+            if not there(through, -1):
                 return math.inf
             for j, phase in enumerate(self.phases):
                 start = float(starts[j])
-                if at_start[j] <= target:
+                if there(at_start, j):
                     return start
-                if through[j] <= target:
-                    duration = phase.end - start
-
-                    def works(u: float) -> float:
-                        at = np.array([start + u * duration])
-                        return float(self._exact_over_time(at)[0])
-
-                    # Over a share of the phase, so that the root's
-                    # tolerance is of the phase's length.
-                    share = _measures.invert_reliability(
-                        works, target, upper_bound=1.0
+                if there(through, j):
+                    # As a share of the phase, from its start (its end, to
+                    # rounding, if not before).
+                    length = phase.end - start
+                    share = _measures.first_times(
+                        lambda u: self._over_time(start + u * length)[0],
+                        lambda u: self._over_time(start + u * length)[1],
+                        one,
+                        latest=1.0,
                     )
-                    return start + share * duration
+                    return start + min(float(share), 1.0) * length
             return self.duration  # reached at the end (rounding)
 
-        out = np.array([life(float(target)) for target in targets.ravel()])
-        return out.reshape(targets.shape)
+        each = zip(*(np.ravel(side) for side in level))
+        out = np.array([life(Level(*one)) for one in each])
+        return out.reshape(np.shape(level.works))
 
     def mean_time_to_failure(self) -> float:
         """The mean time to failure of the missions that fail: ``E[T | T
@@ -4952,7 +4956,7 @@ class PhasedMission:
                 "B-life",
                 "The exact reliability over the mission's time inverted: "
                 "a phase's start where a step there passes the target, "
-                "else Brent's method within the phase.",
+                "else by root-finding within the phase.",
                 False,
             ),
             (
