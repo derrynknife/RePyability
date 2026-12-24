@@ -134,7 +134,6 @@ repair down follow each time on average.
 """
 
 import operator
-import warnings
 import weakref
 from typing import Optional, Tuple
 
@@ -142,9 +141,9 @@ import numpy as np
 
 from repyability.rbd import _point_availability as _grid
 from repyability.rbd import _standby_both, _standby_cycle
+from repyability.rbd._lagged import kept
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.utils.vectors import dot
-from repyability.utils.wrappers import outside_level
 
 #: The relative agreement of two solutions that ends the halving.
 RTOL = 1e-9
@@ -680,22 +679,12 @@ def long_run(
     ``sf``, ``qf`` and a density ``df``), whose spare uses its life at
     ``dormancy`` (above 0) while it waits, and whose switch works with
     probability ``switching``."""
-    try:
-        return _KEPT[life][repair][dormancy, switching]
-    except (KeyError, TypeError):  # not kept yet, or not kept at all
-        pass
-    values = _worked_out(life, repair, dormancy, switching)
-    try:
-        kept = _KEPT.setdefault(life, weakref.WeakKeyDictionary())
-        kept.setdefault(repair, {})[dormancy, switching] = values
-    except TypeError:  # a model that is not weakly referenced
-        pass
-    return values
-
-
-def _settled(grids: _Grids) -> Tuple[Optional[np.ndarray], float]:
-    return _standby_both.halved(
-        grids.solution, FIRST_STEPS, MAX_STEPS, RTOL, twice=True
+    return kept(
+        _KEPT,
+        life,
+        repair,
+        (dormancy, switching),
+        lambda: _worked_out(life, repair, dormancy, switching),
     )
 
 
@@ -703,23 +692,28 @@ def _worked_out(
     life, repair, dormancy: float, switching: float = 1.0
 ) -> StandbyLongRun:
     """See ``long_run``."""
-    limit, apart = _settled(_Grids(life, repair, dormancy, switching))
+    grids = _Grids(life, repair, dormancy, switching)
+    limit = _standby_both.halved(
+        grids.solution,
+        FIRST_STEPS,
+        MAX_STEPS,
+        RTOL,
+        "a warm standby pair with one repair at a time",
+        twice=True,
+    )
     if limit is None:
         raise NotImplementedError(
             "The long-run values of the warm standby pair do not settle "
             f"on a grid of {MAX_STEPS} steps of its operating unit's "
             "life: simulate it with availability() or cost()."
         )
-    if apart > _standby_both.CLOSE:
-        warnings.warn(
-            "The long-run values of a warm standby pair with one repair "
-            f"at a time did not settle to {RTOL:g} on a grid of "
-            f"{MAX_STEPS} steps: the last two solutions agree to "
-            f"{apart:.1e} (relative). Check them with a simulation "
-            "(availability()).",
-            stacklevel=outside_level(),
-        )
-    units, down, fails = (float(v) for v in limit)
+    return of_rates(limit)
+
+
+def of_rates(rates: np.ndarray) -> StandbyLongRun:
+    """A pair's long-run values: from its units' failures per unit of time,
+    the share of the time that it is down, and its own failures."""
+    units, down, fails = (float(v) for v in rates)
     return StandbyLongRun(
         availability=1.0 - down,
         failure_frequency=fails,
