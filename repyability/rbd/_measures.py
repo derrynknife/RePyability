@@ -200,6 +200,29 @@ def difference_steps(x: np.ndarray, dx: float, scale) -> np.ndarray:
     return step
 
 
+def guaranteed(model) -> float:
+    """The time by which none of a life have failed, from its
+    ``life_edges`` (0 where they say of none)."""
+    edges = life_edges(model)
+    if edges is None or not len(edges):
+        return 0.0
+    first = np.min(edges)
+    return float(first) if model.ff(np.array([first]))[0] == 0.0 else 0.0
+
+
+def aged(model) -> Callable:
+    """Ages as a life is to be asked of them: one that only rounding tells
+    from its ``guaranteed`` time as that time, as many may fail at once
+    after it."""
+    sure = guaranteed(model)
+
+    def ages(x):
+        near = np.abs(np.subtract(x, sure)) <= 1e-12 * sure
+        return np.where(near, sure, x)
+
+    return ages if sure > 0.0 else lambda x: x
+
+
 def life_edges(model) -> Optional[np.ndarray]:
     """The times at which a parametric life (or one of a diagram's) may
     start to fail, its offset or its distribution's start, and by which it

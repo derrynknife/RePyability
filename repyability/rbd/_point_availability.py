@@ -431,6 +431,20 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
     return time / np.ceil(time / step)
 
 
+def _points(step: float, size: int, splits) -> np.ndarray:
+    """The first ``size`` points of a grid of ``step``, each that only
+    rounding tells from one of a life's quantiles ``splits`` at it: a last
+    digit past the time it is guaranteed for, many units may have failed."""
+    t = step * np.arange(size)
+    splits = np.asarray(splits, dtype=float)
+    k = np.rint(splits / step)
+    near = (k > 0.0) & (k < size)
+    k, splits = k[near].astype(int), splits[near]
+    same = np.abs(t[k] - splits) <= 4.0 * np.spacing(splits)
+    t[k[same]] = splits[same]
+    return t
+
+
 def _cell_integrals(f: Callable, t: np.ndarray, splits) -> np.ndarray:
     """The integral of ``f`` over each cell ``(t[k-1], t[k]]``: 4-point
     Gauss-Legendre on the cells split at ``splits``."""
@@ -1451,7 +1465,7 @@ def _grid_curve(
     # point holds only the half of its mass that its last cell gives it
     # (the cell after it the rest), so the values there would be off.
     n += 1
-    t = step * np.arange(n + 1)
+    t = _points(step, n + 1, up_splits)
     size = n + 1
     convolve = _Spectra(size).convolve
     # Units still up at ``limit`` are maintained (none within the grid if
