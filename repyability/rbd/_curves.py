@@ -1632,7 +1632,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
 
     _long_run._require_standby_over_time(rbd, node)
     component = rbd.components[node]
-    life, repair = component.reliability, component.time_to_replace
+    life = component.reliability
+    repair = _long_run._group_repair(rbd, node)
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
     if rbd._standby[node].dormancy_factor != 0.0:
@@ -1697,26 +1698,38 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
 
 
 def _warm_pair_curve(rbd, node, horizon: float):
-    """A warm standby pair, one repair at a time, over ``[0, horizon]`` from
-    new (see ``_standby_warm_window``)."""
+    """A warm standby pair over ``[0, horizon]`` from new, one repair at a
+    time (see ``_standby_warm_window``) or both units repaired at once (see
+    ``_standby_warm_both_window``)."""
+    from repyability.rbd import _standby_warm_both_window as _both
     from repyability.rbd import _standby_warm_window as _window
 
     component = rbd.components[node]
-    life, repair = component.reliability, component.time_to_replace
+    life = component.reliability
+    repair = _long_run._group_repair(rbd, node)
     dormancy = rbd._standby[node].dormancy_factor
     scale = _up_scale(life, None)
     # The same for horizons near each other.
     reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
-    other = _new_unit_curve(
-        _window.Slower(life, dormancy),
-        repair,
-        reach,
-        first=First(
-            down_sf=lambda x: _sf_values(repair.sf, x),
-            down_splits=point_knots(repair),
-        ),
+    failed = First(
+        down_sf=lambda x: _sf_values(repair.sf, x),
+        down_splits=point_knots(repair),
     )
-    pair = _window.WarmPair(life, repair, dormancy, other)
+
+    def alone(lives, first=None):
+        return _new_unit_curve(lives, repair, reach, first=first)
+
+    slower = _window.Slower(life, dormancy)
+    pair: _window.WarmPair
+    if _long_run._standby_crews(rbd) == 1:
+        pair = _window.WarmPair(life, repair, dormancy, alone(slower, failed))
+    else:
+        others = [
+            alone(lives, first)
+            for lives in (slower, life)
+            for first in (failed, None)
+        ]
+        pair = _both.WarmBothPair(life, repair, dormancy, others)
     return pair.curve(reach)
 
 

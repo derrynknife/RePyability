@@ -15,7 +15,7 @@ import warnings
 from dataclasses import dataclass, fields
 from datetime import date
 from fractions import Fraction
-from typing import Any, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 
@@ -43,18 +43,35 @@ _DENOMINATOR = 1_000_000
 _MOVED = 0.01
 
 
-def _fraction(value: float) -> Fraction:
-    """``value`` as the fraction it is read as, for periods' common
-    multiple."""
-    return Fraction(value).limit_denominator(_DENOMINATOR)
+def _as_fractions(values) -> Tuple[float, List[Fraction]]:
+    """The largest of the positive ``values``, and each as the fraction of
+    it that it is read as (so that one twice another is, whatever unit both
+    were turned into)."""
+    given = [float(v) for v in values]
+    unit = max(given)
+    return unit, [
+        Fraction(v / unit).limit_denominator(_DENOMINATOR) for v in given
+    ]
 
 
-def _common_multiple(values) -> Fraction:
-    """The least common multiple of positive fractions."""
-    fractions = [_fraction(v) for v in values]
+def _common_multiple(values) -> float:
+    """The least common multiple of positive ``values``."""
+    unit, fractions = _as_fractions(values)
     numerator = math.lcm(*(f.numerator for f in fractions))
     denominator = math.gcd(*(f.denominator for f in fractions))
-    return Fraction(numerator, denominator)
+    return unit * numerator / denominator
+
+
+def _common_divisor(values) -> Optional[float]:
+    """The largest step every one of ``values`` (0 left out) is a whole
+    number of; None with none."""
+    given = [abs(v) for v in values if v != 0.0]
+    if not given:
+        return None
+    unit, fractions = _as_fractions(given)
+    numerator = math.gcd(*(f.numerator for f in fractions))
+    denominator = math.lcm(*(f.denominator for f in fractions))
+    return unit * numerator / denominator
 
 
 def _price(value, name: str) -> float:
@@ -866,7 +883,7 @@ class Calendar:
         may be very long; None if it has dates, or no opportunities."""
         if not self.periodic or not self.opportunities:
             return None
-        return float(_common_multiple(o.period for o in self.opportunities))
+        return _common_multiple(o.period for o in self.opportunities)
 
     @property
     def plan_end(self) -> Optional[float]:
@@ -906,7 +923,7 @@ class Calendar:
         periods = [o.period or repeat or 1.0 for o in self.opportunities]
         if not periods:
             return 1.0, 0.0
-        cycle = float(_common_multiple(periods))
+        cycle = _common_multiple(periods)
         each = [1 if o.periodic else len(o.dates) for o in self.opportunities]
         return cycle, sum(n * cycle / p for n, p in zip(each, periods))
 
@@ -1036,7 +1053,7 @@ class _Grid:
         if calendar.opportunities and (
             calendar.periodic or self.repeat is not None
         ):
-            self.cycle = int(
+            self.cycle = round(
                 _common_multiple([p / step for p in periods] + [1.0])
             )
         elif not calendar.opportunities:

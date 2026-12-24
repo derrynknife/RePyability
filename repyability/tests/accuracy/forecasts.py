@@ -228,7 +228,10 @@ def done_by_use(rng, plant: Plant, meter: str):
             day = int(site.clock[int(at)] // DAY - BEFORE)
             wait = (first - day) % gap
             at = float(site.when(day + wait)) if wait else at
-        if at >= plant.end - 1e-6:  # (as it ends, but for a rounding)
+        if abs(at - plant.end) < 1e-6:
+            # (Rounding alone says which side of the end that is: another.)
+            return done_by_use(rng, plant, meter)
+        if at > plant.end:
             return task, np.array(found), float(begun) - last
         found.append(at)
         due = float(gauge.at(at)) + every
@@ -458,7 +461,10 @@ class Tasked:
             if self.in_place:
                 found = unit.in_place(stop)
             else:
-                found = unit.followed(0, stop, (1, 0))
+                # (And what an inspection finds after the clock's last hour.)
+                past = min(stop + (self.kind == "inspected"), fine.size - 1)
+                found = unit.followed(0, past, (1, 0))
+                found = dataclasses.replace(found, fails=found.fails[:stop])
             # (A cell after a period in which nothing ran is the next's.)
             low = fine[:stop]
             here = np.searchsorted(self.ends, low + 1e-9 * clock.total)
@@ -472,7 +478,7 @@ class Tasked:
             if done.size:
                 when = asked.of(done)
                 at_ = places(fine, self.ran)
-                inside = at_ < stop
+                inside = at_ < stop + (self.kind == "inspected")
                 planned[inside] = found.planned[at_[inside]]
                 planned[~inside] = float(self.kind == "replaced")
                 if self.kind == "inspected":

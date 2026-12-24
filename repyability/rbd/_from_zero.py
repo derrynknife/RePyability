@@ -15,6 +15,7 @@ its functions are the model's own.
 import copy
 import weakref
 from functools import lru_cache
+from inspect import signature
 from typing import Any
 
 import numpy as np
@@ -70,9 +71,9 @@ class _FromZero:
     #: The model's own class.
     _whole: Any = None
 
-    def _before(self, name: str, x: Any, value: float) -> Any:
+    def _before(self, name: str, x: Any, value: float, **how: Any) -> Any:
         """The model's own function ``name``, but ``value`` before 0."""
-        out = getattr(super(), name)(x)
+        out = getattr(super(), name)(x, **how)
         x = np.asarray(x, dtype=float)
         return np.where(x < 0.0, value, out)[()] if np.any(x < 0.0) else out
 
@@ -88,8 +89,12 @@ class _FromZero:
     def hf(self, x):
         return self._before("hf", x, 0.0)
 
-    def df(self, x):
-        return self._before("df", x, 0.0)
+    def df(self, x, continuous=False):
+        # (Only a model with a share f0 takes ``continuous``: it leaves that
+        # share out of the density at 0.)
+        takes = "continuous" in signature(self._whole.df).parameters
+        how = {"continuous": continuous} if takes else {}
+        return self._before("df", x, 0.0, **how)
 
     def qf(self, p):
         return np.maximum(super().qf(p), 0.0)  # type: ignore[misc]
@@ -136,6 +141,36 @@ def _again(cls: type, state: dict) -> Any:
     cut = kind.__new__(kind)
     cut.__dict__.update(state)
     return cut
+
+
+class Working:
+    """The life of the units of a ``life`` cut at 0 that work as they are
+    put in: its own, given that it does not end by 0, which leaves out the
+    share ``dead`` on arrival."""
+
+    def __init__(self, life: Any):
+        self.life = life
+        self.dead = float(np.ravel(life.ff(np.zeros(1)))[0])
+
+    def sf(self, x):
+        return np.asarray(self.life.sf(x), dtype=float) / (1.0 - self.dead)
+
+    def ff(self, x):
+        failed = np.asarray(self.life.ff(x), dtype=float) - self.dead
+        return np.maximum(failed, 0.0) / (1.0 - self.dead)
+
+    def df(self, x):
+        return np.asarray(self.life.df(x), dtype=float) / (1.0 - self.dead)
+
+    def hf(self, x):
+        return self.life.hf(x)
+
+    def qf(self, p):
+        p = np.asarray(p, dtype=float)
+        return self.life.qf(self.dead + (1.0 - self.dead) * p)
+
+    def mean(self) -> float:
+        return float(self.life.mean()) / (1.0 - self.dead)
 
 
 #: The cut model of each model given that needs one, while it lives.

@@ -101,13 +101,11 @@ def test_every_refusal_says_what_to_do():
 
 
 def test_a_standby_life_is_taken_as_a_diagram_of_one_node():
-    # What the refusal of the windows' counts says to give in its place,
-    # against the same part as a diagram's component.
+    # Against the same part as a diagram's component.
     life = StandbyModel([W([100, 2.5])] * 2)
     costs = {"planned_cost": 1.0, "unplanned_cost": 5.0}
     plan = {"every": 150.0, "resets": True}
-    with pytest.raises(NotImplementedError, match="as its one node"):
-        NonRepairable(life, **costs).cost_distribution(500.0, **plan)
+    alone = NonRepairable(life, **costs).cost_distribution(500.0, **plan)
     part = NonRepairable(NonRepairableRBD(ONE, {"u": life}), **costs)
     diagram = RepairableRBD(
         ONE,
@@ -123,6 +121,7 @@ def test_a_standby_life_is_taken_as_a_diagram_of_one_node():
     expected = diagram.expected_cost(500.0).mean
     found = part.cost_distribution(500.0, **plan).mean
     assert found == pytest.approx(expected, rel=1e-5)
+    assert alone.mean == pytest.approx(found, rel=1e-12)
 
 
 def test_what_a_life_without_a_closed_form_is_told_follows_the_life():

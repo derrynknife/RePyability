@@ -457,6 +457,16 @@ release between minors that only adds (0.19.1).
   the simulation takes any lives, in Python. The new guide page
   [Components that need others](https://derrynknife.github.io/RePyability/guide/dependencies/)
   says when to take it and when to draw the supply.
+- **`Cascade`: components that wear faster while another is down** (one pump
+  left with the whole flow, a drive without its fan), given to a
+  `RepairableRBD` among its `dependencies`. While the trigger is out, the
+  lives of the components named run `factor` times as fast, and what is used
+  stays used; several multiply, `k=` counts triggers that share a load, and
+  the trigger need not be drawn. Exact for exponential lives and exponential
+  or instant repairs, with or without limited repair crews; the first failure
+  is numerical for any lives, and so gives the reliability of units that
+  share a load and are not repaired; the simulation takes any lives, in
+  Python. The factors are levers.
 - **Components that wear before they fail, in a fault tree (UC-164,
   UC-166).** A `FaultTree` takes a component that can be at several levels, a
   pump that gives all of its flow, 60% of it or none, and a new gate,
@@ -726,8 +736,9 @@ release between minors that only adds (0.19.1).
   numbers and too small for others. Diagrams, networks, fault trees, event
   trees and missions now take differences at a step, at a quarter of it, and
   so on, until they settle on one slope: to 0.1% of itself, or to a change of
-  `1e-5` of the value for one of the number by the whole of its size. The
-  guide says how, in
+  `1e-5` of the value for one of the number by the whole of its size. Of
+  several times asked for together, one whose small chance is lost beside the
+  later ones is worked out again without them. The guide says how, in
   [How a slope is taken](https://derrynknife.github.io/RePyability/guide/greeks/#how-a-slope-is-taken).
 - `rel_step` is now the first and largest of those steps, as a share of the
   number's size, and is `0.01` by default everywhere (`rel_step=None`). The
@@ -736,23 +747,27 @@ release between minors that only adds (0.19.1).
   `differential_importance`.
 - A slope that does not exist is `nan`, with one warning that names the number
   and the time. A test interval has none at the very time of a test, which any
-  change of it moves past; 0.21 gave a number there that came of its step
+  change of it moves past; 0.22 gave a number there that came of its step
   (-0.043 for a unit that fails at 0.001 an hour, tested every 100 hours,
-  asked at 500 hours). Ask a little before or after the time, or ask
+  asked at 500 hours). Nor has the interval of one of two parallel units that
+  are off line for their work on the same dates: they are down together for
+  less whichever way it moves. Ask a little before or after the time, or ask
   `tornado()` what a change of a size you choose does. The change that one
   more standby unit or repair crew makes is `nan` with the same warning where
   no value can be worked out with one more.
 - A number that changes nothing has a slope of 0 itself, where it was the
   rounding of two values.
-- How far the results move from 0.21's. Where a unit has more than about one
-  chance in a million of having failed, a slope from new moves by less than
-  0.02%, and those of the long run by 1e-6 of themselves or less. Slopes of a
-  repaired system over time moved by up to 1% (a shape's effect early in a
-  life most: +0.5% for a Weibull of shape 2.5 at a thousandth of its scale).
-  The rest are the wrong ones below. Of the drawn problems of the accuracy
-  check, 0.21 missed the slopes of 11 of 55 diagrams, 12 of 60 networks,
-  13 of 60 fault trees and 3 of 57 missions, by more than 0.1%, nearly all of
-  them of rare failures; none is missed now.
+- How far this moves the slopes. From new, by less than 0.001% where the unit
+  has more than about one chance in a million of having failed. Over time, on
+  the repaired diagrams that the tests keep, 97% of them by less than 0.1%;
+  the rest are mostly in a life's shape early in the life, by up to 1.5%, and
+  in how often a unit is replaced or tested, by up to 4% at a time and 15%
+  over a window. In the long run by about 0.1% at most, but for a unit
+  replaced on condition. What was wrong is below. Of the drawn problems of the
+  accuracy check, 0.22 missed by more than 0.1% the slopes of 11 of 55
+  diagrams, 12 of 60 networks, 13 of 60 fault trees and 3 of 57 missions,
+  nearly all of them of rare failures, and those of all 24 units replaced on
+  condition; none is missed now.
 - `first_failure_sf` of units with exponential lives and repairs takes any
   rates and any time where its Markov chain has up to 512 states (nine
   units, with a crew each): it too is followed by doubling the time. Ten
@@ -1528,25 +1543,34 @@ release between minors that only adds (0.19.1).
 
   At 5,003 hours the last test was the 50th, 3 hours before. An hour more in
   the interval puts it 50 hours later, so the availability moves by
-  `50 * 0.001 * exp(-0.003)`, 0.0499 an hour. 0.21 gave -0.0005, of the wrong
+  `50 * 0.001 * exp(-0.003)`, 0.0499 an hour. 0.22 gave -0.0005, of the wrong
   sign, and at 5,050 hours 0.0005 for 0.0476. A repaired `Network` did the
   same.
+- **The slopes of a unit replaced on condition**
+  (`"policy": "condition"`), in the long run too. The age at which an
+  inspection replaces it moves with its life, the interval and the
+  `threshold`, by less for a step of `1e-5` than from one point of the grid to
+  the next. A life of two stages at 0.002 an hour each (a mean of 1,000
+  hours), mended at once, inspected every 250 hours and replaced in 10 hours
+  when likelier than 0.1 to fail before the next: its availability rises by
+  0.0416 for each unit of the threshold (by 0.0004 from 0.10 to 0.11), and
+  falls by 3.13 for each of the rate. 0.22 gave 0, and a rise of 0.33.
 - The slope in a repair, a test or a replacement of a fixed length, over a
   window. With the valve's repair taking 5 hours, its mean availability over
-  170 hours falls by 0.000525 for each hour more; 0.21 gave 0.000727. The
+  170 hours falls by 0.000525 for each hour more; 0.22 gave 0.000727. The
   window's sum did not follow the time that the repair ends at.
 - The slopes of a rare failure. The reliability of a unit that fails at 1e-12
-  an hour falls at the rate 1 with that rate, over one hour: 0.21 gave 0, and
+  an hour falls at the rate 1 with that rate, over one hour: 0.22 gave 0, and
   0.08% too little at 1e-9. They were differences of a reliability near 1, and
   are now of the probability of having failed.
 - The delta method where failures are rare
   (`uncertainty_importance(method="delta")`). Two blocks in parallel that fail
   at 1e-6 and 2e-6 an hour, known to 30% and to 10%, over one hour: the
-  standard deviation is 6.32e-13, and 0.21 gave 5.27e-13. At 3e-7 and 5e-7 it
+  standard deviation is 6.32e-13, and 0.22 gave 5.27e-13. At 3e-7 and 5e-7 it
   gave 0 and shares of `nan`, for 4.74e-14 and shares of 0.9 and 0.1. The same
   in `differential_importance(over="parameters")`: for a Weibull of scale
   1,000 and shape 3 in series with a unit that fails at 1e-10 an hour, over
-  0.1 hours, the shares are 0.145, 1.339 and -0.485, and 0.21 gave 0.25, 1.25
+  0.1 hours, the shares are 0.145, 1.339 and -0.485, and 0.22 gave 0.25, 1.25
   and -0.5.
 - The slope of a mission's reliability in a number of a rare failure mode or
   at the end of its range, up to 1% off (a one-sided difference).

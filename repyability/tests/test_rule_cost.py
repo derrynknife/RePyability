@@ -169,3 +169,36 @@ def test_units_that_never_fail_are_kept_on_every_route():
         now="2027-01-01",
     )
     assert dated.cost == 0.0 and dated.dated_cost > 1.0
+
+
+def test_periods_in_another_unit_still_share_a_cycle():
+    # A turnaround every second shut, however long the shuts' period is in
+    # the unit it was turned into: two shuts and the turnaround go round.
+    rates = []
+    for unit in (1.0, 0.23120185318015436):
+        life = surv.Weibull.from_params([100.0 * unit, 2.5])
+        part = NonRepairable(life, unplanned_cost=10.0, opportunity_cost=1.0)
+        stops = Opportunities(
+            [
+                Opportunity("shut", period=30.0 * unit),
+                Opportunity(
+                    "turnaround", period=60.0 * unit, offset=15 * unit
+                ),
+            ],
+            any_day=False,
+        )
+        rule = {"shut": 40.0 * unit, "turnaround": 20.0 * unit}
+        policy = part.optimal_opportunity_policy(stops)
+        assert policy.basis == "exact"
+        assert policy.period == pytest.approx(60.0 * unit)
+        rates.append(
+            [
+                unit * policy.cost_rate,
+                unit * part.opportunity_policy_cost(stops, rule),
+                part.opportunity_policy_cost(
+                    stops, rule, discount_rate=1e-3 / unit
+                )
+                * unit,
+            ]
+        )
+    assert rates[0] == pytest.approx(rates[1], rel=1e-5)

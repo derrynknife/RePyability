@@ -23,6 +23,7 @@ import pytest
 
 import repyability
 from repyability import (
+    Cascade,
     DegradingNode,
     JointNode,
     LoadSharingModel,
@@ -68,8 +69,9 @@ NOT_NODES = {
     # A common-cause group's model: shocks at a rate of their own.
     "Shocks",
     "CCFGroup",
-    # What some of a diagram's components need: an argument of its own.
+    # What some of a diagram's components depend on: an argument of its own.
     "FunctionalDependency",
+    "Cascade",
     # A system given whole by its states.
     "MarkovModel",
     # A safety function builds its own diagrams from its channels.
@@ -334,7 +336,10 @@ def repairable_kinds(rbd, components, options) -> set:
         if any(isinstance(c, RepairableRBD) for c in components.values()):
             found.add("repair crews around a nested RepairableRBD")
     for dependency in options.get("dependencies") or ():
-        found.add(f"dependency effect {dependency.effect!r}")
+        if isinstance(dependency, Cascade):
+            found.add("a cascade")
+        else:
+            found.add(f"dependency effect {dependency.effect!r}")
     groups = options.get("ccf_groups") or ()
     if any(
         isinstance(components[m], dict) and components[m].get("inspection")
@@ -375,6 +380,7 @@ def required_repairable() -> set:
         | {f"crew_delay key {key!r}" for key in _spec.CREW_DELAY_KEYS}
         | {f"crew_hours key {key!r}" for key in _spec.CREW_HOURS_KEYS}
         | {f"dependency effect {effect!r}" for effect in EFFECTS}
+        | {"a cascade"}
         | {
             "BetaFactor common cause, probability basis",
             "MGL common cause, probability basis",

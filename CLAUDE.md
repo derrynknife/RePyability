@@ -1341,38 +1341,51 @@ and tested against: an offset fit's draws are its case bootstrap's).
   for the components `_sensitivity._constant` names, the set of those
   that are independent and constant in time (nothing of their own on a
   calendar, and in no maintenance group; none at all with crews
-  coupling, a common-cause group, a shutdown or a structure too meshed
-  to work out). A calendar lever's goes the same way by design, and so
-  does every lever of independent components at times, and over a window
-  but for one that moves the times a curve breaks at
-  (`_moves_breaks`: an interval, an offset, a fixed length of time),
-  whose quadrature must follow it. Anything new that couples components
-  in the long run, or makes them vary over a calendar, must leave them
-  out of `_constant`, and a new lever of a time goes in
-  `_moves_breaks`:
+  coupling, `_joint_groups` (common causes, components tied by what
+  they need), a shutdown or a structure too meshed to work out). A
+  calendar lever's goes the same way by design, and so does every lever
+  of independent components at times, and over a window but for one that
+  moves the times a curve breaks at (`_moves_breaks`: an interval, an
+  offset, a threshold, a fixed length of time), whose quadrature must
+  follow it. Anything new that couples components in the long run, or
+  makes them vary over a calendar, must leave them out of `_constant`,
+  and a new lever of a time goes in `_moves_breaks`:
   `test_a_lever_of_one_component_against_the_diagram_rebuilt` checks
   the route against the whole diagram rebuilt on every catalogue
   diagram.
-- **A slope in a lever is taken in one place** (`rbd/_slopes.py`:
+- **A slope in a lever is taken in one place** (`rbd/_slopes.py`):
   `settled_slope`, differences at smaller and smaller steps until they
-  settle, by Ridders' method on the value's log). No class differences
-  a value of its own: `_sensitivity` takes the slopes for every
-  `parameter_sensitivity` (`_element_slopes` for elements that are taken
-  apart, `_group_slopes` for a common-cause group's members, `_change`
-  for a system rebuilt), and what is made of slopes
-  (`uncertainty_importance(method="delta")`, `differential_importance`)
-  takes them from there. What is differenced is the smaller of working
-  and failed, worked out as itself. A derivative that has a closed form
-  (a `MarkovModel`'s, a share's) takes no step, and a density in time is
-  `_measures.difference_steps`' own. A slope that does not settle is nan
-  with `warn_undefined`'s one warning; never return the last difference
-  instead. While a slope is taken (`_model_utils.nudging`), the grid a
-  life is followed on is sized by the life as it was
-  (`before_nudge`, read by `_curves._up_scale` and
-  `_block_replacement._steps`), or the grid's own error would move with
-  the lever: a new solver that sizes a grid by a life asks
-  `before_nudge` for the life to size it by. `test_slopes.py` checks the
-  method, and the accuracy problems `*_moved` each class's slopes.
+  settle, by Ridders' method on the value's log; and for a curve at
+  several times `slopes_at`, which asks for the times that do not settle
+  again without the others (a curve is followed to the last time asked
+  for, and a small chance long before it carries the rounding of the
+  larger ones). No class differences a value of its own: `_sensitivity`
+  takes the slopes for every `parameter_sensitivity` (`_element_slopes`,
+  an element's importance times the slope of its own probability, from
+  its model alone; `_group_slopes`, a common-cause group's members' one
+  model moved together; `_change`, a system rebuilt), and what is made of
+  slopes (`uncertainty_importance(method="delta")`,
+  `differential_importance`) takes them from there. What is differenced is
+  the smaller of working and failed, worked out as itself. A derivative
+  that has a closed form (a `MarkovModel`'s, a share's) takes no step, and
+  a density in time is `_measures.difference_steps`' own.
+  A slope that settles takes four evaluations of the value; one that does
+  not goes on to the smallest step, sixteen, as the value may jump or turn
+  a corner a little way off, and is then nan with `warn_undefined`'s one
+  warning: never return the last difference instead. At a corner of the
+  value there is no slope (two units kept on the same dates: `test_accuracy`'s
+  `test_a_kink_has_no_slope`).
+- **A value's own error must not move with a lever.** An error that ripples
+  as the lever moves, by 1e-6 of the value or more, can be taken for a
+  slope at the smaller steps. So while a slope is taken
+  (`_model_utils.nudging`) the grid a life is followed on is sized by the
+  life as it was (`before_nudge`, read by `_curves._up_scale` and
+  `_block_replacement._steps`; `nudged` keeps which model was which): a new
+  solver that sizes a grid by a life asks `before_nudge` for the life to
+  size it by. `with_levers` and `tornado` are no nudges: what they build is
+  sized by itself. `test_slopes.py` checks the method, and every class's
+  slopes against its systems with their levers set; the accuracy problems
+  `*_moved` check them against the right ones.
 - **Deprecations** follow CONTRIBUTING (one minor release's notice, a
   `FutureWarning` through `repyability/utils/deprecation.py`). Each
   release's removals stay gone through `test_removed_in_0_12.py`,

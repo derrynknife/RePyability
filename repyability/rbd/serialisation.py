@@ -929,11 +929,17 @@ def _ccf_from_list(ccf_list):
 
 
 def _dependencies_to_list(dependencies) -> list:
+    from repyability.rbd.dependencies import Cascade
+
     return [
         {
             "triggers": list(dependency.triggers),
             "dependents": list(dependency.dependents),
-            "effect": dependency.effect,
+            **(
+                {"factor": dependency.factor}
+                if isinstance(dependency, Cascade)
+                else {"effect": dependency.effect}
+            ),
             "k": dependency.k,
         }
         for dependency in dependencies
@@ -941,14 +947,14 @@ def _dependencies_to_list(dependencies) -> list:
 
 
 def _dependencies_from_list(saved) -> list:
-    from repyability.rbd.dependencies import FunctionalDependency
+    from repyability.rbd.dependencies import Cascade, FunctionalDependency
 
     return [
-        FunctionalDependency(
+        (Cascade if "factor" in entry else FunctionalDependency)(
             [_node_name(name) for name in entry["triggers"]],
             [_node_name(name) for name in entry["dependents"]],
-            effect=entry["effect"],
-            k=entry["k"],
+            entry["factor"] if "factor" in entry else entry["effect"],
+            entry["k"],
         )
         for entry in saved
     ]

@@ -3227,7 +3227,8 @@ class FaultTree:
         float or numpy.ndarray
             Expected occurrences per unit of the time the top event is not
             in effect: a float for a number ``t`` (or none), an array for an
-            array.
+            array; ``nan``, with a warning, where the chance that it is not
+            in effect (below some 1e-12) is lost in rounding.
 
         Raises
         ------
