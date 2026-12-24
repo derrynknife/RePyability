@@ -3,6 +3,7 @@ share of itself, as the accuracy page promises, down to 1e-12."""
 
 import math
 import re
+import warnings
 from fractions import Fraction
 
 import numpy as np
@@ -356,27 +357,39 @@ def test_two_steps_past_0_do_not_agree():
 
 
 def test_what_is_not_sure_is_warned_of():
-    # Half a minute is left after twelve planned replacements, and the
-    # finest grid of the 1,200 hours has too few steps in it for two
-    # failures, or more.
+    # Half a minute is left after twelve planned replacements. From now on, its
+    # failures are followed over that time alone; from a later start on, the
+    # finest grid of the 1,200 hours has too few steps in it for two failures,
+    # or more.
     part = NonRepairable(
         surv.Gamma.from_params([0.7, 0.7 / 1000]),
         planned_cost=1.0,
         unplanned_cost=10.0,
     )
-    with pytest.warns(UserWarning, match="is sure to 0.1% of itself") as told:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         got = part.cost_distribution(1200.01, 100.0, resets=True)
-    (message,) = [str(w.message) for w in told]
-    assert "between 0 and 1200.01 is sure" in message
-    said = re.findall(r"that is not, (\S+), may be (\S+)% off", message)[0]
-    chance, share = float(said[0]), float(said[1]) / 100
     chances = got.probabilities[:, 12]
     right = soon_after(0.7, 100.0, 12, 0.01, 0.0, chances.size)
+    assert off(chances, right) < 1e-6
+    with pytest.warns(UserWarning, match="is sure to 0.1% of itself") as told:
+        later = part.cost_by_window([50.0, 1200.01], 100.0, resets=True)
+    (message,) = [str(w.message) for w in told]
+    assert "between 50 and 1200.01 is sure" in message
+    said = re.findall(r"that is not, (\S+), may be (\S+)% off", message)[0]
+    chance, share = float(said[0]), float(said[1]) / 100
+    chances = later.windows[1].probabilities[:, 12]
+    # All the failures come in the half minute, whichever parts have them: in
+    # the window those of any part but the first, which may have had some.
+    n = np.arange(40)
+    each = soon_after(0.7, 100.0, 12, 0.01, 0.0, 40) / comb(n + 12, 12)
+    i = np.arange(chances.size)
+    right = comb(i + 11, 11) * [each[k:].sum() for k in i]
     # Those that are likelier are right, and that one within what is said.
     sure = right > 1.1 * chance
     assert sure.sum() == 2
     assert off(chances[sure], right[sure]) < 1e-3
-    assert right[2] == pytest.approx(chance, rel=0.05)
+    assert right[2] == pytest.approx(chance, rel=0.2)
     assert abs(chances[2] / right[2] - 1) < share < 1
 
 

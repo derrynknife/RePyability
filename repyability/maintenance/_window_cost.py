@@ -1125,6 +1125,14 @@ def _padded_rows(P: np.ndarray, column: np.ndarray, planned: int) -> tuple:
     return out
 
 
+def _that_add_up(P: np.ndarray) -> Tuple[np.ndarray, float]:
+    """The chances ``P``, worked out on grids of their own, with the likeliest
+    as what the others leave of 1, and by how much they did not add up."""
+    lack = 1.0 - float(P.sum())
+    P.flat[np.argmax(P)] += lack
+    return P, abs(lack)
+
+
 def _found(P: np.ndarray, last: np.ndarray) -> _Counted:
     """The chances ``P``, and those before them, with what is unsure of
     them. One below 0, by no more than the two are apart, is next to none,
@@ -1277,12 +1285,12 @@ class _Counter:
             ]
 
         fewer, last = in_the_limit(tables, too_fine)
-        P, coarse = (
-            np.hstack(_padded_rows(a, b, most))
+        (P, lack), (coarse, _) = (
+            _that_add_up(np.hstack(_padded_rows(a, b, most)))
             for a, b in ((fewer.P, last.P), (fewer.coarse, last.coarse))
         )
         unsure = max(filter(None, (fewer.unsure, last.unsure)), default=None)
-        return _Counted(P, coarse, unsure=unsure)
+        return _Counted(P, coarse, dropped=lack, unsure=unsure)
 
     def _at_once(self, i: int, j: int) -> _Counted:
         """The counts from an edge to one at the same instant: what is due
