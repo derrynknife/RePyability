@@ -50,6 +50,7 @@ from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
     drawn,
+    often,
     problem,
     within,
 )
@@ -64,6 +65,9 @@ from repyability.tests.accuracy.unrepaired import (
 
 HOW = "every phase each part can fail in counted, each a formula"
 SAID = "PhasedMission."
+
+#: The missions that ``PhasedMission`` plays if it is not told how many.
+PLAYED = 10_000
 
 
 def model_of(life):
@@ -1061,6 +1065,32 @@ def with_repairs(rng, most=1):
     )
 
 
+def spread_of_the_time(mission: Followed, given: PhasedMission) -> float:
+    """The standard deviation of the time that a mission runs, to its end or
+    till it fails."""
+    steps = np.arange(mission.steps + 1)
+    gone_on = 1 - mission.failing(mission.at(steps)).sum(0)
+    t = np.minimum(steps * mission.step, given.duration)
+    mean = mission.at([mission.steps]).count("goes on")[0]
+    square = 2 * np.trapezoid(t * gone_on, t)
+    return math.sqrt(max(square - mean**2, 0.0))
+
+
+def estimated(result, ask, right, spread, seen):
+    """What ``ask()`` gives from the missions it plays, unless told how many
+    (``PLAYED``), each value held to its own error, ``spread`` over them all,
+    where they see what it counts often enough: ``seen`` of them a mission."""
+    right, spread, seen = np.broadcast_arrays(right, spread, seen)
+    some = [often(PLAYED * share) for share in np.ravel(seen)]
+    if any(some):
+        yield Answer(
+            result,
+            lambda: np.ravel(ask())[some],
+            np.ravel(right)[some],
+            standard_error=np.ravel(spread)[some] / math.sqrt(PLAYED),
+        )
+
+
 def played(rng, follow, given: PhasedMission):
     """What a mission followed from state to state says of its success, of
     when it fails, and of each block."""
@@ -1087,18 +1117,32 @@ def played(rng, follow, given: PhasedMission):
         rows(phases_, given.phase_failure_probabilities),
         fails,
     )
-    yield Answer(
-        SAID + "reliability_over_time",
-        lambda: given.reliability_over_time(t[inside]),
-        gone_on[inside],
-    )
+    # Where there is no chain to work it out from, these are played out.
+    routes = given.analysis_routes()
+    by_chance = routes["reliability_over_time"].route == "simulated"
+    asked = [("", t[inside], gone_on[inside])]
     if starts:
-        yield Answer(
-            SAID + "reliability_over_time as a phase starts",
-            lambda: given.reliability_over_time(ends),
-            gone_on[begun],
+        asked.append((" as a phase starts", ends, gone_on[begun]))
+    for when, times, right in asked:
+        what = SAID + "reliability_over_time" + when
+        over = functools.partial(given.reliability_over_time, times)
+        if by_chance:
+            spread = np.sqrt(right * (1 - right))
+            either = np.minimum(right, 1 - right)
+            ask = functools.partial(over, seed=1)
+            yield from estimated(what, ask, right, spread, either)
+        else:
+            yield Answer(what, over, right)
+    timed = rng.random() < 0.1
+    if timed and by_chance:
+        yield from estimated(
+            SAID + "expected_mission_time",
+            functools.partial(given.expected_mission_time, seed=1),
+            lasting[-1],
+            spread_of_the_time(mission, given),
+            whole,
         )
-    if rng.random() < 0.1:
+    elif timed:
         yield Answer(
             SAID + "expected_mission_time",
             given.expected_mission_time,
@@ -1133,15 +1177,29 @@ def played(rng, follow, given: PhasedMission):
     failed = {name: float(follow(failed=[name]).fails.sum()) for name in names}
     left = {name: float(works[name].sum()) for name in names}
     falls = np.array([fails - works[name] for name in names])
-    drivers = functools.cache(given.failure_drivers)
-    yield Answer(
-        SAID + "failure_drivers falls",
-        lambda: [
-            [drivers().falls[name][p] for p in phases_] for name in names
-        ],
-        falls,
-        size=np.array([fails + works[name] for name in names]),
-    )
+    drivers = functools.cache(functools.partial(given.failure_drivers, seed=1))
+    if by_chance:
+        for name in names:
+            # (Whether each mission is one that it ends.)
+            share = whole - left[name]
+            if often(PLAYED * min(share, 1 - share)):
+                yield Answer(
+                    SAID + "failure_drivers totals",
+                    lambda name=name: drivers().totals[name],
+                    share,
+                    standard_error=lambda _, name=name: (
+                        drivers().standard_errors[name]
+                    ),
+                )
+    else:
+        yield Answer(
+            SAID + "failure_drivers falls",
+            lambda: [
+                [drivers().falls[name][p] for p in phases_] for name in names
+            ],
+            falls,
+            size=np.array([fails + works[name] for name in names]),
+        )
     for method, right, size in (
         ("improvement_potential", lambda n: whole - left[n], whole),
         (
@@ -1229,14 +1287,12 @@ def simulations(rng):
         size,
     )
     mean = mission.at([mission.steps]).count("goes on")[0]
-    square = 2 * np.trapezoid(t * gone_on, t)
+    spread = spread_of_the_time(mission, given)
     yield Answer(
         SAID + "expected_mission_time",
         lambda: given.expected_mission_time(**options),
         mean,
-        standard_error=max(
-            math.sqrt(max(square - mean**2, 0.0) / size), 1e-3 * mean
-        ),
+        standard_error=max(spread / math.sqrt(size), 1e-3 * mean),
     )
     names = needed(mission)
     left = {name: float(follow(works=[name]).fails.sum()) for name in names}
