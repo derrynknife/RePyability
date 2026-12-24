@@ -183,17 +183,19 @@ def done_by_date(rng, plant: Plant, meter: str):
 def as_a_run_stops(rng, plant: Plant, meter: str) -> float:
     """An amount of a ``meter`` that comes round, one time or time after
     time, as a run stops: what it runs from the start of the forecast to one
-    of the stops, or a whole part of that."""
+    of the stops, or a whole part of that, to its last digit (a little less
+    would be due before the stop)."""
     stops = plant.stops()
     stops = stops[(stops > plant.begin) & (stops <= plant.end)]
-    gauge = plant.gauges[meter]
-    ran = gauge.at(stops) - gauge.at(plant.begin) if stops.size else 0.0
-    ran = np.r_[ran, gauge.at(plant.end) - gauge.at(plant.begin)]
-    most = float(rng.choice(ran[ran > 0]))
+    stops, gauge = np.r_[stops, plant.end], plant.gauges[meter]
+    ran = gauge.at(stops) - gauge.at(plant.begin)
+    most = gauge.ran(plant.begin, int(rng.choice(stops[ran > 0])))
     parts = np.arange(1, 16)
     # (Whole parts of a run's hours where there are such.)
     whole = parts[np.isclose(most / parts, np.round(most / parts, 1))]
-    return most / int(rng.choice(whole if whole.size else parts))
+    every = most / int(rng.choice(whole if whole.size else parts))
+    short = round(every, 1)  # (As one would write it.)
+    return short if math.isclose(every, short, rel_tol=1e-12) else every
 
 
 def done_by_use(rng, plant: Plant, meter: str):
