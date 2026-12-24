@@ -259,7 +259,7 @@ class _Later:
     def at(self, x: np.ndarray) -> np.ndarray:
         """Both at each time ``x``."""
         down, failures = self.read.at(x)
-        return np.array([down * (x <= self.read.parts[-1][0]), failures])
+        return np.array([down * (x <= self.read.end), failures])
 
 
 def _grids(

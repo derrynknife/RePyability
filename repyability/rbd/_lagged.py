@@ -326,41 +326,58 @@ def kept(store, life, repair, key, work: Callable[[], Any]) -> Any:
 class Read:
     """Values on ``grids``, the finest first, at any time: each grid is read
     from where the last one ends to its own end, between its points by cubics
-    through the values' logarithms (near 0 they rise by as high a power of
-    the time as the lives wear). Past the last grid's end, they are its
-    last."""
+    through the values' logarithms against the time's. Near 0 the values rise
+    by as high a power of the time as the lives wear, a line there, which goes
+    on before the first point (one that is not 0 at 0 is on a line in time
+    there). Past the last grid's end, they are its last."""
 
     def __init__(self, grids: Sequence[Grid], values: Sequence[np.ndarray]):
         from scipy.interpolate import PchipInterpolator
 
-        self.last = values[-1][:, -1]
+        self.begins, self.last = values[0][:, 0], values[-1][:, -1]
         self.parts = [
             (
-                times[-1],
+                times[1:],
                 PchipInterpolator(
-                    times, np.log(np.maximum(each, NONE)), axis=1
+                    np.log(times[1:]),
+                    np.log(np.maximum(each[:, 1:], NONE)),
+                    axis=1,
                 ),
             )
             for times, each in zip(times_of(grids), values)
         ]
+        #: The first of the times after 0, the power of the time that each
+        #: value rises as until then, and the time that the last grid ends.
+        times, read = self.parts[0]
+        self.first, self.end = times[0], self.parts[-1][0][-1]
+        rises = np.maximum(read(np.log(self.first), 1), 0.0)
+        self.power = np.where(self.begins > NONE, 1.0, rises)
 
     def at(self, x: np.ndarray) -> np.ndarray:
         """The values (a row each) at each time ``x``."""
         out = np.repeat(self.last[:, None], len(x), axis=1)
-        after = -np.inf
-        for end, read in self.parts:
-            here = (x > after) & (x <= end)
+        after = 0.0
+        for times, read in self.parts:
+            here = (x > after) & (x <= times[-1])
             if here.any():
-                out[:, here] = np.exp(read(x[here]))
-            after = end
+                on = np.maximum(x[here], self.first)
+                out[:, here] = np.exp(read(np.log(on)))
+            after = times[-1]
+        soon = x < self.first
+        if soon.any():
+            begins = self.begins[:, None]
+            rise = self.at(np.array([self.first])) - begins
+            share = (x[soon] / self.first) ** self.power[:, None]
+            out[:, soon] = begins + rise * share
         out[out <= 2.0 * NONE] = 0.0
         return out
 
     def integral(self) -> np.ndarray:
         """Each value's integral to the end of the last grid."""
         total, begins = np.zeros(len(self.last)), 0.0
-        for end, read in self.parts:
-            inside = read.x[(read.x > begins) & (read.x < end)]
+        for times, _ in self.parts:
+            end = times[-1]
+            inside = times[(times > begins) & (times < end)]
             ends = np.concatenate([[begins], inside, [end]])
             middle, half = 0.5 * (ends[1:] + ends[:-1]), 0.5 * np.diff(ends)
             points = middle[:, None] + half[:, None] * _GL_X
