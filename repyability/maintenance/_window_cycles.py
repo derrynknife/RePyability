@@ -52,6 +52,7 @@ against every chance.
 """
 
 import math
+from copy import copy
 from fractions import Fraction
 from functools import cached_property
 from typing import Dict, List, NamedTuple, Optional, Tuple
@@ -128,6 +129,10 @@ class _New:
             [knots(model), jumps, np.add.outer(starts, closing).ravel()]
         )
         self.marks = np.union1d(starts, jumps)
+        # Where many fail at one instant, a part put in then is to be told
+        # from one put in a moment after it, which many of a steep life are:
+        # no new part is taken to fail in its first step, but as it ends.
+        self.soonest = h if jumps.size else 0.0
         self.p = float(self.lasts(T)) if finite else 0.0
         self.q = float(self.failed(T)) if finite else 1.0
         self.mean_failed, self.mean_lasts = self.by_ages(0.0, self.cells)
@@ -143,11 +148,22 @@ class _New:
 
     def lasts(self, x) -> np.ndarray:
         """The chance that a new part gets to the age ``x``, unreplaced."""
-        return _survival_at(self.model, self._age(x))
+        age = self._age(x)
+        soon = age < self.soonest * (1.0 - _ONE)
+        return np.where(soon, 1.0, _survival_at(self.model, age))
 
     def failed(self, x) -> np.ndarray:
         """The chance that a new part fails by the age ``x``, unreplaced."""
-        return _failed_at(self.model, self._age(x))
+        age = self._age(x)
+        soon = age < self.soonest * (1.0 - _ONE)
+        return np.where(soon, 0.0, _failed_at(self.model, age))
+
+    @cached_property
+    def aged(self) -> "_New":
+        """The part as its life is, for one that has got to some age."""
+        out = copy(self)
+        out.soonest = 0.0
+        return out
 
     def means(
         self, chance, first: float, cells: int, least: float = 0.0
@@ -278,10 +294,11 @@ class _Window:
         if math.isfinite(new.T) and abs(after / h - round(after / h)) <= _ONE:
             self.ends.add(round(after / h))
 
-    def fails(self, put_in: float) -> np.ndarray:
-        """The chance that a new part put in at ``put_in`` (from the window's
-        start: before it, if less than 0) fails in each cell, ``placed``."""
-        new, first, now = self.new, self.first - put_in, max(-put_in, 0.0)
+    def fails(self, new: _New, put_in: float) -> np.ndarray:
+        """The chance that a ``new`` part put in at ``put_in`` (from the
+        window's start: before it, if less than 0) fails in each cell,
+        ``placed``."""
+        first, now = self.first - put_in, max(-put_in, 0.0)
         ages = first + new.h * np.arange(self.cells + 1)
         ages = np.clip(ages, now, new.T)
         failed, lasts = new.failed(ages), new.lasts(ages)
@@ -358,7 +375,8 @@ class _First:
         self, window: _Window, cut: Cut, chance: float, ages: Optional[Ages]
     ):
         new, age = window.new, cut.age + cut.start
-        self.failure = chance * window.fails(-age)
+        now = new.aged if cut.age else new
+        self.failure = chance * window.fails(now, -age)
         self.planned = np.zeros(window.cells)
         self.due = cut.end - cut.start
         #: The planned replacements in the window if nothing fails in it.
@@ -369,7 +387,7 @@ class _First:
             self.lasted = self.replaced * new.p ** (self.chain - 1)
         else:
             self.lasted = chance
-            self.none = chance * float(new.lasts(cut.age + cut.end))
+            self.none = chance * float(now.lasts(cut.age + cut.end))
         if ages is not None:
             self._put_in(window, ages.put_in)
 
@@ -429,7 +447,7 @@ def _followed(window: _Window, first: _First):
     new, known = window.new, np.zeros(window.cells)
     if first.chain and first.replaced > 0.0:
         # The first failure of the parts put in from ``due`` on.
-        known = first.replaced / new.unit * window.fails(first.due)
+        known = first.replaced / new.unit * window.fails(new, first.due)
     either = [(0, first.failure)]
     if new.p > 0.0:
         either.append((1, first.planned))
@@ -581,7 +599,7 @@ class Cycles:
     @staticmethod
     def _in_now(new: _New, cut: Cut) -> float:
         """The chance of the part in now, which has lasted to its age."""
-        return 1.0 / float(new.lasts(cut.age))
+        return 1.0 / float(new.aged.lasts(cut.age))
 
     def counts(
         self, cut: Cut, h: float, so_far: Optional[Cut] = None

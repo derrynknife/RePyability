@@ -183,7 +183,8 @@ class _Chances:
         ages = np.maximum(at - s, 0.0)
         told = np.empty(ages.shape)
         old = ages > self.half
-        told[~old] = _failed_at(self.model, ages[~old])
+        # (Plus 0, as some lives say minus 0 where nothing has failed.)
+        told[~old] = _failed_at(self.model, ages[~old]) + 0.0
         told[old] = -_survival_at(self.model, ages[old])
         return told
 
@@ -482,10 +483,10 @@ def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
     cells = edges.size - 1
     met = np.searchsorted(rounds, edges[:-1], side="right")
     # Each part's age at the cell's end, and the cell's own; and at the first
-    # start it is in for (the last cell's end is the next one's start).
-    # (No cells, where the part never runs.)
-    work = float(np.sum(2.0 + np.arange(cells) + met) + cells)
-    work += float(np.max(met, initial=0))
+    # start it is in for (the last cell's end is the next one's start; a part
+    # that never runs has no cell).
+    work = float(np.sum(2.0 + np.arange(cells) + met)) + cells
+    work += float(np.sum(met[-1:]))
     k = np.arange(rounds.size)
     before = np.searchsorted(edges, rounds, side="right") - 1
     near = k - np.searchsorted(rounds + pf, rounds, side="right")

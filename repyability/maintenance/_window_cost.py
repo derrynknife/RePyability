@@ -562,10 +562,12 @@ class Due(NamedTuple):
         gaps = np.full(times.size, T)
         return cls(np.where(at, own, edges), stood, before, times, gaps)
 
-    def longest(self, span: float) -> float:
-        """The longest the part runs in ``[0, span)`` with none."""
-        first = self.times[:1] if self.times.size else [span]
-        return min(float(np.max([*first, *self.gaps])), span)
+    @property
+    def runs(self) -> np.ndarray:
+        """How long the part in now runs to the first of the times (or to the
+        last edge, with none), and each one put in at them to the next."""
+        first = self.times[:1] if self.times.size else self.edges[-1:]
+        return np.append(first, self.gaps)
 
     def cut(self, age: float, i: int, j: int, beside: float = 0.0) -> Cut:
         """The window from the ``i``-th of the edges to the ``j``-th, of a
@@ -685,10 +687,10 @@ class _Within:
 
     def __init__(self, plan: _Plan, edges: np.ndarray):
         every = plan.every if math.isfinite(plan.every) else 0.0
-        near = ROUNDED * (float(edges[-1]) + every)
-        self.starts = self.ends = edges - near
+        self.near = ROUNDED * (float(edges[-1]) + every)
+        self.starts = self.ends = edges - self.near
         if plan.stood is not None:
-            after = np.nextafter(edges + near, math.inf)
+            after = np.nextafter(edges + self.near, math.inf)
             self.ends = np.where(plan.stood, after, self.starts)
 
     def __call__(self, when, since=None) -> np.ndarray:
@@ -700,6 +702,17 @@ class _Within:
             return rows
         runs = np.searchsorted(self.starts, since, "right") - 1
         return np.maximum(rows, runs)
+
+
+def _fails_first(lasts, gap, near, after=0.0) -> np.ndarray:
+    """Whether parts that would each last for ``lasts`` fail before a planned
+    replacement at the end of a ``gap``, put in so long ``after`` its start.
+    One that would do both at an instant (``near``, by rounding) fails, and
+    then what is due is done; but not one put in at that instant, which has
+    run nothing."""
+    with np.errstate(invalid="ignore"):  # (never the one, nor the other)
+        late = lasts - gap + after
+    return (late <= near) & (gap - after > near)
 
 
 def _simulate(
@@ -800,31 +813,38 @@ def _simulate(
             if plan.at is None:
                 at_times = factor(due.times, rows)
             np.add.at(worth, rows, cp * np.asarray(at_times)[:, None])
-        starts = [0.0, *due.times]
-        everyone = np.arange(mc_samples)
+        starts, everyone = [0.0, *due.times], np.arange(mc_samples)
         if plan.age == 0.0:
             at_start = np.zeros(mc_samples, dtype=int)
             put_in(failures, everyone, np.zeros(mc_samples), at_start)
-        for k, (start, end) in enumerate(zip(starts, [*due.times, math.inf])):
-            since = np.full(mc_samples, start)
+        for k, (start, gap) in enumerate(zip(starts, due.runs)):
             if k:
                 put_in(
                     failures,
                     everyone,
-                    since,
+                    np.full(mc_samples, start),
                     np.full(mc_samples, rows[k - 1]),
                     None if plan.at is None else np.full(mc_samples, k - 1),
                 )
-            t = start + draw(mc_samples, k == 0)
-            active = np.flatnonzero(t < end)
-            while len(active):
-                its = within(t[active], since[active])
-                active, its = active[its < windows], its[its < windows]
-                tally(failures, active, t[active], cu, its)
-                put_in(failures, active, t[active], its)
-                since[active] = t[active]
-                t[active] += draw(len(active), False)
-                active = active[t[active] < end]
+            # How long after the start each part was put in: a sum of lives,
+            # which rounds by a share of itself. Many of a steep life fail so
+            # soon that no clock from now would tell the next one's from it.
+            after, active = np.zeros(mc_samples), everyone
+            lasts, near = draw(mc_samples, k == 0), ROUNDED * (gap + plan.age)
+            while True:
+                fails = _fails_first(lasts, gap, near, after[active])
+                active, lasts = active[fails], lasts[fails]
+                since = start + after[active]
+                after[active] += lasts
+                when = start + after[active]
+                its = within(when, since)
+                inside = its < windows
+                active, when, its = active[inside], when[inside], its[inside]
+                if not len(active):
+                    break
+                tally(failures, active, when, cu, its)
+                put_in(failures, active, when, its)
+                lasts, near = draw(len(active), False), ROUNDED * after[active]
         return found(failures, planned)
     # Run to failure and age replacement: cycle by cycle.
     t = np.zeros(mc_samples)
@@ -835,7 +855,7 @@ def _simulate(
         put_in(failures, active, t, np.zeros(mc_samples, dtype=int))
     while len(active):
         until = np.maximum(T - age[active], 0.0)
-        failed = life_left[active] < until
+        failed = _fails_first(life_left[active], until, within.near)
         ends = t[active] + np.where(failed, life_left[active], until)
         rows = np.where(failed, within(ends, t[active]), within(ends))
         inside = rows < windows
@@ -878,9 +898,9 @@ def _simulate_calendar(
             for r in active
         ]
         planned_at = np.array([d[0] for d in due])
-        fails_at = t[active] + life_left[active]
-        failed = fails_at < planned_at
-        ends = np.where(failed, fails_at, planned_at)
+        lasts, gap = life_left[active], planned_at - t[active]
+        failed = _fails_first(lasts, gap, within.near)
+        ends = np.where(failed, t[active] + lasts, planned_at)
         rows = np.where(failed, within(ends, t[active]), within(ends))
         inside = rows < windows
         its = failed & inside
@@ -1128,7 +1148,7 @@ class _Counter:
             self.step = grid_step(plan.calendar) / 2.0
             return
         if plan.policy == BLOCK:
-            every, span = math.inf, self.due.longest(span)
+            every, span = math.inf, min(float(np.max(self.due.runs)), span)
         if "cycles" not in cache:
             cache["cycles"] = Cycles(part.reliability, every)
         self.cycles = cache["cycles"]
