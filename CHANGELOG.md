@@ -896,6 +896,9 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A warm or cold standby pair's long-run values that do not settle** warn
+  each time they are asked for. They are kept for the pair's models, and only
+  the first value asked for of them warned.
 - **A unit replaced at an age whose new units often fail at once** (a gamma
   life of shape 0.24, say) has its values right about each age: units that
   had failed twice soon after the age before were taken to come to theirs
