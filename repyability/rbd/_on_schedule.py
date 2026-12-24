@@ -48,6 +48,9 @@ _STEPS = 64
 #: of the largest values it is made of, whose last digits it is then.
 _CLOSE = 1e-5
 _LAST_DIGITS = 1e-14
+#: The last digits of the chance that a unit has failed, as a part of it: what
+#: is worked out from it is known to no better, however small.
+_LAST_FAILED = 2.0**-50
 #: How much sooner than the least step of its curve what is worked out of a
 #: unit is told apart from none.
 _SOONEST = 1024
@@ -401,6 +404,8 @@ def sampled(
     size: float,
     whole: float = np.inf,
     within: float = _CLOSE,
+    soonest: float = np.inf,
+    failed: Optional[Callable] = None,
 ) -> list:
     """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
@@ -408,7 +413,10 @@ def sampled(
     two of those that the cubic does not follow it between (``within`` this
     part of it), unless that is ``least`` or less, or all but the times' own
     rounding. Of a share of a ``whole``, what is left of it is followed as
-    closely."""
+    closely; one that is known sooner after the first edge than ``least``,
+    from the ``soonest`` time after it on, two times to every doubling; and
+    one worked out from the chance that a unit has ``failed`` by each time, no
+    closer than the last digits of that."""
     from scipy.interpolate import PchipInterpolator
 
     def wide(times: np.ndarray) -> np.ndarray:
@@ -420,6 +428,10 @@ def sampled(
         count = int(np.ceil(np.log2(max(width / least, 2.0))))
         near = width * 0.5 ** np.arange(1, count + 1)
         times = np.concatenate([[start, stop], start + near, stop - near[1:]])
+        if start == edges[0] and soonest < least:
+            count = int(np.ceil(2.0 * np.log2(least / soonest)))
+            sooner = least * 0.5 ** (0.5 * np.arange(1, count + 1))
+            times = np.append(times, start + sooner)
         times = np.unique(times)
         values = function(np.minimum(times, before))
         cut = wide(times)
@@ -431,6 +443,8 @@ def sampled(
             read = PchipInterpolator(times, values)(thirds.ravel())
             close = np.minimum(np.abs(found), np.abs(whole - found))
             close = within * close + _LAST_DIGITS * size
+            if failed is not None:
+                close += _LAST_FAILED * failed(thirds.ravel())
             after = np.repeat(at + 1, 2)
             times = np.insert(times, after, thirds.ravel())
             values = np.insert(values, after, found)
@@ -619,6 +633,7 @@ def own(
     from when it can first fail. Or what is ``known`` of such a unit already,
     if that goes as far."""
     from ._point_availability import (
+        _EARLY_CHANCE,
         First,
         _atoms,
         _capped,
@@ -665,7 +680,16 @@ def own(
     finest = curve
     while finest.early is not None:
         finest = finest.early
-    least = float(finest.times[1])
+    # (What has failed is known within a step too, however soon: the tables
+    # begin where next to none has, or as many have by half the time as half,
+    # or a time is no longer told from ``begin``.)
+    soonest = least = float(finest.times[1]) / _SOONEST
+    while soonest > 1e-13 * begin:
+        none, by_half, by = failed(soonest * np.array([0.0, 0.5, 1.0]))
+        evenly = abs(2.0 * (by_half - none) - (by - none))
+        if by - none <= _EARLY_CHANCE or evenly <= _CLOSE * (by - none):
+            break
+        soonest /= _SOONEST
 
     # (How fast they change is not known of a life that may end at exact times,
     # or of one with no density.)
@@ -679,9 +703,9 @@ def own(
         pieces: List[tuple] = []
         if begin > 0.0:
             pieces.append((np.array([0.0, begin]), np.zeros(2)))
-        # (What has failed is known within a step too, however soon.)
-        soonest = least / _SOONEST
-        for times, values in sampled(function, edges, soonest, largest):
+        for times, values in sampled(
+            function, edges, least, largest, soonest=soonest, failed=failed
+        ):
             piece: tuple = (begin + times, values)
             if rate is not None:
                 # (Just before the last, where it may jump.)

@@ -40,6 +40,10 @@ TOLERANCE = 1e-8
 #: The most halvings of a piece: to about 1e-12 of the window, where the
 #: quadrature's differences are rounding.
 MAX_ROUNDS = 40
+#: The last digits of a probability (of many units'): one worked out as a
+#: difference (a unit's of failing within a moment, at an age) has no others
+#: to agree in, however short the pieces.
+LAST_DIGITS = 2.0**-48
 #: Pieces whose integrands are worked out at once.
 BLOCK = 25_000
 
@@ -186,7 +190,9 @@ def refined(
     keys in ``relative`` (an unavailability, which can be far below the 1 an
     availability is held to) and ``counts`` (expected events), relative to
     the piece's own integral (or a millionth of their mean over all the
-    pieces, where it is next to 0), and for the ``counts`` only until the
+    pieces, where it is next to 0): for the ``relative``, a probability's,
+    only until halving a piece no longer brings them closer, within its
+    ``LAST_DIGITS``, and for the ``counts`` only until the
     piece is that step long. Returns
     the edges of the pieces kept and the integrals on them, by key: the sums
     on their halves, the closer. Raise ``TooMany`` if that is more than
@@ -197,6 +203,8 @@ def refined(
     a, b = edges[:-1], edges[1:]
     finest = np.asarray(finest, dtype=float)
     whole = in_blocks(estimate, a, b)
+    # How far apart the piece that each is a half of was, by key.
+    before = {key: np.full(len(a), np.inf) for key in relative}
     span = float(edges[-1] - edges[0])
     scale = {}
     for key, values in whole.items():
@@ -220,6 +228,7 @@ def refined(
         coarse = length > finest
         failing = np.zeros(n, dtype=bool)
         halves = {}
+        now = {key: np.zeros(n) for key in relative}
         for key in keys:
             pair = both.get(key, np.zeros(2 * n))
             halves[key] = (pair[:n], pair[n:])
@@ -232,6 +241,10 @@ def refined(
                 floor = 1e-6 * scale.get(key, 1.0) * length
                 bound = TOLERANCE * np.maximum(np.abs(together), floor)
                 over = difference > bound
+                if key in relative:
+                    now[key] = difference / length
+                    closer = now[key] < 0.5 * before[key]
+                    over &= closer | (now[key] > LAST_DIGITS)
                 failing |= over & coarse if key in counts else over
             else:
                 failing |= difference > TOLERANCE * length
@@ -250,6 +263,7 @@ def refined(
         a = np.concatenate([a[split], mid[split]])
         b = np.concatenate([mid[split], b[split]])
         finest = np.concatenate([finest[split], finest[split]])
+        before = {key: np.tile(each[split], 2) for key, each in now.items()}
         whole = {
             key: np.concatenate([left[split], right[split]])
             for key, (left, right) in halves.items()

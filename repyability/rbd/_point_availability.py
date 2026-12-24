@@ -223,6 +223,9 @@ _INTEGRAL_DIGITS = 1e-14
 #: A chance that is as good as none: past the digits of the chances, up to 1,
 #: that it is added to.
 _NEVER = 1e-18
+#: The chance that a unit is still down for being dead on arrival, again and
+#: again, below which it is as good as none.
+_NEXT_TO_NONE = 1e-12
 #: A lifetime that ends at up to this many exact times (an exact lifetime,
 #: say) has the first unit's failures at them kept as dips.
 _MAX_ATOMS = 16
@@ -414,6 +417,15 @@ class RepairScale(NamedTuple):
             return 0.0
         late = self.times[self.left <= share]
         return float(late[0] if late.size else self.times[-1])
+
+    def again(self, dead: float) -> float:
+        """The time by which next to none is still down of units that are
+        repaired, and then with a chance of ``dead`` at once again, however
+        often."""
+        if not self.times.size or not 0.0 < dead < 1.0:
+            return 0.0
+        most = np.log(_NEXT_TO_NONE) / np.log(dead)
+        return float(self.times[-1]) + most * self.reach(0.25)
 
 
 def repair_scale(sf: Callable, splits) -> RepairScale:
@@ -1583,6 +1595,8 @@ def unit_curve(
     else:
         # What is followed by itself is so on them all.
         arguments["plan"] = curve.plan
+    # Those dead on arrival, where the grid follows their repairs.
+    at_once = 0.0 if live is not None else float(up_cdf(np.zeros(1))[0])
     limit = None if age is None else age - begin
     cdfs = [cdf for cdf in (up_cdf, first.cdf) if cdf is not None]
     last = curve
@@ -1600,8 +1614,12 @@ def unit_curve(
         finer = step / _EARLY_RATIO
         steps = _EARLY_STEPS
         for down, share in coarse:
-            # To where this grid is fine enough for the repairs left.
-            reach = int(np.ceil(down.reach(share) / finer))
+            # To where this grid is fine enough for the repairs left (and for
+            # the few of the units dead on arrival that are still down).
+            until = down.reach(share)
+            if down.width < _REPAIR_STEPS * step:
+                until = max(until, down.again(at_once))
+            reach = int(np.ceil(until / finer))
             steps = min(max(steps, reach), _EARLY_MOST)
         n = min(_EARLY_RATIO * n, steps)
         if switch is not None and n * finer < switch[0]:
@@ -1637,15 +1655,21 @@ def _sure_end(cdf: Callable, splits, end: float) -> Optional[float]:
 
 def _starts_late(cdf: Callable, splits, step: float, n: int) -> bool:
     """Whether units of a life of the CDF ``cdf`` (quantiles ``splits``) that
-    are not dead on arrival are sure to last for some steps of the grid: the
-    curve then bends as sharply when those put in at 0 first fail, and as much
-    later for each put in later, as it does at 0. Or to its end: a unit is then
-    down only until a live one is in, which is worked out by itself."""
+    are not dead on arrival are sure to last for some steps of the grid, and
+    then fail so many at once that the curve bends as sharply when those put in
+    at 0 first do, and as much later for each put in later, as it does at 0.
+    Or to its end: a unit is then down only until a live one is in, which is
+    worked out by itself."""
     dead, by_end = np.asarray(cdf(np.array([0.0, step * n])), dtype=float)
-    return by_end <= dead or (
-        _guaranteed(lambda x: cdf(x) - dead, splits, step * np.arange(n + 1))
-        > 0.0
-    )
+    if by_end <= dead:
+        return True
+
+    def failed(x: np.ndarray) -> np.ndarray:
+        return cdf(x) - dead
+
+    begin = _guaranteed(failed, splits, step * np.arange(n + 1))
+    later = _bend(lambda y: failed(begin + y), step)
+    return begin > 0.0 and later > _EARLY_BEND
 
 
 def _failing_at_age(

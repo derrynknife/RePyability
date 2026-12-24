@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _curves, _quadrature
 from repyability.rbd._point_availability import ChainDips
 from repyability.tests import catalogue
@@ -416,6 +416,32 @@ def test_refining_finds_a_bend_between_the_breaks():
         tiny, np.array([0.0, 1.0]), np.array([0.2]), 10**6, relative={"f"}
     )
     assert values["f"].sum() == pytest.approx(1e-12 * exact, rel=1e-8)
+
+
+def test_pieces_are_halved_no_further_than_a_probability_s_digits():
+    # The chance that a unit of 300 h fails within a time as short as this is
+    # a difference, known to some 1e-17: halves never agree more closely, and
+    # were halved again without end.
+    life = W([1100.0, 1.5])
+    failed, left = float(life.ff(300.0)), float(life.sf(300.0))
+
+    def tiny(a, b):
+        x, half = _quadrature.points(a, b)
+        soon = (life.ff(300.0 + x) - failed) / left
+        return {"f": _quadrature.summed(soon, half)}
+
+    end = 1e-5
+    edges = np.linspace(0.0, end, 129)
+    edges, values = _quadrature.refined(
+        tiny, edges, np.full(128, end / 1024.0), 10**4, relative={"f"}
+    )
+    right = 0.5 * float(life.hf(300.0)) * end**2
+    assert values["f"].sum() == pytest.approx(right, rel=1e-6)
+
+    unit = {"reliability": life, "repairability": E([0.05])}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    events = rbd.expected_events(end, state={"a": NodeState(age=300.0)})
+    assert events.system_downtime == pytest.approx(right, rel=1e-6)
 
 
 def test_the_chained_maintenance_counts_do_not_dip():
