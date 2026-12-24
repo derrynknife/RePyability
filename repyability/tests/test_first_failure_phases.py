@@ -1,6 +1,7 @@
 """The first system failure of a redundant repairable diagram whose
-lives or repairs are not exponential, followed as phases
-(``_phase_type``; ``first_failure_sf``, ``mean_time_to_first_failure``).
+lives or repairs are not exponential: by their own phases where they have
+them (``_phase_type``), followed over time where not (``_any_lives``,
+``_exponentials``; ``first_failure_sf``, ``mean_time_to_first_failure``).
 
 Checked against chains written out by hand (of Erlang lives, whose
 phases are exact, and of lives and repairs that take one of several
@@ -15,8 +16,13 @@ import pytest
 import surpyval as surv
 from scipy.linalg import block_diag, expm
 
-from repyability import NodeState, RepairableRBD
-from repyability.rbd import _first_failure, _phase_type
+from repyability import Cascade, NodeState, RepairableRBD
+from repyability.rbd import (
+    _any_lives,
+    _exponentials,
+    _first_failure,
+    _phase_type,
+)
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -90,8 +96,8 @@ def test_an_erlang_pair_is_the_chain_written_out_by_hand():
 
 def test_an_aged_erlang_unit_starts_in_its_phases_at_that_age():
     # At age a, an Erlang-2 life is in its second phase with probability
-    # BETA a / (1 + BETA a). The phases of what is left of it are an
-    # approximation, held to rtol.
+    # BETA a / (1 + BETA a). What is left of it is followed as any other
+    # life's is, held to rtol.
     age = 60.0
     second = BETA * age / (1.0 + BETA * age)
     t = erlang_pair()
@@ -123,7 +129,7 @@ def test_a_unit_down_at_the_start_is_in_its_repair():
     assert rbd.mean_time_to_first_failure(state=down) == 0.0
 
 
-# -- phases that approximate -------------------------------------------------
+# -- lives and repairs with no phases of their own ---------------------------
 
 CASES = {
     "weibull": lambda: pair(W([100.0, 2.0]), W([10.0, 2.0])),
@@ -171,8 +177,8 @@ def test_one_crew_for_two_units_against_seeded_simulations():
 
 
 def test_a_tighter_accuracy_moves_the_value_less(monkeypatch):
-    # The Erlang pair with its lives taken as any other life's, as
-    # mixtures of Erlangs on a grid, against its own chain by hand.
+    # The Erlang pair with its lives taken as any other life's, against
+    # its own chain by hand.
     own = _phase_type.exact
     monkeypatch.setattr(
         _phase_type,
@@ -186,7 +192,7 @@ def test_a_tighter_accuracy_moves_the_value_less(monkeypatch):
     reference = 1.0 - np.array([(start @ expm(t * x)).sum() for x in TIMES])
     mean = start @ np.linalg.solve(-t, np.ones(8))
     errors, mean_errors = [], []
-    for rtol in (1e-2, 1e-3, 1e-4):
+    for rtol in (1e-2, 1e-3, 1e-4, 1e-5):
         value = failing(rbd, rtol=rtol)
         errors.append(np.max(np.abs(value - reference) / reference))
         assert errors[-1] <= rtol
@@ -194,46 +200,55 @@ def test_a_tighter_accuracy_moves_the_value_less(monkeypatch):
             abs(rbd.mean_time_to_first_failure(rtol=rtol) - mean)
         )
         assert mean_errors[-1] <= rtol * mean
-    assert errors[2] < errors[0]
-    assert mean_errors[2] < mean_errors[0]
+    assert errors[-1] <= errors[0]
+    assert mean_errors[-1] <= mean_errors[0]
 
 
-def grids_taken(monkeypatch):
-    """The grids the chains are built on from here on, as they are."""
+def levels_taken(monkeypatch):
+    """The levels that lives are followed at from here on, as they are, each
+    with the last time it is followed to."""
     taken = []
-    built = _first_failure._Factored
+    at = _first_failure._Factored.at
 
-    def counted(rbd, states, grid):
-        taken.append(grid)
-        return built(rbd, states, grid)
+    def counted(self, level, last=math.inf):
+        taken.append((level, last))
+        return at(self, level, last)
 
-    monkeypatch.setattr(_first_failure, "_Factored", counted)
+    monkeypatch.setattr(_first_failure._Factored, "at", counted)
     return taken
 
 
 def test_the_levels_stop_at_the_accuracy_asked_for(monkeypatch):
     rbd = pair(W([100.0, 2.0]), E([0.1]))
-    taken = grids_taken(monkeypatch)
+    taken = levels_taken(monkeypatch)
     rbd.first_failure_sf(100.0, rtol=1e-2)
-    loose = [grid.level for grid in taken]
+    loose = [level for level, _ in taken]
     taken.clear()
-    rbd.first_failure_sf(100.0, rtol=1e-4)
-    tight = [grid.level for grid in taken]
-    assert _phase_type.FEWEST <= len(loose) < len(tight)
+    rbd.first_failure_sf(100.0, rtol=1e-6)
+    tight = [level for level, _ in taken]
+    assert 2 <= len(loose) < len(tight)
     for levels in (loose, tight):
-        assert levels == list(_phase_type.LEVELS[: len(levels)])
+        assert levels == list(_any_lives.LEVELS[: len(levels)])
 
 
 def test_a_value_is_the_one_asked_alone(monkeypatch):
-    # Times near each other share their chains; one far shorter has its
-    # own, on a finer grid and followed no further than to it.
+    # One chain gives the values at every time.
     rbd = pair(W([100.0, 1.5]), E([0.2]))
-    taken = grids_taken(monkeypatch)
+    taken = levels_taken(monkeypatch)
     times = [5.0, 100.0, 150.0]
     together = rbd.first_failure_sf(times)
-    late, early = sorted({grid[1:3] for grid in taken}, reverse=True)
-    assert 5.0 < late[0] <= 100.0 and late[1] == 150.0
-    assert early[0] <= 5.0 == early[1]
+    assert {last for _, last in taken} == {math.inf}
+    alone = [rbd.first_failure_sf([time])[0] for time in times]
+    assert together == pytest.approx(alone, rel=1e-12)
+    # But where a unit wears faster while the other is down, as its age is
+    # then no clock's: times far apart have a chain each, sized for them.
+    rbd = pair(
+        W([100.0, 1.5]), E([0.2]), dependencies=[Cascade("b", ["a"], 3.0)]
+    )
+    taken.clear()
+    together = rbd.first_failure_sf(times)
+    assert {last for _, last in taken} >= {math.inf}
+    assert 5.0 <= min(last for _, last in taken) <= 10.0
     alone = [rbd.first_failure_sf([time])[0] for time in times]
     assert together == pytest.approx(alone, rel=1e-12)
 
@@ -456,27 +471,29 @@ def test_units_that_may_be_dead_on_arrival_are_refused():
 
 
 def test_a_small_diagram_takes_few_states():
-    rbd = pair(W([100.0, 2.0]), E([0.1]))
+    rbd = pair(W([100.0, 2.0]), W([10.0, 2.0]))
+    factored = _first_failure._Factored(rbd, {})
     sizes = [
-        _first_failure._Absorbing(
-            rbd, {}, None, _phase_type.Grid(level, last=150.0)
-        ).generator.shape[0]
-        for level in (4, 8, 16, 32)
+        chain.size
+        for level in _any_lives.LEVELS
+        for chain in factored.at(level).chains
     ]
-    # Each unit's life takes a number of phases about in proportion to the
-    # level, so the pair's states grow about as its square.
+    assert len(sizes) == len(_any_lives.LEVELS)
     assert sizes == sorted(sizes)
-    assert sizes[0] < 1_000
-    assert sizes[3] < 40_000
-    assert sizes[3] / sizes[2] < 5.0
+    assert sizes[-1] < 1_000
 
 
 def test_a_chain_too_large_is_refused_with_what_to_use_instead():
-    unit = {"reliability": W([100.0, 2.0]), "repairability": W([10.0, 2.0])}
-    names = "abcd"
+    names = "abcdef"
     rbd = RepairableRBD(
         [("s", n) for n in names] + [(n, "t") for n in names],
-        {n: unit for n in names},
+        {
+            n: {
+                "reliability": W([100.0 + 10.0 * k, 2.0]),
+                "repairability": W([10.0, 2.0]),
+            }
+            for k, n in enumerate(names)
+        },
     )
     for call in (
         lambda: rbd.first_failure_sf(10.0),
@@ -533,50 +550,35 @@ def test_the_route_says_the_phases_are_numerical():
     assert series.analysis_routes()["first_failure_sf"].may_refuse == ""
 
 
-# -- the phases themselves ----------------------------------------------------
+# -- the times themselves -----------------------------------------------------
 
 
 def test_exponential_and_erlang_times_have_their_own_phases():
-    grid = _phase_type.Grid(4)
-    assert _phase_type.phases(E([0.2]), grid) == _phase_type.Phases(
-        (0.2,), (1.0,)
-    )
-    assert _phase_type.phases(E([0.2]), grid, age=3.0).exact
-    erlang = _phase_type.phases(G([3, 0.5]), grid)
-    assert erlang.exact
+    assert _phase_type.exact(E([0.2])) == _phase_type.Phases((0.2,), (1.0,))
+    erlang = _phase_type.exact(G([3, 0.5]))
     assert erlang.rates == (0.5,) * 3 and erlang.ends == (0.0, 0.0, 1.0)
-    assert not _phase_type.phases(G([2.5, 0.5]), grid).exact
+    assert _phase_type.exact(G([2.5, 0.5])) is None
 
 
-@pytest.mark.parametrize("life", [True, False])
 @pytest.mark.parametrize(
     "model", [W([100.0, 2.0]), LN([math.log(50.0), 0.8]), G([2.5, 0.05])]
 )
-def test_the_phases_of_a_time_converge_to_it(model, life):
-    # The phases' own distribution: the chain of one time, by hand.
-    def survival(level, times):
-        time = _phase_type.phases(model, _phase_type.Grid(level), life=life)
-        count = len(time.rates)
-        q = np.zeros((count, count))
-        for k, (rate, ends) in enumerate(zip(time.rates, time.ends)):
-            q[k, k] = -rate if k + 1 < count else -rate * ends
-            if k + 1 < count:
-                q[k, k + 1] = rate * (1.0 - ends)
-        start = np.zeros(count)
-        start[0] = 1.0
-        # Its mean is the time's own, however coarse the grid.
-        mean = start @ np.linalg.solve(-q, np.ones(count))
-        assert mean == pytest.approx(float(model.mean()), rel=1e-6)
-        return np.array([(start @ expm(q * t)).sum() for t in times])
-
-    scale = _phase_type.scale(model)
-    times = scale * np.array([0.5, 1.0, 2.0])
+def test_the_exponentials_of_a_time_converge_to_it(model):
+    mean = float(model.mean())
+    times = mean * np.array([0.5, 1.0, 2.0])
     exact = np.asarray(model.sf(times))
-    errors = [
-        np.max(np.abs(survival(level, times) - exact)) for level in (8, 16, 32)
-    ]
-    assert errors[0] > errors[1] > errors[2]
-    assert errors[2] < 0.02
+    errors = []
+    for level in _any_lives.LEVELS:
+        terms = _exponentials.exponentials(
+            _exponentials.time_of(model), level.tol, 1e-9, *level[2:]
+        )
+        left = terms.shares @ np.exp(-np.outer(terms.rates, times))
+        assert np.abs(left.imag).max() < 1e-12
+        errors.append(np.abs(left.real - exact).max())
+        assert errors[-1] < 2.0 * level.tol
+        mean_there = (terms.shares / terms.rates).sum()
+        assert mean_there == pytest.approx(mean, rel=2.0 * level.tol)
+    assert errors == sorted(errors, reverse=True)
 
 
 @pytest.mark.parametrize(
@@ -584,10 +586,8 @@ def test_the_phases_of_a_time_converge_to_it(model, life):
     [(1.0, 3.0420e-4, 1.6e-7), (5.0, 5.6463e-3, 2.6e-6)],
 )
 def test_a_voted_system_is_given_at_any_short_time(time, reference, error):
-    # Three wearing units, two needed, in series with the vote's own. Its
-    # chain is small enough at 2 and at 10, and so it is between: at 1 and
-    # at 5 it was refused, as their grids were sized for ages far shorter
-    # than asked (``_phase_type.BAND``). The references are simulations
+    # Three wearing units, two needed, in series with the vote's own, which
+    # was once refused at 1 and at 5. The references are simulations
     # written apart from the package (24 million histories each, of the
     # units alone, with the vote's own exact), and their standard errors.
     lives = {"a": 60.0, "b": 70.0, "c": 80.0, "v": 90.0}

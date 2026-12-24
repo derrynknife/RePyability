@@ -68,7 +68,7 @@ class AnalysisRoute:
         ``RepairableRBD``: ``"series"`` (a product of the components'
         survival functions), ``"chain"`` (the Markov chain of exponential
         components) or ``"phases"`` (the chain with the other lives and
-        repairs followed as phases, which takes the longest). "" where
+        repairs followed over time, which takes the longest). "" where
         there is one way.
     """
 

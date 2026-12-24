@@ -4,7 +4,7 @@
 The probability that the system runs to ``t`` without a failure, and the
 mean time until the first one, differ from a non-repairable diagram's: a
 component can fail and be repaired while its partner in a redundant pair
-keeps the system up. Two exact routes cover what they can:
+keeps the system up. Three routes cover what they can, the first two exact:
 
 - **Series structures** (every component a cut set of one). No repair
   can happen before the first system failure, since the first failure of
@@ -22,7 +22,15 @@ keeps the system up. Two exact routes cover what they can:
   one linear solve over the states where the system is up. A component
   repaired in no time can take the system down for an instant alone, which
   is a failure of it and no state of the chain: the chain ends at such a
-  failure too (``_failures_mended``).
+  failure too (``_failures_mended``). An Erlang's life or repair (a gamma of
+  a whole shape) is so many exponential ones in a row, and in the chain too.
+- **Any other lives and repairs**, in the same chain, how far each life and
+  repair under way has gone followed over time (``_any_lives``): closer and
+  closer, until two levels in a row agree to ``rtol``.
+
+The last two take each redundant part of the structure on its own
+(``_factors``): the first failure of independent parts in series is the
+first of theirs.
 
 A sub-system (a nested ``RepairableRBD``) with nothing coupling it to
 the rest (no repair crews or call-out of its own or around it, no
@@ -39,9 +47,9 @@ are taken as one (``_modules``). What fails the system alone is up until
 the first failure, and so is all that it needs, so neither ties anything
 (``_felt``).
 
-Everything else (a life or repair that is not exponential in a redundant
-structure, scheduled maintenance, tests, standby groups, common-cause
-groups, a coupled sub-system) is simulated on request:
+Everything else (scheduled maintenance, tests, a redundant unit that may be
+dead on arrival, a common-cause or standby group whose units are not
+exponential, a coupled sub-system) is simulated on request:
 ``method="simulate"`` reads each history's first failure off
 ``simulate_timelines``.
 
@@ -958,13 +966,13 @@ _ROUTES = {
     "1e-13), and the mean time to absorption from one linear solve.",
     AS_PHASES: "The Markov chain of the components' states (with the "
     "repair crews' queue), the states the system is down in made "
-    "absorbing, each life and repair that is not exponential followed as "
-    "phases (a mixture of Erlangs on a grid of ages; an Erlang's own, "
-    "exactly), each series factor of the structure on its own: the grid "
-    "is made finer, and the values extrapolated, until they agree to rtol "
-    "(1e-3, by default, of each probability of failing or of not, the "
-    "lesser), and refused when the values are asked for if they do not "
-    "within the chain's size, which depends on the times.",
+    "absorbing, each series factor of the structure on its own. How far "
+    "each life and repair that is not exponential has gone is followed "
+    "over time: by its own distribution from the start, and then as "
+    "phases (a sum of a few exponentials; an Erlang's own, exactly). They "
+    "are followed closer and closer until two levels in a row agree to "
+    "rtol (1e-3, by default, of each probability of failing or of not, "
+    "the lesser), and refused when the values are asked for if none do.",
 }
 
 
@@ -974,10 +982,10 @@ _MAY_REFUSE = {
     "fastest rate, and is refused when they are too many (or the chain too "
     "large) for the times asked.",
     AS_PHASES: "the values are refused (NotSettled, a NotImplementedError) "
-    "when they do not settle to rtol within the chain's size and the "
-    "steps it can take, which grow with the times asked: a looser rtol "
-    "takes them, method='simulate' estimates them, and "
-    "first_failure_bounds brackets them.",
+    "when no two levels agree to rtol within the states that they may be "
+    "followed over, which grow with each level: a looser rtol takes them, "
+    "method='simulate' estimates them, and first_failure_bounds brackets "
+    "them.",
 }
 
 

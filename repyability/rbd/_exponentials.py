@@ -23,10 +23,11 @@ They are found in three steps (``exponentials``).
   a vector of beginning and one of ending: ``start exp(S x) ends`` is the
   density of the time's end. The pieces are halved until the model's
   distribution function is a polynomial on each, to within the tolerance;
-  one starts where the model says that function may jump or bend, so a
-  fixed time is one piece. As what begins at 0 passes them all, no piece
-  is longer than one after it: a sharp end must arrive sharp. The model's
-  distribution function is all that is asked of it, never its density.
+  one starts where the model says that function may jump or bend, and the
+  ages before it are at least so many pieces: a fixed time is that many. As
+  what begins at 0 passes them all, no piece is longer than one after it: a
+  sharp end must arrive sharp. The model's distribution function is all that
+  is asked of it, never its density.
 - **The few directions that matter.** Of the matrix's space, the directions
   are kept that what has begun comes to and that its end, or what is left
   of it, depends on (balanced truncation; B. C. Moore, *Principal component
@@ -45,7 +46,10 @@ They are found in three steps (``exponentials``).
 
 What a chain works out are integrals of these against what else happens,
 which come out far closer than the tolerance: a polynomial of degree ``p``
-on each piece gives them to the order ``2 p + 1`` in its length.
+on each piece gives them to the order ``2 p + 1`` in its length. So a fixed
+time, whose end no exponentials follow, needs few pieces: with one, a chance
+of two failures within a repair is right from several repairs on, and with
+three to 1e-4 of itself at any time.
 
 Where only the ages up to a ``last`` matter, the terms are those of a time
 that is the model's own up to it and passes on slower and slower after,
@@ -194,15 +198,27 @@ def gauss() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def _pieces(
-    over: Callable, breaks, end: float, tol: float, least: float, count: int
+    over: Callable,
+    breaks,
+    end: float,
+    tol: float,
+    least: float,
+    count: int,
+    parts: int,
 ) -> np.ndarray:
     """The edges of the pieces of ages up to ``end`` on each of which the
     chance ``over`` of having ended is a polynomial of degree ``count``, to
-    within ``tol``, none (but by a break) shorter than ``least``."""
+    within ``tol``, none (but by a break) shorter than ``least``, and so many
+    ``parts`` at least of the ages before a break."""
     points = np.append(0.0, radau(count)[0])
     between = (np.arange(2 * count) + 0.5) / (2 * count)
     through = lagrange(points, between)
-    cuts = np.unique([0.0, *(b for b in breaks if 0.0 < b < end), end])
+    cuts = [0.0]
+    for b in np.unique([b for b in breaks if 0.0 < b <= end]):
+        more = math.ceil(parts * (1.0 - cuts[-1] / b))
+        cuts += np.linspace(cuts[-1], b, more + 1)[1:].tolist()
+    if cuts[-1] < end:
+        cuts.append(end)
     todo, done = list(zip(cuts[:-1], cuts[1:])), []
     while todo:
         a, b = todo.pop()
@@ -218,8 +234,8 @@ def _pieces(
     edges, shortest = [end], math.inf
     for a, b in sorted(done, reverse=True):
         shortest = min(shortest, b - a)
-        parts = max(math.ceil((b - a) / shortest * (1.0 - 1e-9)), 1)
-        edges += np.linspace(b, a, parts + 1)[1:].tolist()
+        more = max(math.ceil((b - a) / shortest * (1.0 - 1e-9)), 1)
+        edges += np.linspace(b, a, more + 1)[1:].tolist()
     return np.array(edges[::-1])
 
 
@@ -282,6 +298,11 @@ def _reduced(start, matrix, ends, tol: float) -> Exponentials:
     again = _AGAIN * tol
     passing = into @ matrix.T @ out + again * np.outer(begun, over)
     values, vectors = linalg.eig(passing.T / (1.0 - again))
+    if values.real.max() >= 0.0:
+        raise Unaffordable(
+            "The shortest of a component's lives (or repairs) are too short "
+            "beside its longest to follow both"
+        )
     shares = (begun @ vectors) * linalg.solve(vectors, going)
     return Exponentials(-values, shares / shares.sum())
 
@@ -315,11 +336,17 @@ def _slowed(time: Time, last: float) -> Tuple[Callable, List[float], float]:
 
 
 def exponentials(
-    time: Time, tol: float, least: float, count: int, last: float = math.inf
+    time: Time,
+    tol: float,
+    least: float,
+    count: int,
+    parts: int,
+    last: float = math.inf,
 ) -> Exponentials:
     """The exponentials of a ``time``, as close as ``tol`` (see the module's
     notes), told apart down to an age of ``least``, on pieces of ``count``
-    points each; those of its ages up to ``last`` where only these matter."""
+    points each, so many ``parts`` at least of the ages before a jump; those
+    of its ages up to ``last`` where only these matter."""
     if time.rate:
         return Exponentials(np.array([time.rate + 0j]), np.ones(1, complex))
     whole, over, breaks = 1.0 - time.never, time.over, list(time.breaks)
@@ -340,7 +367,7 @@ def exponentials(
         end *= 1.25
     if breaks and over(np.array([max(breaks)]))[0] >= 1.0 - 1e-2 * tol:
         end = min(end, max(breaks))
-    edges = _pieces(over, breaks, end, 0.1 * tol, least, count)
+    edges = _pieces(over, breaks, end, 0.1 * tol, least, count, parts)
     if len(edges) * count > MAX_POINTS:
         raise Unaffordable(
             "A life or a repair of its components takes "

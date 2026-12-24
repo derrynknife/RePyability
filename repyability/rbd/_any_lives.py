@@ -69,11 +69,14 @@ MOST_PLACES = 20_000
 MOST_STATES = 60_000
 #: The most steps taken.
 _STEPS = 5_000
-#: The points of a step.
+#: The points of a step, and where in it how far off it is is looked at.
 _POINTS = 4
+_WITHIN = np.array([0.0, 0.25, 0.6, 0.9])
 #: The least step, always taken: at the start as a share of the shortest
-#: typical run, and later on of the time gone.
-_FIRST, _NEXT = 1e-15, 1e-12
+#: typical run (and of the level's step, so that no two levels take the same
+#: ones: they would agree in an error of theirs), and later on of the time
+#: gone.
+_FIRST, _NEXT = 1e-13, 1e-12
 #: The most rounds that a step's equations are solved in, how close to, and
 #: how far off they may be left where rounding allows no closer (as shares
 #: of the chances).
@@ -91,20 +94,21 @@ Kind = Tuple[int, int]
 
 class Level(NamedTuple):
     """How closely runs are followed: the exponentials to within ``tol``,
-    written on pieces of so many ``points``, and each ``step`` to within
-    that share of every state's chance."""
+    written on pieces of so many ``points``, so many ``parts`` before a jump,
+    and each ``step`` to within that share of every place's chance."""
 
     tol: float
     step: float
     points: int
+    parts: int
 
 
 #: The levels the values are worked out at, one after another.
 LEVELS = (
-    Level(1e-3, 1e-2, 6),
-    Level(1e-4, 3e-3, 7),
-    Level(1e-5, 1e-3, 8),
-    Level(1e-6, 3e-4, 9),
+    Level(1e-3, 1e-2, 6, 1),
+    Level(1e-4, 3e-3, 7, 2),
+    Level(1e-5, 1e-3, 8, 3),
+    Level(1e-6, 3e-4, 9, 4),
 )
 
 
@@ -508,8 +512,9 @@ class AnyLives:
                     exponentials(
                         time,
                         self.level.tol,
-                        1e-3 * self.level.tol * self.short,
+                        self.level.tol * self.short,
                         self.level.points,
+                        self.level.parts,
                         by,
                     )
                 )
@@ -729,7 +734,7 @@ class AnyLives:
 
     def _begin(self) -> None:
         self.now, self.failed, self.over = 0.0, 0.0, self.at_start == 0.0
-        self.long = _FIRST * self.short
+        self.long = self.least = _FIRST * self.level.step * self.short
         self.steps: List[_Step] = []
         self.chance = np.zeros(self.size, dtype=complex)
         for place, chance in self.places.starts.items():
@@ -756,7 +761,8 @@ class AnyLives:
         points, weights, against = gauss()
         if self.stops and self.now == self.stops[0]:
             self.stops.pop(0)
-            known = self._known_at(np.array([np.nextafter(self.now, -1.0)]))
+            before = max(np.nextafter(self.now, -1.0), 0.0)
+            known = self._known_at(np.array([before]))
             if self.now == 0.0:
                 known[0], known[1] = 0.0, 1.0
             after = self._known_at(np.array([self.now]))
@@ -767,7 +773,7 @@ class AnyLives:
                 ending[:, i] += (after - known)[:, i] * share
                 self._take(*self._stepped(0.0, ending))
                 known[:, i] = after[:, i]
-        least = max(_FIRST * self.short, _NEXT * self.now)
+        least = max(self.least, _NEXT * self.now)
         while True:
             long, end = self.long, self.now + self.long
             stop = self.stops[0] if self.stops else math.inf
@@ -778,7 +784,7 @@ class AnyLives:
             )
             known = self._known_at(at)
             chances, failed = self._stepped(long, known)
-            off = self._off(chances, failed, known[1, :, :1])
+            off = self._off(chances, long, known[1, :, :1])
             room = self.level.step / max(off, 1e-300)
             if off <= self.level.step or long <= least:
                 break
@@ -921,25 +927,29 @@ class AnyLives:
             raise Unaffordable("The equations of its states do not settle")
         return balanced(solved)
 
-    def _off(self, chances, failed, left: np.ndarray) -> float:
-        """How far off the start of a step is, as the most of any state's
-        chance (those of a place taken together) or the system's failure,
-        but for what the equations are not solved to."""
-        begins = radau(_POINTS)[3]
-        now, there, ends = (
-            np.real(np.add.reduceat(y * self.mass, self.first))
-            for y in (self.chance, begins @ chances, chances[-1])
+    def _off(self, chances, long: float, left: np.ndarray) -> float:
+        """How far off a step is, as the most of any place's chance at the
+        time, but for what the equations are not solved to. A step is off
+        where it begins, in each state by itself: what is off fades as fast
+        as that state is left, so that what cancels out in a place where the
+        step begins may not do so within it."""
+        points, _, _, begins = radau(_POINTS)
+        states = np.vstack([self.chance, chances])
+        jump = (begins @ chances - self.chance) * self.mass
+        fading = np.exp(-long * np.multiply.outer(_WITHIN, self.decay))
+        off = np.abs(np.add.reduceat(fading * jump, self.first, axis=1))
+        through = lagrange(np.append(0.0, points), _WITHIN)
+        there = np.abs(
+            np.add.reduceat(through.T @ states * self.mass, self.first, axis=1)
         )
-        size = np.maximum(np.abs(now), np.abs(ends))
+        size = there.max(axis=0)
         going = self._going(self.knows, left)[:, 0]
         live = size * going[self.group] > _FAINT
         whole = np.maximum.reduceat(size, self.starts)[self.group]
-        off = np.abs(there - now) - _CLOSE * whole
-        off = np.maximum(off[live], 0.0) / size[live]
-        if failed[-1] > _FAINT:
-            jump = abs(float(begins @ failed) - self.failed)
-            off = np.append(off, jump / failed[-1])
-        return float(off.max(initial=0.0))
+        off = np.maximum(off - _CLOSE * whole, 0.0)[:, live]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            share = off / there[:, live]
+        return float(np.where(off > 0.0, share, 0.0).max(initial=0.0))
 
     # -- the answers
 
