@@ -229,6 +229,27 @@ class Chain:
         }
 
 
+def as_events(chain: Chain, name: Hashable, time: float) -> float:
+    """How many events, all alike and at random, would make a total as
+    uncertain as that of ``name``, which only the ``gains`` add to, over a
+    ``time``: its mean squared over its variance. (Of outages of a minute and
+    one in a thousand of a week, next to none, however many there are.)
+
+    From each state, the mean and the mean square of what is still to come
+    are followed back from the end together."""
+    n = len(chain.states)
+    rates = chain.rates[:n, :n]
+    gains = chain.rates[:n, n + chain.names[name]]
+    back = np.zeros((2 * n + 1, 2 * n + 1))
+    back[:n, :n] = back[n:-1, n:-1] = rates
+    back[:n, n:-1] = np.diag(2 * gains)
+    back[n:-1, -1] = gains
+    come = exponential(back, time)[:, -1]
+    square, mean = chain.start[:n] @ come[:n], chain.start[:n] @ come[n:-1]
+    apart = square - mean**2
+    return mean**2 / apart if apart > 0 else math.inf
+
+
 def _with_time(chain: Chain) -> Chain:
     """``chain`` counting the time in each state too."""
     n, m = len(chain.states), len(chain.names)

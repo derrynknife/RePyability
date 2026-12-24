@@ -1356,7 +1356,7 @@ def on_many_stops(life: Life, stops, unplanned: float, begin: int, end: int):
     # Of those put in so long before a day begins, the oldest first.
     fails = np.diff(life.failed(np.stack([ages, ages + 1])), axis=0)[0][::-1]
     lasts = life.lasts(ages)[::-1]
-    early = float(life.failed(0.5))
+    still = float(life.lasts(0.5))
     put_in = np.zeros(2 * (oldest + end))
     # (In as many places, as a rule may keep parts' dates as far apart.)
     put_in[oldest + 1 : 2 * oldest : 2] = 2 / oldest / lasts[oldest + 1 :: 2]
@@ -1365,8 +1365,9 @@ def on_many_stops(life: Life, stops, unplanned: float, begin: int, end: int):
         # Those in place as the day begins, its stops over.
         here = put_in[2 * day : 2 * (day + oldest)]
         failed = float(here @ fails)
-        # (One put in may fail in what is left of the day.)
-        failed += failed * early
+        # (One put in may fail in what is left of the day, and the next, so
+        # that as many are left in place as failed.)
+        failed /= still
         put_in[2 * (day + oldest)] = failed
         cost = unplanned * failed
         due = [

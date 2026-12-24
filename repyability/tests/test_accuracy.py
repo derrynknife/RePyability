@@ -8,8 +8,9 @@ import pytest
 
 from repyability.tests.accuracy import coverage, digits, load, standard
 from repyability.tests.accuracy.__main__ import shown, table, unchecked
-from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.chain import Chain, as_events
 from repyability.tests.accuracy.repairable import SHAPES
+from repyability.tests.accuracy.single_parts import Life, on_many_stops
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
 # The whole check, or none of it, and said so.
@@ -135,3 +136,29 @@ def test_a_kink_has_no_slope():
         assert np.isnan(slopes[name, "preventive.interval"])
         assert np.isfinite(slopes[name, "reliability.failure_rate"])
         assert slopes[name, "preventive.duration.failure_rate"] < 0
+
+
+@pytest.mark.parametrize("mended", [1.0, 100.0])
+def test_as_many_events_as_say_how_uncertain_a_total_is(mended):
+    # Outages at random, each of an exponential length: the time down over
+    # its variance is as of half as many all alike. (0.1 of them here.)
+    pair = Chain(
+        {"up": 1.0},
+        lambda s: [(1e-4, "down", {})] if s == "up" else [(mended, "up", {})],
+        lambda s: {"down time": 1.0} if s == "down" else {},
+    )
+    assert as_events(pair, "down time", 1000.0) == pytest.approx(
+        0.05, rel=1e-3
+    )
+
+
+def test_no_part_is_lost_in_a_long_run_over_many_stops():
+    # A part that fails is replaced, however often: what a rule costs a day
+    # over 81 cycles of the stops is what it costs over one.
+    life = Life(((0.4, "weibull", 75.0, 1.0), (0.6, "weibull", 570.0, 1.4)))
+    stops = [(7, 209.999, 4.0), (11, 180.999, 0.8), (13, 160.999, 0.6)]
+    one, many = (
+        on_many_stops(life, stops, 57.0, 5000, 5000 + cycles * 1001)
+        for cycles in (1, 81)
+    )
+    assert many == pytest.approx(one, rel=1e-9)
