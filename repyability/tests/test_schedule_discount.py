@@ -677,6 +677,26 @@ def test_a_cost_that_jumps_is_right_in_every_window(each_year):
         assert abs(got[0].sum() - right.sum()) <= out + 1e-12
 
 
+def test_a_cost_whose_rate_changes_at_a_known_time_is_right_to_its_digits():
+    """Costs that start to accrue at a time, at 1 a unit of time: worth
+    ``(exp(-r c) - exp(-r T)) / r`` at 0. Told of the time, pieces end there,
+    and none is off however roughly it is asked for."""
+    from repyability.rbd._common import _discounted_accrual
+
+    rate, end = 0.18, np.array([30.0])
+    for start in np.random.default_rng(7).uniform(0.0, 30.0, 40):
+        (got,), out = _discounted_accrual(
+            lambda t: np.maximum(t - start, 0.0)[None, :],
+            end,
+            rate,
+            1e-3,
+            bends=np.array([start]),
+        )
+        right = (math.exp(-rate * start) - math.exp(-rate * 30.0)) / rate
+        assert got[0] == pytest.approx(right, rel=1e-11)
+        assert out <= 1e-9 * right
+
+
 def test_a_part_with_no_cost_has_no_present_value(pump):
     months = failures_by_period(
         ring(), pump, "month", age=5200.0, discount=0.07

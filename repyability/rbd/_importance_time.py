@@ -184,7 +184,7 @@ def _independent(rbd, curves: dict, x, working, broken) -> Tuple[dict, dict]:
 
 def _at(rbd, spec, times, working, broken, states, state) -> dict:
     """The measure of every node at each of ``times``, as arrays."""
-    from . import _ccf_groups, _curves
+    from . import _ccf_groups, _curves, _windows
 
     if rbd._crews_couple():
         if spec.name in _HELD:
@@ -196,6 +196,7 @@ def _at(rbd, spec, times, working, broken, states, state) -> dict:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working, broken, "p", states
         )
+        times = _windows.at_instants([grouped], times)
         p, q = _independent(rbd, grouped.curves, times, working, broken)
         values = _grouped(
             rbd, spec, grouped.system.groups, p, q, times, None, forced
@@ -205,6 +206,7 @@ def _at(rbd, spec, times, working, broken, states, state) -> dict:
             for node, value in values.items()
         }
     curves = _curves._availability_curves(rbd, horizon, forced, state=states)
+    times = _windows.at_instants(curves.values(), times)
     p, q = _independent(rbd, curves, times, working, broken)
     return {
         node: np.asarray(value, dtype=float)

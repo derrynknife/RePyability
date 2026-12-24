@@ -47,10 +47,10 @@ from repyability.rbd._common import _constant_rate
 from repyability.rbd._covariate_schedule import scheduled
 from repyability.rbd._markov_chain import names
 from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd._point_availability import chain_due
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import ExpectedNPV, PlanVsActual
 from repyability.utils import checks
+from repyability.utils.vectors import just_before
 from repyability.value.value_schedule import ValueSchedule
 
 #: What to do about a component whose log does not give its state.
@@ -656,34 +656,11 @@ def _to_the_end(rbd, now, horizon, strict: bool) -> Tuple[float, float]:
     return now, horizon
 
 
-def _shift(rbd, ends: np.ndarray, start_state) -> np.ndarray:
-    """How far to move a plan's ``ends`` where its dates are worked out from
-    another time than its start. A date is then another number, by its last
-    digits, and one that falls at an end can come to either side of it. It is
-    to be on the side that it is on in the plan itself, from ``start_state``:
-    not in what the end ends, as what falls at an end is not, or in it where
-    the plan has it so (every 0.7, the third date is just before 2.1)."""
-    near = 1e-14 * ends
-    side = np.full(len(ends), -1.0)
-    for node, schedule in (*rbd._preventive.items(), *rbd._inspection.items()):
-        start, every = _start_of(start_state, node), schedule.interval
-        if math.isinf(every):
-            continue  # it is replaced at a calendar's own times
-        by_age = getattr(schedule, "policy", None) == "age"
-        done = start.age if by_age else start.since_scheduled or 0.0
-        first = (schedule.offset or every) - done
-        n = np.maximum(np.round((ends - first) / every), 0.0)
-        before = ends - chain_due(first, every, n)
-        side[(before > 0.0) & (before <= near)] = 1.0
-    return side * near
-
-
 def the_rest(
     rbd,
     now: float,
     ends: np.ndarray,
     states: dict,
-    start_state,
     money,
     valued: dict,
     begun: Optional[Dict[tuple, float]] = None,
@@ -692,10 +669,9 @@ def the_rest(
     components' ``states`` then, what it buys at the start being bought:
     ``expected_npv``'s result on its own clock, from ``now``, and its cash
     flows by the periods ``ends`` on the plan's clock, each stream grown to
-    ``now`` and discounted back to the start (when the components were in
-    ``start_state``). ``valued`` holds the terms ``expected_npv`` values it
-    on (its ``value_rate`` on the plan's clock), and ``begun`` what the work
-    that begins ``now`` costs."""
+    ``now`` and discounted back to the start. ``valued`` holds the terms
+    ``expected_npv`` values it on (its ``value_rate`` on the plan's clock),
+    and ``begun`` what the work that begins ``now`` costs."""
     periods = ends - now
     with rbd._sharing_curves():
         rest = _without_acquisition(
@@ -708,7 +684,10 @@ def the_rest(
                 broken_nodes=None,
                 state=states,
                 begun=begun,
-                shift=_shift(rbd, ends, start_state),
+                # A date is another number on the rest's own clock, by the last
+                # digits it has on the plan's. What falls at an end is to be
+                # outside it all the same.
+                shift=just_before(ends) - ends,
             )
         )
     rows = []
@@ -805,7 +784,6 @@ def plan_vs_actual(
             now,
             ends[so_far:],
             states,
-            start_state,
             money,
             valued,
             _begun(rbd, logs, skip),

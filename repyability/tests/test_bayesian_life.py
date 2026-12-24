@@ -20,10 +20,12 @@ import surpyval as surv
 from surpyval.bayes import BayesianParametric
 
 from repyability import (
+    DegradingNode,
     NonRepairable,
     NonRepairableRBD,
     PosteriorPredictive,
     RepairableRBD,
+    StandbyModel,
 )
 from repyability.rbd import routes
 from repyability.rbd._sampling import lives_left, stream_sampler
@@ -412,6 +414,32 @@ def test_one_point_with_extras_is_the_plain_model(extras):
         assert a.mission_availability(500.0) == pytest.approx(
             b.mission_availability(500.0), rel=1e-9
         )
+
+
+def test_dead_on_arrival_by_the_draw_and_then_its_spare():
+    """A unit whose rate and share dead on arrival are three draws, and what
+    takes over from it, of a constant rate: each draw's closed form."""
+    rates, dead = np.array([[1e-3, 2e-3, 4e-3], [0.1, 0.02, 0.3]])
+    weights, after = np.array([0.5, 0.3, 0.2]), 5e-3
+    fit = BayesianParametric.from_draws(
+        surv.Exponential,
+        np.c_[rates, dead],
+        ["failure_rate", "f0"],
+        weights=weights,
+    )
+    t = np.array([0.01, 1.0, 100.0, 5000.0])
+    first, second = np.exp(-np.outer(t, rates)), np.exp(-after * t)[:, None]
+    both = first + rates * (first - second) / (after - rates)
+    lasts = ((1.0 - dead) * both + dead * second) @ weights
+    spare = surv.Exponential.from_params([after])
+    for model in (
+        StandbyModel([PosteriorPredictive(fit), spare]),
+        DegradingNode([(2.0, PosteriorPredictive(fit)), (1.0, spare)]),
+    ):
+        assert model.sf(t) == pytest.approx(lasts, rel=1e-7)
+        assert model.ff(t) == pytest.approx(1.0 - lasts, rel=1e-7)
+        mean = weights @ ((1.0 - dead) / rates) + 1.0 / after
+        assert model.mean() == pytest.approx(mean, rel=1e-7)
 
 
 def test_with_extras_its_functions_are_the_fits(shares_fit):

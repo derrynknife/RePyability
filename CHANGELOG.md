@@ -896,6 +896,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A unit replaced at an age whose new units often fail at once** (a gamma
+  life of shape 0.24, say) has its values right about each age: units that
+  had failed twice soon after the age before were taken to come to theirs
+  before it. Replaced every 5,936 h in no time, the replacements expected
+  just before 2, 3 and 4 ages were 0.9855, 1.9160 and 2.8243 for 0.9627,
+  1.8971 and 2.8104, and with repairs of 3 h the chance of being down 7 h
+  after the first age was 0.0111 for 0.0098. Such a unit is followed on a
+  finer grid, which takes up to a few seconds.
 - **A unit of a guaranteed or exactly known life that no task replaces**, put
   in late after a repair of varying length (down at first, dead on arrival,
   or, for an exact life, as every unit after the first is), has the right
@@ -911,6 +919,14 @@ release between minors that only adds (0.19.1).
   the age of 783 hours for 24, and upgraded at 807 hours as the first
   replacement ends, a part was given 52.7 hours of planned downtime in 2,000
   where 43.3 is right.
+- **What falls as a window ends is outside it in any unit of time**, in the
+  exact methods as in the simulation: `expected_events`, `expected_cost`,
+  `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
+  that rounding put just before the end was counted: a unit replaced every
+  54.5 h at 100 a time cost 900 over ten intervals in hours and 1,000 in years
+  (0.22). A log's event at a period's end is likewise in the next period, and
+  a value over time asked for a rounding before a date is the one just after
+  it.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
   drawn faster: under additive hazards about 0.01 s a life where it was 0.1
@@ -1342,8 +1358,13 @@ release between minors that only adds (0.19.1).
   took its first step for the last. Two nodes in series, at 0.9 and 0.97, the
   first hard to improve (0.3) and the second easy (0.8), to a target of
   1 - 1e-8: chances of failing of 7.69e-9 and 2.31e-9 before, 9.21e-9 and
-  7.9e-10 now, at a log total cost of 7.6e6 in place of 9.1e6. The needless
-  warnings are gone, and the two share one search.
+  7.9e-10 now, at a log total cost of 7.6e6 in place of 9.1e6. For any target
+  the search goes all the way: it stopped where the cost hardly falls, up to
+  3e-4 off in a part's chance of failing, and improved a part that cannot
+  matter (one of two ways on from another part, 0.9 to 0.998; now left at
+  0.9). Where parts side by side seldom work, improving fewer of them by more
+  can cost less, and is tried. The needless warnings are gone (18 of 40 drawn
+  searches gave one), and the two share one search.
 - The redundancy searches no longer depend on the unit the money is counted
   in. `allocate_redundancy` (both diagram classes), the spares' lowest total
   cost and `allocate_reliability_redundancy` let a design go over a limit,
