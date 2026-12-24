@@ -23,6 +23,7 @@ from repyability.tests.accuracy.diagrams import (
     simulated,
     times_for,
 )
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.repairable import a_time
 from repyability.tests.accuracy.standard import (
     Answer,
@@ -239,6 +240,7 @@ def importances(rng):
 
 
 @drawn(HOW)
+@drawn_again
 def causes_of_failure(rng):
     """Which part's failing parts the network, by some times or ever."""
     system, network = a_system(rng, most=4)

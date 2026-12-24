@@ -12029,8 +12029,9 @@ class RepairableRBD(RBD):
         ``expected_failures`` (the exact counterpart of the simulated
         ``failure_criticality_index.per_system_failure``). Failures of
         several components at one instant (exact lifetimes, units dead on
-        arrival) are split among them as ``availability_rate`` splits a
-        jump.
+        arrival) are taken one at a time, in the diagram's order, as the
+        simulation takes them: of two units in parallel that fail at once,
+        the later in ``components`` fails the system.
 
         With common-cause groups, a cause that strikes several members at
         once is counted for the group, under the tuple of its members, and

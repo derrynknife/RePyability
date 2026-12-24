@@ -11,7 +11,9 @@ import math
 
 import numpy as np
 import pytest
+import scipy.stats
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import RepairableRBD
 from repyability.rbd import _curves
@@ -26,6 +28,7 @@ from repyability.tests import catalogue
 
 W = surv.Weibull.from_params
 E = surv.Exponential.from_params
+FIXED = surv.ExactEventTime.from_params
 L = surv.LogNormal.from_params
 EDGES = [("s", "c"), ("c", "t")]
 MINIMAL = {"model": "kijima1", "q": 1.0}
@@ -248,6 +251,62 @@ def test_an_exponential_unit_against_its_two_state_chain():
     up, failures = closed_forms(rate, mu, t)
     np.testing.assert_allclose(rbd.point_availability(t), up, atol=1e-6)
     np.testing.assert_allclose(rbd.expected_failures(t), failures, atol=1e-6)
+
+
+@pytest.mark.parametrize("unit", [1.0, 1e-4])
+@pytest.mark.parametrize("wait", [0.0, 500.0])
+@pytest.mark.parametrize("takes", [0.01, 0.3, 1.8, 40.0])
+def test_repairs_of_a_fixed_length_are_the_poisson_counts(takes, wait, unit):
+    # The k-th failure comes once the unit has run so long, and k - 1 repairs
+    # later: early failures, and repairs far shorter than a step of a grid
+    # (each up to 5% off once).
+    life = (
+        W([1000.0 * unit, 4.45], gamma=wait * unit)
+        if wait
+        else (W([1000.0 * unit, 4.45]))
+    )
+    rbd = single(minimal(life, FIXED([takes * unit])))
+    t = np.array([5.0, 20.0, 70.0, 300.0, 1000.0, 2000.0])
+    k = np.arange(100)[:, None]
+
+    def failed(ran, k):
+        hazard = (np.maximum(ran, 0.0) / 1000.0) ** 4.45
+        return scipy.stats.poisson.sf(k, hazard)
+
+    count = failed(t - k * takes, k).sum(axis=0)
+    # Down for as long as it has run past a failure, but less than a repair.
+    x, w = np.polynomial.legendre.leggauss(40)
+    ran = t - (k[..., None] + 0.5 * (x[:, None] + 1.0)) * takes
+    share = np.maximum(ran, 0.0) / 1000.0
+    density = scipy.stats.poisson.pmf(k[..., None], share**4.45)
+    density *= 4.45 * share**3.45 / 1000.0
+    down = 0.5 * takes * np.einsum("kqt,q->t", density, w)
+    at = (wait + t) * unit
+    assert rbd.point_unavailability(at) == pytest.approx(down, rel=1e-3, abs=0)
+    assert rbd.expected_failures(at) == pytest.approx(count, rel=2e-5, abs=0)
+
+
+@pytest.mark.parametrize("life", [W([1000.0, 3.0]), L([6.5, 0.5])])
+@pytest.mark.parametrize("takes", [0.01, 0.3, 30.0])
+def test_a_first_failure_s_repair_by_quadrature(life, takes):
+    # Early on a second failure is next to nothing, and the unit is down if
+    # its first one's repair goes on: over the repair's time, as it may be a
+    # small part of a step (2% off once).
+    repair = surv.Gamma.from_params([2.0, 2.0 / takes])
+    rbd = single(minimal(life, repair))
+    t = np.array([20.0, 60.0])
+    right = [
+        quad(
+            lambda u: float(repair.sf(u) * life.df(x - u)),
+            0.0,
+            min(x, 20.0 * takes),
+            epsabs=0.0,
+            epsrel=1e-9,
+            limit=200,
+        )[0]
+        for x in t
+    ]
+    assert rbd.point_unavailability(t) == pytest.approx(right, rel=5e-4, abs=0)
 
 
 # -- against the simulation --------------------------------------------------

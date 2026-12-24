@@ -29,6 +29,7 @@ from repyability import (
     stress_strength_over_time,
 )
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
@@ -384,6 +385,7 @@ def pairs(said, asked, system, t) -> Answer:
 
 
 @drawn(HOW)
+@drawn_again
 def causes_of_failure(rng):
     """Which part's failing fails the system: its rate at a time, and its
     share of the failures by a time and over the whole life."""

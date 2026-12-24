@@ -69,6 +69,14 @@ def test_every_result_is_checked_or_said_not_to_be():
         ("single_parts.mended_or_replaced", 310002),
         # A density with no bound, where no point of the grid is.
         ("single_parts.the_next_one", 310017),
+        # What one part's chances are off by, twenty times over.
+        ("spares.used_by_a_time", 330018),
+        # A call-out crew's fee and rate.
+        ("system_results.simulated", 330017),
+        # None can fail before it is replaced: a count of 0, to rounding.
+        ("by_age.put_in_late", 330013),
+        # A time some last digits past one that a life starts at.
+        ("fault_trees.causes_of_the_top_event", 330008),
     ],
 )
 def test_a_right_answer_that_was_wrong(name, seed):

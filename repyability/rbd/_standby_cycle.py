@@ -112,7 +112,16 @@ import heapq
 import math
 import warnings
 from functools import cached_property, partial
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -149,6 +158,9 @@ ROUGH = 1e-6
 _EARLY_RTOL = 1e-4
 _EARLY_ATOL = 1e-15
 _EARLY_GRIDS = 16
+#: The first cells of a grid from new that are read by the lives' own
+#: distribution (see ``_from_nothing``).
+FIRST_CELLS = 8
 #: Lives' guaranteed time is told apart (see ``EarlyWaves``) if it is
 #: ``LEAST_STEPS`` steps of the grid or more and a share ``FEW`` of the lives
 #: end within the ``FIRST_STEPS`` steps after it; and repairs' if it is over
@@ -438,6 +450,11 @@ class AtZero:
     def down(self, x: np.ndarray) -> np.ndarray:
         raise NotImplementedError
 
+    def read(self, x: np.ndarray, step: float, values: np.ndarray):
+        """The ``values`` of its curve on a grid of steps of ``step`` from 0,
+        at each time ``x``."""
+        return _between(x, step, values)
+
 
 class Pair(AtZero):
     """A cold standby pair new at 0, one repair at a time, and what it does
@@ -451,6 +468,17 @@ class Pair(AtZero):
         self.dead = float(_values(life, np.zeros(1), "ff")[0])
         self.units = self.dead * (1.0 + switching * self.dead)
         self.failures = self.dead * (1.0 - switching * (1.0 - self.dead))
+
+    def read(
+        self, x: np.ndarray, step: float, values: np.ndarray, wait=0.0
+    ) -> np.ndarray:
+        """``values`` on a grid from 0, or from where a new unit's guaranteed
+        time ``wait`` is over, at each time ``x`` since."""
+
+        def failed(x):
+            return _values(self.life, wait + x, "ff") - self.dead
+
+        return _from_nothing(x, step, values, failed)
 
     def waits(self, step: float, end: float) -> Tuple[float, float]:
         """The guaranteed times of its lives and its repairs that a grid of
@@ -642,14 +670,70 @@ def in_repair(
     return _grid._lattice(float(ends[0]), mass, np.clip(position, 0.0, 1.0))
 
 
+def _between(x: np.ndarray, step: float, values: np.ndarray) -> np.ndarray:
+    """The ``values`` at the points of a grid of steps of ``step`` from 0,
+    read at each time ``x`` (held past its end): on a cubic between two
+    points that never leaves the values at them (Fritsch and Butland's
+    slopes). A line is too high by a square of how fast a probability grows,
+    0.1% and more far out in the lives' tail."""
+    n = len(values) - 1
+    if n < 1:
+        return np.full(len(x), values[0])
+    at = np.clip(x / step, 0.0, n)
+    k = np.minimum(at.astype(int), n - 1)
+    part = at - k
+    before, rise, after = (
+        values[np.minimum(i + 1, n)] - values[np.maximum(i, 0)]
+        for i in (k - 1, k, k + 1)
+    )
+    # (At the grid's ends, the slope there is the step's own.)
+    before = np.where(k > 0, before, rise)
+    after = np.where(k < n - 1, after, rise)
+
+    def slope(a, b):
+        alike = a * b > 0.0
+        return np.divide(2.0 * a * b, a + b, out=np.zeros(len(a)), where=alike)
+
+    left, right = slope(before, rise), slope(rise, after)
+    bend = (1.0 - part) * (left - rise) + part * (rise - right)
+    return values[k] + part * (rise + (1.0 - part) * bend)
+
+
+def _from_nothing(
+    x: np.ndarray, step: float, values: np.ndarray, failed: Callable
+) -> np.ndarray:
+    """``_between``, but for the grid's first ``FIRST_CELLS`` cells, where
+    what starts from nothing goes as a power of the probability ``failed``
+    that a unit put in at the grid's start has failed: once where one failure
+    is enough, twice where it takes both units', with a term of one failure
+    more beside it (a lower power as it is). That is so however soon after,
+    so no grid need be as fine as the times asked for, while a line from 0 is
+    out by as much on every grid where units fail at a rate with no bound."""
+    out = _between(x, step, values)
+    soon = (x > 0.0) & (x < FIRST_CELLS * step)
+    if len(values) <= 2 * FIRST_CELLS or not np.any(soon):
+        return out
+    low, high = values[FIRST_CELLS], values[2 * FIRST_CELLS]
+    ends = failed(step * FIRST_CELLS * np.array([1.0, 2.0]))
+    if low * high > 0.0 and abs(high) > abs(low) and ends[1] > ends[0] > 0.0:
+        power = math.log(high / low) / math.log(ends[1] / ends[0])
+        share, ratio = failed(x[soon]) / ends[0], ends[1] / ends[0]
+        order, more = math.floor(power + 0.1), 0.0
+        if order >= 1:
+            more = (high / low / ratio**order - 1.0) / (ratio - 1.0)
+            power = order
+        out[soon] = low * share**power * (1.0 + more * (share - 1.0))
+    return out
+
+
 class PairCurve:
     """A cold standby pair with one repair at a time over time, from new
     (see the module's notes, and ``_point_availability`` for what a curve
     gives): on the grid ``times``, the probability that it is ``down``,
     and its expected ``failures`` and its ``units``' failures (the
-    repairs it pays for) before each point; linear between them. What the
-    ``pair`` does at 0 is apart from these (none is given for one in its
-    long-run state from 0). Past the grid's end the curve holds its
+    repairs it pays for) before each point (``_between`` them, a cubic).
+    What the ``pair`` does at 0 is apart from these (none is given for one
+    in its long-run state from 0). Past the grid's end the curve holds its
     long-run values ``long_run`` if given (it has settled there by then):
     down as often, and the counts growing at their rates. ``early``, if
     given, is the same pair on a finer grid, and the curve up to its end
@@ -667,6 +751,7 @@ class PairCurve:
         pair: Optional[AtZero] = None,
     ):
         self.times = step * np.arange(len(down))
+        self._step = step
         self.down = down
         self.failures = failures
         self.units = units
@@ -682,6 +767,12 @@ class PairCurve:
             out[inside] = value(self.early, x[inside])
         return out
 
+    def _read(self, x: np.ndarray, values: np.ndarray) -> np.ndarray:
+        """The grid's ``values`` at each time ``x``."""
+        if self.pair is None:
+            return _between(x, self._step, values)
+        return self.pair.read(x, self._step, values)
+
     @property
     def end(self) -> float:
         """The last of its grid's times."""
@@ -695,7 +786,7 @@ class PairCurve:
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """The probability of being down at each time ``x``."""
         x = np.asarray(x, dtype=float)
-        out = np.interp(x, self.times, self.down)
+        out = self._read(x, self.down)
         if self.pair is not None:
             out = out + self.pair.down(x)
         if self.long_run is not None:
@@ -709,7 +800,7 @@ class PairCurve:
         return 1.0 - self.down_at(x)
 
     def _counted(self, x: np.ndarray, name: str, rate: float):
-        out = np.interp(x, self.times, getattr(self, name))
+        out = self._read(x, getattr(self, name))
         if self.pair is not None:
             out = out + np.where(x > 0.0, getattr(self.pair, name), 0.0)
         if self.long_run is not None:
@@ -828,8 +919,11 @@ class EarlyWaves:
     from nothing with the last long over. What the ``pair`` does at 0 is
     apart, as in ``PairCurve``."""
 
-    def __init__(self, pair: Pair, starts: np.ndarray, end: float):
+    def __init__(
+        self, pair: Pair, starts: np.ndarray, end: float, wait: float = 0.0
+    ):
         self.pair, self.starts, self.end = pair, starts, end
+        self.wait = wait  # its lives' guaranteed time, if told apart
         self.levels: List[Level] = []
 
     def _sum(self, x: np.ndarray, name: str) -> np.ndarray:
@@ -839,9 +933,8 @@ class EarlyWaves:
             since, value = x - start, np.zeros(len(x))
             for level in self.levels:  # the finest last
                 here = (since > 0.0) & (since <= level.step * level.n)
-                at = level.step * np.arange(level.n + 1)
-                value[here] = np.interp(
-                    since[here], at, getattr(level, name)[i]
+                value[here] = self.pair.read(
+                    since[here], level.step, getattr(level, name)[i], self.wait
                 )
             out += value
         return out
@@ -1084,7 +1177,7 @@ def follow_early(curve: PairCurve) -> None:
     else:
         end = min(n * step, 0.25 * step * _grid._EARLY_STEPS)
     starts = np.array([i * waits[0] + j * waits[1] for i, j in keys])
-    early = EarlyWaves(pair, starts, end)
+    early = EarlyWaves(pair, starts, end, waits[0])
     if any(waits):
         early.levels.append(_level(pair, step, n, waits, keys, end))
         curve.early = early
@@ -1099,10 +1192,7 @@ def follow_early(curve: PairCurve) -> None:
         curve.early = early
         values = _said(curve, x)
         if np.all(abs(read - values) <= _EARLY_RTOL * values + _EARLY_ATOL):
-            early.levels.pop()
             break
-    if not early.levels:
-        curve.early = None
     if any(waits) and end < curve.end:
         # Past the last of them the curve is as good as it is there.
         last = starts[starts >= end - 1.5 * max(waits)]

@@ -605,16 +605,24 @@ def replacements(
 
 @functools.lru_cache(maxsize=None)
 def counted(
-    life: Life, start: float, end: float, age=0.0, every=None, unit=None
+    life: Life,
+    start: float,
+    end: float,
+    age=0.0,
+    every=None,
+    unit=None,
+    parts=1,
 ) -> np.ndarray:
     """The chance of each number of failures (rows) and of planned
     replacements (columns) from ``start`` on and before ``end``, of a part
     replaced in no time whenever it fails and at the age ``every``, and
     ``age`` old now. The times are whole numbers of ``unit``s. A chance is
-    good to a few 1e-5 of itself down to 1e-12. Any dead on arrival are
-    counted by ``with_the_dead``."""
+    good to some 1e-4 of itself down to 1e-12, or to as much closer as there
+    are ``parts`` whose counts are to be added up: one that takes ``m`` of a
+    chance is off by ``m`` times what that is. Any dead on arrival are counted
+    by ``with_the_dead``."""
     if life.dead:
-        table = counted(working(life), start, end, age, every, unit)
+        table = counted(working(life), start, end, age, every, unit, parts)
         return with_the_dead(table, life.dead, start == 0 == age)
     whole = 1 if unit is None else round(end / unit)
     each = max(1, math.ceil(128 / whole))
@@ -633,7 +641,7 @@ def counted(
                 found[at] = chance
         return found
 
-    return halved(work, each, agree=1e-4, small=1e-12)
+    return halved(work, each, agree=1e-4 / parts, small=1e-12)
 
 
 def in_a_row(life: Life, until: float) -> np.ndarray:

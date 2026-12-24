@@ -34,7 +34,6 @@ from repyability.rbd import (
     _measures,
     _near_a_guarantee,
     _quadrature,
-    _rates,
     _requirements,
     _shutdowns,
     _unplanned,
@@ -1199,6 +1198,39 @@ def _instants(rbd, curves: dict, stop: float, crew=None) -> _Instants:
     )
 
 
+def _in_turn(
+    importances: Callable[[dict, int], dict],
+    before: dict,
+    failed: dict,
+    place: dict,
+) -> dict:
+    """The system's failures at each of some times that each node brings
+    about, the nodes failing there one at a time, in the order of their
+    ``place`` in the diagram: a node's own chance of failing times its
+    importance, with those before it as they are once they have ``failed``
+    and those after it as ``before``. ``importances(down, each)`` gives the
+    nodes' for ``each`` so many states at every time in turn."""
+    out = {node: np.zeros(np.shape(q)) for node, q in before.items()}
+    failing = [n for n in before if np.any(failed[n] > before[n])]
+    if not failing:
+        return out
+    down = {
+        node: np.column_stack(
+            [
+                failed[node] if place[node] < place[one] else q
+                for one in failing
+            ]
+        ).ravel()
+        for node, q in before.items()
+    }
+    found = importances(down, len(failing))
+    for k, node in enumerate(failing):
+        own = np.broadcast_to(found[node], (len(before[node]) * len(failing),))
+        rises = failed[node] - before[node]
+        out[node] = rises * own[k :: len(failing)]  # noqa: E203
+    return out
+
+
 def _atom_groups(
     rbd,
     curves: dict,
@@ -1242,10 +1274,10 @@ def _atom_groups(
     chains, whose own jumps (``jump_times``, the tests that take a working
     member off line, #220) are planned stops too, and whose members come
     back in the same order as the other nodes (see
-    ``_ccf_chain.OverTime.staged``). With ``causes``, the failures are
-    split among the nodes failing together as ``_rates.split_jumps``
-    splits the rise in unavailability from just before to just after
-    their failures."""
+    ``_ccf_chain.OverTime.staged``). With ``causes``, each failure of
+    the system is counted for the node whose own brings it about, the nodes
+    failing together failing one at a time in the diagram's order
+    (``_in_turn``), as the simulation takes them."""
     down = [
         a.times[(a.failure > 0.0) | (a.planned > 0.0) | (a.arriving > 0.0)]
         for a in atoms.values()
@@ -1315,21 +1347,17 @@ def _atom_groups(
     first = system(before, just, crew)
     after = system(failed, just, crew)
     last = system(planned, times, once())
+    place = {node: k for k, node in enumerate(rbd.components)}
     caused = None
     if causes:
-        # Each jump's time, for each point of its path.
-        caused = _rates.split_jumps(
-            lambda down: importances(
-                down,
-                np.repeat(just, len(next(iter(down.values()))) // len(just)),
-                crew,
-            ),
+        caused = _in_turn(
+            lambda down, each: importances(down, np.repeat(just, each), crew),
             before,
             failed,
+            place,
         )
     # The units put into service, one at a time.
     arriving = np.zeros(len(times))
-    place = {node: k for k, node in enumerate(rbd.components)}
     dead = {
         node: _matched(times, a.times, a.arriving)
         for node, a in atoms.items()
