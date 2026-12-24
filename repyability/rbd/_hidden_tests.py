@@ -93,7 +93,16 @@ import math
 import weakref
 from functools import cached_property, partial
 from itertools import islice
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -110,6 +119,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from, _cdf_values
+from ._dependent_lifetimes import InTurnSurvival
 from ._from_zero import Working, _FromZero, from_zero, some_before_zero
 from ._measures import density, life_edges
 from ._model_utils import (
@@ -131,6 +141,7 @@ from ._point_availability import (
     knots,
     since_start,
 )
+from ._tabulated import Tabulated, over, tabulated_life
 from ._two_times import two_times
 
 #: A unit's chance of still working below which a cycle has ended (its
@@ -1572,6 +1583,188 @@ class _OfAge:
         return works, failures[:, -1].copy(), failures
 
 
+class _OfTests:
+    """The unit that ``_OfAge`` follows where its tests take a time that
+    varies, and so its age does: the walk's (``_walk``), on the grid's step,
+    but in the intervals ``near`` the times at which its life may start to
+    fail, or has failed by, which the tests' times spread.
+
+    By when it has been off line for ``m`` tests and in service for a life is
+    a sum of so many times, as a table (``_tabulated``), which keeps its
+    digits from the soonest it can be. So one put in at 0 that works at a test
+    with ``m`` before it has failed ``s`` after it if its life and those ``m``
+    end so soon after the test that what is left of ``s`` is longer than the
+    test takes."""
+
+    def __init__(
+        self,
+        setup: _Setup,
+        first: float,
+        begin: float,
+        lag: int,
+        age: float,
+        weight: float,
+    ):
+        self.setup, self.first, self.begin = setup, first, begin
+        self.lag, self.age, self.weight = lag, age, weight
+        self._test: Optional[Tabulated] = None
+        self._tests: Dict[int, Tabulated] = {}
+        self._sums: Dict[int, Tabulated] = {}
+        self._fails: Dict[int, Tabulated] = {}
+        #: What the chances in each of the intervals are to be taken times to
+        #: go on from the walk's before them.
+        self._share: Dict[int, float] = {}
+        self.near = np.array(sorted(self._near()), dtype=int)
+
+    def _near(self) -> set:
+        """The intervals near one of the edges of its life: from the one that
+        it may come to it in at the soonest, to the one after that in which it
+        has, however long the tests take."""
+        setup, lag, T = self.setup, self.lag, self.setup.interval
+        near: set = set()
+        # (Of many, how far their sum goes past its mean grows as its root.)
+        mean, left = setup.test.mean(), _soonest(setup)
+        past = setup.test.tail() - mean
+        for end, k in zip(
+            *_comes_to(setup, self.first, self.begin, lag, self.age)
+        ):
+            # In service so long by then, and so many tests: more as those
+            # it goes through take longer.
+            in_service = end - self.begin - (k - lag) * left
+            last = int(k)
+            while True:
+                many = last - lag
+                off = many * mean + math.sqrt(many) * past
+                by = self.begin + in_service + off
+                then = lag + math.ceil((by - self.first - lag * T) / T)
+                if then <= last:
+                    break
+                last = then
+            near.update(range(int(k), last + 2))
+        return {k for k in near if k > lag}
+
+    def _of(self, tests: int) -> Tabulated:
+        """How long so many of its tests take together."""
+        if tests not in self._tests:
+            half = tests // 2
+            self._tests[tests] = (
+                self._one
+                if tests == 1
+                else _then(self._of(tests - half), self._of(half))
+            )
+        return self._tests[tests]
+
+    @property
+    def _one(self) -> Tabulated:
+        """How long one takes."""
+        if self._test is None:
+            self._test = tabulated_life(self.setup.test.model)
+        return self._test
+
+    def _gone(self, tests: int) -> Tabulated:
+        """When its life ends, with so many tests gone through, from when it
+        was new."""
+        if tests not in self._sums:
+            if tests == 0:
+                ends = tabulated_life(self.setup.life)
+            elif tests - 1 in self._sums:
+                ends = _then(self._sums[tests - 1], self._one)
+            else:
+                ends = _then(self._gone(0), self._of(tests))
+            self._sums[tests] = ends
+        return self._sums[tests]
+
+    def _within(self, k: int) -> Tabulated:
+        """When one put in and working at the ``k``-th test fails, by its age
+        if its tests had not kept it off line, as if the next were not done:
+        a table, as it is asked for at many times."""
+        if k not in self._fails:
+            ends, one = self._gone(k - self.lag - 1), self._one
+            start = self._at_test(k)
+
+            def chances(t: np.ndarray) -> np.ndarray:
+                by = np.maximum(t, start)
+                fails, lasts, pace = over(
+                    ends, one, start, by, by, -1.0, pace=True
+                )
+                if one.now > 0.0:  # some tests take no time
+                    before, after = ends.by(start), ends.by(by)
+                    late = ends.later(start) - ends.later(by)
+                    late = np.where(before < 0.5, after - before, late)
+                    fails = fails + one.now * late
+                    pace = pace + one.now * by * ends.density(by)
+                lasts = lasts + ends.later(by)
+                return np.array([np.zeros(len(t)), fails, lasts, pace])
+
+            breaks = np.add.outer(np.append(start, ends.breaks), one.breaks)
+            breaks = np.append(start, breaks)
+            self._fails[k] = Tabulated(
+                chances,
+                breaks[breaks >= start],
+                0.0,
+                ends.times[-1] + one.times[-1],
+                float(ends.later(start)),
+                settled=ends.settled and one.settled,
+            )
+        return self._fails[k]
+
+    def _at_test(self, k: int) -> float:
+        """What its age would be at the ``k``-th test if none kept it off
+        line."""
+        test = self.first + (k - 1) * self.setup.interval
+        return float(self.age + test - self.begin)
+
+    def by(self, k: np.ndarray, x: np.ndarray, rate: bool = False):
+        """The same as ``_OfAge.by``, in the intervals ``near``."""
+        k, x = np.broadcast_arrays(k, x)
+        out = np.zeros(x.shape)
+        for one, share in self._share.items():
+            on = k == one
+            if on.any():
+                fails = self._within(one)
+                age = self.age + x[on] - self.begin
+                out[on] = share * (fails.density if rate else fails.by)(age)
+        return out
+
+    def put_into(self, works, fail, failures) -> None:
+        """Puts it into the walk's ``works``, ``fail`` and ``failures`` (see
+        ``_Cycle``), where it is near those times. What the walk has after them
+        goes on from there, so that its chances add up from test to test."""
+        setup, n = self.setup, len(works)
+        for k in self.near[self.near < n].tolist():
+            if works[k] < NEGLIGIBLE:
+                continue
+            within = self._within(k)
+            if within.ever <= 0.0:
+                continue
+            share = self._share[k] = works[k] / within.ever
+            test = self.first + (k - 1) * setup.interval
+            failures[k] = self.by(np.array(k), test + setup.grid)
+            fail[k] = failures[k, -1]
+            if k + 1 == n:
+                break
+            after = share * float(within.later(self._at_test(k + 1)))
+            on = after / works[k + 1] if works[k + 1] > 0.0 else 0.0
+            works[k + 1 :] *= on  # noqa: E203
+            fail[k + 1 :] *= on  # noqa: E203
+            failures[k + 1 :] *= on  # noqa: E203
+            if on == 0.0:
+                works[k + 1] = after
+
+
+def _then(first: Tabulated, second: Tabulated) -> Tabulated:
+    """One time and then another, as a table."""
+    return InTurnSurvival([first, second]).life
+
+
+def _soonest(setup: _Setup) -> float:
+    """The least that a test takes."""
+    if setup.test.fixed is not None:
+        return setup.test.fixed
+    takes = life_edges(setup.test.model)
+    return 0.0 if takes is None else max([0.0, *takes[:1].tolist()])
+
+
 def _comes_to(
     setup: _Setup, first: float, begin: float, lag: int, age: float
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -1582,10 +1775,7 @@ def _comes_to(
     edges, T = life_edges(setup.life), setup.interval
     left = np.empty(0) if edges is None else edges - age
     left = left[left > 0.0]
-    least = setup.test.fixed
-    if least is None:
-        takes = life_edges(setup.test.model)
-        least = 0.0 if takes is None else max([0.0, *takes[:1].tolist()])
+    least = _soonest(setup)
     # (Of the tests, those it goes through before then.)
     after = left - (first + lag * T - begin)
     tests = np.where(after > 0.0, np.ceil(after / (T - least)), 0.0)
@@ -2534,7 +2724,7 @@ class TestedCurve:
         head_rate: Callable,
         head_returning: Callable,
         head_dead: float = 0.0,
-        own: Optional[_OfAge] = None,
+        own: Optional[Union[_OfAge, _OfTests]] = None,
         own_edges=(),
     ):
         setup = unit.setup
@@ -3367,7 +3557,7 @@ class TestedUnit:
             ]
             back = 1.0 - first_restart.pending(np.arange(count + 1))
             never = setup.never * back
-        own = None
+        own: Optional[Union[_OfAge, _OfTests]] = None
         positions = (k1 + np.arange(count)) % self.per
         if self.rate is not None:
             chain = _Chain(setup, self.coverage, self.per, first_restart)
@@ -3384,12 +3574,13 @@ class TestedUnit:
             # As far as the rows go: no more of a cycle is read.
             n = count + 1
             exactly = alive is not None or back_at is not None
-            if exactly and setup.test.fixed is not None:
+            if exactly:
                 ((begin, lag),) = put_in
                 if back_at is not None:
                     begin = back_at
-                own = _OfAge(setup, first, begin, lag, age0, weight)
-                works, fail, failures = own.passed(n)
+            if exactly and setup.test.fixed is not None:
+                by_age = own = _OfAge(setup, first, begin, lag, age0, weight)
+                works, fail, failures = by_age.passed(n)
                 if first_restart is not None and lag < n:
                     failures[lag] = first_restart.failed(lag)
                     fail[lag] = failures[lag, -1]
@@ -3401,6 +3592,9 @@ class TestedUnit:
                 works, fail, failures = _walk(
                     setup, first_restart, keep=n, most=n
                 )[:3]
+            if exactly and own is None:
+                spread = own = _OfTests(setup, first, begin, lag, age0, weight)
+                spread.put_into(works, fail, failures)
             if first_restart is not None:
                 fail = _with_dead(setup, fail, first_restart)
             head_rows = failures[0]
