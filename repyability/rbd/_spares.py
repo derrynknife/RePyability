@@ -230,6 +230,7 @@ def count(model, end: float) -> np.ndarray:
             math.inf,
             math.nan,
             model.component,
+            model.node,
         )
     return _renewals.from_new(model, end)
 
@@ -538,6 +539,7 @@ def _replacements(rbd, node, long_run: bool = False):
             None if duration is None else time_of(duration),
             float(schedule.interval),
             component,
+            node,
         )
     if schedule is not None and schedule.policy == "condition":
         raise NotImplementedError(
@@ -586,7 +588,7 @@ def _replacements(rbd, node, long_run: bool = False):
         # at, and is on the grid: so one that ends just as the time counted to
         # does is outside it.
         age, lasts, kept = length, NEVER, work
-    return Replacements(lasts, work, kept, age, mean_cycle, component)
+    return Replacements(lasts, work, kept, age, mean_cycle, component, node)
 
 
 def _tested_replacements(rbd, node, simulate: str, long_run: bool) -> "Tested":

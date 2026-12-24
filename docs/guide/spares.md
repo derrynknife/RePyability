@@ -1014,7 +1014,9 @@ far shorter than a step, moves what follows it on by the steps either side of
 it, in the shares that keep its mean. The error falls as the square of the
 step, so a grid of half the step and a third of what changed on it takes most
 of the error away; the step is halved until no chance moves by more than a few
-parts in ten thousand (see [Accuracy](../accuracy.md)).
+parts in ten thousand (see [Accuracy](../accuracy.md)). Swaps of minutes counted
+over years can ask for more steps than it takes: it then warns, naming the
+component.
 
 Under block replacement, a new unit's next replacement is at its failure,
 if that comes before the next block time, and at the block time otherwise.
