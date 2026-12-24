@@ -297,7 +297,8 @@ class _Rows:
     """Parts put in at some times: the chance that the next goes in at each
     node (``moves``), what each is ``charged``, how long it lasts, and when
     it ends if it does not fail, with the chance that it is then replaced
-    as ``planned`` or is ``still`` in; and how many pieces that took."""
+    as ``planned`` or is ``still`` in; and how many pieces that took. (The
+    ``moves`` are not kept once they are followed to an end.)"""
 
     moves: Any
     charged: np.ndarray
@@ -307,6 +308,20 @@ class _Rows:
     which: np.ndarray
     still: np.ndarray
     terms: int
+
+    @classmethod
+    def joined(cls, parts: "List[_Rows]", moves) -> "_Rows":
+        """Those of ``parts`` in turn, with the ``moves`` of them all."""
+        return cls(
+            moves,
+            np.concatenate([part.charged for part in parts]),
+            np.concatenate([part.lasts for part in parts]),
+            np.concatenate([part.ends for part in parts]),
+            np.concatenate([part.planned for part in parts]),
+            np.concatenate([part.which for part in parts]),
+            np.concatenate([part.still for part in parts]),
+            sum(part.terms for part in parts),
+        )
 
 
 class _Equations:
@@ -383,7 +398,8 @@ class _Equations:
             self.side = self.side[: self.size]
             for ids in (self.before, self.at, self.after):
                 ids[-1] = ids[0]
-        self.rows = self._rows(self.put_in, self.side)
+        if repeats:
+            self.rows = self._rows(self.put_in, self.side)
 
     def _marks(self) -> Tuple[np.ndarray, np.ndarray]:
         """The times between which the cost is smooth, from 0 to the end,
@@ -500,10 +516,19 @@ class _Equations:
 
     def _rows(self, put_in, side, start: float = 0.0, far=None) -> "_Rows":
         """The equations of the parts put in at ``put_in``, or working at
-        ``start`` where that is later, some of them at a time; each followed
-        for no longer than ``far``."""
+        ``start`` where that is later; each followed for no longer than
+        ``far``."""
         from scipy import sparse
 
+        parts = [some for _, some in self._in_turn(put_in, side, start, far)]
+        if len(parts) == 1:
+            return parts[0]
+        moves = sparse.vstack([part.moves for part in parts], format="csr")
+        return _Rows.joined(parts, moves)
+
+    def _in_turn(self, put_in, side, start: float = 0.0, far=None):
+        """The same, some of them at a time: each time, where in ``put_in``
+        they are, and their equations."""
         planned, which = self.planned(put_in, side, start)
         most = np.minimum(
             planned, np.maximum(put_in, start) + (far or self.far)
@@ -512,31 +537,18 @@ class _Equations:
             most = np.minimum(most, self.end)
         pieces = np.maximum(self._piece(most) - self._piece(put_in), 0)
         group = np.cumsum(pieces + 1) // AT_ONCE
-        parts = [
-            self._some_rows(
-                put_in[a:b],
-                side[a:b],
-                planned[a:b],
-                which[a:b],
-                most[a:b],
+        for a, b in itertools.pairwise(
+            [*np.unique(group, return_index=True)[1], put_in.size]
+        ):
+            these = slice(a, b)
+            yield these, self._some_rows(
+                put_in[these],
+                side[these],
+                planned[these],
+                which[these],
+                most[these],
                 start,
             )
-            for a, b in itertools.pairwise(
-                [*np.unique(group, return_index=True)[1], put_in.size]
-            )
-        ]
-        if len(parts) == 1:
-            return parts[0]
-        return _Rows(
-            sparse.vstack([part.moves for part in parts], format="csr"),
-            np.concatenate([part.charged for part in parts]),
-            np.concatenate([part.lasts for part in parts]),
-            np.concatenate([part.ends for part in parts]),
-            np.concatenate([part.planned for part in parts]),
-            np.concatenate([part.which for part in parts]),
-            np.concatenate([part.still for part in parts]),
-            sum(part.terms for part in parts),
-        )
 
     def _some_rows(
         self, put_in, side, planned, which, stops, start
@@ -753,16 +765,32 @@ class _Equations:
 
         return sparse.identity(self.size, format="csr") - self.rows.moves
 
+    def _followed(self, often: np.ndarray) -> np.ndarray:
+        """How often a part is put in at each node, to an end, where the
+        first of all are as ``often``. A part's end is no sooner than its
+        start, so the nodes are taken in turn, some at a time, and no more
+        than theirs of the ``moves``, which may be hundreds of millions, are
+        held at once."""
+        from scipy import sparse
+        from scipy.sparse.linalg import spsolve_triangular
+
+        often, parts = often.copy(), []
+        for these, some in self._in_turn(self.put_in, self.side):
+            among = some.moves[:, these]
+            less = sparse.identity(among.shape[0], format="csr") - among
+            here = spsolve_triangular(less.T.tocsr(), often[these], lower=True)
+            often += here @ some.moves
+            often[these] = here
+            some.moves = None
+            parts.append(some)
+        self.rows = _Rows.joined(parts, None)
+        return often
+
     def to_the_end(self, age: float) -> np.ndarray:
         """What the part in now, ``age`` old, and those after it are
         charged to the end (``_charged``)."""
-        from scipy.sparse.linalg import spsolve_triangular
-
         now = self._rows(np.array([-age]), np.array([0]))
-        # How often a part is put in at each node: from the first on.
-        often = spsolve_triangular(
-            self._less().T.tocsr(), now.moves.toarray()[0], lower=True
-        )
+        often = self._followed(now.moves.toarray()[0])
         charged = self._charged((self.rows, often), (now, np.ones(1)))
         return self._put_in_new(charged) if age <= 0.0 else charged
 
@@ -770,11 +798,9 @@ class _Equations:
         """What the parts put in from ``start`` to ``end`` are charged, a unit
         of the time that they serve (``_charged``), the first of all a new one
         at 0; and when each of them is put in, and what those then cost."""
-        from scipy.sparse.linalg import spsolve_triangular
-
         new = np.zeros(self.size)
         new[self.at[0]] = 1.0
-        often = spsolve_triangular(self._less().T.tocsr(), new, lower=True)
+        often = self._followed(new)
         inside = self.put_in >= start - self.tiny
         inside &= self.put_in < end - self.tiny
         often = np.where(inside, often, 0.0)
