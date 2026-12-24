@@ -656,12 +656,13 @@ def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
     ``G(0)`` itself)."""
     from repyability.maintenance._options import REACH, _discounted_length
     from repyability.non_repairable import _works_at
+    from repyability.rbd._model_utils import reached
 
     reach = REACH / rate
     out = np.zeros(np.size(ages))
     for i, b in enumerate(np.ravel(ages)):
         alive = _works_at(part, float(b))
-        if alive > 0.0:
+        if reached(alive):  # (Fewer add nothing.)
             out[i] = alive * _discounted_length(part, float(b), reach, rate)
     return out
 
