@@ -578,7 +578,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     chain = (
         "The Markov chain of the components' states and the repair "
         "queue, followed over time from its state at 0 by "
-        "uniformization (to about 1e-13): "
+        "uniformization: "
     )
     nested = _crew_nested(rbd, frozenset())
     if kind == "window" and nested:
