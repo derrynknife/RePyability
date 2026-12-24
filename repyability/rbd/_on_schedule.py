@@ -16,11 +16,16 @@ So the units on schedule are kept out of the grid, as their maintenance is,
 until each has failed and been repaired once: what is worked out for one unit
 from when it is put in (``Own``, by ``unit_curve`` alone, with its early grids)
 is summed over all of them (``Following``), each from the times its start may
-be at (``Table.spread``). That leaves the grid the units that came after a
+be at (``Late``). That leaves the grid the units that came after a
 failure: those that fail again, and the maintenance of those that have failed
 twice, which fall at times spread over two lives. Once the maintenance times
 have spread the starts over many steps of the grid (``resolved``), it follows
 the rest of those on schedule as well as it does these.
+
+The first of them may be put in later than 0: as what is left of a down time
+at 0 is over; and, where a unit may be dead on arrival, once one that is not
+is in, as after each maintenance (``_dead_on_arrival``, which has a unit under
+no age replacement followed so too, from its first repairs).
 
 A repair may outlast the age many times over. Its survival function is then
 brought smoothly to 0 from one age to two (``parted``), and the grid has what
@@ -35,9 +40,9 @@ import numpy as np
 
 #: The least steps an age has on a grid of a unit's own curve.
 _STEPS = 64
-#: How close a ``Table`` is to what it stands for between its times, as a part
-#: of it, or (for one next to nothing) of the largest values it is made of,
-#: whose last digits it is then.
+#: How close ``Tables`` are to what they stand for between their times, as a
+#: part of it, or (for one next to nothing) of the largest values it is made
+#: of, whose last digits it is then.
 _CLOSE = 1e-5
 _LAST_DIGITS = 1e-14
 #: How much sooner than the least step of its curve what is worked out of a
@@ -46,89 +51,282 @@ _SOONEST = 1024
 #: Where what bends from each of many starts bends, summed over them: how far
 #: from where it does from their mean, in their standard deviations.
 _AROUND = np.array([-2.0, 0.0, 2.0])
+#: Two times are as one if this part of a function's end apart, or less: its
+#: integral has no digits left for its mean between them.
+_AS_ONE = 1e-7
+#: The chance of a start so soon after the first that what follows from the
+#: ones put in at 0, or as a down time then is over, is not told from none.
+_FIRST = 1e-12
 #: A grid follows what starts at a time so spread that no ``_RESOLVED`` steps
 #: of it have more than one in so many of its chance.
 _RESOLVED = 8
+#: What follows from late starts is worked out at first ever closer to where
+#: it bends, each time by so much, so many times.
+_CLOSER = 0.25 ** np.arange(1, 25)
+#: The times at once that what follows from late starts is worked out at.
+_AT_ONCE = 1024
 
 
-class Table:
-    """A function of the time since something started, from 0 to its ``end``
-    and ``last`` after it: between the times it is given at, the cubic that
-    rises or falls only as they do (PCHIP). ``pieces`` are its smooth parts,
-    one after another: the times from a jump or bend to the next, and the
-    values at them (the last from the left), and ``ends`` where they start and
-    end. ``size`` is that of the largest values it is made of, ``least`` the
-    time it may change over past where it first starts, and ``bends`` are the
-    times between which it is smooth, if not those ends."""
+def _cubic_over(c: Any, u: np.ndarray, times: int) -> np.ndarray:
+    """The cubic ``c[0] u**3 + c[1] u**2 + c[2] u + c[3]``, integrated so
+    many ``times`` from 0 (-1: its slope)."""
+    if times < 0:
+        return (3.0 * c[0] * u + 2.0 * c[1]) * u + c[2]
+    if times == 0:
+        return ((c[0] * u + c[1]) * u + c[2]) * u + c[3]
+    return (((c[0] / 4.0 * u + c[1] / 3.0) * u + c[2] / 2.0) * u + c[3]) * u
+
+
+def _no_steeper(slope: np.ndarray, rise: np.ndarray) -> np.ndarray:
+    """The ``slope`` of a cell's cubic at an end of it, where the cell itself
+    has a slope of ``rise``: of the same sign, at most three times it, with
+    which the cubic rises or falls all the way across the cell, as what it is
+    read of does."""
+    over = np.abs(slope) > 3.0 * np.abs(rise)
+    return np.where(over & (slope * rise > 0.0), 3.0 * rise, slope)
+
+
+class Tables:
+    """Functions of the time since something started, one after another, each
+    from 0 to its ``end`` and ``last`` after it.
+
+    ``which`` of them each cell is of, in order, ``left`` when it starts, and
+    ``cubic`` what the function is on it, by the time since then (see
+    ``_cubic_over``). ``bends`` are the times that each is smooth between, and
+    ``jumps`` those at which it may jump: a row of them for each."""
 
     def __init__(
         self,
-        pieces: List[Tuple[np.ndarray, np.ndarray]],
-        size: float,
-        least: float,
-        bends: Optional[np.ndarray] = None,
+        which: np.ndarray,
+        left: np.ndarray,
+        cubic: np.ndarray,
+        end: np.ndarray,
+        bends: np.ndarray,
+        jumps: np.ndarray,
     ):
-        from scipy.interpolate import PchipInterpolator, PPoly
+        self.end, self.bends, self.jumps = end, bends, jumps
+        self._left, self._cubic = left, cubic
+        #: The largest value of each, about.
+        first = np.searchsorted(which, np.arange(len(end) + 1))
+        self.size = np.maximum.reduceat(np.abs(cubic[3]), first[:-1])
+        self._first, self._final = first[:-1], first[1:] - 1
+        # Each function's cells are told apart from the others' on a length
+        # of 1 of its own.
+        self._place = which + left / end[which]
+        right = np.append(left[1:], 0.0)
+        right[self._final] = end
+        running = _cubic_over(cubic, right - left, 1)
+        running = np.append(0.0, np.cumsum(running))
+        self._before = running[:-1] - running[first[which]]
+        final = self._final
+        self.last = _cubic_over(cubic[:, final], end - left[final], 0)
+        self.total = running[first[1:]] - running[first[:-1]]
+
+    @staticmethod
+    def of(pieces: List[Tuple[np.ndarray, np.ndarray]]) -> "Tables":
+        """One function, of smooth parts one after another: the times from
+        each jump or bend to the next, and the values at them (the last from
+        the left), between which it rises or falls only as they do (PCHIP)."""
+        from scipy.interpolate import PchipInterpolator
 
         curves = [PchipInterpolator(*piece) for piece in pieces]
-        self._value = PPoly(
+        left = np.concatenate([curve.x[:-1] for curve in curves])
+        ends = np.array([[0.0, *(curve.x[-1] for curve in curves)]])
+        return Tables(
+            np.zeros(len(left), dtype=int),
+            left,
             np.concatenate([curve.c for curve in curves], axis=1),
-            np.concatenate([[0.0], *(curve.x[1:] for curve in curves)]),
+            ends[:, -1],
+            ends,
+            ends,
         )
-        self._rate = self._value.derivative()
-        self._integral = self._value.antiderivative()
-        self.ends = np.array([0.0, *(times[-1] for times, _ in pieces)])
-        self.size, self.least = size, least
-        self.bends = self.ends if bends is None else bends
-        self.end = float(self.ends[-1])
-        self.last = float(pieces[-1][1][-1])
-        self.total = float(self._integral(self.end))
 
-    def at(self, y: np.ndarray) -> np.ndarray:
-        return self._value(y)
-
-    def rate(self, y: np.ndarray) -> np.ndarray:
-        """The rate at which it changes at each time ``y``."""
-        return self._rate(y)
-
-    def integral(self, y: np.ndarray) -> np.ndarray:
-        """Its integral from 0 to each time ``y``, up to its end."""
-        return self._integral(y)
-
-    def spread(self, laws: List[Tuple[np.ndarray, np.ndarray]]) -> "Table":
-        """The sum of it from each of many starts, as one smooth function of
-        the time: from some that are, by each of ``laws``, late by one of its
-        times (in order) with that one's chance (or less that one, for a
-        chance below 0)."""
-        late, chances = np.concatenate(laws, axis=1)
-        end = self.end + float(late.max())
-        edges, bends, least = [self.bends], [self.bends], []
-        for times, chance in laws:
-            total = float(chance.sum())
-            mean = float(chance @ times) / total
-            width = np.sqrt(float(chance @ (times - mean) ** 2) / total)
-            # It changes fastest from where it first bends, and about where
-            # it does from the mean start; and, but for a time known exactly,
-            # over no less than from one of the starts to the next.
-            edges += [self.bends + times[0], self.bends + mean]
-            around = np.add.outer(self.bends + mean, width * _AROUND)
-            bends.append(around.ravel())
-            gaps = np.diff(times)
-            least.append(np.median(gaps) if len(gaps) else self.least)
-
-        def summed(y: np.ndarray) -> np.ndarray:
-            since = np.subtract.outer(y, late)
-            values = self.at(np.clip(since, 0.0, self.end))
-            return np.where(since < 0.0, 0.0, values) @ chances
-
-        size, shortest = self.size, float(min(least))
-        at = apart(np.concatenate(edges), end)
-        return Table(
-            sampled(summed, at, shortest, size),
-            size,
-            shortest,
-            np.append(np.clip(np.concatenate(bends), 0.0, end), end),
+    def read(self, k: Any, y: np.ndarray, times: int) -> np.ndarray:
+        """The ``k``-th at each time ``y``, integrated so many ``times`` from
+        0 (0 or 1; -1: the rate at which it changes)."""
+        end = self.end[k]
+        inside = np.clip(y, 0.0, end)
+        cell = np.searchsorted(self._place, k + inside / end, side="right") - 1
+        cell = np.clip(cell, self._first[k], self._final[k])
+        out = _cubic_over(
+            [c[cell] for c in self._cubic], inside - self._left[cell], times
         )
+        if times > 0:
+            past = np.maximum(y - end, 0.0)
+            return out + self._before[cell] + self.last[k] * past
+        over = y < 0.0
+        if times < 0:
+            over |= y >= end
+        return np.where(over, 0.0, out)
+
+    def alone(self) -> Any:
+        """The first, as scipy has it: nothing before 0, and its last value
+        from its end on."""
+        from scipy.interpolate import PPoly
+
+        end, none = self.end[0], np.zeros((4, 1))
+        after = np.array([[0.0], [0.0], [0.0], [self.last[0]]])
+        return PPoly(
+            np.concatenate([none, self._cubic, after], axis=1),
+            np.concatenate([[-end], self._left, [end, 2.0 * end]]),
+        )
+
+    def past(self, times: int) -> Tuple[np.ndarray, np.ndarray]:
+        """What each, integrated so many ``times`` from 0, comes to at its
+        end, and the rate at which it goes on from there."""
+        none = np.zeros(len(self.end))
+        if times < 0:
+            return none, none
+        return (self.last, none) if times == 0 else (self.total, self.last)
+
+
+class Late:
+    """What follows from starts that are late by a time that varies, as
+    ``table``, one function, has it from each. Of each of ``laws``, one after
+    another, the starts are late by a time between each of some times and the
+    next, any there as likely, with a chance for each two (or less those, for
+    chances below 0): ``(late, chances)``, some of them together.
+
+    Their sum is the mean of the function over the starts between each two
+    times, which its integral gives (but for two all but as one)."""
+
+    def __init__(self, table: Tables, laws: list):
+        self.table = table
+        value = table.alone()
+        self._of = value.antiderivative(), value, value.derivative()
+        each = [self._weighed(law) for law in laws]
+        #: Where each last changes, where it may jump (as the first starts),
+        #: and that and where it bends most, around the mean start.
+        self.end = np.array([one[0] for one in each])
+        self.jumps, self.bends, *kept = (
+            self._even([one[k] for one in each]) for k in range(1, 7)
+        )
+        self._edges, self._density, self._once, self._chance = kept
+
+    def _weighed(self, law: List[Tuple[np.ndarray, np.ndarray]]) -> tuple:
+        """What is kept of one of the laws."""
+        table = self.table
+        end = table.end[0] + max(late[-1] for late, _ in law)
+        starts, around = [[end]], []
+        edges, density, once, chance = [], [], [], []
+        for late, chances in law:
+            width = np.diff(late)
+            middle = 0.5 * (late[:-1] + late[1:])
+            total = float(chances.sum())
+            mean = float(chances @ middle) / total
+            off = (middle - mean) ** 2 + width**2 / 12.0
+            spread = np.sqrt(float(chances @ off) / total)
+            starts.append(table.bends[0] + late[0])
+            off = np.add.outer(table.bends[0] + mean, spread * _AROUND)
+            around.append(off.ravel())
+            wide = width > _AS_ONE * table.end[0]
+            each = np.zeros(len(width) + 2)
+            each[1:-1][wide] = chances[wide] / width[wide]
+            edges.append(late)
+            density.append(np.diff(each))
+            once.append(middle[~wide])
+            chance.append(chances[~wide])
+        jumps = np.minimum(np.concatenate(starts), end)
+        bends = np.clip(np.concatenate([jumps, *around]), 0.0, end)
+        kept = (np.concatenate(one) for one in (edges, density, once, chance))
+        return end, jumps, bends, *kept
+
+    @staticmethod
+    def _even(rows: List[np.ndarray]) -> np.ndarray:
+        """``rows`` as one array, with none (0) after the shorter ones."""
+        out = np.zeros((len(rows), max(len(row) for row in rows)))
+        for row, values in zip(out, rows):
+            row[: len(values)] = values
+        return out
+
+    def read(self, k: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """What follows by the ``k``-th law at each time ``y``: it, the rate
+        at which it changes, and the size of what it is the sum of."""
+        out = np.zeros((3, len(y)))
+        for start in range(0, len(y), _AT_ONCE):
+            at = slice(start, start + _AT_ONCE)
+            for late, weights, of in (
+                (self._edges, self._density, self._of[:2]),
+                (self._once, self._chance, self._of[1:]),
+            ):
+                since, weight = y[at, None] - late[k[at]], weights[k[at]]
+                value, rate = (weight * each(since) for each in of)
+                out[0, at] += value.sum(axis=1)
+                out[1, at] += rate.sum(axis=1)
+                out[2, at] += np.abs(value).sum(axis=1)
+        return out
+
+    def tables(self, least: np.ndarray) -> Tables:
+        """It, read: on cells from each time it may jump at to the next, ever
+        smaller towards them, and then halved until the cubic by a cell's ends
+        (their values and slopes) is what it is halfway, or it is as short as
+        ``least`` (of each)."""
+        end = self.end
+        # The cells' ends, by the gap (of ``k``, from ``low`` to ``high``)
+        # they are in: read a hair within it.
+        edges = np.column_stack([np.zeros(len(end)), self.jumps, end])
+        edges.sort(axis=1)
+        as_one, hair = 1e-12 * end, 1e-13 * end
+        least = np.maximum(least, as_one)
+        k, j = np.nonzero(np.diff(edges) > as_one[:, None])
+        low, high = edges[k, j], edges[k, j + 1]
+        gap = np.arange(len(k))
+        nearer = np.outer(high - low, _CLOSER)
+        there, much = np.nonzero(nearer > least[k, None])
+        nearer = nearer[there, much]
+        times = np.concatenate(
+            [low, high, low[there] + nearer, high[there] - nearer]
+        )
+        gap = np.concatenate([gap, gap, there, there])
+        order = np.lexsort((times, gap))
+        gap, times = gap[order], times[order]
+        inside = np.clip(
+            times, low[gap] + hair[k[gap]], high[gap] - hair[k[gap]]
+        )
+        v, s, _ = self.read(k[gap], inside)
+        n = np.flatnonzero(gap[1:] == gap[:-1])
+        k = k[gap[n]]
+        cells = np.array(
+            [times[n], times[n + 1], v[n], s[n], v[n + 1], s[n + 1]]
+        )
+        done: list = []
+        while len(k):
+            left, right, v0, s0, v1, s1 = cells
+            width = right - left
+            middle = left + 0.5 * width
+            v, s, size = self.read(k, middle)
+            rise = (v1 - v0) / width
+            ends = _no_steeper(s0, rise), _no_steeper(s1, rise)
+            read = 0.5 * (v0 + v1) + 0.125 * width * (ends[0] - ends[1])
+            # (A cubic is off by the fourth power of its cell: each half, kept,
+            # by a 16th. But not one of other slopes than its own.)
+            own = (ends[0] == s0) & (ends[1] == s1)
+            close = np.where(own, 16.0, 1.0) * _CLOSE * np.abs(v)
+            close += _LAST_DIGITS * (size + self.table.size[0])
+            more = np.abs(read - v) > close
+            more &= width > 2.0 * least[k]
+            first = np.array([left, middle, v0, s0, v, s])
+            second = np.array([middle, right, v, s, v1, s1])
+            done += [
+                (k[~more], first[:, ~more]),
+                (k[~more], second[:, ~more]),
+            ]
+            cells = np.concatenate([first[:, more], second[:, more]], axis=1)
+            k = np.tile(k[more], 2)
+        k = np.concatenate([which for which, _ in done])
+        cells = np.concatenate([each for _, each in done], axis=1)
+        order = np.lexsort((cells[0], k))
+        k, (left, right, v0, s0, v1, s1) = k[order], cells[:, order]
+        width = right - left
+        rise = (v1 - v0) / width
+        s0, s1 = _no_steeper(s0, rise), _no_steeper(s1, rise)
+        cubic = [
+            (s0 + s1 - 2.0 * rise) / width**2,
+            (3.0 * rise - 2.0 * s0 - s1) / width,
+            s0,
+            v0,
+        ]
+        return Tables(k, left, np.array(cubic), end, self.bends, self.jumps)
 
 
 def apart(times: np.ndarray, end: float) -> np.ndarray:
@@ -140,12 +338,15 @@ def apart(times: np.ndarray, end: float) -> np.ndarray:
 def sampled(
     function: Callable, edges: np.ndarray, least: float, size: float
 ) -> list:
-    """The pieces of the ``Table`` of ``function``, which is smooth between
+    """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
     times ever closer to them, and then at the thirds of what is between any
     two of those that the cubic does not follow it between (see ``_CLOSE``),
-    unless that is ``least`` or less."""
+    unless that is ``least`` or less, or all but the times' own rounding."""
     from scipy.interpolate import PchipInterpolator
+
+    def wide(times: np.ndarray) -> np.ndarray:
+        return np.diff(times) > np.maximum(least, 1e-14 * times[1:])
 
     pieces = []
     for start, stop in zip(edges[:-1], edges[1:]):
@@ -155,7 +356,7 @@ def sampled(
         times = np.concatenate([[start, stop], start + near, stop - near[1:]])
         times = np.unique(times)
         values = function(np.minimum(times, before))
-        cut = np.ones(len(times) - 1, dtype=bool)
+        cut = wide(times)
         while cut.any():
             at = np.flatnonzero(cut)
             thirds = np.outer(np.diff(times)[at], [1.0 / 3.0, 2.0 / 3.0])
@@ -169,7 +370,7 @@ def sampled(
             parts = 1 + 2 * cut
             far = np.abs(read - found) > close
             cut[at] = far.reshape(-1, 2).any(axis=1)
-            cut = np.repeat(cut, parts) & (np.diff(times) > least)
+            cut = np.repeat(cut, parts) & wide(times)
         pieces.append((times, values))
     return pieces
 
@@ -177,83 +378,80 @@ def sampled(
 class Following:
     """What follows from many starts, summed. Each of ``groups`` is of so
     many (``numbers``) that start at each of some ``times``, in order, each
-    worth what a ``Table`` says from then on, and nothing before."""
+    worth what one of some ``Tables`` (``which`` of them) says from then on,
+    and nothing before."""
 
-    def __init__(self, groups: List[Tuple[np.ndarray, np.ndarray, Table]]):
+    def __init__(
+        self, groups: List[Tuple[np.ndarray, np.ndarray, np.ndarray, Tables]]
+    ):
         self.groups = groups
 
-    def _summed(
-        self, x: np.ndarray, value: Callable, past: Callable, side="right"
-    ) -> np.ndarray:
-        """The sum of ``value(table, y)``, ``y`` the time since each start up
-        to each ``x`` (before it, for a ``side`` of ``"left"``) that is not
-        past its end by then, and, of each that is, what ``past(table)`` says
-        it comes to at its end and the rate it goes on at from there."""
+    def _summed(self, x: np.ndarray, times: int, side="right") -> np.ndarray:
+        """The sum over the starts up to each ``x`` (before it, for a ``side``
+        of ``"left"``) of what follows from each by then, integrated so many
+        ``times`` (see ``Tables.read``)."""
         order = np.argsort(x, kind="stable")
         ordered = x[order]
         out = np.zeros(len(x))
-        for times, numbers, table in self.groups:
-            ends = times + table.end
-            first, last = np.searchsorted(ordered, [times[0], ends[-1]])
-            at = ordered[first:last]
-            begun = np.searchsorted(times, at, side=side)
-            over = np.searchsorted(ends, at, side="right")
+        for starts, numbers, which, tables in self.groups:
+            ends = starts + tables.end[which]
+            begun = np.searchsorted(starts, ordered, side=side)
+            over = np.searchsorted(
+                np.maximum.accumulate(ends), ordered, side="right"
+            )
             over = np.minimum(over, begun)
             for later in range(int((begun - over).max(initial=0))):
                 on = np.flatnonzero(over + later < begun)
                 start = over[on] + later
-                y = np.minimum(at[on] - times[start], table.end)
-                out[first + on] += numbers[start] * value(table, y)
-            # Those past their ends: how many, and the sum of their ends.
-            level, rate = past(table)
-            count = np.append(0.0, np.cumsum(numbers))
-            moment = np.append(0.0, np.cumsum(numbers * ends))
-            level, moment = level * count - rate * moment, rate * count
-            out[first:last] += level[over] + moment[over] * at
-            out[last:] += level[-1] + moment[-1] * ordered[last:]
+                y = ordered[on] - starts[start]
+                out[on] += numbers[start] * tables.read(which[start], y, times)
+            # Those past their ends: what they come to there, and since.
+            level, rate = (
+                numbers * each[which] for each in tables.past(times)
+            )
+            level = np.append(0.0, np.cumsum(level - rate * ends))
+            out += (
+                level[over] + np.append(0.0, np.cumsum(rate))[over] * ordered
+            )
         summed = np.empty(len(x))
         summed[order] = out
         return summed
 
     def at(self, x: np.ndarray) -> np.ndarray:
         """The sum at each time ``x``, of the starts up to it."""
-        return self._summed(x, Table.at, lambda table: (table.last, 0.0))
+        return self._summed(x, 0)
 
     def before(self, x: np.ndarray) -> np.ndarray:
         """The sum at each time ``x``, of the starts before it."""
-        return self._summed(
-            x, Table.at, lambda table: (table.last, 0.0), side="left"
-        )
+        return self._summed(x, 0, side="left")
 
     def integral(self, x: np.ndarray) -> np.ndarray:
         """The integral of ``at`` from 0 to each ``x``."""
-        return self._summed(
-            x, Table.integral, lambda table: (table.total, table.last)
-        )
+        return self._summed(x, 1)
 
     def rate(self, x: np.ndarray) -> np.ndarray:
         """The rate at which ``at`` changes at each ``x``."""
-        return self._summed(x, Table.rate, lambda _: (0.0, 0.0))
+        return self._summed(x, -1)
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """Times in ``[start, stop]`` between which it is smooth."""
-        return self._from_each(start, stop, lambda table: table.bends)
+        return self._from_each(start, stop, lambda tables: tables.bends)
 
     def may_jump(self, start: float, stop: float) -> np.ndarray:
-        """The times in ``[start, stop]`` at which it may jump: where a
-        smooth part of what follows from a start ends."""
-        return self._from_each(start, stop, lambda table: table.ends)
+        """The times in ``[start, stop]`` at which it may jump."""
+        return self._from_each(start, stop, lambda tables: tables.jumps)
 
     def _from_each(
         self, start: float, stop: float, after: Callable
     ) -> np.ndarray:
-        """The times in ``[start, stop]`` that are one of ``after(table)``
+        """The times in ``[start, stop]`` that are one of ``after(tables)``
         after a start."""
         parts = [np.empty(0)]
-        for times, _, table in self.groups:
-            first = np.searchsorted(times, start - table.end)
+        for times, _, which, tables in self.groups:
+            first = np.searchsorted(times, start - tables.end.max())
             last = np.searchsorted(times, stop, side="right")
-            each = np.add.outer(times[first:last], after(table))
+            on = slice(first, last)
+            each = times[on, None] + after(tables)[which[on]]
             parts.append(each.ravel())
         out = np.concatenate(parts)
         return out[(out >= start) & (out <= stop)]
@@ -265,31 +463,30 @@ class Own(NamedTuple):
     the chance that it is in that repair, that it is back from it (having had
     time to fail), and that it has failed."""
 
-    repairing: Table
-    back: Table
-    failed: Table
+    repairing: Tables
+    back: Tables
+    failed: Tables
 
 
 class Counted(NamedTuple):
     """The events of the units on schedule: how many of those back from a
-    repair have started the maintenance at their age (``begun``); the
-    ``failures`` of those put in after a maintenance; and when those are
-    ``put_in``, where that is known exactly, and how many of them are dead on
-    arrival."""
+    repair have started the maintenance at their age (``begun``); and the
+    ``failures`` of those put in after 0."""
 
     begun: Following
     failures: Following
-    put_in: Tuple[np.ndarray, np.ndarray]
 
 
 class OnSchedule(NamedTuple):
     """What follows from the units on schedule (see this module): the
     ``repairs`` of the first failure of each; how many of those back from one
-    are in the maintenance at their age (``under_way``); and their events
-    (``counted``), worked out when they are first asked for."""
+    are in the maintenance at their age (``under_way``), and how many wait
+    after it for one that is not dead on arrival (``waiting``); and their
+    events (``counted``), worked out when they are first asked for."""
 
     repairs: Following
     under_way: Following
+    waiting: Following
     counted: Callable[[], Counted]
 
 
@@ -298,10 +495,9 @@ def resolved(chain: Any, step: float) -> int:
     spread the times of those after them so far that a grid of ``step``
     follows what starts then (see ``_RESOLVED``): all it has, if none do."""
     for n in range(1, chain.count + 1):
-        _, exact, late, chances = chain.sum_of(n)
+        exact, late, chances = chain.maintained(n).begins.parts()
         by = np.append(0.0, np.cumsum(chances))
-        last = np.searchsorted(late, late + _RESOLVED * step, side="right")
-        within = (by[last] - by[:-1]).max(initial=0.0)
+        within = np.max(np.interp(late + _RESOLVED * step, late, by) - by)
         if max(exact / _CLOSE, _RESOLVED * within) <= 1.0:
             return n
     return chain.count
@@ -382,21 +578,18 @@ def own(
         finest = finest.early
     least = float(finest.times[1])
 
-    def table(function: Callable, size: Callable) -> Table:
+    def table(function: Callable, size: Callable) -> Tables:
         largest = float(np.max(size(curve.times)))
         # (What has failed is known within a step too, however soon.)
         pieces = sampled(function, edges, least / _SOONEST, largest)
         if begin > 0.0:
             pieces = [(begin + times, values) for times, values in pieces]
             pieces.insert(0, (np.array([0.0, begin]), np.zeros(2)))
-        return Table(pieces, largest, least)
+        return Tables.of(pieces)
 
-    # (One dead on arrival and replaced in no time is back at once: the unit
-    # is then another, put in at the same time.)
-    at_once = float((failed(np.zeros(1)) - curve.down_at(np.zeros(1)))[0])
     return Own(
         table(curve.down_at, curve.down_at),
-        table(lambda y: failed(y) - curve.down_at(y) - at_once, failed),
+        table(lambda y: failed(y) - curve.down_at(y), failed),
         table(failed, failed),
     )
 
@@ -405,7 +598,6 @@ def on_schedule(
     chain: Any,
     follow: int,
     link: float,
-    units: float,
     first: Optional[Tuple[Callable, Any]],
     new: Tuple[Callable, Any],
     repair: Tuple[Callable, Any],
@@ -418,90 +610,131 @@ def on_schedule(
     after it.
 
     ``first`` is the life of the unit up at 0 (its CDF and quantiles; None
-    for a new one, which is then like those put in after a maintenance), and
-    ``new`` theirs; ``units`` of them are put in at once (one, but for those
-    dead on arrival and repaired in no time). ``repair`` is the time of their
+    for one put in at 0 or later, which is then like those put in after a
+    maintenance), and ``new`` theirs. ``repair`` is the time of their
     repairs, and ``step`` the grid's.
 
-    The unit put in after the ``n``-th maintenance starts as that ends. A
-    unit back from the one failure there has been since 0 comes to its age
-    ``n`` maintenance times after the ages of all those before it that
-    reached theirs: at the ``n``-th maintenance's own time less one of them,
-    and later by the time from when the one that failed was put in to when it
-    was back. That one may have been any of them (but for the first unit, if
-    it was not new, whose failure is followed by itself)."""
-    sums = [chain.sum_of(n) for n in range(follow + 2)]
-    spreads: dict = {}
+    A unit back from the one failure there has been since 0 comes to its age
+    as the units on schedule do that have had as many maintenances before
+    them, but later by the time from when the one that failed was put in to
+    when it was back. That one may have been any of them (but for the first
+    unit, if it was up at 0, whose failure is followed by itself)."""
+    from ._point_availability import _Sum
 
-    def summed(starts: list) -> Following:
-        """The sum of a ``Table`` from each of ``starts``: when it is but for
-        the first so many maintenance times, how many start then, of how many
-        times that is (and less, those of how many), and the ``Table``."""
+    def summed(starts: list, since: float = -np.inf) -> Following:
+        """The sum of a function (``Tables`` of one) from each of ``starts``
+        (but those known to be at ``since`` or before): ``(due, sums, later,
+        numbers, table)``, so many ``later`` than ``due`` by each of some
+        times, and by a time that varies as ``sums`` say, ``(_Sum, 1.0)`` for
+        its distribution, or one's less another's, ``(_Sum, -1.0)``."""
         exact: dict = {}
-        groups = []
-        for due, number, of, table in starts:
-            if due + sums[of[0]][0] > end:
+        spread: dict = {}
+        for due, sums, later, numbers, table in starts:
+            if due + sums[0][0].least > end:
                 continue
             known, laws = [], []
-            for n, sign in zip(of, [1.0, -1.0]):
-                least, atom, late, chances = sums[n]
+            soonest = np.inf
+            for times, sign in sums:
+                atom, late, chances = times.parts()
                 if atom:
-                    known.append((least, sign * atom))
-                if len(late):
-                    laws.append(np.array([least + late, sign * chances]))
-            if laws and len(of) > 1:
-                # (What one sum leaves of another is a table of its own,
-                # which keeps the digits of a small one.)
-                laws += [np.array([each]).T for each in known]
+                    known.append((times.least, sign * atom))
+                if len(chances):
+                    laws.append((times.least + late, sign * chances))
+                    # (Later on there is more, beside which it is not.)
+                    after = float(np.median(np.diff(late)))
+                    if due == 0.0:
+                        first = np.cumsum(chances) > _FIRST
+                        after = float(late[1:][first][0])
+                    soonest = min(soonest, after)
+            if laws and len(sums) > 1:
+                # (What one sum leaves of another is a function of its own,
+                # so that a small one keeps its digits.)
+                for least, atom in known:
+                    laws.append((np.full(2, least), np.array([atom])))
                 known = []
             for least, atom in known:
                 each = exact.setdefault(id(table), (table, []))[1]
-                each.append((due + least, number * atom))
+                each.append(np.array([due + (least + later), numbers * atom]))
             if laws:
-                if (id(table), of) not in spreads:
-                    spreads[id(table), of] = table.spread(laws)
-                start = np.array([due]), np.array([number])
-                groups.append((*start, spreads[id(table), of]))
+                each = spread.setdefault(id(table), (table, []))[1]
+                each.append((due + later, numbers, laws, soonest))
+        groups = []
         for table, each in exact.values():
-            times, numbers = np.array(sorted(each)).T
-            groups.append((times, numbers, table))
+            times, numbers = np.concatenate(each, axis=1)
+            order = np.argsort(times, kind="stable")
+            order = order[times[order] > since]
+            if len(order):
+                same = np.zeros(len(order), dtype=int)
+                groups.append((times[order], numbers[order], same, table))
+        for table, each in spread.values():
+            times = np.concatenate([one[0] for one in each])
+            numbers = np.concatenate([one[1] for one in each])
+            which = np.repeat(
+                np.arange(len(each)), [len(one[0]) for one in each]
+            )
+            order = np.argsort(times, kind="stable")
+            late = Late(table, [one[2] for one in each])
+            least = np.array([one[3] for one in each])
+            tables = late.tables(least)
+            groups.append((times[order], numbers[order], which[order], tables))
         return Following(groups)
 
+    def begin(span: Any, number: float, table: Tables) -> tuple:
+        """``number`` times ``table`` from when ``span`` begins."""
+        times = ((span.begins, 1.0),)
+        return span.due, times, span.later, number * span.numbers, table
+
     unit = own(*new, min(chain.age, end), repair, step, end)
-    starts, back = [], []
-    for n in range(follow + 1):
-        due, chance = chain.due(n)
-        starts.append((due, units * chance, (n + 1,)))
-        back.append((due, units * chance * (n + (first is None)), n, unit))
-    if follow < chain.count:
-        starts.pop()  # those put in from then on are the grid's
-    later, later_unit = list(starts), unit
-    if first is None:
-        starts.insert(0, (0.0, units, (0,)))
-    repairs = [(*start, unit.repairing) for start in starts]
+    # (Those put in after the last maintenance followed are the grid's.)
+    last = follow if follow < chain.count else follow + 1
+    after = [chain.put_in_after(n) for n in range(0 if first else -1, last)]
+    failures = [begin(span, span.chance, unit.failed) for span in after]
+    repairs = [begin(span, span.chance, unit.repairing) for span in after]
+    # Those back from a failure, and how many of them come to their age as the
+    # n-th on schedule does (that failure being any one's before it).
+    each = [
+        (chain.maintained(n), chain.dead_after(n)) for n in range(follow + 1)
+    ]
+    back = [
+        (span, dead, span.chance * (n + (first is None)), unit.back)
+        for n, (span, dead) in enumerate(each)
+    ]
     if first is not None and chain.first_due > 0.0:
         due = min(chain.first_due, end)
-        unit = own(*first, due, repair, step, end)
-        repairs.insert(0, (0.0, 1.0, (0,), unit.repairing))
-        for n in range(follow + 1):
-            back.append(((n + 1) * chain.age, link ** (n + 1), n, unit))
+        one = own(*first, due, repair, step, end)
+        at_0 = ((_Sum(0.0), 1.0),), np.zeros(1), np.ones(1)
+        repairs.append((0.0, *at_0, one.repairing))
+        for n, (span, dead) in enumerate(each):
+            due = (n + 1) * chain.age
+            spans = span._replace(due=due), dead and dead._replace(due=due)
+            back.append((*spans, link ** (n + 1), one.back))
+    begun, under_way, waiting = [], [], []
+    for span, dead, number, table in back:
+        start = begin(span, number, table)
+        begun.append(start)
+        under_way.append(
+            (start[0], (*start[1], (span.ends, -1.0)), *start[2:])
+        )
+        if dead is None:
+            continue
+        start = begin(dead, number, table)
+        if dead.begins is not dead.ends:
+            start = start[0], (*start[1], (dead.ends, -1.0)), *start[2:]
+        else:
+            # In a repair of a fixed time: less those from its end on.
+            over = start[0], start[1], dead.until, -start[3], table
+            waiting.append(over)
+        waiting.append(start)
 
     @functools.cache
     def counted() -> Counted:
-        known = [
-            (due + sums[n][0], number * sums[n][1])
-            for due, number, (n,) in later
-        ]
-        times, numbers = np.array(known).reshape(-1, 2).T
-        failed = later_unit.failed
         return Counted(
-            summed([(due, k, (n,), one.back) for due, k, n, one in back]),
-            summed([(*start, failed) for start in later]),
-            (times, numbers * failed.at(np.zeros(1))),
+            summed(begun), summed(failures, -np.inf if first else 0.0)
         )
 
     return OnSchedule(
         summed(repairs),
-        summed([(due, k, (n, n + 1), one.back) for due, k, n, one in back]),
+        summed(under_way),
+        summed(waiting),
         counted,
     )

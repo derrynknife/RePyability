@@ -9,13 +9,18 @@ each part (``Z_j(v)``, the state ``v`` into the ``j``-th) they are
 ordinary linear equations, each part driven by the ones before it, and
 their solution is a matrix exponential. What is put in at a known instant (the
 first unit, and those that take its place at once) is followed apart.
+
+Where a repair or a replacement takes a fixed time there is a delay for it
+too (``BySteps``): the time is taken in parts that every delay is a whole
+number of, one part after another.
 """
 
 from dataclasses import dataclass, replace
 from itertools import product
-from typing import Optional
+from typing import Optional, Tuple, Union
 
 import numpy as np
+import surpyval as surv
 from scipy.linalg import block_diag, expm
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
@@ -30,10 +35,13 @@ HOW = "the state's delay equations, solved by a matrix exponential (by_age)"
 COUNTS = ("failures", "preventive", "downtime", "planned downtime")
 
 
-def equations(time: Stages) -> tuple:
+def equations(time) -> tuple:
     """How the stages of a ``time`` lead to each other, the chance of each as
     it starts, and the rate at which it ends from each: ``(flows, begins,
-    ends)``. One that never ends has a stage that it does not leave."""
+    ends)``. One that never ends has a stage that it does not leave, and one
+    that is not made of ``Stages`` has none."""
+    if not isinstance(time, Stages):
+        return np.zeros((0, 0)), np.zeros(0), np.zeros(0)
     routes = [(share, k, rate) for share, k, rate in time.routes]
     if time.never:
         left = 1 - time.never / (1 - time.at_once)
@@ -47,14 +55,48 @@ def equations(time: Stages) -> tuple:
     return flows, begins, ends
 
 
+def lasted(time: Stages, since: float) -> np.ndarray:
+    """The chance that a time that is not over ``since`` is at each stage."""
+    flows, begins, _ = equations(time)
+    stages = expm(flows * since) @ begins
+    return stages / stages.sum()
+
+
+class Replaced:
+    """What ``ByAge`` and ``BySteps`` share: a unit of a ``life`` and a
+    ``repair``, replaced at an age (``every`` hours) in the ``time`` given
+    (None: at once). At the start it is ``age`` hours old, or ``down``: at
+    work, ``("repair", 3.0)`` or ``("task", 3.0)``, for that long."""
+
+    down: Optional[Tuple[str, float]]
+
+    @property
+    def state(self) -> Optional[NodeState]:
+        """How it is at the start (None: new)."""
+        if self.down is None:
+            return NodeState(age=self.age) if self.age else None
+        what, since = self.down
+        return NodeState(
+            alive=False, down_for=since, maintenance=what == "task"
+        )
+
+    def spec(self) -> dict:
+        spec = {
+            "reliability": self.model(),
+            "repairability": self._time(self.repair),
+            "preventive": {"policy": "age", "interval": self.every},
+        }
+        if self.time is not None:
+            spec["preventive"]["duration"] = self._time(self.time)
+        return spec
+
+
 @dataclass(frozen=True)
-class ByAge:
-    """A unit of a ``life`` and a ``repair``, replaced at the age ``at``
-    in the ``time`` given (None: at once), and ``parts`` of ``at`` old at the
-    start, counted in parts of which ``at`` has ``whole``. None fails in the
-    first ``safe`` parts of its life, whose stages come after them, but one
-    dead on arrival. One that is ``down`` at the start is in a repair that
-    has lasted that long."""
+class ByAge(Replaced):
+    """A unit replaced at the age ``at``, its times all made of stages, that
+    starts ``parts`` of ``at`` old, counted in parts of which ``at`` has
+    ``whole``, or down. None fails in the first ``safe`` parts of its life,
+    whose stages come after them, but one dead on arrival."""
 
     life: Stages
     repair: Stages
@@ -63,14 +105,11 @@ class ByAge:
     parts: int = 0
     whole: int = 1
     safe: int = 0
-    down: Optional[float] = None
+    down: Optional[Tuple[str, float]] = None
 
     @property
-    def state(self) -> Optional[NodeState]:
-        """How it is at the start (None: new)."""
-        if self.down is not None:
-            return NodeState(alive=False, down_for=self.down)
-        return NodeState(age=self.age) if self.parts else None
+    def every(self) -> float:
+        return self.at
 
     @property
     def part(self) -> float:
@@ -89,9 +128,7 @@ class ByAge:
         ``length``, and what the state is in each part at its start."""
         flows, begins, fails = equations(self.life)
         repairs, broken, mended = equations(self.repair)
-        tasks, begun, done = np.zeros((0, 0)), np.zeros(0), np.zeros(0)
-        if self.time:
-            tasks, begun, done = equations(self.time)
+        tasks, begun, done = equations(self.time)
         k, m, n = fails.size, mended.size, done.size
         busy, size = k + m + n, k + m + n + len(COUNTS)
         failures, preventive, downtime, planned = range(busy, size)
@@ -148,10 +185,13 @@ class ByAge:
                 jumps[j] += share * (kept * sent - left)
                 share *= 0.0 if n else kept
 
-        if self.down is not None:
-            # None is in at the start: one is put in as the repair ends.
-            left_in = expm(repairs * self.down) @ broken
-            jumps[0, k : k + m] = left_in / left_in.sum()
+        if self.down:
+            # None is in at the start: one is put in as the work ends.
+            what, since = self.down
+            if what == "repair":
+                jumps[0, k : k + m] = lasted(self.repair, since)
+            else:
+                jumps[0, k + m : busy] = lasted(self.time, since)
         elif self.parts:
             # The one in at the start, known to be up at its age.
             old, due = self.parts, whole - self.parts
@@ -206,15 +246,209 @@ class ByAge:
         never, dead = self.life.never, self.life.at_once
         return Life(((1.0, *kind),), self.offset, dead, never).model()
 
-    def spec(self):
-        spec = {
-            "reliability": self.model(),
-            "repairability": self.repair.model(),
-            "preventive": {"policy": "age", "interval": self.at},
-        }
-        if self.time:
-            spec["preventive"]["duration"] = self.time.model()
-        return spec
+    @staticmethod
+    def _time(time: Stages):
+        return time.model()
+
+
+#: The powers of the time that ``BySteps`` keeps in each part.
+POWERS = 17
+
+
+class _Flow:
+    """How many come by any time, at a rate that is a power series in each
+    ``part`` of the time (``rate[j]``, its powers of the share of the part
+    gone by), and so many ``exactly`` as each part begins."""
+
+    def __init__(self, parts: int, part: float):
+        self.rate, self.exactly = np.zeros((parts, POWERS)), np.zeros(parts)
+        self.part = part
+
+    def by(self, j, gone):
+        """So many in part ``j`` before the share ``gone`` of it, but for
+        those as it begins, and their mean over the share gone."""
+        n = np.arange(1, POWERS + 1)
+        powers = gone[:, None] ** n * self.rate[j] * self.part
+        return (powers / n).sum(1), (powers * gone[:, None] / n / (n + 1)).sum(
+            1
+        ) * self.part
+
+    def before(self, j, gone):
+        """So many before each time, without those at it, and the integral
+        of that up to the time."""
+        one = np.ones(len(self.rate))
+        whole, area = self.by(np.arange(len(self.rate)), one)
+        begun = np.append(0.0, np.cumsum(whole + self.exactly))
+        areas = (begun[:-1] + self.exactly) * self.part + area
+        areas = np.append(0.0, np.cumsum(areas))
+        some, area = self.by(j, gone)
+        begun = begun[j] + self.exactly[j] * (gone > 0.0)
+        return begun + some, areas[j] + begun * gone * self.part + area
+
+    def lately(self, j, gone, parts: int):
+        """So many in the last ``parts`` before each time, with those at it
+        and without those at the first of them, and how long they have been
+        there, added up."""
+        one = np.ones(len(self.rate))
+        whole, _ = self.by(np.arange(len(self.rate)), one)
+        many = self.by(j, gone)[0]
+        for row, (now, share) in enumerate(zip(j, gone)):
+            first = now - parts
+            many[row] += whole[max(first, 0) : now].sum()
+            many[row] += self.exactly[max(first + 1, 0) : now + 1].sum()
+            if first >= 0:
+                early, _ = self.by(np.array([first]), np.array([share]))
+                many[row] -= early[0]
+        since = np.maximum(j - parts, 0), np.where(j >= parts, gone, 0.0)
+        return many, self.before(j, gone)[1] - self.before(*since)[1]
+
+
+@dataclass(frozen=True)
+class BySteps(Replaced):
+    """A unit whose repair and replacement may take a fixed time: a whole
+    number of parts of ``part`` hours, as the age ``at`` that it is replaced
+    at is, and how ``old`` it is at the start (``time`` 0: at once). A stage
+    is to last a part or longer, on the mean.
+
+    What the clock ends in a part began in one before it, at a rate known as
+    a power series, and so the state's linear equations have a power series
+    for their solution: the method of steps."""
+
+    life: Stages
+    repair: Union[Stages, int]
+    at: int
+    time: Union[Stages, int] = 0
+    old: int = 0
+    down: Optional[Tuple[str, float]] = None
+    part: float = 1.0
+
+    @property
+    def every(self) -> float:
+        return self.at * self.part
+
+    @property
+    def age(self) -> float:
+        return self.old * self.part
+
+    def model(self):
+        """The surpyval model of its life."""
+        return self.life.model()
+
+    def _time(self, time):
+        if isinstance(time, Stages):
+            return time.model()
+        return surv.ExactEventTime.from_params(time * self.part)
+
+    def solved(self, parts: int):
+        """The chance of each stage in each part of the time, as a power
+        series, and what comes: ``failed``, and ``old``, at the age."""
+        dead, h = self.life.at_once, self.part
+        L, new, fails = equations(self.life)
+        R, breaks, back = equations(self.repair)
+        M, stops, done = equations(self.time)
+        new = (1.0 - dead) * new
+        k, m = len(new), len(breaks)
+        size = k + m + len(stops)
+        life, repair, task = slice(k), slice(k, k + m), slice(k + m, size)
+        own = block_diag(L, R, M)
+        own[repair, life] = np.outer(breaks, fails)
+        put = np.zeros(size)
+        put[life], put[repair] = new, dead * breaks
+        over = np.zeros(size)
+        over[repair], over[task] = back, done
+        begun = np.zeros(size)
+        begun[task] = stops
+        left = np.zeros(size)
+        left[life] = expm(L * self.at * h) @ new
+        reach = left.sum()
+        put_in, failed, old = (_Flow(parts, h) for _ in range(3))
+        # What the clock ends, and how many parts after it began.
+        ends = []
+        if not isinstance(self.repair, Stages):
+            ends.append((failed, self.repair))
+        if not isinstance(self.time, Stages):
+            ends.append((old, self.time))
+        state, first, due = np.zeros(size), np.zeros(size), -1
+        if self.down:
+            what, since = self.down
+            time = self.repair if what == "repair" else self.time
+            if isinstance(time, Stages):
+                state[repair if what == "repair" else task] = lasted(
+                    time, since
+                )
+            else:
+                back = time - round(since / h)
+                if back < parts:
+                    put_in.exactly[back] = 1.0
+        elif self.old:
+            state[life] = lasted(self.life, self.age)
+            due = self.at - self.old
+            first[life] = expm(L * due * h) @ state[life]
+        else:
+            put_in.exactly[0] = 1.0
+        series = np.zeros((parts, POWERS, size))
+        for j in range(parts):
+            if j >= self.at:
+                old.rate[j] = reach * put_in.rate[j - self.at]
+                old.exactly[j] = reach * put_in.exactly[j - self.at]
+                state = state - put_in.exactly[j - self.at] * left
+            if j == due:
+                old.exactly[j] += first.sum()
+                state = state - first
+            known = np.zeros(POWERS)
+            for flow, wait in ends:
+                if j >= wait:
+                    known += flow.rate[j - wait]
+                    put_in.exactly[j] += flow.exactly[j - wait]
+            failed.exactly[j] = dead * put_in.exactly[j]
+            state = state + put_in.exactly[j] * put + old.exactly[j] * begun
+            leave = np.outer(old.rate[j], begun - left / reach)
+            series[j, 0] = state
+            for i in range(POWERS):
+                now = series[j, i]
+                put_in.rate[j, i] = known[i] + over @ now
+                if i + 1 < POWERS:
+                    now = own @ now + put_in.rate[j, i] * put + leave[i]
+                    series[j, i + 1] = h * now / (i + 1)
+            failed.rate[j] = series[j][:, life] @ fails + dead * put_in.rate[j]
+            state = series[j].sum(axis=0)
+        return series, failed, old, slice(k, k + m), slice(k + m, size)
+
+    def values(self, times):
+        """The chance of being down at each time, and the ``COUNTS`` by
+        then (a dictionary)."""
+        times = np.asarray(times, dtype=float)
+        gone, j = np.modf(times / self.part)
+        j = j.astype(int)
+        series, failed, old, *stages = self.solved(int(j.max()) + 1)
+        n = np.arange(POWERS)
+        now = (gone[:, None] ** n)[:, :, None] * series[j]
+        # Its integral, over the parts before and what is gone of this one.
+        whole = (series / (n + 1)[:, None]).sum(axis=1)
+        area = np.cumsum(whole, axis=0) - whole
+        area = area[j] + (now * (gone[:, None] / (n + 1))[:, :, None]).sum(1)
+        q, down_for = [], []
+        for where, time, flow, what in zip(
+            stages, (self.repair, self.time), (failed, old), ("repair", "task")
+        ):
+            if isinstance(time, Stages):
+                q.append(now.sum(1)[:, where].sum(1))
+                down_for.append(area[:, where].sum(1) * self.part)
+                continue
+            chance, length = flow.lately(j, gone, time)
+            if self.down and self.down[0] == what:
+                rest = time * self.part - self.down[1]
+                chance = chance + (times < rest)
+                length = length + np.minimum(times, rest)
+            q.append(chance)
+            down_for.append(length)
+        counts = (
+            failed.before(j, gone)[0],
+            old.before(j, gone)[0],
+            down_for[0] + down_for[1],
+            down_for[1],
+        )
+        return q[0] + q[1], dict(zip(COUNTS, counts))
 
 
 def a_unit(rng) -> ByAge:
@@ -304,6 +538,13 @@ def compared(units, edges, votes, t):
                 getattr(events, field)[name],
                 counts[count],
             )
+    if len(units) == 1:  # the system's are then the unit's own
+        for field in ("failures", "downtime"):
+            yield Answer(
+                f"RepairableRBD.expected_events system_{field}",
+                getattr(events, f"system_{field}"),
+                counts[field],
+            )
 
 
 @drawn(HOW)
@@ -320,7 +561,7 @@ def put_in_late(rng):
     unit, late = replace(unit, parts=0), unit.repair.mean
     if len(unit.life.routes) > 1 or rng.random() < 0.5:
         known = rng.choice([0.0, rng.uniform(0.1, 2)])
-        unit = replace(unit, down=float(late * known))
+        unit = replace(unit, down=("repair", float(late * known)))
     else:
         dead = float(rng.uniform(0.01, 0.45))
         unit = replace(unit, life=replace(unit.life, at_once=dead))

@@ -253,7 +253,8 @@ def test_a_chain_s_integral_is_its_reading_s():
     chain = ChainDips(10.0, 0.5, maintenance.sf, knots(maintenance), 3)
     assert chain.fixed is None
     # The points of each sum's grids, and its chance to be over by each.
-    sums = [(by.points(), by.at(by.points())) for by in chain.by]
+    each = [chain.sum_of(m, 0).by for m in range(1, 5)]
+    sums = [(by.points(), by.at(by.points())) for by in each]
     n = sum(len(points) for points, _ in sums)
     for x in [11.0, 22.5, 31.7, 40.0, 60.0]:
         edges, size = [0.0, x], 0.0
@@ -264,8 +265,8 @@ def test_a_chain_s_integral_is_its_reading_s():
                 fine = due + m * chain.least + points
                 edges += list(fine[fine <= x])
                 size += weight * np.sum(np.diff(points) * over[1:])
-        want = gauss(chain.at, np.array(edges))
-        got = chain.integral(np.array([x]))[0]
+        want = gauss(chain.maintenance.at, np.array(edges))
+        got = chain.maintenance.integral(np.array([x]))[0]
         assert abs(got - want) <= 4 * n * EPS * size
     # A fixed time: each dip is the probability of its maintenance over
     # its span, n d to (n + 1) d after its due time.
@@ -276,7 +277,8 @@ def test_a_chain_s_integral_is_its_reading_s():
     for k in (1, 2, 3):
         due, weight = fixed.due(k)
         want += weight * np.clip(x - due - 2.0 * k, 0.0, 2.0)
-    np.testing.assert_allclose(fixed.integral(x), want, rtol=4 * EPS, atol=0)
+    got = fixed.maintenance.integral(x)
+    np.testing.assert_allclose(got, want, rtol=4 * EPS, atol=0)
 
 
 def test_a_short_repair_s_downtime_within_its_span():
