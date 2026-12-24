@@ -7238,8 +7238,17 @@ class NonRepairableRBD(RBD):
         x : float or array_like
             The percentage failed (10 for the B10 life, not a fraction), in
             (0, 100), or several.
-        upper_bound, state, working_nodes, broken_nodes, method : optional
-            As for ``time_to_reliability``.
+        upper_bound : float, optional
+            An upper bound for the search, as for ``time_to_reliability``.
+        state : dict[Hashable, NodeState], optional
+            The current state of some or all of the nodes: the time is then
+            from now, as for ``time_to_reliability``.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working, as for ``sf``, by default none.
+        broken_nodes : Collection[Hashable], optional
+            Nodes to treat as failed, as for ``sf``, by default none.
+        method : str, optional
+            As for ``sf``.
 
         Returns
         -------
