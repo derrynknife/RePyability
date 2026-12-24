@@ -36,6 +36,7 @@ from repyability.tests.accuracy.diagrams import (
     times_for,
 )
 from repyability.tests.accuracy.digits import mpmath
+from repyability.tests.accuracy.lives import drawn_again
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
@@ -296,6 +297,7 @@ def lives_off_records(rng):
 
 
 @drawn(HOW)
+@drawn_again
 def causes_of_the_top_event(rng):
     """Which event brings the top event about, by some times or ever."""
     system, tree = a_system(rng, 5)

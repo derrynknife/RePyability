@@ -163,7 +163,9 @@ def used_by_a_time(rng):
             parts = int(rng.integers(1, 5))
             every = until / parts
             spec["preventive"] = {"interval": every, "duration": "instant"}
-        table = counted(alive, 0.0, until, every=every, unit=until / parts)
+        table = counted(
+            alive, 0.0, until, every=every, unit=until / parts, parts=fleet
+        )
         chances = np.zeros(sum(table.shape) - 1)
         for (i, j), chance in np.ndenumerate(table):
             chances[i + j] += chance

@@ -207,6 +207,10 @@ class Alone(Part):
         return times_due(self.unit, until)
 
 
+#: What is counted as a call-out crew comes.
+CALLED_OUT = "the call-out crew comes"
+
+
 @dataclass(frozen=True)
 class Crewed(Shared):
     """Units repaired by ``crews`` repair crews (None: enough).
@@ -320,6 +324,12 @@ class Crewed(Shared):
             down=tuple(name for name in self.down if name in left),
         )
 
+    def called_out(self, state) -> bool:
+        """Whether the call-out crew is there: one more than the crews is at
+        work."""
+        busy = sum(doing == "repair" for doing, _ in state[0])
+        return self.call is not None and busy > (self.crews or 0)
+
     def _with(self, state, name, doing, stage=None):
         """The state with a unit ``doing`` something else."""
         each, waiting = state
@@ -357,7 +367,8 @@ class Crewed(Shared):
         each, waiting = self._with(state, name, "waits")
         state = each, (*waiting, name)
         if self.call == len(waiting) + 1 and busy == self.crews:
-            return self._freed(state)
+            come = Counter([CALLED_OUT])
+            return [(p, then, n + come) for p, then, n in self._freed(state)]
         return [(1.0, state, Counter())]
 
     def _begun(self, name, state):

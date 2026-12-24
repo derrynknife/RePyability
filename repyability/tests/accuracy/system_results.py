@@ -14,7 +14,7 @@ import numpy as np
 from repyability import NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import averages, exponential
-from repyability.tests.accuracy.parts import Alone, Diagram
+from repyability.tests.accuracy.parts import CALLED_OUT, Alone, Diagram
 from repyability.tests.accuracy.repairable import FAR, drawn_times
 from repyability.tests.accuracy.shared import (
     SHAPES,
@@ -1227,13 +1227,20 @@ def simulated(rng):
     def parts(state):
         flows = diagram.carried(state) if diagram.capacity else {}
         met = sum(min(a / demand, 1.0) * p for a, p in flows.items())
-        return {"delivered": met} if met else {}
+        found = {"delivered": met} if met else {}
+        if any(p.called_out(s) for p, s in zip(diagram.parts, state) if call):
+            found["called out"] = 1.0
+        return found
 
+    call = diagram.options.get("call_out")
     chain = diagram.chain(also=parts)
     at = chain.follow([*times, until], diagram.step, diagram.schedule(until))
     down = at.probability(lambda state: not diagram.working(state))[:-1]
     repairs = {n: at.count((n, "corrective"))[-1] for n in diagram.units}
     paid = math.fsum(prices[n] * repairs[n] for n in diagram.units)
+    if call:
+        paid += call["fee"] * at.count(CALLED_OUT)[-1]
+        paid += call["rate"] * at.count("called out")[-1]
     if not often(RUNS * at.count("failures")[-1]):
         yield from simulated(rng)  # draw another
         return

@@ -244,6 +244,9 @@ class ByAge(Replaced):
                 # What happens as a part begins is not before it.
                 out[row, busy:] = at(j - 1, self.part)[busy:]
         counts = dict(zip(COUNTS, out[:, busy:].T))
+        if self.safe >= self.whole and not self.life.at_once:
+            # None is in for long enough to fail (the rest is rounding).
+            counts["failures"] = np.zeros(len(times))
         return out[:, k:busy].sum(axis=1), counts
 
     def model(self):
