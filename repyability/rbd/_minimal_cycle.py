@@ -41,7 +41,7 @@ import math
 from typing import Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
-from scipy import integrate, optimize
+from scipy import integrate
 from scipy.special import gammainc, gammaincc, gammaln
 
 #: The share of the operating time the quadrature may leave out past the
@@ -126,27 +126,14 @@ def cycle(
 def _time_at(hazard: Callable[[float], float], level: float) -> float:
     """The age at which ``hazard`` reaches ``level``, or ``inf`` if it
     never does (it levels off below it)."""
-    hi = 1.0
-    with np.errstate(all="ignore"):
-        if float(hazard(hi)) < level:
-            while float(hazard(hi)) < level:
-                hi *= 2.0
-                if hi > 1e300:
-                    return math.inf
-            lo = hi / 2.0
-        else:
-            lo = hi
-            while float(hazard(lo)) >= level and lo > 1e-300:
-                lo /= 2.0
-        return float(
-            optimize.brentq(
-                lambda t: float(hazard(t)) - level,
-                lo,
-                hi,
-                xtol=1e-300,
-                rtol=1e-12,
-            )
-        )
+    from ._point_availability import _inverted
+
+    def short(t: np.ndarray) -> np.ndarray:
+        with np.errstate(all="ignore"):
+            by = [float(hazard(float(age))) for age in t]
+        return -np.nan_to_num(by, nan=np.inf, posinf=np.inf)
+
+    return float(_inverted(short, np.array([-level]))[0])
 
 
 def _integral(hazard: Callable[[float], float], n: int, age: float) -> float:

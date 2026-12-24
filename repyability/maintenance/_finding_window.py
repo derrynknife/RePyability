@@ -72,7 +72,6 @@ from repyability.utils.vectors import dot
 from ._decisions import (
     _check_protective,
     _coverage,
-    _number,
     _prices,
     _survival_at,
 )
@@ -865,18 +864,18 @@ def failure_finding_window(
     (0.0432, 4151.0)
     """
     _check_protective(protective)
-    window = _number(window, "window", strict=True)
-    age = _number(age, "age")
+    window = checks.finite(window, "window", strict=True)
+    age = checks.finite(age, "age")
     test, repair, consequence, demand = _prices(
         test_cost, repair_cost, consequence_cost, demand_rate
     )
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     if not isinstance(demands_reveal, (bool, np.bool_)):
         raise ValueError(
             f"demands_reveal must be True or False; got {demands_reveal!r}."
         )
     coverage = _coverage(coverage)
-    duration = _number(test_duration, "test_duration")
+    duration = checks.finite(test_duration, "test_duration")
     if not (checks.is_number(tolerance) and 0.0 < float(tolerance) < 1.0):
         raise ValueError(
             "tolerance must be a share, more than 0 and less than 1 "
