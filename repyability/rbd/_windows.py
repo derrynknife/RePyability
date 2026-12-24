@@ -250,7 +250,10 @@ def _point(
 def at_instants(curves, times: np.ndarray) -> np.ndarray:
     """``times`` as the values of ``curves`` there are read: just after what
     happens at the instant of each (see ``vectors.on_dates``)."""
-    stop = just_after(float(times.max())) if times.size else 0.0
+    # A curve with no jumps of its own to give gives its breaks, and with
+    # them the last time it is asked for, which is no date: so ask past what
+    # `on_dates` looks at.
+    stop = just_after(just_after(float(times.max()))) if times.size else 0.0
     jumps = [curve_jumps(c, 0.0, stop) for c in curves]
     return on_dates(times, np.concatenate([np.empty(0), *jumps]))
 

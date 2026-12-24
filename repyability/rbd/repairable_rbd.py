@@ -11911,6 +11911,10 @@ class RepairableRBD(RBD):
         system being multilinear, gives parts that add up to the jump. The
         rate at the time of a jump is the rate just after it.
 
+        At 0 it is the limit of the rate just after 0. Where there is none,
+        as a life of shape under 1 starts to fail at a rate without end, it
+        is nan, with a warning that names the components.
+
         With limited repair crews or common-cause groups the components no
         longer fail and recover independently, and the parts come from
         the crews' or the groups' Markov chains. The system's rate

@@ -2592,7 +2592,7 @@ class _Nested:
         and when it is else (but past where it is followed to): some times,
         in order, and the chance of a time between each and the next, as if
         any there were as likely. (Of each of ``_CHAIN_PARTS``, or of the
-        halves of one that are ``_UNEVEN``, two halves: the chances of theirs
+        pieces of one that is ``_UNEVEN``, two halves: the chances of theirs
         that keep its mean.)"""
         times = self.points()
         chance = np.maximum.accumulate(self.at(times))
@@ -2603,13 +2603,20 @@ class _Nested:
         while True:
             middle = 0.5 * (ends[:-1] + ends[1:])
             halfway = np.interp(middle, times, chance)
-            more = np.abs(by[:-1] + by[1:] - 2.0 * halfway)
+            uneven = np.abs(by[:-1] + by[1:] - 2.0 * halfway)
+            # (Cut at the grids' point nearest its middle: one that has none
+            # is even, as the chance is a line from each to the next.)
+            near = np.clip(np.searchsorted(times, middle), 1, len(times) - 1)
+            near -= middle - times[near - 1] < times[near] - middle
+            more = (uneven > _UNEVEN * np.diff(by)) & (
+                np.abs(times[near] - middle) < 0.5 * np.diff(ends)
+            )
             # (Of next to nothing, before the first and after the last, not.)
-            cut = 1 + np.flatnonzero((more > _UNEVEN * np.diff(by))[1:-1])
+            cut = 1 + np.flatnonzero(more[1:-1])
             if not len(cut):
                 break
-            ends = np.insert(ends, cut + 1, middle[cut])
-            by = np.insert(by, cut + 1, halfway[cut])
+            ends = np.insert(ends, cut + 1, times[near[cut]])
+            by = np.insert(by, cut + 1, chance[near[cut]])
         start, stop, width = by[:-1], by[1:], np.diff(ends)
         halfway = 0.5 * (start + stop)
         wide = width > 0.0
@@ -6079,6 +6086,12 @@ class MixedCurve:
         unit that degrades (one row per stage), weighted."""
         return self._sum(lambda curve: curve.stages_at(x))
 
+    def soon(self, t: np.ndarray) -> np.ndarray:
+        """Its parts' rates just after 0, weighted (see ``_rates.soon``)."""
+        from repyability.rbd._rates import soon
+
+        return self._sum(lambda curve: soon(curve, t, float(t.max()) * 1e40))
+
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         from repyability.rbd._rates import derivative
 
@@ -6466,6 +6479,26 @@ class SystemCurve:
 
         return _unplanned.system_failed_at(
             self.rbd, self.curves, np.asarray(x, dtype=float), set(), set()
+        )
+
+    def soon(self, t: np.ndarray) -> np.ndarray:
+        """Its nodes' rates just after 0 (see ``_rates.soon``), each times
+        its importance then."""
+        from repyability.rbd._rates import soon
+
+        from . import _windows
+
+        down = {node: c.down_at(t) for node, c in self.curves.items()}
+        importance = self.rbd._importances(
+            *_windows._filled_pair(self.rbd, down, len(t), set(), set())
+        )[0]
+        scale = float(t.max()) * 1e40
+        return sum(
+            (
+                importance[n] * soon(c, t, scale)
+                for n, c in self.curves.items()
+            ),
+            np.zeros(len(t)),
         )
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:

@@ -478,3 +478,36 @@ def test_units_some_dead_replaced_on_dates(unit):
     t = np.add.outer(np.array(dates), [0.0, 0.5, 8, 9, 24, 60]).ravel()
     for answer in compared(unit, np.append([0.5, 9.5, 10.5, 90], t), 0.5):
         assert not answer.check().missed, answer.check()
+
+
+def test_dead_on_arrival_long_before_the_last_time_asked_for():
+    """More than one in four dead on arrival, their repairs Weibull of shape
+    0.46, some very long, and no live unit failing before 9,000 h: down for as
+    many repairs as it takes, whatever later time is asked for with it. The
+    share still in repair at that one was left out of the earlier ones."""
+    dead, scale, shape = 0.2868, 26.3, 0.4565
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.LogNormal.from_params(
+                    [6.686, 0.09975], f0=dead
+                ),
+                "repairability": surv.Weibull.from_params([scale, shape]),
+            }
+        },
+    )
+    times = np.array([10.0, 160.0])
+    right = rbd.point_unavailability(times)
+    # (Off a simulation of 2,000,000 units.)
+    rng, n = np.random.default_rng(5), 2_000_000
+    down, repairs = np.zeros(n), rng.geometric(1.0 - dead, n) - 1
+    for k in range(int(repairs.max())):
+        on = np.flatnonzero(repairs > k)
+        down[on] += scale * rng.weibull(shape, len(on))
+    found = np.mean(down[:, None] > times, axis=0)
+    error = np.sqrt(found * (1.0 - found) / n)
+    assert np.all(np.abs(right - found) < 4.0 * error)
+    for last in (400.0, 1705.677, 5000.0):
+        given = rbd.point_unavailability(np.append(times, last))[:2]
+        np.testing.assert_allclose(given, right, rtol=1e-4)
