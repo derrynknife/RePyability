@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy.integrate import quad
-from scipy.special import gammainc
+from scipy.special import gammainc, gammaln
 
 from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.rbd import _curves
@@ -576,6 +576,80 @@ def test_just_after_a_guaranteed_life_with_units_dead_on_arrival():
     live = NonRepairable(lasting).failures(at).expected_failures
     found = NonRepairable(life).failures(at).expected_failures
     assert found == pytest.approx((live + 0.1) / 0.9, rel=2e-5)
+
+
+AT_AN_AGE = {
+    "preventive": {"policy": "age", "interval": 3500.0, "duration": E([0.1])}
+}
+
+
+@pytest.mark.parametrize("k", [2, 3])
+@pytest.mark.parametrize(
+    "stages, takes, age, spec",
+    [
+        (1.0, 5.0, 0.0, {}),
+        (0.6, 5.13, 0.0, {}),
+        (1.0, 0.3, 0.0, {}),
+        (1.0, 1000.0, 0.0, {}),
+        (1.0, 5.0, 1000.0, {}),
+        (1.0, 5.0, 0.0, AT_AN_AGE),
+    ],
+    ids=["even", "early", "quick", "slow", "aged", "at an age"],
+)
+def test_just_after_it_can_first_have_failed_again(
+    stages, takes, age, spec, k
+):
+    # Lives guaranteed for 1000 h, then gammas of a mean of 100 h, each
+    # repaired in as long: the k-th failure comes after so many gammas in a
+    # row, and is back a repair later. Soon after that can first be, it is
+    # next to all that is down, or fails: a grid sized by the life had 0.3 to
+    # 5 times that within its first steps. (None comes to its replacement
+    # age of 3500 h before the times asked for here.)
+    life = G([stages, stages / 100.0], gamma=1000.0)
+    since = np.array([-1.0, 0.01, 0.1, 0.5, 1.0, 3.0, 10.0, 30.0])
+    at = k * 1000.0 - age + (k - 1) * takes + since
+    j = np.arange(1, 6)
+    ran = at[:, None] - (j * 1000.0 - age) - (j - 1) * takes
+    a, rate = stages * j, stages / 100.0
+
+    def failed(y):
+        return gammainc(a, rate * np.maximum(y, 0.0))
+
+    def failing(y):
+        y = np.maximum(y, 1e-300)
+        return np.exp(a * np.log(rate * y) - rate * y - gammaln(a)) / y
+
+    def area(y):
+        y = np.maximum(y, 0.0)
+        return y * failed(y) - a / rate * gammainc(a + 1.0, rate * y)
+
+    back = ran - takes
+    rbd = one(life, FIXED(takes), **spec)
+    state = {"u": NodeState(age=age)} if age else None
+    asked = np.append(at, 4000.0) if spec else at
+    events = rbd.expected_events(asked, state=state)
+    found = {
+        "down": rbd.point_unavailability(asked, state=state),
+        "time down": events.node_downtime["u"],
+        "failures": events.node_failures["u"],
+        "failing": rbd.failure_frequency(asked, state=state),
+        "changing": -rbd.availability_rate(asked, state=state).rate,
+    }
+    right = {
+        "down": failed(ran) - failed(back),
+        "time down": area(ran) - area(back),
+        "failures": failed(ran),
+        "failing": failing(ran),
+        "changing": failing(ran) - failing(back),
+    }
+    for what, exact in right.items():
+        np.testing.assert_allclose(
+            found[what][: len(at)],
+            exact.sum(axis=1),
+            rtol=1e-4,
+            atol=1e-12,
+            err_msg=what,
+        )
 
 
 @pytest.mark.parametrize("shape, takes", [(0.5, 1.0), (0.5, 50.0), (0.7, 1.0)])

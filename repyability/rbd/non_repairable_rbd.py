@@ -1765,15 +1765,17 @@ class NonRepairableRBD(RBD):
             )
         self._require_capacity_outside_groups()
         base = self._base_node_probabilities(x, working_nodes, broken_nodes)
+        failing = self._base_node_failures(x, working_nodes, broken_nodes)
         conditions: Iterable[tuple] = (
-            self._ccf_conditions(base, working_nodes, broken_nodes)
+            self._ccf_outcomes(base, failing, working_nodes, broken_nodes)
             if self.ccf_groups
-            else [(1.0, base)]
+            else [(1.0, base, failing)]
         )
         levels, rows = [], []
-        for weight, node_probabilities in conditions:
+        for weight, node_probabilities, node_failures in conditions:
             arrays, size = self._node_arrays(node_probabilities)
-            part = self._capacity_arrays(arrays, size, own)
+            fails, _ = self._node_arrays(node_failures, failures=True)
+            part = self._capacity_arrays(arrays, size, own, fails)
             levels.append(part[0])
             rows.append(np.asarray(weight) * part[1])
         merged = _capacity.merged(np.concatenate(levels), np.vstack(rows))

@@ -1316,30 +1316,20 @@ def _long_run_points(
 
 
 def _long_run_probabilities(
-    rbd, working_nodes, broken_nodes, what: str = "This analysis"
+    rbd, working_nodes, broken_nodes
 ) -> Tuple[dict, np.ndarray]:
     """The node availabilities the long-run values are evaluated at
     (with the forced nodes held at 1 or 0), over the times of
     ``_long_run_grid``, and those times' weights; or, with limited
     repair crews, over the states of their Markov chain (see
     ``_chain_probabilities``). Each value is then a ratio of averages
-    of system quantities. With common-cause groups, the times are split
-    by every combination of their states (see ``_with_ccf_groups``,
-    which ``what`` refuses where they are too many): for the capacity
-    distribution, which takes the nodes' joint states."""
+    of system quantities."""
     if rbd._crews_couple():
         return _crews._chain_probabilities(rbd, working_nodes, broken_nodes)
-    if rbd._joint_groups:
-        _ccf_groups._require_ccf_long_run(rbd)
     times, weights = _long_run_grid(rbd)
     probabilities = rbd._probabilities_with_overrides(
         _availabilities_at(rbd, times), working_nodes, broken_nodes
     )
-    if rbd._joint_groups:
-        _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
-        probabilities, _, weights, _ = _ccf_groups._with_ccf_groups(
-            rbd, times, probabilities, None, weights, what=what
-        )
     return probabilities, weights
 
 
