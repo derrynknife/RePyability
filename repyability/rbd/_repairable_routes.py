@@ -433,8 +433,14 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     give(("first_failure_bounds", "mean_time_to_first_failure_bound"), bounds)
     # Its mean looks ahead with no end.
     unsettled = r.refusal(partial(_requirements._require_tested_settle, rbd))
-    if unsettled and bounds.route != r.REFUSED:
-        out["mean_time_to_first_failure_bound"] = r.refused(unsettled)
+    if bounds.route != r.REFUSED:
+        out["mean_time_to_first_failure_bound"] = (
+            r.refused(unsettled)
+            if unsettled
+            else dataclasses.replace(
+                bounds, may_refuse=_first_failure.mean_bound_may_refuse(rbd)
+            )
+        )
     out["expected_cost"] = (
         r.refused(unpriced)
         if unpriced

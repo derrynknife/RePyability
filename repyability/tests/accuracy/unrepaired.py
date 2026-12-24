@@ -749,7 +749,8 @@ def by_shared_cause(members, shares, p, q, how) -> Dict[frozenset, Any]:
         if shares[k - 1]
     ]
     if how == "rate":
-        whole = log_of(p, q)
+        # (Long after none is left, still a number: times a share of 0.)
+        whole = np.nan_to_num(log_of(p, q), nan=-1e300, neginf=-1e300)
         return together(
             (some, np.exp(share * whole), -np.expm1(share * whole))
             for some, share in sets

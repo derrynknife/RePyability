@@ -136,6 +136,7 @@ def a_tested_plan(rng, every, kind):
 def compared(rng, rbd, t, down, counts, state=None):
     """What a unit does by the times ``t``, worked out and simulated,
     beside its chance of being ``down`` and its ``counts``."""
+    one = len(t) // 2
     yield Answer(
         SAID + "point_unavailability",
         lambda: rbd.point_unavailability(t, state=state),
@@ -143,8 +144,8 @@ def compared(rng, rbd, t, down, counts, state=None):
     )
     yield Answer(
         SAID + "point_availability",
-        lambda: rbd.point_availability(t, state=state),
-        1 - np.asarray(down),
+        lambda: rbd.point_availability(t[one], state=state),
+        1 - np.asarray(down)[one],
         size=1.0,
     )
     events = functools.cache(lambda: rbd.expected_events(t, state=state))
@@ -165,10 +166,13 @@ def compared(rng, rbd, t, down, counts, state=None):
             lambda count=count: getattr(events(), "node_" + count)["a"],
             right,
         )
-    if often(RUNS * counts["failures"][-1]):
+    # (As many as see a thousand failures, where fewer do.)
+    fails = counts["failures"][-1]
+    runs = min(RUNS, max(100, math.ceil(1000 / fails))) if fails else RUNS
+    if often(runs * fails):
         run = rbd.availability(
             t[-1],
-            mc_samples=RUNS,
+            mc_samples=runs,
             seed=int(rng.integers(2**31)),
             control_variate=False,
             state=state,

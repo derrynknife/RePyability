@@ -5,27 +5,43 @@ result is to the right answer, for which problems, and how that is checked.
 Every release is checked against it in the same way, and so is every report
 of a wrong number.
 
+In short: give RePyability a model within [the range](#the-range), and any
+number it works out without a warning is within 0.1% of the right answer for
+that model. One that is not is a fault, and will be fixed.
+
 ## The promise
 
 For a problem in the [range](#the-range) below, a result that RePyability
 works out (its [route](guide/saving.md#what-is-exact-and-what-is-simulated) is
 *exact* or *numerical*) is **within 0.1% of the right answer**. Where it
-cannot be, RePyability tells you: it warns, or it refuses and says what to
-use instead.
+cannot be, RePyability tells you: it refuses, and says what to use instead, or
+it gives the number with a warning. A number that comes with a warning is
+outside the promise, so read the warning before you use it.
+
+The right answer is the one for the model you gave: those lives, repairs and
+costs, laid out like that. The standard says nothing about how well they
+describe your equipment. A life fitted to five failures can be wrong by half,
+and whatever is worked out from it is then as wrong, however exactly it is
+worked out.
 
 A *simulated* result is an estimate, and comes with its standard error. The
-right answer is within five of them, as long as the simulations have seen what
+right answer is nearly always within five of them (chance alone puts about one
+estimate in two million further out), as long as the simulations have seen what
 they count (the system's failures, say) at least 100 times between them. With
 fewer, the standard error is a guess too, and where they saw none it is 0: run
 more simulations, or use the methods made for
-[small probabilities](guide/simulation.md#small-failure-probabilities).
+[small probabilities](guide/simulation.md#small-failure-probabilities). A range
+that comes from drawing uncertain models (from the methods whose names end in
+`_uncertainty`) is an estimate in the same way: what each draw gives is worked
+out to 0.1%, and the number of draws says how sure the ends of the range are.
 
 Three things say what 0.1% is measured against:
 
 - **The value itself, however small.** A probability of being down of
-  0.000002 is right to within 0.000000002. (Below 1e-12 the allowance stops
-  shrinking.) So a reliability of 0.999998 is held to the standard through
-  its unreliability, which has a method of its own.
+  0.000002 is right to within 0.000000002. (One smaller than 1e-12, a
+  millionth of a millionth, is right to within 1e-15.) So a reliability of
+  0.999998 is held to the standard through its unreliability, which has a
+  method of its own.
 - **The parts, for an amount that is a difference.** A net present value or
   a saving can be close to zero while the costs and incomes in it are large:
   it is right to within 0.1% of those. A slope is measured for a change in
@@ -37,6 +53,9 @@ Three things say what 0.1% is measured against:
 
 Most results are far closer than this. The [table](#the-latest-check) gives
 the worst that the latest check found for each.
+
+The standard is for results that are numbers. Lists, such as cut sets, are
+right or wrong and never nearly right, and the package's other tests hold them.
 
 ## The range
 
@@ -53,7 +72,8 @@ the worst that the latest check found for each.
 | Cost of a planned task, as a share of a failure's | 0.01% | 99% |
 
 A spread of 0.1 is a Weibull life of shape 12, and a spread of 3 one of shape
-0.4; an exponential life has a spread of 1. Beyond the range a result is
+0.4; an exponential life has a spread of 1. In a system, the mean life here is
+that of its longest-lived part. Beyond the range a result is
 usually as good, but the standard does not promise it.
 
 ## What the right answer is
@@ -94,7 +114,8 @@ the system from state to state in small, exact steps.
 - **Fixed problems** have the same numbers every time.
 - **Drawn problems** make up a new system each time: its layout, the lives of
   its parts, their repairs and maintenance, and the times asked about, all
-  within the range. A seed says which system is drawn, so anyone can repeat it.
+  within the range. A seed says which system is drawn, so anyone with the same
+  version of RePyability can repeat it.
 
 Look further than the usual three seeds, or at other systems, with (`--jobs`
 shares the work among processes):
@@ -109,6 +130,10 @@ how often it came up. (What numpy and SciPy say of their own arithmetic does
 not count as a warning.) The same problems are part of the test suite, which runs
 in full before each release.
 
+The check is a sample, and no proof. It cannot try every system in the range,
+so there may still be a miss that no problem has met. The promise covers those
+too.
+
 ## Is this number wrong?
 
 It is a fault, and will be fixed, when all three of these are true:
@@ -117,8 +142,12 @@ It is a fault, and will be fixed, when all three of these are true:
 2. the result is further from the right answer than the standard allows, and
 3. RePyability said nothing.
 
-Once fixed, the problem joins the check, so that the fault cannot come back
-unseen. If any of the three is not true, the result meets the standard. It may
+[Report it](https://github.com/derrynknife/RePyability/issues) with the model,
+the call you made, what RePyability gave, and the answer you believe is right
+with how you worked it out. Once fixed, the problem joins the check, so that
+the fault cannot come back unseen.
+
+If any of the three is not true, the result meets the standard. It may
 still be worth doing better, and that is a request for a better standard, not a
 fault in the package.
 
@@ -129,7 +158,8 @@ between releases, by the maintainer's decision, and the
 [changelog](https://github.com/derrynknife/RePyability/blob/main/CHANGELOG.md)
 says so. A result that misses the standard is fixed, or refused, or warned
 about: the standard is never loosened to let it pass. Problems are added, and
-never taken away.
+never taken away. One whose own right answer proves wrong is corrected, and a
+correction never lets a result be further off.
 
 ## The latest check
 

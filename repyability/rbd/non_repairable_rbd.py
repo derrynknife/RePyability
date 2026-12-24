@@ -7979,9 +7979,11 @@ class NonRepairableRBD(RBD):
         the system's reliability *given* that it works and that it has
         failed: sums over the groups' shock outcomes, each weighted by the
         member's chance of that state under it. A node outside the groups
-        is held working and failed, as without them. The other measures
-        are built on the same two values, and ``beta = 0`` gives them as
-        without the group.
+        is held working and failed, as without them. At a time before any
+        member can have failed, a member held failed says nothing of the
+        others: it is held failed on its own, the others as they are. The
+        other measures are built on the same two values, and ``beta = 0``
+        gives them as without the group.
 
         Parameters
         ----------

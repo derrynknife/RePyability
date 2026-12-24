@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 import warnings
 from datetime import timedelta
+from functools import partial
 from typing import Any, Dict, List, Tuple, cast
 
 import numpy as np
@@ -301,7 +302,10 @@ class _Shuts:
 
     def solve(self):
         """Backward from ``end`` (nothing after it): each shut's threshold."""
-        from repyability.maintenance._integration import replaced_from
+        from repyability.maintenance._integration import (
+            replaced_from,
+            through,
+        )
 
         grid = self.grid
         after = np.zeros(grid.size)
@@ -311,19 +315,16 @@ class _Shuts:
         for k in range(self.gaps.size - 1, -1, -1):
             width = self.gaps[k]
             if width > 0.0:
-                shape = self._gap(width, float(self.rhos[k]))
-                g_nodes = shape.new_unit(after, grid)
-                w = shape.kept(g_nodes, after, grid)
+                gap = partial(self._gap, rho=float(self.rhos[k]))
+                first, w = through(gap, width, self.mean, after, grid)
             else:
-                shape, g_nodes, w = None, None, after
+                first, w = None, after
             if k == 0:
                 return
             i = k - 1  # the shut at the start of this gap
             price = self.prices[i] + self.dead
-            if shape is not None:
-                self.stretches[i] = replaced_from(
-                    shape, g_nodes, after, w, price, grid
-                )
+            if first is not None:
+                self.stretches[i] = replaced_from(first, w, price, grid)
             elif (price + w[0] < w).any():
                 youngest = float(grid[np.argmax(price + w[0] < w)])
                 self.stretches[i] = [(youngest, math.inf)]

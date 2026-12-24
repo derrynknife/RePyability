@@ -33,6 +33,7 @@ FAMILIES = (
     "money",
     "networks",
     "nonrepairable",
+    "on_a_lattice",
     "other_lives",
     "paths_and_levers",
     "plan_choices",

@@ -77,6 +77,7 @@ from ._forecast import (
     _tolerance,
     _usage,
     _worth_error,
+    warn_rough,
 )
 from ._on_dates import Renewed, dead_first
 from ._service import (
@@ -289,10 +290,11 @@ class _Plan:
     with_hidden: Any = None  # the device's hidden failures (Finds)
     without_hidden: Any = None
     found: Optional[np.ndarray] = None  # at each of extra_seconds
-    # How far the costs worked out on a grid can be out, undiscounted: in
-    # all, and in any one period (which can be further out).
-    error: float = 0.0
-    period_error: float = 0.0
+    # How far each side's costs worked out on a grid (with the task, without
+    # it) can be out, undiscounted: in all, and in any one period (which can
+    # be further out).
+    error: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    period_error: np.ndarray = field(default_factory=lambda: np.zeros(2))
     # What the side without the task costs a unit of the part's time in the
     # long run, where that is known: a cycle's cost over its mean length.
     without_rate: Optional[float] = None
@@ -404,13 +406,19 @@ def _testing(
         with_off=lambda ends: demand * tested.off.testing(ends),
         off_cost=consequence,
         bends=(np.append(times, times + does.duration), np.array([])),
-        error=(
-            each * demand * (tested.time_error + never.time_error)
-            + repair * tested.found_error
+        error=np.array(
+            [
+                each * demand * tested.time_error
+                + repair * tested.found_error,
+                each * demand * never.time_error,
+            ]
         ),
-        period_error=(
-            each * demand * (tested.period_error + never.period_error)
-            + repair * tested.found_error
+        period_error=np.array(
+            [
+                each * demand * tested.period_error
+                + repair * tested.found_error,
+                each * demand * never.period_error,
+            ]
         ),
         without_rate=without_rate,
         with_words=(
@@ -481,8 +489,8 @@ def _inspecting(
         event_cost=failure_cost,
         extra_seconds=done_s[first],
         extra_amounts=found_cost * inspected.found,
-        error=error,
-        period_error=period_error,
+        error=np.array([error, 0.0]),
+        period_error=np.array([period_error, 0.0]),
         dead_at_start=0.0 if age else dead_first(part),
         dead_seconds=done_s[first],
         dead_then=dead_first(part) * inspected.found,
@@ -556,8 +564,8 @@ def _serviced_or_not(
         extra_amounts=np.array([]),
         dead_at_start=dead,
         bends=(sides[0]._bends(), sides[1]._bends()),
-        error=sum(error for error, _ in errors),
-        period_error=sum(error for _, error in errors),
+        error=np.array([error for error, _ in errors]),
+        period_error=np.array([error for _, error in errors]),
         without_rate=without_rate,
         with_words=(
             f"With the task: the unit serviced each time the task is done "
@@ -602,6 +610,14 @@ def _costs(plan: _Plan):
     return with_task, without
 
 
+def _warn_rough(what: str, costs, errors, asked: float, where: str) -> None:
+    """Say so where a side (with the task, without it) may be further out
+    than it is to be without a word (``warn_rough``)."""
+    for side, cost, error in zip(("with", "without"), costs, errors):
+        name = f"{what} {side} the task"
+        warn_rough(name, float(cost), float(error), asked, where)
+
+
 def _accrued(
     plan: _Plan,
     usage,
@@ -610,11 +626,11 @@ def _accrued(
     discount: Optional[float],
     tolerance: float,
     notes: List[str],
-) -> Tuple[List[np.ndarray], float]:
+) -> Tuple[List[np.ndarray], np.ndarray]:
     """What the events of each side (with the task, without it) cost in
     each period ending at ``seconds``, as present values with a
-    ``discount``, and how far the two integrals can be out."""
-    found, halves = [], 0.0
+    ``discount``, and how far each one's integral can be out."""
+    found, halves = [], []
     for costs, bends in zip(_costs(plan), plan.bends):
         if discount:
             money, _, half = _accrued_npv(
@@ -627,11 +643,12 @@ def _accrued(
                 notes,
                 bends=bends,
             )
-            halves += half
+            halves.append(half)
         else:
             money = costs(on_the_clock(usage, unit, seconds))
+            halves.append(0.0)
         found.append(money)
-    return found, halves
+    return found, np.array(halves)
 
 
 def _in_periods(ends: np.ndarray, hidden, begun) -> np.ndarray:
@@ -1136,7 +1153,7 @@ def task_value(
             mine = _amounts(edges, done, price, discount)
             return Spent(np.array([mine, np.zeros(edges.size)]), known=0.0)
 
-        precision = period_precision = 0.0
+        precision = period_precision = np.zeros(2)
         money_task = task_cost
         if discount:
             money_task = _amounts(seconds, done_s, price, discount)
@@ -1252,6 +1269,13 @@ def task_value(
             )
             period_precision = halves + plan.period_error
     value = money_without - money_with
+    _warn_rough(
+        "The window's cost",
+        (float(np.sum(money_with)), float(np.sum(money_without))),
+        precision,
+        npv_tolerance if discount else 0.0,
+        "precision",
+    )
     if discount is not None:
         years = float(seconds[-1]) / _YEAR_SECONDS
         eac = {
@@ -1274,11 +1298,11 @@ def task_value(
         gridded = "part's failures and the warnings found are"
     elif isinstance(does, Services):
         gridded = "unit's failures are"
-    if plan.error > 0.0:
+    if plan.error.sum() > 0.0:
         notes.append(
             f"The {gridded} worked out on a grid, to within "
-            f"{plan.error:.3g} of the costs in all (in the precision) and "
-            f"{plan.period_error:.3g} in any one period (in "
+            f"{plan.error.sum():.3g} of the costs in all (in the precision) "
+            f"and {plan.period_error.sum():.3g} in any one period (in "
             "period_precision)."
         )
     if discount is not None and apart:
@@ -1296,7 +1320,7 @@ def task_value(
             f"{_discount.words(given, usage.start, escalation)} A failure's "
             "expected "
             "cost is discounted from when it is expected to fall, each "
-            f"side to within its error estimate ({precision:.3g} on the "
+            f"side to within its error estimate ({precision.sum():.3g} on the "
             "value in "
             "all); the task's cost from when it is done."
         )
@@ -1405,8 +1429,8 @@ def task_value(
         failures_without=fails_without,
         failures_avoided=avoided,
         total=total,
-        precision=float(precision),
-        period_precision=float(period_precision),
+        precision=float(precision.sum()),
+        period_precision=float(period_precision.sum()),
         eac=eac,
         eac_for_ever=eac_for_ever,
         notes=tuple(notes),
@@ -1586,7 +1610,9 @@ def _replaced_past(part, meter: str, scale: float, unit: str, price: float):
         known = a_unit * steady_duty(on, meter, scale).pace * _YEAR_SECONDS
         off = 2.0 * float(part.cu) * part._failures_error(float(ran.max()), 0)
         return Spent(
-            np.array([mine, a_unit * ran]), known, 0.0, off * ran.size
+            np.array([mine, a_unit * ran]),
+            known,
+            off=np.array([off * ran.size, 0.0]),
         )
 
     return past
@@ -1599,7 +1625,7 @@ def _value_repeated(
     usage,
     discount: Optional[float],
     past: Callable[..., Spent],
-    precision: float,
+    precision: np.ndarray,
     total: Dict[str, Any],
     notes: List[str],
 ) -> Dict[str, float]:
@@ -1628,19 +1654,26 @@ def _value_repeated(
         "year wherever they are taken, from this start as from another, and "
         "so they go on, without end."
     )
+    whole = window + found.costs if discount else found.costs
+    _warn_rough(
+        "The cost for ever",
+        whole,
+        precision + found.error if discount else found.error,
+        0.0,
+        "npv_precision_for_ever" if discount else "eac_for_ever['precision']",
+    )
+    with_task, without_task = (float(cost) for cost in whole)
     if not discount:
-        with_task, without_task = (float(cost) for cost in found.costs)
         return {
             "with_task": with_task,
             "without_task": without_task,
             "value": without_task - with_task,
-            "precision": found.error,
+            "precision": float(found.error.sum()),
         }
-    with_task, without_task = (float(cost) for cost in window + found.costs)
     total["with_task_for_ever"] = with_task
     total["without_task_for_ever"] = without_task
     total["value_for_ever"] = without_task - with_task
-    total["npv_precision_for_ever"] = precision + found.error
+    total["npv_precision_for_ever"] = float((precision + found.error).sum())
     return _a_year_for_ever(total, discount)
 
 
@@ -1710,8 +1743,15 @@ def _value_for_ever(
     total["value_for_ever"] = (
         total["without_task_for_ever"] - total["with_task_for_ever"]
     )
-    total["npv_precision_for_ever"] = (
-        precision + at_end * (with_error + without_error) + left
+    errors = precision + at_end * np.array([with_error, without_error])
+    errors[0] += left
+    total["npv_precision_for_ever"] = float(errors.sum())
+    _warn_rough(
+        "The cost for ever",
+        (total["with_task_for_ever"], total["without_task_for_ever"]),
+        errors,
+        0.0,
+        "npv_precision_for_ever",
     )
     per_year = duty.pace * _YEAR_SECONDS
     notes.append(
