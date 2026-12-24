@@ -11,7 +11,6 @@ import json
 import math
 from datetime import datetime, timedelta
 from functools import partial
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
