@@ -28,6 +28,7 @@ from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _ccf_groups,
     _crews,
+    _in_step,
     _requirements,
     _shutdowns,
     _standby_chain,
@@ -66,9 +67,9 @@ from repyability.utils.checks import (
 #: repairs take time, or whose tests can miss a failure of a life that is
 #: not exponential, are found (#159).
 _TESTED_CYCLE = (
-    "hidden failures with tests or repairs that take time, or tests that "
-    "miss: the cycle from one test that finds a failure to the next, "
-    "followed test by test on a grid"
+    "hidden failures with tests or repairs that take time, tests that miss, "
+    "or units that never fail: the cycle from one test that finds a failure "
+    "to the next, followed test by test on a grid"
 )
 
 
@@ -743,20 +744,56 @@ def _unit_nodes(rbd) -> list:
     ]
 
 
-def _calendar_grid(
-    rbd, blocks: list, units: Optional[list] = None
-) -> Tuple[np.ndarray, np.ndarray]:
-    """``_long_run_grid`` with components under block replacement, or
-    tested on a grid (``units``): the middles of cells over one common
-    period of the block and inspection intervals. The cells' edges are
-    those of every block-replaced component's profile (its long-run
-    availability over its interval, cell by cell), of every such tested
-    component's (its grid's points across each test interval, and where
-    its test's and its repair's CDFs bend), the block and inspection
-    times, where the replacements that take time end, and enough points
-    in between for an inspected component's availability to vary little
-    across a cell; so each cell lies in one cell of every profile, and the
-    mean over the cells is as exact as the profiles."""
+#: The share of a time within which two times on the long run's calendar are
+#: one.
+APART = 1e-12
+
+
+class _Cells(NamedTuple):
+    """Cells over one ``period`` of what is done on a calendar, between
+    ``edges``, on each of which everything is smooth, taken at as many
+    Gauss-Legendre points as its ``order``."""
+
+    edges: np.ndarray
+    order: int
+    period: float
+
+    @classmethod
+    def between(cls, edges: np.ndarray, order: int, period: float) -> "_Cells":
+        """The cells between ``edges``, in any order: those within ``APART``
+        of themselves are one, or a time between them could be one of them,
+        where a density may have no bound."""
+        edges = np.unique(edges)
+        apart = np.diff(edges, prepend=-1.0) > APART * edges
+        return cls(edges[apart], order, period)
+
+    @property
+    def middles(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Each cell's middle, and half its width."""
+        a, b = self.edges[:-1], self.edges[1:]
+        return 0.5 * (a + b), 0.5 * (b - a)
+
+    def grid(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The points' times, a cell's together, and their weights, which
+        sum to 1."""
+        points, shares = np.polynomial.legendre.leggauss(self.order)
+        middle, half = self.middles
+        times = middle[:, None] + half[:, None] * points
+        return times.ravel(), (half[:, None] * shares).ravel() / self.period
+
+
+def _calendar_cells(rbd, blocks: list, units: Optional[list] = None) -> _Cells:
+    """``_long_run_cells`` with components under block replacement, or
+    tested on a grid (``units``): cells over one common period of the block
+    and inspection intervals. The cells' edges are those of every
+    block-replaced component's profile (its long-run availability over its
+    interval, cell by cell), of every such tested component's (its grid's
+    points across each test interval, and where its test's and its repair's
+    CDFs bend), the block and inspection times, where the replacements that
+    take time end, and enough points in between for an inspected component's
+    availability to vary little across a cell; so each cell lies in one cell
+    of every profile, and the mean over the cells is as exact as the
+    profiles."""
     intervals = {rbd._preventive[node].interval for node in blocks}
     intervals |= {rbd._inspection[node].interval for node in rbd._inspection}
     # The shutdowns' windows, on their periods (see _shutdowns).
@@ -834,21 +871,13 @@ def _calendar_grid(
     edges = np.concatenate(pieces)
     if len(edges) > 4_000_000:
         too_long()
-    # Edges closer than rounding are one.
-    edges = np.unique(np.round(edges / period, 12)) * period
-    middle, width = 0.5 * (edges[1:] + edges[:-1]), np.diff(edges)
-    if not units and not blocks:
-        return middle, width / period
     # Between its grid's points a profile bends with the repairs and the
     # replacements begun at exact times, as their distributions do (a test
     # of hours, say): three Gauss-Legendre points a cell, exact for the
     # profiles' linear grid values, and to the cell's sixth power for the
     # rest (two points, to its fourth, left a product of two units' repairs
     # 1e-8 off).
-    points, shares = np.polynomial.legendre.leggauss(3)
-    times = middle[:, None] + 0.5 * width[:, None] * points[None, :]
-    weights = 0.5 * width[:, None] * shares[None, :] / period
-    return times.ravel(), weights.ravel()
+    return _Cells.between(edges, 3 if units or blocks else 1, period)
 
 
 def _block_profile(
@@ -888,7 +917,8 @@ class _OnCalendar:
     with the other nodes' (see ``_exact_terms``): its probabilities of
     being up and down at each time on its calendar, and its events there: a
     replacement at a block time that takes time, a test that takes time,
-    and a unit that a test in no time puts in dead on arrival."""
+    and a unit put in dead on arrival, by a test in no time or at a fixed
+    time after one."""
 
     settle, period = 0.0, None
 
@@ -903,7 +933,7 @@ class _OnCalendar:
 
     def atoms(self, stop: float) -> Atoms:
         rbd, node = self.rbd, self.node
-        planned, arriving = np.zeros(1), 0.0
+        planned, arriving = np.zeros(1), [(0.0, 0.0)]
         schedule: Any = rbd._inspection.get(node)
         if schedule is None:
             schedule = rbd._preventive.get(node)
@@ -914,20 +944,31 @@ class _OnCalendar:
         else:
             unit = _requirements._tested_unit(rbd, node)
             life = _requirements._tested_life(rbd, node)
-            if unit is not None and unit.setup.timed:
-                around = [
-                    unit.long_run.around(k) for k in range(unit.long_run.per)
-                ]
-                planned = np.array([b[1] - a[1] for a, b in around])
+            if unit is not None:
+                arriving = unit.long_run.arrivals()
+                planned = unit.long_run.stopped
             elif life is not None:
-                arriving = life.arriving
-        if not planned.any() and not arriving:
-            return Atoms.none()
-        k = np.arange(math.ceil((stop - schedule.offset) / schedule.interval))
-        times = schedule.offset + k * schedule.interval
-        zero = np.zeros(len(k))
-        planned = planned[k % len(planned)]
-        return Atoms(times, zero, planned, zero, planned, zero + arriving)
+                arriving = [(0.0, life.arriving)]
+        parts = [Atoms.none()]
+        if planned.any():
+            times = _each(schedule.offset, schedule.interval, stop)
+            falls = planned[np.arange(len(times)) % len(planned)]
+            zero = np.zeros(len(times))
+            parts.append(Atoms(times, zero, falls, zero, falls, zero))
+        period = schedule.interval * max(len(planned), len(arriving))
+        for at, dead in arriving:
+            if dead > 0.0:
+                times = _each(schedule.offset + at, period, stop)
+                zero = np.zeros(len(times))
+                parts.append(Atoms(times, zero, zero, zero, zero, zero + dead))
+        return Atoms(*(np.concatenate(each) for each in zip(*parts)))
+
+
+def _each(first: float, period: float, stop: float) -> np.ndarray:
+    """The times ``first``, and every ``period`` after, before ``stop``."""
+    return first + period * np.arange(
+        max(math.ceil((stop - first) / period), 0)
+    )
 
 
 def _exact_terms(
@@ -998,7 +1039,55 @@ def _closing_in(inspection: "_Inspection", life, period: float) -> np.ndarray:
 
 def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     """The times, and their weights (which sum to 1), that the exact
-    long-run values average over.
+    long-run values average over: the points of ``_long_run_cells``, or one
+    time where nothing varies."""
+    cells = _long_run_cells(rbd)
+    if cells is None:
+        return np.zeros(1), np.ones(1)
+    return cells.grid()
+
+
+def _tested_failures(
+    rbd, node, cells: _Cells, availability, importance
+) -> float:
+    """The mean of ``importance`` over a tested component's failures in the
+    long run, times how often it fails, from its ``availability`` and the
+    ``importance`` at the points of ``cells``. An exponential life fails at
+    its rate whenever it is up. For any other, the importance is integrated
+    against the component's failures ``F`` and not their rate, which may
+    have no bound where the life starts.
+
+    Over a cell, the importance is the polynomial ``p`` through its values
+    at the points, and the integral of ``p dF`` is ``p`` at the cell's end
+    times the cell's failures, less the integral of ``p'`` times those so
+    far. So an importance of 1 gives the failures themselves."""
+    times, weights = cells.grid()
+    importance = np.broadcast_to(importance, times.shape)
+    rate = _requirements._constant_rate(rbd.components[node].reliability)
+    if rate is not None:
+        return float(weights @ (importance * (rate * availability)))
+    points, shares = np.polynomial.legendre.leggauss(cells.order)
+    middle, half = cells.middles
+    apart = half[:, None] * np.concatenate(([-1.0], points, [1.0]))
+    failed = _requirements._tested_failed(rbd, node, middle, apart)
+    so_far = failed[:, 1:] - failed[:, :1]
+    # The polynomials that are 1 at one point and 0 at the others, as
+    # Legendre's: their values at the end, and their slopes at the points.
+    legendre = np.polynomial.legendre
+    by_order = np.arange(cells.order) + 0.5
+    basis = by_order[:, None] * (
+        legendre.legvander(points, cells.order - 1).T * shares
+    )
+    slopes = legendre.legval(points, legendre.legder(basis))
+    p = importance.reshape(-1, cells.order)
+    whole = (p @ basis.sum(axis=0)) * so_far[:, -1]
+    within = ((p @ slopes) * so_far[:, :-1]) @ shares
+    return float(np.sum(whole - within)) / cells.period
+
+
+def _long_run_cells(rbd) -> Optional[_Cells]:
+    """The cells that the exact long-run values are averaged over, or None
+    where nothing varies.
 
     Components with hidden failures are up with a probability that falls
     between inspections and is restored at each one, and components
@@ -1007,24 +1096,24 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     schedules: by Gauss-Legendre quadrature between consecutive
     inspections, on pieces short enough (a failure rate times their
     length at most 1) for it to be exact to rounding. With no such
-    components they are constant: one time, of weight 1. A nested RBD
-    with hidden failures enters through its own long-run values, which
-    is exact only if nothing else varies with the inspections. With a
-    component whose profile is on a grid (block-replaced, or tested
-    with tests or repairs that take time: see ``_calendar_grid``), the
-    middles of the grids' cells.
+    components they are constant. A nested RBD with hidden failures
+    enters through its own long-run values, which is exact only if
+    nothing else varies with the inspections. With a component whose
+    profile is on a grid (block-replaced, or tested with tests or repairs
+    that take time: see ``_calendar_cells``), the grids' cells.
     """
     _shutdowns.require_exact(rbd)
     _requirements._require_no_shelves(rbd)
     _crews._require_unlimited_crews(rbd)
     _requirements._require_calendars(rbd)
+    _in_step.warn(rbd)
     blocks = _block_nodes(rbd)
     units = _unit_nodes(rbd)
     shut = bool(_shutdowns.timed(rbd))
     if blocks or units or (shut and not rbd._inspection):
-        return _calendar_grid(rbd, blocks, units)
+        return _calendar_cells(rbd, blocks, units)
     if not rbd._inspection:
-        return np.zeros(1), np.ones(1)
+        return None
     rates = {
         node: (
             _requirements._tested_rate(rbd, node),
@@ -1064,15 +1153,7 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
         cells.append(
             np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
         )
-    points, weights = np.polynomial.legendre.leggauss(16)
-    all_edges = np.unique(np.concatenate(cells))
-    # Edges closer than rounding are one, or a time between them could be
-    # one of them, where a density may have no bound.
-    apart = np.diff(all_edges, prepend=-1.0) > 1e-12 * all_edges
-    all_edges = all_edges[apart]
-    half = 0.5 * np.diff(all_edges)[:, None]
-    times = all_edges[:-1, None] + half * (points + 1.0)
-    return times.ravel(), (half * weights).ravel() / period
+    return _Cells.between(np.concatenate(cells), 16, period)
 
 
 def _tested_profile(
@@ -1334,18 +1415,18 @@ def _standby_cycle_blocker(
             "ask for one of the limited repair crews"
         )
     warm = reason is None and arrangement.dormancy_factor != 0.0
-    if warm and over_time:
-        reason = "its spare ages while it waits (a warm spare)"
-    elif (
+    if (
         warm
-        and _standby_crews(rbd) != 1
-        and arrangement.switching_probability != 1.0
+        and over_time
+        and (
+            _standby_crews(rbd) != 1
+            or arrangement.switching_probability != 1.0
+        )
     ):
         reason = (
-            "its spare ages while it waits (a warm spare), both units "
-            "can be repaired at once and switching onto it may fail (a "
-            "warm pair with a switch that can fail needs one repair at a "
-            "time, repair_crews=1)"
+            "its spare ages while it waits (a warm spare), which is followed "
+            "over time with one repair at a time (repair_crews=1) and a sure "
+            "switch"
         )
     if reason is None and any(
         isinstance(m, ClockLife)
@@ -1367,7 +1448,8 @@ def _standby_cycle_blocker(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "values over time come from a Markov chain of its units, "
             "which needs their lives and repair times exponential, or (a "
-            "cold standby pair, one needed) from "
+            "standby pair, one needed: cold, or warm with a sure switch and "
+            "one repair at a time) from "
             f"its cycle's renewal equation; {reason}: "
             "simulate it with availability() or cost()."
         )
@@ -1375,8 +1457,7 @@ def _standby_cycle_blocker(
         f"Component {node!r} is {rbd._standby[node].what}, whose exact "
         "long-run values come from a Markov chain of its units, which "
         "needs their lives and repair times exponential, or (a standby "
-        "pair, one needed: cold, or warm with a sure switch or one "
-        f"repair at a time) from its cycle; {reason}: simulate it with "
+        f"pair, one needed) from its cycle; {reason}: simulate it with "
         "availability() or cost()."
     )
 
@@ -1445,6 +1526,7 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
                     component.reliability,
                     component.time_to_replace,
                     rbd._standby[node].dormancy_factor,
+                    rbd._standby[node].switching_probability,
                 )
             return _standby_warm.long_run(
                 component.reliability,
@@ -1700,6 +1782,7 @@ def _outage_terms(
     terms: List[Tuple[Any, float]] = []
     planned = 0.0
     blocks = set(_block_nodes(rbd))
+    cells = _long_run_cells(rbd)
     for node in rbd.components:
         if node in forced:
             # A forced node never changes state, so it contributes no
@@ -1707,17 +1790,19 @@ def _outage_terms(
             continue
         importance = np.asarray(birnbaum[node])
         if node in rbd._inspection:
-            # It fails at its constant rate whenever it is up (any other
-            # life: at its profile's rate).
-            node_failures: Any = _requirements._tested_intensity(
-                rbd, node, times, availability[node]
+            assert cells is not None  # it is tested
+            failing = _tested_failures(
+                rbd, node, cells, availability[node], importance
             )
-            node_planned: Any = 0.0
-        elif node in blocks:
+            terms.append((node, failing))
+            continue
+        if node in blocks:
             # Its failure intensity varies over its block interval; its
             # replacements fall at exact times (counted below).
-            node_failures = _block_profile(rbd, node, times, "failure_rate")
-            node_planned = 0.0
+            node_failures: Any = _block_profile(
+                rbd, node, times, "failure_rate"
+            )
+            node_planned: Any = 0.0
         else:
             node_failures, _, node_planned = _node_frequencies(rbd, node)
         terms.append((node, float(weights @ (importance * node_failures))))

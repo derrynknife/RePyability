@@ -1037,9 +1037,12 @@ class Judged(Part):
             nth += 1
         late = self.since >= self.every - self.old % self.every
         return [
-            (chance, (state, nth, late), {})
-            for chance, state, _ in self.unit.new(self.unit.age)
+            (c, (state, nth if state[0] == "up" else 0, late), self._own(more))
+            for c, state, more in self.unit.new(self.unit.age)
         ]
+
+    def _own(self, counts):
+        return {(self.name, count): n for count, n in counts.items()}
 
     def moves(self, state):
         doing, nth, late = state
@@ -1083,8 +1086,14 @@ class Judged(Part):
         counts[self.name, "preventive"] = 1.0
         new = self._replaced_at(False)
         return [
-            Change(c, (s, new if s[0] == "up" else 0, False), counts)
-            for c, s, _ in self.unit.replacement(doing, self.unit.replaced[1])
+            Change(
+                c,
+                (s, new if s[0] == "up" else 0, False),
+                self._own(more) | counts,
+            )
+            for c, s, more in self.unit.replacement(
+                doing, self.unit.replaced[1]
+            )
         ]
 
     def period(self):
@@ -1376,6 +1385,19 @@ class Diagram:
                     return {**counts, "failures": 1.0}
         return counts
 
+    def given(self, state, counts) -> FrozenSet[Hashable]:
+        """The nodes up as it is given, from a ``state`` it begins in and
+        what that ``counts``: before those dead on arrival fail at 0, and a
+        stop there takes any down (a replacement that a unit is found in
+        began before)."""
+        dead = {name for name in self.units if (name, "failures") in counts}
+        stopped = {
+            name
+            for name in self.planned(state)
+            if (name, "preventive") in counts
+        }
+        return self.up(state) | stopped | dead
+
     def begins(self) -> List[Tuple[float, Any, dict]]:
         """``(chance, state, counts)`` at 0. Those dead on arrival fail one
         after another."""
@@ -1387,12 +1409,13 @@ class Diagram:
             return [(ever[state], state, {}) for state in chain.states]
         found = []
         for outcome in itertools.product(*(p.begins() for p in self.parts)):
-            chances, state, each = zip(*outcome)
+            # (Of no part, there is one state.)
+            chances, state, each = zip(*outcome) if outcome else ((), (), ())
             counts: dict = {}
             for more in each:
                 counts |= more
             dead = [n for n in self.units if (n, "failures") in counts]
-            up = self.up(state) | self.planned(state) | {*dead}
+            up = self.given(state, counts)
             for name in dead:
                 if self.works(up) and not self.works(up - {name}):
                     counts["failures"] = 1.0

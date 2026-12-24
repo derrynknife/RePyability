@@ -830,9 +830,10 @@ class UnitPlan:
     A plan is valued alone through the diagram of its one node
     (``diagram()``, the node named ``UnitPlan.NODE``): ``expected_npv``,
     ``cash_flows``, ``npv_distribution``, ``plan_vs_actual``,
-    ``expected_cost``, ``expected_cost_rate``, ``events_by_period``,
-    ``failures_by_period`` and the optimisers are that diagram's, so a plan
-    alone and a diagram holding it give the same values by the same code.
+    ``value_now``, ``next_actions``, ``expected_cost``,
+    ``expected_cost_rate``, ``events_by_period``, ``failures_by_period``
+    and the optimisers are that diagram's, so a plan alone and a diagram
+    holding it give the same values by the same code.
     Each takes ``calendar``, a ``schedule.CalendarContext`` whose ``duty``
     names the node ``"unit"``: the diagram on that calendar.
 
@@ -1296,14 +1297,101 @@ class UnitPlan:
             As for ``RepairableRBD.plan_vs_actual``; a ``state`` or
             ``start_state`` is the unit's own ``NodeState``.
         """
-        state = kwargs.pop("state", None)
-        if state is not None:
-            kwargs["state"] = {self.NODE: state}
-        start = kwargs.pop("start_state", None)
-        if start is not None:
-            kwargs["start_state"] = {self.NODE: start}
         return self.diagram(calendar).plan_vs_actual(
-            {self.NODE: timeline}, now, horizon, **kwargs
+            {self.NODE: timeline}, now, horizon, **self._own_states(kwargs)
+        )
+
+    def _own_states(self, kwargs: dict) -> dict:
+        """``kwargs`` with the unit's own states by its node."""
+        return {
+            name: (
+                {self.NODE: value}
+                if name in ("state", "start_state") and value is not None
+                else value
+            )
+            for name, value in kwargs.items()
+        }
+
+    def value_now(self, history, now, horizon, *, calendar=None, **kwargs):
+        """What the plan is worth now, given what has happened to the unit,
+        and what each event did to its value:
+        ``RepairableRBD.value_now`` of its one-node diagram.
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened to the unit since the plan's start. An event
+            need not name its component.
+        now : float
+            The time now, on the plan's clock (its start is 0).
+        horizon : float
+            The length of time valued from 0, in the plan's unit of time.
+        calendar : CalendarContext, optional
+            The calendar the plan's diagram runs on (its ``duty`` names
+            the node ``"unit"``); by default none.
+        **kwargs
+            As for ``RepairableRBD.value_now``; a ``start_state`` is the
+            unit's own ``NodeState``.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import PlanEvent
+        >>> from repyability.maintenance import Prices, UnitPlan
+        >>> pump = UnitPlan(
+        ...     surv.Exponential.from_params([1e-3]),
+        ...     "instant",
+        ...     prices=Prices(replace=500.0, acquisition=2000.0),
+        ... )
+        >>> value = pump.value_now([PlanEvent(800, "failed")], 2000, 5000)
+        >>> [round(line.effect) for line in value.lines], round(value.npv)
+        ([400, -500, 600], -4000)
+        """
+        return self.diagram(calendar).value_now(
+            history, now, horizon, **self._own_states(kwargs)
+        )
+
+    def next_actions(self, history, now, horizon, *, calendar=None, **kwargs):
+        """What the unit's next planned replacement is worth now: done at
+        once, when it is due, later or not at all.
+        ``RepairableRBD.next_actions`` of its one-node diagram (the unit's
+        choices are ``actions["unit"]``).
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened to the unit since the plan's start. An event
+            need not name its component.
+        now : float
+            The time now, on the plan's clock (its start is 0).
+        horizon : float
+            The length of time valued from 0, in the plan's unit of time.
+        calendar : CalendarContext, optional
+            The calendar the plan's diagram runs on (its ``duty`` names
+            the node ``"unit"``); by default none.
+        **kwargs
+            As for ``RepairableRBD.next_actions`` (``defer_by``, and the
+            terms it is valued on); a ``start_state`` is the unit's own
+            ``NodeState``.
+
+        Examples
+        --------
+        A part that lasts any time up to 1,000 h, 600 h old:
+
+        >>> import surpyval as surv
+        >>> from repyability.maintenance import AgePolicy, Prices, UnitPlan
+        >>> part = UnitPlan(
+        ...     surv.Uniform.from_params([0, 1000]),
+        ...     "instant",
+        ...     tasks=AgePolicy(interval=800.0, cost=100.0),
+        ...     prices=Prices(replace=1000.0),
+        ... )
+        >>> best = part.next_actions([], 600, 1000).best["unit"]
+        >>> best.kind, round(best.saving)
+        ('now', 245)
+        """
+        return self.diagram(calendar).next_actions(
+            history, now, horizon, **self._own_states(kwargs)
         )
 
     def expected_cost(self, t, *, calendar=None, **kwargs):
@@ -1435,6 +1523,8 @@ _PLAN_ROUTES = {
     "cash_flows": "expected_npv",
     "npv_distribution": "npv_distribution",
     "plan_vs_actual": "plan_vs_actual",
+    "value_now": "value_now",
+    "next_actions": "next_actions",
     "expected_cost": "expected_cost",
     "expected_cost_rate": "expected_cost_rate",
     "optimal_replacement_interval": "optimal_replacement_intervals",

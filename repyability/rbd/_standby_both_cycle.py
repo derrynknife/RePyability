@@ -53,7 +53,7 @@ of the step of the one before.
 
 The error falls as the square of the ratio and of the step. Both are halved
 together, and each two solutions extrapolated, until two such limits agree
-to ``RTOL`` of the pair's own values.
+to ``_lagged.RTOL`` of the pair's own values.
 """
 
 import math
@@ -63,24 +63,24 @@ from typing import List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from repyability.rbd import _lagged
 from repyability.rbd import _point_availability as _grid
 from repyability.rbd._model_utils import never_fails
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.rbd._standby_cycle import (
     Cycle,
     Pair,
+    Terms,
+    Waits,
     _values,
     in_repair,
     mean_time,
     switched,
+    total,
     unswitched,
 )
 from repyability.utils.wrappers import outside_level
 
-#: The agreement of two limits, relative to the pair's own values, that ends
-#: the halving: the last is some ten times closer than the two are to each
-#: other, and the accuracy standard allows 1e-3.
-RTOL = 1.5e-3
 #: The first solution's cells of the time left (see ``_edges``): the ratio of
 #: each end to the one before, with more over the repairs, and over the
 #: lives' width for as many typical lives.
@@ -89,10 +89,9 @@ REPAIR_CELLS = 6
 WIDTH_CELLS, WAVES = 2, 4.0
 REST_CELLS = 0.7
 #: The first solution's steps of a grid, and of those over the lives' width
-#: and the repairs' at least; and the most solutions.
+#: and the repairs' at least.
 STEPS = 96
 WIDTH_STEPS = 6
-SOLUTIONS = 5
 #: The cells start at the time by which this share of the repairs is over,
 #: and end at the time that this share outlasts. The finer grids go on until
 #: one ends with this share of the repairs over: before that a cycle's first
@@ -103,8 +102,9 @@ SOON, LATE = 1e-5, 1e-8
 #: pair's own values, which are followed to the least that counts.
 LEAST = 1e-13
 FIRST_ALONE = 1e-4
-#: The times that a repair's survival function is tabled at.
-TABLE = 2**14
+#: The first cell, which is never halved, is at most this share of a typical
+#: repair (one that is soon over may have as little left, however long).
+START = 1e-3
 #: The finer grids near 0, at most.
 EARLY_GRIDS = 24
 #: The steps between looks at whether anything still happens.
@@ -122,10 +122,12 @@ def _edges(life, repair, top: float, k: int, rest: float = LATE) -> np.ndarray:
     the lives are spread; every cell halved ``k`` times. Where a ``rest``
     of the repairs under ``LATE`` matters, their last are followed too."""
     low, middle = _values(repair, [SOON, 0.5], "qf")
-    low = min(max(low, 1e-15 * middle), 0.5 * top)
-    times = np.union1d(np.geomspace(low, top, TABLE), _grid.knots(repair))
+    low = min(max(low, 1e-15 * middle), START * middle, START * top)
+    times = np.union1d(
+        np.geomspace(low, top, _lagged.TABLE), _grid.knots(repair)
+    )
     times = times[(times >= low) & (times <= top)]
-    typical, width = _spread(life)
+    typical, width = _lagged.spread(life)
     waves = np.minimum(times, WAVES * typical)
     cells = (
         np.log(times / low) / math.log(RATIO)
@@ -135,20 +137,8 @@ def _edges(life, repair, top: float, k: int, rest: float = LATE) -> np.ndarray:
     if rest < LATE:
         lasts = np.maximum(_values(repair, times, "sf"), rest)
         cells -= REST_CELLS * np.log(lasts)
-    cells -= cells[0]
-    ends = np.linspace(0.0, cells[-1], math.ceil(cells[-1]) * 2**k + 1)
-    return np.concatenate([[0.0], np.interp(ends, cells, times), [2.0 * top]])
-
-
-def _spread(life) -> Tuple[float, float]:
-    """The median and the width (the middle 80%) of the lives that neither
-    are over at once nor never end."""
-    dead = float(_values(life, [0.0], "ff")[0])
-    shares = dead + (1.0 - never_fails(life) - dead) * np.array(
-        [0.1, 0.5, 0.9]
-    )
-    low, middle, high = _values(life, shares, "qf")
-    return float(middle), float(high - low)
+    ends = _lagged.shared_out(times, cells, k)
+    return np.concatenate([[0.0], ends, [2.0 * top]])
 
 
 class _Unit(NamedTuple):
@@ -191,9 +181,11 @@ class _Cells:
         x, w = 0.5 * (x + 1.0), 0.5 * w
         points = ends[:-1, None] + width[:, None] * x
         # The repairs still on at each time, read between those of a table.
-        times = np.append(0.0, np.geomspace(ends[1], 2.0 * ends[-1], TABLE))
+        times = np.append(
+            0.0, np.geomspace(ends[1], 2.0 * ends[-1], _lagged.TABLE)
+        )
         self.lasting = times, _values(repair, times, "sf")
-        left = np.array([self._left(unit, v) for v in points.ravel()])
+        left = self._left(unit, points.ravel())
         onto = -np.diff(left, axis=1).reshape(cells, len(w), cells)
         self.over = _values(repair, ends, "ff")
         density = _values(repair, points.ravel(), "df").reshape(points.shape)
@@ -205,95 +197,42 @@ class _Cells:
         self.failures, self.down = unit.failures(ends), unit.down(ends)
         self.failed = unit.failures(points) @ w
 
-    def _left(self, unit: _Unit, v: float) -> np.ndarray:
-        """The probability that the unit is down at ``v`` with more than
-        each of the cells' ends left (the last cell's: all that is longer)."""
-        before = self.ends[self.ends < v]
-        cuts = np.union1d(before, v - before)
-        # Those dead on arrival, and the failures between the cuts.
-        fails = np.diff(unit.failures(cuts), prepend=0.0)
-        since = v - np.append(0.0, 0.5 * (cuts[1:] + cuts[:-1]))
-        lasts = np.interp(np.add.outer(since, self.ends[:-1]), *self.lasting)
-        return np.append(fails @ lasts, 0.0)
-
-
-class _Lag:
-    """The mean of functions of time, linear within each step ``h`` of a
-    grid from 0 (and 0 before it), at the times between ``low`` and ``high``
-    before a point: an array of each, for as many functions. Over many
-    steps it is the difference of two of their integrals; over a part of
-    one, the function at the middle."""
-
-    def __init__(self, low: np.ndarray, high: np.ndarray, h: float):
-        self.h, self.width = h, high - low
-        wide = self.width >= h
-        self.wide, self.short = np.flatnonzero(wide), np.flatnonzero(~wide)
-        self.middle = self._place(0.5 * (low + high)[self.short])
-        self.ends = [self._place(end[self.wide]) for end in (low, high)]
-        #: How much of the function's value at the point itself is in it.
-        self.now = np.zeros(len(low))
-        back, part = self.middle
-        self.now[self.short] = np.where(back == 1, part, 0.0)
-        from_low, from_high = (
-            np.where(back == 1, 0.5 * h * part**2, 0.0)
-            for back, part in self.ends
-        )
-        self.now[self.wide] = (from_low - from_high) / self.width[self.wide]
-
-    def _place(self, lag: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Where a time ``lag`` before a point falls: how many points back
-        the step it is in starts (1 for the last), and how far into it."""
-        back = np.floor(lag / self.h) + 1.0
-        return back.astype(int), back - lag / self.h
-
-    def means(self, values, integral, i) -> np.ndarray:
-        """The means before the point ``i`` (or each of a column of them) of
-        the functions with ``values`` at each point, a row each, and
-        ``integral`` up to it."""
-
-        def read(rows, place):
-            back, part = place
-            k = np.maximum(i - back, 0)
-            begins = values[rows, k]
-            rises = part * (values[rows, k + 1] - begins)
-            return i >= back, k, begins, rises, part
-
-        out = np.zeros(np.shape(i - self.width))
-        inside, _, begins, rises, _ = read(self.short, self.middle)
-        out[..., self.short] = np.where(inside, begins + rises, 0.0)
-        for sign, place in zip((1.0, -1.0), self.ends):
-            inside, k, begins, rises, part = read(self.wide, place)
-            total = integral[self.wide, k] + self.h * part * (
-                begins + 0.5 * rises
+    def _left(self, unit: _Unit, times: np.ndarray) -> np.ndarray:
+        """The probability that the unit is down at each of ``times`` (a row
+        each) with more than each of the cells' ends left (the last cell's:
+        all that is longer)."""
+        cuts = _lagged.pieces(self.ends, times)
+        out = np.zeros((len(times), len(self.ends)))
+        for row, v, cut, failed in zip(
+            out, times, cuts, _lagged.at_each(unit.failures, cuts)
+        ):
+            # Those dead on arrival, and the failures between the cuts.
+            fails = np.diff(failed, prepend=0.0)
+            since = v - np.append(0.0, 0.5 * (cut[1:] + cut[:-1]))
+            row[:-1] = fails @ np.interp(
+                np.add.outer(since, self.ends[:-1]), *self.lasting
             )
-            out[..., self.wide] += np.where(inside, sign * total, 0.0)
-        out[..., self.wide] /= self.width[self.wide]
         return out
 
 
 def _follow(cells: _Cells, h: float, n: int) -> np.ndarray:
     """The later starts by each point of a grid of ``n`` steps of ``h``: a
     row for each cell of the time left."""
-    ends, count = cells.ends, len(cells.ends) - 1
-    lag = _Lag(ends[:-1], ends[1:], h)
     over = _values(cells.repair, h * np.arange(n + 1), "ff")
     repaired = np.clip(over, cells.over[:-1, None], cells.over[1:, None])
-    first = cells.first @ (repaired - cells.over[:-1, None])
-    solve = np.linalg.inv(np.eye(count) - cells.onto * lag.now)
-    first, onto = solve @ first, solve @ cells.onto
-    starts, integral = np.zeros((2, count, n + 1))
-    for i in range(1, n + 1):
-        # (Its own value, 0 as yet, is what ``solve`` stands for.)
-        starts[:, i] = first[:, i] + onto @ lag.means(starts, integral, i)
-        integral[:, i] = integral[:, i - 1] + 0.5 * h * (
-            starts[:, i - 1] + starts[:, i]
-        )
-        if i % LOOK == 0 and over[i] >= 1.0 - cells.rest:
-            total = starts[:, i].sum()
-            if total - starts[:, i - LOOK].sum() <= cells.rest * total:
-                starts[:, i:] = starts[:, i, None]
-                break
-    return starts
+
+    def done(starts: np.ndarray, i: int) -> bool:
+        if i % LOOK or over[i] < 1.0 - cells.rest:
+            return False
+        total = starts[:, i].sum()
+        return total - starts[:, i - LOOK].sum() <= cells.rest * total
+
+    return _lagged.follow(
+        cells.first @ (repaired - cells.over[:-1, None]),
+        cells.onto,
+        _lagged.Lag(cells.ends[:-1], cells.ends[1:], h),
+        done,
+    )
 
 
 def _summed(cells: _Cells, starts: np.ndarray, h: float) -> np.ndarray:
@@ -302,66 +241,37 @@ def _summed(cells: _Cells, starts: np.ndarray, h: float) -> np.ndarray:
     with ``v`` left adds ``D`` and ``M`` at the time since, up to ``v``: how
     much they change within each cell, times the mean over the cell of the
     starts that long before."""
-    lag = _Lag(cells.ends[:-1], cells.ends[1:], h)
-    points = np.arange(starts.shape[1])[:, None]
-
-    def means(values):
-        steps = 0.5 * h * (values[:, 1:] + values[:, :-1])
-        return lag.means(
-            np.pad(values, ((0, 0), (0, 1))),
-            np.pad(np.cumsum(steps, axis=1), ((0, 0), (1, 0))),
-            points,
-        )
-
+    lag = _lagged.Lag(cells.ends[:-1], cells.ends[1:], h)
     # The starts with more than each cell left, or as much.
     longer = np.cumsum(starts[::-1], axis=0)[::-1]
-    within = means(starts)
-    past = means(np.append(longer[1:], np.zeros_like(longer[:1]), axis=0))
+    within = lag.over(starts)
+    past = lag.over(np.append(longer[1:], np.zeros_like(longer[:1]), axis=0))
     down, failures = cells.down, cells.failures
     return np.array(
         [
-            down[0] * longer[0] + past @ np.diff(down) - within @ down[:-1],
+            down[0] * longer[0] + np.diff(down) @ past - down[:-1] @ within,
             failures[0] * longer[0]
-            + past @ np.diff(failures)
-            + within @ (cells.failed - failures[:-1]),
+            + np.diff(failures) @ past
+            + (cells.failed - failures[:-1]) @ within,
         ]
     )
 
 
 class _Later:
-    """What the later starts of a cycle add: on each of the ``grids``, the
-    finest first, its times and at them the probability that the pair is
-    down after one and its failures by then. Whether they are ``over`` by
-    the end of the last, and then their ``last`` failures and all their
+    """What the later starts of a cycle add: ``read`` gives the probability
+    that the pair is down after one, and its failures by then. Whether they
+    are ``over`` by the end, and then their ``last`` failures and all their
     ``downtime``."""
 
-    def __init__(self, grids: List[Tuple[np.ndarray, np.ndarray]], over):
-        from scipy.interpolate import PchipInterpolator
-
-        self.last = float(grids[-1][1][1, -1])
-        # (It divides by slopes that may be as good as none.)
-        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-            self.parts = [
-                (times[-1], PchipInterpolator(times, values, axis=1))
-                for times, values in grids
-            ]
-        self.over = over
-        begins, self.downtime = 0.0, 0.0
-        for end, read in self.parts:
-            self.downtime += float(read.integrate(begins, end)[0])
-            begins = end
+    def __init__(self, read: _lagged.Read, over: bool):
+        self.read, self.over = read, over
+        self.last = float(read.last[1])
+        self.downtime = float(read.integral()[0])
 
     def at(self, x: np.ndarray) -> np.ndarray:
-        """Both at each time ``x``, each grid read up to its end."""
-        out = np.zeros((2, len(x)))
-        after = -np.inf
-        for end, read in self.parts:
-            here = (x > after) & (x <= end)
-            if here.any():
-                out[:, here] = read(x[here])
-            after = end
-        out[1, x > after] = self.last
-        return out
+        """Both at each time ``x``."""
+        down, failures = self.read.at(x)
+        return np.array([down * (x <= self.read.parts[-1][0]), failures])
 
 
 def _grids(
@@ -371,12 +281,14 @@ def _grids(
     its steps. Each ends a quarter as far as the one after it, which is read
     from there on, and follows the lives as they are spread and, while they
     come in waves, the repairs."""
-    (_, width), (typical, narrow) = _spread(life), _spread(repair)
+    (_, width), (typical, narrow) = _lagged.spread(life), _lagged.spread(
+        repair
+    )
     soon = float(_values(repair, [FIRST_ALONE], "qf")[0])
     grids: List[Tuple[float, int]] = []
     end = horizon
     while not grids or (end > soon and len(grids) < EARLY_GRIDS):
-        begins = end / _grid._EARLY_RATIO
+        begins = end / _lagged.RATIO
         scale = width
         if begins < WAVES * typical:
             scale = min(width, narrow)
@@ -387,7 +299,7 @@ def _grids(
             # The pace at which the last repairs end.
             scale = min(scale, lasts / density)
         steps = max(STEPS, math.ceil(WIDTH_STEPS * end / scale))
-        steps += -steps % _grid._EARLY_RATIO  # one falls where it begins
+        steps += -steps % _lagged.RATIO  # one falls where it begins
         grids.insert(0, (end / steps, steps))
         end = begins
     return grids
@@ -397,15 +309,14 @@ def _solution(
     unit: _Unit, life, repair, grids, k: int, horizon: float
 ) -> list:
     """The later starts' values on each of the first solution's ``grids``,
-    of cells and steps halved ``k`` times. The failures by where a grid
+    the cells and the steps halved ``k`` times. The failures by where a grid
     begins to be read are the last one's, which followed them closer."""
     late = float(_values(repair, [1.0 - unit.rest], "qf")[0])
     cells = _Cells(unit, life, repair, min(late, horizon), k)
     out: List[np.ndarray] = []
     begins = 0.0
-    for h, n in grids:
-        starts = _follow(cells, h / 2**k, n * 2**k)
-        values = _summed(cells, starts, h / 2**k)[:, :: 2**k]
+    for h, n in (_lagged.halved(grid, k) for grid in grids):
+        values = _summed(cells, _follow(cells, h, n), h)
         if out:
             values[1] += out[-1][1, -1] - values[1, round(begins / h)]
         out.append(values)
@@ -423,73 +334,25 @@ def _over(values: np.ndarray, rest: float) -> int:
     return int(np.flatnonzero(left)[-1]) + 1 if left.any() else 1
 
 
-def _kept_starts(life, repair, unit: _Unit, horizon: float) -> _Later:
-    """``_later_starts``, once for each life, repair and horizon."""
-    try:
-        return _KEPT[life][repair][horizon]
-    except (KeyError, TypeError):  # not kept yet, or not kept at all
-        pass
-    found = _later_starts(life, repair, unit, horizon)
-    try:
-        kept = _KEPT.setdefault(life, weakref.WeakKeyDictionary())
-        kept.setdefault(repair, {})[horizon] = found
-    except TypeError:  # a model that is not weakly referenced
-        pass
-    return found
-
-
 def _later_starts(life, repair, unit: _Unit, horizon: float) -> _Later:
     """The later starts of a cycle of the pair of lives ``life`` and repairs
     ``repair`` up to ``horizon`` (see the module's notes)."""
     grids = _grids(life, repair, horizon, unit.rest)
-    first = _solution(unit, life, repair, grids, 0, horizon)
+
+    def solution(k: int) -> List[np.ndarray]:
+        return _solution(unit, life, repair, grids, k, horizon)
+
+    first = solution(0)
     # What is past the end of a cycle takes no more work.
-    steps = _over(first[-1], unit.rest)
-    while len(grids) > 1 and steps * grids[-1][0] <= math.prod(grids[-2]):
-        del grids[-1], first[-1]
-        steps = _over(first[-1], unit.rest)
-    over = steps < grids[-1][1]
-    if over:
-        grids[-1] = grids[-1][0], steps
-        first[-1] = first[-1][:, : steps + 1]
-    solutions = [first]
-    times = [h * np.arange(n + 1) for h, n in grids]
-    read = [times[0] > 0.0] + [
-        after > before[-1] for before, after in zip(times, times[1:])
-    ]
-    sizes = _sizes(unit, life, repair, np.concatenate(_each(times, read)))
-    limits: list = []
-    apart = math.inf
-    for k in range(1, SOLUTIONS):
-        solutions.append(_solution(unit, life, repair, grids, k, horizon))
-        limits.append(
-            [
-                np.maximum((4.0 * b - a) / 3.0, 0.0)
-                for a, b in zip(*solutions[-2:])
-            ]
-        )
-        if len(limits) < 2:
-            continue
-        before, last = (
-            np.concatenate(_each(limit, read), axis=1) for limit in limits[-2:]
-        )
-        apart = float(np.max(np.abs(last - before) / (sizes + last)))
-        if apart <= RTOL:
-            break
-    else:
-        warnings.warn(
-            "The values over time of a cold standby pair with both units "
-            f"repaired at once did not settle to {RTOL:g}: the last two "
-            f"solutions agree to {apart:.1e} (relative). Check them with a "
-            "simulation (availability()).",
-            stacklevel=outside_level(),
-        )
-    return _Later(list(zip(times, limits[-1])), over)
-
-
-def _each(values: list, read: list) -> list:
-    """Of the values on each grid, those at the points it is ``read`` at."""
-    return [part[..., here] for part, here in zip(values, read)]
+    over = _lagged.cut_short(grids, first, lambda v: _over(v, unit.rest))
+    limit = _lagged.settled(
+        solution,
+        first,
+        grids,
+        lambda times: _sizes(unit, life, repair, times),
+        "a cold standby pair with both units repaired at once",
+    )
+    return _Later(_lagged.Read(*limit), over)
 
 
 def _sizes(unit: _Unit, life, repair, times: np.ndarray) -> np.ndarray:
@@ -525,7 +388,13 @@ class BothPair(Pair):
         super().__init__(life, repair, switching)
         self.unit = _Unit(curve, self.dead)
         self.horizon = horizon
-        self.later = _kept_starts(life, repair, self.unit, horizon)
+        self.later = _lagged.kept(
+            _KEPT,
+            life,
+            repair,
+            horizon,
+            lambda: _later_starts(life, repair, self.unit, horizon),
+        )
 
     def down_in_cycle(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=float)
@@ -543,7 +412,7 @@ class BothPair(Pair):
         late, soon = _values(self.repair, [1.0 - self.unit.rest, SOON], "qf")
         if late > self.horizon or not self.later.over:
             return None
-        t = np.geomspace(max(soon, 1e-15 * late), late, TABLE)
+        t = np.geomspace(max(soon, 1e-15 * late), late, _lagged.TABLE)
         t = np.append(0.0, t)
 
         def fails(x):  # in a first start, by parts
@@ -569,20 +438,43 @@ class BothPair(Pair):
             unavailability=hours / time,
         )
 
-    def cycle(self, t: np.ndarray, convolve, first: np.ndarray) -> Cycle:
-        step = t[1]
-        failing = in_repair(self.unit.failures, self.repair, t, self.splits)
-        failing += _grid._lattice(
-            *_grid._cells(lambda x: self.later.at(x)[1], t, self.splits)
+    def waits(self, step: float, end: float) -> Tuple[float, float]:
+        """Its lives' guaranteed time (see ``_standby_cycle.Pair``): its
+        repairs end as others start, so none of theirs is told apart. With
+        units dead on arrival its cycle does not tell that either, and it
+        warns."""
+        life = super().waits(step, end)[0]
+        if self.dead > 0.0 and 0.0 < life < end:
+            warnings.warn(
+                "The values over time of a cold standby pair with both units "
+                "repaired at once, of lives that have a guaranteed time and "
+                "units dead on arrival, may be some percent out just after "
+                f"each multiple of that time ({life:.6g}). Check them with a "
+                "simulation (availability()), or give the group one repair "
+                "crew.",
+                stacklevel=outside_level(),
+            )
+            life = 0.0
+        return life, 0.0
+
+    def cycle(self, on: Waits, first: Terms) -> Cycle:
+        alive, step, splits = on.key(1, 0), on.t[1], self.splits
+        start = on.after(alive)
+        failing = in_repair(
+            self.unit.failures, self.repair, on.t, splits, start
         )
+        later = on.measure(lambda x: self.later.at(x)[1], alive, splits)
+        failing += later[alive]
         # The pair comes back once for each failure but for what it is down:
         # that, on average over each cell, less what it was over the last.
-        cells = _grid._cell_integrals(self.down_in_cycle, t, self.splits)
+        cells = _grid._cell_integrals(
+            lambda x: self.down_in_cycle(start + x), on.t, splits - start
+        )
         back = failing - np.diff(np.append(cells, cells[-1]), prepend=0.0) / (
             step
         )
-        units = first + convolve(back, first)
+        units = total(first, on.times({alive: back}, first))
         # (Never clipped: every cycle ends once, however it is rounded.)
-        ready = units - failing
-        hat = _grid._survival_weights(self.down_in_cycle, t, self.splits)[2]
-        return Cycle(ready, ready, failing, units, hat)
+        ready = total(units, {alive: -failing})
+        hat = on.lasting(self.down_in_cycle, alive, splits)
+        return Cycle(ready, ready, {alive: failing}, units, hat)

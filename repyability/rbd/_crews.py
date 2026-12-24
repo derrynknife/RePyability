@@ -201,19 +201,23 @@ def check(rbd) -> None:
 def check_state(rbd, node, state) -> None:
     """Refuse component ``node`` in a repair or maintenance under way at
     the start (``state``, down for a while) whose crew has a delay or
-    working hours: how much of the work is done is not said."""
+    working hours, or that waits out a delay of its own before it asks for
+    one: how much of the work is done is not said."""
     if node not in _crew_served(rbd) or not state.down_for:
         return
     if rbd.crew_hours is not None:
         what = "working hours (crew_hours)"
     elif rbd.crew_delay is not None and not state.maintenance:
         what = "a delay before work starts (crew_delay)"
+    elif _delays_crews(rbd, node) and not state.maintenance:
+        what = "a delay before it asks for a crew (repair_delay)"
     else:
         return
     raise NotImplementedError(
         f"Component {node!r} has been down for {state.down_for:g}, and with "
         f"{what} that does not say how much of the work is done: leave its "
-        "down_for at 0 (its crew is then called now), or leave it out (new)."
+        "down_for at 0 (its repair is then just begun), or leave it out "
+        "(new)."
     )
 
 
@@ -364,11 +368,8 @@ def _with_copies(rbd, copies: Dict[Hashable, float]):
 def _can_wait(rbd) -> str:
     """That a job may have to wait, as a refusal begins."""
     if _short(rbd):
-        own, more = len(_crew_served(rbd)), rbd._jobs_to_come
-        copies = ""
-        if more:
-            many = "their" if more == math.inf else f"up to {more:g}"
-            copies = f" and {many} copies"
+        own = len(_crew_served(rbd))
+        copies = " and their copies" if rbd._jobs_to_come else ""
         return (
             f"With {rbd.repair_crews} repair crew(s) for "
             f"{own} component{'s' * (own != 1)}{copies}, a component "

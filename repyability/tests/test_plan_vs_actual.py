@@ -449,7 +449,7 @@ def test_crews_and_common_causes_ask_for_the_states():
     }
     crews = RepairableRBD(PAIR, {n: dict(unit) for n in "abv"}, repair_crews=1)
     logs = {n: Timeline([], end=10.0) for n in "abv"}
-    with pytest.raises(NotImplementedError, match="crews"):
+    with pytest.raises(NotImplementedError, match="wait for a repair crew"):
         crews.plan_vs_actual(logs, 10.0, 20.0)
 
 

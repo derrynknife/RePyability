@@ -186,6 +186,7 @@ from repyability.rbd._hidden_life import (
     TestedLife,
 )
 from repyability.rbd._hidden_tests import check as check_tested
+from repyability.rbd._model_utils import never_fails
 from repyability.rbd.results import (
     SparesDemand,
     SparesStock,
@@ -2109,7 +2110,7 @@ def _replacements(rbd, node, long_run: bool = False):
             f"failures depend on each other: {simulate}"
         )
     if node in rbd._inspection:
-        return _tested_replacements(rbd, node, simulate)
+        return _tested_replacements(rbd, node, simulate, long_run)
     if node in rbd._restoring:
         raise NotImplementedError(
             f"Component {node!r} is restored only partly by its "
@@ -2179,12 +2180,7 @@ def _replacements(rbd, node, long_run: bool = False):
     )
     mean_cycle = up + down
     if long_run and not (0.0 < mean_cycle < math.inf):
-        raise NotImplementedError(
-            f"The life of component {node!r} may never end, or has no "
-            "mean, "
-            "so its demand has no long run: it has no stock level. "
-            "spares_demand(horizon) counts its spares over a window."
-        )
+        raise _no_long_run(node)
     return Replacements(
         _cdf(life),
         _cdf(repair),
@@ -2194,7 +2190,7 @@ def _replacements(rbd, node, long_run: bool = False):
     )
 
 
-def _tested_replacements(rbd, node, simulate: str) -> "Tested":
+def _tested_replacements(rbd, node, simulate: str, long_run: bool) -> "Tested":
     """A component with hidden failures: its replacements fall on its
     tests (see ``Tested``): exactly, tested and repaired in no
     time by tests that find every failure, or from its cycle on a grid
@@ -2202,6 +2198,10 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
     (#159); raise if they cannot be counted so."""
     inspection = rbd._inspection[node]
     component = rbd.components[node]
+    if long_run and never_fails(component.reliability) > 0.0:
+        raise _no_long_run(node)
+    first = float(inspection.offset or inspection.interval)
+    interval = float(inspection.interval)
     if inspection.partial or _requirements._tested_kind(rbd, node) == "unit":
         # The replacements still fall on the tests that find failures,
         # whatever the tests and repairs take; with tests that can miss
@@ -2218,15 +2218,12 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
         )
         unit = _requirements._tested_unit(rbd, node, any_kind=True)
         assert unit is not None
-        first = float(inspection.offset or inspection.interval)
         # The full tests are at the offset and every full test's
         # interval from it: the first test is one, or the first after
         # 0, an interval on, is the one after it.
         position = 0 if inspection.offset else 1 % unit.per
         found_at, cycle = unit.renewals(first, position, instead)
-        return Tested(
-            first, float(inspection.interval), found_at, cycle, position
-        )
+        return Tested(first, interval, found_at, cycle, position)
     life = _requirements._tested_life(rbd, node) or TestedLife(
         component.reliability, inspection.interval
     )
@@ -2236,8 +2233,6 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
         life.up[:-1] - life.up[1:],
     )
     model = component.reliability
-    first = float(inspection.offset or inspection.interval)
-    interval = float(inspection.interval)
 
     def found(tests: int) -> np.ndarray:
         # The unit new at 0 fails before the first test, or between two.
@@ -2252,6 +2247,14 @@ def _tested_replacements(rbd, node, simulate: str) -> "Tested":
         )
 
     return Tested(first, interval, found, np.maximum(cycle, 0.0))
+
+
+def _no_long_run(node) -> NotImplementedError:
+    return NotImplementedError(
+        f"The life of component {node!r} may never end, or has no mean, so "
+        "its demand has no long run: it has no stock level. "
+        "spares_demand(horizon) counts its spares over a window."
+    )
 
 
 def spares_demand(
@@ -2423,9 +2426,14 @@ def spares_stock(
     parts: Optional[Mapping[Hashable, Collection[Hashable]]],
     mc_samples: Optional[int] = None,
     seed=None,
+    emergency_time: Optional[float] = None,
+    emergency_cost: Optional[float] = None,
 ) -> Dict[Hashable, SparesStock]:
     """See ``RepairableRBD.spares_stock``."""
+    from repyability.rbd import _shelves
+
     tau = _horizon(lead_time)
+    _shelves.emergencies(emergency_time, emergency_cost, tau)
     fleet = _whole("fleet", fleet)
     if fill_rate is None and stockout_probability is None:
         raise ValueError("Give a fill_rate, a stockout_probability, or both.")
@@ -2495,6 +2503,24 @@ def spares_stock(
         sources = fleet * len(members)
         constant = _constant_rates(models[m] for m in members)
         exact = constant is not None and len(set(constant)) == 1
+        if emergency_time is not None and not exact:
+            whose = (
+                f"Component {members[0]!r}"
+                if len(members) == 1
+                else f"The components {list(members)} that share a shelf"
+            )
+            refused = _shelves.why_none(rbd, members)
+            raise NotImplementedError(
+                f"{whose}: how often a shelf sends for an emergency order "
+                "is worked out for units with one constant failure rate, "
+                "replaced in no time and on no schedule. "
+                + (
+                    "method='simulate', with a horizon, runs the shelf for "
+                    "the others."
+                    if refused is None
+                    else f"Nor is the shelf simulated here, as {refused}."
+                )
+            )
         if constant is not None and exact:
             # The finite source exactly: Poisson at the units' summed
             # rate were the demand to go on, reweighted by those up.
@@ -2509,6 +2535,8 @@ def spares_stock(
             at_demand,
             sources=sources,
             exact=exact,
+            emergency_time=emergency_time,
+            emergency_cost=emergency_cost,
         )
         stock = 0
         while not (
@@ -2524,11 +2552,26 @@ def spares_stock(
         ):
             stock += 1
         held = result.fill_rate_for(stock)
+        urgent: Dict[str, Any] = {}
+        if emergency_time is not None:
+            rate_held = result.emergency_rate_for(stock)
+            urgent = {
+                "emergency_probability": result.emergency_probability_for(
+                    stock
+                ),
+                "emergency_rate": rate_held,
+                "emergency_cost_rate": (
+                    None
+                    if emergency_cost is None
+                    else rate_held * emergency_cost
+                ),
+            }
         return dataclasses.replace(
             result,
             stock=stock,
             fill_rate=held,
             stockout_probability=result.stockout_probability_for(stock),
+            **urgent,
         )
 
     out: Dict[Hashable, SparesStock] = {}
@@ -2550,6 +2593,8 @@ def spares_stock(
                 parts=None,
                 mc_samples=mc_samples,
                 seed=seed,
+                emergency_time=emergency_time,
+                emergency_cost=emergency_cost,
             )
             out.update({(node, key): value for key, value in found.items()})
     for part, members in pools.items():
@@ -2625,14 +2670,7 @@ def _simulated_long_run(
         if per_unit >= LONG_LEAD and margin >= COMMON_STOCKOUT:
             flagged[name] = (members, per_unit)
     for name, (members, per_unit) in flagged.items():
-        refused = next(
-            (
-                _shelves.why_not(rbd, m)
-                for m in members
-                if _shelves.why_not(rbd, m) is not None
-            ),
-            None,
-        )
+        refused = _shelves.why_none(rbd, members)
         lives = f"{per_unit:.3g}"
         if refused is not None:
             out[name] = dataclasses.replace(
@@ -2710,6 +2748,25 @@ def _no_stockout_bound(runs: int, clear: int, confidence: float) -> float:
     return float(stats.beta.ppf(1.0 - confidence, clear, runs - clear + 1))
 
 
+def _emergency_values(rows) -> dict:
+    """The emergency orders over a shelf's runs, with their standard
+    errors (that of the share of the orders, a ratio of two sums over the
+    runs, from the runs' differences from it)."""
+    runs = len(rows)
+    demands = np.array([row.demands for row in rows], dtype=float)
+    urgent = np.array([row.emergencies for row in rows], dtype=float)
+    share = urgent.sum() / demands.sum() if demands.any() else 0.0
+    error = np.std(urgent - share * demands, ddof=1) if runs > 1 else math.nan
+    return {
+        "emergency_probability": float(share),
+        "emergency_probability_se": float(
+            error / math.sqrt(runs) / demands.mean() if demands.any() else 0.0
+        ),
+        "mean_emergencies": float(urgent.mean()),
+        "mean_emergencies_se": montecarlo.standard_error(urgent, False),
+    }
+
+
 def _shelf_values(rows, horizon: float, confidence: float) -> dict:
     """A shelf's values over its runs' records (see ``_shelves.Record``)."""
     runs = len(rows)
@@ -2743,6 +2800,8 @@ def spares_stock_simulated(
     mc_samples: Optional[int],
     seed,
     confidence: float,
+    emergency_time: Optional[float] = None,
+    emergency_cost: Optional[float] = None,
 ) -> Dict[Hashable, Any]:
     """``RepairableRBD.spares_stock(method="simulate")``: each component's
     (and part's) shelf simulated at stocks 0, 1, ... on one seed, until
@@ -2763,6 +2822,9 @@ def spares_stock_simulated(
             "horizon must be more than 0: the window the shelf must get "
             "through."
         )
+    urgent = _shelves.emergencies(
+        emergency_time, emergency_cost, _horizon(lead_time)
+    )
     fleet = _whole("fleet", fleet)
     level = checks.number_or_nan(confidence)
     if not 0.0 < level < 1.0:
@@ -2823,7 +2885,9 @@ def spares_stock_simulated(
         left = {name: m for name, m in members.items() if name not in found}
         shelves = _shelves.Shelves(
             {
-                name: _shelves.shelf(stock, lead_time, repairs, "the shelf")
+                name: _shelves.shelf(
+                    stock, lead_time, repairs, "the shelf", urgent
+                )
                 for name in left
             },
             {node: name for name, m in left.items() for node in m},
@@ -2841,7 +2905,10 @@ def spares_stock_simulated(
         runs = tally.shelves
         assert runs is not None  # a run with shelves records them
         for name in left:
-            values = _shelf_values([run[name] for run in runs], end, level)
+            rows = [run[name] for run in runs]
+            values = _shelf_values(rows, end, level)
+            if emergency_time is not None:
+                values.update(_emergency_values(rows))
             tried[name][stock] = values
             if meets(values):
                 found[name] = stock
@@ -2861,6 +2928,13 @@ def spares_stock_simulated(
             n_simulations=n,
             seed=seed,
             members=pools.get(name),
+            emergency_time=emergency_time,
+            emergency_cost=emergency_cost,
+            mean_emergency_cost=(
+                None
+                if emergency_cost is None
+                else emergency_cost * values["mean_emergencies"]
+            ),
         )
     return out
 

@@ -60,7 +60,6 @@ from repyability.rbd import (
     _event_loop,
     _sampling,
     _streams,
-    non_repairable_rbd,
     standby_node,
 )
 from repyability.rbd.helper_classes import (
@@ -94,7 +93,11 @@ def assert_same_rng_state(a, b):
 
 def no_fast_path(monkeypatch):
     """Force every sampler back onto its original draw-at-a-time code."""
-    monkeypatch.setattr(non_repairable_rbd, "row_sampler", lambda model: None)
+    # (On the class: _row_sampler's drawn_by is row_sampler by default, which
+    # the module's name does not change.)
+    monkeypatch.setattr(
+        NonRepairableRBD, "_row_sampler", lambda self, drawn_by=None: None
+    )
     monkeypatch.setattr(standby_node, "inverse_sampler", lambda model: None)
     # A repairable diagram's streams sample through stream_sampler (#227).
     monkeypatch.setattr(_event_loop, "stream_sampler", lambda model: None)

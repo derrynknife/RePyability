@@ -11,7 +11,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
-from repyability.rbd import _curves, _standby_both_cycle
+from repyability.rbd import _curves, _lagged
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -163,8 +163,8 @@ def test_a_second_crew_is_never_worse():
 
 
 def test_a_solution_that_does_not_settle_warns(monkeypatch):
-    monkeypatch.setattr(_standby_both_cycle, "SOLUTIONS", 3)
-    monkeypatch.setattr(_standby_both_cycle, "RTOL", 1e-9)
+    monkeypatch.setattr(_lagged, "SOLUTIONS", 3)
+    monkeypatch.setattr(_lagged, "RTOL", 1e-9)
     with pytest.warns(UserWarning, match="did not settle to 1e-09"):
         pair(W([1000.0, 2.5]), LN([5.0, 0.6])).point_unavailability([500.0])
     monkeypatch.undo()

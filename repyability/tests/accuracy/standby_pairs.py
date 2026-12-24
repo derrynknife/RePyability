@@ -10,10 +10,13 @@ from typing import Dict, Hashable, List, Tuple
 import numpy as np
 
 from repyability import RepairableRBD
+from repyability.tests.accuracy import waves
+from repyability.tests.accuracy.any_life import a_shape
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.repairable import a_time
 from repyability.tests.accuracy.standard import Answer, drawn
 from repyability.tests.accuracy.systems import Stages
+from repyability.tests.accuracy.transform import Shape
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
 
@@ -23,6 +26,21 @@ ON, SPARE, REPAIR, QUEUE = "on", "spare", "repair", "waits for the crew"
 One = Tuple[str, Hashable]
 #: ``(chance or rate, the two units after it, what it counts)``.
 Outcome = Tuple[float, Tuple[One, One], Dict[str, float]]
+
+
+def the_diagram(life, repair, crews: int, **options) -> RepairableRBD:
+    """A pair alone, of these models."""
+    return RepairableRBD(
+        [("s", "pair"), ("pair", "t")],
+        {
+            "pair": {
+                "reliability": life,
+                "repairability": repair,
+                "standby": {"units": 2, "k": 1, **options},
+            }
+        },
+        repair_crews=1 if crews == 1 else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -38,21 +56,12 @@ class Standby:
     switches: float = 1.0
 
     def rbd(self) -> RepairableRBD:
-        return RepairableRBD(
-            [("s", "pair"), ("pair", "t")],
-            {
-                "pair": {
-                    "reliability": self.life.model(),
-                    "repairability": self.repair.model(),
-                    "standby": {
-                        "units": 2,
-                        "k": 1,
-                        "dormancy_factor": self.ageing,
-                        "switching_probability": self.switches,
-                    },
-                }
-            },
-            repair_crews=1 if self.crews == 1 else None,
+        return the_diagram(
+            self.life.model(),
+            self.repair.model(),
+            self.crews,
+            dormancy_factor=self.ageing,
+            switching_probability=self.switches,
         )
 
     def mended(self, other: One) -> List[Tuple[float, One]]:
@@ -258,3 +267,103 @@ def cold_with_one_crew(rng):
     """A cold pair, one repair at a time, over time."""
     pair, mean = a_pair(rng, 60, crews=1)
     yield from over_time(pair, some_times(rng), mean / 64)
+
+
+@drawn(HOW)
+def warm_with_one_crew(rng):
+    """A warm or hot pair, one repair at a time, over time."""
+    ageing = float(rng.choice([rng.uniform(0.02, 1), 1.0], p=[0.8, 0.2]))
+    pair, mean = a_pair(rng, 6, crews=1, ageing=ageing)
+    yield from over_time(
+        replace(pair, switches=1.0), some_times(rng), mean / 64
+    )
+
+
+def guaranteed(rng, at_once: bool):
+    """A cold pair's life with a guaranteed time and its repair, at times
+    with one too: each its model and its ``Shape``; and the mean of what
+    the life lasts past its guarantee."""
+    mean = float(1000 * np.exp(rng.uniform(-1, 1)))
+    kind, params, law = a_shape(rng, mean)
+    offset = mean * 10 ** float(rng.uniform(-1, 1))
+    dead = float(rng.uniform(0.01, 0.5)) if at_once else 0.0
+    shares = {"f0": dead} if dead else {}
+    life = kind.from_params(params, gamma=offset, **shares)
+    typical = (mean + offset) * 10 ** float(rng.uniform(-4, 0))
+    kind, params, its = a_shape(rng, typical)
+    wait = 0.0
+    if rng.random() < 0.3:
+        wait = typical * float(rng.uniform(0.1, 3))
+    repair = kind.from_params(params, **({"gamma": wait} if wait else {}))
+    return life, Shape(law, offset, dead), repair, Shape(its, wait), mean
+
+
+@drawn("Laplace transforms from each guaranteed time on (waves)")
+def just_after_each_guaranteed_time(rng):
+    """A cold pair, one repair at a time, whose lives have a guaranteed
+    time: soon after once to four times it, as its failures start again."""
+    life, lives, repair, repairs, mean = guaranteed(rng, rng.random() < 0.3)
+    switches = float(rng.uniform(0.3, 1)) if rng.random() < 0.4 else 1.0
+    rbd = the_diagram(life, repair, 1, switching_probability=switches)
+    since = mean * 10 ** rng.uniform(-4, -0.5, 4)
+    t = np.sort(np.arange(1, 5) * lives.offset + since)
+    each = [waves.values(lives, repairs, switches, at) for at in t]
+    keep = np.isfinite(each).all(axis=1)  # those it can say
+    if not keep.any():
+        return
+    t = t[keep]
+    down, downtime, pair, units = np.transpose(each)[:, keep]
+    events = functools.cache(lambda: rbd.expected_events(t))
+    said = "RepairableRBD.expected_events "
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        down,
+    )
+    yield Answer(
+        "RepairableRBD.mission_unavailability",
+        lambda: rbd.mission_unavailability(t),
+        downtime / t,
+    )
+    yield Answer(
+        said + "system_failures", lambda: events().system_failures, pair
+    )
+    yield Answer(
+        said + "node_corrective",
+        lambda: events().node_corrective["pair"],
+        units,
+    )
+
+
+@drawn("both units' first failures, by quadrature (waves.both_down)")
+def just_after_twice_the_guaranteed_time(rng):
+    """A cold pair, both units repaired at once, whose lives have a
+    guaranteed time: soon after the first time that both may be down."""
+    life, lives, repair, repairs, mean = guaranteed(rng, False)
+    since = mean * 10 ** rng.uniform(-4, -1, 2)
+    # Before a third life can end.
+    since = np.sort(np.minimum(since, 0.99 * lives.offset))
+    rbd = the_diagram(life, repair, 2)
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(2 * lives.offset + since),
+        np.array([waves.both_down(lives, repairs, y) for y in since]),
+    )
+
+
+@drawn(HOW)
+def in_the_long_run(rng):
+    """A pair of any kind: cold to hot, one crew or a crew each, the switch
+    sure or not."""
+    ageing = float(rng.choice([0.0, rng.uniform(0.02, 1), 1.0]))
+    crews = int(rng.integers(1, 3))
+    pair, _ = a_pair(rng, 8 if ageing else 60, crews=crews, ageing=ageing)
+    if not pair.life.never:
+        yield from for_ever(pair)
+    else:
+        # Sooner or later a unit that never fails operates.
+        yield Answer(
+            "RepairableRBD.mean_unavailability",
+            lambda: pair.rbd().mean_unavailability(),
+            0.0,
+        )
