@@ -46,6 +46,10 @@ import numpy as np
 
 from repyability.utils.vectors import ROUNDED, WITHIN
 
+#: Just before a time, and just after it, by more than the time that a
+#: value is read at, or that a window ends at, is moved (``vectors``).
+_BEFORE, _AFTER = 1.0 - 3.0 * ROUNDED, 1.0 + 3.0 * ROUNDED
+
 #: No times.
 _NO_TIMES = np.empty(0)
 
@@ -255,21 +259,19 @@ def grid(end: float, breaks: List[np.ndarray]) -> np.ndarray:
     notes): even steps over ``[0, end]``, geometric ones near 0, and each
     of the ``breaks`` with the instants just before and after it (so that
     a step's slopes are the curve's on it), and the instant before the
-    end (a break there too, at a multiple of a scheduled interval). Just
-    before is by ``ROUNDED``, as a curve may change a rounding from the
-    break that it gives."""
+    end (a break there too, at a multiple of a scheduled interval)."""
     marks = [
         np.linspace(0.0, end, _STEPS + 1),
         end * np.geomspace(_FIRST, 1.0 / 16.0, _START_STEPS),
-        np.array([end / WITHIN]),
+        np.array([end * _BEFORE]),
     ]
     for times in breaks:
         times = np.asarray(times, dtype=float)
         times = times[(times > 0.0) & (times < end)]
         marks += [
-            times / WITHIN,
+            times * _BEFORE,
             times,
-            times * WITHIN,
+            times * _AFTER,
         ]
     return np.unique(np.concatenate(marks))
 
@@ -294,7 +296,7 @@ class Given:
         other nodes' changes at them (a scheduled replacement, a unit dead
         on arrival), which the grid holds the instant before of."""
         t = np.asarray(t, dtype=float)
-        just = np.interp(t / WITHIN, self.x, self.up)
+        just = np.interp(t * _BEFORE, self.x, self.up)
         return np.where(t > 0.0, just, self.start)
 
     def at(self, name: str, t) -> np.ndarray:
@@ -305,7 +307,7 @@ class Given:
         nodes do at ``t`` is counted after it."""
         t = np.asarray(t, dtype=float)
         if name != "uptime":
-            return np.interp(t / WITHIN, self.x, getattr(self, name))
+            return np.interp(t * _BEFORE, self.x, getattr(self, name))
         x = self.x
         i = np.clip(np.searchsorted(x, t, side="right") - 1, 0, x.size - 2)
         h = x[i + 1] - x[i]

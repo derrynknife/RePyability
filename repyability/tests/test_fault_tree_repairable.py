@@ -223,7 +223,7 @@ def test_the_failure_frequency_integrates_to_the_expected_failures(name):
     for lo, hi in zip(edges[:-1], edges[1:]):
         x = np.linspace(lo, hi, 2001)
         # Its value at a test is after the jump: take it just before.
-        x[-1] = np.nextafter(hi, -np.inf)
+        x[-1] = hi * (1.0 - 1e-11)
         w = tree.failure_frequency(x)
         h = x[1] - x[0]
         inner = 4.0 * w[1:-1:2].sum() + 2.0 * w[2:-1:2].sum()
