@@ -222,6 +222,17 @@ _EARLY_BEND = 1e-9
 _EARLY_GRIDS = 8
 _EARLY_GRIDS_DOWN = 48
 _EARLY_CHANCE = 1e-15
+#: Under age replacement, what a unit put in at a multiple of the age does
+#: within a step of it is not told from what it does a step before or after
+#: (``soon_step``). The grid's step is halved until a new unit fails within one
+#: with a chance of ``_SOON_TWICE`` at most, or of ``_SOON`` where a repair
+#: takes less than ``_SOON_REPAIR`` steps; but to no less than a
+#: ``_SOON_MOST``-th of itself, nor to more than ``_SOON_POINTS`` points.
+_SOON_TWICE = 0.025
+_SOON = 1e-3
+_SOON_REPAIR = 8
+_SOON_MOST = 256
+_SOON_POINTS = 2**19
 #: The least normal number: a probability below it has lost its digits.
 _LEAST = float(np.finfo(float).tiny)
 #: The times the first cell is halved towards 0 to integrate a curve's
@@ -383,6 +394,29 @@ def _fine(repair: RepairScale, cdfs, step: float) -> float:
         return np.inf
     spread = 8.0 * _EARLY_ERROR * repair.width / (step * failing)
     return min(spread, (repair.width / (_REPAIR_STEPS * step)) ** 2)
+
+
+def soon_step(
+    cdf: Callable, repair: RepairScale, step: float, end: float
+) -> float:
+    """The step for units of a life with ``cdf`` replaced at an age, at most
+    ``step``, followed to ``end``.
+
+    One that fails soon after it is put in, more than once, comes to its age
+    just after the units on schedule do. The early grids follow it from 0,
+    but no finer grid does from each age on: there the grid puts the units
+    that failed twice within a step at its points, and so some of them, their
+    failures, repairs and replacements, before the age. So few are to fail
+    twice within a step; and, where a repair is over within a few, few once."""
+    finest = max(step / _SOON_MOST, end / _SOON_POINTS)
+    while step > finest:
+        soon = float(np.asarray(cdf(np.array([step])))[0])
+        width = repair.width if repair.fixed is None else repair.fixed
+        short = 0.0 < width < _SOON_REPAIR * step
+        if not soon > (_SOON if short else _SOON_TWICE):
+            break
+        step = 0.5 * step
+    return step
 
 
 def _bend(cdf: Optional[Callable], step: float) -> float:
