@@ -53,7 +53,7 @@ of the step of the one before.
 
 The error falls as the square of the ratio and of the step. Both are halved
 together, and each two solutions extrapolated, until two such limits agree
-to ``_lagged.RTOL`` of the pair's own values.
+to ``_lagged.RTOL`` of the pair's own values, or closer (``DWINDLES``).
 """
 
 import math
@@ -107,6 +107,10 @@ FIRST_ALONE = 1e-4
 START = 1e-3
 #: The finer grids near 0, at most.
 EARLY_GRIDS = 24
+#: How much closer the cycle is worked out where a share of the units never
+#: fails: the pair then fails less from each cycle to the next, and after
+#: ``n`` of them what is left is out by ``n`` times what a cycle is.
+DWINDLES = 0.1
 #: The steps between looks at whether anything still happens.
 LOOK = 32
 
@@ -339,6 +343,7 @@ def _later_starts(life, repair, unit: _Unit, horizon: float) -> _Later:
         grids,
         lambda times: _sizes(unit, life, repair, times),
         "a cold standby pair with both units repaired at once",
+        _lagged.RTOL * (DWINDLES if never_fails(life) > 0.0 else 1.0),
     )
     return _Later(_lagged.Read(*limit), over)
 
