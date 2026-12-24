@@ -1358,8 +1358,13 @@ release between minors that only adds (0.19.1).
   took its first step for the last. Two nodes in series, at 0.9 and 0.97, the
   first hard to improve (0.3) and the second easy (0.8), to a target of
   1 - 1e-8: chances of failing of 7.69e-9 and 2.31e-9 before, 9.21e-9 and
-  7.9e-10 now, at a log total cost of 7.6e6 in place of 9.1e6. The needless
-  warnings are gone, and the two share one search.
+  7.9e-10 now, at a log total cost of 7.6e6 in place of 9.1e6. For any target
+  the search goes all the way: it stopped where the cost hardly falls, up to
+  3e-4 off in a part's chance of failing, and improved a part that cannot
+  matter (one of two ways on from another part, 0.9 to 0.998; now left at
+  0.9). Where parts side by side seldom work, improving fewer of them by more
+  can cost less, and is tried. The needless warnings are gone (18 of 40 drawn
+  searches gave one), and the two share one search.
 - The redundancy searches no longer depend on the unit the money is counted
   in. `allocate_redundancy` (both diagram classes), the spares' lowest total
   cost and `allocate_reliability_redundancy` let a design go over a limit,
