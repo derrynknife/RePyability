@@ -44,6 +44,7 @@ from repyability.rbd._point_availability import (
     curve_jumps,
 )
 from repyability.utils.checks import number_or_nan, real_array
+from repyability.utils.vectors import on_dates
 
 #: The keys of a shutdown's spec.
 SHUTDOWN_KEYS = (
@@ -1015,11 +1016,12 @@ class MaskedCurve:
         values = np.asarray(self.curve.at(self.tau(x)), dtype=float)
         return np.where(self.held(x), 0.0, values)
 
-    def down_at(self, x: np.ndarray) -> np.ndarray:
+    def down_at(self, x: np.ndarray, held=None) -> np.ndarray:
         """Its probability of being down at each time ``x``: 1 inside a
-        window, else its own."""
+        window (or where it is said to be ``held``), else its own."""
         x = np.asarray(x, dtype=float)
-        return np.where(self.held(x), 1.0, self.curve.down_at(self.tau(x)))
+        held = self.held(x) if held is None else held
+        return np.where(held, 1.0, self.curve.down_at(self.tau(x)))
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of having failed at each time ``x`` (see
@@ -1097,8 +1099,9 @@ class MaskedCurve:
         starts, extra = self._extras(stop)
         # Its own events inside a window take nothing from the system,
         # but those at a window's start (a task bound to the shut) do; a
-        # unit put in then goes into service off line.
-        held = self.held(times)
+        # unit put in then goes into service off line. One at a window's end
+        # is past it, whichever side of it its own time rounds to.
+        held = self.held(on_dates(times, self._windows(stop)[1]))
         keep = (times < stop) & (~held | np.isin(times, starts))
         arriving = np.where(held, 0.0, own.arriving)
         zero = np.zeros(len(starts))
@@ -1166,6 +1169,25 @@ def held_importance(curves: dict, importance: dict, x: np.ndarray) -> dict:
                     out = dict(importance)
                 values = np.asarray(importance[node], dtype=float)
                 out[node] = np.where(held, 0.0, values)
+    return out
+
+
+def let_go(
+    curves: dict, atoms: dict, down: dict, times, before, after
+) -> dict:
+    """The nodes' probabilities of being ``down`` at the instants ``times``
+    of their ``atoms``, their stops made then, as the units put into service
+    there find them: a shutdown that ends there lets go of its nodes before
+    any unit comes back (see ``_events._EventQueue``), so those are down as
+    their own curves have them just ``before`` it, unless held just
+    ``after`` too."""
+    out = dict(down)
+    for node, curve in curves.items():
+        if isinstance(curve, MaskedCurve):
+            own = atoms[node]
+            falls = _matched(times, own.times, own.failure + own.planned)
+            free = curve.down_at(before, held=curve.held(after))
+            out[node] = np.clip(free + falls, 0.0, 1.0)
     return out
 
 

@@ -77,6 +77,29 @@ A spread of 0.1 is a Weibull life of shape 12, and a spread of 3 one of shape
 that of its longest-lived part. Beyond the range a result is
 usually as good, but the standard does not promise it.
 
+## What is refused
+
+For some models nothing that RePyability has meets the standard. It then
+refuses, and its message says what to use instead: nearly always a simulation
+(`availability()`, `cost()`, or `method="simulate"`). `analysis_routes()` says
+which results of your diagram it would refuse
+[before you ask for any](guide/saving.md#what-is-exact-and-what-is-simulated),
+and the [table](#the-latest-check) how often each was refused in the check.
+The refusals you are most likely to meet are of the values, over time and in
+the long run, of:
+
+- units that may have to wait for a repair crew, that one cause can fail
+  together or that depend on each other, where a life or a repair is not
+  exponential;
+- standby units whose lives or repairs are not exponential, unless they are a
+  pair of which one is needed;
+- units replaced on set dates or on condition of which some are dead on
+  arrival, where a repair takes time;
+- units that a repair or a service restores only partly;
+- tested units that are upgraded and of which some are dead on arrival or
+  never fail, and units whose test can take longer than the time between
+  tests.
+
 ## What the right answer is
 
 Two people can only agree that a number is right if they agree on the

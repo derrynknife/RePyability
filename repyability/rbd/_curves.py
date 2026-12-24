@@ -509,9 +509,8 @@ def _time_changed_over_time(rbd, node, kind: str) -> Tuple[str, str]:
 def _over_time(
     rbd,
     reason: str = (
-        "Each component's renewal equation solved on a grid (to about "
-        "1e-7), and the system exactly at its components' availabilities "
-        "at each time."
+        "Each component's renewal equation solved on a grid, and the "
+        "system exactly at its components' availabilities at each time."
     ),
     kind: str = "availability",
 ) -> "AnalysisRoute":
@@ -578,7 +577,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     chain = (
         "The Markov chain of the components' states and the repair "
         "queue, followed over time from its state at 0 by "
-        "uniformization (to about 1e-13): "
+        "uniformization: "
     )
     nested = _crew_nested(rbd, frozenset())
     if kind == "window" and nested:

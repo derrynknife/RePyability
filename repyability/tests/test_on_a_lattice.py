@@ -11,6 +11,7 @@ import surpyval as surv
 from scipy import stats
 
 from repyability import NodeState, RepairableRBD
+from repyability.tests.accuracy import load
 from repyability.tests.accuracy.lives import Life, exponential, weibull
 from repyability.tests.accuracy.on_a_lattice import (
     Exact,
@@ -288,6 +289,21 @@ def test_a_repair_at_first_of_two_kinds():
     assert settled.all()
     down = unit.diagram().point_unavailability(t, state=unit.state)
     np.testing.assert_allclose(down, right, rtol=5e-5)
+
+
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        ("with_a_replacement_moved", 150006),
+        ("kept_through_an_upgrade", 150001),
+    ],
+)
+def test_units_in_after_all_but_a_known_time(name, seed):
+    """Some dead on arrival, so that the sum of the replacements' times and
+    those until a live one is in all but jumps, from one number to its
+    neighbour: what is between them was halved for ever."""
+    for answer in load()[f"on_a_lattice.{name}"].answers(seed):
+        assert not answer.check().missed, answer.result
 
 
 def test_units_repaired_for_many_ages():

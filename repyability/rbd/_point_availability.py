@@ -2604,13 +2604,12 @@ class _Nested:
             middle = 0.5 * (ends[:-1] + ends[1:])
             halfway = np.interp(middle, times, chance)
             uneven = np.abs(by[:-1] + by[1:] - 2.0 * halfway)
-            # (Cut at the grids' point nearest its middle: one that has none
-            # is even, as the chance is a line from each to the next.)
+            # (Cut at the grids' point nearest its middle, if it has any: the
+            # chance is a line from each to the next.)
             near = np.clip(np.searchsorted(times, middle), 1, len(times) - 1)
             near -= middle - times[near - 1] < times[near] - middle
-            more = (uneven > _UNEVEN * np.diff(by)) & (
-                np.abs(times[near] - middle) < 0.5 * np.diff(ends)
-            )
+            inside = (ends[:-1] < times[near]) & (times[near] < ends[1:])
+            more = inside & (uneven > _UNEVEN * np.diff(by))
             # (Of next to nothing, before the first and after the last, not.)
             cut = 1 + np.flatnonzero(more[1:-1])
             if not len(cut):
