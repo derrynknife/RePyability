@@ -192,7 +192,20 @@ def stops_on_known_dates(rng):
     """A part that may be replaced only at stops on given dates, until it is
     given up: the cost of doing so at each of them, and the least there
     is."""
-    life = a_wearing_life(rng, many(rng, 100, 2000))
+    yield from on_known_dates(rng, a_wearing_life(rng, many(rng, 100, 2000)))
+
+
+@drawn("the cost to go, from the last day back, on steps halved")
+def stops_for_a_part_that_settles(rng):
+    """The same of a part whose failures come ever slower."""
+    mean, shape = many(rng, 100, 2000), float(rng.uniform(0.6, 0.95))
+    scale = mean / math.gamma(1 + 1 / shape)
+    life = Life(((1.0, "weibull", scale, shape),), 0.0)
+    yield from on_known_dates(rng, life)
+
+
+def on_known_dates(rng, life: Life):
+    """The answers of a part of a ``life`` at stops on given dates."""
     end = int(rng.integers(300, 1500))
     days = rng.choice(np.arange(10, end), int(rng.integers(1, 5)), False)
     days = tuple(sorted(int(day) for day in days))
