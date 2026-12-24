@@ -1029,7 +1029,7 @@ def failures_by_period(
                 cost_error,
                 counted,
                 jumps,
-                np.array([]) if dated is None else dated.bends(),
+                np.array([]) if dated is None else dated._bends(),
             )
             at_start = (
                 dead if dated is None else dated.dead_at_start(part, age)
