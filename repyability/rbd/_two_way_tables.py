@@ -32,9 +32,11 @@ from ._tabulated import Tabulated, never_ends, tabulated_life
 #: How close the answers at two steps must come for the finer to be kept: it
 #: is many times closer still, as the error falls with the sixth power of the
 #: step.
-_WITHIN = 5e-4
+_WITHIN = 3e-4
 #: What is nothing beside a chance that is to be right to ``_WITHIN``.
 _NOTHING = 5e-15
+#: The least chance that a life has ended that is followed.
+_FIRST = 1e-14
 #: The least chance that a life lasts that is followed, one so small that
 #: its log need only be smooth, and what stands for none.
 _LEAST, _LOW, _TINY = 1e-20, 1e-30, 1e-300
@@ -385,7 +387,7 @@ class ColdPairSurvival(TwoWaySurvival):
 
     @property
     def _little(self) -> float:  # type: ignore[override]
-        return _LEAST if self._smooth else 1e-3
+        return _FIRST if self._smooth else 1e-3
 
     def _lasts(self, i: int, t) -> np.ndarray:
         """The chance that the ``i``-th unit's life is over ``t``."""
@@ -467,12 +469,12 @@ class ColdPairSurvival(TwoWaySurvival):
         """Reads the two chances ``both``, worked out at times ``lines``, or
         at those by whatever else."""
         u, little = self._log(lines), self._little
-        log = np.log(_hazard_of(both, _LOW) + little)
+        log = np.log1p(_hazard_of(both, _LOW) / little)
         kept = make_interp_spline(u, log, k=5 if self._smooth else 3)
 
         def read(t):
             log = kept(np.minimum(self._log(t), u[-1]))
-            return _both(np.maximum(np.exp(log) - little, 0.0))
+            return _both(little * np.maximum(np.exp(log) - 1.0, 0.0))
 
         return read
 
@@ -480,14 +482,14 @@ class ColdPairSurvival(TwoWaySurvival):
         """What reads the two chances ``both``, worked out at ``lines`` by
         ``lines``: at times by every line, and at pairs of times."""
         u, little = self._log(lines), self._little
-        log = np.log(_hazard_of(both, _LOW) + little)
+        log = np.log1p(_hazard_of(both, _LOW) / little)
         k = 5 if self._smooth else 3
         kept = RectBivariateSpline(u, u, log, kx=k, ky=k)
 
         def read(*times):
             r, e = (np.minimum(self._log(t), u[-1]) for t in times)
             log = kept(r, e, grid=False)
-            return _both(np.maximum(np.exp(log) - little, 0.0))
+            return _both(little * np.maximum(np.exp(log) - 1.0, 0.0))
 
         return self._across(lines, both), read
 
@@ -583,7 +585,7 @@ def _pace_of(life: Tabulated, t, smooth: bool) -> Tuple[np.ndarray, float]:
     any later time: what is left of the life of a unit that has been
     running may be as short as that. Nor is any line further from the next
     than when the life first has a chance of having ended."""
-    none, some = (1e-14, 1e-6) if smooth else (1e-5, 0.1)
+    none, some = (_FIRST, 1e-6) if smooth else (1e-5, 0.1)
     # Since it was seen to start, if it ever ends.
     at_once, never = life.by(np.zeros(1))[0], 1.0 - life.ever
     by, later = life.by(t) - at_once, life.later(t)
