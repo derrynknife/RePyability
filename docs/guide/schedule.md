@@ -1551,7 +1551,7 @@ and a demand then costs the consequence):
 partial = Finds(trip, demand_rate=0.5, consequence_cost=250_000.0,
                 repair_cost=3_000.0, coverage=0.9, duration=2 / 8766)
 worse = task_value(trip_test, partial, years, unit="years", discount=0.07)
-round(worse.total["value"], 2)  # -> 17401.14
+round(worse.total["value"], 2)  # -> 17401.15
 ```
 
 ### Is an inspection for a warning worth it?
@@ -1817,7 +1817,8 @@ before it: the forecast is taken further, with the duty and the task going
 on, until the dates cost the same a year wherever they are taken, and they
 then go on without end. The last date reached is in the notes, and how
 far the value can be out in `"npv_precision_for_ever"` (or
-`eac_for_ever["precision"]`). Nothing is simulated, so a service whose
+`eac_for_ever["precision"]`). Where that is more than 0.1% of what either side
+costs, a warning says so. Nothing is simulated, so a service whose
 failures have to be is refused.
 
 The duty must keep a steady pace past the forecast (no season, no part of the

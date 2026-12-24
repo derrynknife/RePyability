@@ -195,9 +195,8 @@ def warn_rough(
     if error > max(ROUGH, asked) * abs(value):
         share = f" ({error / abs(value):.2g} of itself)" if value else ""
         warnings.warn(
-            f"{what}, {value:.6g}, may be out by {error:.3g}{share}: it is "
-            "as close as the work allowed for it takes it "
-            f"(see {where}).",
+            f"{what}, {value:.6g}, may be out by {error:.3g}{share}: see "
+            f"{where}.",
             stacklevel=outside_level(),
         )
 
