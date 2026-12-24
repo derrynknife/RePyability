@@ -1829,7 +1829,12 @@ in `test_schedule_forecast.py`.
   stretch was first a whole number of years, set against one before it: a
   monthly round on weekday shifts then looked settled 6e-4 out, both
   stretches being a week shorter than most. Set against every stretch, it
-  does not.
+  does not. Nor is every stretch followed enough: a first Monday of January
+  comes 364 days after the last for up to six years together, so a test on the
+  first Monday of a quarter looked settled after six or seven years, 0.17% out
+  at 8% a year and said to be within 2e-7 (the accuracy check found it). So the
+  last stretch is also set against how long as many dates take on average over
+  the 28 years after it, which `Task.due` alone gives.
 
 ### UC-122: "And the round that looks for a warning, for ever?"
 
