@@ -19,7 +19,17 @@ import numpy as np
 import surpyval as surv
 from scipy import linalg, stats
 
-from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD, Shocks
+from repyability import (
+    BetaFactor,
+    CCFGroup,
+    NodeState,
+    NonRepairable,
+    Opportunities,
+    Opportunity,
+    RepairableRBD,
+    Shocks,
+)
+from repyability.maintenance import AgePolicy, BlockPolicy, Prices, UnitPlan
 from repyability.schedule import DutySchedule
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import Chain, exponential
@@ -3237,3 +3247,119 @@ def one_task_on_each_date():
             6.5 * every, mc_samples=2, seed=1, control_variate=False
         )
         yield Answer(SAID + "cost on dates", run.mean, 6.0)
+
+
+# What is paid by the date, and what is left at the end.
+
+
+@drawn("the next replacement of a unit put in at each time, in small steps")
+def replaced_at_a_calendar_s_prices(rng):
+    """A unit replaced at a plant's stops, dear and cheap ones, once it is
+    as old as a policy asks at each, and at each failure for more: what it
+    costs, given the ages of the policy."""
+    cells = 150
+    mean = float(rng.uniform(300, 1500))
+    life = wearing(rng, mean, 2)
+    period = 5.0 * int(mean * rng.uniform(0.1, 0.5) / 5)
+    many, fails = int(rng.integers(2, 5)), float(rng.uniform(8, 30))
+    prices = {"often": float(rng.uniform(1.5, 4)), "rare": 1.0}
+    part = NonRepairable(
+        life, unplanned_cost=fails, opportunity_costs=dict(prices)
+    )
+    stops = [
+        Opportunity("often", period=period),
+        Opportunity("rare", period=many * period),
+    ]
+    policy = part.optimal_opportunity_policy(
+        Opportunities(stops, any_day=False)
+    )
+    # The age it asks at each stop of a cycle, and the price there.
+    asks = {
+        round(time / period) % many: (age, prices[kind])
+        for time, kind, age, _ in policy.schedule()
+    }
+    step = period / cells
+    size = round(float(rng.uniform(2, 5)) * mean / step)
+    size += size % cells == 0
+    left = life.sf(step * np.arange(size + 2))
+    gone = -np.diff(left)
+    cost = np.zeros(size + 1)
+    for at in range(size - 1, -1, -1):
+        stop, price = at // cells + 1, 0.0
+        while stop * cells < size:
+            age, price = asks.get(stop % many, (math.inf, 0.0))
+            if (stop * cells - at) * step >= age - 1e-9 * step:
+                break
+            stop += 1
+        lasts = min(stop * cells, size) - at
+        planned = price if stop * cells < size else 0.0
+        rest = (cost[at : at + lasts] + cost[at + 1 : at + lasts + 1]) / 2
+        known = gone[:lasts] @ (fails + rest)
+        known += left[lasts] * (planned + cost[at + lasts])
+        cost[at] = known / (1 - gone[0] / 2)
+    unit = {
+        "reliability": life,
+        "repairability": "instant",
+        "replace_cost": fails,
+        "preventive": {"policy": "calendar", "calendar": policy},
+    }
+    rbd = RepairableRBD(ONE, {"a": unit})
+    yield counted(
+        "cost by the calendar", rbd, size * step, float(cost[0]), rng, 2000
+    )
+
+
+@drawn("a renewal equation solved in small steps; simulated")
+def worth_by_its_age_at_the_end(rng):
+    """What a unit renewed in no time is worth at the end, which falls with
+    its age, in the runs' present value: left alone, replaced at an age, and
+    replaced on dates."""
+    mean = float(rng.uniform(200, 1500))
+    life, new = wearing(rng, mean, 1), float(rng.uniform(10, 1000))
+    fades, rate = float(rng.uniform(0.5, 3)) / mean, 0.1 / 8760
+    interval = mean * float(rng.uniform(0.3, 1.2))
+    # In whole steps, a thousandth of the interval each.
+    whole, step = 1000, interval / 1000
+    size = round(mean * float(rng.uniform(1.5, 4)) / step)
+    size += size % whole == 0
+    until = size * step
+    for policy in (None, "age", "block"):
+        cells, tasks = size, ()
+        if policy == "age":
+            tasks = (AgePolicy(interval, duration="instant"),)
+        elif policy == "block":
+            cells = size % whole
+            tasks = (BlockPolicy(interval, duration="instant"),)
+        # What one put in with so long to go is worth in the end.
+        x = step * np.arange(cells + 1)
+        left = life.sf(x)
+        gone, kept = -np.diff(left), new * np.exp(-fades * x) * left
+        most = whole if policy == "age" else cells + 1
+        worth = np.zeros(cells + 1)
+        worth[0] = new
+        for k in range(1, cells + 1):
+            m = min(k, most)
+            ends = worth[k - np.arange(m + 1)]
+            worth[k] = gone[1:m] @ (ends[1:-1] + ends[2:]) / 2
+            worth[k] += gone[0] * ends[1] / 2
+            worth[k] += left[most] * worth[k - most] if k > most else kept[k]
+            worth[k] /= 1 - gone[0] / 2
+        plan = UnitPlan(
+            life,
+            "instant",
+            tasks=tasks,
+            # (Something has to have a price: it is never down.)
+            prices=Prices(downtime=1.0),
+            salvage=lambda age: new * np.exp(-fades * age),
+        )
+        seed = int(rng.integers(2**31))
+        run = shared.Asked(
+            lambda plan=plan, seed=seed: plan.npv_distribution(
+                until, discount_rate=rate, mc_samples=2000, seed=seed
+            )
+        )
+        yield run.estimated(
+            f"UnitPlan.npv_distribution mean salvage {policy}",
+            lambda it: it.mean_interval(),
+            math.exp(-rate * until) * worth[-1],
+        )
