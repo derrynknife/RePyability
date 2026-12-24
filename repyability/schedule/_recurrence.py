@@ -2135,20 +2135,13 @@ class Recurrence:
                 "Recurrence.on(rule.dates(start, end)).to_rrule()."
             )
         if self.rule == "on":
-            first = self.given[0]
-            lines = [
-                f"DTSTART:{_midnight(first):%Y%m%dT%H%M%S}",
-                "RDATE:"
-                + ",".join(
-                    f"{_midnight(d):%Y%m%dT%H%M%S}" for d in self.given
-                ),
-            ]
-            # dateutil's set takes DTSTART as a date too: drop it from
-            # the dates unless it is in season and not excluded.
-            if not self._counts(first):
-                lines.append(f"EXDATE:{_midnight(first):%Y%m%dT%H%M%S}")
-            lines.extend(self._exdates(self.given[0], self.given[-1]))
-            return "\n".join(lines)
+            dates = [d for d in self.given if self._counts(d)]
+            # dateutil's set takes DTSTART as a date too: where none is in
+            # season and not excluded, it is dropped again.
+            name = "RDATE" if dates else "EXDATE"
+            dates = dates or [self.given[0]]
+            listed = [f"{_midnight(d):%Y%m%dT%H%M%S}" for d in dates]
+            return f"DTSTART:{listed[0]}\n{name}:{','.join(listed)}"
         if self.anchor is not None:
             dtstart = self.anchor
         elif start is not None:

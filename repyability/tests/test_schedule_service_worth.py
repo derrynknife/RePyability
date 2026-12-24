@@ -483,8 +483,8 @@ def test_asking_for_runs():
 
 
 def test_a_unit_dead_on_arrival():
-    # Three in ten new units fail as they are put in, one after another: the
-    # sums take none that does, and the runs do.
+    # Three in ten new units fail as they are put in, one after another: in
+    # the runs and in the sums alike.
     life = surv.Weibull.from_params([3000.0, 2.0], f0=0.3)
     plan, runs = gearbox(life=life), 1000
     worth = value(
@@ -495,7 +495,17 @@ def test_a_unit_dead_on_arrival():
     error = np.sqrt(10.0 / 7.0 * never.expected_failures / runs)
     drawn = worth.total["failures_without"]
     assert abs(drawn - never.expected_failures) < 4.0 * error
-    default = value(Restoration(q=0.6), plan, every(6), seed=None)
-    assert default.method == "simulated"
-    with pytest.raises(ValueError, match="fails at age 0"):
-        value(HazardRatio(2.0, overdue_after=2208.0), plan, every(3))
+    summed = value(Restoration(q=0.6), plan, every(3), seed=None, age=2000.0)
+    assert summed.method == "exact"
+    assert summed.total["failures_without"] == pytest.approx(
+        never.expected_failures, rel=1e-6
+    )
+    kept = summed.total["failures_with"]
+    error = np.sqrt(10.0 / 7.0 * kept / runs)
+    assert abs(worth.total["failures_with"] - kept) < 4.0 * error
+    # Overdue changes nothing for a hazard ratio of next to 1; and a unit new
+    # at the start brings 3 / 7 more.
+    alike = HazardRatio(1.0 + 1e-9, overdue_after=2208.0)
+    new = value(alike, plan, every(3)).total["failures_with"]
+    each = NonRepairable(life, unplanned_cost=1.0).failures(8760.0)
+    assert new == pytest.approx(each.expected_failures, rel=1e-6)

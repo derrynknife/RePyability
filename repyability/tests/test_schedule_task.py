@@ -478,3 +478,32 @@ def test_work_by_period_checks_its_inputs():
         work_by_period([t, t], "month", "2027-01-01", "2027-01-31")
     with pytest.raises(TypeError, match="list of Task"):
         work_by_period(t, "month", "2027-01-01", "2027-01-31")
+
+
+def test_a_limit_with_no_date_from_its_anchor_may_have_some_from_another_day():
+    # The 31st of every 4th month from January is in May and January alone,
+    # none of them in the season; from a day in October it is in October.
+    late = Recurrence.monthly(
+        day=31,
+        every=4,
+        anchor="2027-01-27",
+        short_months="skip",
+        season={"months": [9, 10, 11, 12]},
+    )
+    task = Task(
+        "check",
+        every=Recurrence.monthly(weekday="Wed", nth=1),
+        also=late,
+        resets=True,
+        last_done="2029-09-05",
+    )
+    due = task.due("2029-09-06", "2029-12-31")
+    # (And again from the fifth of December.)
+    assert [str(day) for day in due.dates] == [
+        "2029-10-03",
+        "2029-10-31",
+        "2029-11-07",
+        "2029-12-05",
+        "2029-12-31",
+    ]
+    assert due.limits == ("every", "also", "every", "every", "also")

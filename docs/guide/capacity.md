@@ -183,6 +183,11 @@ used as one node, gives the same distribution as its pumps drawn in place.
 A capacity given for a node in the outer RBD takes the place of what its
 model would give: the node is then a single component with that capacity.
 
+A network's links and nodes take several levels in the same ways (see
+[Networks](networks.md#links-that-lose-part-of-their-capacity)), and a fault
+tree can ask whether a component is at a level or worse (see [Fault
+trees](fault-trees.md#components-that-wear-before-they-fail)).
+
 In the long run, a `RepairableRBD` component with levels while it is up
 spends each level's share of its up time at that level. A degrading
 component (a `DegradingNode` as its reliability) spends its up time in its
@@ -376,6 +381,98 @@ got.standard_errors["delivered_fraction"]   # -> 0.0011
   at the same hours of the demand's day each time, so what is delivered
   depends on which: that is refused, and a long window takes both as they
   are.
+
+## A tank between two stages
+
+A tank between the intake and the filters, a stockpile between the crusher and
+the mill, a buffer between two machines: while the first stage is down the
+second runs on from what is held, and once the first is back it fills the tank
+again with what it makes beyond what is taken. A diagram on its own says that
+the works stop whenever either stage does.
+
+Draw the tank as a junction (a node given `PerfectReliability`) that all that
+flows must pass, and give `delivery` what it holds, its `storage`:
+
+```python
+from repyability import PerfectReliability
+
+#   in -> (p1 | p2) -> tank -> filter -> out     pumps of 80, a filter of 150
+works = RepairableRBD(
+    [("in", "p1"), ("in", "p2"), ("p1", "tank"), ("p2", "tank"),
+     ("tank", "filter"), ("filter", "out")],
+    {"p1": unit, "p2": unit, "tank": PerfectReliability, "filter": unit},
+    capacity={"p1": 80, "p2": 80, "filter": 150},
+)
+works.delivery(day, 8760).delivered_fraction   # -> 0.93514   with no tank, exact
+
+held = works.delivery(
+    day, 8760, storage={"tank": {"size": 600.0}}, mc_samples=500, seed=1
+)
+held.delivered_fraction                        # -> 0.9515
+held.standard_errors["delivered_fraction"]     # -> 0.00055
+held.empty                                     # -> 0.0204   of the time
+held.full                                      # -> 0.9021
+held.mean_level                                # -> 563.0
+```
+
+A size is an amount: the capacities' unit times the models' unit of time, so
+600 here is four hours of the filter at its most. The tank starts full, or
+holding its `"level"`; `held.level` is what it holds on average at each of
+`held.level_times`, 101 times spread over the window.
+
+To size a tank, ask again with the same `seed`. The pumps and the filter then
+fail at the same times, so that the difference is the tank's:
+
+```python
+def delivered(size):
+    return works.delivery(
+        day, 8760, storage={"tank": {"size": size}}, mc_samples=500, seed=1
+    ).delivered_fraction
+
+[round(delivered(size), 3) for size in (0, 300, 1200, 2400)]
+# [0.936, 0.946, 0.958, 0.962]
+```
+
+Beyond that little is left but the filter's own stops, 4% of the time, which no
+tank before it can cover.
+
+This is simulated. From one change to the next (a component fails or is back,
+the demand steps, the tank runs empty or full) the level moves in a straight
+line, so each history is followed with nothing approximated, and
+`standard_errors` says how far off their averages may be. For the long run give
+a long window.
+
+- **A stage that stands waiting** goes on ageing, as components do here
+  whatever the rest of the system does. With `"idle_ageing": False` in the
+  storage its components age by the share of the stage's capacity that is
+  used: not at all while the second stage has an empty tank and nothing coming
+  in, or the first a full one and nothing going out. That is the rule of the
+  published results on production lines. Two machines of one speed that run
+  for 1 on average and take 1 to mend, with a buffer of 1 between them, make
+  0.4 of what one could that never failed, and 0.375 if they may fail while
+  they wait:
+
+    ```python
+    machine = {"reliability": E([1.0]), "repairability": E([1.0])}
+    line = RepairableRBD(
+        [("in", "m1"), ("m1", "buffer"), ("buffer", "m2"), ("m2", "out")],
+        {"m1": machine, "buffer": PerfectReliability, "m2": machine},
+        capacity={"m1": 1, "m2": 1},
+    )
+    buffer = {"size": 1.0, "level": 0.5, "idle_ageing": False}
+    line.delivery(
+        1, 1000, storage={"buffer": buffer}, mc_samples=50, seed=1
+    ).delivered_fraction                       # ~> 0.4
+    ```
+
+- **Production made up later** is a tank at the end of the diagram that starts
+  full: its size is the most that may be owed, what it lacks is what is owed,
+  and `shortfall` is what is lost for good. (What is still owed at the end of
+  the window counts as delivered.)
+- **One tank at a time**, between nodes of one capacity each: a tank's level
+  depends on when each capacity is had, which a node's several levels and
+  their probabilities do not say. What else it is not followed with is
+  refused by name, with the way round.
 
 ## From node probabilities
 

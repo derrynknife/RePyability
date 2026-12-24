@@ -71,7 +71,8 @@ def own_terms(
                 raise NotImplementedError(
                     f"Component {node!r} retires at {at:g}, and retiring "
                     "one unit of a diagram of several is not built for "
-                    "the simulated runs or plan_vs_actual yet: value it "
+                    "the simulated runs, plan_vs_actual, value_now or "
+                    "next_actions yet: value it "
                     "with expected_npv (which retires the unit alone), or "
                     "give the valuation's retire_at to retire the whole "
                     "system."

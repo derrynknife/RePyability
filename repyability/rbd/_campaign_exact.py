@@ -43,18 +43,26 @@ from repyability.rbd._campaign_play import Place
 from repyability.rbd.helper_classes import PerfectUnreliability
 
 
+def _between(ff_from, ff_by, sf_from, sf_by) -> np.ndarray:
+    """The probability that a new unit fails between two ages, from its
+    chances of having failed and of working at each: a difference of the
+    first while it is more likely to work than not at the earlier, else of
+    the second, so that it keeps its digits either way."""
+    with np.errstate(all="ignore"):
+        gone = np.where(ff_from < 0.5, ff_by - ff_from, sf_from - sf_by)
+    return np.clip(gone, 0.0, None)
+
+
 def _lost(model: Any, age, later) -> np.ndarray:
     """The probability that a new unit of ``model`` fails between the
-    ages ``age`` and ``later`` (arrays alike): a difference of its ``ff``
-    while it is more likely to work than not at ``age``, else of its
-    ``sf``, so that it keeps its digits either way."""
+    ages ``age`` and ``later`` (arrays alike; see ``_between``)."""
     with np.errstate(all="ignore"):
-        ff_from = np.asarray(model.ff(age), dtype=float)
-        by_ff = np.asarray(model.ff(later), dtype=float) - ff_from
-        by_sf = np.asarray(model.sf(age), dtype=float) - np.asarray(
-            model.sf(later), dtype=float
+        chances = (
+            np.asarray(chance(at), dtype=float)
+            for chance in (model.ff, model.sf)
+            for at in (age, later)
         )
-    return np.clip(np.where(ff_from < 0.5, by_ff, by_sf), 0.0, None)
+        return _between(*chances)
 
 
 class FromAge:
@@ -93,24 +101,30 @@ class Mixed:
     def __init__(self, model: Any, ages: np.ndarray, weights: np.ndarray):
         with np.errstate(all="ignore"):
             alive = np.ravel(model.sf(ages)).astype(float)
+            gone = np.ravel(model.ff(ages)).astype(float)
         keep = (weights > 0.0) & (alive > 0.0)
         self.model = model
         self.ages, self.weights = ages[keep], weights[keep]
-        self._alive = alive[keep]
+        self._alive, self._gone = alive[keep], gone[keep]
         self.down = max(1.0 - float(self.weights.sum()), 0.0)
+        self._asked: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
     def _at(self, x) -> Tuple[np.ndarray, np.ndarray]:
+        """The chances that it works and has failed at each of ``x``, kept
+        for the last ``x``: a mission asks for both."""
         x = np.asarray(x, dtype=float)
+        if self._asked is not None and np.array_equal(x, self._asked[0]):
+            return self._asked[1:]
         at = self.ages[:, None] + np.ravel(x)[None, :]
         with np.errstate(all="ignore"):
             sf = np.asarray(self.model.sf(at), dtype=float).reshape(at.shape)
-        gone = _lost(
-            self.model, np.broadcast_to(self.ages[:, None], at.shape), at
-        ).reshape(at.shape)
+            ff = np.asarray(self.model.ff(at), dtype=float).reshape(at.shape)
+        gone = _between(self._gone[:, None], ff, self._alive[:, None], sf)
         share = (self.weights / self._alive)[:, None]
         works = (share * np.clip(sf, 0.0, None)).sum(axis=0)
         fails = self.down + (share * gone).sum(axis=0)
-        return works.reshape(x.shape), fails.reshape(x.shape)
+        self._asked = x.copy(), works.reshape(x.shape), fails.reshape(x.shape)
+        return self._asked[1:]
 
     def sf(self, x) -> np.ndarray:
         return np.clip(self._at(x)[0], 0.0, 1.0)

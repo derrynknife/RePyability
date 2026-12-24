@@ -106,6 +106,14 @@
 
 ::: repyability.PlanVsActual
 
+::: repyability.ValueNow
+
+::: repyability.ValueChange
+
+::: repyability.NextActions
+
+::: repyability.ActionValue
+
 ::: repyability.ConfidenceInterval
 
 ::: repyability.ControlVariate
@@ -167,6 +175,8 @@
 ::: repyability.SimulatedSparesStock
 
 ::: repyability.SparesAllocation
+
+::: repyability.RepairLevels
 
 ::: repyability.SimulationChunk
 
