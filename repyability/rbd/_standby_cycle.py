@@ -626,14 +626,43 @@ def in_repair(
     return _grid._lattice(float(ends[0]), mass, np.clip(position, 0.0, 1.0))
 
 
+def _between(x: np.ndarray, step: float, values: np.ndarray) -> np.ndarray:
+    """The ``values`` at the points of a grid of steps of ``step`` from 0,
+    read at each time ``x`` (held past its end): on a cubic between two
+    points that never leaves the values at them (Fritsch and Butland's
+    slopes). A line is too high by a square of how fast a probability grows,
+    0.1% and more far out in the lives' tail."""
+    n = len(values) - 1
+    if n < 1:
+        return np.full(len(x), values[0])
+    at = np.clip(x / step, 0.0, n)
+    k = np.minimum(at.astype(int), n - 1)
+    part = at - k
+    before, rise, after = (
+        values[np.minimum(i + 1, n)] - values[np.maximum(i, 0)]
+        for i in (k - 1, k, k + 1)
+    )
+    # (At the grid's ends, the slope there is the step's own.)
+    before = np.where(k > 0, before, rise)
+    after = np.where(k < n - 1, after, rise)
+
+    def slope(a, b):
+        alike = a * b > 0.0
+        return np.divide(2.0 * a * b, a + b, out=np.zeros(len(a)), where=alike)
+
+    left, right = slope(before, rise), slope(rise, after)
+    bend = (1.0 - part) * (left - rise) + part * (rise - right)
+    return values[k] + part * (rise + (1.0 - part) * bend)
+
+
 class PairCurve:
     """A cold standby pair with one repair at a time over time, from new
     (see the module's notes, and ``_point_availability`` for what a curve
     gives): on the grid ``times``, the probability that it is ``down``,
     and its expected ``failures`` and its ``units``' failures (the
-    repairs it pays for) before each point; linear between them. What the
-    ``pair`` does at 0 is apart from these (none is given for one in its
-    long-run state from 0). Past the grid's end the curve holds its
+    repairs it pays for) before each point (``_between`` them, a cubic).
+    What the ``pair`` does at 0 is apart from these (none is given for one
+    in its long-run state from 0). Past the grid's end the curve holds its
     long-run values ``long_run`` if given (it has settled there by then):
     down as often, and the counts growing at their rates. ``early``, if
     given, is the same pair on a finer grid, and the curve up to its end
@@ -651,6 +680,7 @@ class PairCurve:
         pair: Optional[AtZero] = None,
     ):
         self.times = step * np.arange(len(down))
+        self._step = step
         self.down = down
         self.failures = failures
         self.units = units
@@ -679,7 +709,7 @@ class PairCurve:
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """The probability of being down at each time ``x``."""
         x = np.asarray(x, dtype=float)
-        out = np.interp(x, self.times, self.down)
+        out = _between(x, self._step, self.down)
         if self.pair is not None:
             out = out + self.pair.down(x)
         if self.long_run is not None:
@@ -693,7 +723,7 @@ class PairCurve:
         return 1.0 - self.down_at(x)
 
     def _counted(self, x: np.ndarray, name: str, rate: float):
-        out = np.interp(x, self.times, getattr(self, name))
+        out = _between(x, self._step, getattr(self, name))
         if self.pair is not None:
             out = out + np.where(x > 0.0, getattr(self.pair, name), 0.0)
         if self.long_run is not None:
@@ -823,9 +853,8 @@ class EarlyWaves:
             since, value = x - start, np.zeros(len(x))
             for level in self.levels:  # the finest last
                 here = (since > 0.0) & (since <= level.step * level.n)
-                at = level.step * np.arange(level.n + 1)
-                value[here] = np.interp(
-                    since[here], at, getattr(level, name)[i]
+                value[here] = _between(
+                    since[here], level.step, getattr(level, name)[i]
                 )
             out += value
         return out

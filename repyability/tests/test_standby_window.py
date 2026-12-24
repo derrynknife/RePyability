@@ -6,10 +6,13 @@ import math
 
 import numpy as np
 import pytest
+import scipy.stats
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
 from repyability.rbd import _curves, _standby_cycle
+from repyability.tests.accuracy import waves
+from repyability.tests.accuracy.transform import Shape
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -34,8 +37,8 @@ def pair(life, repair, crews=1, **standby):
 def test_exponential_units_are_the_chain(lam, mu):
     # The chain of exponential units, followed by uniformization, against
     # the cycle's renewal equation with the same laws: at the grid's
-    # points to 1e-9. Between them the curve is linear, so it is off by
-    # up to an eighth of the chain's second difference over a step.
+    # points to 1e-9. Between them the curve is off by less than a
+    # line would be: an eighth of the chain's second difference over a step.
     chain = _curves._standby_curve(pair(E([lam]), E([mu])), "p")
     step, n = 1 / (1000 * lam), 8000
     curve = _standby_cycle.over_time(E([lam]), E([mu]), step, n)
@@ -252,3 +255,18 @@ def test_what_is_not_followed_over_time_is_refused(words, rbd):
     assert route.route == "refused" and route.reason == str(error.value)
     with pytest.raises(NotImplementedError, match=words):
         rbd.expected_failures([10.0])
+
+
+def test_a_steep_tail_is_read_between_the_grid_s_points():
+    # Between its waves of failures, the pair's probability of being down
+    # rises by e in some 80 hours, and a line between the points of its grid
+    # was 0.13% above it. The right value is by Laplace transforms.
+    life = LN([7.65, 0.125], gamma=2300.0, f0=0.1)
+    repair = surv.Gamma.from_params([1.2, 1.0])
+    lives = Shape(scipy.stats.lognorm(0.125, scale=math.exp(7.65)), 2300, 0.1)
+    repairs = Shape(scipy.stats.gamma(1.2), 0.0)
+    t = np.array([4660.0, 7150.0, 7160.0, 7170.0])
+    right = [waves.values(lives, repairs, 0.6, x)[0] for x in t]
+    rbd = pair(life, repair, switching_probability=0.6)
+    found = rbd.point_unavailability(t)
+    assert found == pytest.approx(right, rel=5e-4, abs=0)
