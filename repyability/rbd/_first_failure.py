@@ -879,6 +879,13 @@ def _runs_fit(rbd) -> None:
     with no distribution function, a redundant component's life that may be
     over at 0, or a series factor with too many states at the second of the
     levels that they are followed at, as two have to agree."""
+    for delay in _crews._delays(rbd):
+        if delay is not None and not callable(getattr(delay, "ff", None)):
+            _refuse(
+                "A structure that is not a series follows its repairs over "
+                "time, and how long the repair crews take to come has no "
+                "distribution function (ff) to take it from"
+            )
     for module in _modules(rbd)[1]:
         for node in module:
             if node in rbd._standby:

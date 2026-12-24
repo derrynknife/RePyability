@@ -440,6 +440,32 @@ def test_kept_in_service_its_own_life_is_the_component_over_a_horizon(
         )
 
 
+@pytest.mark.parametrize(
+    "takes",
+    ["instant", FIXED([3.0]), E([1 / 5.0])],
+    ids=["in no time", "a fixed time", "a time that varies"],
+)
+@pytest.mark.parametrize("state", KEPT_STATES, ids=["new", "old", "down"])
+def test_kept_in_service_a_life_the_same_as_its_own(takes, state):
+    # The same life as another model: the units put in from the upgrade on
+    # are followed from when each is, and are to come to the component's own.
+    more = {"preventive": {**AGE, "duration": takes}}
+    same = upgrade(life=W([300, 2.0]), replace_in_service=False)
+    kept, alone = one(upgrade=same, **more), one(**more)
+    t = np.concatenate([np.linspace(1.0, 1000.0, 1000), [600.1, 903.5]])
+    np.testing.assert_allclose(
+        kept.point_unavailability(t, state=state),
+        alone.point_unavailability(t, state=state),
+        rtol=1e-4,
+    )
+    mine = kept.expected_events(1000.0, state=state)
+    theirs = alone.expected_events(1000.0, state=state)
+    for name in ("node_failures", "node_preventive", "node_downtime"):
+        assert getattr(mine, name)["a"] == pytest.approx(
+            getattr(theirs, name)["a"], rel=1e-5
+        )
+
+
 def test_kept_in_service_its_own_life_with_a_varying_replacement_time():
     # A replacement of an exponential time: the replacements one after
     # another are followed exactly only while each unit surely starts on

@@ -157,7 +157,14 @@ def a_flight(rng, size: int, lasts: List[int], mean: float, rare=0.0):
         }
         phases, mission = set_by_phase(rng, diagram, lasts, blocks)
         clocks = {name: block.clock for name, block in blocks.items()}
-        return Flight(phases, mission, clocks, chances, first_used([diagram]))
+        # A phase does not use a block that it does not need.
+        used = dict.fromkeys(
+            name
+            for j in range(len(lasts))
+            for name in first_used([diagram])
+            if blocks[name].needed[j]
+        )
+        return Flight(phases, mission, clocks, chances, [*used])
     lives = {
         name: (
             chance_of_failing(float(10 ** rng.uniform(-6, -0.5)))

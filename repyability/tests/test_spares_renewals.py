@@ -4,7 +4,6 @@ run, against closed forms: a small one is as close as a large one."""
 import warnings
 from math import comb, inf
 
-import mpmath as mp
 import numpy as np
 import pytest
 import surpyval as surv
@@ -40,6 +39,7 @@ def test_lives_in_stages_are_counted_in_poisson_stages(lead):
     """A life of three stages, replaced in no time: what a replacement finds
     in the lead time before it is the stages in it, three by three; and a
     random time finds the unit in any of the three."""
+    mp = pytest.importorskip("mpmath")
     model = unit(surv.Gamma.from_params([3.0, 0.03]))
     stage = [
         mp.exp(-0.03 * lead) * mp.mpf(0.03 * lead) ** j / mp.factorial(j)
@@ -84,6 +84,7 @@ def test_a_constant_rate_an_age_and_work_of_fixed_lengths(
     age and the others under it, and the down times between them: the chance
     that ``k`` lives, all under the age, are over within a time is a sum of
     gamma ones, with those over the age taken off, one life at a time."""
+    mp = pytest.importorskip("mpmath")
     mp.mp.dps = 60
     rate = mp.mpf(1) / 100
     reaches = mp.exp(-rate * age) if age < inf else mp.mpf(0)
@@ -188,6 +189,7 @@ def test_planned_work_that_takes_a_little_while_time_after_time():
     """A unit swapped every 7 hours, which never fails before, each swap of
     half an hour on average: the ``s``-th comes ``s`` times 7 hours and the
     swaps before it on."""
+    mp = pytest.importorskip("mpmath")
     model = unit(fixed(1e4), E([1.0]), interval=7.0, duration=E([2.0]))
     end = 200.0
     mp.mp.dps = 40

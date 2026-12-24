@@ -407,12 +407,12 @@ def compared(mission: Mission, steps, b: str):
             else never.works[-1] - gone.works[-1]
         ),
     )
-    # A fall from one probability to another is measured by the first.
+    # A fall from one probability to another is measured by the two.
     yield Answer(
         "PhasedMission.failure_drivers",
         lambda: in_phases(package.failure_drivers().falls[b]),
         np.subtract(right.in_phase, never.in_phase),
-        size=right.in_phase,
+        size=np.add(right.in_phase, never.in_phase),
     )
 
 

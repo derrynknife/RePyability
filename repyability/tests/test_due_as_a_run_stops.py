@@ -584,3 +584,23 @@ def test_a_part_past_its_age_is_replaced_at_once_and_then_as_runs_stop(age):
         age=age,
     )
     assert found.expected_planned == pytest.approx([2.0, 1.0, 1.0, 1.0])
+
+
+def test_a_week_that_ends_as_the_next_run_starts():
+    """A run every working day from midnight to 08:00, of which seven in ten
+    start: 3.5 starts a week, and a change every 7 falls due at the last start
+    of every second week, on Friday, so in that week. The next run starts just
+    as the week ends, on Monday, and nothing has run since Friday whatever the
+    starts up to then add up to."""
+    part = NonRepairable(W([1e6, 8.0]), planned_cost=1.0, unplanned_cost=5.0)
+    nights = DutyPlan(Shifts("Mon-Fri", "00:00", "08:00"), utilisation=0.7)
+    weeks = nights.forecast("2027-01-04", "2027-06-21")
+    found = failures_by_period(
+        part, weeks, "week", every=7.0, resets=True, unit="starts"
+    )
+    assert found.expected_planned == pytest.approx([0.0, 1.0] * 12)
+    # In hours of running too: 28 a week, and a change every 56.
+    found = failures_by_period(
+        part, weeks, "week", every=56.0, resets=True, unit="hours"
+    )
+    assert found.expected_planned == pytest.approx([0.0, 1.0] * 12)

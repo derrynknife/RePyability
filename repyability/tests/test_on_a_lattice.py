@@ -237,6 +237,14 @@ STAYS = {
     "guaranteed, some dead": replace(
         KEPT, life=weibull(1000.0, 4.0, offset=180.0, dead=0.4)
     ),
+    # None is put in between those that follow the dead ones and those due.
+    # (This raised a TypeError.)
+    "guaranteed past its age, some dead": replace(
+        KEPT,
+        life=weibull(1000.0, 3.0, offset=350.0, dead=0.4),
+        repair=Time(life=weibull(4.0, 1.5)),
+        takes=Time(),
+    ),
 }
 
 
@@ -253,6 +261,24 @@ def test_a_unit_kept_in_service_at_an_upgrade(unit):
     t = np.unique(np.add.outer(at, [-1.0, 0.0, 0.5, 2.0, 11.0]))
     t = t[(t >= unit.upgrade[0]) & (t < at[0] + 2.2 * unit.at)]
     for answer in compared(unit, t, 0.5):
+        assert not answer.check().missed, answer.check()
+
+
+def test_an_upgrade_once_no_unit_put_in_before_it_is_left():
+    """Units of which four in ten are dead on arrival, upgraded at 807 h to a
+    far better life. The last of the old life is out by 1,506 h, so few are
+    down from then on, and those are of the new life alone: what the old would
+    do, with and without it, is as large and no longer counts."""
+    unit = replace(
+        KEPT,
+        life=weibull(1000.0, 3.14, dead=0.4),
+        at=699.0,
+        repair=Time(life=weibull(4.0, 3.53)),
+        takes=Time(),
+        upgrade=(807.0, weibull(1500.0, 3.75)),
+    )
+    t = np.array([1669.0, 1785.0, 1832.0, 2134.0])
+    for answer in compared(unit, t, 1.0):
         assert not answer.check().missed, answer.check()
 
 
@@ -302,6 +328,7 @@ def test_units_in_after_all_but_a_known_time(name, seed):
     """Some dead on arrival, so that the sum of the replacements' times and
     those until a live one is in all but jumps, from one number to its
     neighbour: what is between them was halved for ever."""
+    pytest.importorskip("mpmath")  # (load() needs it)
     for answer in load()[f"on_a_lattice.{name}"].answers(seed):
         assert not answer.check().missed, answer.result
 
@@ -540,9 +567,16 @@ def test_dead_on_arrival_long_before_the_last_time_asked_for():
         ("kept_through_an_upgrade", 160005),
         ("kept_through_an_upgrade", 160018),
         ("kept_through_an_upgrade", 160045),
+        # To a far better life, which leaves a hundredth of what is down.
+        ("kept_through_an_upgrade", 300008),
+        # All but a few of the new are in at once, and the few much later.
+        ("kept_through_an_upgrade", 310008),
+        # Where the new ones go in after repairs that may outlast the window.
+        ("kept_through_an_upgrade", 300012),
     ],
 )
 def test_as_few_as_are_down(name, seed):
+    pytest.importorskip("mpmath")  # (load() needs it)
     for answer in load()[f"on_a_lattice.{name}"].answers(seed):
         check = answer.check()
         assert not check.missed, check

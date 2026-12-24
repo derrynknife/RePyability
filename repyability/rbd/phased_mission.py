@@ -115,6 +115,7 @@ from repyability.rbd.shannon import (
 from repyability.utils.checks import one_of, real_array, simulation_options
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.vectors import on_dates
 from repyability.utils.wrappers import numpy_seed
 
 #: How the exact values are worked out: ``"bdd"`` (the default), by the
@@ -2555,14 +2556,15 @@ class PhasedMission:
         )
 
     def _times(self, t, name: str = "t") -> np.ndarray:
-        """``t`` checked: times from 0 to the mission's duration."""
+        """``t`` checked: times from 0 to the mission's duration, one that
+        only rounding puts before a phase's start at it (``on_dates``)."""
         times = real_array(t, name)
         if not np.all((times >= 0.0) & (times <= self.duration)):
             raise ValueError(
                 f"{name} must be times from 0 to the mission's duration, "
                 f"{self.duration:g}, got {t!r}."
             )
-        return times
+        return on_dates(times, np.asarray(self._starts()))
 
     def _exact_over_time(self, times: np.ndarray) -> np.ndarray:
         """The mission's exact reliability at each of ``times``: the
@@ -2616,8 +2618,9 @@ class PhasedMission:
             ``"exact"``: each time's phase cut short there, the earlier
             ones whole, through the mission's decision diagram.
             ``"simulate"``: the fraction of simulated missions not failed
-            by then. By default exact, unless a block is on standby and
-            the mission's Markov chain cannot be worked out.
+            by then. By default exact, unless a block is on standby or
+            repaired and the mission's Markov chain cannot be worked out:
+            ``analysis_routes()`` says which.
         mc_samples : int, optional
             The number of simulated missions, by default 10_000 (used only
             when simulated).
@@ -2694,8 +2697,9 @@ class PhasedMission:
         method : str, optional
             ``"exact"``: the reliability over time integrated (numerical).
             ``"simulate"``: the mean over simulated missions of the time
-            each runs. By default exact, unless a block is on standby and
-            the mission's Markov chain cannot be worked out.
+            each runs. By default exact, unless a block is on standby or
+            repaired and the mission's Markov chain cannot be worked out:
+            ``analysis_routes()`` says which.
         mc_samples : int, optional
             The number of simulated missions, by default 10_000 (used only
             when simulated).
@@ -3313,8 +3317,8 @@ class PhasedMission:
             block's segments held. ``"simulate"``: ``mc_samples`` missions
             played again with each block held, on the same draws (common
             random numbers), with each total's standard error. By default
-            exact, unless a block is on standby and the mission's Markov
-            chain cannot be worked out.
+            exact, unless a block is on standby or repaired and the
+            mission's Markov chain cannot be worked out.
         mc_samples : int, optional
             The number of simulated missions, by default 10_000 (used only
             when simulated).

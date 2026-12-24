@@ -1326,13 +1326,15 @@ class Tabled(Evaluation):
                 table.fails[some] > 0.0,
                 table.probabilities[:, some],
             )
-            fails = self.combinations(g, down)[1]
+            works, fails = self.combinations(g, down)
             for k, rate in enumerate(rates[some].T):
                 at = np.flatnonzero(rate)
                 if at.size:
                     hit = down[at]
                     hit[:, k] = True
-                    rise = self.combinations(g, hit)[1] - fails[:, at]
+                    rise = gained(
+                        (works[:, at], fails[:, at]), self.combinations(g, hit)
+                    )
                     out[:, k] += (chance[:, at] * rise) @ rate[at]
         return out
 

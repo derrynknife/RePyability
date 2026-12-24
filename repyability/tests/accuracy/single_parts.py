@@ -1356,7 +1356,7 @@ def on_many_stops(life: Life, stops, unplanned: float, begin: int, end: int):
     # Of those put in so long before a day begins, the oldest first.
     fails = np.diff(life.failed(np.stack([ages, ages + 1])), axis=0)[0][::-1]
     lasts = life.lasts(ages)[::-1]
-    early = float(life.failed(0.5))
+    still = float(life.lasts(0.5))
     put_in = np.zeros(2 * (oldest + end))
     # (In as many places, as a rule may keep parts' dates as far apart.)
     put_in[oldest + 1 : 2 * oldest : 2] = 2 / oldest / lasts[oldest + 1 :: 2]
@@ -1365,8 +1365,9 @@ def on_many_stops(life: Life, stops, unplanned: float, begin: int, end: int):
         # Those in place as the day begins, its stops over.
         here = put_in[2 * day : 2 * (day + oldest)]
         failed = float(here @ fails)
-        # (One put in may fail in what is left of the day.)
-        failed += failed * early
+        # (One put in may fail in what is left of the day, and the next, so
+        # that as many are left in place as failed.)
+        failed /= still
         put_in[2 * (day + oldest)] = failed
         cost = unplanned * failed
         due = [
@@ -2186,11 +2187,13 @@ def mended_or_replaced(rng):
         cost / time
         for cost, time in fleet.counted(fleet.units, 0.0, fail + replace)
     )
+    # (Where mending costs far more than replacing, the best age is a small
+    # part of the time between failures.)
     aged = least(
         lambda until: by_age(fleet.units, 0.0, until),
-        1e-2 * min(often, fleet.lasts),
+        1e-4 * min(often, fleet.lasts),
         20 * fleet.lasts,
-        points=50,
+        points=80,
         thirds=20,
     )[1]
     best = min(keep, counts, aged)

@@ -69,6 +69,7 @@ from typing import (
 import numpy as np
 import surpyval as surv
 
+from repyability.rbd._measures import gained
 from repyability.utils.vectors import ROUNDED, just_after
 
 from ._point_availability import chain_due, last_test, nearest
@@ -2112,9 +2113,10 @@ class GroupsSystem:
         members = tuple(group.members)
         return members[struck[0]] if len(struck) == 1 else members
 
-    def _causes(self, evaluation, down) -> dict:
+    def _causes(self, evaluation, now) -> dict:
         """The rate of the system's failures by each cause (see
-        ``caused``), not clipped at 0."""
+        ``caused``), not clipped at 0, from its probabilities of being up
+        and down ``now``."""
         out: dict = {}
         for number, group in enumerate(self.groups):
             if group.failing is not None:
@@ -2122,7 +2124,7 @@ class GroupsSystem:
                 out.update(zip(group.members, rates.T))
             for struck, cause in self.causes[number]:
                 hit = {group.members[position]: False for position in struck}
-                rise = evaluation.system(hold=hit)[1] - down
+                rise = gained(now, evaluation.system(hold=hit))
                 key = self._key(group, struck)
                 out[key] = out.get(key, 0.0) + cause * rise
         return out
@@ -2136,10 +2138,10 @@ class GroupsSystem:
         tuple of its members."""
         x = np.asarray(x, dtype=float).ravel()
         evaluation = self._evaluation(values, x, failures=failures)
-        down = evaluation.system()[1]
+        now = evaluation.system()
         return {
             key: np.maximum(v, 0.0)
-            for key, v in self._causes(evaluation, down).items()
+            for key, v in self._causes(evaluation, now).items()
         }
 
     def evaluate(
@@ -2158,7 +2160,7 @@ class GroupsSystem:
         up, down = evaluation.system()
         importance = self._importance(evaluation, values, up, down)
         rate: Any = np.zeros(len(x))
-        for value in self._causes(evaluation, down).values():
+        for value in self._causes(evaluation, (up, down)).values():
             rate = rate + value
         own = {member: evaluation.failing(member) for member in self.served}
         up, down = self._clipped(up, down)

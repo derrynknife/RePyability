@@ -70,6 +70,38 @@ def test_the_reliability_over_time_is_the_use_case_s():
     np.testing.assert_allclose(got, [0.995012, 0.814647, 0.810584], atol=5e-7)
 
 
+@pytest.mark.parametrize("repaired", [False, True])
+def test_a_time_a_rounding_before_a_phase_starts_is_at_its_start(repaired):
+    # 0.1 h and 0.2 h of cruise are over at 0.30000000000000004 h, and the
+    # landing needs both engines from then: asked for 0.3 h, the values are
+    # those of the landing, as any value at an instant is the one just after.
+    # (Engines whose repairs take a thousand million hours are not repaired.)
+    pair = NonRepairableRBD(
+        [("s", "e1"), ("s", "e2"), ("e1", "v"), ("e2", "v"), ("v", "t")],
+        {"e1": ENGINE, "e2": ENGINE, "v": PerfectReliability},
+    )
+    slow = surv.Exponential.from_params([1e-9])
+    mission = PhasedMission.from_diagram(
+        pair,
+        [
+            MissionPhase("climb", 0.1),
+            MissionPhase("cruise", 0.2),
+            MissionPhase("landing", 1.0, k={"v": 2}),
+        ],
+        repairability={"e1": slow, "e2": slow} if repaired else None,
+    )
+    assert mission.phases[1].end > 0.3
+    both = math.exp(-2 * RATE * 0.3)
+    one = 2 * math.exp(-RATE * 0.3) - both
+    assert mission.reliability_over_time(0.3) == pytest.approx(both, 1e-8)
+    assert mission.df(0.3) == pytest.approx(2 * RATE * both, 1e-8)
+    # Any earlier, it is the cruise's.
+    before = 0.3 * (1 - 1e-12)
+    assert mission.reliability_over_time(before) == pytest.approx(one, 1e-8)
+    fails = 2 * RATE * (math.exp(-RATE * 0.3) - both)
+    assert mission.df(before) == pytest.approx(fails, 1e-6)
+
+
 def test_many_times_at_once_are_each_time_alone(monkeypatch):
     # The decision diagram is replayed for a phase's times together, in
     # parts where it is large, and neither changes a value: the phases'
