@@ -1017,3 +1017,266 @@ def test_a_group_goes_off_line_before_a_test_renews_another_part():
     assert up == pytest.approx(
         rbd.system_failure_frequency() + failed * later / every, rel=1e-7
     )
+
+
+# -- times a rounding apart --------------------------------------------------
+
+#: The hours in each unit of time.
+UNITS = {
+    "hours": 1.0,
+    "days": 24.0,
+    "months": 730.5,
+    "years": 8766.0,
+}
+
+
+def arrange(arranged, *parts, **more):
+    """``parts`` (a, b, ...) ``arranged``, as a diagram."""
+    names = [chr(ord("a") + n) for n in range(len(parts))]
+    if arranged == "in parallel":
+        edges = [("s", n) for n in names] + [(n, "t") for n in names]
+    else:
+        edges = list(zip(["s", *names], [*names, "t"]))
+    return RepairableRBD(edges, dict(zip(names, parts)), **more)
+
+
+def stopped_and_renewed(every, hour, offset=0.0):
+    """a, which never fails and is off line for 2 h every third interval of
+    ``every`` hours, and b, tested every interval in no time (from
+    ``offset``, if not at the first interval's end)."""
+    a = {
+        "reliability": NEVER,
+        "repairability": "instant",
+        "inspection": {
+            "interval": 3 * every * hour,
+            "duration": FIXED([2 * hour]),
+        },
+    }
+    b = {
+        "reliability": W([1.6 * every * hour, 2.0]),
+        "repairability": "instant",
+        "inspection": {"interval": every * hour},
+    }
+    if offset:
+        b["inspection"]["offset"] = offset * hour
+    return a, b
+
+
+def found_failed(tests):
+    """The chance that b (above) is found failed at each of ``tests``: its
+    first unit, or one put in at an earlier test."""
+    fails = np.diff(1.0 - np.exp(-((np.arange(tests + 1) / 1.6) ** 2)))
+    renewed = [1.0]
+    for n in range(1, tests + 1):
+        renewed.append(sum(renewed[j] * fails[n - j - 1] for j in range(n)))
+    return np.array(renewed[1:])
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("nested", [False, True])
+def test_tasks_due_together_are_at_one_instant_in_any_unit(nested, unit):
+    # Three in parallel: a and c never fail, and go off line for 2 h every
+    # 163.5 h and every 109; b is tested every 54.5, in no time. All fall due
+    # every 327 h, by sums of their own that in most units of time are floats
+    # a rounding apart. They are one time: a and c go off line, which takes
+    # the system down if b has failed, and then b's test renews it.
+    hour, every = 1.0 / UNITS[unit], 54.5
+    a, b = stopped_and_renewed(every, hour)
+    c = {**a, "inspection": {**a["inspection"], "interval": 109.0 * hour}}
+    rbd = arrange("in parallel", a, b, c)
+    if nested:
+        rbd = RepairableRBD([("s", "n"), ("n", "t")], {"n": rbd})
+    first, second = found_failed(12)[[5, 11]]
+    ends = np.array([326.0, 328.0, 681.25]) * hour
+    counted = rbd.expected_events(ends).system_planned_outages
+    np.testing.assert_allclose(
+        counted, [0.0, first, first + second], rtol=0, atol=1e-8
+    )
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_a_window_ending_on_an_instant_ends_before_it_in_any_unit(unit):
+    # Two in series that never fail, off line for 2 h every 163.5 h and every
+    # 109. A window that ends as both go, by either's own sum, holds the
+    # three stops before, whatever other windows are asked for.
+    hour = 1.0 / UNITS[unit]
+    a, _ = stopped_and_renewed(54.5, hour)
+    c = {**a, "inspection": {**a["inspection"], "interval": 109.0 * hour}}
+    rbd = arrange("in series", a, c)
+    for times, part in ((2, a), (3, c)):
+        end = times * part["inspection"]["interval"]
+        for asked in ([end], [end, 2.0 * end]):
+            events = rbd.expected_events(np.array(asked))
+            stops = events.system_planned_outages[0]
+            assert stops == pytest.approx(3.0, abs=1e-8)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_units_put_in_together_are_at_one_instant_in_any_unit(arranged, unit):
+    # Two parts that do not fail for years but for the 0.4 dead on arrival,
+    # a tested every 163.5 h and b every 109: each test finds the part down
+    # if every unit so far was dead, and puts in one that may be too. At
+    # every 327 h a's is in, and found dead, before b's.
+    hour, dead = 1.0 / UNITS[unit], 0.4
+    parts = {
+        name: {
+            "reliability": W([5e4 * hour, 8.0], f0=dead),
+            "repairability": "instant",
+            "inspection": {"interval": every * hour},
+        }
+        for name, every in (("a", 163.5), ("b", 109.0))
+    }
+    parallel = arranged == "in parallel"
+    down = {"a": dead, "b": dead}
+    failures = dead**2 if parallel else 1.0 - (1.0 - dead) ** 2
+    by_a = failures / 2.0  # at 0, together
+    for n in range(1, 13):  # every 54.5 h
+        for name, other, every in (("a", "b", 3), ("b", "a", 2)):
+            if n % every == 0:
+                down[name] *= dead
+                at = down[other] if parallel else 1.0 - down[other]
+                failures += down[name] * at
+                by_a += down[name] * at * (name == "a")
+    rbd = arrange(arranged, *parts.values())
+    window = 681.25 * hour
+    events = rbd.expected_events(window)
+    assert events.system_failures == pytest.approx(failures, rel=1e-9)
+    shares = rbd.barlow_proschan_importance(window=window)
+    assert shares["a"] == pytest.approx(by_a / failures, rel=1e-9)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_what_comes_back_at_an_instant_is_back_in_any_unit(unit):
+    # Two in parallel: a never fails, and is back from its stop every
+    # 163.5 h as b is tested, every 54.5. If b was dead on arrival its test
+    # puts in another, which may be too: a, before it in the diagram, is back
+    # by then, and the system does not fail.
+    hour, dead = 1.0 / UNITS[unit], 0.4
+    a, b = stopped_and_renewed(54.5, hour, offset=2.0)
+    b["reliability"] = W([5e4 * hour, 8.0], f0=dead)
+    events = arrange("in parallel", a, b).expected_events(681.25 * hour)
+    assert events.system_failures == pytest.approx(0.0, abs=1e-8)
+    # At a's stops, b has been tested 3, 6, 9 and 12 times.
+    down = sum(dead ** (1 + tests) for tests in (3, 6, 9, 12))
+    assert events.system_planned_outages == pytest.approx(down, rel=1e-6)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_replacements_due_together_share_a_set_up_in_any_unit(unit):
+    # Two parts that all but never fail, replaced every 163.5 h and every
+    # 109: by 681.25 h they are due at 4 and 6 times, 2 of them the same.
+    hour = 1.0 / UNITS[unit]
+    parts = [
+        {
+            "reliability": W([1e9 * hour, 2.0]),
+            "repairability": "instant",
+            "preventive": {"policy": "block", "interval": every * hour},
+            "group": "crane",
+        }
+        for every in (163.5, 109.0)
+    ]
+    crane = {"crane": {"setup_cost": 500}}
+    rbd = arrange("in series", *parts, maintenance_groups=crane)
+    spent = rbd.expected_cost(681.25 * hour).by_category
+    assert spent["setup"] == pytest.approx(8 * 500, rel=1e-9)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_a_group_s_tests_are_at_one_instant_with_others_in_any_unit(unit):
+    # a, b and d in parallel, in series with c. a and b share a tenth of
+    # their failures, and are off line for 2 h at their tests, every 54.5 h;
+    # d is tested then too, in no time; and c, which never fails, is off
+    # line for 2 h every 163.5. A test takes the system down if d has failed
+    # since its last, and every third does, with c: if it was up.
+    hour, every, rate = 1.0 / UNITS[unit], 54.5, 1.0 / 150.0
+    d = {
+        "reliability": surv.Exponential.from_params([rate / hour]),
+        "repairability": "instant",
+        "inspection": {"interval": every * hour},
+    }
+    a = {**d, "inspection": {**d["inspection"], "duration": FIXED([2 * hour])}}
+    c, _ = stopped_and_renewed(every, hour)
+    rbd = RepairableRBD(
+        [("s", n) for n in "abd"] + [(n, "c") for n in "abd"] + [("c", "t")],
+        {"a": a, "b": a, "c": c, "d": d},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+    )
+    failed = 1.0 - np.exp(-rate * every)
+    # a and b, not failing in their tests, both since their last.
+    in_use = np.append(every, np.full(11, every - 2.0))
+    one = np.exp(-rate * in_use)
+    both = 1.0 - 2.0 * one + np.exp(-1.9 * rate * in_use)
+    outages = failed * (1.0 - both)
+    outages[2::3] = 1.0 - failed * both[2::3]
+    events = rbd.expected_events(12.5 * every * hour)
+    assert events.system_planned_outages == pytest.approx(
+        outages.sum(), rel=1e-7
+    )
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_tasks_due_soon_together_are_at_one_instant_in_any_unit(
+    arranged, unit
+):
+    # A task due in an hour is due at its interval, of years here, less what
+    # has gone of it: its rounding is the interval's, not the hour's.
+    hour, year = 1.0 / UNITS[unit], 8766.0
+    rbd = arrange(arranged, *stopped_and_renewed(10 * year, hour))
+    state = {
+        name: NodeState(age=gone * hour, since_scheduled=gone * hour)
+        for name, gone in (("a", 30 * year - 1), ("b", 10 * year - 1))
+    }
+    failed = found_failed(1)[0]
+    if arranged == "in series":
+        failed = 1.0 - failed
+    events = rbd.expected_events(2 * hour, state=state)
+    assert events.system_planned_outages == pytest.approx(failed, rel=1e-6)
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("longest", [1e3, 1e15])
+def test_tasks_just_apart_are_two(before, longest):
+    # Three in series: b's tests a millionth of an interval before a's stops,
+    # or after them, so that as a goes off line b has been renewed, or is
+    # still down if it has failed. How long a third part's interval is
+    # changes nothing.
+    every, little = 54.5, 1e-6
+    offset = every * (1.0 - little if before else little)
+    a, b = stopped_and_renewed(every, 1.0, offset)
+    c = {**b, "reliability": NEVER, "inspection": {"interval": longest}}
+    events = arrange("in series", a, b, c).expected_events(12.5 * every)
+    failed = 0.0 if before else found_failed(12)[2::3].sum()
+    assert events.system_planned_outages == pytest.approx(4 - failed, abs=1e-5)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_the_long_run_is_the_same_in_any_unit(arranged, unit):
+    # As at first, b's failures at a constant rate.
+    hour, every = 1.0 / UNITS[unit], 54.5
+    rate, off = 1.0 / 80.0, 2.0
+    a, b = stopped_and_renewed(every, hour)
+    b["reliability"] = surv.Exponential.from_params([rate / hour])
+    c = {**a, "inspection": {**a["inspection"], "interval": 109.0 * hour}}
+    rbd = arrange(arranged, a, b, c)
+    # b fails in an interval between its tests, and in its first 2 h.
+    failed = 1.0 - np.exp(-rate * every)
+    soon = 1.0 - np.exp(-rate * off)
+    if arranged == "in parallel":
+        # Down where b fails with a and c off line, every sixth interval,
+        # and at once if they go with it failed.
+        failures, stops, down = soon, failed, off - soon / rate
+    else:
+        # Of six intervals four start with a stop: b's failures in it are
+        # not the system's.
+        failures = 4 * (failed - soon) + 2 * failed
+        stops = 4 * (1.0 - failed)
+        down = 6 * every - failures / rate
+    assert rbd.system_failure_frequency() == pytest.approx(
+        failures / (6 * every * hour), rel=1e-6
+    )
+    assert rbd.mean_down_time() == pytest.approx(
+        down * hour / (failures + stops), rel=1e-6
+    )
