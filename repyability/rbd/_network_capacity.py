@@ -617,11 +617,21 @@ def _given(net, chances: _Chances, hold: Dict[Hashable, bool]) -> _Chances:
     return out
 
 
-def _of_diagram(net, p: dict, own: Optional[dict]) -> _Chances:
+def _of_diagram(
+    net, p: dict, own: Optional[dict], failures: Optional[dict] = None
+) -> _Chances:
     """The elements' ``_chances`` as a diagram gives them for its capacity
     (see ``RBD._capacity_arrays``): from their probabilities of working
-    ``p``, and the whole distribution, failed too, of each in ``own``."""
-    q = {name: 1.0 - np.asarray(up, dtype=float) for name, up in p.items()}
+    ``p`` (and of failing, ``failures``: one less by default), and the whole
+    distribution, failed too, of each in ``own``."""
+    q = {
+        name: (
+            1.0 - np.asarray(up, dtype=float)
+            if failures is None
+            else np.asarray(failures[name], dtype=float)
+        )
+        for name, up in p.items()
+    }
     for name, (levels, rows) in (own or {}).items():
         q[name] = np.asarray(rows)[np.asarray(levels) == 0.0].sum(axis=0)
     above = {name: _above(*given) for name, given in (own or {}).items()}
@@ -646,11 +656,11 @@ def _exact(
 
 
 def of_diagram(
-    net, p: dict, own: Optional[dict]
+    net, p: dict, own: Optional[dict], failures: Optional[dict] = None
 ) -> Tuple[np.ndarray, np.ndarray]:
     """``_exact`` from what a diagram gives of the elements (see
     ``_of_diagram``)."""
-    return _exact(net, _of_diagram(net, p, own), every=True)
+    return _exact(net, _of_diagram(net, p, own, failures), every=True)
 
 
 def in_states(

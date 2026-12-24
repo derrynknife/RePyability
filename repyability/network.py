@@ -6277,13 +6277,16 @@ class _Joined:
         """The capacities the network is given."""
         return self._network.capacity
 
-    def capacity_distribution(self, p: dict, own: Optional[dict]) -> tuple:
+    def capacity_distribution(
+        self, p: dict, own: Optional[dict], q: Optional[dict] = None
+    ) -> tuple:
         """The levels of what the network delivers and their probabilities
-        (a row each), from each element's probability of working ``p``, and
-        the distribution of what each in ``own`` carries."""
+        (a row each), from each element's probability of working ``p`` (and
+        of failing ``q``, one less by default), and the distribution of what
+        each in ``own`` carries."""
         from repyability.rbd import _network_capacity
 
-        return _network_capacity.of_diagram(self._network, p, own)
+        return _network_capacity.of_diagram(self._network, p, own, q)
 
     def capacity_in_states(
         self, up: dict, size: int, own: Optional[dict]
