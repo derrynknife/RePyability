@@ -66,9 +66,9 @@ from repyability.utils import checks
 _CHUNK = 2000
 
 _INSTEAD = (
-    " expected_npv gives the expected value with it, and cost() the "
-    "spread of the undiscounted cost; to simulate the rest, leave the "
-    "cost out."
+    " expected_npv gives the expected value with it, where it takes the "
+    "diagram, and cost() simulates the undiscounted cost with it, its mean "
+    "and its spread, for any; to simulate the rest, leave the cost out."
 )
 
 

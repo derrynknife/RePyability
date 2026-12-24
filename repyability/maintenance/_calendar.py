@@ -1058,7 +1058,11 @@ class _Grid:
                     f"The times of opportunity {o.name!r} are not on the "
                     f"grid of step {self.step:g}: each is taken at the "
                     f"grid time nearest it (moved by up to "
-                    f"{moved.max():.3g}).",
+                    f"{moved.max():.3g}) to find the ages that replace. If "
+                    "that is too far, give times that are multiples of the "
+                    "step or, where a part is replaced at the opportunities "
+                    "alone (any_day=False), use method='integration', which "
+                    "has no grid.",
                     stacklevel=outside_level(),
                 )
 

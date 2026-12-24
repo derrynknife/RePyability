@@ -5,6 +5,7 @@ source; and next steps that are taken here and work."""
 import ast
 import pathlib
 import re
+import warnings
 
 import pytest
 import surpyval as surv
@@ -16,6 +17,8 @@ from repyability import (
     FaultTree,
     NonRepairable,
     NonRepairableRBD,
+    Opportunities,
+    Opportunity,
     RepairableRBD,
     Shocks,
     StandbyModel,
@@ -208,3 +211,34 @@ def test_a_part_some_of_whose_units_never_fail_and_its_opportunities():
             assert policy.cost_rate == 0.0
             assert policy.next_replacement(200.0).time == float("inf")
     assert part.find_optimal_replacement() == float("inf")
+
+
+def test_what_a_warning_of_moved_opportunities_says_to_do_works():
+    # Off the grid, they are moved to it; the two ways it gives are not.
+    part = NonRepairable(
+        W([1000.0, 2.5]), unplanned_cost=20.0, opportunity_costs={"shut": 3.0}
+    )
+
+    def shuts(offset):
+        return Opportunities(
+            [Opportunity("shut", period=91.0, offset=offset)], any_day=False
+        )
+
+    with pytest.warns(UserWarning, match="multiples of the step") as warned:
+        policy = part.optimal_opportunity_policy(shuts(0.1234))
+    assert "use method='integration'" in str(warned[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exact = part.optimal_opportunity_policy(
+            shuts(0.1234), method="integration"
+        )
+        part.optimal_opportunity_policy(shuts(policy.step))
+    assert policy.cost_rate == pytest.approx(exact.cost_rate, rel=1e-6)
+
+
+def test_what_a_warning_of_ages_kept_says_to_do():
+    from repyability.maintenance._replacement import _warn_not_threshold
+
+    with pytest.warns(UserWarning, match="opportunity_policy_cost") as warned:
+        _warn_not_threshold({3: [1, 2]})
+    assert "next_replacement() and schedule()" in str(warned[0].message)
