@@ -38,6 +38,7 @@ from repyability.rbd import _usage
 from repyability.rbd._bayesian_life import PosteriorPredictive, as_life
 from repyability.rbd._degradation import is_degradation
 from repyability.rbd._demands import LifeWithDemands
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import (
     by_functions,
     distribution_name,
@@ -103,7 +104,9 @@ def _check_exact(model: Any, saved: dict) -> None:
     kind = saved["kind"]
     pairs = []
     if kind == "surpyval":
-        pairs.append((model, type(surpyval.from_dict(saved["model"]))))
+        # (Given to a diagram, as this one was: cut at 0 if it needs be.)
+        loaded = from_zero(surpyval.from_dict(saved["model"]))
+        pairs.append((model, type(loaded)))
     elif kind in _WRAPPERS:
         pairs.append((model, _WRAPPERS[kind]))
     if kind == "load_sharing":
@@ -926,11 +929,17 @@ def _ccf_from_list(ccf_list):
 
 
 def _dependencies_to_list(dependencies) -> list:
+    from repyability.rbd.dependencies import Cascade
+
     return [
         {
             "triggers": list(dependency.triggers),
             "dependents": list(dependency.dependents),
-            "effect": dependency.effect,
+            **(
+                {"factor": dependency.factor}
+                if isinstance(dependency, Cascade)
+                else {"effect": dependency.effect}
+            ),
             "k": dependency.k,
         }
         for dependency in dependencies
@@ -938,14 +947,14 @@ def _dependencies_to_list(dependencies) -> list:
 
 
 def _dependencies_from_list(saved) -> list:
-    from repyability.rbd.dependencies import FunctionalDependency
+    from repyability.rbd.dependencies import Cascade, FunctionalDependency
 
     return [
-        FunctionalDependency(
+        (Cascade if "factor" in entry else FunctionalDependency)(
             [_node_name(name) for name in entry["triggers"]],
             [_node_name(name) for name in entry["dependents"]],
-            effect=entry["effect"],
-            k=entry["k"],
+            entry["factor"] if "factor" in entry else entry["effect"],
+            entry["k"],
         )
         for entry in saved
     ]

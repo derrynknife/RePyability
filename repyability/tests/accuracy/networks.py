@@ -33,6 +33,7 @@ from repyability.tests.accuracy.standard import (
 from repyability.tests.accuracy.systems import Unit
 from repyability.tests.accuracy.unrepaired import (
     Counted,
+    Recorded,
     System,
     a_life,
     area,
@@ -200,17 +201,29 @@ def paths_and_cuts(rng):
 def lives(rng):
     """The mean life and the times by which given shares have failed."""
     system, network = a_system(rng)
-    yield Answer(SAID + "mean", network.mean, system.mean)
-    shares = drawn_shares(rng, system)
-    times = [system.failed_by(share) for share in shares]
-    yield Answer(
-        SAID + "bx_life", lambda: network.bx_life(100 * shares), times
-    )
-    yield Answer(
-        SAID + "time_to_reliability",
-        lambda: network.time_to_reliability(1 - shares),
-        times,
-    )
+    yield from diagrams.how_long(SAID, rng, system, network)
+
+
+def records(rng, parts) -> Dict[str, Recorded]:
+    """Lives known by when each of a few units failed."""
+    return {
+        part: Recorded(
+            tuple(np.sort(1000 * rng.weibull(1.5, int(rng.integers(3, 20)))))
+        )
+        for part in parts
+    }
+
+
+@drawn(HOW)
+def lives_off_records(rng):
+    """Links and nodes whose lives are read off the ages at which some units
+    failed, in steps."""
+    joined = a_network(rng, most=6)
+    system = System(joined, records(rng, joined.parts))
+    network = joined.given(diagrams.models(system))
+    t = drawn_times(rng, system.longest, last=3)
+    yield Answer(SAID + "sf", lambda: network.sf(t), system.works(t))
+    yield from diagrams.how_long(SAID, rng, system, network)
 
 
 @drawn(HOW)
@@ -454,7 +467,7 @@ def repaired_of_any_lives(rng):
 def first_loss(rng):
     """When the connection is first lost, its parts repaired until then."""
     system = some_units(rng, a_network(rng, most=4), 1)
-    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    steps = repairable.drawn_times(rng, 5_000, system.step)[1:]
     network, once = system.network(), system.chain(stop=True)
     yield Answer(
         SAID + "first_failure_sf",

@@ -65,15 +65,14 @@ _AGREE, _ADDS_UP = 1e-6, 1e-4
 #: end is off by a few of them.
 LEAST = 1e-30
 _LEFT_OUT = 1e-29
+#: A chance beside which what a table leaves out is next to nothing.
+TOLD = LEAST / _CLOSE
 #: What stands for a chance of nothing, whose log is wanted.
 _NOTHING = 1e-40
 #: How much the log-odds must rise to an e-fold of the time since a break
 #: for how fast to be known, and how many times over what a table tells
 #: from nothing the chance must be.
 _RISING, _SURE = 1e-3, 1e5
-#: How many times over a chance's last digit it may be off, worked out from
-#: a life that may end before 0 (a Normal one).
-_ROUNDED = 128.0
 #: A time nearer than this to a break, relative, is the break's own.
 INSTANT = 1e-12
 #: The cells each stretch between breaks starts from, and the most that a
@@ -142,6 +141,9 @@ class Tabulated:
         The breaks, and the ends of the cells (the breaks among them).
     jumps, where : numpy.ndarray
         The chances of its happening at each of the instants ``where``.
+    rounding : float
+        How small a chance of its happening after 0 is not to be told beside
+        that of its happening at 0.
     settled : bool
         Whether every cell came to agree with what is worked out, and the
         two chances add up.
@@ -160,7 +162,10 @@ class Tabulated:
         self.ever, self.least, self.settled = ever, least, settled
         dead, alive = (float(chance[0]) for chance in chances(np.zeros(1)))
         self._at_once = dead / max(dead + alive, _NOTHING)
-        least = (least[0] + _ROUNDED * _EPS * dead, least[1])
+        # A chance is known to its last digit, times the hazard that it is
+        # the exponential of (a Normal life's, of ending before 0).
+        self.rounding = _EPS * dead * (1.0 - np.log(max(dead, _NOTHING)))
+        least = (least[0] + self.rounding, least[1])
         told = LEAST + 2.0 * np.array(least)
 
         def worked_out(cells):
@@ -181,7 +186,7 @@ class Tabulated:
             )
             odds = np.log(by) - np.log(later)
             # Where nothing is left that can be told a cell is flat.
-            over = later[:, :1] <= told[1]
+            over = np.max(later, axis=1, keepdims=True) <= told[1]
             odds = np.where(over, odds[:, :1], odds)
             # A time is known to its last digit.
             steepest = np.abs(np.diff(odds)).max(axis=1, keepdims=True)
@@ -403,8 +408,12 @@ def _life(model) -> Tabulated:
     """See ``tabulated_life``."""
     never = never_ends(model)
     ff = getattr(model, "ff", None)
+    at_once = getattr(model, "_chances", None)
 
     def chances(t):
+        if at_once is not None:  # both from one working out
+            fails, works = at_once(t)
+            return fails, works - never
         works = _values(model.sf, t)
         fails = _values(ff, t) if callable(ff) else 1.0 - works
         return fails, works - never
@@ -429,12 +438,13 @@ def over(
     at,
     rate: float,
     before: bool = False,
-    beside=0.0,
 ) -> np.ndarray:
     """The integrals over the times ``u`` in ``(low, high]`` at which
     ``first`` happens of the chances that ``second`` has happened by the
     time ``at + rate * u``, and that it happens later: a row each, and a
-    column for each of ``low``, ``high`` and ``at``.
+    column for each of ``low``, ``high`` and ``at``. What happens at given
+    instants is a sum, and what happens between them is worked out to within
+    ``_AGREE`` of itself, however small it is beside that sum.
 
     Parameters
     ----------
@@ -445,25 +455,12 @@ def over(
     before : bool, optional
         Whether ``second`` counts as later where it happens at that very
         time, by default False.
-    beside : array_like, optional
-        What each integral is to be added to: it is worked out to within
-        ``_AGREE`` of the two together.
     """
     low, high, at = np.broadcast_arrays(low, high, at)
-    beside = np.broadcast_to(beside, (2, len(at)))
     if len(at) > _MANY:
         some = [slice(i, i + _MANY) for i in range(0, len(at), _MANY)]
         parts = [
-            over(
-                first,
-                second,
-                low[i],
-                high[i],
-                at[i],
-                rate,
-                before,
-                beside[:, i],
-            )
+            over(first, second, low[i], high[i], at[i], rate, before)
             for i in some
         ]
         return np.concatenate(parts, axis=1)
@@ -479,13 +476,12 @@ def over(
         time = np.where(time > 0.0, time * (1.0 - 4.0 * INSTANT), -1.0)
     out = second.ever * (np.where(then, second.at(time), 0.0) @ first.jumps)
     # And between them.
-    known = out + beside + LEAST
     pieces = _Pieces(first, second, low, high, at, rate)
     found = np.zeros_like(out)
     while len(pieces.row):
         terms = pieces.terms()
         kronrod, gauss = terms @ _GK_W, terms @ _G7_W
-        whole = known + found + pieces.summed(kronrod)
+        whole = LEAST + found + pieces.summed(kronrod)
         apart = np.abs(kronrod - gauss) > _AGREE * whole[:, pieces.row]
         again = apart.any(axis=0) & pieces.wide
         found += pieces.summed(np.where(again, 0.0, kronrod))

@@ -640,8 +640,8 @@ def _require_crew_chain(rbd) -> None:
             if member not in rates:
                 _no_crew_chain(
                     rbd,
-                    "it takes components that stop or fail for want of "
-                    "others where the crews repair all they need, and "
+                    "it takes components whose lives depend on others "
+                    "where the crews repair those too, and "
                     f"component {member!r} has repairs of its own",
                 )
     _requirements._require_calendars(rbd)

@@ -21,8 +21,8 @@ import surpyval as surv
 from scipy.integrate import quad
 
 from repyability import NonRepairable, Opportunities, Opportunity
-from repyability.maintenance import _replacement as R
 from repyability.schedule import DutyPlan, Recurrence, Shifts
+from repyability.tests._swept import swept
 
 NOW = "2026-11-16"
 A_DAY = math.log(1.07) / 365.25
@@ -100,8 +100,10 @@ def exact_28():
 
 
 def test_the_horizon_s_eac_comes_to_the_exact_one(exact_28):
-    # The exact discounted long run: 4.216 a year, from 419.1 days.
-    assert exact_28.eac * 365.25 == pytest.approx(4.21646, abs=1e-5)
+    # The exact discounted long run: 4.217 a year, from 419.1 days
+    # (4.2166164, by ``swept`` at steps of 1 and 0.5 days, each four times
+    # as near as the last).
+    assert exact_28.eac * 365.25 == pytest.approx(4.21662, abs=1e-5)
     assert exact_28._threshold(0.0) == pytest.approx(419.125)
     gaps = []
     for years in (10, 50, 100, 307):
@@ -321,25 +323,24 @@ def test_the_optimiser_s_rule_prices_at_its_own_eac(exact_28):
 def test_a_fixed_rule_s_eac_against_a_plain_backward_sweep():
     rule = {"stop": 300.0}
     eac = PART.opportunity_policy_cost(STOPS, rule, discount_rate=A_DAY)
-    # A plain backward sweep with the decisions fixed, from nothing,
-    # over enough cycles that what lies past them is discounted away.
-    calendar, _ = __import__(
-        "repyability.maintenance._opportunities", fromlist=["resolve"]
-    ).resolve(PART, STOPS)
-    step = R._resolve_step(None, calendar, PART)
-    ages = R._Ages(PART, step, None)
-    grid = R._Grid(calendar, None, step)
-    n = int(math.ceil(150_000.0 / step))
-    costs, first = R._rule_prices(grid, rule, 0, n)
-    v, _, _ = R._sweep(
-        np.zeros(ages.size + 1),
-        costs,
-        ages.p,
-        20.0,
-        math.exp(-A_DAY * step),
-        fixed=first,
-    )
-    assert eac == pytest.approx(A_DAY * v[0], rel=1e-8)
+    # A plain backward sweep with the decisions fixed, from nothing, over
+    # enough cycles that what lies past them is discounted away. Parts of
+    # just the age it replaces from are half of them over it.
+    prices = np.full(28 * 5000, math.inf)
+    prices[::28] = 3.0
+    found = [
+        swept(
+            LIFE.sf,
+            prices,
+            1.0,
+            20.0,
+            A_DAY,
+            np.full(prices.size, limit),
+            oldest=3400.0,
+        )[0]
+        for limit in (300.0, 301.0)
+    ]
+    assert eac == pytest.approx(A_DAY * np.mean(found), rel=1e-5)
 
 
 def test_a_fixed_rule_s_present_value_against_a_simulation():

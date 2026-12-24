@@ -43,12 +43,13 @@ from repyability.rbd._model_utils import (
 )
 from repyability.rbd.degrading_node import DegradingNode
 from repyability.rbd.dependencies import (
-    FunctionalDependency,
+    Dependency,
     Ties,
     as_dependencies,
     check_capacities,
     check_names,
     check_tied,
+    functional,
     written_edges,
 )
 from repyability.rbd.helper_classes import PerfectReliability, perfect_class
@@ -178,7 +179,8 @@ class RepairableRBD(RBD):
     as new, after a time drawn from its repairability model. Components fail
     and are repaired independently of one another and of the system state
     (unless ``repair_crews`` makes them wait for a crew, or
-    ``dependencies`` make some stop or fail with others), and a component
+    ``dependencies`` make some stop, fail or wear faster while others are
+    down), and a component
     keeps running (and can fail) while the system is down. The system is up
     whenever its working components connect the input node to the output
     node.
@@ -767,17 +769,17 @@ class RepairableRBD(RBD):
         night. Maintenance that takes time and falls due off shift is put
         off to the next, the component working on until then. Simulated, in
         Python. It needs ``repair_crews``, as ``crew_delay`` does.
-    dependencies : Iterable[FunctionalDependency], optional
+    dependencies : Iterable[FunctionalDependency or Cascade], optional
         Components that need others to work, such as a power supply's loads
-        ([`FunctionalDependency`][repyability.FunctionalDependency]), by
+        ([`FunctionalDependency`][repyability.FunctionalDependency]), and
+        those that wear faster while others are down, such as a pump left
+        to carry the whole flow ([`Cascade`][repyability.Cascade]); by
         default none. What a component needs is in series with it wherever
-        it is drawn, and a component that only supplies others is given in
-        ``components`` and need not be in an edge. The dependency's
-        ``effect`` says what becomes of a component while its trigger is
-        down (it stops, fails with it, or runs on); one that stops or fails
-        is a plain unit, with a life and a repair of its own alone (see
-        [Components that need others](../guide/dependencies.md)).
-
+        it is drawn, and a component that others only depend on is given in
+        ``components`` and need not be in an edge. One whose life others
+        change (it stops or fails for want of them, or wears faster) is a
+        plain unit, with a life and a repair of its own alone (see
+        [Components that depend on others](../guide/dependencies.md)).
 
     Attributes
     ----------
@@ -814,7 +816,7 @@ class RepairableRBD(RBD):
     acquisition_costs : dict
         Node name -> the one-off cost of buying the unit, for the nodes that
         declare a non-zero ``"acquisition_cost"``.
-    dependencies : list[FunctionalDependency]
+    dependencies : list[FunctionalDependency or Cascade]
         The dependencies given.
     input_node : Hashable
         The input node.
@@ -935,8 +937,8 @@ class RepairableRBD(RBD):
         ``"basis"`` is not ``"calendar"`` or ``"operating"``, or is
         ``"operating"`` at a shutdown with no ``"older_than"``, or under a
         ``"calendar"`` policy; or if ``dependencies`` name what is not a
-        component, or a trigger with a capacity, or one whose dependents
-        stop or fail with it has a dependent that is more than a plain unit
+        component, or a trigger with a capacity, or one that changes its
+        dependents' lives has a dependent that is more than a plain unit
         (maintained, tested, a standby group, in a common-cause group, ...).
     TypeError
         If a component is not a spec dict, a ``NonRepairable`` or a
@@ -1051,7 +1053,7 @@ class RepairableRBD(RBD):
         call_out: Optional[dict] = None,
         crew_delay: Any = None,
         crew_hours: Optional[dict] = None,
-        dependencies: Optional[Iterable[FunctionalDependency]] = None,
+        dependencies: Optional[Iterable[Dependency]] = None,
     ):
         _check_on_infeasible_rbd(on_infeasible_rbd)
         # A unit's UnitPlan is the node given its spec (UC-63 of
@@ -1601,12 +1603,10 @@ class RepairableRBD(RBD):
         counts.append(
             (len(getattr(self, "ccf_groups", ())), "common-cause group(s)")
         )
-        counts.append(
-            (
-                len(getattr(self, "dependencies", ())),
-                "functional dependency(ies)",
-            )
-        )
+        dependencies = getattr(self, "dependencies", [])
+        needs = len(functional(dependencies))
+        counts.append((needs, "functional dependency(ies)"))
+        counts.append((len(dependencies) - needs, "cascade(s)"))
         out = [f"{count} {what}" for count, what in counts if count]
         if getattr(self, "repair_crews", None) is not None:
             out.append(
@@ -4417,10 +4417,10 @@ class RepairableRBD(RBD):
             do not cover (see ``node_availability``), or has hidden
             failures whose tests or repairs take time, or whose tests can
             miss a failure, with a life that is not a surpyval parametric
-            model with a density, repairs or tests that may never end, or a
-            test that can last as long as its interval; or, while a
-            component can wait for a repair crew, if the Markov chain does
-            not cover the components (a life
+            model with a density or a mixture of them, repairs or tests
+            that may never end, or a test that can last as long as its
+            interval; or, while a component can wait for a repair crew, if
+            the Markov chain does not cover the components (a life
             or repair that is not exponential, scheduled maintenance, an
             inspection or a common-cause group) or would have more than
             15,000 states: simulate it with ``availability``.
@@ -4706,12 +4706,13 @@ class RepairableRBD(RBD):
 
         The first failure has happened by ``t`` at least as often as the
         system is down at ``t`` (or at any time before), and no more
-        often than the expected number of system failures in ``[0, t)``
-        (plus the chance that it is down at the start). So, with ``Q``
+        often than the expected number of system failures in ``[0, t)``,
+        plus the chance ``D`` that ``state`` has it down already (none from
+        new: a unit dead on arrival is a failure at 0). So, with ``Q``
         the unavailability
         ([`point_unavailability`][repyability.RepairableRBD.point_unavailability])
         and ``W(t)`` the expected failures,
-        ``1 - Q(0) - W(t) <= R(t) <= 1 - Q(t)``. The bracket is tight
+        ``1 - D - W(t) <= R(t) <= 1 - Q(t)``. The bracket is tight
         where ``W(t)`` is well under 1 (a reliable system, a short
         mission) and says less as ``W(t)`` nears 1. Where the diagram can
         be down for planned work (maintenance, tests or shuts that take
@@ -4770,7 +4771,7 @@ class RepairableRBD(RBD):
         [`expected_events`][repyability.RepairableRBD.expected_events]
         is worked out: the area under the lower bound of
         [`first_failure_bounds`][repyability.RepairableRBD.first_failure_bounds],
-        ``max(0, 1 - Q(0) - W(t))``, integrated to where it reaches 0.
+        ``max(0, 1 - D - W(t))``, integrated to where it reaches 0.
 
         It is close to the mean where the system's failures are rare
         before its first one is likely, and says less otherwise. (The
@@ -9991,7 +9992,8 @@ class RepairableRBD(RBD):
         float or numpy.ndarray
             The rate, per unit of the time the system is up: a float for a
             number ``x`` (or none), an array for an array; ``nan`` where it
-            is never up.
+            is never up, and, with a warning, at a time ``x`` where its
+            chance of being up (below some 1e-12) is lost in rounding.
 
         Raises
         ------
@@ -10799,8 +10801,10 @@ class RepairableRBD(RBD):
         ``"standby.switching_probability"``, and ``"standby.units"``, one
         more unit), its imperfect repair's (``"repair.q"``), a common-cause
         group's (its members' parameters, moved together, and its model's
-        ``"ccf_beta"``, ``"ccf_gamma"``, ...), and the repair crews
-        (``"repair_crews"``, one more, under the key None). ``levers()``
+        ``"ccf_beta"``, ``"ccf_gamma"``, ...), and, under the key None, a
+        cascade's factor (``"dependencies.0.factor"`` that of
+        ``dependencies[0]``) and the repair crews (``"repair_crews"``, one
+        more). ``levers()``
         lists them, with their values and ranges, and ``with_levers``
         builds the RBD with them moved, as they are moved here.
 
@@ -10945,8 +10949,8 @@ class RepairableRBD(RBD):
         """The levers that ``parameter_sensitivity`` moves, in the order it
         reports them: each component's life and repair models'
         parameters, its maintenance's and tests' options, its standby
-        group's and its imperfect repair's, each common-cause group's, and
-        the repair crews.
+        group's and its imperfect repair's, each common-cause group's, its
+        cascades' factors, and the repair crews.
 
         Each is a [`Lever`][repyability.Lever]: whose it is and its name, as
         ``parameter_sensitivity`` keys them, its value, the range of its

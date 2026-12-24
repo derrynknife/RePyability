@@ -15,7 +15,7 @@ import warnings
 from dataclasses import dataclass, fields
 from datetime import date
 from fractions import Fraction
-from typing import Any, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 
@@ -43,18 +43,35 @@ _DENOMINATOR = 1_000_000
 _MOVED = 0.01
 
 
-def _fraction(value: float) -> Fraction:
-    """``value`` as the fraction it is read as, for periods' common
-    multiple."""
-    return Fraction(value).limit_denominator(_DENOMINATOR)
+def _as_fractions(values) -> Tuple[float, List[Fraction]]:
+    """The largest of the positive ``values``, and each as the fraction of
+    it that it is read as (so that one twice another is, whatever unit both
+    were turned into)."""
+    given = [float(v) for v in values]
+    unit = max(given)
+    return unit, [
+        Fraction(v / unit).limit_denominator(_DENOMINATOR) for v in given
+    ]
 
 
-def _common_multiple(values) -> Fraction:
-    """The least common multiple of positive fractions."""
-    fractions = [_fraction(v) for v in values]
+def _common_multiple(values) -> float:
+    """The least common multiple of positive ``values``."""
+    unit, fractions = _as_fractions(values)
     numerator = math.lcm(*(f.numerator for f in fractions))
     denominator = math.gcd(*(f.denominator for f in fractions))
-    return Fraction(numerator, denominator)
+    return unit * numerator / denominator
+
+
+def _common_divisor(values) -> Optional[float]:
+    """The largest step every one of ``values`` (0 left out) is a whole
+    number of; None with none."""
+    given = [abs(v) for v in values if v != 0.0]
+    if not given:
+        return None
+    unit, fractions = _as_fractions(given)
+    numerator = math.gcd(*(f.numerator for f in fractions))
+    denominator = math.lcm(*(f.denominator for f in fractions))
+    return unit * numerator / denominator
 
 
 def _price(value, name: str) -> float:
@@ -866,7 +883,7 @@ class Calendar:
         may be very long; None if it has dates, or no opportunities."""
         if not self.periodic or not self.opportunities:
             return None
-        return float(_common_multiple(o.period for o in self.opportunities))
+        return _common_multiple(o.period for o in self.opportunities)
 
     @property
     def plan_end(self) -> Optional[float]:
@@ -892,6 +909,40 @@ class Calendar:
                 )
             return last
         return (last - first) * len(dated) / (len(dated) - 1)
+
+    @property
+    def plan_start(self) -> Optional[float]:
+        """The first of the given dates (None: every opportunity is
+        periodic)."""
+        dates = [o.dates[0] for o in self.opportunities if not o.periodic]
+        return float(min(dates)) if dates else None
+
+    def _cycle(self, repeat: Optional[float]) -> Tuple[float, float]:
+        """The time after which the opportunities repeat, given dates
+        every ``repeat``, and how many fall in it."""
+        periods = [o.period or repeat or 1.0 for o in self.opportunities]
+        if not periods:
+            return 1.0, 0.0
+        cycle = _common_multiple(periods)
+        each = [1 if o.periodic else len(o.dates) for o in self.opportunities]
+        return cycle, sum(n * cycle / p for n, p in zip(each, periods))
+
+    def _times(
+        self, o, start: float, end: float, repeat: Optional[float]
+    ) -> np.ndarray:
+        """The times of opportunity ``o`` from ``start`` to ``end``, given
+        dates again every ``repeat`` (forward from the plan, not before
+        it; None: not again)."""
+        if o.periodic:
+            return o.times(start, end)
+        dates = np.asarray(o.dates, float)
+        if repeat is None:
+            return dates[(dates >= start) & (dates < end)]
+        first = max(math.floor((start - dates.max()) / repeat), 0)
+        last = math.ceil((end - dates.min()) / repeat)
+        shifts = np.arange(first, last + 1) * repeat
+        times = (dates[None, :] + shifts[:, None]).ravel()
+        return times[(times >= start) & (times < end)]
 
     def planned_cost(self, times, step: Optional[float] = None) -> np.ndarray:
         """The cheapest planned replacement at each of ``times``.
@@ -1002,7 +1053,7 @@ class _Grid:
         if calendar.opportunities and (
             calendar.periodic or self.repeat is not None
         ):
-            self.cycle = int(
+            self.cycle = round(
                 _common_multiple([p / step for p in periods] + [1.0])
             )
         elif not calendar.opportunities:
@@ -1024,22 +1075,16 @@ class _Grid:
                     f"The times of opportunity {o.name!r} are not on the "
                     f"grid of step {self.step:g}: each is taken at the "
                     f"grid time nearest it (moved by up to "
-                    f"{moved.max():.3g}).",
+                    f"{moved.max():.3g}) to find the ages that replace. If "
+                    "that is too far, give times that are multiples of the "
+                    "step or, where a part is replaced at the opportunities "
+                    "alone (any_day=False), use method='integration', which "
+                    "has no grid.",
                     stacklevel=outside_level(),
                 )
 
     def _dates(self, o, start: float, end: float) -> np.ndarray:
-        if o.periodic:
-            return o.times(start, end)
-        dates = np.asarray(o.dates, float)
-        if self.repeat is None:
-            return dates[(dates >= start) & (dates < end)]
-        # Repeated forward from the plan, not before it.
-        first = max(math.floor((start - dates.max()) / self.repeat), 0)
-        last = math.ceil((end - dates.min()) / self.repeat)
-        shifts = np.arange(first, last + 1) * self.repeat
-        times = (dates[None, :] + shifts[:, None]).ravel()
-        return times[(times >= start) & (times < end)]
+        return self.calendar._times(o, start, end, self.repeat)
 
     def prices(self, start: int, n: int) -> Tuple[np.ndarray, np.ndarray]:
         """The cheapest planned price at grid times ``start`` to

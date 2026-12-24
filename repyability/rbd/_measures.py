@@ -11,8 +11,8 @@ decomposition's arrays in ``rbd.py``. With them, what a measure over time
 or a life needs of the system's values, which the three share: what each
 gives of itself (``SystemValues``, which the Barlow-Proschan importance is
 worked out from in ``_barlow_proschan.py``), an element's failure density,
-each element's part of the system's, and the inversion of the reliability
-for a B-life.
+each element's part of the system's, and the times at which it falls to a
+level (a B-life, a quantile), of which there is one search, ``first_times``.
 """
 
 import math
@@ -31,7 +31,6 @@ from typing import (
 )
 
 import numpy as np
-from scipy.optimize import brentq
 
 from repyability.rbd._degradation import density_by_differences
 from repyability.rbd._model_utils import (
@@ -48,7 +47,7 @@ from repyability.rbd.helper_classes import (
     perfect_class,
 )
 from repyability.rbd.routes import REFUSED
-from repyability.utils.checks import is_number
+from repyability.utils.checks import is_number, real_array
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
@@ -340,145 +339,206 @@ def vesely_rate(frequency, availability) -> np.ndarray:
         )
 
 
-def invert_reliability(
-    sf: Callable[[float], float], target, upper_bound: Optional[float] = None
+class Level(NamedTuple):
+    """Reliabilities that a system falls to, ``works``, and the chances of
+    its having failed by then, ``fails``, each given as itself: one less the
+    other has lost the digits of a small one."""
+
+    works: np.ndarray
+    fails: np.ndarray
+
+
+def reliability_level(target) -> Level:
+    """The level of the reliabilities ``target``."""
+    works = real_array(target, "target")
+    if not np.all((0.0 < works) & (works < 1.0)):
+        raise ValueError(
+            f"target reliability must be in (0, 1), got {target!r}."
+        )
+    return Level(works, 1.0 - works)
+
+
+def percent_failed(x) -> Level:
+    """The level at which ``x`` percent of systems have failed."""
+    percent = real_array(x, "x")
+    if not np.all((0.0 < percent) & (percent < 100.0)):
+        raise ValueError(f"x must be a percentage in (0, 100), got {x!r}.")
+    return Level((100.0 - percent) / 100.0, percent / 100.0)
+
+
+def rounding(models: Collection[Any]) -> float:
+    """How near to a level, as a share of its chance, the values of a system
+    of the ``models`` are at it: where a fit goes in steps, whose values are
+    rounded (ten failures' second leaves 0.7999999999999999), a step to the
+    level could be passed over for the next."""
+    return 1e-9 if any(nonparametric(model) for model in models) else 0.0
+
+
+def first_times(
+    sf: Callable,
+    ff: Callable,
+    level: Level,
+    latest: Optional[float] = None,
+    close: float = 0.0,
+) -> np.ndarray:
+    """The first time at which a life is down to each of a ``level``'s
+    reliabilities: 0 where it starts there, and ``inf`` where it is not
+    there by ``latest`` (or ever). ``sf`` and ``ff`` give its survival
+    function and CDF at an array of times.
+
+    Where at most half have failed by then it is where ``log ff`` reaches
+    the log of the chance, and past that where ``log sf`` reaches the
+    reliability's, so that both ends keep their digits; ``close`` is how
+    near is there (see ``rounding``). In the log of time, it is bracketed by
+    halving or doubling, from ``latest`` or 1, and found by Chandrupatla's
+    method (1997): inverse quadratic interpolation where the three last
+    points allow it, and bisection where they do not, at a step and where
+    the reliability stays for a while at the level."""
+    works, fails = (np.ravel(side) for side in level)
+    early = fails <= 0.5
+    goal = np.where(early, np.log(fails), -np.log(works)) - close
+
+    def past(which: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """How far past its level each of those of ``which`` is at its time,
+        on the log scale: at least 0 once it is there."""
+        out, first = np.empty(len(which)), early[which]
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            if first.any():
+                out[first] = np.log(np.asarray(ff(t[first]), dtype=float))
+            if not first.all():
+                out[~first] = -np.log(np.asarray(sf(t[~first]), dtype=float))
+        return out - goal[which]
+
+    out = np.full(len(works), np.inf)
+    every = np.arange(len(works))
+    at_start = past(every, np.zeros(len(works))) >= 0.0
+    out[at_start] = 0.0
+    i = every[~at_start]
+    if latest is None:  # one never there is not looked for
+        i = i[past(i, np.full(len(i), LATE)) >= 0.0]
+    # Each one's bracket: x1, the last point tried, and x2 across the time.
+    x1 = np.full(len(i), math.log(latest or 1.0))
+    f1 = past(i, np.exp(x1))
+    x2, f2 = x1.copy(), f1.copy()
+    earlier = f1 >= 0.0
+    end = math.log(latest or LATE)
+    while True:
+        go = np.where(earlier, f1 >= 0.0, ~(f1 >= 0.0) & (x1 < end))
+        if not go.any():
+            break
+        x2[go], f2[go] = x1[go], f1[go]
+        x1[go] += np.where(earlier[go], -math.log(2.0), math.log(2.0))
+        f1[go] = past(i[go], np.exp(x1[go]))
+    found = (f1 >= 0.0) | (f2 >= 0.0)
+    i, (x1, x2, f1, f2) = i[found], np.stack([x1, x2, f1, f2])[:, found]
+    with np.errstate(all="ignore"):
+        part = f1 / (f1 - f2)
+    while i.size:
+        near = 4.0 * np.finfo(float).eps * np.maximum(1.0, np.abs(x1))
+        least = near / np.abs(x2 - x1)
+        done = least > 0.5
+        out[i[done]] = np.exp(np.where(f1 >= 0.0, x1, x2)[done])
+        i, each = i[~done], np.stack([x1, x2, f1, f2, part, least])
+        x1, x2, f1, f2, part, least = each[:, ~done]
+        # The next point, ``part`` of the way across.
+        part = np.where(np.isfinite(part), part, 0.5)
+        x = x1 + np.clip(part, least, 1.0 - least) * (x2 - x1)
+        f = past(i, np.exp(x))
+        same = (f >= 0.0) == (f1 >= 0.0)
+        x3, f3 = np.where(same, x1, x2), np.where(same, f1, f2)
+        x2, f2 = np.where(same, x2, x1), np.where(same, f2, f1)
+        x1, f1 = x, f
+        with np.errstate(all="ignore"):
+            xi, phi = (x1 - x2) / (x3 - x2), (f1 - f2) / (f3 - f2)
+            part = f1 / (f2 - f1) * f3 / (f2 - f3) + (x3 - x1) / (
+                x2 - x1
+            ) * f1 / (f3 - f1) * f2 / (f3 - f2)
+            smooth = (phi**2 < xi) & ((1.0 - phi) ** 2 < 1.0 - xi)
+        part = np.where(smooth, part, 0.5)
+    return out.reshape(np.shape(level.works))
+
+
+def time_to(
+    sf: Callable,
+    ff: Callable,
+    level: Level,
+    upper_bound: Optional[float] = None,
+    close: float = 0.0,
 ):
-    """Solve ``sf(t) == target`` for ``t >= 0``: the time a system's
-    reliability falls to ``target``; for each target, as an array, if
-    ``target`` is one.
-
-    ``sf`` maps a time to the system's reliability, non-increasing, so the
-    solution is unique: the crossing is bracketed between 0 and
-    ``upper_bound``, found by doubling from 1 unless given, and found with
-    Brent's method. Raises ``ValueError`` if ``target`` is not in (0, 1),
-    exceeds the reliability at 0 or what the reliability never falls below
-    (a part of the system that never fails: it is then never reached), or
-    cannot be bracketed below ``upper_bound``.
-    """
-    if np.ndim(target) > 0:
-        targets = np.asarray(target, dtype=float)
-        return np.array(
-            [
-                invert_reliability(sf, float(t), upper_bound)
-                for t in targets.ravel()
-            ]
-        ).reshape(targets.shape)
-    if not 0.0 < target < 1.0:
-        raise ValueError("target reliability must be in (0, 1).")
-    r0 = float(sf(0.0))
-    if target > r0:
+    """The first time at which a system's reliability has fallen to each of a
+    ``level``'s (see ``first_times``; a float for one), refusing one that it
+    starts below or never falls to, or not by ``upper_bound``."""
+    if upper_bound is not None and not 0.0 < upper_bound < math.inf:
         raise ValueError(
-            f"target reliability {target} exceeds the system reliability "
-            f"at t=0 ({r0:.6g}); it is never reached."
+            "upper_bound must be a time above 0 by which the reliability is "
+            f"down to the target, got {upper_bound!r}."
         )
 
-    def f(t):
-        return float(sf(t)) - target
+    def left(t: float) -> float:
+        return float(np.ravel(sf(np.array([t])))[0])
 
-    hi = upper_bound
-    if hi is None:
-        hi = 1.0
-        for _ in range(1000):
-            if f(hi) < 0.0:
-                break
-            hi *= 2.0
-        else:
-            # Doubled past every finite time: the reliability never falls
-            # that far (a part of the system never fails).
-            floor = float(sf(LATE))
+    times = first_times(sf, ff, level, upper_bound, close)
+    if np.any(times == 0.0):
+        works, fails = left(0.0), float(np.ravel(ff(np.zeros(1)))[0])
+        # (To rounding: a target may be the reliability at 0 itself.)
+        below = np.where(
+            level.fails <= 0.5,
+            fails > level.fails * (1.0 + 1e-12),
+            works < level.works * (1.0 - 1e-12),
+        )
+        if np.any(below):
             raise ValueError(
-                f"target reliability {target} is never reached: the system "
-                f"reliability never falls below {floor:.6g} (a part of the "
-                "system never fails)."
+                f"target reliability {np.max(level.works):.15g} exceeds the "
+                f"system reliability at t=0 ({works:.6g}); it is never "
+                "reached."
             )
-    # brentq's tolerance is absolute (2e-12): the bracket is halved down to
-    # the time, and the tolerance of one below 1 taken of its size.
-    while hi > 0.0 and f(hi / 2.0) < 0.0:
-        hi /= 2.0
-    return float(brentq(f, 0.0, hi, xtol=2e-12 * min(hi, 1.0)))
-
-
-def invert_life(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
-    """The times by which a life, whose survival function is ``sf`` and
-    CDF ``ff``, has ended with probability ``shares`` (each strictly
-    between its chance at 0 and 1), for ``qf``: on the lower half ``log
-    ff(t) = log p`` and on the upper ``log sf(t) = log(1 - p)``, in ``log
-    t``, by false position with the Illinois rule from a bracket doubled
-    out from the median life; or from 1, for a life with no median above 0
-    (half or more are over at 0, or never are)."""
-    lower = shares <= 0.5
-    target = np.where(lower, np.log(shares), np.log1p(-shares))
-
-    def gap(log_t: np.ndarray) -> np.ndarray:
-        """Increasing in ``log t``, 0 at the time sought."""
-        out = np.empty(log_t.shape)
-        for half, chance, sign in (lower, ff, 1.0), (~lower, sf, -1.0):
-            if half.any():
-                with np.errstate(divide="ignore", over="ignore"):
-                    t = np.exp(log_t[half])
-                    found = np.log(np.asarray(chance(t), dtype=float))
-                out[half] = sign * (found - target[half])
-        return out
-
-    try:
-        median = invert_reliability(lambda t: float(sf(t)), 0.5)
-    except ValueError:
-        median = 1.0
-    lo = np.full(shares.shape, math.log(median or 1.0))
-    hi = lo.copy()
-    g_lo, g_hi = gap(lo), gap(hi)
-    for _ in range(2000):
-        down = g_lo > 0.0
-        up = g_hi < 0.0
-        if not (np.any(down) or np.any(up)):
-            break
-        lo[down] -= math.log(2.0)
-        hi[up] += math.log(2.0)
-        g_lo = np.where(down, gap(lo), g_lo)
-        g_hi = np.where(up, gap(hi), g_hi)
-    else:
+    if np.any(np.isinf(times)):
+        lowest = f"target reliability {np.min(level.works):.15g}"
+        if upper_bound is not None:
+            raise ValueError(
+                f"{lowest} is not reached by upper_bound={upper_bound:g}, "
+                f"where the system reliability is {left(upper_bound):.6g}: "
+                "give a later one, or none for it to be found."
+            )
         raise ValueError(
-            f"qf found no time by which a share {shares[up].max():g} have "
-            "failed: too many never fail (some of its parts never do), and "
-            f"the reliability never falls below {float(sf(LATE)):.6g}. Ask "
-            "for a smaller share."
+            f"{lowest} is never reached: the system reliability never falls "
+            f"below {left(LATE):.6g} (a part of the system never fails)."
         )
-    # The lower end may still have g_lo == 0 or the upper g_hi == 0.
-    side = np.zeros(shares.shape, dtype=int)
-    tiny = 4.0 * np.finfo(float).eps
-    for _ in range(200):
-        open_ = (
-            (hi - lo > tiny * np.maximum(1.0, np.abs(hi)))
-            & (g_lo != 0.0)
-            & (g_hi != 0.0)
+    return float(times) if times.ndim == 0 else times
+
+
+def failed_by(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
+    """The first times by which the ``shares`` have failed of a life (see
+    ``first_times``): ``inf`` for one that never does, as for a share of
+    1."""
+    times = np.where(shares < 1.0, 0.0, np.inf)
+    some = (shares > 0.0) & (shares < 1.0)
+    times[some] = first_times(sf, ff, Level(1.0 - shares[some], shares[some]))
+    return times
+
+
+def quantiles(sf: Callable, ff: Callable, p):
+    """The first times by which the shares ``p`` have failed of a life (see
+    ``first_times``), for its ``qf``: a float for one, and ``inf`` for a
+    share of 1."""
+    given = np.asarray(p, dtype=float)
+    shares = given.ravel()
+    if not np.all((shares >= 0.0) & (shares <= 1.0)):
+        raise ValueError(
+            "qf takes shares failed in [0, 1] (a probability of failing by "
+            f"the time); got {p!r}."
         )
-        if not np.any(open_):
-            break
-        with np.errstate(invalid="ignore", divide="ignore"):
-            x = hi - g_hi * (hi - lo) / (g_hi - g_lo)
-        x = np.where(np.isfinite(x) & (x > lo) & (x < hi), x, 0.5 * (lo + hi))
-        x = np.where(open_, x, lo)
-        g = gap(x)
-        above = open_ & (g > 0.0)
-        below = open_ & (g < 0.0)
-        hit = open_ & (g == 0.0)
-        hi = np.where(above, x, hi)
-        lo = np.where(below, x, lo)
-        # Illinois: halve the end kept twice running.
-        g_lo = np.where(
-            below, g, np.where(above & (side == 1), g_lo / 2, g_lo)
+    times = failed_by(sf, ff, shares)
+    never = np.isinf(times) & (shares < 1.0)
+    if np.any(never):
+        left = float(np.ravel(sf(np.array([LATE])))[0])
+        raise ValueError(
+            f"qf found no time by which a share {np.max(shares[never]):g} "
+            "have failed: too many never fail (some of its parts never do), "
+            f"and the reliability never falls below {left:.6g}. Ask for a "
+            "smaller share."
         )
-        g_hi = np.where(
-            above, g, np.where(below & (side == -1), g_hi / 2, g_hi)
-        )
-        side = np.where(above, 1, np.where(below, -1, side))
-        lo = np.where(hit, x, lo)
-        hi = np.where(hit, x, hi)
-        g_lo = np.where(hit, 0.0, g_lo)
-    found = np.where(
-        g_lo == 0.0, lo, np.where(g_hi == 0.0, hi, 0.5 * (lo + hi))
-    )
-    return np.exp(found)
+    return times.item() if given.ndim == 0 else times.reshape(given.shape)
 
 
 def cumulative_hazard(sf, ff) -> np.ndarray:

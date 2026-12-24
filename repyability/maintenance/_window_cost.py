@@ -121,6 +121,7 @@ from repyability.maintenance._dead_on_arrival import (
 )
 from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
+from repyability.rbd._common import _cdf_values
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
 from repyability.utils import checks
@@ -443,15 +444,17 @@ def _plan(
 
 
 def _check_part(part, priced: bool = True) -> None:
-    """The part's life must have a survival function in closed form, and
-    it must be replaced in no time; ``priced`` where its failures are to be
-    priced."""
+    """The part's life must have a survival function, in closed form or, a
+    standby arrangement's, worked out, and it must be replaced in no time;
+    ``priced`` where its failures are to be priced."""
     if priced and not hasattr(part, "cu"):
         raise Refused(
             "The cost over a window needs the part's unplanned_cost: give "
             "NonRepairable(..., unplanned_cost=...)."
         )
-    require_life(part, "The counts over a window need")
+    arrangement = part.model_parameterization == "standby"
+    if not arrangement or part.reliability.is_simulated:
+        require_life(part, "The counts over a window need")
     replace = float(np.ravel(part.time_to_replace.mean())[0])
     if replace != 0.0:
         raise Refused(
@@ -469,8 +472,8 @@ class _Life:
     works as it is put in (``_dead_on_arrival``)."""
 
     def __init__(self, part, age: float):
-        self.part = part
-        self.sf = partial(_survival_at, working(part.reliability))
+        self.part, self.model = part, working(part.reliability)
+        self.sf = partial(_survival_at, self.model)
         self.age = age
         self.base = float(np.ravel(self.sf(age))[0])
         if not self.base > 0.0:
@@ -486,6 +489,16 @@ class _Life:
         """The new part's survival function, ``R(x)``."""
         x = np.asarray(x, dtype=float)
         return np.asarray(self.sf(x), dtype=float).reshape(x.shape)
+
+    def F(self, x) -> np.ndarray:
+        """A new part's chance of having failed by ``x``, to its own digits."""
+        return _cdf_values(self.model, np.asarray(x, dtype=float))
+
+    def fails(self, u, v) -> np.ndarray:
+        """A new part's chance of failing between the ages ``u`` and ``v``,
+        from whichever of ``F`` and ``R`` keeps its digits."""
+        by = self.F(v)
+        return np.where(by < 0.5, by - self.F(u), self.R(u) - self.R(v))
 
     def S(self, u) -> np.ndarray:
         """The part's in now: ``S(u) = R(age + u) / R(age)``."""
@@ -672,8 +685,9 @@ class _New:
 
     def __init__(self, life: _Life, T: float, mesh: _Mesh, horizon: float):
         self.R, self.T, self.mesh, self.horizon = life.R, T, mesh, horizon
+        self.life = life
         self.p = 0.0 if math.isinf(T) else float(life.R(T))
-        self.q = 1.0 - self.p
+        self.q = 1.0 if math.isinf(T) else float(self.G(T))
         self.unit = self.q if mesh.many and self.q > 0.0 else 1.0
         self.grid = _Grid(mesh.h, horizon)
         first = self.G(self.grid.x) / self.unit
@@ -689,7 +703,7 @@ class _New:
 
     def G(self, x) -> np.ndarray:
         """A new part's failure cycle: ``F(min(x, T))``."""
-        return 1.0 - self.R(np.minimum(x, self.T))
+        return self.life.F(np.minimum(x, self.T))
 
     def total(self, sequence: list, exact, i: int, y) -> np.ndarray:
         """The ``i``-th of ``sequence`` at the times ``y``: the first
@@ -852,10 +866,10 @@ class _First:
 
     def exact_failed(self, x) -> np.ndarray:
         x = np.asarray(x, dtype=float)
-        R = self.cycles.life.R
+        fails = self.cycles.life.fails
         out = np.zeros(x.shape)
         for chance, u, cap in self.pieces:
-            out += chance * (R(u) - R(np.minimum(u + x, cap)))
+            out += chance * fails(u, np.minimum(u + x, cap))
         return out
 
     def later_failed(self, grid: _Grid) -> np.ndarray:

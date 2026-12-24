@@ -831,8 +831,9 @@ too (a test due then is not done), and the new unit is tested on the
 same calendar. With tests or repairs that take a fixed time, or tests
 that miss failures, it is replaced as the simulation replaces it: a unit
 off line for its test once the test is over, and one in a test that
-found it failed, or in its repair, once that is over. These are worked
-out over a horizon; tests or repairs of varying length are simulated.
+found it failed, or in its repair, once that is over. A unit that has
+failed unseen is replaced at the upgrade's time, even if it is then in a
+test that misses its failure. These are worked out over a horizon; tests or repairs of varying length are simulated.
 The other tasks are not taken with an upgrade yet.
 
 By default the unit in service at the upgrade is replaced then. With

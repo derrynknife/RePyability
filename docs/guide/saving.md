@@ -78,7 +78,9 @@ does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under
-`"type": "Network"`. An `EventTree` saves its initiating event, its
+`"type": "Network"` (one with a node's capacity, or an element at several
+levels, is version 2 of the form, which RePyability 0.22 and earlier do not
+read). An `EventTree` saves its initiating event, its
 headings (each fault tree as a `FaultTree` saves), its paths with their
 outcomes, the outcomes' consequences and the uncertainty it was given (with
 either of these two as version 2 of the form, which RePyability 0.22 and
@@ -233,13 +235,15 @@ The nodes can change a route:
   values over time numerical, the chain followed by uniformization, around
   nested RBDs too (#162); otherwise they refuse. The allocations refuse,
   and the simulations follow the queue, in Python.
-- **Components that need others.** One that stops or fails with what it
-  needs ([`FunctionalDependency`](dependencies.md)) depends on it: with
-  exponential lives, and repairs that are exponential or take no time, the
-  whole set of components so tied is one Markov chain, exact in the long run
-  and numerical over time; otherwise the exact methods refuse, but for the
-  first failure, and the simulations follow the same rules, in Python. One
-  that runs on without what it needs changes no route.
+- **Components that depend on others.** One that stops or fails with what it
+  needs ([`FunctionalDependency`](dependencies.md)), or wears faster while
+  another is down ([`Cascade`](dependencies.md#when-a-failure-loads-the-others)),
+  is not independent of it: with exponential lives, and repairs that are
+  exponential or take no time, the whole set of components so tied is one
+  Markov chain, exact in the long run and numerical over time; otherwise the
+  exact methods refuse, but for the first failure, and the simulations follow
+  the same rules, in Python. One that runs on without what it needs changes
+  no route.
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval (the stock too, #160: with
@@ -298,7 +302,7 @@ bearing = surv.Weibull.from_params([1000, 2.5])
 pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned_cost=5)
 routes = pair.analysis_routes()
 routes["optimal_replacement_policy"].route   # -> 'numerical'
-routes["cost_distribution"].route            # -> 'refused'
+routes["cost_distribution"].route            # -> 'numerical'
 StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 

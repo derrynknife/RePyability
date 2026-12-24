@@ -566,3 +566,64 @@ def test_a_unit_in_service_goes_on_along_a_path_from_its_age(family):
         800.0, mc_samples=20, seed=1, state={"a": NodeState(age=300.0)}
     )
     assert run.n_simulations == 20
+
+
+@pytest.mark.parametrize("way", ["points", "function", "repeating"])
+@pytest.mark.parametrize("family", ["PH", "AH", "AFT"])
+def test_lives_along_a_path_with_sharp_changes(family, way):
+    """A load that changes within a millionth of the time, where a
+    quadrature not told of it is far out: each life drawn is where its
+    hazard, gathered in closed form (a shape of 2) and by Gauss's rule
+    between the path's points, reaches ``-log(1 - u)``."""
+    from repyability.rbd._covariate_schedule import PATH_RTOL, PathLife
+
+    path_kind = surv.univariate.regression.CovariatePath
+    at = np.array([0.0, 1000.0, 1000.001, 3000.0, 3000.001])
+    loads = np.array([1.0, 1.0, 2.0, 2.0, 0.5])
+    period = 4000.0 if way == "repeating" else None
+    if way == "function":
+        path = path_kind.from_callable(
+            lambda t: np.interp(t, at, loads), breakpoints=at
+        )
+    else:
+        path = path_kind.from_points(at, loads[:, None], period=period)
+    z = np.linspace(0.0, 1.0, 40)
+    x = 1000 * np.random.default_rng(1).weibull(2.0, 40)
+    fit = getattr(surv, f"Weibull{family}").fit(x, Z=z[:, None])
+    effect = 2e-4 if family == "AH" else 0.7
+    model = fit.with_params([3000.0, 2.0, effect])
+    nodes, weights = np.polynomial.legendre.leggauss(12)
+    marks = np.unique(np.add.outer(4000.0 * np.arange(6), at))
+    if period is None:
+        marks = at
+
+    def gathered(t0, age, life):
+        ends = np.unique(np.r_[t0, marks, t0 + life])
+        ends = ends[(ends >= t0) & (ends <= t0 + life)]
+        low, wide = ends[:-1, None], np.diff(ends)[:, None]
+        t = low + wide * (1 + nodes) / 2
+        load = np.interp(t if period is None else t % period, at, loads)
+        if family == "AFT":
+            rate = np.exp(effect * load)
+        else:
+            rate = 2 * (age + t - t0) / 3000.0**2
+            if family == "PH":
+                rate = rate * np.exp(effect * load)
+            else:
+                rate = rate + effect * load
+        total = float(np.sum(rate * weights * wide / 2))
+        return (total / 3000.0) ** 2 if family == "AFT" else total
+
+    life = PathLife(model, path, "a")
+    us = np.array([1e-6, 0.05, 0.2, 0.5, 0.8, 0.95, 0.9999])
+    for t0, age in ((0.0, 0.0), (500.0, 200.0), (2900.0, 0.0)):
+        if family == "AFT" and age:
+            continue
+        for u, drawn in zip(us, life.lives_left(t0, age, us)):
+            # (An age is known to its own last bits.)
+            assert gathered(t0, age, drawn) == pytest.approx(
+                -math.log1p(-u), rel=2 * PATH_RTOL, abs=1e-15
+            )
+            assert life.life_left(t0, age, u) == pytest.approx(
+                drawn, rel=2 * PATH_RTOL
+            )

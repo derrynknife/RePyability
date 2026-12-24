@@ -29,9 +29,12 @@ import numpy as np
 from surpyval import Parametric
 
 from ._degradation import is_degradation
+from ._from_zero import _FromZero
+from ._measures import failed_by
 from ._model_utils import (
     by_functions,
     has_none_of,
+    is_diagram_life,
     is_fixed_probability,
     is_mixture,
 )
@@ -113,14 +116,16 @@ def inverse_sampler(model) -> Optional[Sampler]:
     model takes, operation for operation, so the values are identical: the
     distribution's quantile function plus the offset for a plain model, and
     the model's own quantile function for a limited-failure-population or
-    zero-inflated one, or one with a hazard ratio.
+    zero-inflated one, one with a hazard ratio, or one cut at 0.
     """
     if (
         isinstance(model, Parametric)
-        and type(model).random is Parametric.random
+        and type(model).random in (Parametric.random, _FromZero.random)
         and hasattr(model.dist, "qf")
     ):
-        if has_none_of(model, ("lfp_p", "f0", "hr")):
+        if has_none_of(model, ("lfp_p", "f0", "hr")) and not isinstance(
+            model, _FromZero
+        ):
             dist, params, gamma = model.dist, model.params, model.gamma
             return lambda u: dist.qf(u, *params) + gamma
         return lambda u: np.asarray(model.qf(u), dtype=float)
@@ -154,6 +159,10 @@ def stream_sampler(model) -> Optional[Sampler]:
         # A degradation process's first-passage time from its starting
         # level (#271), by its own quantile function.
         return lambda u: np.asarray(model.qf(u), dtype=float)
+    if sampler is None and is_diagram_life(model):
+        # A diagram's units that never fail live for ever, where its ``qf``
+        # refuses the share.
+        return lambda u: failed_by(model.sf, model.ff, np.ravel(u))
     if sampler is None and by_functions(model):
         # Any other surpyval model taken by its functions (#93): by its
         # own quantile function.

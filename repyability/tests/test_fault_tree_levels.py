@@ -251,8 +251,12 @@ def test_the_probabilities_are_every_state_s(seed):
     for gate, found in gates.items():
         close(found, counted.chance(lambda s: counted.happens(s, gate)))
     for state in counted.states:
-        occurred = [e for e, x, level in counted.leaf() if state[x] <= level]
+        reached = [(e, x) for e, x, at in counted.leaf() if state[x] <= at]
+        occurred = [event for event, _ in reached]
         assert tree.occurs(occurred) == counted.happens(state)
+        # A component's worst level alone says the better ones too.
+        worst = {name: event for event, name in reached}
+        assert tree.occurs(worst.values()) == counted.happens(state)
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -414,6 +418,15 @@ def test_a_rare_level_and_a_rare_good_one_keep_their_digits():
         {"top": ("level", 60, ["pump"])}, {"pump": {100: 4e-15, 60: 1.0}}
     )
     close(tree.sf(), Fraction(4e-15))
+    # One that has almost surely failed: that it is not yet, new or worn.
+    gates = {
+        "top": ("or", ["pump", "low and peak"]),
+        "low and peak": ("and", ["low", "peak"]),
+        "low": ("level", 60, ["pump"]),
+    }
+    spent = {100: 4e-20, 60: 6e-18, 0: 1.0}
+    tree = FaultTree(gates, {"pump": spent, "peak": 0.25})
+    close(tree.sf(), Fraction(4e-20) + Fraction(6e-18) * Fraction(3, 4))
 
 
 # -- levels over time ---------------------------------------------------------
@@ -579,27 +592,59 @@ def test_a_degrading_pump_against_its_stages():
 
 
 def test_a_pump_of_fixed_stages_by_hand():
-    """100 h good, 50 h worn, 10 h under repair, over and over."""
+    """100 h good, 50 h worn, 20 h worse, 10 h under repair, over and
+    over."""
     fixed = surv.ExactEventTime.from_params
+    stages = [(100, fixed(100.0)), (60, fixed(50.0)), (30, fixed(20.0))]
     pump = {
-        "reliability": DegradingNode([(100, fixed(100.0)), (60, fixed(50.0))]),
+        "reliability": DegradingNode(stages),
         "repairability": fixed(10.0),
     }
     tree = FaultTree(
         {
-            "top": ("or", ["low and peak", "pump"]),
+            "top": ("or", ["low and peak", "worse and warm", "pump"]),
             "low and peak": ("and", ["low", "peak"]),
             "low": ("level", 60, ["pump"]),
+            "worse and warm": ("and", ["worse", "warm"]),
+            "worse": ("level", 30, ["pump"]),
         },
-        {"pump": pump, "peak": 0.2},
+        {"pump": pump, "peak": 0.2, "warm": 0.5},
     )
-    t = [50.0, 120.0, 155.0, 200.0, 290.0, 315.0]
-    right = [0.0, 0.2, 1.0, 0.0, 0.2, 1.0]
+    t = [50.0, 120.0, 160.0, 175.0, 230.0, 320.0, 340.0, 355.0]
+    right = 2 * [0.0, 0.2, 1 - 0.8 * 0.5, 1.0]
     np.testing.assert_allclose(tree.point_unavailability(t), right, atol=1e-9)
-    down = (0.2 * 50 + 10) / 160
+    down = (0.2 * 50 + 0.6 * 20 + 10) / 180
     assert tree.mean_unavailability() == pytest.approx(down, rel=1e-6)
     # It comes into effect once a cycle, as the pump wears or as it fails.
-    assert tree.system_failure_frequency() == pytest.approx(1 / 160, rel=1e-6)
+    assert tree.system_failure_frequency() == pytest.approx(1 / 180, rel=1e-6)
+
+
+def test_a_valve_that_fails_for_good_in_two_ways():
+    """It is cleaned while it is worn, and never restored once it has
+    failed: its chain, written out."""
+    states = {"open": 100, "worn": 60, "shut": 0, "part open": 0}
+    rates = {
+        ("open", "worn"): 2e-3,
+        ("worn", "open"): 5e-2,
+        ("worn", "shut"): 3e-3,
+        ("worn", "part open"): 2e-3,
+    }
+    tree = FaultTree(
+        {
+            "top": ("or", ["low and peak", "valve"]),
+            "low and peak": ("and", ["low", "peak"]),
+            "low": ("level", 60, ["valve"]),
+        },
+        {
+            "valve": MarkovComponent([*states], rates, capacity=states),
+            "peak": 0.2,
+        },
+    )
+    flow = flows([*states], rates)
+    for t in T:
+        at = scipy.linalg.expm(flow * t)[0]
+        right = 0.2 * at[1] + at[2] + at[3]
+        assert tree.point_unavailability(t) == pytest.approx(right, rel=1e-11)
 
 
 # -- the rest of the tree -----------------------------------------------------

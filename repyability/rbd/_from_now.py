@@ -20,7 +20,7 @@ from repyability.utils.wrappers import (
 )
 
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
-from ._measures import invert_life, invert_reliability
+from ._measures import Level, first_times, quantiles, time_to
 from ._model_utils import model_ff
 from ._overrides import life_now
 
@@ -62,11 +62,9 @@ class LifeLeft:
         """The time by which half of such units have failed, for the scale
         of what is left, which can be far below the life's own; none for
         one that more than half never fail, or do at once."""
-        try:
-            half = invert_reliability(lambda t: self.sf(t).item(), 0.5)
-            return np.array([half])
-        except ValueError:
-            return np.empty(0)
+        half = np.array([0.5])
+        time = first_times(self.sf, self.ff, Level(half, half))
+        return time[(time > 0.0) & (time < np.inf)]
 
     def at_least(self, x) -> np.ndarray:
         """The least that its chance of failing by ``x`` may be for the
@@ -161,22 +159,15 @@ class FromNow:
                 kinks += [bends, bends - age]
         return self._told(mean_lifetime(self.sf, knots, kinks))
 
-    def time_to(self, target, upper_bound: Optional[float] = None):
-        """The time from now at which ``sf`` falls to ``target`` (each
-        target's, for an array)."""
-        return self._told(invert_reliability(self.sf, target, upper_bound))
+    def time_to(self, level: Level, upper_bound: Optional[float] = None):
+        """The time from now at which ``sf`` has fallen to the ``level``'s
+        reliability (each of its, for arrays)."""
+        return self._told(time_to(self.sf, self.ff, level, upper_bound))
 
-    def qf(self, shares: np.ndarray) -> np.ndarray:
-        """The times from now by which the ``shares``, each in [0, 1], have
+    def qf(self, p):
+        """The times from now by which the shares ``p``, each in [0, 1], have
         failed."""
-        out = np.empty_like(shares)
-        at_start = self.ff(0.0)
-        out[shares <= at_start] = 0.0
-        out[shares == 1.0] = np.inf
-        todo = (shares > at_start) & (shares < 1.0)
-        if np.any(todo):
-            out[todo] = self._told(invert_life(self.sf, self.ff, shares[todo]))
-        return out
+        return self._told(quantiles(self.sf, self.ff, p))
 
     def _told(self, times):
         """``times``, warning where the rounding of what is left to the
@@ -186,8 +177,9 @@ class FromNow:
             for node, life in self.lives.items()
             if isinstance(life, LifeLeft) and life.age
         ]
-        soonest = float(np.min(times))
-        if not aged or not 0.0 < soonest < np.inf:
+        later = np.ravel(times)[np.ravel(times) > 0.0]
+        soonest = float(np.min(later, initial=np.inf))
+        if not aged or soonest == np.inf:
             return times
         x = np.array([soonest])
         p, q = self.probabilities(x), self.failures(x)

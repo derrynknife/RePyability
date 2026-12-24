@@ -27,6 +27,7 @@ from typing import Any, List, Sequence, Tuple
 
 import numpy as np
 
+from repyability.utils.roots import last_within
 from repyability.utils.wrappers import outside_level
 
 from ._block_replacement import _values
@@ -39,6 +40,7 @@ from ._mean_lifetime import (
 from ._measures import density
 from ._tabulated import (
     INSTANT,
+    TOLD,
     Tabulated,
     never_ends,
     over,
@@ -140,6 +142,24 @@ class KOutOfNSurvival:
         )
 
 
+def _settled(table: Tabulated) -> Tabulated:
+    """The ``table``, with a warning if it did not settle."""
+    if not table.settled:
+        warnings.warn(
+            "A life made of several (units that take over from one another "
+            "or share a load, a repair after its delay) did not settle as it "
+            "was worked out: one of them is not smooth (it has steps or "
+            "noise or, with two units running and spares that differ, it "
+            "starts later than 0), or its ff and sf do not add up to 1. It "
+            "may be off by more than docs/accuracy.md allows: give smooth "
+            "ones, such as a surpyval distribution's, or check it against "
+            "draws (`random`).",
+            RuntimeWarning,
+            stacklevel=outside_level(),
+        )
+    return table
+
+
 class TabulatedLife:
     """A lifetime worked out as a table (``life``) the first time it is
     asked for: ``sf`` and ``ff`` read it, each to its own digits, and
@@ -159,22 +179,7 @@ class TabulatedLife:
     @functools.cached_property
     def life(self) -> Tabulated:
         """When it ends, if it ever does."""
-        life = self._ends()
-        if not life.settled:
-            warnings.warn(
-                "A life made of several (units that take over from one "
-                "another or share a load, a repair after its delay) did not "
-                "settle as it was worked out: one of them is not smooth (it "
-                "has steps or noise or, with two units running and spares "
-                "that differ, it starts later than 0), or its ff and sf do "
-                "not add up to 1. It may be off by more than "
-                "docs/accuracy.md allows: give smooth ones, such as a "
-                "surpyval distribution's, or check it against draws "
-                "(`random`).",
-                RuntimeWarning,
-                stacklevel=outside_level(),
-            )
-        return life
+        return _settled(self._ends())
 
     def sf(self, x, *args, **kwargs):
         return (self.never_fails + self.life.later(x))[()]
@@ -269,9 +274,11 @@ class InTurnSurvival(TabulatedLife):
         ever = 1.0 - self.never_fails
         return self._table(self._ended, last, self.calls, ever)
 
-    def _table(self, chances, m, calls, ever) -> Tabulated:
+    def _table(self, chances, m, calls, ever, low=None, off=0.0) -> Tabulated:
         """The table of something that the end of the ``m``-th unit may
-        bring about, or one of the ``calls`` up to its own."""
+        bring about, or one of the ``calls`` up to its own: from ``low`` on,
+        or from when the first unit may fail. The chance that it is later
+        may be ``off`` by so much, besides what the units' may."""
         call, life, wait = calls[-1], self._lives[m], self.dormancy
         breaks = [np.add.outer((1.0 - wait) * call.breaks, life.breaks)]
         breaks += [earlier.breaks for earlier in calls]
@@ -280,10 +287,10 @@ class InTurnSurvival(TabulatedLife):
         return Tabulated(
             chances,
             np.concatenate([np.ravel(x) for x in breaks]),
-            calls[0].times[0],
+            calls[0].times[0] if low is None else low,
             2.0 * max(call.times[-1], life.times[-1]),
             ever,
-            tuple(np.add(call.least, life.least)),
+            tuple(np.add(call.least, life.least) + [0.0, off]),
             call.settled and life.settled,
         )
 
@@ -334,9 +341,7 @@ class InTurnSurvival(TabulatedLife):
             return others
         others[1] += ready * (1.0 - self._never[m]) * call.later(t)
         life, rate = self._lives[m], self.dormancy - 1.0
-        return others + ready * over(
-            call, life, -np.inf, t, t, rate, beside=others / ready
-        )
+        return others + ready * over(call, life, -np.inf, t, t, rate)
 
     @functools.cached_property
     def _stays(self) -> List[Tabulated]:
@@ -356,7 +361,16 @@ class InTurnSurvival(TabulatedLife):
                 runs = np.where(none, 1.0, runs / called)
                 return ends * ended / called, ends * runs + self._never[m]
 
-            tables.append(self._table(chances, m, [call], 1.0))
+            # From when enough are called on for their share to be told, and
+            # as far as one more is, beside those called on at 0.
+            low = last_within(
+                lambda t, call=call: call.by(t) <= TOLD,
+                call.times[0],
+                call.times[-1],
+            )
+            off = call.rounding / call.by(low) if call.rounding else 0.0
+            table = self._table(chances, m, [call], 1.0, low, off)
+            tables.append(_settled(table))
         return tables
 
     def running(self, m: int, t) -> np.ndarray:

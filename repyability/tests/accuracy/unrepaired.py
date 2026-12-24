@@ -258,9 +258,14 @@ class Life:
         elif self.kind == "gamma":
             shape, rate = self.numbers
             plain = mpmath.gammainc(shape, rate * since, regularized=True)
-        else:
+        elif self.kind == "lognormal":
             middle, spread = self.numbers
             plain = mpmath.ncdf((middle - mpmath.log(since)) / spread)
+        else:
+            plain = mpmath.fsum(
+                mpmath.exp(-((since / scale) ** shape)) * share
+                for share, scale, shape in self.numbers
+            )
         at_once, never = mpmath.mpf(self.at_once), mpmath.mpf(self.never)
         return never + (1 - at_once - never) * plain
 
@@ -288,13 +293,32 @@ class Aged:
     life: Life
     age: float
 
+    @property
+    def _rare(self) -> bool:
+        """Whether so few get to the age that a float hardly holds how
+        few."""
+        return bool(self.life.lasts(self.age) < 1e-290)
+
+    def _left(self, t):
+        """The chances of lasting ``t`` more and of not, in 50-digit
+        arithmetic: one of an age that none reaches has failed."""
+        with mpmath.workdps(50):
+            alive = self.life.precisely(self.age) or mpmath.inf
+            share = [
+                self.life.precisely(mpmath.mpf(self.age) + float(s)) / alive
+                for s in np.ravel(t)
+            ]
+            both = [[float(p) for p in share], [float(1 - p) for p in share]]
+        return tuple(np.reshape(each, np.shape(t)) for each in both)
+
     def lasts(self, t):
-        # (One of an age that none reaches has failed.)
-        return self.life.lasts(self.age + t) / (
-            self.life.lasts(self.age) or math.inf
-        )
+        if self._rare:
+            return self._left(t)[0]
+        return self.life.lasts(self.age + t) / self.life.lasts(self.age)
 
     def fails(self, t):
+        if self._rare:
+            return self._left(t)[1]
         # By whichever changes the more for its size.
         t = np.asarray(t, float)
         _, left, gone, _ = self.life._at(self.age)
@@ -309,7 +333,8 @@ class Aged:
         return np.where(near, close, lost) / here if here else np.ones(t.shape)
 
     def density(self, t):
-        return self.life.density(self.age + t) / self.life.lasts(self.age)
+        here = self.life.lasts(self.age)
+        return self.life.density(self.age + t) / (here or math.inf)
 
     @property
     def never(self) -> float:
@@ -359,6 +384,33 @@ class Works:
 
     def density(self, t):
         return np.zeros(np.shape(t))
+
+
+@dataclass(frozen=True)
+class Recorded:
+    """A life known by the ``ages`` at which some units failed, in order:
+    the share of them that had by each, in steps."""
+
+    ages: Tuple[float, ...]
+    never: float = 0.0
+
+    def model(self):
+        """The surpyval fit of this life."""
+        return surv.KaplanMeier.fit(list(self.ages))
+
+    def lasts(self, t):
+        return 1 - self.fails(t)
+
+    def fails(self, t):
+        return np.searchsorted(self.ages, t, side="right") / len(self.ages)
+
+    @property
+    def mean(self) -> float:
+        return sum(self.ages) / len(self.ages)
+
+    @property
+    def bends(self) -> Set[float]:
+        return {0.0, *self.ages}
 
 
 def a_life(rng, mean=None, plain=False) -> Life:
@@ -441,11 +493,12 @@ def drawn_times(rng, longest, count=6, first=0.0, last=100.0) -> np.ndarray:
     return longest * few
 
 
-def slopes_beside(slopes, value, share=1e-9) -> np.ndarray:
-    """What ``slopes`` are measured by: each by itself, or by a ``share`` of
-    the ``value`` it is a slope of where that is more, as it comes of the
-    difference of two such values."""
-    return np.maximum(np.abs(slopes), share * np.abs(value))
+def slopes_beside(slopes, value) -> np.ndarray:
+    """What ``slopes`` are measured by, each for a change in proportion to
+    its number: by itself, or by a hundredth of the ``value`` it is a slope
+    of where that is more (the smaller of working and failed, for a chance),
+    as the page on accuracy says."""
+    return np.maximum(np.abs(slopes), 0.01 * np.abs(value))
 
 
 @dataclass

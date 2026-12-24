@@ -5,6 +5,7 @@ source; and next steps that are taken here and work."""
 import ast
 import pathlib
 import re
+import warnings
 
 import pytest
 import surpyval as surv
@@ -16,6 +17,8 @@ from repyability import (
     FaultTree,
     NonRepairable,
     NonRepairableRBD,
+    Opportunities,
+    Opportunity,
     RepairableRBD,
     Shocks,
     StandbyModel,
@@ -101,13 +104,11 @@ def test_every_refusal_says_what_to_do():
 
 
 def test_a_standby_life_is_taken_as_a_diagram_of_one_node():
-    # What the refusal of the windows' counts says to give in its place,
-    # against the same part as a diagram's component.
+    # Against the same part as a diagram's component.
     life = StandbyModel([W([100, 2.5])] * 2)
     costs = {"planned_cost": 1.0, "unplanned_cost": 5.0}
     plan = {"every": 150.0, "resets": True}
-    with pytest.raises(NotImplementedError, match="as its one node"):
-        NonRepairable(life, **costs).cost_distribution(500.0, **plan)
+    alone = NonRepairable(life, **costs).cost_distribution(500.0, **plan)
     part = NonRepairable(NonRepairableRBD(ONE, {"u": life}), **costs)
     diagram = RepairableRBD(
         ONE,
@@ -123,6 +124,7 @@ def test_a_standby_life_is_taken_as_a_diagram_of_one_node():
     expected = diagram.expected_cost(500.0).mean
     found = part.cost_distribution(500.0, **plan).mean
     assert found == pytest.approx(expected, rel=1e-5)
+    assert alone.mean == pytest.approx(found, rel=1e-12)
 
 
 def test_what_a_life_without_a_closed_form_is_told_follows_the_life():
@@ -198,11 +200,44 @@ def test_a_part_some_of_whose_units_never_fail_and_its_opportunities():
 
     part = catalogue.part_kinds()["some never fail"]
     stops = Opportunities([Opportunity("stop", period=80.0)], any_day=False)
-    with pytest.raises(ValueError, match="method='integration'"):
-        part.optimal_opportunity_policy(stops, max_age=160.0)
-    policy = part.optimal_opportunity_policy(
-        stops, max_age=800.0, method="integration"
-    )
-    # In the long run a unit that never fails is in place for good.
-    assert policy.cost_rate == pytest.approx(0.0, abs=1e-9)
+    # In the long run a unit that never fails is in place for good, and is
+    # never worth replacing, however old the ages looked at.
+    for method in ("auto", "integration"):
+        for oldest in (None, 160.0, 800.0):
+            policy = part.optimal_opportunity_policy(
+                stops, max_age=oldest, method=method
+            )
+            assert policy.cost_rate == 0.0
+            assert policy.next_replacement(200.0).time == float("inf")
     assert part.find_optimal_replacement() == float("inf")
+
+
+def test_what_a_warning_of_moved_opportunities_says_to_do_works():
+    # Off the grid, they are moved to it; the two ways it gives are not.
+    part = NonRepairable(
+        W([1000.0, 2.5]), unplanned_cost=20.0, opportunity_costs={"shut": 3.0}
+    )
+
+    def shuts(offset):
+        return Opportunities(
+            [Opportunity("shut", period=91.0, offset=offset)], any_day=False
+        )
+
+    with pytest.warns(UserWarning, match="multiples of the step") as warned:
+        policy = part.optimal_opportunity_policy(shuts(0.1234))
+    assert "use method='integration'" in str(warned[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        exact = part.optimal_opportunity_policy(
+            shuts(0.1234), method="integration"
+        )
+        part.optimal_opportunity_policy(shuts(policy.step))
+    assert policy.cost_rate == pytest.approx(exact.cost_rate, rel=1e-6)
+
+
+def test_what_a_warning_of_ages_kept_says_to_do():
+    from repyability.maintenance._replacement import _warn_not_threshold
+
+    with pytest.warns(UserWarning, match="opportunity_policy_cost") as warned:
+        _warn_not_threshold({3: [1, 2]})
+    assert "next_replacement() and schedule()" in str(warned[0].message)

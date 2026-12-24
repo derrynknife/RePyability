@@ -10,8 +10,8 @@ member's missions one after another on its own running clock, and gives way
 to a new one at the landing of the mission it fails in, at the landing a
 task falls due at, or at a calendar task's time. A unit's chance of failing
 in a mission, having got to it, is its life's over the mission's phases
-(``_chances``: the ages at which it enters and leaves each, as the player of
-a mission has them). That is all a renewal count needs: ``_counted``
+(``_chances``: by the hazard it spends in each, as the player of a mission
+has it). That is all a renewal count needs: ``_counted``
 carries the chance that the unit fitted now is the one fitted after so many
 of the member's missions and that so many units have been used, from one
 mission to the next. Each is a sum of products of chances, with nothing
@@ -32,7 +32,6 @@ from typing import Any, Dict, Hashable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from repyability.rbd._campaign_exact import _lost
 from repyability.rbd._mission_settings import _carried, behaviour
 from repyability.rbd._programme_play import SAME, Plan, Visit, instant
 
@@ -156,12 +155,7 @@ def _chances(
         leaves, model = enters + (last - first), life.at(j)
         spends = behaviour(setting.setting(node)).spends
         if spends and life.clock.used(j):
-            with np.errstate(all="ignore"):
-                before = np.ravel(model.sf(enters)).astype(float)
-                p_now = np.ravel(model.sf(leaves)).astype(float) / before
-                q_now = _lost(model, enters, leaves) / before
-            gone = ~(before > 0.0)
-            p_now[gone], q_now[gone] = 0.0, 1.0
+            p_now, q_now = life.through(j, enters, leaves)
             if fresh:
                 dead = float(np.ravel(model.ff(0.0))[0])
                 q_now[0] = dead + (1.0 - dead) * q_now[0]

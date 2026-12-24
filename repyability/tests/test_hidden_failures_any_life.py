@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
-from scipy import integrate
+from scipy import integrate, stats
 from surpyval import (
     ExactEventTime,
     Exponential,
@@ -611,7 +611,7 @@ def test_a_life_with_no_density_of_its_own():
 def test_what_stays_simulated():
     # Tests that miss failures, and tests and repairs that take time, are
     # numerical (#159, see test_hidden_failures_timed.py); a test that can
-    # last a whole interval, or a life with units dead on arrival, are not.
+    # last a whole interval is not.
     model = W([200.0, 2.5])
     for rbd in (
         RepairableRBD(
@@ -633,16 +633,15 @@ def test_what_stays_simulated():
         slow.mean_availability()
     with pytest.raises(NotImplementedError, match="within its test interval"):
         slow.point_availability(10.0)
-    # One in ten never fails, and so is never renewed.
+    # One in ten never fails, and is in for good in the end (see
+    # test_tested_shares.py).
     for_ever = W([200.0, 2.5], lfp_p=0.9)
     lasting = RepairableRBD(SINGLE, {"a": hidden(for_ever, 50.0)})
-    with pytest.raises(
-        NotImplementedError, match=r"units \(0.1\) never fails"
-    ):
-        lasting.mean_availability()
+    assert lasting.mean_availability() == pytest.approx(1.0, abs=1e-14)
+    assert lasting.mean_unavailability() == 0.0
     route = lasting.analysis_routes()["mean_availability"]
-    assert route.route == routes.REFUSED
-    # Nor one upgraded to such a life.
+    assert route.route == routes.NUMERICAL
+    # But not one upgraded to such a life.
     later = {
         **hidden(model, 50.0),
         "upgrade": {"at": 75, "reliability": for_ever},
@@ -861,3 +860,156 @@ def test_a_units_failures_however_soon_after_a_test(shape):
     tests = 1.0 + life.sf(500.0 * np.arange(1, 5000)).sum()
     right = 1.0 / (500.0 * tests)
     assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-9)
+
+
+class _FollowedByTests:
+    """A unit of life ``model`` from new, tested at ``tests`` and renewed in
+    no time by the test that finds it failed: the chance that each test puts
+    in a new one, and so its chance of being down."""
+
+    def __init__(self, model, tests):
+        self.model, self.times = model, np.r_[0.0, tests]
+        self.put = np.r_[1.0, np.zeros(len(tests))]
+        for j in range(1, len(self.times)):
+            self.put[j] = self._down(j, self.times[j])
+
+    def _down(self, j, t):
+        """At ``t``, from the ``j``-th time to the next (its end counted)."""
+        since = t - self.times[:j]
+        last = self.times[j - 1] - self.times[:j]
+        failed = self.model.ff(since)
+        failed[:-1] -= self.model.ff(last[:-1])
+        return self.put[:j] @ failed
+
+    def down(self, t, before=False):
+        side = "left" if before else "right"
+        return self._down(max(np.searchsorted(self.times, t, side), 1), t)
+
+
+WIDE = {
+    "gammas": (
+        Gamma.from_params([0.12, 1.2e-4]),
+        Gamma.from_params([0.15, 2e-4]),
+    ),
+    "a gamma and a Weibull": (
+        Gamma.from_params([0.13167276, 1.9867e-4]),
+        W([665.8, 0.789]),
+    ),
+    "with thresholds": (
+        Gamma.from_params([0.13, 2e-4], gamma=65.0),
+        W([400.0, 0.465], gamma=300.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("edges", [PAIR, [("s", "a"), ("a", "b"), ("b", "t")]])
+@pytest.mark.parametrize("lives", list(WIDE))
+@pytest.mark.parametrize("offset", [0.0, 211.87])
+def test_a_system_of_units_that_fail_without_bound_as_they_start(
+    edges, lives, offset
+):
+    # A gamma life of shape 0.12 has failed with a chance of some 2% within
+    # 1e-12 of its scale: more than any rule on its density finds, and
+    # enough to show if a test's time is a rounding out. Between tests the
+    # system only fails, so its failures are the rise in its chance of
+    # being down.
+    interval = 635.6081345224399
+    both = dict(zip("ab", WIDE[lives]))
+    spec = {
+        n: {
+            "reliability": model,
+            "repairability": "instant",
+            "inspection": {"interval": interval},
+        }
+        for n, model in both.items()
+    }
+    if offset:
+        spec["b"]["inspection"]["offset"] = offset
+    rbd = RepairableRBD(edges, spec)
+    tests = {n: interval * np.arange(1, 301) for n in both}
+    if offset:
+        tests["b"] = offset + interval * np.arange(300)
+    units = {n: _FollowedByTests(both[n], tests[n]) for n in both}
+
+    def down(t, before=False):
+        a, b = (units[n].down(t, before) for n in "ab")
+        return a * b if edges is PAIR else a + b - a * b
+
+    stops = np.unique(np.concatenate([[0.0], *tests.values()]))
+    each = [down(b, True) - down(a) for a, b in zip(stops, stops[1:])]
+    by = np.r_[0.0, np.cumsum(each)]
+    ends = np.array([7.3, 299.4]) * interval
+    last = np.searchsorted(stops, ends, side="right") - 1
+    right = [by[i] + down(t) - down(stops[i]) for i, t in zip(last, ends)]
+    given = rbd.expected_events(ends).system_failures
+    np.testing.assert_allclose(given, right, rtol=1e-5)
+
+    # In the long run, those of the last whole interval (two pieces of it
+    # where the units are tested in turn), with the renewals settled.
+    count = 2 if offset else 1
+    assert rbd.system_failure_frequency() == pytest.approx(
+        sum(each[-1 - count : -1]) / interval, rel=2e-5
+    )
+
+
+@pytest.mark.parametrize("interval", [300.0, 2000.0])
+def test_a_window_does_not_wait_for_the_long_run(interval):
+    # The renewals of a lognormal life that spreads to three times its mean
+    # take more than 200,000 tests to settle, and with the shorter interval
+    # its life takes more than that to end: a window needs only the tests
+    # in it.
+    model = LogNormal.from_params([5.75, 1.517])
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    tests = interval * np.arange(1, 301)
+    unit = _FollowedByTests(model, tests)
+    ends = np.array([0.4, 3.5, 299.5]) * interval
+    np.testing.assert_allclose(
+        rbd.point_unavailability(ends), [unit.down(t) for t in ends], 1e-9
+    )
+    # One failure for each unit put in, and that of the last, if it has.
+    last = np.searchsorted(unit.times, ends, side="right")
+    right = [unit.put[1:k].sum() + unit.down(t) for k, t in zip(last, ends)]
+    events = rbd.expected_events(ends)
+    np.testing.assert_allclose(events.system_failures, right, 1e-9)
+
+
+@pytest.mark.parametrize("sure", [0.3, 0.5])
+def test_failures_from_the_end_of_a_guaranteed_time(sure):
+    # Two in series tested every hour, half an hour apart, the second safe
+    # for a while and then failing so fast that a few in a thousand have by
+    # the next number after it: 0.5 + 0.3 h is rounded, and at 0.5 + 0.5 h
+    # the first is tested.
+    lives = [
+        surv.Gamma.from_params([0.8, 0.75]),
+        surv.Gamma.from_params([0.15, 0.35], gamma=sure),
+    ]
+
+    def failed(i, t):
+        shape, rate, start = ((0.8, 0.75, 0.0), (0.15, 0.35, sure))[i]
+        return stats.gamma.cdf(np.maximum(t - start, 0), shape, scale=1 / rate)
+
+    def down(i, since):
+        """Its chance of being down so long after its test: one test in so
+        many puts in a new unit."""
+        tests = np.arange(1000.0)
+        by = failed(i, tests)
+        rise = failed(i, tests + since) - by
+        return rise.sum() / (1 - by).sum()
+
+    # From a test of the first to that of the second, and on to the next,
+    # it goes from one chance of being up to another.
+    half, whole = [[down(i, t) for i in (0, 1)] for t in (0.5, 1.0)]
+    right = (1 - half[1]) - (1 - half[0]) * (1 - whole[1])
+    right += (1 - half[0]) - (1 - whole[0]) * (1 - half[1])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": hidden(lives[0], 1.0),
+            "b": {
+                "reliability": lives[1],
+                "repairability": "instant",
+                "inspection": {"interval": 1.0, "offset": 0.5},
+            },
+        },
+    )
+    assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-4)

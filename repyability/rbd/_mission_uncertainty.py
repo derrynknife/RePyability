@@ -35,6 +35,7 @@ import numpy as np
 
 from repyability.rbd import _repairable_uncertainty as drawn
 from repyability.rbd import _units
+from repyability.rbd._measures import percent_failed
 from repyability.rbd._mission_chain import ChainRefused
 from repyability.rbd._slopes import first_step
 from repyability.rbd.results import UncertaintyImportance, UncertaintyResult
@@ -166,8 +167,7 @@ def _quantity(mission, of: str, x) -> Callable[[Any], Any]:
         return lambda m: m._exact_over_time(times)
     if of == "bx_life":
         mission.bx_life(x)
-        targets = 1.0 - np.asarray(x, dtype=float) / 100.0
-        return lambda m: m._first_below(targets)
+        return lambda m: m._first_below(percent_failed(x))
     if of == "mean_time_to_failure":
         mission.mean_time_to_failure()
         return lambda m: m._mean_failure()

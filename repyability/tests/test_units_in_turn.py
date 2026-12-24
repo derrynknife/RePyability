@@ -9,6 +9,7 @@ worked out here by quadrature; both the chance of failing and the chance
 of working are checked relative to themselves, from the first instants to
 the far tail."""
 
+import itertools
 import warnings
 
 import numpy as np
@@ -211,6 +212,23 @@ def test_dead_on_arrival_and_never_failing():
     assert life.ff(-1.0) == 0.0
 
 
+def test_the_first_to_fail_are_told_from_the_dead_on_arrival():
+    # Some of each unit are dead on arrival, and 3% of the arrangements then
+    # fail at 0. The next, one in 2e11 in the first hour, are told from them.
+    # (The lives are gammas of one rate, and so are their sums.)
+    shapes, dead = (3.0, 8.0, 8.0), (0.5, 0.2, 0.3)
+    units = [G([a, 1e-3], f0=d) for a, d in zip(shapes, dead)]
+    life = InTurnSurvival(units)
+    t = np.array([1.0, 10.0, 100.0, 1000.0])
+    since = np.zeros(4)
+    for alive in list(itertools.product([False, True], repeat=3))[1:]:
+        shape = sum(a for a, some in zip(shapes, alive) if some)
+        chance = [1.0 - d if some else d for d, some in zip(dead, alive)]
+        since += np.prod(chance) * G([shape, 1e-3]).ff(t)
+    assert life.ff(0.0) == pytest.approx(0.03, rel=1e-12)
+    np.testing.assert_allclose(life.ff(t) - life.ff(0.0), since, rtol=1e-4)
+
+
 @pytest.mark.parametrize("dead", [0.2, 1e-4])
 def test_between_the_dead_on_arrival_and_an_offset_nothing_fails(dead):
     # Some first units are dead on arrival, and the others last 100 hours,
@@ -406,6 +424,66 @@ def test_a_stage_far_shorter_than_its_neighbours(length):
     turns = InTurnSurvival(stages)
     found = [turns.running(j, t) for j in range(3)]
     np.testing.assert_allclose(found, right, rtol=1e-5)
+
+
+def test_a_late_stage_that_may_be_dead_on_arrival():
+    # Four exponential stages alike, 30% of the last dead on arrival: a part
+    # that has come to it is in it, or has failed at once, from when next to
+    # none has come so far.
+    a, dead, t = 1e-3, 0.3, np.array([1e-9, 1e-3, 1.0, 100.0, 5000.0])
+    stages = [E([a])] * 3 + [Exponential.from_params([a], f0=dead)]
+    node = DegradingNode([(4 - j, stage) for j, stage in enumerate(stages)])
+    right = (1.0 - dead) * (a * t) ** 3 / 6.0 * np.exp(-a * t)
+    found = node.stage_probabilities(t)[3]
+    np.testing.assert_allclose(found, right, rtol=1e-5, atol=1e-30)
+
+
+def test_a_stage_that_empties_and_fills_again():
+    # One in ten of the first stages is dead on arrival, and the second one
+    # after it is over in hours. The others last 800 hours and more, and one
+    # in 1e17 ends in the next hundred: until then none is in the second (to
+    # the accuracy standard's 1e-15), and then a few come to be.
+    first = Weibull.from_params([2600.0, 12.0], gamma=800.0, f0=0.1)
+    second = W([1.0, 2.0])
+    turns = InTurnSurvival([first, second])
+    assert np.all(turns.running(1, np.array([750.0, 801.0, 900.0])) < 1e-15)
+    density = W([2600.0, 12.0]).df
+    t = np.array([1300.0, 1600.0, 2000.0])
+    right = [
+        0.9 * quad(lambda s: density(x - 800.0 - s) * second.sf(s), 0, 10)[0]
+        for x in t
+    ]
+    np.testing.assert_allclose(turns.running(1, t), right, rtol=1e-5)
+    # Its table does not follow rounding while there are none.
+    assert len(turns._stays[0].times) < 100
+
+
+def test_a_stage_that_next_to_none_have_come_to_yet():
+    # The second stage lasts 22,000 hours at least, and at first ever so few
+    # come to the third, whose share in it is told from when it can be. A
+    # Weibull life of shape 0.5 is the square of an exponential one.
+    late = Weibull.from_params([120.0, 0.5], gamma=22_000.0)
+    turns = InTurnSurvival([LN([6.0, 0.1]), late, W([1260.0, 0.7])])
+
+    def in_third(left):
+        """Of those with so much time left to the second and the third."""
+
+        def lasts(h):
+            left_to_third = max(left - 120.0 * h * h, 0.0)
+            return np.exp(-h - (left_to_third / 1260.0) ** 0.7)
+
+        return quad(lasts, 0.0, np.sqrt(left / 120.0))[0]
+
+    def right(t):
+        def of_first(z):
+            return norm.pdf(z) * in_third(t - 22_000.0 - np.exp(6 + 0.1 * z))
+
+        last = min((np.log(t - 22_000.0) - 6.0) / 0.1, 8.0)
+        return quad(of_first, -8.0, last, epsabs=0.0, epsrel=1e-7)[0]
+
+    t = np.array([22_350.0, 22_500.0, 25_000.0])
+    found = turns.running(2, t)
+    np.testing.assert_allclose(found, [right(x) for x in t], rtol=1e-5)
 
 
 def test_a_unit_with_only_a_survival_function():

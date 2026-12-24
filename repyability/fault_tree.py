@@ -75,6 +75,7 @@ from numpy.typing import ArrayLike
 
 from repyability import _ft_levels
 from repyability.rbd import _measures
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._importances import with_importances
 from repyability.rbd._model_utils import is_repaired
 from repyability.rbd._ordered_bdd import OrderedBDD
@@ -335,7 +336,7 @@ def _parse_event(name, model):
             "'repairability'), or the probability of each level its "
             f"component can be at (a dict of numbers), got {model!r}."
         )
-    return model
+    return from_zero(model)
 
 
 #: What a tree with dynamic gates gives (the rest is refused, saying so).
@@ -2762,16 +2763,16 @@ class FaultTree:
         """The time at which the probability that the top event has not
         occurred falls to ``target``: the inverse of
         [`sf`][repyability.FaultTree.sf] (so it honours the common-cause
-        groups), found by Brent's method between 0 and an upper bound
-        found by doubling from 1 unless given, as
-        ``NonRepairableRBD.time_to_reliability`` finds the diagram's.
+        groups), the first time it is there, found as
+        [`NonRepairableRBD.time_to_reliability`][repyability.NonRepairableRBD.time_to_reliability]
+        finds the diagram's.
 
         Parameters
         ----------
         target : float or array_like
             The reliability to solve for, in (0, 1), or several.
         upper_bound : float, optional
-            A time at which the reliability is below ``target``; by
+            A time at which the reliability is down to ``target``; by
             default found by doubling.
 
         Returns
@@ -2785,10 +2786,10 @@ class FaultTree:
         ValueError
             If ``target`` is not in (0, 1); if every event is a
             probability (the reliability is constant in time); if
-            ``target`` exceeds the reliability at ``t = 0``, so it is
-            never reached; if no upper bound is found (after 1000
-            doublings); or if the reliability at ``upper_bound`` is still
-            above ``target``.
+            ``target`` exceeds the reliability at ``t = 0``, or the
+            reliability never falls so far, so that it is never reached; or
+            if the reliability at ``upper_bound`` is still above
+            ``target``.
 
         Examples
         --------
@@ -2802,17 +2803,23 @@ class FaultTree:
         32.46
         """
         self._refuse("time_to_reliability")
-        from repyability.rbd._measures import invert_reliability
+        from repyability.rbd._measures import reliability_level
+
+        return self._time_to(reliability_level(target), upper_bound)
+
+    def _time_to(self, level, upper_bound: Optional[float]):
+        """The time the reliability falls to each of a ``level``'s
+        (``_measures.Level``)."""
+        from repyability.rbd._measures import rounding, time_to
 
         self._require_time_varying()
-        return invert_reliability(
-            lambda t: float(self.sf(t)), target, upper_bound
-        )
+        close = rounding(self._leaves.values())
+        return time_to(self.sf, self.ff, level, upper_bound, close)
 
     def bx_life(self, x, upper_bound: Optional[float] = None):
         """The Bx life: the time by which the top event has occurred in
-        ``x`` percent of systems, ``time_to_reliability(1 - x / 100)``.
-        ``bx_life(10)`` is the B10 life.
+        ``x`` percent of systems, found as ``time_to_reliability`` finds the
+        time to ``1 - x / 100``. ``bx_life(10)`` is the B10 life.
 
         Parameters
         ----------
@@ -2846,10 +2853,9 @@ class FaultTree:
         32.46
         """
         self._refuse("bx_life")
-        x = real_array(x, "x")
-        if not np.all((0.0 < x) & (x < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
-        return self.time_to_reliability(1.0 - x / 100.0, upper_bound)
+        from repyability.rbd._measures import percent_failed
+
+        return self._time_to(percent_failed(x), upper_bound)
 
     # -- repaired and tested events --------------------------------------
 
@@ -3221,7 +3227,8 @@ class FaultTree:
         float or numpy.ndarray
             Expected occurrences per unit of the time the top event is not
             in effect: a float for a number ``t`` (or none), an array for an
-            array.
+            array; ``nan``, with a warning, where the chance that it is not
+            in effect (below some 1e-12) is lost in rounding.
 
         Raises
         ------
@@ -3341,7 +3348,9 @@ class FaultTree:
         Parameters
         ----------
         events : Collection[Hashable]
-            The basic events that have occurred; every other has not.
+            The basic events that have occurred; every other has not. A
+            component that level gates ask about is named with the level it
+            is at, or worse than: ``("pump", 60.0)``.
 
         Returns
         -------
@@ -5137,8 +5146,9 @@ class FaultTree:
     ) -> "UncertaintyResult":
         """The Bx life, the time by which the top event has occurred in
         ``x`` percent of systems (the B10 life for ``x = 10``), over
-        plausible event models (parameter uncertainty):
-        ``time_to_reliability_uncertainty(1 - x / 100, ...)``.
+        plausible event models (parameter uncertainty), as
+        ``time_to_reliability_uncertainty`` gives the time to ``1 - x /
+        100``.
 
         Parameters
         ----------
@@ -5186,12 +5196,10 @@ class FaultTree:
         32.46
         """
         self._refuse("bx_life_uncertainty")
-        x = real_array(x, "x")
-        if not np.all((0.0 < x) & (x < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
-        return self.time_to_reliability_uncertainty(
-            1.0 - x / 100.0,
-            uncertainty,
+        self._require_time_varying()
+        return self._rbd().bx_life_uncertainty(
+            x,
+            self._to_draw(uncertainty),
             n_draws=n_draws,
             seed=seed,
             sampling=sampling,

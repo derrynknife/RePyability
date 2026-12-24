@@ -32,6 +32,7 @@ from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.lives import (
     Life,
     a_life,
+    drawn_again,
     few_digits,
     halved,
     least,
@@ -47,6 +48,7 @@ from repyability.tests.accuracy.single_parts import (
 )
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = (
     "every state followed (chain.Chain), each cost charged where the guide "
@@ -844,10 +846,12 @@ def a_pump_over_five_years():
         )
         if not more:
             # The slope of the closed form, by a step off the real line.
+            slope = (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20
             yield Answer(
                 said + "rate_sensitivity",
-                lambda ask=ask: ask().rate_sensitivity,
-                (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20,
+                lambda ask=ask: rate * ask().rate_sensitivity,
+                rate * slope,
+                size=slopes_beside(rate * slope, earned(rate) - spent(rate)),
             )
     ever = (500 + 100 * 10) / 1010
     yield Answer(
@@ -904,6 +908,7 @@ def a_pump_beside_another():
 
 
 @drawn("a renewal equation, its step halved until two agree")
+@drawn_again
 def a_unit_s_plan(rng):
     """One unit of any life, replaced in no time when it fails and at an
     age: its plan's cost over a time, in the long run, and now."""
@@ -911,7 +916,9 @@ def a_unit_s_plan(rng):
     life = a_life(rng, mean)
     planned, unplanned = prices(rng)
     unit = few_digits(mean / 16)
-    until = int(16 * 10 ** rng.uniform(-0.5, 2)) + 1
+    # (The widest lives take the smallest steps: those are not as far.)
+    far = 2 if life.spread < 1.5 else 0.8
+    until = int(16 * 10 ** rng.uniform(-0.5, far)) + 1
     every = None
     if rng.random() < 0.7:
         every = int(rng.integers(1, min(2 * until, 160)))

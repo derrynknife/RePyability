@@ -2144,9 +2144,9 @@ class NonRepairable:
             If an argument is out of range, a cost the policy needs is not
             given, or the part takes time to replace.
         NotImplementedError
-            If the life has no survival function in closed form, or, by
-            default, for a calendar policy worked out by integration
-            (simulate it).
+            If the life has no survival function in closed form (but a
+            ``StandbyModel``'s is worked out), or, by default, for a
+            calendar policy worked out by integration (simulate it).
 
         Examples
         --------
@@ -2604,10 +2604,11 @@ class NonRepairable:
 
         Nothing is chosen silently: a route that needs a choice is refused
         with what to choose. A failure costs the part's
-        ``unplanned_cost``. ``failure_timing`` is ``"half_step"`` (a grid,
-        each failure's replacement counted half a step old) or ``"exact"``
-        (quadrature between the shuts, failures at their instant; a
-        ``SlowSolverWarning`` where it takes over about 5 s). The guide's
+        ``unplanned_cost``. ``failure_timing`` says how the best
+        ages are found: ``"half_step"`` (on a grid) or ``"exact"``
+        (by quadrature between the shuts; a ``SlowSolverWarning`` where it
+        takes over about 5 s). Either way they are priced at the shuts' own
+        times, every failure at its instant. The guide's
         [shutdown policies](../guide/maintenance.md) has the examples.
 
         **Opportunities in model time** (periods, or dates as numbers)
@@ -2626,10 +2627,10 @@ class NonRepairable:
         - ``"dp"``: dynamic programming on a grid, its step sized from
           the life (about the mean life over 1,000) and put on the
           opportunities' own times. Over a periodic calendar whose cycle
-          has at most 20,000 steps, by relative value iteration: the cost
-          rate exact for the grid, which is within about the square of
-          the step of deciding at any moment. Over a longer one, by a
-          long finite horizon, the cost rate differenced.
+          has at most 20,000 steps, each rule's own values improve it
+          until none is better, and the cost rate is that rule's in
+          continuous time, the opportunities at their own times. Over a
+          longer one, by a long finite horizon.
         - ``"integration"``: between opportunities in continuous time, on
           quadrature nodes; only with no replacement on any day.
         - ``"sampling"``: for a cycle too long to sweep (co-prime
@@ -2731,8 +2732,9 @@ class NonRepairable:
             three years); by default the window ends at the last fixed
             date, and with no fixed dates there is none.
         max_age : float, optional
-            The oldest age on the grid, by default the age a unit outlives
-            with a chance of 1e-9.
+            The oldest age on the grid, at least: the grid always goes on
+            to where all but 1e-9 of the units that fail have failed, so
+            this does not change the answer.
         method : str, optional
             ``"auto"`` (the default), ``"dp"``, ``"integration"`` or
             ``"sampling"``.
@@ -2749,7 +2751,7 @@ class NonRepairable:
             per unit of the calendar's time, by default 0 (the long-run
             average). Given, the thresholds minimise the present value at
             time 0 of every replacement from a new part, forever (Fox,
-            1966; discounted value iteration over the cycle), and the
+            1966), and the
             policy carries that value (``npv``) and ``discount_rate`` times
             it, the equivalent annual cost (``eac``); ``cost_rate`` stays
             the long-run (undiscounted) cost rate of the policy chosen. For
@@ -2955,8 +2957,8 @@ class NonRepairable:
         which it replaces the part; the kinds it leaves out never replace.
         Where kinds coincide, the one with the youngest age replaces (the
         cheapest, at a tie). Worked out as the optimal policy's cost rate
-        is, on the same grid, with the decisions fixed (a plan of given
-        dates repeated past its last date).
+        is: in continuous time, at the opportunities' own times (a plan of
+        given dates repeated past its last date).
 
         Parameters
         ----------
@@ -2970,8 +2972,7 @@ class NonRepairable:
         where : str, optional
             As for ``optimal_opportunity_policy``.
         max_age : float, optional
-            The oldest age on the grid, as for
-            ``optimal_opportunity_policy``.
+            Not used: a rule is priced with no grid of ages.
         plan : optional
             With a site: as for
             [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy].

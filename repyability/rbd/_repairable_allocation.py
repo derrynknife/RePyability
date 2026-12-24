@@ -33,6 +33,7 @@ from repyability.rbd import (
     _costs,
     _crew_allocation,
     _crews,
+    _in_step,
     _long_run,
     _requirements,
     _tied_chain,
@@ -286,6 +287,7 @@ def allocate_redundancy(
     grouped = _require_groups_allocated(rbd, chosen, drawn)
     # Every node's availability (and unavailability) over the times the
     # long-run values average over, and each component's own cost.
+    _in_step.warn(rbd, [node for node, more in copied.items() if more])
     times, weights = _long_run._long_run_grid(rbd)
     up = {
         node: np.atleast_1d(np.asarray(a, dtype=float))
@@ -557,7 +559,7 @@ def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
         ),
         (
             rbd._tied_groups,
-            "copies beside components that stop or fail for want of others",
+            "copies beside components whose lives depend on others",
         ),
         (rbd._maintenance, "the diagram's maintenance groups"),
         (rbd._shutdowns, "the diagram's shutdowns"),
@@ -676,11 +678,10 @@ def _allocation_trains(rbd, trains, chosen) -> List[_Train]:
                 )
             if any(node in d.names() for d in rbd.dependencies):
                 raise NotImplementedError(
-                    f"Node {node!r} of train {name!r} needs another "
-                    "component or supplies one (the diagram's "
-                    "dependencies), which a copy of the train would have to "
-                    "take part in: leave it out of the train, or draw the "
-                    "train's copies and compare the designs."
+                    f"Node {node!r} of train {name!r} is in one of the "
+                    "diagram's dependencies, in which a copy of the train "
+                    "would have to take part: leave it out of the train, or "
+                    "draw the train's copies and compare the designs."
                 )
             if node in seen:
                 raise ValueError(

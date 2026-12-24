@@ -78,6 +78,8 @@ _SAME = 1e-9
 #: Work a laptop does in about this many seconds still counts as a short
 #: cycle, worked out exactly without being asked.
 SHORT_SECONDS = 60.0
+#: About how many times a cycle is swept for its best rule.
+IMPROVED = 4.0
 #: A shut kind's gaps are kept as at most this many distinct lengths for
 #: the averaged formula (more are grouped into this many bins).
 _MAX_GAPS = 64
@@ -90,8 +92,8 @@ FAILURE_TIMINGS = ("half_step", "exact")
 class SlowSolverWarning(UserWarning):
     """A policy worked out by quadrature (``failure_timing="exact"``) will
     take a while: the warning says about how long, and that
-    ``failure_timing="half_step"`` gives the same to about 1e-7 in far
-    less."""
+    ``failure_timing="half_step"``, whose ages cost the same to about
+    1e-6, takes far less."""
 
 
 # ---------------------------------------------------------------- words
@@ -1764,23 +1766,22 @@ class _Decision:
 
 
 def _grid_seconds(cycle_steps: float, ages: float) -> float:
-    """About how long relative value iteration over a cycle takes: the
-    steps swept (at least twice the cycle, at most 50 lives of the age
-    grid) at about 12 microseconds a step and 5.5 ns an age."""
-    work = max(2.0 * cycle_steps, 50.0 * ages)
-    return work * (1.2e-5 + 5.5e-9 * ages)
+    """About how long the best rule of a cycle takes on the grid: a few
+    sweeps of it (``_rule_cost.best_rule``), at about 12 microseconds a
+    step and 5.5 ns an age."""
+    return IMPROVED * cycle_steps * (1.2e-5 + 5.5e-9 * ages)
 
 
 def _quadrature_seconds(shuts: float, ages: float, sweeps: float) -> float:
     """About how long quadrature over ``shuts`` gaps takes, ``sweeps``
-    times: about 50 microseconds and 0.3 microseconds an age, per gap."""
-    return shuts * sweeps * (5e-5 + 3e-7 * ages)
+    times: about 50 microseconds and 1.4 microseconds an age, per gap."""
+    return shuts * sweeps * (5e-5 + 1.4e-6 * ages)
 
 
 def _life_scale(part) -> Tuple[float, float, float]:
     """The part's mean life, the age it outlives with a chance of 1e-9
     (the oldest on a grid) and of 1e-3 (a life's span)."""
-    from repyability.maintenance._replacement import (
+    from repyability.maintenance._life import (
         FAR,
         SPAN,
         _age_where,
@@ -1823,6 +1824,7 @@ def _decide(
         MAX_OPPORTUNITIES,
         run_ages,
     )
+    from repyability.maintenance._replacement import _step_on
 
     checks.one_of("failure_timing", failure_timing, FAILURE_TIMINGS)
     if method not in METHODS:
@@ -1875,7 +1877,7 @@ def _decide(
             "time, and this site also allows a planned replacement on any "
             f"other day ({_money(any_day)}), whose best moment inside a gap "
             "the quadrature does not find: use failure_timing='half_step' "
-            "(the default), which gives the same to about 1e-7."
+            "(the default), which finds it to a step of its grid."
         )
     mean, oldest, span = _life_scale(part)
     if horizon is not None:
@@ -1892,7 +1894,7 @@ def _decide(
                     f"failure_timing='exact' is refused beyond "
                     f"{MAX_OPPORTUNITIES:,} shuts, and the horizon to {words} "
                     f"has {shuts:,}: use failure_timing='half_step' (the "
-                    "default), which gives the same to about 1e-7."
+                    "default), whose ages cost the same to about 1e-6."
                 )
             text = (
                 f"Lowest net present cost on the real dates to {words} at "
@@ -1901,8 +1903,8 @@ def _decide(
                 "32 pieces each), failures timed at the instant they happen "
                 "(failure_timing='exact'). "
                 f"{_seconds_text(seconds).capitalize()}. "
-                "The default, failure_timing='half_step', gives the same to "
-                "about 1e-7, faster."
+                "The default, failure_timing='half_step', finds ages that "
+                "cost the same to about 1e-6, faster."
             )
             solver = "quadrature"
         else:
@@ -1912,10 +1914,9 @@ def _decide(
             text = (
                 f"Lowest net present cost on the real dates to {words} at "
                 f"{rate:.0%} a year, on a grid of steps sized from the life "
-                f"(about {_number(mean / 1000.0)} {layout.unit_words()}), "
-                "each "
-                "failure's replacement counted half a step old "
-                "(failure_timing='half_step'). "
+                f"(about {_number(mean / 1000.0)} {layout.unit_words()}; "
+                "failure_timing='half_step'), and priced at the shuts' own "
+                "times. "
                 f"{_seconds_text(seconds).capitalize()}."
             )
             solver = "grid"
@@ -2026,15 +2027,18 @@ def _decide(
         return _Decision(
             "horizon_or_averaged", f"{reason} {choice}", None, None
         )
-    cycle = float(_common_multiple(p.period for p in patterns.values()))
+    cycle = _common_multiple(p.period for p in patterns.values())
     total = sum(len(p.offsets) * cycle / p.period for p in patterns.values())
-    step = _exact_step(patterns, cycle, mean)
+    step = _step_on(
+        [p.period for p in patterns.values()],
+        [t for p in patterns.values() for t in p.offsets],
+        mean,
+    )
     cycle_steps = cycle / step
     ages = oldest / step
     if failure_timing == "exact":
         q_ages = min(MAX_AGES, max(801.0, oldest / step))
-        sweeps = max(2.0, min(400.0 * oldest / cycle, 50.0 * oldest / cycle))
-        seconds = _quadrature_seconds(total, q_ages, sweeps)
+        seconds = _quadrature_seconds(total, q_ages, IMPROVED)
         solver = "quadrature"
         if total > MAX_OPPORTUNITIES:
             seconds = math.inf
@@ -2070,8 +2074,8 @@ def _decide(
             f"failure_timing='exact' is refused beyond {MAX_OPPORTUNITIES:,} "
             f"shuts a cycle, and this cycle ({repeat}) has {int(total):,}: "
             "use "
-            "failure_timing='half_step' (the default), which gives the same "
-            "to about 1e-7."
+            "failure_timing='half_step' (the default), whose ages cost the "
+            "same to about 1e-6."
         )
     how = how_words(failure_timing)
     lead = "Exact long-run average"
@@ -2080,7 +2084,7 @@ def _decide(
             "Lowest equivalent annual cost at "
             f"{_percent(long_discount)} a year, discounted over the long run "
             "(the present value of every replacement from now on, forever, "
-            "by discounted value iteration over the cycle)"
+            "each rule's own values improving it until none is better)"
         )
     if short:
         return _Decision(
@@ -2154,8 +2158,8 @@ def how_words(failure_timing) -> str:
             "between shuts, failures timed at the instant they happen)"
         )
     return (
-        "on a grid of steps sized from the life, each failure's "
-        "replacement counted half a step old"
+        "on a grid of steps sized from the life, and priced at the shuts' "
+        "own times"
     )
 
 
@@ -2202,28 +2206,6 @@ def _long_run_discount(layout: _Layout, discount, method) -> Optional[float]:
             "horizon= and discount=, or leave discount= out."
         )
     return rate
-
-
-def _exact_step(
-    patterns: Dict[str, _Pattern], cycle: float, mean: float
-) -> float:
-    """The grid step the exact route takes (as ``_default_step`` gives
-    it for the calendar of the patterns)."""
-    from repyability.maintenance._replacement import (
-        STEPS_PER_LIFE,
-        _common_divisor,
-    )
-
-    base = mean / STEPS_PER_LIFE
-    periods = [p.period for p in patterns.values()]
-    others = [o for p in patterns.values() for o in p.offsets]
-    for common in (
-        _common_divisor(periods + others),
-        _common_divisor(periods),
-    ):
-        if common is not None and common >= base / 10.0:
-            return common / math.ceil(common / base)
-    return base
 
 
 def _repeat_words(

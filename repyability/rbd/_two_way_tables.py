@@ -49,6 +49,9 @@ class TwoWaySurvival(TabulatedLife):
     A subclass gives ``_steps``, and ``_at_step``, which works it out."""
 
     _steps: Tuple[float, ...]
+    #: What the tables add to a cumulative hazard, so that its log is smooth
+    #: where it is next to nothing.
+    _little = 0.0
 
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
         """The chances, for an array of times, that it has ended by each and
@@ -81,7 +84,7 @@ class TwoWaySurvival(TabulatedLife):
             times[times > 0.0][0],
             times[-1],
             1.0 - never,
-            (0.0, _WITHIN * never),
+            (_WITHIN * self._little, _WITHIN * never),
             agreed,
         )
         life.settled &= agreed
@@ -381,9 +384,7 @@ class ColdPairSurvival(TwoWaySurvival):
         return (2.0, 1.4, 1.0, 0.7, 0.5) if self._smooth else (1.0,)
 
     @property
-    def _little(self) -> float:
-        """What the tables add to a cumulative hazard, so that its log is
-        smooth where it is next to nothing."""
+    def _little(self) -> float:  # type: ignore[override]
         return _LEAST if self._smooth else 1e-3
 
     def _lasts(self, i: int, t) -> np.ndarray:
@@ -457,8 +458,9 @@ class ColdPairSurvival(TwoWaySurvival):
             then = after[1](np.full_like(lines, at), np.maximum(lines - at, 0))
             out += np.where(at <= lines, chance * then, 0.0)
         for j, end in enumerate(lines[1:], 1):
-            x, left, width = self._points(end, lines)
-            out[:, j] += after[1](x, left) @ (self._density(0, x) * width)
+            _, x, width = self._half(end, lines)
+            for x, left in ((x, end - x), (end - x, x)):
+                out[:, j] += after[1](x, left) @ (self._density(0, x) * width)
         return self._across(lines, out), lines
 
     def _across(self, lines, both) -> Callable:
@@ -502,23 +504,23 @@ class ColdPairSurvival(TwoWaySurvival):
         u, logs = self._densities
         return np.exp(np.interp(self._log(t), u, logs[i], right=-np.inf))
 
-    def _points(self, end: float, lines) -> tuple:
-        """Points of ``(0, end)`` to integrate over, what is left to the end
-        from each, and what each stands for: those of cells two lines wide
-        up to the middle, and as far from the end."""
-        ends = lines[::2]
-        ends = self._log(np.append(ends[ends < 0.49 * end], end / 2.0))
+    def _cells(self, ends) -> Tuple[np.ndarray, np.ndarray]:
+        """Points to integrate over in the cells between the times ``ends``,
+        and what each stands for."""
+        ends = self._log(ends)
         low, high = ends[:-1, None], ends[1:, None]
-        soon = self._pace[2]
         after = np.exp(low + (high - low) * (1.0 + _POINTS) / 2.0)
-        x = np.maximum(after - soon, 0.0).ravel()
-        width = (after * (high - low) * _WEIGHTS / 2.0).ravel()
-        left = end - x
-        return (
-            np.append(x, left[::-1]),
-            np.append(left, x[::-1]),
-            np.append(width, width[::-1]),
-        )
+        width = after * (high - low) * _WEIGHTS / 2.0
+        return np.maximum(after - self._pace[2], 0.0).ravel(), width.ravel()
+
+    def _half(self, end: float, lines) -> Tuple[int, np.ndarray, np.ndarray]:
+        """Points of the first half of ``(0, end)`` to integrate over, and
+        what each stands for; those of the second are as far from the end.
+        They are of cells two lines wide, the same for every end but for the
+        last cell of each: how many come before that is given first."""
+        ends = lines[::2]
+        ends = np.append(ends[ends < 0.49 * end], end / 2.0)
+        return ((len(ends) - 2) * len(_POINTS), *self._cells(ends))
 
     def _called(self, i: int, after, lines) -> np.ndarray:
         """The chances that the arrangement has failed, and that it works, a
@@ -537,14 +539,29 @@ class ColdPairSurvival(TwoWaySurvival):
                 rest = e + np.minimum(left, 0.0)
                 then = after[1](np.abs(left) + 0.0 * e, np.maximum(rest, 0.0))
                 out += np.where(rest >= 0.0, chance * then, 0.0)
+            # At the points that every end has, once for them all.
+            shared, _ = self._cells(lines[::2])
+            next_at = after[0](shared)
+            later_at = self._density(i, lines + shared[:, None])
             for j, end in enumerate(lines[1:], 1):
-                x, left, width = self._points(end, lines)
+                some, near, width = self._half(end, lines)
+                far, last = end - near, near[some:]
                 # It fails first, x after it was called on, ...
-                chance = self._density(i, x) * width
-                out[:, j] += np.tensordot(chance, after[0](left), (0, 1))
+                chance = self._density(i, near) * width
+                out[:, j] += np.tensordot(chance, after[0](far), (0, 1))
+                chance = self._density(i, far) * width
+                for then, points in (
+                    (next_at[:, :some], slice(some)),
+                    (after[0](last), slice(some, None)),
+                ):
+                    out[:, j] += np.tensordot(chance[points], then, (0, 1))
                 # ... or last, with x left to it when the other does.
-                then = after[1](x, left) * width
-                out[:, :, j] += then @ self._density(i, lines + x[:, None])
+                then = after[1](near, far) * width
+                out[:, :, j] += then[:, :some] @ later_at[:some]
+                density = self._density(i, lines + last[:, None])
+                out[:, :, j] += then[:, some:] @ density
+                then = after[1](far, near) * width
+                out[:, :, j] += then @ self._density(i, lines + far[:, None])
         out += self._lasts(i, r + e) * self._alone(i + 1, lines)[:, None]
         out *= s * p
         if p < 1.0:

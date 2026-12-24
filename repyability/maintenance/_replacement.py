@@ -12,35 +12,29 @@ chance ``p_j`` at age index ``j``, or fails and is replaced, as new by the
 next step, at the failure price) or replace it now at the step's price.
 
 - **A finite horizon** (``_sweep`` from zero values): backward over the
-  steps. It gives the thresholds over any calendar, and the cost rate by
-  differencing the cost to go of a new part at two times.
-- **A periodic calendar** (``_relative_values``): relative value iteration
-  over one cycle, the cost rate exact for the grid, its bounds the span of
-  a sweep's change.
-- **A long cycle or none** (``_sampled_rate``): the cost rate is the mean,
-  over uniformly sampled times of the cycle, of the rate differenced over
-  a window from each; each window an exact solve. The policy at a time is
-  a solve over a window from it (deterministic, cached).
-- **A given rule** (``_evaluate``): its cost rate, by the same iteration
-  with the decisions fixed, to price naive policies.
-- **Discounted, over a periodic calendar** (``_discounted_values``): value
-  iteration over one cycle, each step discounted by ``exp(-r step)``,
-  stopped by MacQueen's bounds (every path through a cycle is discounted
-  by the same ``exp(-r L)``, so the fixed point lies within a known band
-  of the last sweep). The policy minimises the present value of every
-  replacement from a new part at time 0, and ``r`` times it is the
+  steps. It gives the thresholds over any calendar.
+- **A periodic calendar** (``_best_cycle``): policy iteration. A sweep over
+  one cycle gives the best decisions where a part of each age is worth what
+  it is under the last decisions, until they no longer change; discounted,
+  each step by ``exp(-r step)``, the policy minimises the present value of
+  every replacement from a new part at time 0, and ``r`` times it is the
   equivalent annual cost (Fox, 1966).
+- **A long cycle or none** (``_sampled_rate``): the cost rate is the mean,
+  over uniformly sampled times of the cycle, of the cost over a window from
+  each. The policy at a time is a solve over a window from it
+  (deterministic, cached).
 
-A failure is replaced by the next step, so the grid's cost rate is low by
-about ``step / 2`` of each failure's time over the mean cycle: O(step).
-Phase 2 (``_integration``) works between opportunities in continuous time.
+The grid gives the decisions alone. What they cost, or a given rule does, is
+worked out in ``_rule_cost`` with the opportunities at their own times and
+every part of its own age: a stop laid at the grid time nearest it would
+count parts as old enough that are not. Phase 2 (``_integration``) finds the
+decisions in continuous time.
 """
 
 import math
 import warnings
 from dataclasses import dataclass, field
-from fractions import Fraction
-from typing import Any, Callable, ClassVar, Dict, Optional, cast
+from typing import Any, ClassVar, Dict, Optional, cast
 
 import numpy as np
 
@@ -48,35 +42,45 @@ from repyability.maintenance._calendar import (
     ANYTIME,
     NUMBERED,
     Calendar,
-    _fraction,
+    _common_divisor,
     _Grid,
 )
+from repyability.maintenance._life import (
+    FAR,
+    _age_where,
+    _mean,
+    _span,
+    _survival,
+    never_failing,
+)
+from repyability.maintenance._rule_cost import (
+    AnyDay,
+    Rule,
+    RuleCost,
+    best_rule,
+    cost_to,
+    discounted_cost,
+    long_run_cost,
+    over_a_window,
+)
 from repyability.rbd.results import _ResultMapping
-from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.wrappers import outside_level
 
 #: Default grid: about this many steps to the mean life, put on the
 #: opportunities' own grid where it can be.
 STEPS_PER_LIFE = 1000
-#: The chance of a unit outliving the oldest age on the grid.
-FAR = 1e-9
-#: The chance of a unit outliving the age taken as a life's span, for the
-#: windows the policy at a time is worked out over.
-SPAN = 1e-3
 #: The most steps a cycle may have for relative value iteration; a longer
 #: one is sampled.
 MAX_CYCLE = 20_000
-#: Relative value iteration stops when the span of a sweep's change is
-#: within this share of it.
-TOLERANCE = 1e-10
-#: The most steps relative value iteration may take, in lives of the age
-#: grid (sweeps times the cycle).
-MAX_LIVES = 400
 #: A window's settling length: this many of the longest gap between
 #: planned options, and of a life's span.
 SETTLE_GAPS = 2
 SETTLE_SPANS = 3
+
+#: The mean lives a given rule is followed for, over a cycle too long to go
+#: round: a part's own cost is then a small share.
+LIVES = 1_000.0
 
 METHODS = ("auto", "dp", "integration", "sampling")
 TAILS = ("repeat", "anytime")
@@ -88,13 +92,15 @@ class _Ages:
     oldest)."""
 
     def __init__(self, part, step: float, max_age: Optional[float]):
-        self.step = step
+        self.part, self.step = part, step
         self.sf = _survival(part)
         self.mean = _mean(part, self.sf)
         self.span = _span(part)
-        if max_age is None:
-            max_age = _age_where(self.sf, FAR, self.mean)
-        size = int(math.ceil(max_age / step))
+        self.never_fails = never_failing(self.sf, self.mean) > 0.0
+        # (Past ``max_age`` where units still fail after it: the oldest age
+        # stands for those past it, so there is nothing left to happen.)
+        oldest = _age_where(self.sf, FAR, self.mean)
+        size = int(math.ceil(max(oldest, max_age or 0.0) / step))
         ages = np.arange(size + 1) * step
         held = self.sf(ages)
         later = self.sf(ages + step)
@@ -102,75 +108,6 @@ class _Ages:
             p = np.where(held > 0.0, later / held, 0.0)
         self.p = np.clip(np.nan_to_num(p), 0.0, 1.0)
         self.size = size
-
-
-def _survival(part) -> Callable[[np.ndarray], np.ndarray]:
-    """The part's survival function, over an array of ages."""
-    sf = part.reliability_function
-
-    def survival(ages):
-        ages = np.asarray(ages, float)
-        with np.errstate(all="ignore"):
-            try:
-                out = np.asarray(sf(ages), float)
-                if out.shape != ages.shape:
-                    raise ValueError
-            except (TypeError, ValueError):
-                out = np.array([float(np.ravel(sf(a))[0]) for a in ages])
-        return np.clip(np.nan_to_num(out, nan=0.0), 0.0, 1.0)
-
-    return survival
-
-
-def _mean(part, sf) -> float:
-    from repyability.rbd._model_utils import MODEL_ERRORS, model_mean
-
-    try:
-        mean = float(model_mean(part.reliability))
-    except MODEL_ERRORS:
-        mean = math.nan
-    if not 0.0 < mean < math.inf:
-        mean = _age_where(sf, 0.5, 1.0)
-    return mean
-
-
-def _age_where(
-    sf, chance: float, scale: float, instead: str = "give max_age."
-) -> float:
-    """The age a unit outlives with ``chance``: doubled from ``scale``
-    past it, then halved down to it. Refused where units that never fail
-    leave none, saying what to do ``instead``."""
-    low, high = 0.0, scale
-    for _ in range(200):
-        if float(sf(np.array([high]))[0]) <= chance:
-            break
-        low, high = high, 2.0 * high
-    else:
-        raise Refused(
-            "The life never falls to a chance of working of "
-            f"{chance:g} (some units never fail): {instead}"
-        )
-    for _ in range(60):
-        middle = 0.5 * (low + high)
-        if float(sf(np.array([middle]))[0]) > chance:
-            low = middle
-        else:
-            high = middle
-    return high
-
-
-def _common_divisor(values) -> Optional[float]:
-    """The largest step every one of ``values`` (read as fractions, 0
-    left out) is a whole number of; None with none."""
-    fractions = [_fraction(abs(v)) for v in values if v != 0.0]
-    if not fractions:
-        return None
-    return float(
-        Fraction(
-            math.gcd(*(f.numerator for f in fractions)),
-            math.lcm(*(f.denominator for f in fractions)),
-        )
-    )
 
 
 def _default_step(calendar: Calendar, mean: float) -> float:
@@ -182,7 +119,6 @@ def _default_step(calendar: Calendar, mean: float) -> float:
     when each is laid at the grid time nearest it (``_Grid``, which
     warns). An offset of a few hours on a period of days is what dates
     turned into model time give, and must not cost the period."""
-    base = mean / STEPS_PER_LIFE
     periods = [o.period for o in calendar.opportunities if o.periodic]
     if not calendar.periodic:
         periods.append(calendar._repeat())
@@ -190,6 +126,13 @@ def _default_step(calendar: Calendar, mean: float) -> float:
     others += [
         d for o in calendar.opportunities if not o.periodic for d in o.dates
     ]
+    return _step_on(periods, others, mean)
+
+
+def _step_on(periods, others, mean: float) -> float:
+    """The step for ``periods``, and the ``others`` where it need not be
+    far finer for them (see ``_default_step``)."""
+    base = mean / STEPS_PER_LIFE
     for common in (
         _common_divisor(periods + others),
         _common_divisor(periods),
@@ -205,8 +148,6 @@ def _sweep(
     p: np.ndarray,
     failure: float,
     beta: Any = 1.0,
-    fixed: Optional[np.ndarray] = None,
-    record: Optional[np.ndarray] = None,
 ):
     """Backward over the steps of ``costs``, from ``values`` (the cost to
     go, by age index, after the last): each step, keep the part or
@@ -214,17 +155,14 @@ def _sweep(
 
     ``beta`` discounts a step (1: none), or each step by its own (an
     array by step, for real dates whose steps are not equally long in
-    calendar time). ``fixed`` gives, for a fixed
-    rule, the age index from which each step replaces (-1: never),
-    instead of the best. ``record`` gets the cost to go of a new part at
-    each step.
+    calendar time).
 
-    Returns the values at the first step, each step's first replacing age
-    index (-1: none), and whether every step's replacing ages were all
-    those from its first (a threshold).
+    Returns each step's first replacing age index (-1: none), and, for the
+    steps whose replacing ages are not all those from it, the indices they
+    start and stop at in turn; and the values at the first step.
     """
     first = np.full(costs.size, -1, dtype=np.int64)
-    upper = True
+    ranges: Dict[int, np.ndarray] = {}
     v = values
     shifted = np.empty_like(values)
     betas = np.broadcast_to(np.asarray(beta, float), costs.shape)
@@ -238,242 +176,70 @@ def _sweep(
         cost = costs[n]
         if cost < math.inf:
             replace = cost + keep[0]
-            if fixed is None:
-                act = replace < keep
-                if act.any():
-                    i = int(np.argmax(act))
-                    first[n] = i
-                    if upper and not act[i:].all():
-                        upper = False
-                v = np.minimum(keep, replace)
-            else:
-                i = int(fixed[n])
+            act = replace < keep
+            if act.any():
+                i = int(np.argmax(act))
                 first[n] = i
-                if i >= 0:
-                    keep[i:] = replace
-                v = keep
+                if not act[i:].all():
+                    ranges[n] = np.flatnonzero(np.diff(act, prepend=False))
+            v = np.minimum(keep, replace)
         else:
             v = keep
-        if record is not None:
-            record[n] = v[0]
-    return v, first, upper
-
-
-@dataclass
-class _Cycle:
-    """Relative value iteration's result over one cycle."""
-
-    rate: float
-    low: float
-    high: float
-    first: np.ndarray
-    upper: bool
-    sweeps: int
-    converged: bool
-
-
-def _relative_values(
-    costs: np.ndarray,
-    ages: _Ages,
-    failure: float,
-    fixed: Optional[np.ndarray] = None,
-) -> _Cycle:
-    """The average cost rate over a periodic calendar of ``costs`` (one
-    cycle of steps), by relative value iteration: sweep the cycle from the
-    last relative values until the span of the change is within
-    ``TOLERANCE`` of it. The rate is exact for the grid; ``low`` and
-    ``high`` bound it."""
-    h = np.zeros(ages.size + 1)
-    length = costs.size * ages.step
-    limit = max(1, int(MAX_LIVES * (ages.size + 1) / costs.size))
-    low = high = math.nan
-    for sweep in range(1, limit + 1):
-        v, first, upper = _sweep(h, costs, ages.p, failure, fixed=fixed)
-        change = v - h
-        low, high = float(change.min()), float(change.max())
-        h = v - v[0]
-        if high - low <= TOLERANCE * max(abs(high), abs(low), 1e-300):
-            return _Cycle(
-                0.5 * (low + high) / length,
-                low / length,
-                high / length,
-                first,
-                upper,
-                sweep,
-                True,
-            )
-    warnings.warn(
-        f"The cost rate did not settle in {limit} sweeps of the cycle: it "
-        f"lies between {low / length:.6g} and {high / length:.6g}.",
-        stacklevel=outside_level(),
-    )
-    return _Cycle(
-        0.5 * (low + high) / length,
-        low / length,
-        high / length,
-        first,
-        upper,
-        limit,
-        False,
-    )
-
-
-@dataclass
-class _Discounted:
-    """Discounted value iteration's result over one cycle."""
-
-    values: np.ndarray
-    low: float
-    high: float
-    first: np.ndarray
-    upper: bool
-    sweeps: int
-    converged: bool
-
-
-def _discounted_values(
-    costs: np.ndarray,
-    ages: _Ages,
-    failure: float,
-    rate: float,
-    fixed: Optional[np.ndarray] = None,
-) -> _Discounted:
-    """The present value, by age, of a part at the start of a periodic
-    calendar of ``costs`` (one cycle of steps), every replacement from
-    then on discounted continuously at ``rate`` a unit of time: value
-    iteration over the cycle, each step discounted by ``exp(-rate *
-    step)``.
-
-    Every path through a cycle is discounted by the same ``rho = exp(-rate
-    * L)``, so a sweep ``T`` takes ``v + c`` to ``T v + rho c``, and after
-    a sweep from ``h`` the fixed point lies between ``T h + rho / (1 -
-    rho) * min(T h - h)`` and the same with the max (MacQueen's bounds).
-    Like relative value iteration, each sweep starts from the last one's
-    values less a new part's (``h[0] = 0``), which keeps them small: the
-    values themselves (about the cost rate over ``rate``) would swamp the
-    differences the bounds are made of. The sweeps stop once the band is
-    within ``TOLERANCE`` of the value, and the value is its middle; the
-    decisions, which a constant added to every value does not change,
-    converge as relative value iteration's do. ``low`` and ``high`` bound
-    a new part's value. ``fixed`` prices a given rule instead (each
-    step's first replacing age index, -1 for none), as
-    ``_relative_values`` does undiscounted."""
-    beta = math.exp(-rate * ages.step)
-    rho = math.exp(-rate * ages.step * costs.size)
-    factor = rho / (1.0 - rho)
-    h = np.zeros(ages.size + 1)
-    limit = max(1, int(MAX_LIVES * (ages.size + 1) / costs.size))
-    low = high = math.nan
-    v = h
-    first = np.full(costs.size, -1, dtype=np.int64)
-    upper = True
-    converged = False
-    sweep = 0
-    for sweep in range(1, limit + 1):
-        v, first, upper = _sweep(h, costs, ages.p, failure, beta, fixed)
-        change = v - h
-        low, high = float(change.min()), float(change.max())
-        top = abs(float(v[0]) + factor * high)
-        if factor * (high - low) <= TOLERANCE * max(top, 1e-300):
-            converged = True
-            break
-        h = v - v[0]
-    if not converged:
-        warnings.warn(
-            f"The discounted values did not settle in {limit} sweeps of "
-            f"the cycle: a new part's lies between "
-            f"{v[0] + factor * low:.6g} and {v[0] + factor * high:.6g}.",
-            stacklevel=outside_level(),
-        )
-    return _Discounted(
-        v + factor * 0.5 * (low + high),
-        float(v[0]) + factor * low,
-        float(v[0]) + factor * high,
-        first,
-        upper,
-        sweep,
-        converged,
-    )
+    return first, ranges, v
 
 
 def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
     """A finite-horizon solve over ``n`` steps from grid index ``start``:
-    the cost to go of a new part at each step, each step's first
-    replacing age index and the kinds, and whether they are
-    thresholds."""
+    each step's first replacing age index, its kind, and the ages that
+    replace where they are not a threshold's (``_sweep``)."""
     costs, kinds = grid.prices(start, n)
-    record = np.empty(n)
-    _, first, upper = _sweep(
-        np.zeros(ages.size + 1), costs, ages.p, failure, record=record
-    )
-    return record, first, kinds, upper
+    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
+    return first, kinds, ranges
 
 
-def _propagate(share: np.ndarray, first: np.ndarray, p: np.ndarray):
-    """Forward over the steps of ``first`` (each step's first replacing
-    age index, -1 for none) from ``share``, the chance of the unit in
-    place being of each age index: the share at the end, the chance of a
-    planned replacement at each step, and the expected failures. A failed
-    unit is renewed as the backward sweep has it: by the next step, as
-    new or a step old, half each."""
-    share = share.copy()
-    replaced = np.zeros(first.size)
-    failures = 0.0
-    later = np.empty_like(share)
-    for n in range(first.size):
-        i = first[n]
-        if i >= 0:
-            moved = float(share[i:].sum())
-            share[i:] = 0.0
-            share[0] += moved
-            replaced[n] = moved
-        failed = share * (1.0 - p)
-        lost = float(failed.sum())
-        failures += lost
-        later[0] = 0.0
-        later[1:] = share[:-1] * p[:-1]
-        later[-1] += share[-1] * p[-1]
-        later[0] += 0.5 * lost
-        later[1] += 0.5 * lost
-        share, later = later, share
-    return share, replaced, failures
+def _decided_rule(
+    grid: _Grid, first, kinds, ranges, start: int, end: float
+) -> Rule:
+    """The grid's decisions from its index ``start`` (each step's first
+    replacing age index and kind, and its ``ranges``) as a rule at the
+    opportunities' own times, from 0 at ``start`` to ``end``."""
+    step, n = grid.step, first.size
+    begin = start * step
+
+    def stretches(i):
+        """The ages from and until which step ``i`` replaces."""
+        if i in ranges:
+            edges = np.append(ranges[i] * step, math.inf)
+            return list(zip(edges[::2], edges[1::2]))
+        return [(first[i] * step if first[i] >= 0 else math.inf, math.inf)]
+
+    rows = []
+    for k, o in enumerate(grid.calendar.opportunities):
+        at = grid._dates(o, begin - step, begin + end + step) - begin
+        for t, i in zip(at, np.rint(at / step).astype(np.int64).tolist()):
+            if 0 <= i < n and kinds[i] == k:
+                rows += [
+                    (max(t, 0.0), a, b, o.cost, o.name, False)
+                    for a, b in stretches(i)
+                ]
+    any_day = np.flatnonzero((kinds == len(grid.names) - 1) & (first >= 0))
+    rows += [
+        (i * step, a, b, grid.anytime, ANYTIME, True)
+        for i in any_day.tolist()
+        for a, b in stretches(i)
+    ]
+    return Rule.of(rows)
 
 
-def _stationary(first: np.ndarray, ages: _Ages):
-    """The long-run chance of a planned replacement at each step of a
-    cycle, and the expected failures over it: forward over the cycle from
-    a new unit until the ages at its start settle (within
-    ``TOLERANCE``)."""
-    share = np.zeros(ages.size + 1)
-    share[0] = 1.0
-    limit = max(1, int(MAX_LIVES * (ages.size + 1) / first.size))
-    for _ in range(limit):
-        later, _, _ = _propagate(share, first, ages.p)
-        settled = float(np.abs(later - share).sum()) <= TOLERANCE
-        share = later
-        if settled:
-            break
-    _, replaced, failures = _propagate(share, first, ages.p)
-    return replaced, failures
-
-
-def _summary(names, anytime, kinds, costs, replaced, failures, failure, time):
+def _by_kind(names, anytime, found: RuleCost, time: float = 1.0):
     """Each kind of replacement's rate and cost a unit of time, failures
-    as ``"failure"``: from the chance of a planned replacement at each
-    step (``replaced``), the steps' kinds and prices, and the failures,
-    over ``time``."""
+    as ``"failure"``, from what a rule costs over ``time``."""
     shown = [n for n in names if n != ANYTIME or anytime is not None]
-    rates = dict.fromkeys(shown, 0.0)
-    spent = dict.fromkeys(shown, 0.0)
-    for k, name in enumerate(names):
-        if name not in rates:
-            continue
-        here = kinds == k
-        rates[name] = float(replaced[here].sum() / time)
-        spent[name] = float((replaced[here] * costs[here]).sum() / time)
-    rates["failure"] = float(failures / time)
-    spent["failure"] = float(failures * failure / time)
-    return rates, spent
+    shown.append("failure")
+    return (
+        {n: found.rates.get(n, 0.0) / time for n in shown},
+        {n: found.costs.get(n, 0.0) / time for n in shown},
+    )
 
 
 class _Thresholds:
@@ -519,7 +285,7 @@ class _WindowTable(_Thresholds):
 
     def _block(self, b: int):
         if b not in self.blocks:
-            _, f, k, _ = _window(
+            f, k, _ = _window(
                 self.grid,
                 b * self.block,
                 self.block + self.settle,
@@ -532,10 +298,12 @@ class _WindowTable(_Thresholds):
     def chances(self, n: int) -> np.ndarray:
         """The chance of a planned replacement at each of the first ``n``
         steps, from a new unit at 0."""
-        first, _ = self.at(np.arange(n))
-        start = np.zeros(self.ages.size + 1)
-        start[0] = 1.0
-        return _propagate(start, first, self.ages.p)[1]
+        first, kinds = self.at(np.arange(n))
+        step = self.grid.step
+        rule = _decided_rule(self.grid, first, kinds, {}, 0, n * step)
+        return cost_to(self.ages.part, rule, self.failure, n * step).at(
+            step, n
+        )
 
     def at(self, index):
         index = np.asarray(index, np.int64)
@@ -610,7 +378,7 @@ class CalendarPolicy(_ResultMapping):
         Replacements a unit of time in the long run, by kind: each
         opportunity's name, ``"anytime"`` (a day with no shut, where the
         calendar allows one) and ``"failure"``. A kind the policy never
-        uses has 0. Exact for the grid where the cost rate is
+        uses has 0. As exact as the cost rate where that is worked out
         (``basis`` ``"exact"``); otherwise, with the schedule's chances,
         estimates from a new unit run in, with no standard error (only
         ``cost_rate_se`` has one): a sampled policy's move with the seed.
@@ -622,7 +390,7 @@ class CalendarPolicy(_ResultMapping):
         (between opportunities in continuous time) or ``"sampling"``
         (sampled windows of a long cycle).
     basis : str
-        ``"exact"`` (exact for the grid, or for the quadrature),
+        ``"exact"`` (what the thresholds cost, worked out),
         ``"differenced"`` (from a long finite horizon) or ``"sampled"``;
         the rates by kind are estimated from a new unit run in, where the
         cost rate is not exact.
@@ -643,7 +411,7 @@ class CalendarPolicy(_ResultMapping):
         replaces, and some older ones do not: a life whose hazard falls;
         the rates by kind then take every age from the youngest).
     settings : dict
-        How it was worked out: the calendar's tail, sweeps, bounds,
+        How it was worked out: the calendar's tail, improvements,
         samples, windows.
     life : dict or None
         The saved form of the life it was worked out for (as the
@@ -1076,7 +844,14 @@ def optimal_calendar_policy(
                 f"{mc_samples!r}."
             )
         return _sampled_policy(
-            grid, ages, failure, settle, int(mc_samples), seed, names, life
+            grid,
+            ages,
+            failure,
+            settle,
+            int(mc_samples),
+            seed,
+            names,
+            life,
         )
     if not dated and short:
         return _cycle_policy(grid, ages, failure, names, life)
@@ -1107,21 +882,6 @@ def _horizon_time(horizon) -> float:
             f"more than 0) for opportunities in model time; got {horizon!r}."
         )
     return float(horizon)
-
-
-def _span(part) -> float:
-    """The age the part outlives with a chance of ``SPAN``."""
-    sf = _survival(part)
-    return _age_where(
-        sf,
-        SPAN,
-        _mean(part, sf),
-        "in the long run one of them is in place for good, so that running "
-        "to failure costs nothing (find_optimal_replacement gives inf). For "
-        "a policy at the opportunities, optimal_opportunity_policy takes "
-        "method='integration' with a max_age several times the life of the "
-        "units that do fail.",
-    )
 
 
 def _cycle_time(grid: _Grid) -> Optional[float]:
@@ -1160,6 +920,47 @@ def _require_discountable(calendar, method, rate: float, part) -> None:
         )
 
 
+def _best_cycle(grid, ages, failure, start: int, rate: float):
+    """The best decisions of a cycle that repeats from the grid's index
+    ``start``: each step's first replacing age index and kind, the ages
+    that replace where they are no threshold's, the rule they are, and how
+    often it was improved."""
+    costs, kinds = grid.prices(start, grid.cycle)
+    length = grid.cycle * grid.step
+    if ages.never_fails and rate <= 0.0:
+        # One of the units that never fail is in place for good in the end:
+        # nothing is worth replacing.
+        first = np.full(costs.size, -1)
+        rule = _decided_rule(grid, first, kinds, {}, start, length)
+        return first, kinds, {}, rule, 0
+    beta = math.exp(-rate * grid.step)
+
+    def decide(after):
+        first, ranges, before = _sweep(after, costs, ages.p, failure, beta)
+        last = first.copy()
+        last[list(ranges)] = [edges[-1] for edges in ranges.values()]
+        limits = np.concatenate([first, last])
+        limits = np.where(limits >= 0, limits * ages.step, math.inf)
+        return (first, ranges), limits, before
+
+    def rule_of(decided):
+        first, ranges = decided
+        return _decided_rule(grid, first, kinds, ranges, start, length)
+
+    decided, improved = best_rule(
+        decide,
+        rule_of,
+        ages.part,
+        failure,
+        length,
+        rate,
+        np.arange(ages.size + 1) * ages.step,
+    )
+    first, ranges = decided
+    rule = rule_of(decided)
+    return first, kinds, ranges, rule, improved
+
+
 def _cycle_policy(
     grid, ages, failure, names, life, rate: float = 0.0
 ) -> CalendarPolicy:
@@ -1167,30 +968,23 @@ def _cycle_policy(
     it, or with a discount ``rate`` (continuous, a unit of the calendar's
     time) discounted value iteration, the policy chosen then priced
     undiscounted too (its long-run cost rate and rates by kind)."""
-    costs, kinds = grid.prices(0, grid.cycle)
-    discounted = None
-    if rate > 0.0:
-        discounted = _discounted_values(costs, ages, failure, rate)
-        cycle = _relative_values(costs, ages, failure, fixed=discounted.first)
-        cycle.first, cycle.upper = discounted.first, discounted.upper
-    else:
-        cycle = _relative_values(costs, ages, failure)
-    _warn_not_threshold(cycle.upper)
-    replaced, failures = _stationary(cycle.first, ages)
-    length = grid.cycle * grid.step
-    rates, spent = _summary(
-        names, grid.anytime, kinds, costs, replaced, failures, failure, length
+    first, kinds, ranges, rule, improved = _best_cycle(
+        grid, ages, failure, 0, rate
     )
+    _warn_not_threshold(ranges)
+    length = grid.cycle * grid.step
+    found = long_run_cost(ages.part, rule, failure, length)
+    rates, spent = _by_kind(names, grid.anytime, found)
     extra: Dict[str, Any] = {}
-    if discounted is not None:
-        npv = float(discounted.values[0])
+    if rate > 0.0:
+        npv = discounted_cost(ages.part, rule, failure, length, rate)
         extra = {
             "discount_rate": rate,
             "npv": npv,
             "eac": rate * npv,
         }
     policy = CalendarPolicy(
-        cost_rate=cycle.rate,
+        cost_rate=found.cost,
         cost_rate_se=None,
         replacement_rates=rates,
         cost_rates=spent,
@@ -1199,75 +993,45 @@ def _cycle_policy(
         step=grid.step,
         period=length,
         determined_until=None,
-        threshold_only=cycle.upper,
+        threshold_only=not ranges,
         settings={
-            "sweeps": cycle.sweeps,
-            "converged": cycle.converged,
-            "cost_rate_bounds": (cycle.low, cycle.high),
+            "improved": improved,
             "cycle_steps": grid.cycle,
             "max_age": ages.size * ages.step,
-            **(
-                {}
-                if discounted is None
-                else {
-                    "discounted_sweeps": discounted.sweeps,
-                    "discounted_converged": discounted.converged,
-                    "npv_bounds": (discounted.low, discounted.high),
-                }
-            ),
         },
         life=life,
         **extra,
     )
-    table = _CycleTable(cycle.first, kinds, replaced)
+    table = _CycleTable(
+        first, kinds, found.at(grid.step, grid.cycle, repeats=True)
+    )
     return policy._bind(table, names, grid, ages.size * ages.step)
-
-
-def _differenced(record, n1: int, n2: int, step: float) -> float:
-    return float((record[n1] - record[n2]) / ((n2 - n1) * step))
 
 
 def _run_in(grid, ages, failure, start, settle, span):
     """A window from grid index ``start``: a new unit run in over
     ``settle`` steps, then ``span`` steps, and a settling length for the
-    end. The cost rate differenced over the ``span`` steps, and each kind's
-    replacements and failures over them (from the new unit run in)."""
-    record, first, kinds, upper = _window(
-        grid, start, settle + span + settle, ages, failure
-    )
-    rate = _differenced(record, settle, settle + span, grid.step)
-    new = np.zeros(ages.size + 1)
-    new[0] = 1.0
-    settled, _, _ = _propagate(new, first[:settle], ages.p)
-    window = slice(settle, settle + span)
-    _, replaced, failures = _propagate(settled, first[window], ages.p)
-    costs, _ = grid.prices(start + settle, span)
-    return rate, replaced, failures, kinds[window], costs, upper
+    end. What the policy costs over the ``span`` steps, and whether it is
+    one of thresholds."""
+    n = settle + span
+    first, kinds, ranges = _window(grid, start, n + settle, ages, failure)
+    end = n * grid.step
+    rule = _decided_rule(grid, first[:n], kinds[:n], ranges, start, end)
+    found = over_a_window(ages.part, rule, failure, settle * grid.step, end)
+    return found, ranges
 
 
 def _differenced_policy(
     grid, ages, failure, settle, names, life
 ) -> CalendarPolicy:
     """A periodic calendar too long to sweep, by a long finite horizon:
-    the cost rate differenced over ``2 * settle`` steps, after a settling
-    length."""
+    the cost over ``2 * settle`` steps, after a settling length."""
     span = 2 * max(settle, 1)
-    rate, replaced, failures, kinds, costs, upper = _run_in(
-        grid, ages, failure, 0, settle, span
-    )
-    _warn_not_threshold(upper)
-    rates, spent = _summary(
-        names,
-        grid.anytime,
-        kinds,
-        costs,
-        replaced,
-        failures,
-        failure,
-        span * grid.step,
-    )
+    found, ranges = _run_in(grid, ages, failure, 0, settle, span)
+    _warn_not_threshold(ranges)
+    rates, spent = _by_kind(names, grid.anytime, found, span * grid.step)
     policy = CalendarPolicy(
-        cost_rate=rate,
+        cost_rate=found.cost / (span * grid.step),
         cost_rate_se=None,
         replacement_rates=rates,
         cost_rates=spent,
@@ -1276,7 +1040,7 @@ def _differenced_policy(
         step=grid.step,
         period=None,
         determined_until=None,
-        threshold_only=upper,
+        threshold_only=not ranges,
         settings={
             "differenced_over": span * grid.step,
             "settle": settle * grid.step,
@@ -1285,7 +1049,7 @@ def _differenced_policy(
         },
         life=life,
     )
-    _, first, kinds, _ = _window(grid, 0, span + settle, ages, failure)
+    first, kinds, _ = _window(grid, 0, span + settle, ages, failure)
     table = _WindowTable(
         grid, ages, failure, settle, first[:span], kinds[:span]
     )
@@ -1294,49 +1058,32 @@ def _differenced_policy(
 
 def _sampled_rate(grid, ages, failure, settle, samples, rng):
     """The cost rate as the mean, over uniformly sampled times of the
-    cycle, of the rate differenced over a window from each (the cost to
-    go of a new part there, less at ``span`` steps on, over the time
-    between), and its standard error; and each kind's rate, from a new
-    unit run in before each window."""
-    calendar = grid.calendar
+    cycle, of the cost over a window from each, a new unit run in before
+    it, and its standard error; and each kind's rate and cost."""
     longest = max(
-        [o.period for o in calendar.opportunities if o.periodic] + [ages.mean]
+        [o.period for o in grid.calendar.opportunities if o.periodic]
+        + [ages.mean]
     )
     span = int(math.ceil(longest / grid.step))
     cycle = grid.cycle if grid.cycle is not None else 2**62
-    rates = np.empty(samples)
-    by_kind = np.zeros(len(grid.names))
-    spent = np.zeros(len(grid.names))
-    failures = 0.0
-    for i in range(samples):
+    found = []
+    for _ in range(samples):
         start = int(rng.integers(0, cycle)) - settle
-        rate, replaced, failed, kinds, costs, _ = _run_in(
-            grid, ages, failure, start, settle, span
-        )
-        rates[i] = rate
-        open_ = kinds >= 0
-        np.add.at(by_kind, kinds[open_], replaced[open_])
-        np.add.at(spent, kinds[open_], replaced[open_] * costs[open_])
-        failures += failed
-    time = samples * span * grid.step
-    shown = [n for n in grid.names if n != ANYTIME or grid.anytime is not None]
-    kinds_rates = {
-        n: float(by_kind[k] / time)
-        for k, n in enumerate(grid.names)
-        if n in shown
-    }
-    kinds_costs = {
-        n: float(spent[k] / time)
-        for k, n in enumerate(grid.names)
-        if n in shown
-    }
-    kinds_rates["failure"] = float(failures / time)
-    kinds_costs["failure"] = float(failures * failure / time)
+        window, _ = _run_in(grid, ages, failure, start, settle, span)
+        found.append(window)
+    time = span * grid.step
+    rates = np.array([window.cost for window in found]) / time
+    by_kind = [
+        _by_kind(grid.names, grid.anytime, window, samples * time)
+        for window in found
+    ]
     return (
         float(rates.mean()),
         float(rates.std(ddof=1) / math.sqrt(samples)),
-        kinds_rates,
-        kinds_costs,
+        *(
+            {name: sum(one[i][name] for one in by_kind) for name in total}
+            for i, total in enumerate(by_kind[0])
+        ),
     )
 
 
@@ -1347,7 +1094,7 @@ def _sampled_policy(
     rate, error, rates, spent = _sampled_rate(
         grid, ages, failure, settle, samples, rng
     )
-    _, first, kinds, upper = _window(grid, 0, 1 + settle, ages, failure)
+    first, kinds, ranges = _window(grid, 0, 1 + settle, ages, failure)
     policy = CalendarPolicy(
         cost_rate=rate,
         cost_rate_se=error,
@@ -1358,7 +1105,7 @@ def _sampled_policy(
         step=grid.step,
         period=None,
         determined_until=None,
-        threshold_only=upper,
+        threshold_only=not ranges,
         settings={
             "mc_samples": samples,
             "settle": settle * grid.step,
@@ -1384,36 +1131,28 @@ def _dated_policy(
     tables = {}
     for name in TAILS:
         grid = _Grid(calendar, anytime, step, tail=name)
-        _, first, kinds, upper = _window(
-            grid, 0, table + settle, ages, failure
-        )
-        tables[name] = (grid, first[:table], kinds[:table], upper)
-    grid, first, kinds, upper = tables[tail]
+        first, kinds, ranges = _window(grid, 0, table + settle, ages, failure)
+        tables[name] = (grid, first[:table], kinds[:table], ranges)
+    grid, first, kinds, ranges = tables[tail]
     other = tables["anytime" if tail == "repeat" else "repeat"]
     differ = np.flatnonzero((first != other[1]) | (kinds != other[2]))
     until = (differ[0] if differ.size else table) * step
     repeated = tables["repeat"][0]
     if repeated.cycle is not None and repeated.cycle <= MAX_CYCLE:
-        costs, cycle_kinds = repeated.prices(
-            repeated.cycle_start, repeated.cycle
+        *_, rule, _ = _best_cycle(
+            repeated, ages, failure, repeated.cycle_start, 0.0
         )
-        cycle = _relative_values(costs, ages, failure)
-        replaced, failures = _stationary(cycle.first, ages)
-        rate, basis = cycle.rate, "exact"
-        time = repeated.cycle * step
+        time, basis = 1.0, "exact"
+        length = repeated.cycle * step
+        found = long_run_cost(ages.part, rule, failure, length)
     else:
         span = 2 * max(settle, 1)
-        rate, replaced, failures, cycle_kinds, costs, _ = _run_in(
-            repeated, ages, failure, 0, settle, span
-        )
-        basis = "differenced"
-        time = span * step
-    rates, spent = _summary(
-        names, anytime, cycle_kinds, costs, replaced, failures, failure, time
-    )
-    _warn_not_threshold(upper)
+        found, _ = _run_in(repeated, ages, failure, 0, settle, span)
+        time, basis = span * step, "differenced"
+    rates, spent = _by_kind(names, anytime, found, time)
+    _warn_not_threshold(ranges)
     policy = CalendarPolicy(
-        cost_rate=rate,
+        cost_rate=found.cost / time,
         cost_rate_se=None,
         replacement_rates=rates,
         cost_rates=spent,
@@ -1422,7 +1161,7 @@ def _dated_policy(
         step=step,
         period=None,
         determined_until=float(until),
-        threshold_only=upper,
+        threshold_only=not ranges,
         settings={
             "tail": tail,
             "repeat": repeated.repeat,
@@ -1436,47 +1175,35 @@ def _dated_policy(
     return policy._bind(window, names, grid, ages.size * ages.step)
 
 
-def _warn_not_threshold(upper: bool) -> None:
-    if not upper:
+def _warn_not_threshold(ranges) -> None:
+    if ranges:
         warnings.warn(
             "At some times the ages that replace are not all those from "
             "the youngest (a life whose hazard falls): the threshold given "
             "is the youngest age that replaces, and some older ones are "
-            "kept.",
+            "kept. The cost keeps them; next_replacement() and schedule() go "
+            "by the threshold, and replace them. For a rule to follow as it "
+            "is priced, compare one age for each opportunity, with "
+            "opportunity_policy_cost().",
             stacklevel=outside_level(),
         )
 
 
-def _rule_prices(grid: _Grid, rule: dict, start: int, n: int):
-    """For a fixed rule (the age from which each kind replaces), each
-    step's price and first replacing age index, taking at each step the
-    kind with the youngest age in the rule (the cheapest at a tie)."""
-    step = grid.step
-    costs = np.full(n, math.inf)
-    first = np.full(n, -1, dtype=np.int64)
-    best = np.full(n, math.inf)
-    calendar = grid.calendar
-    options = []
-    if grid.anytime is not None and ANYTIME in rule:
-        options.append((ANYTIME, grid.anytime, np.arange(n)))
-    low, high = (start - 0.5) * step, (start + n - 0.5) * step
-    for o in calendar.opportunities:
-        if o.name not in rule:
-            continue
-        times = grid._dates(o, low - step, high + step)
-        index = np.rint(times / step).astype(np.int64) - start
-        options.append((o.name, o.cost, index[(index >= 0) & (index < n)]))
-    for name, price, index in options:
-        age = float(rule[name])
-        i = int(math.ceil(age / step - 1e-9))
-        better = (age < best[index]) | (
-            (age == best[index]) & (price < costs[index])
-        )
-        chosen = index[better]
-        best[chosen] = age
-        costs[chosen] = price
-        first[chosen] = i
-    return costs, first
+def given_rule(
+    calendar, anytime, ages: dict, start: float, end: float, repeat=None
+) -> Rule:
+    """A given rule (the age from which each kind replaces, by name; a
+    kind left out never does) at the opportunities from ``start`` to
+    ``end``, timed from ``start``; dates past the plan ``repeat`` every so
+    long."""
+    rows = [
+        (t, ages.get(o.name, math.inf), math.inf, o.cost, o.name, False)
+        for o in calendar.opportunities
+        for t in calendar._times(o, start, end, repeat) - start
+    ]
+    if anytime is None:
+        return Rule.of(rows)
+    return Rule.of(rows, AnyDay(anytime, ages.get(ANYTIME, math.inf)))
 
 
 def calendar_policy_cost(
@@ -1539,53 +1266,38 @@ def calendar_policy_cost(
             calendar,
             anytime,
             failure,
-            step,
-            None if max_age is None else float(max_age),
             rule,
             _horizon_time(horizon),
             rate,
         )
-    ages = _Ages(part, step, None if max_age is None else float(max_age))
-    dated = not calendar.periodic
-    grid = _Grid(calendar, anytime, step, tail="repeat" if dated else None)
-    short = grid.cycle is not None and grid.cycle <= MAX_CYCLE
-    if rate > 0.0:
-        if dated or not short:
-            what = (
-                "A calendar of given dates does not repeat"
-                if dated
-                else f"{_long_cycle_words(grid)}"
-            )
-            ready = ready_model_text(
-                rate,
-                ages.span,
-                end=calendar.plan_end if dated else None,
-            )
-            raise NotImplementedError(
-                f"{what}, so a rule's discounted long run is not priced "
-                f"exactly. Give {ready}: the rule's net present cost to "
-                "then; or leave discount_rate at 0."
-            )
-        cycle = cast(int, grid.cycle)
-        costs, first = _rule_prices(grid, rule, 0, cycle)
-        values = _discounted_values(costs, ages, failure, rate, fixed=first)
-        return rate * float(values.values[0])
-    if short:
-        costs, first = _rule_prices(
-            grid, rule, grid.cycle_start, cast(int, grid.cycle)
-        )
-        return _relative_values(costs, ages, failure, fixed=first).rate
-    settle = _settle(grid, ages)
-    span = max(settle, 1)
-    n = 2 * span + settle
-    costs, first = _rule_prices(grid, rule, 0, n)
-    record = np.empty(n)
-    _sweep(
-        np.zeros(ages.size + 1),
-        costs,
-        ages.p,
-        failure,
-        fixed=first,
-        record=record,
+    repeat = calendar._repeat()
+    start = calendar.plan_start or 0.0
+    cycle, count = calendar._cycle(repeat)
+    whole = count <= MAX_CYCLE and cycle <= MAX_CYCLE * _mean(
+        part, _survival(part)
     )
-    return _differenced(record, 0, 2 * span, step)
+    if rate > 0.0 and not (calendar.periodic and whole):
+        what = (
+            f"The calendar repeats only after {cycle:,.6g} in its time"
+            if calendar.periodic
+            else "A calendar of given dates does not repeat"
+        )
+        ready = ready_model_text(rate, _span(part), end=calendar.plan_end)
+        raise NotImplementedError(
+            f"{what}, so a rule's discounted long run is not priced "
+            f"exactly. Give {ready}: the rule's net present cost to "
+            "then; or leave discount_rate at 0."
+        )
+    if whole:
+        priced = given_rule(
+            calendar, anytime, rule, start, start + cycle, repeat
+        )
+        if rate > 0.0:
+            npv = discounted_cost(part, priced, failure, cycle, rate)
+            return rate * npv
+        return long_run_cost(part, priced, failure, cycle).cost
+    settle = SETTLE_SPANS * _span(part)
+    end = settle + LIVES * _mean(part, _survival(part))
+    priced = given_rule(calendar, anytime, rule, start, start + end, repeat)
+    window = over_a_window(part, priced, failure, settle, end)
+    return window.cost / (end - settle)

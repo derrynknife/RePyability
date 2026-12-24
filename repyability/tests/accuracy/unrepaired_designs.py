@@ -241,7 +241,7 @@ def how_many(rng):
     designed, parts = Designed(diagram), diagram.parts
     mean = 1000 * math.exp(rng.uniform(-1, 1))
     lives = {
-        part: a_life(rng, mean * math.exp(rng.uniform(-0.5, 0.5)), plain=True)
+        part: a_life(rng, mean * math.exp(rng.uniform(-0.5, 0.5)))
         for part in parts
     }
     together = [str(p) for p in parts[:2]] if rng.random() < 0.3 else []
@@ -249,36 +249,48 @@ def how_many(rng):
         lives[together[1]] = lives[together[0]]
     else:
         together = []
-    t = mean * 10 ** rng.uniform(-1.5, 0)
+    t = mean * 10 ** rng.uniform(-3, 2)
     q = {part: float(life.fails(t)) for part, life in lives.items()}
+    p = {part: float(life.lasts(t)) for part, life in lives.items()}
     most = {part: int(rng.integers(1, 5)) for part in parts}
     costs, needs, how, sure, designs = {}, {}, {}, {}, {}
     skipped = bool(rng.random() < 0.5)
+    # Each part's designs: the chances that it works and that it has failed,
+    # and its price.
     for part in parts:
         price = int(rng.integers(1, 10))
         costs[part], needs[part], how[part] = price, 1, "active"
         style = "plain" if part in together else rng.choice(STYLES)
-        each = {n: (q[part] ** n, price * n) for n in range(1, most[part] + 1)}
+        each = {
+            n: (*one_of(p[part], q[part], n), price * n)
+            for n in range(1, most[part] + 1)
+        }
         if style == "several" and most[part] > 1:
             k = needs[part] = int(rng.integers(2, most[part] + 1))
             each = {
-                n: (at_least(n - k + 1, n, q[part]), price * n)
+                n: (
+                    at_least(k, n, p[part], q[part]),
+                    at_least(n - k + 1, n, q[part], p[part]),
+                    price * n,
+                )
                 for n in range(k, most[part] + 1)
             }
         elif style in ("cold", "choose"):
             lives[part] = one = Life("exponential", (1 / lives[part].mean,))
             q[part], how[part] = float(one.fails(t)), str(style)
+            p[part] = float(one.lasts(t))
             sure[part] = float(1 - rng.choice([0, 1]) * rng.uniform(0, 0.2))
             each = {
                 (n, "cold"): (
-                    in_turn(n, t / one.mean, sure[part], skipped),
+                    *in_turn(n, t / one.mean, sure[part], skipped),
                     price * n,
                 )
                 for n in range(1, most[part] + 1)
             }
             if style == "choose":
                 for n in range(1, most[part] + 1):
-                    each[n, "active"] = q[part] ** n, price * n
+                    found = one_of(p[part], q[part], n)
+                    each[n, "active"] = *found, price * n
         elif style == "kinds":
             others = [float(c) for c in 10 ** rng.uniform(-2, -0.3, 2)]
             prices = [int(c) for c in rng.integers(1, 10, 2)]
@@ -288,6 +300,7 @@ def how_many(rng):
             ]
             each = {
                 (a, b): (
+                    1 - others[0] ** a * others[1] ** b,
                     others[0] ** a * others[1] ** b,
                     a * prices[0] + b * prices[1],
                 )
@@ -309,23 +322,30 @@ def how_many(rng):
             for ways in every
         ]
     )
-    failing = dict(zip(parts, chosen[:, :, 0].T))
-    price = chosen[:, :, 1].sum(1)
+    working = dict(zip(parts, chosen[:, :, 0].T))
+    failing = dict(zip(parts, chosen[:, :, 1].T))
+    price = chosen[:, :, 2].sum(1)
     if together:
         # Struck by the cause they share all copies fail; else each copy may
         # by causes of its own.
-        out, left = q[together[0]], 1 - q[together[0]]
-        shared, alone = beta * out, (1 - beta) * out
+        out, left = q[together[0]], p[together[0]]
+        cause, alone = beta * out, (1 - beta) * out
+        spared, single = 1 - cause, 1 - alone
         if basis == "rate":
-            shared, alone = 1 - left**beta, 1 - left ** (1 - beta)
-        one, all_ = dict(failing), dict(failing)
+            spared, single = left**beta, left ** (1 - beta)
+            cause, alone = 1 - spared, 1 - single
+        ups, downs = dict(working), dict(failing)
+        lost, dead = dict(working), dict(failing)
         for part in together:
             count = np.array([ways[parts.index(part)] for ways in every])
-            one[part], all_[part] = alone**count, np.ones(len(every))
-        fails = (1 - shared) * designed.fails(one)
-        fails = fails + shared * designed.fails(all_)
+            ups[part], downs[part] = one_of(single, alone, count)
+            lost[part], dead[part] = np.zeros(len(every)), np.ones(len(every))
+        chances = designed.counted.chances
+        works, fails = spared * np.array(chances(ups, downs))
+        struck = cause * np.array(chances(lost, dead))
+        works, fails = works + struck[0], fails + struck[1]
     else:
-        fails = designed.fails(failing)
+        works, fails = designed.counted.chances(working, failing)
 
     options = dict(t=t, max_units=most, required=needs, strategy=how)
     if sure:
@@ -352,27 +372,46 @@ def how_many(rng):
     def best():
         return rbd.allocate_redundancy(costs, budget=budget, **options)
 
-    yield Answer(
-        SAID + "allocate_redundancy budget",
-        lambda: fails[of(best())],
-        fails[within].min(),
-    )
+    # What a design is worth is its lesser chance: of failing, or, long after
+    # its parts' lives, of still working.
+    for chance, which in (fails, "budget"), (
+        1 / np.maximum(works, 1e-12),
+        "budget late",
+    ):
+        yield Answer(
+            SAID + "allocate_redundancy " + which,
+            lambda chance=chance: chance[of(best())],
+            chance[within].min(),
+        )
     yield Answer(
         SAID + "allocate_redundancy reliability",
         lambda: 1 - best().reliability,
         fails[within].min(),
         size=max(fails[within].min(), 1e-10),
     )
+    yield Answer(
+        SAID + "allocate_redundancy reliability late",
+        lambda: best().reliability,
+        works[within].max(),
+    )
     # A target between two designs' chances, clear of both.
-    levels = np.unique(fails[fails > 1e-12])
-    apart = levels[1:] > 1.001 * levels[:-1]
+    order = np.argsort(works - fails)
+    less, more = order[:-1], order[1:]
+    apart = np.where(
+        works[less] < 0.5,
+        works[more] > 1.001 * np.maximum(works[less], 1e-12),
+        fails[less] > 1.001 * np.maximum(fails[more], 1e-12),
+    )
     if apart.any():
         i = int(rng.choice(np.flatnonzero(apart)))
-        limit = float(math.sqrt(levels[i] * levels[i + 1]))
-        meets = fails <= limit
+        i, j = less[i], more[i]
+        target = math.sqrt(max(works[i], 1e-13) * works[j])
+        if works[i] >= 0.5:
+            target = 1 - math.sqrt(fails[i] * max(fails[j], 1e-13))
+        meets = works - fails >= works[j] - fails[j]
 
         def cheapest():
-            return rbd.allocate_redundancy(costs, target=1 - limit, **options)
+            return rbd.allocate_redundancy(costs, target=target, **options)
 
         yield Answer(
             SAID + "allocate_redundancy target",
@@ -385,22 +424,29 @@ def how_many(rng):
             1.0,
         )
 
-    def front():
-        found = rbd.redundancy_front(costs, **options)
-        return [(design.cost, fails[of(design)]) for design in found]
-
     # It has the best there is for every spend, and none that another beats.
     spends = np.unique(price)
-    yield Answer(
-        SAID + "redundancy_front",
-        lambda: [min(f for c, f in front() if c <= most) for most in spends],
-        [fails[price <= most].min() for most in spends],
-    )
-    yield Answer(
-        SAID + "redundancy_front each",
-        lambda: [f / fails[price <= c].min() for c, f in front()],
-        1.0,
-    )
+    late = 1 / np.maximum(works, 1e-12)
+    for chance, which in (np.maximum(fails, 1e-12), ""), (late, " late"):
+
+        def front(chance=chance):
+            found = rbd.redundancy_front(costs, **options)
+            return [(design.cost, chance[of(design)]) for design in found]
+
+        yield Answer(
+            SAID + "redundancy_front" + which,
+            lambda front=front: [
+                min(f for c, f in front() if c <= most) for most in spends
+            ],
+            [chance[price <= most].min() for most in spends],
+        )
+        yield Answer(
+            SAID + "redundancy_front each" + which,
+            lambda front=front, chance=chance: [
+                f / chance[price <= c].min() for c, f in front()
+            ],
+            1.0,
+        )
 
 
 @drawn("every number of copies tried, and every way to share the spend")
@@ -538,18 +584,27 @@ def five_in_series():
 STYLES = ["plain", "plain", "several", "cold", "choose", "kinds"]
 
 
-def at_least(k, n, q) -> float:
-    """The chance that ``k`` or more of ``n`` have failed."""
+def at_least(k, n, p, q) -> float:
+    """The chance that ``k`` or more of ``n`` do what each does with chance
+    ``p``, and does not with ``q``."""
     return math.fsum(
-        math.comb(n, i) * q**i * (1 - q) ** (n - i) for i in range(k, n + 1)
+        math.comb(n, i) * p**i * q ** (n - i) for i in range(k, n + 1)
     )
 
 
-def in_turn(n, count, sure, skipped) -> float:
-    """The chance that a unit and ``n - 1`` cold spares, one operating at a
-    time, have failed when ``count`` failures are expected of one that is
-    always replaced. A spare takes over with a chance ``sure``; else it is
-    ``skipped`` for the next, or all is lost."""
+def one_of(p, q, n) -> tuple:
+    """The chances that one or more of ``n`` alike work, and that all have
+    failed, from the chances ``p`` and ``q`` that one does and has."""
+    if p < 0.5:
+        return -np.expm1(n * math.log1p(-p)), np.exp(n * math.log1p(-p))
+    return 1 - q**n, q**n
+
+
+def in_turn(n, count, sure, skipped) -> tuple:
+    """The chances that a unit and ``n - 1`` cold spares, one operating at a
+    time, still work and that they have failed, when ``count`` failures are
+    expected of one that is always replaced. A spare takes over with a
+    chance ``sure``; else it is ``skipped`` for the next, or all is lost."""
 
     def lasts(failures):
         """The chance of still operating after so many failures."""
@@ -560,7 +615,10 @@ def in_turn(n, count, sure, skipped) -> float:
             for k in range(failures, n)
         )
 
-    return math.fsum(
-        math.exp(-count) * count**i / math.factorial(i) * (1 - lasts(i))
-        for i in range(1, 60)
-    )
+    chance = [
+        math.exp(-count) * count**i / math.factorial(i) for i in range(60)
+    ]
+    works = math.fsum(c * lasts(i) for i, c in enumerate(chance[:n]))
+    if works < 0.5:
+        return works, 1 - works
+    return works, math.fsum(c * (1 - lasts(i)) for i, c in enumerate(chance))

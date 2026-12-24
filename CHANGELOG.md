@@ -457,6 +457,16 @@ release between minors that only adds (0.19.1).
   the simulation takes any lives, in Python. The new guide page
   [Components that need others](https://derrynknife.github.io/RePyability/guide/dependencies/)
   says when to take it and when to draw the supply.
+- **`Cascade`: components that wear faster while another is down** (one pump
+  left with the whole flow, a drive without its fan), given to a
+  `RepairableRBD` among its `dependencies`. While the trigger is out, the
+  lives of the components named run `factor` times as fast, and what is used
+  stays used; several multiply, `k=` counts triggers that share a load, and
+  the trigger need not be drawn. Exact for exponential lives and exponential
+  or instant repairs, with or without limited repair crews; the first failure
+  is numerical for any lives, and so gives the reliability of units that
+  share a load and are not repaired; the simulation takes any lives, in
+  Python. The factors are levers.
 - **Components that wear before they fail, in a fault tree (UC-164,
   UC-166).** A `FaultTree` takes a component that can be at several levels, a
   pump that gives all of its flow, 60% of it or none, and a new gate,
@@ -637,6 +647,16 @@ release between minors that only adds (0.19.1).
   right first.
 - A repairable `MarkovComponent` can be a link or a node of a `Network`, down
   in its failed states and restored by its own transitions.
+- **Hidden failures of units some of which are dead on arrival or never
+  fail.** A tested component (`"inspection"`) whose life has a share dead on
+  arrival (`f0`) or a share that never fails (`lfp_p` below 1), or is a
+  `MixtureModel`, has its long-run values, its values over time and its
+  `spares_demand` worked out, whatever its tests and its repairs take. Where
+  they take time, and for a share that never fails, they were refused. A unit
+  that is upgraded, or whose life has a hazard ratio, is refused still.
+- The failures, replacements and costs of a part whose life is a
+  `StandbyModel` are counted over windows (`counts_by_window`,
+  `cost_by_window`, `cost_distribution`), which they were refused.
 
 ### Changed
 
@@ -716,8 +736,9 @@ release between minors that only adds (0.19.1).
   numbers and too small for others. Diagrams, networks, fault trees, event
   trees and missions now take differences at a step, at a quarter of it, and
   so on, until they settle on one slope: to 0.1% of itself, or to a change of
-  `1e-5` of the value for one of the number by the whole of its size. The
-  guide says how, in
+  `1e-5` of the value for one of the number by the whole of its size. Of
+  several times asked for together, one whose small chance is lost beside the
+  later ones is worked out again without them. The guide says how, in
   [How a slope is taken](https://derrynknife.github.io/RePyability/guide/greeks/#how-a-slope-is-taken).
 - `rel_step` is now the first and largest of those steps, as a share of the
   number's size, and is `0.01` by default everywhere (`rel_step=None`). The
@@ -726,23 +747,27 @@ release between minors that only adds (0.19.1).
   `differential_importance`.
 - A slope that does not exist is `nan`, with one warning that names the number
   and the time. A test interval has none at the very time of a test, which any
-  change of it moves past; 0.21 gave a number there that came of its step
+  change of it moves past; 0.22 gave a number there that came of its step
   (-0.043 for a unit that fails at 0.001 an hour, tested every 100 hours,
-  asked at 500 hours). Ask a little before or after the time, or ask
+  asked at 500 hours). Nor has the interval of one of two parallel units that
+  are off line for their work on the same dates: they are down together for
+  less whichever way it moves. Ask a little before or after the time, or ask
   `tornado()` what a change of a size you choose does. The change that one
   more standby unit or repair crew makes is `nan` with the same warning where
   no value can be worked out with one more.
 - A number that changes nothing has a slope of 0 itself, where it was the
   rounding of two values.
-- How far the results move from 0.21's. Where a unit has more than about one
-  chance in a million of having failed, a slope from new moves by less than
-  0.02%, and those of the long run by 1e-6 of themselves or less. Slopes of a
-  repaired system over time moved by up to 1% (a shape's effect early in a
-  life most: +0.5% for a Weibull of shape 2.5 at a thousandth of its scale).
-  The rest are the wrong ones below. Of the drawn problems of the accuracy
-  check, 0.21 missed the slopes of 11 of 55 diagrams, 12 of 60 networks,
-  13 of 60 fault trees and 3 of 57 missions, by more than 0.1%, nearly all of
-  them of rare failures; none is missed now.
+- How far this moves the slopes. From new, by less than 0.001% where the unit
+  has more than about one chance in a million of having failed. Over time, on
+  the repaired diagrams that the tests keep, 97% of them by less than 0.1%;
+  the rest are mostly in a life's shape early in the life, by up to 1.5%, and
+  in how often a unit is replaced or tested, by up to 4% at a time and 15%
+  over a window. In the long run by about 0.1% at most, but for a unit
+  replaced on condition. What was wrong is below. Of the drawn problems of the
+  accuracy check, 0.22 missed by more than 0.1% the slopes of 11 of 55
+  diagrams, 12 of 60 networks, 13 of 60 fault trees and 3 of 57 missions,
+  nearly all of them of rare failures, and those of all 24 units replaced on
+  condition; none is missed now.
 - `first_failure_sf` of units with exponential lives and repairs takes any
   rates and any time where its Markov chain has up to 512 states (nine
   units, with a crew each): it too is followed by doubling the time. Ten
@@ -802,9 +827,25 @@ release between minors that only adds (0.19.1).
   of its own (a `DegradingNode`, a `MarkovComponent` with a `capacity`, a
   diagram with capacities), carries what its model says; it was taken to
   carry any amount. `capacity={link: inf}` gives it no limit.
+- A network with a node's capacity, or with an element at several levels, is
+  saved as version 2 of its form, so that an earlier release refuses it
+  rather than reading it without them.
 
 ### Fixed
 
+- **A life along a covariate that changes continuously** (a surpyval
+  `CovariatePath`, or a condition of the time since the last service) is
+  drawn faster: under additive hazards about 0.01 s a life where it was 0.1
+  to 0.2 s, and along a path through points 4 to 6 times as fast under the
+  others (a function of time under those is as fast as it was). The path's
+  points and breakpoints now reach surpyval's quadrature, so a life near a
+  sharp change is right to 1e-10 of its cumulative hazard, where it
+  could be 1.5e-4 out; seeded results on such a path may move by as much.
+- The long-run values of a `RepairableRBD` in which two or more components
+  have cycles made of fixed times alone (a life known exactly, with a fixed or
+  instant repair), or one does beside work done on a calendar, warn: such
+  components never lose step, and the number given is the average over every
+  way they could be in step. It was given with no word.
 - A unit already in service (a state's age) whose covariates change
   continuously on the diagram's clock (a surpyval `CovariatePath` as its
   `"covariates"`) can be simulated: it stopped with "The path starts at 0: it
@@ -1502,25 +1543,34 @@ release between minors that only adds (0.19.1).
 
   At 5,003 hours the last test was the 50th, 3 hours before. An hour more in
   the interval puts it 50 hours later, so the availability moves by
-  `50 * 0.001 * exp(-0.003)`, 0.0499 an hour. 0.21 gave -0.0005, of the wrong
+  `50 * 0.001 * exp(-0.003)`, 0.0499 an hour. 0.22 gave -0.0005, of the wrong
   sign, and at 5,050 hours 0.0005 for 0.0476. A repaired `Network` did the
   same.
+- **The slopes of a unit replaced on condition**
+  (`"policy": "condition"`), in the long run too. The age at which an
+  inspection replaces it moves with its life, the interval and the
+  `threshold`, by less for a step of `1e-5` than from one point of the grid to
+  the next. A life of two stages at 0.002 an hour each (a mean of 1,000
+  hours), mended at once, inspected every 250 hours and replaced in 10 hours
+  when likelier than 0.1 to fail before the next: its availability rises by
+  0.0416 for each unit of the threshold (by 0.0004 from 0.10 to 0.11), and
+  falls by 3.13 for each of the rate. 0.22 gave 0, and a rise of 0.33.
 - The slope in a repair, a test or a replacement of a fixed length, over a
   window. With the valve's repair taking 5 hours, its mean availability over
-  170 hours falls by 0.000525 for each hour more; 0.21 gave 0.000727. The
+  170 hours falls by 0.000525 for each hour more; 0.22 gave 0.000727. The
   window's sum did not follow the time that the repair ends at.
 - The slopes of a rare failure. The reliability of a unit that fails at 1e-12
-  an hour falls at the rate 1 with that rate, over one hour: 0.21 gave 0, and
+  an hour falls at the rate 1 with that rate, over one hour: 0.22 gave 0, and
   0.08% too little at 1e-9. They were differences of a reliability near 1, and
   are now of the probability of having failed.
 - The delta method where failures are rare
   (`uncertainty_importance(method="delta")`). Two blocks in parallel that fail
   at 1e-6 and 2e-6 an hour, known to 30% and to 10%, over one hour: the
-  standard deviation is 6.32e-13, and 0.21 gave 5.27e-13. At 3e-7 and 5e-7 it
+  standard deviation is 6.32e-13, and 0.22 gave 5.27e-13. At 3e-7 and 5e-7 it
   gave 0 and shares of `nan`, for 4.74e-14 and shares of 0.9 and 0.1. The same
   in `differential_importance(over="parameters")`: for a Weibull of scale
   1,000 and shape 3 in series with a unit that fails at 1e-10 an hour, over
-  0.1 hours, the shares are 0.145, 1.339 and -0.485, and 0.21 gave 0.25, 1.25
+  0.1 hours, the shares are 0.145, 1.339 and -0.485, and 0.22 gave 0.25, 1.25
   and -0.5.
 - The slope of a mission's reliability in a number of a rare failure mode or
   at the end of its range, up to 1% off (a one-sided difference).
@@ -1595,9 +1645,6 @@ release between minors that only adds (0.19.1).
 - `state="stationary"` raised an `AttributeError` for a part with tests, whose
   repairs take no time, that an upgrade leaves in service. It gives the
   values.
-- `expected_events` and what rests on it left out a replacement that takes no
-  time and is due now (`since_scheduled` the whole interval, or `due_in=0`)
-  on a duty plan that starts with no duty, which the simulation did.
 - **A review on the day of a planned replacement.** `plan_vs_actual` took the
   state on the day a block replacement (or an inspection on condition) falls
   due as the state just after it, so that replacement was in neither the money
@@ -1716,6 +1763,85 @@ release between minors that only adds (0.19.1).
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
   link works.
+- **A life or a time that its model lets end before 0** (a negative offset, a
+  Normal) is read one way everywhere: a unit is dead on arrival with the
+  chance that the model gives it there, and a repair or a task takes no time.
+  Draws, a unit's mean life and long-run values averaged in the time below 0,
+  and the survival function did not: for `Weibull(1000, 2)` from -300 with a
+  mean repair of 10, the long-run unavailability was 0.01677 for 0.01653. The
+  exact values of block replacement, of replacement on condition and of hidden
+  failures refuse such a life, unless hardly any of its units would fail
+  before 0.
+- **A block task in no time done twice on one date.** A planned replacement
+  every 247.47301339000353 hours that takes no time was simulated, and paid
+  for, seven times by 6.5 intervals: at one of its dates the next came to the
+  same instant, by the last digit. It is done once on each date, at the
+  offset and a whole number of intervals.
+- **Bounds on the first failure of a system with units dead on arrival.**
+  `first_failure_bounds` and `mean_time_to_first_failure_bound` counted a
+  system that starts dead twice, as down at the start and as a failure there.
+  Two units in line, each dead on arrival 1 time in 4, were given a lower
+  bound of 0.125 on the chance of no failure just after the start, which is
+  0.5625, and one of 1.2 h on the mean time to the first, now 27.5 h; at 3
+  times in 10 the first was 0, and the second raised `OverflowError`. A
+  planned stop due at the start was taken for a failure, so that the lower
+  bound was 0 from then on. And at the start itself, a unit dead on arrival
+  and mended in no time was given a lower bound of 1.
+- **A part that cannot fail in its first inspections never failed.** A life
+  with an offset (`gamma`) of several inspection intervals, replaced on
+  condition, or once `older_than` an age at a shutdown, and started from a
+  state or first inspected sooner than an interval from the start, was taken
+  to have settled before it could fail: guaranteed for 1,000 hours and lasting
+  900 more on average, inspected every 100 and half an hour old, it had 0
+  failures and no downtime by 1,999 hours, with no warning, where 0.671
+  failures are right.
+- **Very small expected numbers of replacements** on condition, or once old
+  enough at a shutdown, were given as 0: 0 for 9.49e-13 by 30,000 hours, for a
+  part of which one unit in 1e12 gets to the age of its replacement, inspected
+  every 500.
+- **Tested units whose rate of failing has no bound as they start** (a gamma
+  or a Weibull shape well below 1) lost some of the failures of their first
+  moments. A unit of gamma shape 1/9 and a mean life of 1,000 h, tested every
+  500, fails 7.110e-4 times an hour in the long run, not 7.047e-4; and two
+  tested in turn were given a rate of 9.4e290 an hour for 5.53e-4.
+- **How often a cold standby pair with one repair crew fails in the long run**
+  was too low where the units' lives have an offset and then fail without
+  bound: 1.212e-6 an hour for 1.253e-6, for lives of 300 h and then
+  `Weibull(200, 0.6)`, mended in 50 h.
+- **A mission's block that is guaranteed past its life.** Exposed after a
+  phase that guarantees it, a block so old that next to none would be left
+  failed with a chance of 0 in `unreliability` and the phases' chances, where
+  `reliability` was right: 300 h into `Weibull(100, 4)`, an hour's chance of
+  failing was 0 for 0.662.
+- B-lives and the times to a reliability (`bx_life`, `time_to_reliability`,
+  `remaining_life`, `qf` and their uncertainties) of a diagram, a fault tree,
+  a network and a mission are found from the chance of having failed where
+  that is the smaller, and are the first time at which the level is reached:
+  - very small shares lost their digits: a unit of Weibull scale 1,000 h and
+    shape 1.5 reaches 1e-12 percent failed at 4.6416e-7 h, which was given as
+    4.6394e-7 (a mission's as 4.6369e-7);
+  - in a fault tree or a network whose lives are read off records
+    (`surpyval.KaplanMeier`), which fall in steps, a time could be given past
+    the step, or the next one: of ten units that failed at 1, 2, ... 10 h, 10%
+    have failed by 1 h (given as 1.5) and 90% by 9 h (given as 10);
+  - a level at which the reliability stays was refused: where half of the
+    units fail between 10 h and 20 h and the rest never do, half have failed
+    by 20 h;
+  - and `qf` of a diagram exactly half of whose units are dead on arrival
+    raised a `ValueError` ("math domain error").
+
+  `x` of `bx_life` keeps all of its digits, however small; a target of
+  `1 - x / 100` is rounded before RePyability is given it. Several shares at
+  once are found together, some five times quicker than one by one.
+- **A planned replacement at the very end of a plan.** `plan_vs_actual`
+  could count one in the rest of a plan that has it outside: reckoned from
+  the day of the review, its date came to just before the plan's end, by its
+  last digits. A part replaced every month (1/12 of a year) for 100, in a
+  plan of one year reviewed at 0.35 of it, was given 8 replacements to come,
+  not 7. The rest now has such a date on the side of the end that the plan
+  has it on.
+- `Recurrence.to_rrule()` of a rule of given dates with a `season` wrote the
+  dates out of the season too.
 
 ## [0.22] - 2026-12-23
 

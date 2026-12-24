@@ -300,6 +300,7 @@ def _discounted_accrual(
     rate: float,
     tolerance: float = _DISCOUNT_TOLERANCE,
     jumps: np.ndarray = np.array([]),
+    bends: np.ndarray = np.array([]),
 ):
     """The present value at 0, at the continuous ``rate``, of a cost that
     accrues as ``C``, in each of the windows that end at ``ends``, one after
@@ -314,12 +315,14 @@ def _discounted_accrual(
     from 0 to the last end, cut at each window's), and the pieces of a window
     furthest out are cut in two until, in the first row, how far they are out
     comes to within ``tolerance`` of what the window is worth, for at most
-    ``_DISCOUNT_ROUNDS`` rounds. A piece is as far out as its two rules
-    differ. Where ``C`` jumps they can agree by chance (two jumps' errors
-    cancel), so where the times it may jump at are known, in order
-    (``jumps``), a piece with some inside is as far out as a jump of the
-    whole of its rise can put it, and is cut at the middle one; elsewhere in
-    halves. A piece so short that money is worth the same throughout it, to
+    ``_DISCOUNT_ROUNDS`` rounds. A piece is as far out as its two rules differ.
+    Where ``C`` jumps they can agree by chance (two jumps' errors cancel), so
+    where the times it may jump at are known, in order (``jumps``), a piece
+    with some inside is as far out as a jump of the whole of its rise can put
+    it, and is cut at the middle one; elsewhere in halves. Nor do they say how
+    far out they both are where the rate ``C`` rises at changes inside a piece,
+    so the times known to be such (``bends``) are pieces' ends from the start.
+    A piece so short that money is worth the same throughout it, to
     ``tolerance``, is short enough whatever ``C`` does in it.
 
     Returns the present values (rows by windows) and how far the first row's
@@ -362,7 +365,8 @@ def _discounted_accrual(
         return np.bincount(window, row, ends.size)
 
     whole = np.linspace(0.0, ends.max(initial=0.0), 33)
-    edges = np.unique(np.concatenate([whole, ends]))
+    bends = bends[(bends > 0.0) & (bends < whole[-1])]
+    edges = np.unique(np.concatenate([whole, ends, bends]))
     a, b = edges[:-1], edges[1:]
     window, found, error = rules(a, b)
     for _ in range(_DISCOUNT_ROUNDS):

@@ -28,7 +28,12 @@ from repyability import (
     stress_strength_over_time,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.systems import Stages
 from repyability.tests.accuracy.unrepaired import (
     NODES,
@@ -204,7 +209,7 @@ def held_parts(rng):
 def lives(rng):
     """The mean life and the times by which given shares have failed."""
     system, rbd = a_system(rng)
-    yield Answer(SAID + "mean", rbd.mean, system.mean)
+    yield from how_long(SAID, rng, system, rbd)
     yield Answer(
         SAID + "node_mttf",
         rows(system.parts, rbd.node_mttf),
@@ -213,23 +218,31 @@ def lives(rng):
             for life in system.lives.values()
         ],
     )
+
+
+def how_long(said, rng, system, asked):
+    """The mean life and the times by which given shares have failed."""
+    yield Answer(said + "mean", asked.mean, system.mean)
     shares = drawn_shares(rng, system)
     times = [system.failed_by(share) for share in shares]
-    yield Answer(SAID + "bx_life", lambda: rbd.bx_life(100 * shares), times)
-    yield Answer(SAID + "qf", lambda: rbd.qf(shares), times)
+    yield Answer(said + "bx_life", lambda: asked.bx_life(100 * shares), times)
+    if hasattr(asked, "qf"):
+        yield Answer(said + "qf", lambda: asked.qf(shares), times)
     yield Answer(
-        SAID + "time_to_reliability",
-        lambda: rbd.time_to_reliability(1 - shares),
+        said + "time_to_reliability",
+        lambda: asked.time_to_reliability(1 - shares),
         times,
     )
 
 
 def drawn_shares(rng, system) -> np.ndarray:
-    """Shares that fail by some time: few, some and most."""
-    ranges = (1e-6, 0.1), (0.1, 0.9), (0.9, 0.9999)
-    return ever(
-        system, [math.exp(rng.uniform(*np.log(each))) for each in ranges]
-    )
+    """Shares that fail by some time: few, some and most, each rounded so
+    that what is left tells it too. (Next to a share that fails at once, as
+    few as the smallest chance would be lost in its rounding.)"""
+    few = 1e-6 if system.fails(0.0) else SMALLEST
+    ranges = (few, 0.1), (0.1, 0.9), (0.9, 0.9999)
+    drawn = [math.exp(rng.uniform(*np.log(each))) for each in ranges]
+    return 1 - (1 - ever(system, drawn))
 
 
 @drawn(HOW)
@@ -466,10 +479,12 @@ def sensitivity(said, asked, system, named, t) -> Answer:
     ``named``: for a change in proportion, so the same in any unit."""
     sizes = sizes_of(system, named)
     given = rows(named, by_name(asked.parameter_sensitivity), t)
+    right, fails = sizes * slopes_of(system, named, t), system.fails(t)
     return Answer(
         said + "parameter_sensitivity",
         lambda: sizes * given(),
-        sizes * slopes_of(system, named, t),
+        right,
+        size=slopes_beside(right, np.minimum(fails, 1 - fails)),
     )
 
 
@@ -1400,6 +1415,18 @@ def a_spare(rng):
         more += first.at_once * spare.ahead(0.0)
         mean = (1 - first.at_once) * first.mean + ready * float(more)
     yield from compared("StandbyModel", model, t, works, fails, density, mean)
+    if not ageing and ready == 1:
+        # Or a part that wears through the one and then the other.
+        stages = [(2.0, first.model()), (1.0, spare.model())]
+        yield from compared(
+            "DegradingNode",
+            DegradingNode(stages),
+            t,
+            works,
+            fails,
+            density,
+            mean,
+        )
 
 
 def onward(values) -> np.ndarray:
@@ -1436,7 +1463,7 @@ def three_in_turn(rng):
         switching_probability=[once, twice],
         dormancy_factor=ageing,
     )
-    x, rest, weight = (values.ravel() for values in both_ends())
+    pieces_of = functools.cache(both_ends)
 
     def after(called, left):
         """The chance that the third unit lasts, called on at a time with
@@ -1446,8 +1473,10 @@ def three_in_turn(rng):
             [third.lasts(age), third.fails(age) + 1 / twice - 1]
         )
 
-    def chances(t):
-        """The chance of lasting to ``t``, and of not."""
+    def chances(t, each=1.0):
+        """The chance of lasting to ``t``, and of not: worked out on
+        smaller pieces until the two make up one."""
+        x, rest, weight = (values.ravel() for values in pieces_of(each))
         # The first fails at u. The second has died waiting, or it runs and
         # fails a share x of what is left later, or lasts.
         u, left = t * x, t * rest
@@ -1459,7 +1488,9 @@ def three_in_turn(rng):
         out[0] += once * second.lasts(aged + left)
         out[1] += (1 - once) * second.lasts(aged)
         out = (out * t * weight * first.density(u)).sum(1)
-        assert abs(out.sum() + first.lasts(t) - 1) < 1e-6
+        if abs(out.sum() + first.lasts(t) - 1) > 1e-6:
+            assert each > 0.05
+            return chances(t, each / 2)
         return out + [first.lasts(t), 0]
 
     t = drawn_times(rng, sum(life.mean for life in lives), 4, 1e-6, 10.0)

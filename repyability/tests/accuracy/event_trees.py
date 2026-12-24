@@ -11,7 +11,7 @@ import scipy.stats as st
 import surpyval as surv
 
 from repyability import EventTree, FaultTree
-from repyability.tests.accuracy import repairable, unrepaired
+from repyability.tests.accuracy import any_life, repairable, unrepaired
 from repyability.tests.accuracy.standard import (
     Answer,
     drawn,
@@ -19,6 +19,8 @@ from repyability.tests.accuracy.standard import (
     within,
 )
 from repyability.tests.accuracy.systems import System, Unit
+from repyability.tests.accuracy.transform import Repaired, agreed
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 S, F = "success", "failure"
 EXPONENTIAL = surv.Exponential.from_params
@@ -83,7 +85,7 @@ def values(found) -> list:
 
 
 def own_size(right, parts):
-    """What a slope, the difference of two parts, is held to: its own size,
+    """What a difference of two parts is held to: its own size,
     or its parts' where they cancel to 0 and only their rounding is left."""
     return np.where(right, np.abs(right), parts)
 
@@ -431,14 +433,15 @@ def levers(rng):
     x = Drawn(rng)
     outcome, f, one, none = x.an_outcome(rng)
     slopes = x.tree.parameter_sensitivity(outcome)
-    each = float(f / x.rate)
-    right = [each, *(float(one[e] - none[e]) for e in x.q)]
-    parts = [each, *(float(one[e] + none[e]) for e in x.q)]
+    given = [float(x.rate) * slopes[None]["frequency"]]
+    given += [float(q) * slopes[e]["p"] for e, q in x.q.items()]
+    right = [f, *(q * (one[e] - none[e]) for e, q in x.q.items())]
+    right = np.array(right, dtype=float)
     yield Answer(
         "EventTree.parameter_sensitivity",
-        [slopes[None]["frequency"], *(slopes[e]["p"] for e in x.q)],
+        given,
         right,
-        size=own_size(right, parts),
+        size=slopes_beside(right, float(f)),
     )
 
     def at(event, share):
@@ -525,8 +528,8 @@ def over_time(rng, formulas, models, chances, moved, times, started=(1, 1)):
 
     The right answers count every state of the events, from each one's own
     ``chances`` at the times (of not having occurred, and of having) and
-    ``moved``: ``{(event, name): (value, slope, least)}``, the slope of the
-    event's chance times the value, and the least it is held to."""
+    ``moved``: ``{(event, name): (value, slope)}``, the slope of the event's
+    chance times the value."""
     paths = paths_over(rng, len(formulas))
     outcome = str(rng.choice(list(paths.values())))
     initiator, rate = started
@@ -544,7 +547,7 @@ def over_time(rng, formulas, models, chances, moved, times, started=(1, 1)):
         found = tree.parameter_sensitivity(outcome, times)
         return [
             value * found[event][name]
-            for (event, name), (value, _, _) in moved.items()
+            for (event, name), (value, _) in moved.items()
         ]
 
     def floats(x):
@@ -554,27 +557,29 @@ def over_time(rng, formulas, models, chances, moved, times, started=(1, 1)):
         e: tuple(np.array([Fraction(x) for x in each]) for each in two)
         for e, two in chances.items()
     }
-    right = counted(formulas, paths, exact).values()
+    sequences = counted(formulas, paths, exact)
     yield Answer(
         "EventTree.sequence_frequencies",
         frequencies,
-        [rate * floats(p) for p in right],
+        [rate * floats(p) for p in sequences.values()],
     )
-    right, held_to = [], []
-    for (event, _), (_, slope, least) in moved.items():
+    right = []
+    for (event, _), (_, slope) in moved.items():
         one, none = (
             by_outcome(
                 counted(formulas, paths, {**exact, event: held}), paths
             )[outcome]
             for held in ((0, 1), (1, 0))
         )
-        worth, parts = floats(one - none), floats(one + none)
-        right.append(rate * worth * slope)
-        size = own_size(worth * slope, parts * np.abs(slope))
-        held_to.append(rate * np.maximum(size, np.abs(worth) * least))
-    yield Answer(
-        "EventTree.parameter_sensitivity", slopes, right, size=held_to
-    )
+        right.append(rate * floats(one - none) * slope)
+    if moved:
+        often = rate * floats(by_outcome(sequences, paths)[outcome])
+        yield Answer(
+            "EventTree.parameter_sensitivity",
+            slopes,
+            right,
+            size=slopes_beside(right, often),
+        )
 
 
 @drawn("every state of the events counted, each life's formula written out")
@@ -591,7 +596,7 @@ def lives(rng):
         for name in life.names:
             # A LogNormal's mu is the log of a time already.
             value = 1.0 if name == "mu" else life.number(name)
-            moved[e, name] = value, -value * life.slope(name, times), 0.0
+            moved[e, name] = value, -value * life.slope(name, times)
     yield from over_time(
         rng,
         formulas,
@@ -679,10 +684,8 @@ def repaired_units(rng):
 
         return (4 * over(1) - over(2)) / 3
 
-    # A unit that fails sooner is back sooner: its slope is the net of the
-    # two, and is held to its chance of being down (or up, if less) at least.
     moved = {
-        ("a", name): (value, slope(moved), np.minimum(up, down))
+        ("a", name): (value, slope(moved))
         for name, (value, moved) in numbers_of(unit, step).items()
     }
     q = {e: float(10 ** rng.uniform(-3, -0.3)) for e in "bc"}
@@ -720,6 +723,39 @@ def repaired_units(rng):
             ),
             System(pair, edges).chain().long_run()["failures"],
         ),
+    )
+
+
+@drawn(any_life.HOW + ", and every state of the events counted")
+def units_of_any_lives(rng):
+    """Headings that share a repaired unit whose life and repair have any
+    shape, some dead on arrival, never failing or with an offset."""
+    mean = 1000 * math.exp(rng.uniform(-1, 1))
+    repair, mend = any_life.a_repair(rng, mean * within(rng, REPAIR))
+    model, life = any_life.a_life(rng, mean, at_once=mend is not None)
+    times, unit = mean * 10 ** rng.uniform(-3, 1, 4), Repaired(life, mend)
+    down = agreed(
+        unit.values(times)[0], unit.values(times, True)[0], rtol=1e-5
+    ) * bool(mend)
+    keep = np.isfinite(down)  # those it can say
+    if not keep.any():
+        return
+    times, down = times[keep], down[keep]
+    q = {e: float(10 ** rng.uniform(-3, -0.3)) for e in "bc"}
+    steady = np.ones(len(times))
+    yield from over_time(
+        rng,
+        [
+            (str(rng.choice(["or", "and"])), ["a", "b"]),
+            a_formula(rng, [*"abc"]),
+        ],
+        {"a": {"reliability": model, "repairability": repair}, **q},
+        {
+            "a": (1 - down, down),
+            **{e: ((1 - p) * steady, p * steady) for e, p in q.items()},
+        },
+        {},
+        times,
     )
 
 

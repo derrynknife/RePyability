@@ -469,10 +469,10 @@ def test_a_draw_too_often_dead_on_arrival_has_no_interval():
 
 
 def test_a_draw_whose_sum_over_the_tests_is_given_up_has_no_interval():
-    # A normal life with so much of it below 0 that no interval would do.
-    N = surv.Normal.from_params
+    # A life whose tail falls so slowly that some outlast any number of
+    # tests worth adding up.
     assert_only_the_other_has_no_interval(
-        [N([1000.0, 300.0]), N([1000.0, 700.0])],
+        [W([1000.0, 2.0]), surv.LogLogistic.from_params([1000.0, 1.2])],
         "the sum over them is too long",
         target_unavailability=0.01,
     )

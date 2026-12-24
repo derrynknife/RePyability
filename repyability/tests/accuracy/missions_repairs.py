@@ -24,8 +24,10 @@ from repyability import (
     PhasedMission,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.repairable import a_time
+from repyability.tests.accuracy.standard import Answer, drawn, problem, within
 from repyability.tests.accuracy.systems import Stages
+from repyability.tests.accuracy.unrepaired import some_shares
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
 
@@ -398,7 +400,11 @@ def compared(mission: Mission, steps, b: str):
     yield Answer(
         "PhasedMission.birnbaum_importance",
         lambda: package.birnbaum_importance()[b],
-        gone.lost[-1] - never.lost[-1],
+        (
+            gone.lost[-1] - never.lost[-1]
+            if gone.lost[-1] < 0.5
+            else never.works[-1] - gone.works[-1]
+        ),
     )
     # A fall from one probability to another is measured by the first.
     yield Answer(
@@ -450,7 +456,8 @@ def steady(rng) -> Tuple[Mission, np.ndarray]:
             )
         )
     length = sum(phase.steps for phase in phases)
-    longest = min(100.0, 400 * share)
+    # (One very long for its repairs takes the package minutes.)
+    longest = min(100.0, 20_000 * share)
     lasts = 1000 * np.exp(rng.uniform(np.log(1e-3 * longest), np.log(longest)))
     mission = Mission(shape, lives, repairs, phases, lasts / length)
     return mission, np.unique(rng.integers(0, length, 6))
@@ -462,8 +469,9 @@ def standby_and_repair(rng):
     setting which stand by, how (warm, or that may not start), which
     cannot fail and which are not needed; most of the blocks repaired, in
     times from a hundred-thousandth of their mean life up to all of it,
-    over missions of up to a hundred mean lives, a mission long for its
-    repairs left out (it is as well settled as a shorter one)."""
+    over missions of up to a hundred mean lives, a mission of
+    twenty thousand repairs and more left out (it is as well settled as a
+    shorter one)."""
     mission, steps = steady(rng)
     yield from compared(mission, steps, str(rng.choice(list(mission.blocks))))
 
@@ -476,14 +484,11 @@ def simulated(rng):
     lives, repairs = {}, {}
     for b in "abc":
         k, mean = int(rng.integers(1, 4)), 1000 * np.exp(rng.uniform(-1, 0))
-        dead, never = rng.uniform(0.01, 0.5, 2) * (rng.random(2) < 0.4)
-        lives[b] = Stages(
-            ((1.0, k, k / mean),),
-            at_once=float(dead),
-            never=float(never * (1 - dead)),
-        )
-        k, mean = int(rng.integers(1, 3)), 100 * np.exp(rng.uniform(-1, 1))
-        repairs[b] = Stages(((1.0, k, k / mean),))
+        lives[b] = Stages(((1.0, k, k / mean),), **some_shares(rng))
+        if rng.random() < 0.3:  # or some that fail early, and spread to 3
+            lives[b] = a_time(rng, mean, 2)
+        mean *= within(rng, "mean repair or task, as a share of the mean life")
+        repairs[b] = a_time(rng, mean, 2)
     spare = (float(rng.uniform(0, 1)), float(rng.uniform(0.7, 1)))
     phases = [
         Phase(int(rng.integers(20, 60)), {"c": spare}, k=2),

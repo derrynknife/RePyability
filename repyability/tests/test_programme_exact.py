@@ -271,6 +271,38 @@ def test_small_chances_keep_their_digits():
     assert two == pytest.approx(math.comb(100, 2) * 1e-24, rel=1e-6, abs=0.0)
 
 
+@pytest.mark.parametrize("held", [1.2, 1.8, 2.2])
+def test_a_block_guaranteed_until_it_is_old_fails_by_its_hazard(held):
+    # Used for a moment once it is ``held`` lives old, a phase having
+    # guaranteed it until then. One new unit in e**1157 gets to 1.8 on its
+    # own, which no float holds, but its hazard is what it is.
+    mission = PhasedMission.from_diagram(
+        in_series({"pump": W([1.0, 12.0])}),
+        [
+            MissionPhase("out", held, blocks={"pump": "guaranteed"}),
+            MissionPhase("back", 1e-4),
+        ],
+    )
+    programme = MissionProgramme(mission, fleet=1, demand=1, per=24.0)
+    spent = held**12 * math.expm1(12 * math.log1p(1e-4 / held))
+    found = programme.spares_demand(24.0)
+    assert found.used["pump"] == pytest.approx(-math.expm1(-spent), rel=1e-9)
+
+
+@pytest.mark.parametrize("age", [0.5, 740.0, 1e4])
+def test_an_exponential_part_may_be_of_any_age(age):
+    # However many of its mean lives that is.
+    programme = MissionProgramme(
+        a_flight(0.1, pump=E([1.0])), {"m": {"pump": age}}, 1, per=24.0
+    )
+    q = -math.expm1(-0.1)
+    found = programme.spares_demand(240.0)
+    close(found.demand["pump"].probabilities, binomial(10, q), 1e-9)
+    played = programme.simulate(240.0, mc_samples=4000, seed=21).spares
+    error = played.standard_errors["used"]["pump"]
+    assert abs(played.used["pump"] - 10 * q) <= 4.0 * error
+
+
 def test_a_service_life_is_kept_to_whole_missions():
     # An igniter that never fails, replaced every 10 hours flown: 2.5-hour
     # flights take it to 10 exactly, so every fourth landing, and with 9

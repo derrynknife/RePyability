@@ -1341,38 +1341,51 @@ and tested against: an offset fit's draws are its case bootstrap's).
   for the components `_sensitivity._constant` names, the set of those
   that are independent and constant in time (nothing of their own on a
   calendar, and in no maintenance group; none at all with crews
-  coupling, a common-cause group, a shutdown or a structure too meshed
-  to work out). A calendar lever's goes the same way by design, and so
-  does every lever of independent components at times, and over a window
-  but for one that moves the times a curve breaks at
-  (`_moves_breaks`: an interval, an offset, a fixed length of time),
-  whose quadrature must follow it. Anything new that couples components
-  in the long run, or makes them vary over a calendar, must leave them
-  out of `_constant`, and a new lever of a time goes in
-  `_moves_breaks`:
+  coupling, `_joint_groups` (common causes, components tied by what
+  they need), a shutdown or a structure too meshed to work out). A
+  calendar lever's goes the same way by design, and so does every lever
+  of independent components at times, and over a window but for one that
+  moves the times a curve breaks at (`_moves_breaks`: an interval, an
+  offset, a threshold, a fixed length of time), whose quadrature must
+  follow it. Anything new that couples components in the long run, or
+  makes them vary over a calendar, must leave them out of `_constant`,
+  and a new lever of a time goes in `_moves_breaks`:
   `test_a_lever_of_one_component_against_the_diagram_rebuilt` checks
   the route against the whole diagram rebuilt on every catalogue
   diagram.
-- **A slope in a lever is taken in one place** (`rbd/_slopes.py`:
+- **A slope in a lever is taken in one place** (`rbd/_slopes.py`):
   `settled_slope`, differences at smaller and smaller steps until they
-  settle, by Ridders' method on the value's log). No class differences
-  a value of its own: `_sensitivity` takes the slopes for every
-  `parameter_sensitivity` (`_element_slopes` for elements that are taken
-  apart, `_group_slopes` for a common-cause group's members, `_change`
-  for a system rebuilt), and what is made of slopes
-  (`uncertainty_importance(method="delta")`, `differential_importance`)
-  takes them from there. What is differenced is the smaller of working
-  and failed, worked out as itself. A derivative that has a closed form
-  (a `MarkovModel`'s, a share's) takes no step, and a density in time is
-  `_measures.difference_steps`' own. A slope that does not settle is nan
-  with `warn_undefined`'s one warning; never return the last difference
-  instead. While a slope is taken (`_model_utils.nudging`), the grid a
-  life is followed on is sized by the life as it was
-  (`before_nudge`, read by `_curves._up_scale` and
-  `_block_replacement._steps`), or the grid's own error would move with
-  the lever: a new solver that sizes a grid by a life asks
-  `before_nudge` for the life to size it by. `test_slopes.py` checks the
-  method, and the accuracy problems `*_moved` each class's slopes.
+  settle, by Ridders' method on the value's log; and for a curve at
+  several times `slopes_at`, which asks for the times that do not settle
+  again without the others (a curve is followed to the last time asked
+  for, and a small chance long before it carries the rounding of the
+  larger ones). No class differences a value of its own: `_sensitivity`
+  takes the slopes for every `parameter_sensitivity` (`_element_slopes`,
+  an element's importance times the slope of its own probability, from
+  its model alone; `_group_slopes`, a common-cause group's members' one
+  model moved together; `_change`, a system rebuilt), and what is made of
+  slopes (`uncertainty_importance(method="delta")`,
+  `differential_importance`) takes them from there. What is differenced is
+  the smaller of working and failed, worked out as itself. A derivative
+  that has a closed form (a `MarkovModel`'s, a share's) takes no step, and
+  a density in time is `_measures.difference_steps`' own.
+  A slope that settles takes four evaluations of the value; one that does
+  not goes on to the smallest step, sixteen, as the value may jump or turn
+  a corner a little way off, and is then nan with `warn_undefined`'s one
+  warning: never return the last difference instead. At a corner of the
+  value there is no slope (two units kept on the same dates: `test_accuracy`'s
+  `test_a_kink_has_no_slope`).
+- **A value's own error must not move with a lever.** An error that ripples
+  as the lever moves, by 1e-6 of the value or more, can be taken for a
+  slope at the smaller steps. So while a slope is taken
+  (`_model_utils.nudging`) the grid a life is followed on is sized by the
+  life as it was (`before_nudge`, read by `_curves._up_scale` and
+  `_block_replacement._steps`; `nudged` keeps which model was which): a new
+  solver that sizes a grid by a life asks `before_nudge` for the life to
+  size it by. `with_levers` and `tornado` are no nudges: what they build is
+  sized by itself. `test_slopes.py` checks the method, and every class's
+  slopes against its systems with their levers set; the accuracy problems
+  `*_moved` check them against the right ones.
 - **Deprecations** follow CONTRIBUTING (one minor release's notice, a
   `FutureWarning` through `repyability/utils/deprecation.py`). Each
   release's removals stay gone through `test_removed_in_0_12.py`,
@@ -1402,6 +1415,17 @@ and tested against: an offset fit's draws are its case bootstrap's).
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.
+- **A life starts at 0.** surpyval keeps what a model puts below 0 (a
+  negative offset, a Normal), and draws and averages it as it is; a unit
+  cannot fail before it is put in, so that share is dead on arrival, and
+  a repair or a task of such a time takes none. `rbd/_from_zero.py` cuts
+  the model there where it is given (`as_life`, and the entries that do
+  not go through it): a new entry that takes a model of a time calls
+  `from_zero`, and nothing after it looks at a negative `gamma`. A solver
+  that takes no unit dead on arrival asks `some_dead`, not `f0`.
+  `test_before_zero.py` holds every catalogue diagram with exponential
+  lives of offset -0.3 to the same lives written with `f0`, which are
+  equal to the draw.
 - **No result depends on the unit of time (or of a covariate).** A step,
   grid or probe is sized from the models (a typical life,
   `failure_time_scale`), never in absolute time, and a proportional
@@ -1456,16 +1480,7 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 ## surpyval workarounds to remove
 
 surpyval 0.33 is the minimum (0.21 was built against 0.31): an offset
-fit's draws are its case bootstrap's, and its `qf_tvc` (the age a
-fraction of units fail by along a covariate path, from an age) is good
-to about 1e-10 of the cumulative hazard on a path with its breakpoints
-(SurPyval #1509, fixed in 0.33; 0.30's and 0.31's were off by up to
-4e-10): at the far tail it can still exceed it, 1.8e-10 for a WeibullPH
-of parameters [23840.5, 6.198, 8.542] on a `SinceService` serviced
-every 100 h at fresh 1, rate 1 per hour, put into service at 3000 at
-age 700, `u = 1 - 1e-12` (3.3e-11 at rate 1/10), which the check below
-takes in hand; and it is not on the path `PathLife` hands it for a
-user's `CovariatePath` (see below). 0.32 gave a joint model's
+fit's draws are its case bootstrap's. 0.32 gave a joint model's
 prediction `with_params`, which "fit" on a `JointNode` takes, and 0.28
 a life at a usage rate (`at_usage`): the conditionals for a surpyval
 without them are gone. Earlier releases gave what workarounds stood in
@@ -1500,43 +1515,17 @@ from 0.29).
 
 What remains:
 
-- **A check of each life drawn along a covariate path** (SurPyval
-  #1918; #1509 itself is fixed in 0.33 for a path with its
-  breakpoints). `PathLife.on_ages` hands surpyval a user's
-  `CovariatePath` as `CovariatePath.from_callable` with no breakpoints
-  (only a `SinceService` keeps its knots), and on such a path, at a
-  sharp but continuous change, both `Hf_tvc` and `qf_tvc` are good to
-  only some 3e-6 to 4e-6 of the cumulative hazard, however called (a
-  WeibullPH on loads 1, 2 and 0.5 changing over 0.001 h at 1,000 h and
-  3,000 h: `Hf_tvc` 3.1e-6 off at t = 200 to 6,000 h, one age at a time
-  or several; `qf_tvc` 2.7e-6, 92 of 99 draws past 1e-10; on the path
-  with its knots, 2.5e-15 and none), with no warning. `lives_left`
-  checks every life against `Hf_tvc` and takes Newton's steps
-  (`_solve`) on those more than `PATH_RTOL` (1e-10) off, which on such
-  a path is not enough: the simulations' `life_left` (one `u` at a
-  time) leaves 12 of those 99 lives from new more than 1e-10 off
-  against the cumulative hazard integrated on its own, the worst by
-  1.48e-4 (at `u = 0.63`, 2,000.44968 h); `lives_left` on all 99 at
-  once leaves 12, the worst by 2.4e-6 (at `u = 0.63` it gives
-  2,000.31032 h); and for a unit put into service at t0 = 500 at age
-  200, 90 of 99 either way, the worst by 1.83e-6. Passing the path's
-  knots on (`on_ages` giving the shifted breakpoints of a
-  `CovariatePath` too) makes both as good as on a path with its knots
-  (2.5e-15 on these draws), though the check is still needed there, at
-  the far tail (above). It moves no life the tests or the catalogue
-  draw (every one is on a `SinceService`, which keeps its knots), and
-  moves lives on a user's knotted `CovariatePath` by up to about 1e-4
-  of the cumulative hazard, a correction: it is left for its own
-  change. On a `SinceService` no life the tests draw is nudged on 0.33; a tiny `u`
-  or a steep ramp can be (for the tests' model, `[5000, 2,
-  1/4000]`, 3 of 45 at (3000, 700) with `u` down to 1e-10, on the
-  tests' ramp and on one of rate 1/50; for a fitted WeibullPH of
-  coefficient 2.3, all 45 on the ramp of rate 1/50). Drop the check
-  once the minimum surpyval's `qf_tvc` meets 1e-10 at the far tail and
-  `on_ages` keeps the knots. (Checked against surpyval 0.33 on 19 Dec
-  2026. 0.34 looks at the ends of its panels too, #1918: by its
-  changelog a jump on a path with no breakpoints is reached to about
-  1e-10 and a kink to a few 1e-9, so the check stays.)
+- **A path's jumps and kinks, passed on** (SurPyval #1918).
+  `PathLife.on_ages` gives surpyval each unit's path with its points, or the
+  breakpoints it was given, moved to the unit's ages, and its lives are where
+  `Hf_tvc` along it reaches `-log(1 - u)` to `PATH_RTOL` (1e-10), found by
+  RePyability's own search (`lives_left`: many ages in one call, which
+  `qf_tvc` does not do for additive hazards). So neither the accuracy of
+  `qf_tvc` at the far tail nor a kink matters. What is left is a function
+  of time with a jump or a kink and no breakpoints (`from_callable`), which
+  only surpyval can find: 0.33 is some 3e-6 of the cumulative hazard out
+  there with no warning, 0.34 about 1e-10 at a jump and a few 1e-9 at a
+  kink. Nothing here waits on it.
 - **A warning where a joint model's prediction is too rough** (SurPyval
   #2234). `JointModel.predict` sums over at most 15 values of each path
   parameter that varies between units, which is several percent out where
