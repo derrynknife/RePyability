@@ -1402,6 +1402,17 @@ and tested against: an offset fit's draws are its case bootstrap's).
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.
+- **A life starts at 0.** surpyval keeps what a model puts below 0 (a
+  negative offset, a Normal), and draws and averages it as it is; a unit
+  cannot fail before it is put in, so that share is dead on arrival, and
+  a repair or a task of such a time takes none. `rbd/_from_zero.py` cuts
+  the model there where it is given (`as_life`, and the entries that do
+  not go through it): a new entry that takes a model of a time calls
+  `from_zero`, and nothing after it looks at a negative `gamma`. A solver
+  that takes no unit dead on arrival asks `some_dead`, not `f0`.
+  `test_before_zero.py` holds every catalogue diagram with exponential
+  lives of offset -0.3 to the same lives written with `f0`, which are
+  equal to the draw.
 - **No result depends on the unit of time (or of a covariate).** A step,
   grid or probe is sized from the models (a typical life,
   `failure_time_scale`), never in absolute time, and a proportional
