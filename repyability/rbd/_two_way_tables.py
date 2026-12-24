@@ -454,16 +454,41 @@ class ColdPairSurvival(TwoWaySurvival):
         lines, after = self._spaced(step), None
         for i in range(len(self.models) - 2, 0, -1):
             after = self._tables(lines, self._called(i, after, lines))
-        assert after is not None
-        out = self._lasts(0, lines) * self._alone(1, lines)
-        for at, chance in zip(self._lives[0].where, self._lives[0].jumps):
-            then = after[1](np.full_like(lines, at), np.maximum(lines - at, 0))
-            out += np.where(at <= lines, chance * then, 0.0)
-        for j, end in enumerate(lines[1:], 1):
-            _, x, width = self._half(end, lines)
-            for x, left in ((x, end - x), (end - x, x)):
-                out[:, j] += after[1](x, left) @ (self._density(0, x) * width)
-        return self._across(lines, out), lines
+        # The whole is steeper than any one life may be: it is worked out at
+        # more times wherever it is not read between two as it is there.
+        times, both = lines, self._whole(after, lines, lines)
+        again = np.ones(len(lines) - 1, dtype=bool)
+        while again.any() and len(times) < 4 * len(lines):
+            u, read = self._log(times), self._across(times, both)
+            middle = np.exp((u[1:] + u[:-1]) / 2.0)[again] - self._pace[2]
+            new = self._whole(after, middle, lines)
+            off = np.abs(read(middle) - new) > _WITHIN / 10.0 * new + _NOTHING
+            order = np.argsort(np.append(times, middle))
+            times = np.append(times, middle)[order]
+            both = np.append(both, new, axis=1)[:, order]
+            # Next, in the halves of the cells where it was not, and in
+            # those either side of them.
+            far = np.zeros(len(again) + 2, dtype=bool)
+            far[1:-1][again] = off.any(axis=0)
+            again = np.repeat(far[:-2] | far[1:-1] | far[2:], 1 + again)
+        return self._across(times, both), times
+
+    def _whole(self, after, times, lines) -> np.ndarray:
+        """The chances that the arrangement has failed by ``times``, and that
+        it works, from those once the second unit is called on, which
+        ``after`` reads between ``lines``."""
+        first = self._lives[0]
+        out = self._lasts(0, times) * self._alone(1, times)
+        for at, chance in zip(first.where, first.jumps):
+            then = after[1](np.full_like(times, at), np.maximum(times - at, 0))
+            out += np.where(at <= times, chance * then, 0.0)
+        for j, end in enumerate(times):
+            if end > 0.0:
+                _, x, width = self._half(end, lines)
+                for x, left in ((x, end - x), (end - x, x)):
+                    chance = self._density(0, x) * width
+                    out[:, j] += after[1](x, left) @ chance
+        return out
 
     def _across(self, lines, both) -> Callable:
         """Reads the two chances ``both``, worked out at times ``lines``, or
