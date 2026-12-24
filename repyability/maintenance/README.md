@@ -146,6 +146,7 @@ Not yet single:
 | UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
 | UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
 | UC-207 | A spare that ages as it waits, a fitter for each unit, and a changeover that does not always work: how much of the time there is no flow, and how often it stops | **Built**: `RepairableRBD.mean_unavailability`, `system_failure_frequency`, `expected_cost_rate`, numerical, in the long run |
+| UC-114 | Two pumps installed together, the spare turning over, and a fitter for each: what does the first year look like? | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a warm or hot pair with a crew each and a sure switch |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -7401,6 +7402,14 @@ coarsest grid's refusal.
     it comes before a crew is asked for, and holds none.
   - *How much of the work is done* is not known of a repair that was under
     way at the start, so `down_for` is refused with a delay.
+- **A standby pair and a contractor.** The delay comes again before each
+  repair, on site or not, so that a repair of one of the two pumps is the delay
+  and then the work, and the pair is worked out as with one longer repair
+  (`_crews._delay_in_repair`): `test_standby_crew_delay.py` holds every
+  analysis to the pair with the two added up beforehand, and
+  `accuracy/standby_pairs.py` to its states. Called only when idle, one
+  contractor goes straight on to the pump that waited: two repair times, which
+  is simulated.
 
 ### UC-171: "Our fitters work days. A machine that breaks at three in the afternoon stands until the morning. How much does that cost us, and what would finishing the job save?"
 
@@ -7937,9 +7946,9 @@ coarsest grid's refusal.
   - A life with a time that it cannot end before has the pair's first
     failures begin at an instant, which the cells of a run's length blur: 1%
     for some hours after it. The solutions do not agree there, and it warns.
-  - A switch that can fail, and a crew each, are left to the simulation over
-    time: after a failed switch the spare goes on ageing from where it was,
-    which is a second number to follow.
+  - A switch that can fail is left to the simulation over time: after a failed
+    switch the spare goes on ageing from where it was, which is a second number
+    to follow. (A crew each: UC-114.)
 
 ### UC-207: "The changeover to the spare fails one time in ten. We have the men to mend both pumps at once. How often are we without flow?"
 
@@ -7973,6 +7982,40 @@ coarsest grid's refusal.
   - The spare may fail while the pair is down for its changeover. Its repair
     starts then, with the pump's some way on: that is a time down as after two
     failures, but no second stop.
+
+### UC-114: "Both our pumps were installed together and the spare turns over all the time. If both go down we have a fitter for each. What does the first year look like?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a `"standby"`
+  pair with a `"dormancy_factor"` above 0, a sure switch and no `repair_crews`
+  limit.
+- **Who asks, and why.** Whoever asks UC-206 with a second fitter on call: is
+  the second one worth having in the first year, before the pumps are out of
+  step?
+- **What they know, and want back.** As in UC-206.
+- **How it is solved.** With a fitter each, nothing that one pump does matters
+  to the other while it is known what the one does: it works until it fails, or
+  it is in repair until that ends. The other is then a pump on its own, which
+  fails and is mended in turn. So the pair is followed from one such time to
+  the next, by how long it is, in four kinds: a run, and a repair, with the
+  other's repair just begun or the other new (`_standby_warm_both_window`). The
+  parts are those of UC-206.
+- **Today** (by hand). Until a first repair is over a second fitter changes
+  nothing: UC-206's 0.0018 at 50 h, of pumps that fail every 1,000 h in use and
+  half as often as they wait. With hot spares at steady rates the pumps are two
+  on their own: with repairs of 100 h on average each is down at `t` with the
+  chance `(1 - e^(-0.011 t)) / 11`, and the pair with its square, 0.00153 at 50
+  h.
+- **Checks.** `test_standby_warm_both_window.py`: a hot pair against its two
+  units on their own, of any lives; the first hours by hand; lives and repairs
+  in stages against every state followed; the simulation; the long run by its
+  own method; never worse than one fitter. `accuracy/standby_pairs.py`: random
+  pairs, warm and hot, some dead on arrival or never failing.
+- **Learned / open questions.**
+  - What a repair of a small part of a step leaves is read between the grid's
+    points by cubics: on a line it is out by as much as the step, which the
+    halving does not see as it should.
+  - A life that cannot end before some time, a switch that can fail, and fixed
+    times are as in UC-206.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 

@@ -29,6 +29,7 @@ from repyability.rbd import _crew_chain as crew_chain
 from repyability.rbd import (
     _long_run,
     _phase_type,
+    _repair_delay,
     _requirements,
     _sampling,
     _spec,
@@ -338,6 +339,31 @@ def _jobs(rbd) -> float:
     """How many jobs the repair crews may have: this diagram's, and those
     of the copies it may be given (``_with_copies``)."""
     return len(_crew_served(rbd)) + rbd._jobs_to_come
+
+
+def _delay_in_repair(rbd, node) -> Any:
+    """The crews' delay where it is a part of each repair of ``node``, a
+    model of the time; None where there is none to add. It is one where the
+    crews work on nothing but the two units of a standby pair, and the delay
+    comes before each repair: every job's (``"per": "job"``, a crew that goes
+    on to the next one too), or, with a crew for each unit, every call's. The
+    crew is held through both, so a repair is the delay and then the work."""
+    delay, arrangement = rbd._crew_delay, rbd._standby.get(node)
+    if (
+        delay is None
+        or rbd._crew_hours is not None
+        or _call_when(rbd)
+        or arrangement is None
+        or arrangement.key == "markov"
+        or arrangement.rates is not None
+        or (arrangement.units, arrangement.k) != (2, 1)
+        or _jobs(rbd) != 2
+        or (delay.per == "call" and rbd.repair_crews < 2)
+    ):
+        return None
+    if isinstance(delay.time, float):
+        return _repair_delay.fixed_time(delay.time)
+    return delay.time
 
 
 def _short(rbd) -> bool:

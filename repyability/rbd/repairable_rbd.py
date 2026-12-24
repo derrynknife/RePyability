@@ -1197,6 +1197,7 @@ class RepairableRBD(RBD):
         )
         # The time before a crew starts on a repair, and the shifts the
         # crews work (see _events._CrewDelays and _Hours).
+        self._delayed_repairs: Dict[Hashable, Any] = {}
         self._crew_delay = _spec._validate_crew_delay(
             crew_delay, self.repair_crews
         )
@@ -7775,23 +7776,31 @@ class RepairableRBD(RBD):
         together: the crews are limited, and work on more than one node's
         jobs. With a single standby group's units the only jobs, the waiting
         stays inside the group, whose own Markov chain counts the crews (see
-        ``_standby_long_run``), and the nodes stay independent. (With a
-        delay or working hours, True: a component's own models and a
-        group's own chain do not say them.)"""
+        ``_standby_long_run``), and the nodes stay independent; a standby
+        pair's too with a delay that is a part of its repairs
+        (``_crews._delay_in_repair``). (With any other delay or working
+        hours, True: a component's own models and a group's own chain do not
+        say them.)"""
         if not _crews._crews_limited(self):
             return False
-        if (
-            _crews._call_when(self)
-            or self.crew_delay is not None
-            or self.crew_hours is not None
-        ):
-            # A call-out crew ties the jobs together whoever owns them
-            # (a standby group's own chain does not count it).
-            return True
         owners = {
             key.node if isinstance(key, _Unit) else key
             for key in _crews._crew_served(self)
         }
+        if (
+            _crews._call_when(self)
+            or self.crew_hours is not None
+            or (
+                self.crew_delay is not None
+                and all(
+                    _crews._delay_in_repair(self, node) is None
+                    for node in owners
+                )
+            )
+        ):
+            # A call-out crew ties the jobs together whoever owns them
+            # (a standby group's own chain does not count it).
+            return True
         return len(owners) > 1 or self._jobs_to_come > 0
 
     def next_event(self, method="p", sources: Optional[dict] = None):

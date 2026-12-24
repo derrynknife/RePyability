@@ -841,9 +841,10 @@ def _own_levers(model) -> List[tuple]:
     return _model_levers("", model, lambda m: m)
 
 
-def _alone(name, spec, repair_crews=None):
+def _alone(name, spec, repair_crews=None, crew_delay=None):
     """The repairable diagram of the one component ``name`` alone, its
-    ``spec`` as a diagram's constructor takes it."""
+    ``spec`` as a diagram's constructor takes it, with the repair crews and
+    their delay that a standby group's units may have."""
     from .repairable_rbd import RepairableRBD
 
     start, end = ("in", name), ("out", name)
@@ -853,6 +854,7 @@ def _alone(name, spec, repair_crews=None):
         input_node=start,
         output_node=end,
         repair_crews=repair_crews,
+        crew_delay=crew_delay,
     )
 
 
@@ -1477,7 +1479,9 @@ class _Apart:
             if spec.get("group") is not None:
                 return None
         try:
-            alone = _alone(node, spec, args.get("repair_crews"))
+            alone = _alone(
+                node, spec, args.get("repair_crews"), args.get("crew_delay")
+            )
             # (Its curve as it is, for the slopes' base, is kept.)
             alone._curve_keep = _curves._kept_for(self.rbd, alone)
             if self.times is None:

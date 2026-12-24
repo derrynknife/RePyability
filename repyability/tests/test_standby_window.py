@@ -243,10 +243,6 @@ def test_the_unit_of_time_does_not_matter():
                 switching_probability=0.9,
             ),
         ),
-        (
-            "repair_crews=1",
-            pair(W([1000.0, 2.5]), E([0.01]), crews=None, dormancy_factor=0.5),
-        ),
     ],
 )
 def test_what_is_not_followed_over_time_is_refused(words, rbd):
