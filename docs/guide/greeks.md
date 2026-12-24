@@ -18,11 +18,12 @@ after the Greeks so that the set reads as one family:
 | Theta | Which component is moving the availability now? | `availability_rate` (`reliability_rate`) | to the system's rate |
 | | Which component caused the system's failures? | `barlow_proschan_importance` | to 1 |
 | Vega | Whose parameter uncertainty makes the answer uncertain? | `uncertainty_importance` | to 1 (by the delta method) |
-| Rho | How sensitive is a plan's value to the discount rate? | to come, with the plan's net present value | |
+| Rho | How sensitive is a plan's value to the discount rate? | `expected_npv(rate_sensitivity=True)` | |
 
 [Importance measures](importance.md) is the reference for each (and
 [Reliability of a system](reliability.md#whose-uncertainty-widens-the-interval)
-for vega); this page runs one system through all of them.
+for vega, [Costs](costs.md) for a plan's net present value); this page runs one
+system through all of them.
 
 ## What they share
 
@@ -30,7 +31,7 @@ for vega); this page runs one system through all of them.
   default. `x` evaluates it at times from new, `window` over
   `[0, window)`, and `state=` starts from the components' current states,
   as `point_availability` and `mission_availability` take them (theta,
-  a rate, needs its times; vega names its quantity, `of=`, and takes its
+  a rate, needs its times; rho takes the plan's horizon; vega names its quantity, `of=`, and takes its
   times as `x`). On a `NonRepairableRBD` they take the time `x`. On
   either, the times may come first, as `birnbaum_importance(5.0)` (and
   Barlow–Proschan's window, `barlow_proschan_importance(100.0)`). All but
@@ -395,11 +396,25 @@ indices from draws instead, which take the quantity's nonlinearity in, and
 `sampling="sobol"` takes the draws from a scrambled Sobol sequence, which
 settles with fewer of them than random draws do.
 
-### Rho: to come
+### Rho: what the discount rate does
 
-Rho, the sensitivity of a plan's value to the discount rate, waits for the
-plan's net present value. `total_cost` already discounts the costs of
-ownership (`discount_rate=`, see [Costs](costs.md#discounting)).
+A plan's net present value counts later money for less, at the discount rate
+([Costs](costs.md#net-present-value)). Rho is its slope in that rate, which
+`expected_npv` works out too when asked. Say the station earns 1,000 a day while
+it works, over ten years at 7% a year:
+
+```python
+import math
+
+seven = math.log(1.07) / 365   # 7% a year, per day
+plan = station.expected_npv(3650.0, discount_rate=seven, value_rate=1000.0,
+                            rate_sensitivity=True)
+plan.npv                                                      # -> 2638207
+plan.rate_sensitivity * (math.log(1.08) / 365 - seven)        # -> -108970
+```
+
+So at 8% rather than 7% the plan is worth about 109,000 less by its slope
+(105,900 less, worked out at 8%).
 
 ## Reading them together
 

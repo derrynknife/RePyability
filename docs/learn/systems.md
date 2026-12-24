@@ -617,8 +617,9 @@ estimate of how uncertain they are (see the
       $R_{\text{sys}}(t)$, which `sf(t)` computes exactly. A redundant pair
       of units that do not age has a rising hazard.
     - $\text{MTTF}_{\text{sys}} = \int_0^\infty R_{\text{sys}}(t)\,dt$, which
-      is $1.5/\lambda$ for an exponential pair. RePyability estimates it by
-      seeded simulation, with a small error you can quantify.
+      is $1.5/\lambda$ for an exponential pair. RePyability integrates it
+      numerically by default, and can estimate it by seeded simulation, with
+      an error you can quantify.
     - The models themselves are uncertain (epistemic uncertainty):
       `sf_uncertainty` carries that to the system reliability. Units of one
       type share their uncertainty, and must be drawn together.

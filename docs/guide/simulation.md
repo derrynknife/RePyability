@@ -413,8 +413,8 @@ line_run.mean_availability_interval().standard_error      # -> 2.26e-05
 line_run.mean_availability_interval().estimate            # -> 0.98853
 ```
 
-The conditional run is worth 19 times as many plain simulations, in half
-as much time again: it simulates the pumps alone, and the line's part of the
+The conditional run is worth 19 times as many plain simulations, in about
+twice the time: it simulates the pumps alone, and the line's part of the
 error is gone (by the law of total variance, what is left is the pumps').
 `analysis_routes()["availability"]` names the modules a conditional run
 would simulate.
@@ -434,8 +434,8 @@ line_default.mean_availability_interval().standard_error   # -> 2.26e-05   the c
 line_default.conditional.whole                             # True
 ```
 
-It costs a plain run, the modules' simulations and the exact part: here two
-and a half times a plain run's time, for a standard error 4.3 times smaller.
+It costs a plain run, the modules' simulations and the exact part: here about
+three times a plain run's time, for a standard error 4.3 times smaller.
 `conditional=False` keeps the simulations' own means; `conditional=True`
 leaves the rest of the simulation out, for the same means in less time,
 without the spread.
@@ -889,7 +889,7 @@ pip install "repyability[fast]"
 
 `engine="auto"`, the default of `availability`, `cost` and `compare`, then
 compiles a run when the compiled engine simulates the system and the run is
-long enough to repay loading it: about a third of a second from numba's
+long enough to repay loading it: under a second from numba's
 cache. The first time on a machine (and after numba or RePyability is
 upgraded) numba has to compile the loop, which takes a few minutes:
 `"auto"` never starts that. Until the loop is in the cache it keeps to
@@ -929,8 +929,8 @@ each stepped to its next change as in Python; and the system's
 capacity over time, on systems of up to 63 components (a Markov component
 with a capacity in each state counts for one more or a few). Replacement on
 condition, maintenance groups, imperfect repair, common-cause groups (whose
-shared causes the Python loop draws, see [repairable
-systems](common-cause.md#repairable-systems)), a run from the components'
+shared causes the Python loop draws, see [common-cause
+failures](common-cause.md#repairable-systems)), a run from the components'
 states with maintenance, tests or nested RBDs, or from a Markov component's
 state, and other models run in
 Python, which `"auto"` chooses by itself. With `n_jobs` it
