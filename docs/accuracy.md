@@ -6,8 +6,9 @@ Every release is checked against it in the same way, and so is every report
 of a wrong number.
 
 In short: give RePyability a model within [the range](#the-range), and any
-number it works out without a warning is within 0.1% of the right answer for
-that model. One that is not is a fault, and will be fixed.
+number it works out, rather than simulates, without a warning is within 0.1%
+of the right answer for that model. One that is not is a fault, and will be
+fixed.
 
 ## The promise
 
@@ -109,7 +110,9 @@ It works through a set of problems. For each one it asks RePyability for the
 result, works the right answer out separately, and compares the two. The right
 answers never come from RePyability's own code. They come from a published
 example, a closed form, counting every state a system can be in, or following
-the system from state to state in small, exact steps.
+the system in steps, made smaller until the answer no longer changes. For a
+few problems the system is played out many times instead, and the comparison
+allows for chance.
 
 - **Fixed problems** have the same numbers every time.
 - **Drawn problems** make up a new system each time: its layout, the lives of
@@ -147,7 +150,7 @@ the call you made, what RePyability gave, and the answer you believe is right
 with how you worked it out. Once fixed, the problem joins the check, so that
 the fault cannot come back unseen.
 
-If any of the three is not true, the result meets the standard. It may
+If any of the three is not true, it is not a fault by this standard. It may
 still be worth doing better, and that is a request for a better standard, not a
 fault in the package.
 
