@@ -697,8 +697,8 @@ def _availability_curves(
     # The curves already built as asked for here (see
     # ``RepairableRBD._keeping_curves``): each stands for building it.
     kept = rbd._curve_keep
-    # The plain units whose curves are built, for their twins.
-    plain: list = []
+    # The units whose curves are built, for their twins (see ``_rests_on``).
+    alone: list = []
     for node, component in rbd.components.items():
         if node in skip:
             continue
@@ -716,7 +716,7 @@ def _availability_curves(
             if found is not None:
                 curves[node] = found
                 continue
-        twin = _curve_twin(rbd, node, start, node in degrading, plain)
+        twin = _curve_twin(rbd, node, start, node in degrading, alone)
         if twin is not None:
             curves[node] = curves[twin]
         else:
@@ -735,8 +735,8 @@ def _availability_curves(
                     start,
                 )
             curves[node] = built
-            if _plain_unit(rbd, node):
-                plain.append((node, start, node in degrading))
+            if _rests_on(rbd, node) is not None:
+                alone.append((node, start, node in degrading))
         if kept is not None and key is not None:
             kept[(key, counts)] = curves[node]
         if memo is not None and key is not None:
@@ -792,13 +792,13 @@ def _kept_for(rbd, changed) -> Optional[dict]:
     }
 
 
-def _plain_unit(rbd, node) -> bool:
+def _plain_unit(rbd, node, maintained: bool = False) -> bool:
     """Whether a component's curve follows from its life and repair
     models alone (and its state at 0): a unit with no schedule, tests,
     imperfect repair or maintenance group, not a nested RBD or a
     standby group, nor on a duty plan that changes over time (its curve
     is its plan's too). Another with the same models has the same
-    curve."""
+    curve. ``maintained``: but for a schedule or tests of its own."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     return not (
@@ -807,32 +807,79 @@ def _plain_unit(rbd, node) -> bool:
         or _demands.demand_times_life(rbd, node) is not None
         or _demands.planned_demands_life(rbd, node) is not None
         or node in rbd._standby
-        or node in rbd._inspection
-        or node in rbd._preventive
         or node in rbd._imperfect
         or node in rbd._member_group
+        or not maintained
+        and (node in rbd._inspection or node in rbd._preventive)
     )
 
 
-def _curve_twin(rbd, node, start, degrading: bool, plain: list):
-    """A component among ``plain`` (each ``(node, start, degrading)``,
-    a plain unit whose curve is built) whose curve is ``node``'s: the
-    same life and repair models, the same state at 0 and stages followed
-    alike; or None. Identical components (a bank of pumps) then share
-    one curve."""
-    if not plain or not _plain_unit(rbd, node):
+def _rests_on(rbd, node) -> Optional[tuple]:
+    """All that a component's curve follows from but its state at 0 and
+    the stages followed: its life and repair models, and its schedule, tests
+    and upgrade (each field of them: a new one counts). None for one whose
+    curve is its own: tied to others or to a calendar of the site's (a
+    maintenance group, a shutdown, opportunities, a duty plan, demands), a
+    nested RBD or a standby group, repaired or maintained imperfectly, or
+    refused by its name (a shelf of spares)."""
+    from repyability.rbd import _shelves
+
+    schedule = rbd._preventive.get(node)
+    tests = rbd._inspection.get(node)
+    if (
+        not _plain_unit(rbd, node, maintained=True)
+        or node in rbd._restoring
+        or _shelves.held(rbd, node)
+        or schedule is not None
+        and (
+            schedule.policy == "calendar"
+            or schedule.shutdown is not None
+            or schedule.age_clock is not None
+            or schedule.clock is not None
+        )
+        or tests is not None
+        and (tests.shutdown is not None or tests.clock is not None)
+    ):
         return None
+    component, upgrade = rbd.components[node], rbd._upgrades.get(node)
+    return (
+        component.reliability,
+        component.time_to_replace,
+        schedule,
+        tests,
+        # (Not its cost.)
+        None if upgrade is None else (upgrade.at, upgrade.life, upgrade.kept),
+    )
+
+
+def _alike(a, b) -> bool:
+    """Whether two parts of what a curve rests on (``_rests_on``) are the
+    same: numbers and names that are equal, models that are the same, and
+    tuples of these."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
-    same = NonRepairableRBD._same_model
-    component = rbd.components[node]
-    for other, other_start, other_degrading in plain:
-        known = rbd.components[other]
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return len(a) == len(b) and all(map(_alike, a, b))
+    plain = (bool, int, float, str, np.number, type(None))
+    if isinstance(a, plain) or isinstance(b, plain):
+        return type(a) is type(b) and a == b
+    return NonRepairableRBD._same_model(a, b)
+
+
+def _curve_twin(rbd, node, start, degrading: bool, built: list):
+    """A component among ``built`` (each ``(node, start, degrading)``, one
+    whose curve is built and rests on nothing of its own, see
+    ``_rests_on``) whose curve is ``node``'s: the same models, maintenance
+    and tests, the same state at 0 and stages followed alike; or None.
+    Identical components (a bank of pumps) then share one curve."""
+    own = _rests_on(rbd, node) if built else None
+    if own is None:
+        return None
+    for other, other_start, other_degrading in built:
         if (
             other_degrading == degrading
             and other_start == start
-            and same(known.reliability, component.reliability)
-            and same(known.time_to_replace, component.time_to_replace)
+            and _alike(_rests_on(rbd, other), own)
         ):
             return other
     return None
