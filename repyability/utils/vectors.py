@@ -41,19 +41,27 @@ ROUNDED = 2.0**-41
 WITHIN = 1.0 + ROUNDED
 
 
-#: How far, as a share of itself, a window's end is taken before the instant
-#: it is at, and a time on to a date just after it: past the last digits that
-#: a date worked out in a few steps can be out by (some 60 last bits), and no
-#: further, as a value just after a unit can first fail, or is tested, is
-#: small, and a longer step would take its digits.
+#: How far, as a share of itself, a window's end is taken before an instant
+#: whose dates are not known, and a time on to a date just after it: past the
+#: last digits that a date worked out in a few steps can be out by (some 60
+#: last bits), and no further, as a value just after a unit can first fail, or
+#: is tested, is small, and a longer step would take its digits.
 _SHORT = 2.0**-47
 
 
 def just_before(ends):
-    """``ends``, of windows, as what falls in each is counted to: just
-    before the instant that the window ends at, whose events are outside it,
-    whichever side of it their own times round to."""
+    """``ends``, of windows, just before the instants that they are at."""
     return ends * (1.0 - _SHORT)
+
+
+def outside(ends: np.ndarray, dates: np.ndarray) -> np.ndarray:
+    """``ends``, of windows, as what falls before each is counted to: one a
+    rounding after one of ``dates`` (the first, of several at an instant) is
+    at it, so that what happens then is outside the window. Any other is as
+    it is, to its last digit: nothing runs between it and what was asked."""
+    dates = np.append(np.sort(dates), np.inf)
+    first = dates[np.searchsorted(dates, ends / WITHIN, side="left")]
+    return np.where(ends > 0.0, np.minimum(ends, first), ends)
 
 
 def just_after(times):

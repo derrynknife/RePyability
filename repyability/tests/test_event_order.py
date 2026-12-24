@@ -1691,14 +1691,63 @@ def test_what_falls_as_a_window_ends_is_outside_it_in_any_unit(kind, unit):
 
 
 @pytest.mark.parametrize("unit", UNITS)
-def test_a_value_at_a_date_is_the_one_just_after_it_in_any_unit(unit):
-    # Off line for 2 h from each date, and up just before it.
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("work", ["tests", "block", "condition"])
+def test_a_value_at_a_date_is_the_one_just_after_it_in_any_unit(
+    work, known, unit
+):
+    # Off line for 2 h from each date, and up just before it: new at 0, or 0.3
+    # of an interval on from the last. (On condition, a unit that wears is as
+    # good as sure to be replaced at each inspection.)
     hour = 1.0 / UNITS[unit]
     for every in (3000, 1100, 700, 130, 54.5):
-        spec, _ = alone_on_dates("off for tests", every, hour)
+        does = {"interval": every * hour, "duration": FIXED([2 * hour])}
+        spec = {"reliability": NEVER, "repairability": "instant"}
+        if work == "tests":
+            spec["inspection"] = does
+        else:
+            spec["preventive"] = {**does, "policy": work}
+        if work == "condition":
+            spec["reliability"] = W([100.0 * every * hour, 6.0])
+            spec["preventive"]["threshold"] = 1e-14
+        since, state = 0.0, None
+        if known:
+            since = 0.3 * every
+            state = {
+                "a": NodeState(age=since * hour, since_scheduled=since * hour)
+            }
         rbd = arrange("in series", spec)
-        dates = np.array([(n * every) * hour for n in range(1, 14)])
+        dates = (np.arange(1, 14) * every - since) * hour
         for at, up in ((0.0, 0.0), (1.9, 0.0), (2.0, 1.0), (-0.1, 1.0)):
             np.testing.assert_allclose(
-                rbd.point_availability(dates + at * hour), up, atol=1e-9
+                rbd.point_availability(dates + at * hour, state=state),
+                up,
+                atol=1e-9,
+            )
+
+
+@pytest.mark.parametrize("unit", UNITS)
+def test_a_group_s_capacity_at_a_date_is_the_one_just_after_it(unit):
+    # Two that carry 10 each, tested together and off line for 2 h.
+    hour = 1.0 / UNITS[unit]
+    for every in (1100, 700, 130, 54.5):
+        part = {
+            "reliability": surv.Exponential.from_params([1e-13 / hour]),
+            "repairability": "instant",
+            "inspection": {
+                "interval": every * hour,
+                "duration": FIXED([2 * hour]),
+            },
+        }
+        rbd = arrange(
+            "in parallel",
+            part,
+            part,
+            capacity={"a": 10.0, "b": 10.0},
+            ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.2))],
+        )
+        dates = (np.arange(1, 14) * every) * hour
+        for at, carried in ((0.0, 0.0), (2.0, 20.0), (-0.1, 20.0)):
+            np.testing.assert_allclose(
+                rbd.point_capacity(dates + at * hour).mean, carried, atol=1e-6
             )
