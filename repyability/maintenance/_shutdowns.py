@@ -1824,6 +1824,7 @@ def _decide(
         MAX_OPPORTUNITIES,
         run_ages,
     )
+    from repyability.maintenance._replacement import _step_on
 
     checks.one_of("failure_timing", failure_timing, FAILURE_TIMINGS)
     if method not in METHODS:
@@ -2026,9 +2027,13 @@ def _decide(
         return _Decision(
             "horizon_or_averaged", f"{reason} {choice}", None, None
         )
-    cycle = float(_common_multiple(p.period for p in patterns.values()))
+    cycle = _common_multiple(p.period for p in patterns.values())
     total = sum(len(p.offsets) * cycle / p.period for p in patterns.values())
-    step = _exact_step(patterns, cycle, mean)
+    step = _step_on(
+        [p.period for p in patterns.values()],
+        [t for p in patterns.values() for t in p.offsets],
+        mean,
+    )
     cycle_steps = cycle / step
     ages = oldest / step
     if failure_timing == "exact":
@@ -2201,28 +2206,6 @@ def _long_run_discount(layout: _Layout, discount, method) -> Optional[float]:
             "horizon= and discount=, or leave discount= out."
         )
     return rate
-
-
-def _exact_step(
-    patterns: Dict[str, _Pattern], cycle: float, mean: float
-) -> float:
-    """The grid step the exact route takes (as ``_default_step`` gives
-    it for the calendar of the patterns)."""
-    from repyability.maintenance._replacement import (
-        STEPS_PER_LIFE,
-        _common_divisor,
-    )
-
-    base = mean / STEPS_PER_LIFE
-    periods = [p.period for p in patterns.values()]
-    others = [o for p in patterns.values() for o in p.offsets]
-    for common in (
-        _common_divisor(periods + others),
-        _common_divisor(periods),
-    ):
-        if common is not None and common >= base / 10.0:
-            return common / math.ceil(common / base)
-    return base
 
 
 def _repeat_words(

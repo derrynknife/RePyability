@@ -496,6 +496,10 @@ def test_a_repair_that_takes_no_time_most_of_the_time():
     )
 
 
+#: A repair whose length varies.
+E_REPAIR = E([0.5])
+
+
 @pytest.mark.parametrize(
     "life",
     [
@@ -506,7 +510,7 @@ def test_a_repair_that_takes_no_time_most_of_the_time():
         W([100.0, 2.0], f0=0.3),
     ],
 )
-@pytest.mark.parametrize("repair", [E([0.5]), FIXED([3.0]), "instant"])
+@pytest.mark.parametrize("repair", [E_REPAIR, FIXED([3.0]), "instant"])
 @pytest.mark.parametrize("age", [None, 80.0])
 def test_expected_failures_never_fall(life, repair, age):
     # However narrow the life: at 20 times across each step of each grid.
@@ -517,7 +521,15 @@ def test_expected_failures_never_fall(life, repair, age):
             "interval": age,
             "duration": E([0.25]),
         }
-    for grid in grids_of(one(life, repair, **spec), 500.0):
+    rbd = one(life, repair, **spec)
+    if life.dist.name == "ExactEventTime" and repair is not E_REPAIR:
+        # Every cycle lasts the same: on no grid, each failure in its turn.
+        x = np.linspace(0.0, 500.0, 20_001)
+        takes = 0.0 if repair == "instant" else 3.0
+        counts = np.ceil(np.maximum(x - 50.0, 0.0) / (50.0 + takes))
+        np.testing.assert_array_equal(rbd.expected_failures(x), counts)
+        return
+    for grid in grids_of(rbd, 500.0):
         x = np.linspace(0.0, grid.times[-1], 20 * len(grid.times) + 1)
         counts = grid.unit_events.events(x)["failures"]
         rounding = 1e-15 * len(grid.times) * counts.max()

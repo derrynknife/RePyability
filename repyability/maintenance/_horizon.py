@@ -92,7 +92,7 @@ def backward(grid, ages, failure, n: int, beta):
     from repyability.maintenance import _replacement as R
 
     costs, kinds = grid.prices(0, n)
-    first, ranges = R._sweep(
+    first, ranges, _ = R._sweep(
         np.zeros(ages.size + 1), costs, ages.p, failure, beta
     )
     return first, kinds, ranges
@@ -273,7 +273,7 @@ class _Shuts:
         )
 
         self.sf = _survival(part)
-        mean = _mean(part, self.sf)
+        self.mean = mean = _mean(part, self.sf)
         self.oldest = _age_where(self.sf, FAR, mean)
         self.grid = np.linspace(0.0, self.oldest, run_ages(mean, self.oldest))
         self.times = np.asarray(times, float)
@@ -292,7 +292,7 @@ class _Shuts:
         key = (round(width, 9), round(rho, 12))
         if key not in self._shapes:
             self._shapes[key] = self._Gap(
-                width, self.sf, self.grid, self.failure, rho
+                width, self.sf, self.mean, self.grid, self.failure, rho
             )
         return self._shapes[key]
 

@@ -18,6 +18,7 @@ from typing import (
     Collection,
     Dict,
     Hashable,
+    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -29,6 +30,7 @@ import numpy as np
 from repyability.rbd import (
     _ccf_groups,
     _curves,
+    _in_step,
     _measures,
     _quadrature,
     _rates,
@@ -65,6 +67,7 @@ from repyability.utils.checks import (
     nonnegative_times,
     structure_method,
 )
+from repyability.utils.vectors import ROUNDED
 from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
@@ -75,6 +78,37 @@ if TYPE_CHECKING:
 #: followed, as a share of it: a few of their steps (each a 1024th of it at
 #: most), from which the rate just after a replacement at that time is read.
 _AHEAD = 2.0**-8
+
+#: How closely a component's chance of being up is known, as one less its
+#: chance of being down; and the chance of its being up below which a system's
+#: failures while it is up are asked whether that has cost them their digits.
+_UP_DIGITS = 1e-15
+_SCARCELY_UP = 1e-12
+
+
+class _Instants(NamedTuple):
+    """The instants before ``stop`` at which something happens to the nodes
+    at an exact time (see ``_instants``): the ``first`` and the ``last`` of
+    the times that the nodes' curves give each, and how ``near`` to those
+    another time is the same instant."""
+
+    first: np.ndarray
+    last: np.ndarray
+    near: np.ndarray
+    stop: float
+
+    def at(self, times: np.ndarray) -> np.ndarray:
+        """The time that each of ``times``, of the nodes' events, is taken
+        at: the ``last`` of its instant (inf, if that is not before
+        ``stop``)."""
+        return np.append(self.last, np.inf)[np.searchsorted(self.last, times)]
+
+    def joined(self, atoms: Dict[Hashable, Atoms]) -> Dict[Hashable, Atoms]:
+        """The nodes' ``atoms`` with those at one instant at one time."""
+        return {
+            node: own._replace(times=self.at(own.times))
+            for node, own in atoms.items()
+        }
 
 
 class _Jumps(NamedTuple):
@@ -159,10 +193,24 @@ def vesely_rate(
         )
     with rbd._sharing_curves():
         frequency, up = (
-            _point(rbd, x, *held, "p", state, value, _AHEAD)
+            np.asarray(_point(rbd, x, *held, "p", state, value, _AHEAD))
             for value in ("intensity", "at")
         )
-    rate = _measures.vesely_rate(frequency, up)
+        rate = np.array(_measures.vesely_rate(frequency, up))
+        scarce = (up < _SCARCELY_UP) & ((up > 0.0) | (frequency > 0.0))
+        if scarce.any():
+            times = np.asarray(x, dtype=float)[scarce]
+            most = _point(rbd, times, *held, "p", state, "at_most", _AHEAD)
+            lost = most > 1.001 * up[scarce]
+            rate[scarce] = np.where(lost, np.nan, rate[scarce])
+            if lost.any():
+                warnings.warn(
+                    "There is no rate of failing while up at x = "
+                    f"{times[lost].tolist()}, given as nan: the chance that "
+                    "the system is up then is so small that it is lost in "
+                    "the rounding of the chance that a component is down.",
+                    stacklevel=outside_level(),
+                )
     return float(rate) if np.ndim(x) == 0 else rate
 
 
@@ -204,9 +252,10 @@ def _system_at(
     """The system's point availability over ``[0, horizon]``, as a function
     of the times (with ``value`` ``"down_at"`` its unavailability, and with
     ``"intensity"`` its failures per unit of time, as a curve's methods of
-    those names give them); the curves whose bends its integral's pieces
-    follow; and the crews' curve, where a component can wait for a crew
-    (else None)."""
+    those names give them, and with ``"at_most"`` the most it may be, see
+    ``_up_at_most``); the curves whose bends its integral's pieces follow;
+    and the crews' curve, where a component can wait for a crew (else
+    None)."""
     _shutdowns.require_over_time(rbd)
     forced = working_nodes | broken_nodes
     counts = value == "intensity"
@@ -216,12 +265,12 @@ def _system_at(
         crew = _curves._crew_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
-        system_at, pieces = getattr(crew, value), [crew]
+        system_at, pieces = _of_chain(crew, value), [crew]
     elif rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
-        system_at, pieces = getattr(grouped, value), [grouped]
+        system_at, pieces = _of_chain(grouped, value), [grouped]
     else:
         curves = _curves._availability_curves(
             rbd, horizon, forced, counts, state=states
@@ -230,6 +279,7 @@ def _system_at(
             "at": partial(_curves._curves_at, method=method),
             "down_at": _curves._curves_down_at,
             "intensity": _failing,
+            "at_most": _up_at_most,
         }
 
         def system_at(x):
@@ -261,6 +311,27 @@ def _critical_at(
     )
     importance = _shutdowns.held_importance(curves, importance, x)
     return failed, importance, fails, None, {}
+
+
+def _of_chain(curve, value: str) -> Callable:
+    """The ``value`` of a system whose components are followed together
+    (see ``_system_at``)."""
+    if value == "at_most":
+        return lambda x: curve.at(x) + _UP_DIGITS
+    return getattr(curve, value)
+
+
+def _up_at_most(
+    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes
+) -> np.ndarray:
+    """The most that the system's chance of being up at each time ``x`` may
+    be, its nodes' known only to ``_UP_DIGITS``."""
+    failed = _curves._nodes_down_at(curves, x)
+    fewer = {
+        node: np.maximum(q - _UP_DIGITS, 0.0) for node, q in failed.items()
+    }
+    pair = _filled_pair(rbd, fewer, len(x), working_nodes, broken_nodes)
+    return rbd._importances(*pair)[1]
 
 
 def _failing(
@@ -574,6 +645,7 @@ def expected_failures(
     windows, _, _, counts, _, _ = _window(
         rbd, t, working_nodes, broken_nodes, method, state=state
     )
+    _in_step.warn_counts(rbd)
     return _shaped(counts["failures"], t, windows)
 
 
@@ -589,6 +661,7 @@ def expected_events(
     windows, ends, curves, counts, working, broken = _window(
         rbd, t, working_nodes, broken_nodes, method, nodes=True, state=state
     )
+    _in_step.warn_counts(rbd)
     node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
     zero = np.zeros(len(ends))
 
@@ -1019,26 +1092,61 @@ def _filled_pair(
     return p, q
 
 
-def _shared(times: np.ndarray, period: float) -> np.ndarray:
-    """``times``, each to 12 digits of ``period``."""
-    return np.round(times / period, 12) * period
+def _instants(rbd, curves: dict, stop: float, crew=None) -> _Instants:
+    """The instants before ``stop`` at which something happens to the nodes
+    (or in the ``crew``'s chain) at an exact time, as their ``curves`` give
+    it. Two nodes come to one instant by sums of their own (three intervals
+    of 2,000 h and two of 3,000 h), which in one unit of time are the same
+    float and in another a rounding apart: times within ``ROUNDED`` of each
+    other are one instant, relative to the time, or to a node's interval
+    where that is longer (a task due soon is due at its interval less what
+    has gone of it)."""
+
+    def past(every: float) -> float:
+        """Past ``stop``, by more than what may be at it too."""
+        return stop + 2.0 * ROUNDED * max(stop, every)
+
+    own = [
+        (curve.atoms(past(every)).times, every)
+        for curve, every in _exact_nodes(rbd, curves)
+    ]
+    if crew is not None:
+        every = crew.curve.period or 0.0
+        own.append((crew.jump_times(past(every)), every))
+    if not own:
+        return _Instants(np.empty(0), np.empty(0), np.empty(0), stop)
+    times = np.concatenate([t for t, _ in own])
+    near = ROUNDED * np.concatenate([np.maximum(t, every) for t, every in own])
+    order = np.argsort(times)
+    times, near = times[order], near[order]
+    apart = np.diff(times, prepend=-np.inf) > np.maximum(
+        near, np.roll(near, 1)
+    )
+    starts = np.flatnonzero(apart)
+    last = times[np.append(starts, times.size)[1:] - 1]
+    keep = last < stop
+    return _Instants(
+        times[starts][keep],
+        last[keep],
+        np.maximum.reduceat(near, starts)[keep],
+        stop,
+    )
 
 
 def _atom_groups(
     rbd,
     curves: dict,
     atoms: dict,
-    stop: float,
+    instants: _Instants,
     working_nodes,
     broken_nodes,
     crew=None,
     causes: bool = False,
-    lattice: Optional[float] = None,
 ) -> _Jumps:
-    """The system at the times before ``stop`` at which its nodes fail
-    or are taken down at exact times (their ``atoms``): a unit dead on
-    arrival at 0, an exact lifetime, a replacement at its age or at a
-    block time.
+    """The system at the ``instants`` at which its nodes fail or are taken
+    down at exact times (their ``atoms``, those at one instant at one time):
+    a unit dead on arrival at 0, an exact lifetime, a replacement at its age
+    or at a block time.
 
     At one time the failures come first, then the planned stops, then the
     restorations (a test that finds a unit working or renews it in no time
@@ -1046,11 +1154,11 @@ def _atom_groups(
     system fails there if it is up just before and down just after them:
     since they only go down, that is the rise in its unavailability (a sum
     of products, which keeps a small one's precision). A node's
-    probability of being down just before is read there, a hair before (at
-    0, from its value less its own events' fall, ``drop``); just after,
-    with the probabilities of its failures added, then of its planned
-    outages. One node alone fails the system with the probability of its
-    failure times its Birnbaum importance there.
+    probability of being down just before is read there (at 0, from its
+    value less its own events' fall, ``drop``); just after, with the
+    probabilities of its failures added, then of its planned outages. One
+    node alone fails the system with the probability of its failure times
+    its Birnbaum importance there.
 
     The units put into service then come one at a time, in the diagram's
     order, and one dead on arrival (``arriving``) fails before the next is
@@ -1068,43 +1176,37 @@ def _atom_groups(
     ``_ccf_chain.OverTime.staged``). With ``causes``, the failures are
     split among the nodes failing together as ``_rates.split_jumps``
     splits the rise in unavailability from just before to just after
-    their failures. In the long run (see ``_long_run._exact_terms``),
-    ``lattice`` is the calendars' common period, which every time is a
-    share of (to 12 digits: times a rounding apart are one)."""
-    hair = _rates.hair(stop)
-    if lattice is not None:
-        hair = 1e-9 * lattice
-        atoms = {
-            node: a._replace(times=_shared(a.times, lattice))
-            for node, a in atoms.items()
-        }
+    their failures."""
     down = [
         a.times[(a.failure > 0.0) | (a.planned > 0.0) | (a.arriving > 0.0)]
         for a in atoms.values()
     ]
     if crew is not None:
-        jumps = crew.jump_times(stop)
-        down.append(jumps if lattice is None else _shared(jumps, lattice))
+        down.append(instants.at(crew.jump_times(instants.stop)))
     times = np.unique(np.concatenate(down)) if down else np.empty(0)
+    times = times[times < instants.stop]
     if not times.size:
         none = {node: times for node in curves} if causes else None
         return _Jumps(times, times, times, times, times, none)
-    # Just before each time: past what happened at the one before it, which
-    # may be a few roundings away.
-    just = np.maximum(times - hair, np.r_[0.0, times[:-1]])
-    # At each time, as what happens there leaves it: a time shared to 12
-    # digits may fall short of a node's own.
-    there = times if lattice is None else times + 1e-2 * hair
+    # Just before each instant, past what happened at the one before it, and
+    # just after it, before the next (what comes back at it may do so at a
+    # time of its own, as near).
+    k = np.searchsorted(instants.last, times)
+    begins, near = instants.first[k], instants.near[k]
+    just = np.maximum(begins - near, np.append(0.0, instants.last)[k])
+    then = np.append(instants.first, instants.stop)[k + 1]
+    over = np.minimum(times + near, np.nextafter(then, 0.0))
+    over = np.where(begins > 0.0, over, times)
     at, before, failed, planned = {}, {}, {}, {}
     for node, curve in curves.items():
-        value = np.asarray(curve.down_at(there.copy()), dtype=float)
+        value = np.asarray(curve.down_at(over.copy()), dtype=float)
         a = atoms[node]
         drop = _matched(times, a.times, a.drop)
         failing = _matched(times, a.times, a.failure)
         stopping = _matched(times, a.times, a.planned)
         at[node] = value
         before[node] = np.where(
-            times > 0.0,
+            begins > 0.0,
             np.asarray(curve.down_at(just.copy()), dtype=float),
             np.clip(value - drop, 0.0, 1.0),
         )
@@ -1181,8 +1283,9 @@ def _system_atoms(rbd, curves: dict, stop: float, crew=None) -> Atoms:
     """This RBD's own failures and planned outages at exact times before
     ``stop``, from its nodes' ``curves`` (and its crews' chain,
     ``crew``), as a node of another (see ``Atoms``)."""
-    atoms = {node: curve.atoms(stop) for node, curve in curves.items()}
-    jumps = _atom_groups(rbd, curves, atoms, stop, set(), set(), crew)
+    instants = _instants(rbd, curves, stop, crew)
+    atoms = instants.joined({n: c.atoms(stop) for n, c in curves.items()})
+    jumps = _atom_groups(rbd, curves, atoms, instants, set(), set(), crew)
     return Atoms(
         jumps.times,
         jumps.failures,
@@ -1193,25 +1296,30 @@ def _system_atoms(rbd, curves: dict, stop: float, crew=None) -> Atoms:
     )
 
 
-def _event_times(curves: dict, stop: float, crew=None) -> np.ndarray:
+def _exact_nodes(rbd, curves: dict) -> Iterator[Tuple[Any, float]]:
+    """The curve of each node of ``rbd`` (a nested RBD's nodes in its place),
+    and the longest interval of its tasks and tests, 0 with none."""
+    for node, curve in curves.items():
+        if isinstance(curve, SystemCurve):
+            yield from _exact_nodes(curve.rbd, curve.curves)
+            continue
+        own = rbd._preventive.get(node), rbd._inspection.get(node)
+        lengths = [each.interval for each in own if each is not None]
+        yield curve, max((x for x in lengths if x < math.inf), default=0.0)
+
+
+def _event_times(rbd, curves: dict, stop: float, crew=None) -> np.ndarray:
     """The times before ``stop`` at which something happens at an exact time
     to the nodes (or in the ``crew``'s chain), in order, as their ``curves``
     give them: one for each, a nested RBD's nodes' own."""
-    own = [
-        (
-            _event_times(curve.curves, stop)
-            if isinstance(curve, SystemCurve)
-            else curve.atoms(stop).times
-        )
-        for curve in curves.values()
-    ]
+    own = [curve.atoms(stop).times for curve, _ in _exact_nodes(rbd, curves)]
     if crew is not None:
         own.append(crew.jump_times(stop))
     return np.sort(np.concatenate(own)) if own else np.empty(0)
 
 
 def _in_the_period(
-    ends: np.ndarray, settle: float, period: float, curves: dict, crew=None
+    rbd, ends: np.ndarray, settle: float, period: float, curves, crew=None
 ) -> Tuple[np.ndarray, np.ndarray]:
     """How many whole ``period`` have passed from ``settle`` on at each of
     ``ends``, and the time in the first of them that it falls at in its own.
@@ -1220,14 +1328,14 @@ def _in_the_period(
     event's own time in its period."""
     cycles = np.floor((ends - settle) / period)
     at = settle + np.clip(ends - settle - cycles * period, 0.0, period)
-    due = _event_times(curves, settle + period, crew)
+    due = _event_times(rbd, curves, settle + period, crew)
     near = 1e-12 * ends
     first = np.searchsorted(due, at - near)
     count = np.searchsorted(due, at + near) - first
     on = count > 0
     if on.any():
         first, count, end, near = first[on], count[on], ends[on], near[on]
-        own = _event_times(curves, float(end.max()), crew)
+        own = _event_times(rbd, curves, float(end.max()), crew)
         before = np.searchsorted(own, end) - np.searchsorted(own, end - near)
         k = first + np.minimum(before, count)
         after = np.concatenate([[settle], np.nextafter(due, np.inf)])
@@ -1346,7 +1454,7 @@ def _counted(
         # it.
         past = settle + 1.5 * period
         due = np.concatenate(
-            [_event_times(curves, past, crew)]
+            [_event_times(rbd, curves, past, crew)]
             + [curve_breaks(curve, settle, past) for curve in followed]
         )
         due = np.sort(due[due > settle + 1e-9 * period])
@@ -1354,18 +1462,30 @@ def _counted(
             settle = 0.5 * (settle + float(due[0]))
     reach = min(horizon, settle if period is None else settle + period)
     beyond = ends > reach
+    # Each node's events at the times its curve counts them at, and with
+    # those at one instant at one time, as the system takes them.
     atoms = {node: curve.atoms(reach) for node, curve in curves.items()}
+    instants = _instants(rbd, curves, reach, crew)
+    joined = instants.joined(atoms)
     jumps = _atom_groups(
-        rbd, curves, atoms, reach, working_nodes, broken_nodes, crew, causes
+        rbd,
+        curves,
+        joined,
+        instants,
+        working_nodes,
+        broken_nodes,
+        crew,
+        causes,
     )
     # The events at exact times start pieces; the ends need not (see
     # ``totals_at``), so that a nested RBD counted at many times costs
     # no more pieces.
-    fixed = [jumps.times] + [own.times for own in atoms.values()]
+    fixed = [jumps.times]
+    fixed += [own.times for by in (atoms, joined) for own in by.values()]
     cycles = stop = np.empty(0)
     if period is not None and beyond.any():
         cycles, stop = _in_the_period(
-            ends[beyond], settle, period, curves, crew
+            rbd, ends[beyond], settle, period, curves, crew
         )
         fixed += [np.array([settle]), stop]
 
@@ -1488,7 +1608,7 @@ def _counted(
             for node, values in jumps.caused.items():
                 np.add.at(starting[("caused", node)], piece, values)
     for name, members in (groups or {}).items():
-        starting[("overlaps", name)] = _overlaps(atoms, members, edges)
+        starting[("overlaps", name)] = _overlaps(joined, members, edges)
     keys: List[Any] = ["down"] * down + ["failures", "planned"]
     if causes:
         keys += [("caused", node) for node in curves]

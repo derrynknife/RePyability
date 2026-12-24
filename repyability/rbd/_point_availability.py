@@ -1808,15 +1808,19 @@ def _grid_curve(
         count, within = -1, float(t[-1])
         if first_survive > 0.0:
             assert first_due is not None
-            on_plan_for = within - (0.0 if as_new else first_due)
+            # (One put in after the first has failed may come to its age
+            # before the first would have, and is likelier to if that is old.)
+            soonest = first_due if as_new else min(first_due, limit)
+            likeliest = max(first_survive, 0.0 if as_new else preventive)
             count = 0
             if preventive > 0.0:
+                on_plan_for = within - (0.0 if as_new else soonest)
                 count = max(int(np.floor(on_plan_for / limit)) - as_new, 0)
             if 0.0 < preventive < 1.0:
-                ever = np.log(1e-15 / first_survive) / np.log(preventive)
+                ever = np.log(1e-15 / likeliest) / np.log(preventive)
                 count = min(count, int(max(ever, 0.0)))
             if not delays:
-                within -= first_due
+                within -= soonest
         chain = ChainDips(
             limit,
             preventive,
@@ -2160,9 +2164,7 @@ def chain_due(first_due: float, age: float, n):
     return first_due + n * age
 
 
-def _beside(
-    since: np.ndarray, own: np.ndarray, x: np.ndarray, at: np.ndarray
-) -> np.ndarray:
+def _beside(since: np.ndarray, own, x: np.ndarray, at) -> np.ndarray:
     """``since``, the times ``x`` on another clock but for rounding: before,
     at or after the times ``own`` there as ``x`` are before, at or after
     ``at``, the same times on theirs."""
@@ -2173,6 +2175,19 @@ def _beside(
         x < at, np.minimum(since, np.nextafter(own, -np.inf)), since
     )
     return np.where(x == at, own, since)
+
+
+def since_start(x: np.ndarray, start, lengths) -> np.ndarray:
+    """How long after ``start`` each time ``x`` is: before, at or after each
+    of ``lengths`` (in order) as ``x`` is before, at or after ``start`` and
+    that length together (the difference, rounded, may not be)."""
+    since = np.asarray(x - start, dtype=float)
+    lengths = np.asarray(lengths, dtype=float)
+    if not lengths.size:
+        return since
+    halfway = 0.5 * (lengths[:-1] + lengths[1:])
+    own = lengths[np.searchsorted(halfway, since)]
+    return _beside(since, own, x, start + own)
 
 
 def _nearest_block(
@@ -3692,9 +3707,11 @@ class GridCurve:
         """Its probability of being down on its own grid, whatever its
         early grid."""
         out = self._grid_down(x)
-        for probability, start, sf, _ in self.dips:
+        for probability, start, sf, splits in self.dips:
             after = x >= start
-            out[after] += probability * sf(x[after] - start)
+            out[after] += probability * sf(
+                since_start(x[after], start, splits)
+            )
         for part in self.followed:
             out += part.at(x)
         out = np.clip(out, 0.0, 1.0)
@@ -4301,6 +4318,12 @@ class BlockCurve:
         self.replace = result.replace
         self.failures = result.failures
         self.begun = result.begun
+        #: When those of them end that take a time that is known.
+        self.ends = sorted(
+            one.time.fixed - one.since
+            for one in self.begun
+            if one.time.fixed is not None
+        )
         self.inspected = result.inspected
         self.bends = result.bends
         self.weights = result.weights
@@ -4426,15 +4449,23 @@ class BlockCurve:
     def _begun(self, x: np.ndarray, k: np.ndarray, s: np.ndarray):
         """What began at an exact time before each time ``x`` (``s`` after
         the ``k``-th block time) and may still be going on: for each, the
-        chance that it was begun, how long ago, the time it takes, and
-        whether it is planned."""
-        last = len(self.replaced) - 1
+        chance that it was begun, how long ago (see ``since_start``), the
+        time it takes, and whether it is planned."""
+        last, fixed = len(self.replaced) - 1, self.replace.fixed
         for back in range(self.past + 1):
             row = np.minimum(k - back, last).astype(int)
             chance = np.where(row < 0, 0.0, self.replaced[np.maximum(row, 0)])
-            yield chance, s + back * self.interval, self.replace, True
+            since = s + back * self.interval
+            if fixed:
+                # (What ends as a block time falls is over at it.)
+                began = (k - back) * self.interval
+                placed = since_start(x, began, [fixed])
+                since = np.where(s > 0.0, placed, since)
+            yield chance, since, self.replace, True
         for one in self.begun:
-            yield one.chance, one.since + x, one.time, one.planned
+            known = [] if one.time.fixed is None else [one.time.fixed]
+            since = since_start(x, -one.since, known)
+            yield one.chance, since, one.time, one.planned
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return 1.0 - self.down_at(x)
@@ -4913,6 +4944,91 @@ class ExponentialCurve:
         return times[(times >= start) & (times <= stop)]
 
 
+class FixedCycleCurve:
+    """A unit whose every life lasts ``life`` and every repair ``repair``
+    (0: in no time), and nothing else: first failing at ``first``, and then
+    every ``life + repair``, each time for certain. So every failure is at a
+    time known exactly (``atoms``), and its state on either side of one too.
+    ``horizon`` is the last time it is asked for."""
+
+    settle = 0.0
+
+    def __init__(
+        self, life: float, repair: float, first: float, horizon: float
+    ):
+        self.repair, self.first = float(repair), float(first)
+        self.period = float(life) + self.repair
+        self.horizon = float(horizon)
+
+    def _count(self, x: np.ndarray, after: float, at: bool) -> np.ndarray:
+        """How many of its failures, or with ``after`` of its repairs' ends
+        (that long after them), come before each time ``x``, or with ``at``
+        by it."""
+        x = np.asarray(x, dtype=float)
+        k = np.maximum(np.floor((x - after - self.first) / self.period), 0.0)
+        # Rounding in the division: one more or one fewer.
+        k = np.maximum(k - 1.0, 0.0)
+        for _ in range(3):
+            due = (self.first + k * self.period) + after
+            k = np.where(due <= x if at else due < x, k + 1.0, k)
+        return k
+
+    def _down(self, x: np.ndarray) -> np.ndarray:
+        """Whether it is down at each time ``x``: failed by then, and not
+        back."""
+        return self._count(x, 0.0, True) - self._count(x, self.repair, True)
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return 1.0 - self._down(x)
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        return self._down(x)
+
+    def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
+        """Its rate of change between its jumps (see
+        ``_rates.derivative``)."""
+        return np.zeros(np.shape(x))
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """Its failures per unit of time but for those at exact times, as
+        all of them are."""
+        return np.zeros(np.shape(x))
+
+    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+        """The unit's events before each time ``x``: its failures, each
+        repaired (see ``GridCurve.events``)."""
+        return _events(self._count(x, 0.0, False))
+
+    def atoms(self, stop: float) -> Atoms:
+        """Its failures before ``stop`` (see ``Atoms``)."""
+        count = int(self._count(np.array([stop]), 0.0, False)[0])
+        times = self.first + np.arange(count) * self.period
+        none, sure = np.zeros(count), np.ones(count)
+        drop = sure if self.repair > 0.0 else none
+        return Atoms(times, sure, none, none, drop, none)
+
+    def knots(self, start: float, stop: float) -> np.ndarray:
+        """When it fails, and when it is back, in ``[start, stop]``."""
+        fails = self.atoms(np.nextafter(stop, np.inf)).times
+        times = np.unique(np.concatenate([fails, fails + self.repair]))
+        return times[(times >= start) & (times <= stop)]
+
+    @property
+    def exact_times(self) -> np.ndarray:
+        """The times it jumps at, in order."""
+        return self.knots(0.0, self.horizon)
+
+    def downtime(self, x: np.ndarray) -> np.ndarray:
+        """How long it has been down by each time ``x``."""
+        x = np.asarray(x, dtype=float)
+        back = self._count(x, self.repair, True)
+        failed = self.first + back * self.period
+        return back * self.repair + np.maximum(x - failed, 0.0)
+
+    #: None of it planned.
+    failed_time = downtime
+
+
 def cumulative_hazard(life, x: np.ndarray) -> np.ndarray:
     """``life``'s cumulative hazard at each time ``x`` (from its survival
     function where the model gives no hazard, or a NaN one), never below
@@ -5367,12 +5483,11 @@ class PlanCurve:
         last = len(self.stretches) - 1
         k = np.clip(np.searchsorted(self.starts, x, side="right") - 1, 0, last)
         for index in np.unique(k):
-            inside = k == index
-            length = self.lengths[index]
-            s = np.clip(
-                x[inside] - self.starts[index], 0.0, np.nextafter(length, 0.0)
-            )
-            out[inside] = value(self.stretches[index], s, index)
+            inside, stretch = k == index, self.stretches[index]
+            ends = [stretch.replace.fixed or 0.0, *stretch.ends]
+            s = since_start(x[inside], self.starts[index], sorted(ends))
+            s = np.clip(s, 0.0, np.nextafter(self.lengths[index], 0.0))
+            out[inside] = value(stretch, s, index)
         return out
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -5463,13 +5578,13 @@ class PlanCurve:
 
 def integrated(curve) -> bool:
     """Whether ``curve`` integrates its own downtime (its ``downtime`` and
-    ``failed_time``, #685): one on a grid, a mixture of such, or one of a
-    unit back at a known time."""
+    ``failed_time``, #685): one on a grid, one of fixed cycles, a mixture of
+    such, or one of a unit back at a known time."""
     if isinstance(curve, MixedCurve):
         return all(integrated(part) for _, part in curve.parts)
     if isinstance(curve, BackCurve):
         return integrated(curve.tail)
-    return isinstance(curve, GridCurve)
+    return isinstance(curve, (GridCurve, FixedCycleCurve))
 
 
 class MixedCurve:
@@ -5741,24 +5856,20 @@ class StartedBlockCurve:
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long after the tail's start each time ``x`` is: before, at or
-        after each of its ``_exact_times`` as ``x`` is before, at or after
-        that time here, as ``atoms`` gives it (the difference, rounded, may
-        not be)."""
-        since = np.asarray(x - self.shift, dtype=float)
-        exact = self._exact_times(since)
-        if exact is None:
-            return since
-        return _beside(since, exact[0], x, exact[1])
-
-    def _exact_times(
-        self, since: np.ndarray
-    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-        """Of the times at which the tail's units go down together (its
-        block times), the nearest to each ``since``, on the tail's clock and
-        on this curve's (None, for a tail with none)."""
+        after each time at which its units go down together (its block
+        times), or are back if what began then takes a time that is known,
+        as ``x`` is before, at or after that time here, as ``atoms`` gives it
+        (the difference, rounded, may not be)."""
         if not isinstance(self.tail, BlockCurve):
-            return None
-        return _nearest_block(since, self.length, self.tail.interval)
+            return np.asarray(x - self.shift, dtype=float)
+        since = since_start(x, self.shift, self.tail.ends)
+        blocks, takes = (self.length, self.tail.interval), self.tail.replace
+        if takes.fixed:
+            own, at = _nearest_block(since - takes.fixed, *blocks)
+            own, at = own + takes.fixed, at + takes.fixed
+            since = _beside(since, own, x, at)
+        own, at = _nearest_block(since, *blocks)
+        return _beside(since, own, x, at)
 
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its
@@ -5877,15 +5988,10 @@ class BackCurve(StartedBlockCurve):
         super().__init__(down, tail, length)
         self.planned = planned
 
-    def _exact_times(
-        self, since: np.ndarray
-    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
-        times = self.tail.exact_times
-        if not times.size:
-            return None
-        halfway = 0.5 * (times[:-1] + times[1:])
-        own = times[np.searchsorted(halfway, since)]
-        return own, own + self.shift
+    def _since(self, x: np.ndarray) -> np.ndarray:
+        """How long after it is back each time ``x`` is: before, at or after
+        each of the new unit's ``exact_times`` as ``x`` is."""
+        return since_start(x, self.shift, self.tail.exact_times)
 
     def atoms(self, stop: float) -> Atoms:
         """The new unit's; one that is dead on arrival comes so among the

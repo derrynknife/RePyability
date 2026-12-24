@@ -28,6 +28,7 @@ from repyability import (
     WindowCounts,
     total_cost_by_window,
 )
+from repyability.maintenance import InspectionRounds
 from repyability.schedule import Recurrence
 
 EDGES = [263.0, 629.0, 994.0, 1359.0]  # UC-9's four years from now
@@ -1409,3 +1410,20 @@ def test_parts_that_do_not_add_up_are_refused():
         [4380.0 * (1 + 1e-15), 8760.0]
     )
     assert total_cost_by_window([seal, near]).parts == 2
+
+
+def test_a_part_that_hardly_ever_fails_keeps_its_digits():
+    # Before anything is done to it a new part's failures are its life's own
+    # chance of having failed, however small.
+    life = surv.Weibull.from_params([1000.0, 5.0])
+    part = NonRepairable(life, planned_cost=1.0, unplanned_cost=1000.0)
+    ends = np.array([1.0, 2.0, 4.0])
+    right = np.diff(-np.expm1(-((ends / 1000.0) ** 5)), prepend=0.0)
+    for policy in (
+        {"every": 500.0, "resets": True},
+        {"rounds": InspectionRounds([400.0], pf_interval=50.0)},
+    ):
+        found = part.counts_by_window(ends, **policy)
+        np.testing.assert_allclose(
+            found.expected_failures, right, rtol=1e-3, atol=1e-18
+        )

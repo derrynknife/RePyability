@@ -87,10 +87,12 @@ from repyability.rbd._events import (
     due_on,
     moved_dates,
 )
+from repyability.rbd._measures import failed_by
 from repyability.rbd._model_utils import (
     always_works,
     distribution_name,
     hazard_ratio,
+    is_diagram_life,
     life_parameters,
 )
 from repyability.rbd._processes import COX_LEWIS_LIFE
@@ -377,6 +379,14 @@ def _aged_life(model, age: float, u: float) -> float:
         # A life with a demand mode beside it, or a repair after a delay:
         # its own inversion.
         return model.aged(age, u)
+    if is_diagram_life(model):
+        # Its units that never fail live for ever, where its ``qf`` refuses
+        # the share.
+        fails, works = (
+            float(np.ravel(f(age))[0]) for f in (model.ff, model.sf)
+        )
+        gone = np.array([fails + (1.0 - u) * works])
+        return max(float(failed_by(model.sf, model.ff, gone)[0]) - age, 0.0)
     from surpyval.recurrent import conditional_gaps
 
     ratio = hazard_ratio(model)

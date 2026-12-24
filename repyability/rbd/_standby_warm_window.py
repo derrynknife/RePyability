@@ -47,7 +47,7 @@ those of the units dead on arrival as they are put in.
 import math
 import weakref
 from functools import cached_property
-from typing import List, NamedTuple, Tuple
+from typing import Any, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -178,15 +178,38 @@ def _summed(steps: np.ndarray) -> np.ndarray:
     return out
 
 
-class _Kinds:
-    """The kinds of start on cells halved ``k`` times, up to ``horizon``: the
-    ends of the cells of a run's length (``runs``) and of a time down
-    (``downs``); ``onto``, the chance of each after each; and what the pair
-    starts with (see the module's notes)."""
+class Alone(NamedTuple):
+    """A unit on its own that uses its life at a ``pace``, failing and
+    repaired in turn, by its ``curve``: from new, or down at first."""
+
+    curve: "_grid.GridCurve"
+    pace: float
+    new: bool
+    dead: float
+
+    def repairs(self, x: np.ndarray) -> np.ndarray:
+        """Its repairs started by each time, one at 0 too."""
+        x = np.asarray(x, dtype=float)
+        counts = self.curve.events(x.ravel())["failures"].reshape(x.shape)
+        if self.new:
+            return np.where(x > 0.0, counts, self.dead)
+        return 1.0 + counts
+
+    def down(self, x: np.ndarray) -> np.ndarray:
+        """The probability that it is in repair then."""
+        x = np.asarray(x, dtype=float)
+        return self.curve.down_at(x.ravel()).reshape(x.shape)
+
+
+class Cells:
+    """Cells halved ``k`` times, up to ``horizon``, for the starts of a
+    ``pair``: the ends of those of a run's length (``runs``) and of a time in
+    repair (``downs``); the nodes of the life ``used`` as a run begins, and
+    the chance that one from each node ends in each cell (``ending``)."""
 
     def __init__(self, pair: "WarmPair", horizon: float, k: int):
         self.pair = pair
-        life, repair, d = pair.life, pair.repair, pair.dormancy
+        life, repair = pair.life, pair.repair
         self.runs = runs = self._cells(min(pair.longest, horizon), k)
         self.downs = downs = self._cells(
             min(_by(repair, 1.0 - LATE), horizon), k, waves=False
@@ -201,70 +224,58 @@ class _Kinds:
         )
         ending[-1] = on[-2]
         ending = ending / np.maximum(on[0], _grid._LEAST)
-        # What a run's end leads to: a run from each node, a time down.
+        self.used, self.ending = used, ending
         times = np.append(
             0.0,
             np.geomspace(downs[1], 2.0 * runs[-1] + downs[-1], _lagged.TABLE),
         )
-        lasting = times, _values(repair, times, "sf")
-        points = runs[:-1, None] + np.diff(runs)[:, None] * _GL_X
-        begins = np.zeros((len(used), *points.shape))
-        falls = np.zeros((len(downs) - 1, *points.shape))
-        cuts = _lagged.pieces(runs, points[:-1].ravel())
+        self.lasting = times, _values(repair, times, "sf")
+
+    def met(self, unit: Alone, ends: np.ndarray):
+        """What a ``unit`` on its own has come to at the end of a time in each
+        of the cells between ``ends``, but the last: working, having used
+        about the life of each node; or in repair, with the time in each cell
+        left. The chances of these (a row each) at ``POINTS`` times in each
+        cell (the last two axes), and those times."""
+        life, used, downs = self.pair.life, self.used, self.downs
+        points = ends[:-1, None] + np.diff(ends)[:, None] * _GL_X
+        works = np.zeros((len(used), *points.shape))
+        repaired = np.zeros((len(downs) - 1, *points.shape))
+        cuts = _lagged.pieces(ends, points[:-1].ravel())
         middles = [0.5 * (cut[1:] + cut[:-1]) for cut in cuts]
-        waited = [d * (s - m) for s, m in zip(points.ravel(), middles)]
-        for at, s, started, fixing, unused, waits in zip(
+        since = [s - m for s, m in zip(points.ravel(), middles)]
+        for at, s, started, fixing, unused, ago in zip(
             np.ndindex(points[:-1].shape),
             points.ravel(),
-            _lagged.at_each(pair.repairs, cuts),
-            _lagged.at_each(pair.in_repair, cuts),
-            _lagged.at_each(lambda x: _values(life, x, "sf"), waited),
-            waited,
+            _lagged.at_each(unit.repairs, cuts),
+            _lagged.at_each(unit.down, cuts),
+            _lagged.at_each(
+                lambda x: _values(life, unit.pace * x, "sf"), since
+            ),
+            since,
         ):
-            begun, since = np.diff(started, prepend=0.0), np.append(
-                s, waits / d
+            begun, ago_or_all = np.diff(started, prepend=0.0), np.append(
+                s, ago
             )
             some = begun > NONE  # soon in a run, hardly a spare has failed
             left = begun[some] @ np.interp(
-                np.add.outer(since[some], downs[:-1]), *lasting
+                np.add.outer(ago_or_all[some], downs[:-1]), *self.lasting
             )
-            falls[:, *at] = -np.diff(left, append=0.0)
+            repaired[:, *at] = -np.diff(left, append=0.0)
             ended = np.maximum(np.diff(started - fixing), 0.0)
-            begins[:, *at] = _nodes(used, waits, ended * unused)[:, 0]
-        # It waits or is in repair, one or the other: what is lost of that a
-        # run would be lost of the pair, more and more as time goes on.
-        each = begins.sum(axis=0) + falls.sum(axis=0)
+            works[:, *at] = _nodes(used, unit.pace * ago, ended * unused)[:, 0]
+        if unit.new:
+            # Or it has not failed yet.
+            s = points[:-1].ravel()
+            first = _values(life, unit.pace * s, "sf")
+            works[:, :-1] += _nodes(
+                used, unit.pace * s[:, None], first[:, None]
+            ).reshape(works[:, :-1].shape)
+        # One or the other: what is lost of that is lost of the pair, more
+        # and more as time goes on.
+        each = works.sum(axis=0) + repaired.sum(axis=0)
         each[-1] = 1.0
-        begins, falls = begins / each, falls / each
-        self.over = _values(repair, downs, "ff")
-        self.over[-1] = 1.0
-        dead, new = pair.dead, ending[:, :1]
-        self.onto = np.block(
-            [
-                [
-                    ending @ (begins @ _GL_W),
-                    np.repeat((1.0 - dead) * new, len(falls), 1),
-                ],
-                [
-                    falls @ _GL_W,
-                    np.repeat(
-                        dead * np.diff(self.over)[:, None], len(falls), 1
-                    ),
-                ],
-            ]
-        )
-        # A run begun at a time that is known is followed at every time.
-        self.used, self.ending = used, ending
-        self.points = points[:-1].ravel()
-        self.after = np.vstack(
-            [
-                ending @ begins[:, :-1].reshape(len(used), -1),
-                falls[:, :-1].reshape(len(falls), -1),
-            ]
-        )
-        # The spare's failures by each time into a run, and by its end.
-        self.spares = pair.repairs(runs) - 1.0
-        self.within = (pair.repairs(points) - 1.0) @ _GL_W
+        return works / each, repaired / each, points
 
     def _cells(self, top: float, k: int, waves: bool = True) -> np.ndarray:
         """The ends of cells of time from 0 to ``top`` and one past it, for
@@ -288,7 +299,7 @@ class _Kinds:
             left = (_values(life, times, "sf") - never) / (1.0 - never)
             cells -= LEFT_CELLS * np.log(np.maximum(left, LATE))
             cells += self._rising(times)
-        ends = _lagged.shared_out(times, cells, k)
+        ends = _lagged.shared_out(times, self.pair.closer * cells, k)
         return np.concatenate([[0.0], ends, [2.0 * top]])
 
     def _rising(self, times: np.ndarray) -> np.ndarray:
@@ -307,7 +318,47 @@ class _Kinds:
         cells = np.log(used / low) / math.log(USED_RATIO)
         cells += WIDTH_CELLS * np.minimum(used, WAVES * typical) / width
         cells += self._rising(used)
+        cells = self.pair.closer * cells
         return np.append(0.0, _lagged.shared_out(used, cells, k))
+
+
+class _Kinds(Cells):
+    """The kinds of start (see the module's notes): ``onto``, the chance of
+    each after each; and what the pair starts with."""
+
+    def __init__(self, pair: "WarmPair", horizon: float, k: int):
+        super().__init__(pair, horizon, k)
+        runs, downs, ending = self.runs, self.downs, self.ending
+        # What a run's end leads to: a run from each node, a time down.
+        begins, falls, points = self.met(pair.spare, runs)
+        self.over = _values(pair.repair, downs, "ff")
+        self.over[-1] = 1.0
+        dead, new = pair.dead, ending[:, :1]
+        self.onto = np.block(
+            [
+                [
+                    ending @ (begins @ _GL_W),
+                    np.repeat((1.0 - dead) * new, len(falls), 1),
+                ],
+                [
+                    falls @ _GL_W,
+                    np.repeat(
+                        dead * np.diff(self.over)[:, None], len(falls), 1
+                    ),
+                ],
+            ]
+        )
+        # A run begun at a time that is known is followed at every time.
+        self.points = points[:-1].ravel()
+        self.after = np.vstack(
+            [
+                ending @ begins[:, :-1].reshape(len(self.used), -1),
+                falls[:, :-1].reshape(len(falls), -1),
+            ]
+        )
+        # The spare's failures by each time into a run, and by its end.
+        self.spares = pair.spare.repairs(runs) - 1.0
+        self.within = (pair.spare.repairs(points) - 1.0) @ _GL_W
 
 
 class _Known(NamedTuple):
@@ -328,11 +379,16 @@ class WarmPair(AtZero):
     its ``units``, and the probability that it is ``down`` for both."""
 
     close = 1e-4
+    #: How many times as many cells the first solution has, and the most
+    #: solutions (as ``_lagged`` has it).
+    closer: float = 1.0
+    solutions: Optional[int] = None
+    what = "a warm standby pair with one repair at a time"
 
     def __init__(self, life, repair, dormancy: float, other):
         self.life, self.repair, self.dormancy = life, repair, dormancy
-        self.other = other
         self.dead = float(_values(life, [0.0], "ff")[0])
+        self.spare = Alone(other, dormancy, False, self.dead)
         self.failures, self.units = self.dead**2, 2.0 * self.dead
 
     @cached_property
@@ -346,18 +402,27 @@ class WarmPair(AtZero):
     def down(self, x: np.ndarray) -> np.ndarray:
         return self.dead**2 * _values(self.repair, x, "sf")
 
-    def repairs(self, x: np.ndarray) -> np.ndarray:
-        """The other unit's repairs started by each time into a run, the one
-        that starts with it too."""
-        x = np.asarray(x, dtype=float)
-        failures = self.other.events(x.ravel())["failures"]
-        return 1.0 + failures.reshape(x.shape)
+    def _from_new(self, kinds: Cells, t: np.ndarray):
+        """Until one of two new units fails, the first or the spare: the runs
+        that begin as it does, by their lengths, and its failures, by each
+        time ``t``."""
+        d, (fine, at) = self.dormancy, _finer(t)
+        middle = 0.5 * (fine[1:] + fine[:-1])
+        first = np.diff(_values(self.life, fine, "ff"))
+        spare = np.diff(_values(self.life, d * fine, "ff"))
+        first_fails = first * _values(self.life, d * middle, "sf")
+        spare_fails = spare * _values(self.life, middle, "sf")
+        runs = kinds.ending @ (
+            _nodes(kinds.used, d * middle[:, None], first_fails[:, None])
+            + _nodes(kinds.used, middle[:, None], spare_fails[:, None])
+        )
+        return _summed(runs)[:, at], _summed(first_fails + spare_fails)[at]
 
-    def in_repair(self, x: np.ndarray) -> np.ndarray:
-        """The probability that the other unit is in repair then."""
-        return self.other.down_at(np.asarray(x, dtype=float))
+    def _kinds(self, horizon: float, k: int) -> Any:
+        """Its kinds of start on cells halved ``k`` times."""
+        return _Kinds(self, horizon, k)
 
-    def _values_on(self, kinds: _Kinds, h: float, n: int) -> np.ndarray:
+    def _values_on(self, kinds: Any, h: float, n: int) -> np.ndarray:
         """The probability that the pair is down, its failures and its
         units', at each point of a grid of ``n`` steps of ``h``: but for
         what it does at 0."""
@@ -365,19 +430,9 @@ class WarmPair(AtZero):
 
         t, runs, downs = h * np.arange(n + 1), kinds.runs, kinds.downs
         count = len(runs) - 1
-        # From new, until one unit fails: the first, or the spare.
-        d, (fine, at) = self.dormancy, _finer(t)
-        middle = 0.5 * (fine[1:] + fine[:-1])
-        first = np.diff(_values(self.life, fine, "ff"))
-        spare = np.diff(_values(self.life, d * fine, "ff"))
-        first_fails = first * _values(self.life, d * middle, "sf")
-        spare_fails = spare * _values(self.life, middle, "sf")
-        new = kinds.ending @ (
-            _nodes(kinds.used, d * middle[:, None], first_fails[:, None])
-            + _nodes(kinds.used, middle[:, None], spare_fails[:, None])
-        )
+        new, failed = self._from_new(kinds, t)
         starts = np.zeros((len(kinds.onto), n + 1))
-        starts[:count] = _summed(new)[:, at]
+        starts[:count] = new
         known = self._known(kinds, t) if self.dead > 0.0 else None
         if known is not None:
             starts += known.starts
@@ -401,7 +456,7 @@ class WarmPair(AtZero):
         spares = more @ lag.over(longer) + rest @ ended[:count]
         units = (
             ended[:count].sum(axis=0)
-            + _summed(first_fails + spare_fails)[at]
+            + failed
             + self.dead * ended[count:].sum(axis=0)
             + spares
         )
@@ -438,7 +493,7 @@ class WarmPair(AtZero):
         middle = 0.5 * (fine[1:] + fine[:-1])
         ends = np.diff(_values(self.life, fine, "ff")) / (1.0 - dead)
         on = _values(self.life, middle, "sf") / (1.0 - dead)
-        spares = np.diff(self.repairs(fine)) * on
+        spares = np.diff(self.spare.repairs(fine)) * on
         after = kinds.after @ _nodes(
             kinds.points, middle[:, None], ends[:, None]
         )
@@ -493,7 +548,7 @@ class WarmPair(AtZero):
             _KEPT,
             self.life,
             self.repair,
-            (self.dormancy, horizon),
+            (type(self), self.dormancy, horizon),
             lambda: self._followed(horizon),
         )
         curves: List[PairCurve] = []
@@ -513,7 +568,7 @@ class WarmPair(AtZero):
         grids = self._grids(horizon)
 
         def solution(k: int) -> List[np.ndarray]:
-            kinds = _Kinds(self, horizon, k)
+            kinds = self._kinds(horizon, k)
             out: List[np.ndarray] = []
             begins = 0.0
             for h, n in (_lagged.halved(grid, k) for grid in grids):
@@ -532,8 +587,9 @@ class WarmPair(AtZero):
             first,
             grids,
             self._sizes,
-            "a warm standby pair with one repair at a time",
+            self.what,
             RTOL,
+            self.solutions,
         )
         long_run = None
         if over:

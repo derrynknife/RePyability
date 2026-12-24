@@ -108,6 +108,12 @@ class Plan:
     passed: Callable[[Dict[str, Story], int, int], List[float]]
     bought: float = 0.0
 
+    @property
+    def ends(self) -> float:
+        """When the plan ends, a hair before the step it does: a date that
+        falls then is past it, whichever way its own time is rounded."""
+        return self.until * self.step * (1.0 - 1e-9)
+
     def happens(self, stories, t: int, name: str, what: str, more) -> float:
         """It happens to a unit; what that cost, at the plan's price if it
         does not say."""
@@ -171,7 +177,7 @@ class Plan:
                 "value_now",
                 self.history(events),
                 now * self.step,
-                self.until * self.step,
+                self.ends,
             )
         )
         stories, spent, at = copy.deepcopy(self.stories), [-self.bought], 0
@@ -225,7 +231,7 @@ class Plan:
                 "next_actions",
                 self.history(events),
                 now * self.step,
-                self.until * self.step,
+                self.ends,
                 defer_by=wait * self.step,
             )
         )

@@ -1,13 +1,19 @@
-# Components that need others
+# Components that depend on others
 
 A pump needs its power supply, and a sensor its network switch. When the
 supply goes, everything on it goes, however redundant the diagram looks.
 A [`FunctionalDependency`][repyability.FunctionalDependency] says so once,
 wherever the components are drawn, and says what the loss does to them.
 
+Or a loss leaves the others running, but harder: one pump of two carries
+the whole flow, and wears out sooner. That is a
+[`Cascade`](#when-a-failure-loads-the-others).
+
 | Use | When |
 |---|---|
 | A `FunctionalDependency` | Some components are of no use without another: a supply, a network, cooling, a controller |
+| A [`Cascade`](#when-a-failure-loads-the-others) | Some components wear faster while another is down: they take over its load, or run hot without it |
+| A [load-sharing group](repairable.md#load-sharing-groups), or a [`LoadSharingModel`](redundancy-models.md#load-sharing) where nothing is repaired | The components are alike and share one load equally, and you have their life against load |
 | A [repeated component](building.md#one-component-in-several-places) | You would rather draw the supply yourself, in each place it is needed. In a `NonRepairableRBD` the two are the same |
 | A [common-cause group](common-cause.md) | Something fails several components *at once* and is then over (a surge, a maintenance error): each is repaired on its own, and nothing is left to wait for |
 
@@ -163,24 +169,139 @@ machines that run on while another is down: each is up its own share of the
 time, and the line for the product of the three. It loses more, as they
 wear on for nothing.
 
+## When a failure loads the others
+
+Either of two pumps is enough. Each fails every 1,000 h on average and takes
+50 h to repair, while the two share the flow. When one is down the other
+carries all of it, and wears three times as fast.
+
+A [`Cascade`][repyability.Cascade] says whose loss is felt, by which
+components, and how many times as fast their lives run meanwhile:
+
+```python
+from repyability import Cascade
+
+pair = [("in", "A"), ("in", "B"), ("A", "out"), ("B", "out")]
+apart = RepairableRBD(pair, {"A": units["pump"], "B": units["pump"]})
+loaded = RepairableRBD(
+    pair,
+    {"A": units["pump"], "B": units["pump"]},
+    dependencies=[Cascade("A", ["B"], 3), Cascade("B", ["A"], 3)],
+)
+
+8760 * (1 - apart.mean_availability())     # -> 19.86   hours a year with neither pump
+8760 * (1 - loaded.mean_availability())    # -> 59.32
+8760 * apart.system_failure_frequency()    # -> 0.795   times a year
+8760 * loaded.system_failure_frequency()   # -> 2.373
+apart.mean_time_to_first_failure()         # -> 11500   hours, from new
+loaded.mean_time_to_first_failure()        # -> 4166.7
+```
+
+By hand, against the time with both pumps up: one of them is down 2 / 20 =
+0.1 of it, and both 0.1 × 0.003 / 0.04 = 0.0075. So neither runs for 0.0075
+/ 1.1075 = 0.68% of the time. The pair taken as independent looks three times
+as good as it is.
+
+What wears the faster may be a component the system needs, and what it wears
+faster without one that is in no diagram. A drive fails every 2,000 h and
+takes 40 h to repair; without its cooling fan, which fails every 5,000 h and
+takes 100 h, it wears five times as fast:
+
+```python
+drive = RepairableRBD(
+    [("in", "drive"), ("drive", "out")],
+    {
+        "drive": {"reliability": E([1 / 2000]), "repairability": E([1 / 40])},
+        "fan": {"reliability": E([1 / 5000]), "repairability": E([1 / 100])},
+    },
+    dependencies=[Cascade("fan", ["drive"], 5)],
+)
+drive.mean_availability()            # -> 0.978965   (0.980392 with a fan that never fails)
+drive.mean_time_to_first_failure()   # -> 1881.5     (2000)
+```
+
+The rules:
+
+- The trigger is out as [above](#what-the-loss-does): while it is down for
+  whatever reason, or something it needs is out.
+- An hour meanwhile uses up `factor` hours of the dependent's life. What is
+  used stays used: when the trigger is back, the life runs on at its own
+  speed from the age it has come to.
+- The factor is on the speed of the life, which is what tests at a higher
+  load or temperature give (an accelerated-life model's). It is not on the
+  failure rate at an age. For an exponential life the two are the same. A
+  Weibull life of shape `β` that runs `factor` times as fast from new has
+  `factor ** β` times the failure rate.
+- Repairs take as long as ever, and nobody is put out: the dependents work on.
+- Several cascades on one component multiply. A factor under 1 slows a
+  life, as for a pump with less to do.
+- With several triggers, `k` is how many are needed, as above. So a load
+  may rise with each loss: of three pumps, `Cascade(["B", "C"], ["A"], 1.5,
+  k=2)` counts while at least one other is out, and `Cascade(["B", "C"],
+  ["A"], 2, k=1)` on top of it while both are, when `A` wears 1.5 × 2 = 3 times
+  as fast.
+
+The factors are [levers](greeks.md): `parameter_sensitivity()` says how much
+each matters, by its place among the dependencies.
+
+```python
+drive.parameter_sensitivity()[None]["dependencies.0.factor"]   # -> -0.000338
+```
+
+**Which one to use.** A component that is of no use without another, but
+wears as ever, is a `FunctionalDependency` with `effect="runs"`; one that
+works on but wears faster takes a `Cascade`; and one that both stops working
+and wears faster takes both. Alike units that share one load equally are
+better given as a load-sharing group: it takes the load itself, and a life
+fitted against load, and counts its units instead of telling them apart, so
+it can have many. The two agree where both apply: a pair is two cascades,
+whose factor is the speed of the life at the whole load over that at half.
+
+**Where nothing is repaired.** A `NonRepairableRBD` takes no cascade: its
+results are those of components that fail apart. Alike units go in a
+`LoadSharingModel`. For others, ask a `RepairableRBD` for its first failure,
+with repairs far longer than the mission. Two units, for example, carry a
+quarter and three quarters of a load, and each carries all of it once it is
+alone. Their lives are as long as they would be under the whole load, over
+the share they carry:
+
+```python
+weibull, never = surv.Weibull.from_params, E([1e-12])
+shares = RepairableRBD(
+    pair,
+    {
+        "A": {"reliability": weibull([1000 / 0.25, 1.5]), "repairability": never},
+        "B": {"reliability": weibull([2000 / 0.75, 2.0]), "repairability": never},
+    },
+    dependencies=[
+        Cascade("B", ["A"], 1 / 0.25),
+        Cascade("A", ["B"], 1 / 0.75),
+    ],
+)
+shares.first_failure_sf(1500)   # -> 0.8569
+```
+
+(ReliaSoft, *System Analysis Reference*, "Time-Dependent System Reliability
+(Analytical)", Load Sharing, prints the same 0.8569.)
+
 ## What is exact, and what is simulated
 
-| | `"runs"` | `"stops"` and `"fails"` |
+| | `"runs"` | `"stops"`, `"fails"` and a `Cascade` |
 |---|---|---|
-| `NonRepairableRBD` | exact | exact (the same as `"runs"`: nothing comes back) |
+| `NonRepairableRBD` | exact | exact (the same as `"runs"`: nothing comes back); it takes no `Cascade` |
 | `RepairableRBD`, exponential lives, exponential or instant repairs | exact | exact, with or without limited repair crews |
 | `RepairableRBD`, other lives or repairs | as exact as without it | simulated, but for the [first failure](repairable.md#reliability-until-the-first-failure-exact) (numerical) |
 | The trigger is maintained, tested, a standby group, a nested diagram, in a common-cause group, ... | as exact as without it | simulated |
 
 "Exact" is every result a diagram has exactly: the long run, the values
 over time from new or from a state, the first failure, costs and net
-present values, importances, sensitivities. A component that stops or fails
-with others is not independent of them, so the whole set (it, all it needs,
-and whatever else is tied to those) is solved as one Markov chain, and put
-together with the rest of the diagram as a common-cause group is. A set
-can have some 13 components in the long run (15,000 states) and 12 over
-time (4,096). Beyond that, simulate. `analysis_routes()` says which way each
-result of your diagram is worked out.
+present values, importances, sensitivities. A component that stops, fails or
+wears faster with the loss of others is not independent of them, so the whole
+set (it, all it depends on, and whatever else is tied to those) is solved as
+one Markov chain, and put together with the rest of the diagram as a
+common-cause group is. A set can have some 13 components in the long run
+(15,000 states) and 12 over time (4,096). Beyond that, simulate.
+`analysis_routes()` says which way each result of your diagram is worked out.
 
 ```python
 repairs = surv.LogNormal.from_params([3.5, 0.8])
@@ -200,33 +321,34 @@ run.mean_availability   # -> 0.9477
 The simulation follows the same rules, for any lives and repairs, in the
 Python loop (the compiled engine hands such a diagram over).
 
-A component that stops or fails for want of others is a plain unit: a life
-and a repair of its own, and no more. One with scheduled maintenance, tests,
-imperfect repair, a standby group or a nested diagram in its place, or in a
-common-cause group, is refused, as the rules do not say what those do
-meanwhile; give it `effect="runs"`. What it needs may be any of these.
+A component that stops, fails or wears faster with the loss of others is a
+plain unit: a life and a repair of its own, and no more. One with scheduled
+maintenance, tests, imperfect repair, a standby group or a nested diagram in
+its place, or in a common-cause group, is refused, as the rules do not say
+what those do meanwhile; give it `effect="runs"`, or leave it out of the
+cascade. What it depends on may be any of these.
 
-Beside dependents that stop or fail:
+Beside such dependents:
 
 - **Limited [repair crews](repairable.md#repair-crews)** are in the same
   chain, one queue for every component, and so are crews that take a while
   to come (`crew_delay`, exponential or in whole stages). Crews that work
   shifts are simulated.
-- **A common-cause group** that strikes what they need is in the chain with
-  limited crews, and simulated with a crew for every job.
+- **A common-cause group** that strikes what they depend on is in the chain
+  with limited crews, and simulated with a crew for every job.
 - **A [shutdown](system-maintenance.md#shutdowns)** is simulated. The blocks
   it does not work on keep ageing (`idle_ageing`, as by default), but for
   one whose supply is off line too: that one stands still.
 - **Copies and spares.** `allocate_redundancy` adds copies of the
-  components that need none of this and supply none, around those that do.
+  components that are in no dependency, around those that are.
   `spares_demand` and `spares_stock` count the spares of one that does by
   simulation (`method="simulate"`).
 
 ## Capacities, missions and fault trees
 
-- A trigger has no [capacity](capacity.md): it carries nothing. Where it is
-  drawn too and carries some of the flow, put its capacity on a junction
-  after it.
+- What others need has no [capacity](capacity.md): it carries nothing. Where
+  it is drawn too and carries some of the flow, put its capacity on a
+  junction after it. The pumps of a cascade may have capacities.
 - In a [phased mission](phased-missions.md) a phase that does not need a
   block does not need what the block needs. Blocks age through a mission
   whatever they have lost, so a mission that repairs a supply takes its

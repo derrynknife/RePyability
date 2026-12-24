@@ -31,12 +31,13 @@ first failure, as its components drawn into the diagram in its place,
 each as ``(node, component)``: ``_flat`` draws it so for these two
 methods, and the routes above take the drawn diagram.
 
-A component that stops or fails for want of others (the diagram's
-``dependencies``) does so in the chain (``dependencies.Ties``). In a
-series structure, and for a component that fails the system alone, none
-does before the first failure: what it needs is in series with it. A
-series factor that is not one component holds what its own need, or has
-it in series beside it, so the factors stay independent.
+A component whose life others change (the diagram's ``dependencies``:
+one that stops or fails for want of them, or wears faster without them)
+is in one chain with them (``dependencies.Ties``), whatever the structure:
+its series factors are independent only once those that a dependency ties
+are taken as one (``_modules``). What fails the system alone is up until
+the first failure, and so is all that it needs, so neither ties anything
+(``_felt``).
 
 Everything else (a life or repair that is not exponential in a redundant
 structure, scheduled maintenance, tests, standby groups, common-cause
@@ -93,7 +94,15 @@ from repyability.rbd._mean_lifetime import (
     mean_lifetime,
     model_knots,
 )
-from repyability.rbd.dependencies import Ties, within
+from repyability.rbd.dependencies import (
+    Cascade,
+    Ties,
+    by_dependent,
+    needed_by,
+    speed_range,
+    tied,
+    within,
+)
 from repyability.rbd.modular import NODE, SERIES, GraphStructure
 from repyability.rbd.results import ConfidenceInterval, FirstFailureBounds
 from repyability.utils.checks import (
@@ -181,8 +190,8 @@ def _flat(rbd, state=None):
         if named:
             _refuse(
                 "The exact values do not cover a nested diagram "
-                f"(component {named[0]!r}) that needs other components or "
-                "supplies them, whose own would be drawn into this one"
+                f"(component {named[0]!r}) that a dependency names, whose "
+                "own components would be drawn into this one"
             )
     dependencies = list(rbd.dependencies)
     if isinstance(state, dict) and any(node in state for node in nested):
@@ -288,7 +297,17 @@ def _components_are_plain(rbd) -> None:
 
 def _groups_fit(rbd) -> None:
     """Raise if the chain does not take the diagram's common-cause or
-    standby groups in: they are chains of exponential units."""
+    standby groups in: they are chains of exponential units, and no
+    component's life depends on a standby group, whose chain goes beside
+    the others'."""
+    for node, others in _felt(rbd).items():
+        for other in others & rbd._standby.keys():
+            _refuse(
+                "The exact values do not cover a component whose life "
+                f"depends on {rbd._standby[other].what} (component "
+                f"{other!r}), as that of component {node!r} does by the "
+                "diagram's dependencies"
+            )
     for node in rbd._standby:
         what = rbd._standby[node].what
         # A Markov component takes no crew (``_crews._crew_served``): its
@@ -377,9 +396,50 @@ def _in_series(structure, term: int) -> bool:
     )
 
 
+def _solo(structure) -> set:
+    """The nodes each of which fails the system alone."""
+    nodes = list(structure.nodes)
+    lost = np.identity(len(nodes))
+    up = {node: 1.0 - lost[:, k] for k, node in enumerate(nodes)}
+    works = structure.probabilities(up, shape=(len(nodes),))[0]
+    return {node for node, value in zip(nodes, works) if value < 0.5}
+
+
+def _felt(rbd) -> Dict[Any, set]:
+    """For each component whose life others change before the system first
+    fails, those of them that may be down until then, through others too: a
+    component that fails the system alone is not, nor has it lost what it
+    needs."""
+    structure = rbd._decomposition()
+    solo = _solo(structure)
+    needs = {
+        node: [d for d in on if node not in solo or isinstance(d, Cascade)]
+        for node, on in by_dependent(rbd.dependencies).items()
+    }
+    through = {node: on for node, on in needs.items() if node not in solo}
+    out = {
+        node: {
+            other
+            for other in needed_by(node, {**through, node: needs[node]})
+            if other in rbd.components and other not in solo
+        }
+        for node in tied(rbd.dependencies)
+        if node in rbd.components
+    }
+    # A life that nothing the system needs depends on changes nothing.
+    seen: set = set()
+    left = [node for node in out if node in structure.nodes]
+    while left:
+        node = left.pop()
+        seen.add(node)
+        left += [n for n in out[node] if n in out and n not in seen]
+    return {node: others for node, others in out.items() if node in seen}
+
+
 def _is_series(rbd) -> bool:
     """Whether every component is a cut set of one: the system works only
-    while all its relevant components do."""
+    while all its relevant components do, whose lives are then their
+    own."""
     structure = rbd._decomposition()
     if isinstance(structure, GraphStructure):
         return False
@@ -389,7 +449,11 @@ def _is_series(rbd) -> bool:
         # A group's members fail together, and a standby group's units
         # are repaired before it fails.
         return False
-    return structure.root is not None and _in_series(structure, structure.root)
+    return (
+        structure.root is not None
+        and _in_series(structure, structure.root)
+        and not any(_felt(rbd).values())
+    )
 
 
 def _rates(rbd) -> Optional[Dict[Any, Tuple[float, float]]]:
@@ -454,12 +518,27 @@ def _chain_fits(rbd, rates: dict) -> None:
 def _modules(rbd) -> Tuple[list, list]:
     """``(alone, modules)``: the components each of which fails the
     system alone, and the other series factors of the structure, each the
-    list of its components. With repairs that wait for a crew, one module
-    of every component, as the queue ties them; a standby group is a
+    list of its components, those that a dependency ties taken as one, with
+    all that their lives depend on. With repairs that wait for a crew, one
+    module of every component, as the queue ties them; a standby group is a
     module, never alone."""
-    structure = rbd._decomposition()
     if _queued(rbd):
         return [], [list(rbd.components)]
+    alone, modules = _factors(rbd)
+    for node, others in _felt(rbd).items():
+        if others:
+            joined = {node, *others}
+            for module in [m for m in modules if joined & {*m}]:
+                modules.remove(module)
+                joined.update(module)
+            modules.append([n for n in rbd.components if n in joined])
+            alone = [n for n in alone if n not in joined]
+    return alone, modules
+
+
+def _factors(rbd) -> Tuple[list, list]:
+    """The series factors of the structure (see ``_modules``)."""
+    structure = rbd._decomposition()
     if structure.always_works:
         return [], []
     if structure.root is None or rbd.ccf_groups:
@@ -503,7 +582,8 @@ def _node_times(
     if own and node in own:
         life = _phase_type.exponential(own[node])
     else:
-        life = _phase_type.phases(component.reliability, grid, age, True)
+        at_speeds = grid._replace(speeds=speed_range(node, rbd.dependencies))
+        life = _phase_type.phases(component.reliability, at_speeds, age, True)
     if _repair_rate(component.time_to_replace) == math.inf:
         return life, math.inf
     gone = 0.0 if up else float(state.down_for)
@@ -598,8 +678,8 @@ _GROUPS = (
     "beside it."
 )
 _TIED = (
-    " A component that stops or fails for want of others does so in the "
-    "chain, which holds them together."
+    " A component whose life others change (dependencies) is in one chain "
+    "with them."
 )
 _ROUTES = {
     AS_SERIES: "A series structure: the product of each component's "

@@ -65,6 +65,8 @@ HALVINGS = 9
 MOST_TERMS = 4_000_000
 #: And about how many of them are worked out at once.
 AT_ONCE = 1_000_000
+#: Two ages this share of a mean life (or of themselves) apart are one.
+SAME = 1.001e-3
 #: The most rules tried in turn for the best.
 MOST_RULES = 50
 #: Ages a mean life, and past it a doubling or so of the age, at which the
@@ -931,39 +933,57 @@ def _repeating(part, rule, failure, cycle, rate):
 
 
 def best_rule(
-    decide, part, failure: float, cycle: float, rate: float, ages: np.ndarray
+    decide,
+    rule_of,
+    part,
+    failure: float,
+    cycle: float,
+    rate: float,
+    ages: np.ndarray,
 ):
     """The decisions that cost least in the long run (discounted at
     ``rate``, for ever), and how often they were improved.
 
-    ``decide(after)`` gives the ages that replace first over one cycle, the
-    decisions they are of and the rule they make, the best where a part of
-    each of ``ages`` is worth ``after`` at its end. Each rule's own values
-    are what the next is decided by (Howard's policy iteration), until its
-    ages are the last's, to the next of ``ages``, or it costs more."""
+    ``decide(after)`` gives the best decisions over one cycle where a part
+    of each of ``ages`` is worth ``after`` at its end, the ages at which they
+    start to replace, and what a part of each age is then worth at the
+    cycle's start; ``rule_of(decided)`` is the rule they are. Each rule's
+    own values, a mean life on, are what the next is decided by (Howard's
+    policy iteration); one that costs more is decided again from further on
+    (value iteration), until the ages are those of one priced before, to
+    ``SAME`` of a mean life."""
 
     def priced(rule):
         if rule.never():
-            cost, after = run_to_failure(part, failure, rate, ages)
-            return cost, lambda: after
+            return run_to_failure(part, failure, rate, ages)
         charged, equations = _halved(
             _repeating(part, rule, failure, cycle, rate),
             _Equations.for_ever if rate > 0.0 else _Equations.a_unit_of_time,
             NEAR,
         )
-        return charged[0], lambda: equations.by_age(ages)
+        return charged[0], equations
 
-    best, last, least = None, None, math.inf
+    mean = _mean(part, _survival(part))
+    ahead = max(1, math.ceil(mean / cycle))
+    best, limits, least = None, None, math.inf
+    tried: List[np.ndarray] = []
+
+    def one(given, other) -> bool:
+        return np.allclose(given, other, rtol=SAME, atol=SAME * mean)
+
     after = np.zeros(ages.size)
     for improved in range(MOST_RULES):
-        limits, decided, rule = decide(after)
-        cost, value = priced(rule)
-        if cost > least * (1.0 + NEAR):
-            return best, improved
-        now = np.searchsorted(ages, limits)
-        same = last is not None and (np.abs(now - last) <= 1).all()
-        best, last, least = decided, now, min(cost, least)
-        if same:
-            return best, improved
-        after = value()
-    return best, MOST_RULES
+        for _ in range(ahead):
+            decided, found, after = decide(after)
+        if limits is not None and one(found, limits):
+            return decided, improved  # by the best rule's own values
+        if any(one(found, then) for then in tried):
+            break
+        tried.append(found)
+        cost, valued = priced(rule_of(decided))
+        if cost < least:
+            best, limits, least = decided, found, cost
+            if isinstance(valued, _Equations):
+                valued = valued.by_age(ages)
+            after = valued
+    return best, improved

@@ -189,7 +189,8 @@ class RunToFailure(_ResultMapping):
         Failures per unit time in the long run, ``1 / (mean life + mean
         replacement time)``.
     availability : float
-        The long-run share of time the part is working.
+        The long-run share of time the part is working (1 where some parts
+        never fail: sooner or later one of them is in).
     cost_rate : float or None
         The long-run cost a unit of time (the unplanned cost times the
         failure rate); None without an unplanned cost.
@@ -234,7 +235,7 @@ def run_to_failure(part) -> RunToFailure:
         mean,
         ttr,
         1.0 / cycle,
-        mean / cycle,
+        1.0 if math.isinf(mean) and math.isfinite(ttr) else mean / cycle,
         None if cost is None else cost / cycle,
     )
 

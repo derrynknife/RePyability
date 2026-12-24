@@ -28,7 +28,9 @@ Three things say what 0.1% is measured against:
   its unreliability, which has a method of its own.
 - **The parts, for an amount that is a difference.** A net present value or
   a saving can be close to zero while the costs and incomes in it are large:
-  it is right to within 0.1% of those.
+  it is right to within 0.1% of those. A slope is measured for a change in
+  proportion to the input, against itself or a hundredth of the result it is
+  a slope of, whichever is larger.
 - **What is achieved, for a best choice.** The cost of the replacement age
   RePyability picks is within 0.1% of the lowest there is. The age itself can
   differ more where the cost hardly changes with it.

@@ -336,6 +336,7 @@ def _collect(
 
     from ._demands import LifeWithDemands
     from ._dependent_lifetimes import TabulatedLife
+    from ._repair_delay import DelayedRepair
     from .load_sharing_node import LoadSharingModel
     from .non_repairable_rbd import NonRepairableRBD
     from .regression_node import RegressionNode
@@ -353,6 +354,13 @@ def _collect(
         return
     if isinstance(model, NonParametric):
         kinks.append(model.x)  # every failure is at a time in its data
+        return
+    if isinstance(model, DelayedRepair):
+        # It bends where what is fixed of it is over, too.
+        hints.append(quantile_knots(model))
+        starts = np.array([fixed for _, fixed, _ in model._shares])
+        kinks.append(starts)
+        breaks.append(starts)
         return
     if isinstance(model, NonRepairableRBD):
         inner = list(model.reliabilities.values())

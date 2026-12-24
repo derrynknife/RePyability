@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
-from scipy import integrate
+from scipy import integrate, stats
 from surpyval import (
     ExactEventTime,
     Exponential,
@@ -971,3 +971,45 @@ def test_a_window_does_not_wait_for_the_long_run(interval):
     right = [unit.put[1:k].sum() + unit.down(t) for k, t in zip(last, ends)]
     events = rbd.expected_events(ends)
     np.testing.assert_allclose(events.system_failures, right, 1e-9)
+
+
+@pytest.mark.parametrize("sure", [0.3, 0.5])
+def test_failures_from_the_end_of_a_guaranteed_time(sure):
+    # Two in series tested every hour, half an hour apart, the second safe
+    # for a while and then failing so fast that a few in a thousand have by
+    # the next number after it: 0.5 + 0.3 h is rounded, and at 0.5 + 0.5 h
+    # the first is tested.
+    lives = [
+        surv.Gamma.from_params([0.8, 0.75]),
+        surv.Gamma.from_params([0.15, 0.35], gamma=sure),
+    ]
+
+    def failed(i, t):
+        shape, rate, start = ((0.8, 0.75, 0.0), (0.15, 0.35, sure))[i]
+        return stats.gamma.cdf(np.maximum(t - start, 0), shape, scale=1 / rate)
+
+    def down(i, since):
+        """Its chance of being down so long after its test: one test in so
+        many puts in a new unit."""
+        tests = np.arange(1000.0)
+        by = failed(i, tests)
+        rise = failed(i, tests + since) - by
+        return rise.sum() / (1 - by).sum()
+
+    # From a test of the first to that of the second, and on to the next,
+    # it goes from one chance of being up to another.
+    half, whole = [[down(i, t) for i in (0, 1)] for t in (0.5, 1.0)]
+    right = (1 - half[1]) - (1 - half[0]) * (1 - whole[1])
+    right += (1 - half[0]) - (1 - whole[0]) * (1 - half[1])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": hidden(lives[0], 1.0),
+            "b": {
+                "reliability": lives[1],
+                "repairability": "instant",
+                "inspection": {"interval": 1.0, "offset": 0.5},
+            },
+        },
+    )
+    assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-4)

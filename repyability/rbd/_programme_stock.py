@@ -159,7 +159,7 @@ class Search:
         low = {part: self.least(part, at_hand) for part in self.parts}
         last = self.by_price[-1]
         best = self.play(dict(low))
-        tried = [none] if best is none else [none, best]
+        tried = [none, best] if any(low.values()) else [none]
         while best.share < self.target:
             waits = best.waits
             part = max(self.parts, key=lambda p: waits[p] / self.prices[p])
