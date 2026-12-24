@@ -787,10 +787,13 @@ def failures_in_each_month(rng):
     cost = part.failure * fails + part.change * planned
     npv = part.failure * worth + part.change * planned_worth
     ran = np.diff(part.ends, prepend=0.0)
+    # (One less the chance of none is right to 1e-15 or so, and no closer: a
+    # smaller chance's digits are held to by the expected failures.)
+    some = 1 - none
     rows = [
         ("operating", ran, part.clock.total),
         ("expected_failures", fails, None),
-        ("probability", 1 - none, None),
+        ("probability", some, np.maximum(some, 1e-11)),
         ("expected_cost", cost, None),
         ("expected_npv", npv, None),
         ("npv", npv.sum(), None),
