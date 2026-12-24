@@ -16,7 +16,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import surpyval as surv
-from mpmath import mp
 from scipy.integrate import quad
 from scipy.special import ndtr
 
@@ -326,6 +325,7 @@ def test_parts_that_often_fail_soon(shape):
     and what replaces them within the same. The failures in each of 19
     periods before the first round are run to failure's, by its series in
     powers of the time."""
+    mp = pytest.importorskip("mpmath").mp
     ends = np.arange(1, 20) / 19.5
     life = surv.Weibull.from_params([1.0, shape])
     solved = _inspected(life, 0.0, np.array([1.0]), 2.0, 0.3, 0.8)

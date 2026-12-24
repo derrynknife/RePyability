@@ -5125,7 +5125,7 @@ class SparesDemand(_ResultMapping):
     fleet : int
         How many systems use them, each from new.
     method : str
-        ``"exact"``, worked out to about 1e-6 or better, or ``"simulate"``, the
+        ``"exact"``, worked out, or ``"simulate"``, the
         fractions of simulations.
     members : tuple or None
         The components whose spares a part pools (see ``spares_demand``'s
@@ -6019,7 +6019,7 @@ class StressStrengthResult(_ResultMapping):
         ``1 - R``, the chance the stress reaches the strength. Worked out
         from the strength's ``ff`` (or a closed form) rather than as
         ``1 - R``, so that it is not lost to rounding when ``R`` is near
-        1; quadrature is accurate to about 1e-13 absolute.
+        1.
     reliability_index : float
         The normal quantile of ``R`` (the "safety index"): the number of
         standard deviations of a normal margin that would give ``R``. It

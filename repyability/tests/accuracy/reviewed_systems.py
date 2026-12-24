@@ -13,7 +13,6 @@ from collections import defaultdict
 from fractions import Fraction
 from unittest import mock
 
-import mpmath
 import numpy as np
 import scipy.stats as st
 import surpyval as surv
@@ -62,6 +61,7 @@ from repyability.tests.accuracy.diagrams import (
     pairs,
     rows,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.flown import Followed, Set, Stepped
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (

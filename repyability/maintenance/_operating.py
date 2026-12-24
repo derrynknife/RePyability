@@ -882,7 +882,7 @@ def best_switch_time(
         The relative agreement asked of each NPV's grid with its halving,
         by default 1e-4 (looser than ``operating_schedule_value``'s, as
         the search values the schedule some 50 times; the switch time
-        moves little within it). Give 1e-6 for the full precision.
+        moves little within it).
 
     Returns
     -------

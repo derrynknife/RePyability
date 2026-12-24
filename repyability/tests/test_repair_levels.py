@@ -284,6 +284,7 @@ def test_modules_go_with_a_part_thrown_away():
 def test_against_every_choice_and_every_stock(seed):
     """Drawn fleets (``levels_of_repair``): the total and each part's
     alternatives are the least of every choice, each failure followed."""
+    pytest.importorskip("mpmath")  # (accuracy.load() needs it)
     problem = load()["spares_sites.levels_of_repair"]
     for answer in problem.answers(seed):
         np.testing.assert_allclose(answer.given(), answer.right, rtol=1e-9)
@@ -667,6 +668,7 @@ def test_a_base_that_waits_unevenly_over_a_box_of_stocks(changes):
 def test_the_spares_of_a_part_with_modules_are_the_cheapest():
     """Parts whose cheapest stock marginal analysis stops short of, against
     every stock tried (``stock_of_a_part_with_modules``)."""
+    pytest.importorskip("mpmath")  # (accuracy.load() needs it)
     problem = load()["spares_sites.stock_of_a_part_with_modules"]
     for answer in problem.answers():
         assert answer.given() == pytest.approx(answer.right, rel=1e-9)

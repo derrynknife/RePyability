@@ -3,7 +3,6 @@ exponential and linear equations in 150 digits (``chains.States``)."""
 
 import math
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy.linalg import expm
@@ -16,6 +15,7 @@ from repyability.tests.accuracy.chains import (
     floats,
     shares_at,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.shared import on_order_of
 from repyability.tests.accuracy.spares import a_fleet_of, used
 from repyability.tests.accuracy.standard import Answer, drawn
