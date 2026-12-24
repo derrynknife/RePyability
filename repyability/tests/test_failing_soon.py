@@ -75,18 +75,24 @@ def test_units_dead_on_arrival_need_no_finer_grid():
         assert soon_step(often.ff, lasting, 2.0, 1000.0) < 0.1
 
 
-def replaced(life, repair, age):
+def replaced(life, repair, age, takes="instant"):
     """A unit replaced at ``age``, in no time."""
-    kept = {"interval": age, "duration": "instant"}
+    kept = {"interval": age, "duration": takes}
     spec = {"reliability": life, "repairability": repair, "preventive": kept}
     return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
 
 
-def test_it_says_where_it_is_not_followed_closely():
+@pytest.mark.parametrize(
+    "takes",
+    ["instant", surv.ExactEventTime.from_params([0.0])],
+    ids=["instant", "of a length of 0"],
+)
+def test_it_says_where_it_is_not_followed_closely(takes):
     """Sharp wear, just after the second age: 2.17e-7 for 1.50e-7, off a grid
     of a 32nd of the step. It warns there once, and nowhere else."""
     fixed = surv.ExactEventTime.from_params([0.5])
-    rbd = replaced(surv.Weibull.from_params([1000.0, 12.0]), fixed, 1000.0)
+    wears = surv.Weibull.from_params([1000.0, 12.0])
+    rbd = replaced(wears, fixed, 1000.0, takes)
     with pytest.warns(UserWarning, match="may be off by") as said:
         rbd.point_unavailability([500.0, 2001.0, 2500.0])
     assert len(said) == 1
