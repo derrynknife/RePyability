@@ -246,9 +246,10 @@ def _accrued_npv(
     present, precision = _discounted_accrual(
         accrued, ends, rate, tolerance, at
     )
-    # A period with nothing run accrues nothing: exactly 0, not what its
-    # ends' values leave over in rounding.
-    by_period = np.where(np.diff(run(ends), prepend=0.0) > 0.0, present[0], 0)
+    # A period with nothing run, or run while none can fail, accrues nothing:
+    # exactly 0, not what its ends' values leave over in rounding.
+    moved = np.diff(accrued(ends)[0], prepend=0.0) != 0.0
+    by_period = np.where(moved, present[0], 0.0)
     total = float(by_period.sum())
     precision += _worth_error(
         discount, float(seconds[-1]), cost_error, cost_error
