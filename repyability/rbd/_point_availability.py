@@ -140,7 +140,16 @@ import math
 import weakref
 from fractions import Fraction
 from functools import cached_property, partial
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -4470,13 +4479,64 @@ class Own(NamedTuple):
         return self.after + np.append(start[dead], within)
 
 
+class Lasting:
+    """The repairs of failures before a block time that go on past it, where
+    the interval before had a finer grid than this one: the probability of one
+    (``values``) at the finer points ``at`` from the block time on, linear
+    between them. It has the functions of ``Own``, but of repairs alone: they
+    end, and nothing fails. ``still`` is the probability, at the same points,
+    of being down in any way that is to end so."""
+
+    def __init__(self, at: np.ndarray, values: np.ndarray, still: np.ndarray):
+        self.at, self.values, self.still = at, values, still
+        cells = 0.5 * np.diff(at) * (values[1:] + values[:-1])
+        self.held = np.append(0.0, np.cumsum(cells))
+
+    def first(self) -> "First":
+        """The down time that is left of those that are ``still`` down."""
+        lasts = self.still / self.still[0]
+        levels = np.append(
+            np.linspace(0.95, 0.05, 19), 10.0 ** -np.arange(2, 13)
+        )
+        return First(
+            down_sf=lambda s: np.interp(s, self.at, lasts, right=0.0),
+            down_splits=np.interp(-levels, -lasts, self.at),
+            maintenance=True,
+        )
+
+    def failed(self, s: np.ndarray) -> np.ndarray:
+        """The probability of being in one of them at each ``s``."""
+        return np.interp(s, self.at, self.values, right=0.0)
+
+    def failures(self, s: np.ndarray) -> np.ndarray:
+        """No failures."""
+        return np.zeros(len(s))
+
+    def time(self, s: np.ndarray) -> np.ndarray:
+        """The expected time in one of them by each ``s``."""
+        return np.interp(s, self.at, self.held)
+
+    def rate(self, s: np.ndarray, scale: float) -> np.ndarray:
+        """The rate at which ``failed`` changes at each ``s``."""
+        slopes = np.append(np.diff(self.values) / np.diff(self.at), 0.0)
+        return slopes[np.searchsorted(self.at, s, side="right") - 1]
+
+    def breaks(self, stop: float) -> np.ndarray:
+        """No times but those at which the repairs under way end anyway
+        (``Bends.breaks``)."""
+        return np.empty(0)
+
+    may_jump = breaks
+
+
 class Bends:
     """How a unit's values over a block interval go between the points of its
     grid: as those of the units put into service at an exact time go (each of
-    ``own``, see ``Own``), whose failures and repairs start there, and as the
-    repairs under way at the interval's start end (each taking the time
-    ``left`` is of), which no later ones make up for: units replaced then, all
-    at once, fail at the rate they did no more.
+    ``own``, see ``Own``), whose failures and repairs start there; as those
+    carried from an interval of a finer grid end (``Lasting``, among ``own``
+    too); and as the repairs under way at the interval's start end (each
+    taking the time ``left`` is of), which no later ones make up for: units
+    replaced then, all at once, fail at the rate they did no more.
 
     Each function gives a row for each of ``own`` and two for those repairs,
     for failures at a rate of 1 until the start and for a rate that rose to
@@ -4484,7 +4544,7 @@ class Bends:
     by its own (see ``BlockAvailability.weights``), and what is left of them on
     its grid, which bends no more than the grid can follow."""
 
-    def __init__(self, own: Tuple[Own, ...], left: Remaining):
+    def __init__(self, own: Tuple[Union[Own, Lasting], ...], left: Remaining):
         self.own = own
         self.left = left
 
