@@ -2007,6 +2007,15 @@ release between minors that only adds (0.19.1).
   life of steep infant mortality settle too: a gamma life of shape 0.111 and
   mean 1,000 h, 400 h old and so overdue for its replacement at 333 h, expects
   1.766 between 700 h and 1,000 h from now, which was 1.730.
+- **Lives that end just as a window does** (`counts_by_window`,
+  `cost_by_window`, `cost_distribution`, `failures_by_period`). What falls on
+  a window's end is in the next one for a part's own counts too: a part that
+  lasts 54.5 hours every time fails twice in 163.5 hours and four times in the
+  218 after them, whether run to failure, replaced at an age of 54.5 or on
+  fixed times that far apart. It was given 2.79 and 5.04 failures, 2.79 and
+  4.38, and 3 and 4. And a window that ends a moment after a planned
+  replacement has it: one of 8,760.000001 hours, with a replacement every
+  8,760, had none.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
@@ -2186,7 +2195,17 @@ release between minors that only adds (0.19.1).
   a small one as close as a large one. For swaps far shorter than the time
   between them the chances were wrong outright: of a part swapped every 7 hours
   of running, in 3 minutes on average, the chance that just 212 are used in
-  1,500 hours was given as 0.593, for 0.989.
+  1,500 hours was given as 0.593, for 0.989. Where the times cannot be told
+  finely enough for chances within 0.1%, a warning names the component.
+- `spares_demand` and `spares_stock` leave out a failure that falls just as the
+  time counted to ends, as the simulation does: a unit that lasts 1,000 hours
+  every time (`ExactEventTime`) uses 6 spares in 7,000. The seventh was counted
+  half the time.
+- `spares_front` and `spares_allocation` warn where a part's units are replaced
+  or tested on the same dates in every system. They take a base's demands as
+  coming one at a time, which holds too little for a date: of four pumps swapped
+  every 1,000 hours, a spare taking 500, two held leave 1.0 owed on average,
+  not the 0.54 they give.
 - **Units far older than their kind get to be.** What is left of a unit at an
   age was worked out over its chance of getting there, which a float cannot
   tell once the unit has spent some 710 of its cumulative hazard: the values
