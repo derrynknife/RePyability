@@ -235,7 +235,8 @@ def _point(
     times = nonnegative_times(x)
     working_nodes, broken_nodes = rbd._held_nodes(working_nodes, broken_nodes)
     horizon = float(times.max()) if times.size else 0.0
-    horizon *= 1.0 + ahead
+    # (A date a rounding after the last of them is at it: ``at_instants``.)
+    horizon = just_after(horizon * (1.0 + ahead))
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, curves, _ = _system_at(
         rbd, horizon, working_nodes, broken_nodes, method, states, value
