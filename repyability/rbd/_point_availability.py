@@ -407,13 +407,16 @@ def soon_step(
     but no finer grid does from each age on: there the grid puts the units
     that failed twice within a step at its points, and so some of them, their
     failures, repairs and replacements, before the age. So few are to fail
-    twice within a step; and, where a repair is over within a few, few once."""
+    twice within a step; and, where a repair is over within a few, few once.
+    (Of the live ones: those dead on arrival are followed by themselves, see
+    ``_dead_on_arrival``.)"""
+    dead = float(np.asarray(cdf(np.zeros(1)))[0])
     finest = max(step / _SOON_MOST, end / _SOON_POINTS)
     while step > finest:
-        soon = float(np.asarray(cdf(np.array([step])))[0])
+        soon = float(np.asarray(cdf(np.array([step])))[0]) - dead
         width = repair.width if repair.fixed is None else repair.fixed
         short = 0.0 < width < _SOON_REPAIR * step
-        if not soon > (_SOON if short else _SOON_TWICE):
+        if not soon > (_SOON if short else _SOON_TWICE) * (1.0 - dead):
             break
         step = 0.5 * step
     return step
