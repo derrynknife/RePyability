@@ -459,9 +459,11 @@ def dead_apart(model) -> Tuple[Any, float]:
     dead, ever, given = float(model.f0), float(model.lfp_p), {}
     if ever < 1.0:
         given["lfp_p"] = (ever - dead) / (1.0 - dead)
-    # (A hazard ratio is kept, and is of the share that is dead too.)
     live = model.with_params(model.params, f0=0.0, **given)
-    return live, float(np.ravel(model.ff(np.zeros(1)))[0])
+    ratio = hazard_ratio(model)
+    # (A hazard ratio is of the share that is dead too. Those of a life that
+    # would end before 0 are not in it: they are among ``live``'s.)
+    return live, dead if ratio == 1.0 else 1.0 - (1.0 - dead) ** ratio
 
 
 def from_age(
