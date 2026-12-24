@@ -248,8 +248,14 @@ with_standby(580).mean_availability()             # -> 0.9996
 ```
 
 The exact block-replacement values need a surpyval parametric lifetime with a
-density (no units dead on arrival), and repairs that always end; otherwise
-they raise `NotImplementedError`, and the simulation still applies.
+density, and repairs that always end; otherwise they raise
+`NotImplementedError`, and the simulation still applies. Units that may be
+dead on arrival (a life with `f0`, or one that could end before 0) are worked
+out where a repair takes no time, however long a replacement takes; where a
+repair takes time they are refused, and `availability` simulates them. That
+holds on condition and at given times ([below](#replacement-at-given-times))
+too: each unit put in comes after `f0 / (1 - f0)` dead ones on average, each a
+failure and a repair of its own.
 
 The simulation prices both policies. A replacement's cost is in
 `by_category["preventive"]` (the expected cost, exact here, as the cost's

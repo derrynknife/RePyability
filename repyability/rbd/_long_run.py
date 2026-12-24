@@ -886,8 +886,9 @@ def _block_profile(
 ):
     """A component replaced on a calendar: its long-run ``availability`` at
     each of ``times``, or its ``unavailability``, as itself, its probability
-    of being in a repair (``failed``) or its ``failure_rate`` (at the times
-    of ``_calendar_grid``, three to a cell)."""
+    of being in a repair (``failed``) or its ``failure_rate``, but for the
+    failures at exact times (at the times of ``_calendar_grid``, three to a
+    cell)."""
     curve = _settled_curve(rbd, node)
     # On a shutdown's calendar, its interval starts at the shut's offset.
     times = times - rbd._preventive[node].offset
@@ -909,7 +910,7 @@ def _block_profile(
     cells = phase.reshape(-1, 3)
     half = (cells[:, 2:] - cells[:, :1]) / (points[2] - points[0])
     at = cells[:, 1:2] + half * ends
-    counts = curve.events(at.ravel())["failures"].reshape(at.shape)
+    counts = curve.gradual_failures(at.ravel()).reshape(at.shape)
     return (counts @ slopes.T / half).ravel()
 
 
@@ -918,8 +919,8 @@ class _OnCalendar:
     with the other nodes' (see ``_exact_terms``): its probabilities of
     being up and down at each time on its calendar, and its events there: a
     replacement at a block time that takes time, a test that takes time,
-    and a unit put in dead on arrival, by a test in no time or at a fixed
-    time after one."""
+    and a unit put in dead on arrival, by a replacement or a test in no time
+    or at a fixed time after one."""
 
     settle, period = 0.0, None
 
@@ -934,22 +935,25 @@ class _OnCalendar:
 
     def atoms(self, stop: float) -> Atoms:
         rbd, node = self.rbd, self.node
-        planned, arriving = np.zeros(1), [(0.0, 0.0)]
+        if node in _block_nodes(rbd):
+            replaced = rbd._preventive[node]
+            own = _settled_curve(rbd, node).atoms(replaced.interval)
+            happens = (own.planned > 0.0) | (own.arriving > 0.0)
+            begins = _each(replaced.offset, replaced.interval, stop)
+            times = np.add.outer(begins, own.times[happens]).ravel()
+            each = (np.tile(of[happens], len(begins)) for of in own[1:])
+            return Atoms(times, *each)
         schedule: Any = rbd._inspection.get(node)
         if schedule is None:
-            schedule = rbd._preventive.get(node)
-            if node not in _block_nodes(rbd) or schedule.duration is None:
-                return Atoms.none()
-            cycle = _block_cycle(rbd, node)
-            planned = np.array([cycle.down_after - cycle.down_before])
-        else:
-            unit = _requirements._tested_unit(rbd, node)
-            life = _requirements._tested_life(rbd, node)
-            if unit is not None:
-                arriving = unit.long_run.arrivals()
-                planned = unit.long_run.stopped
-            elif life is not None:
-                arriving = [(0.0, life.arriving)]
+            return Atoms.none()
+        planned, arriving = np.zeros(1), [(0.0, 0.0)]
+        unit = _requirements._tested_unit(rbd, node)
+        life = _requirements._tested_life(rbd, node)
+        if unit is not None:
+            arriving = unit.long_run.arrivals()
+            planned = unit.long_run.stopped
+        elif life is not None:
+            arriving = [(0.0, life.arriving)]
         parts = [Atoms.none()]
         if planned.any():
             times = _each(schedule.offset, schedule.interval, stop)

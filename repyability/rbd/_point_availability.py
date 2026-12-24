@@ -147,6 +147,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     NamedTuple,
     Optional,
@@ -4673,7 +4674,8 @@ class BlockCurve:
     read as it is (``Bends``); and exactly where it began at a time known: its
     replacements, and what it was in at the start. Its expected failures are
     read as its repairs are, so that they, the probability of being down and
-    its integral go together."""
+    its integral go together; those of units dead on arrival, which are put
+    in together with the others, are counted by these (``_dead``)."""
 
     def __init__(self, result):
         self.interval = float(result.interval)
@@ -4690,6 +4692,7 @@ class BlockCurve:
             if one.time.fixed is not None
         )
         self.inspected = result.inspected
+        self.odds = result.odds
         self.bends = result.bends
         self.weights = result.weights
         #: Its probability of being in a repair and its expected failures at
@@ -4716,47 +4719,101 @@ class BlockCurve:
         inside = np.minimum(k, rows).astype(int)
         return running[inside] + np.maximum(k - rows, 0.0) * values[-1]
 
-    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
-        """The unit's expected events before each time ``x`` (see
-        ``GridCurve.events``): its failures, interval by interval, and its
-        replacements at the block times, which take it down if they take
-        time (have a time model); replaced on condition, its inspections,
-        one at each block time it is up at."""
-        x = np.asarray(x, dtype=float)
+    def _blocks_before(self, x: np.ndarray) -> np.ndarray:
+        """How many block times, 0 among them, are before each ``x``."""
+        due = multiples_before(x, self.interval)
+        return np.where(x > 0.0, due + 1.0, 0.0)
+
+    def _followed(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The expected failures, before each time ``x``, of the units that
+        work as they are put in, interval by interval, and the replacements
+        at the block times: the k-th with probability ``replaced[k]`` (none
+        at 0 from new)."""
         k, s = self._place(x)
         failures = self._whole(self.failures[:, -1], k) + self._read(
             k, s, self._counted, self.bends.failures, rising=True
         )
-        # The replacements at the block times before x: the k-th is
-        # replaced with probability ``replaced[k]`` (none at 0 from new).
-        due = multiples_before(x, self.interval)
-        before = np.where(x > 0.0, due + 1.0, 0.0)
-        preventive = self._whole(self.replaced, before)
+        return failures, self._whole(self.replaced, self._blocks_before(x))
+
+    def _put_in(self, x: np.ndarray) -> np.ndarray:
+        """The expected units put into service before each time ``x`` that
+        work as they are: one for each failure of one and each replacement,
+        and one if it was down as its first block time was taken, but that
+        which it waits for."""
+        up = self.replaced if self.inspected is None else self.inspected
+        waits = self.down_at(np.nextafter(x, 0.0))
+        put_in = 1.0 - up[0] - waits + sum(self._followed(x))
+        return np.where(x > 0.0, put_in, 0.0)
+
+    def _dead(self, x: np.ndarray) -> np.ndarray:
+        """The expected failures of units dead on arrival before each time
+        ``x``: of those put in from each time after the start, the ``odds``
+        for each that works."""
+        out, last = np.zeros(len(x)), 0.0
+        for at, odds in self.odds:
+            if odds != last:
+                put_in = self._put_in(x) - self._put_in(np.array([at]))
+                out = out + (odds - last) * np.where(x > at, put_in, 0.0)
+            last = odds
+        return out
+
+    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+        """The unit's expected events before each time ``x`` (see
+        ``GridCurve.events``): its failures, and its replacements at the
+        block times, which take it down if they take time (have a time
+        model); replaced on condition, its inspections, one at each block
+        time it is up at."""
+        x = np.asarray(x, dtype=float)
+        failures, preventive = self._followed(x)
         planned = preventive if self.replace.model is not None else None
         inspections = None
         if self.inspected is not None:
-            inspections = self._whole(self.inspected, before)
+            inspections = self._whole(self.inspected, self._blocks_before(x))
         return _events(
-            failures, planned, preventive=preventive, inspections=inspections
+            failures + self._dead(x),
+            planned,
+            preventive=preventive,
+            inspections=inspections,
         )
 
+    def gradual_failures(self, x: np.ndarray) -> np.ndarray:
+        """In the long run, its expected failures before each time ``x`` but
+        for those at exact times (see ``atoms``): of units dead on arrival
+        that a replacement puts in after no time, or a time that is known."""
+        failures, preventive = self._followed(x)
+        put_in = failures
+        if self.replace.fixed is None:
+            at_once = float(self.replace.cdf(np.zeros(1))[0])
+            put_in = self._put_in(x) - at_once * preventive
+        return failures + self.odds[0][1] * put_in
+
     def atoms(self, stop: float) -> Atoms:
-        """The replacements at the block times before ``stop`` (see
-        ``Atoms``)."""
-        if stop <= 0.0:
-            return Atoms.none()
-        count = int(multiples_before(np.array([stop]), self.interval)[0])
-        k = np.arange(count + 1)
+        """The replacements at the block times before ``stop``, and the units
+        dead on arrival of those put in at an exact time before it (see
+        ``Atoms``): as a replacement ends that takes no time, or a time that
+        is known, or as what the unit was in at the start does."""
+        k = np.arange(int(self._blocks_before(np.array([stop]))[0]))
         weights = self.replaced[np.minimum(k, len(self.replaced) - 1)]
-        times = k[weights > 0.0] * self.interval
-        weights = weights[weights > 0.0]
-        none = np.zeros(len(times))
-        if self.replace.model is None:
-            planned = drop = none
+        times, zero = k * self.interval, np.zeros(len(k))
+        takes, at_once = self.replace, float(self.replace.cdf(np.zeros(1))[0])
+        planned = zero if takes.model is None else weights
+        drop = planned * (1.0 - at_once)
+        replaced = np.array([times, zero, planned, weights, drop, zero])
+        rows = [replaced[:, weights > 0.0]]
+        if takes.fixed is not None:
+            times = times + takes.fixed
         else:
-            planned = weights
-            drop = weights * (1.0 - float(self.replace.cdf(np.zeros(1))[0]))
-        return Atoms(times, none, planned, weights, drop, none)
+            weights = weights * at_once
+        known = [one for one in self.begun if one.time.fixed is not None]
+        back = [one.time.fixed - one.since for one in known]
+        times = np.concatenate([times, np.array(back, dtype=float)])
+        live = np.concatenate([weights, [one.chance for one in known]])
+        since, odds = np.transpose(self.odds)
+        zero = np.zeros(len(times))
+        dead = live * odds[np.searchsorted(since, times, side="right") - 1]
+        put_in = np.array([times, zero, zero, zero, zero, dead])
+        rows.append(put_in[:, (dead > 0.0) & (times < stop)])
+        return Atoms(*np.concatenate(rows, axis=1))
 
     def _place(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The interval each time falls in (``k``), and the time since its
@@ -5848,19 +5905,25 @@ class PlanCurve:
             for key in totals[0]
         }
 
-    def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
-        """``value(stretch, s, k)`` for the times ``x`` in each stretch,
-        ``s`` after its start (short of its end, where the next begins)."""
-        x = np.asarray(x, dtype=float)
-        out = np.empty(x.shape)
+    def _within(self, x: np.ndarray) -> Iterator[Tuple[int, Any, np.ndarray]]:
+        """Each stretch, by its place, that some of the times ``x`` fall in:
+        which of them do, and how long after its start they are."""
         last = len(self.stretches) - 1
         k = np.clip(np.searchsorted(self.starts, x, side="right") - 1, 0, last)
         for index in np.unique(k):
             inside, stretch = k == index, self.stretches[index]
             ends = [stretch.replace.fixed or 0.0, *stretch.ends]
             s = since_start(x[inside], self.starts[index], sorted(ends))
-            s = np.clip(s, 0.0, np.nextafter(self.lengths[index], 0.0))
-            out[inside] = value(stretch, s, index)
+            yield index, inside, np.clip(s, 0.0, self.lengths[index])
+
+    def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
+        """``value(stretch, s, k)`` for the times ``x`` in each stretch,
+        ``s`` after its start (short of its end, where the next begins)."""
+        x = np.asarray(x, dtype=float)
+        out = np.empty(x.shape)
+        for index, inside, s in self._within(x):
+            s = np.minimum(s, np.nextafter(self.lengths[index], 0.0))
+            out[inside] = value(self.stretches[index], s, index)
         return out
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -5885,17 +5948,11 @@ class PlanCurve:
         its own stretch's up to it (the replacement at a time of the plan
         is its stretch's first event, counted after that time)."""
         x = np.minimum(np.asarray(x, dtype=float), self.end)
-        last = len(self.stretches) - 1
-        k = np.clip(np.searchsorted(self.starts, x, side="right") - 1, 0, last)
-        out = {key: before[k] for key, before in self._before.items()}
-        for index in np.unique(k):
-            inside = k == index
-            s = np.clip(
-                x[inside] - self.starts[index], 0.0, self.lengths[index]
-            )
+        out = {key: np.empty(x.shape) for key in self._before}
+        for index, inside, s in self._within(x):
             own = self.stretches[index].events(s)
-            for key in out:
-                out[key][inside] += own[key]
+            for key, before in self._before.items():
+                out[key][inside] = before[index] + own[key]
         return out
 
     def atoms(self, stop: float) -> Atoms:
@@ -6191,9 +6248,15 @@ class StartedBlockCurve:
     def _here(self, own: np.ndarray) -> np.ndarray:
         """When ``own``, times at which something happens to the tail, are on
         this curve's clock."""
+        times = self.shift + own
         if isinstance(self.tail, BlockCurve):
-            return _nearest_block(own, self.length, self.tail.interval)[1]
-        return self.shift + own
+            # Those of its block times, and those a known time after them.
+            for after in (self.tail.replace.fixed or 0.0, 0.0):
+                block, here = _nearest_block(
+                    own - after, self.length, self.tail.interval
+                )
+                times = np.where(block + after == own, here + after, times)
+        return times
 
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its

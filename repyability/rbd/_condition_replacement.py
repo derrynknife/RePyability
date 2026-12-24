@@ -66,7 +66,6 @@ from ._block_replacement import (
     BlockAvailability,
     BlockCycle,
     BlockHead,
-    _check_life,
     _Down,
     _failing,
     _Grid,
@@ -81,6 +80,7 @@ from ._block_replacement import (
     _stretches,
     _unchanged,
     _values,
+    live_units,
 )
 from ._common import _cdf_from, _constant_rate, _old_enough
 from ._model_utils import from_age, model_mean, never_fails
@@ -377,7 +377,6 @@ def _inspect(ages: _Ages, lo_up: int, by_age: np.ndarray, exact: np.ndarray):
 
 def _followed(
     stretches,
-    life,
     node=None,
     head: Optional[BlockHead] = None,
     cycle: bool = False,
@@ -474,8 +473,9 @@ def _followed(
 
 def _on_period(life, repair, duration, interval, threshold, node, older_than):
     """The ``_Stretch`` of a unit inspected every ``interval``."""
+    life, dead = live_units(life, repair, node, interval)
     longest = _longest_step(life, interval, threshold, older_than)
-    g = _Grid(life, repair, duration, interval, node, longest=longest)
+    g = _Grid(life, repair, duration, interval, node, dead, longest=longest)
     ages = _Ages(life, g.h, g.interval, threshold, older_than)
     ages.cover(g.steps)
     return _Stretch(g, ages)
@@ -523,14 +523,14 @@ def condition_cycle(
     g, ages = stretch.grid, stretch.ages
     if ages.last_replaced() >= 0.0:
         return _over_a_cycle(
-            _followed(repeat(stretch), life, node, cycle=True),
+            _followed(repeat(stretch), node, cycle=True),
             lambda now, last: now.repeats(last, ages),
             f"Component {node!r}: replaced on condition, it is so rarely "
             "replaced, for its failures and repairs (never, if some of its "
             "units neither fail nor are replaced),",
         )
     # Then a plain alternating renewal process of lives and repairs.
-    length = float(model_mean(life)) + g.fix.mean()
+    length = float(model_mean(g.life)) + g.fix.mean()
     if not (0.0 < length < math.inf):
         raise NotImplementedError(
             f"Component {node!r} is never replaced on condition, and its "
@@ -587,7 +587,7 @@ def condition_availability(
         life, repair, duration, interval, threshold, node, older_than
     )
     return _over_time(
-        _followed(repeat(stretch), life, node, head),
+        _followed(repeat(stretch), node, head),
         lambda now, last: now.repeats(last, stretch.ages),
         horizon,
         stretch.grid,
@@ -642,7 +642,7 @@ def condition_plan_availability(
     """
     from ._curves import _new_unit_curve
 
-    _check_life(life, node, max(lengths))
+    life, dead = live_units(life, repair, node, max(lengths))
     # A new unit's curve, over the longest stretch.
     new = _new_unit_curve(life, repair, max(lengths), node)
     # The time each stretch's starting inspection looks ahead to: none at the
@@ -673,6 +673,7 @@ def condition_plan_availability(
                 duration,
                 length,
                 node,
+                dead,
                 steps=steps,
                 new=new,
                 longest=longest,
@@ -681,4 +682,4 @@ def condition_plan_availability(
             ages.cover(g.steps)
             made[key] = _Stretch(g, ages)
         stretches.append(made[key])
-    return _stretches(_followed(stretches, life, node, head), head)
+    return _stretches(_followed(stretches, node, head), head)
