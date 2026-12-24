@@ -72,6 +72,15 @@ def as_ours(given, own, least: float):
     return np.hypot(np.clip(given, own / 1.5, 1.5 * own), least)
 
 
+def in_range(draw, rng):
+    """What ``draw`` makes of ``rng``, drawn again until its planned work is
+    as far ``apart``, in mean lives, as the standard's range has it."""
+    while True:
+        found = draw(rng)
+        if all(0.01 <= apart <= 10 for apart in found.apart):
+            return found
+
+
 class OnACalendar:
     """A unit's plan on a plant's calendar, as a user gives it, and the same
     unit ``kept`` there: on the plant's shifts or at all times, mended as it
@@ -143,6 +152,11 @@ class OnACalendar:
         replaced = (1, off) if tasks and not tested else None
         unit = Unit(life, repair, replaced, tested=tested, age=age)
         self.kept = Kept(unit, running, done, step)
+        #: The time it runs between two tasks, on average, in mean lives.
+        self.apart = []
+        if done.size > 1:
+            ran = running[done[0] : done[-1]].sum() * step
+            self.apart = [ran / (done.size - 1) / mean]
         # The dearest thing there is: a long repair, once a test finds it.
         down = 3 * repair.mean if repair else 0.0
         if self.kind == "tested":
@@ -212,7 +226,7 @@ def a_unit_s_plan_by_month(rng):
     """What fails, is mended, replaced and tested in each month (or week, or
     quarter), how long the unit is down, and what that costs then and is
     worth today, on a plant that stands at times."""
-    unit = OnACalendar(rng)
+    unit = in_range(OnACalendar, rng)
     discount, rises, net = of_money(rng)
     rate = float(np.log1p(net)) / (YEAR * DAY)
     prices, kept, ends = unit.prices, unit.kept, unit.ends
@@ -1143,17 +1157,18 @@ def spread(kept: Kept, ends, count: str) -> np.ndarray:
     mean = kept.by_period(ends).get(count)
     if mean is None:  # (It never is any.)
         return np.zeros(ends.size)
-    if count == "planned downtime":
-        count = "downtime"  # (no less than what is planned of it)
-    varies = kept.squares(ends, count) - kept.by_period(ends)[count] ** 2
+    squares, one = kept.squares(ends, count), 1.0
+    varies = squares - mean**2
     if count in ("failures", "corrective") and kept.unit.life.at_once:
         # (How many dead ones come first varies, where that takes them as
         # their average: some runs of our own.)
         runs = kept.played(np.random.default_rng(1), PLAYED)
         seen = runs.paid(ends, {"corrective": 1.0}, np.ones_like)
         varies = np.maximum(varies, np.var(seen, axis=1))
-    least = 1 / RUNS if "downtime" not in count else 0.0
-    return np.sqrt(np.maximum(varies, 0.0) / RUNS + least**2)
+    if "downtime" in count:
+        # (As long down as a run that is down at all comes to.)
+        one = squares / np.maximum(mean, 1e-300)
+    return np.sqrt(np.maximum(varies, 0.0) / RUNS + (one / RUNS) ** 2)
 
 
 def as_data(options: dict) -> dict:

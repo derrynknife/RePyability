@@ -138,7 +138,11 @@ class Kept:
         """The mean square of a ``count`` in each period. A second set of
         states takes in, at each thing counted, all who are there; what it
         then counts is every pair of them."""
-        down = count == "downtime"
+        # (A time is counted for as long as the unit is in one of its states.)
+        lasts = {
+            "downtime": lambda state: state[0] != "up",
+            "planned downtime": is_planned,
+        }.get(count, lambda state: False)
 
         def marked(rule, moves=True):
             def both(state):
@@ -148,14 +152,14 @@ class Kept:
                     yield size, (after, met), {"pairs": many * met}
                     if many and not met:
                         yield size * many, (after, 1), {}
-                if moves and down and now[0] != "up" and not met:
+                if moves and lasts(now) and not met:
                     yield 1.0, (now, 1), {}
 
             return both
 
         def gains(state):
             now, met = state
-            return {"pairs": float(down and now[0] != "up" and met)}
+            return {"pairs": float(lasts(now) and met)}
 
         once = self.chain()
         start = {(s, 0): once.start[i] for i, s in enumerate(once.states)}
@@ -169,7 +173,9 @@ class Kept:
             chain.rates[i, i] += chain.rates[i, : second.size][second].sum()
         ages = [now[0] == "up" for now, _ in chain.states]
         pairs = self._followed(chain, ages, ends, 0.0, second)["pairs"]
-        return 2 * pairs + (0.0 if down else self.by_period(ends)[count])
+        # (An event is a pair with itself; a moment is no time.)
+        alone = 0.0 if "downtime" in count else self.by_period(ends)[count]
+        return 2 * pairs + alone
 
     def played(self, rng, runs: int) -> "Played":
         """So many runs of it, played one event at a time by chance: what a
@@ -184,7 +190,10 @@ class Kept:
             return 0.0 if time is None else lasted(rng, time) / self.step
 
         def fails(t: float, left: float) -> float:
-            """When one has run for ``left`` more, from ``t`` on."""
+            """When one has run for ``left`` more, from ``t`` on: at once
+            for one dead on arrival, though the plant stands."""
+            if not left:
+                return t
             total = np.interp(t, quarters, ran) + left
             if total > ran[-1]:
                 return math.inf

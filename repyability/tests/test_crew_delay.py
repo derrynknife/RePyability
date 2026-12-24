@@ -518,7 +518,7 @@ def test_it_is_saved_and_loaded(delay):
     assert a.system_uptime == b.system_uptime
     # A release before the delay reads the crews as a number, and refuses
     # these rather than leave their delay out.
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="repair_crews"):
         _event_loop._validate_crews(saved["repair_crews"])
     assert pair(None).to_dict()["repair_crews"] == 1
 

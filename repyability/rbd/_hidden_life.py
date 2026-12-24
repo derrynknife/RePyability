@@ -109,18 +109,19 @@ def _too_long(what: str) -> NotImplementedError:
     )
 
 
-def check(life, node) -> None:
+def check(life, node, window: bool = False) -> None:
     """Raise for a life whose values under tests never settle: one that is
     a fixed time, which the same test finds failed every time, and one that
     some of the units have no end to, as one of those is sooner or later in
-    service for good. Cheap: nothing is worked out."""
+    service for good (over a ``window`` they need not settle). Cheap:
+    nothing is worked out."""
     never = never_fails(life)
     if distribution_name(life) == "ExactEventTime":
         why = (
             "its life is a fixed time: the same test finds it failed every "
             "time"
         )
-    elif never > 0.0:
+    elif never > 0.0 and not window:
         why = (
             f"a share of its units ({never:g}) never fails: sooner or later "
             "one of those is in service, for good"
