@@ -6277,15 +6277,18 @@ class StartedBlockCurve:
         self.shift = 0.0 if isinstance(tail, PlanCurve) else self.length
         self.settle = self.shift + tail.settle
         self.period = tail.period
+        #: How far the tail's jumps are known, and those (``_own_jumps``).
+        self._jumps = -1.0, np.empty(0)
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long after the tail's start each time ``x`` is: before, at or
         after each time at which its units go down together (its block
         times), or are back if what began then takes a time that is known,
-        as ``x`` is before, at or after that time here, as ``atoms`` gives it
-        (the difference, rounded, may not be)."""
+        or at which it may jump, as ``x`` is before, at or after that time
+        here, as ``atoms`` and ``may_jump`` give it (the difference, rounded,
+        may not be)."""
         if not isinstance(self.tail, BlockCurve):
-            return np.asarray(x - self.shift, dtype=float)
+            return since_start(x, self.shift, self._own_jumps(x))
         since = since_start(x, self.shift, self.tail.ends)
         blocks, takes = (self.length, self.tail.interval), self.tail.replace
         if takes.fixed:
@@ -6294,6 +6297,19 @@ class StartedBlockCurve:
             since = _beside(since, own, x, at)
         own, at = _nearest_block(since, *blocks)
         return _beside(since, own, x, at)
+
+    def _own_jumps(self, x: np.ndarray) -> np.ndarray:
+        """When the tail may jump, by the last of the times ``x``, on its own
+        clock and in order (none are needed where the two are one)."""
+        last = float(np.max(x, initial=0.0)) - self.shift
+        if not self.shift or last < 0.0:
+            return np.empty(0)
+        to, times = self._jumps
+        if last > to:
+            to = just_after(just_after(last))
+            times = np.unique(curve_jumps(self.tail, 0.0, to))
+            self._jumps = to, times
+        return times
 
     def _here(self, own: np.ndarray) -> np.ndarray:
         """When ``own``, times at which something happens to the tail, are on

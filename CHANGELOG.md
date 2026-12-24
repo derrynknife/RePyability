@@ -1006,7 +1006,10 @@ release between minors that only adds (0.19.1).
   54.5 h at 100 a time cost 900 over ten intervals in hours and 1,000 in years
   (0.22). A log's event at a period's end is likewise in the next period, and
   a value over time asked for a rounding before a date is the one just after
-  it, a diagram's as a repaired fault tree's or network's.
+  it, a diagram's as a repaired fault tree's or network's, and a unit's after
+  an upgrade: one tested every 0.7 h and upgraded at the third test was down
+  with a chance of 0.23 at its twelfth, 8.4 h, where the test has just renewed
+  it.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
   drawn faster: under additive hazards about 0.01 s a life where it was 0.1

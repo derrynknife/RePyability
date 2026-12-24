@@ -706,6 +706,39 @@ def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
 
 
 @pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_tested_unit_is_up_at_its_tests_after_an_upgrade(kept, every):
+    # The upgrade starts a clock of its own, on which a test is as long after
+    # it as the difference says, but for rounding: 6.3 h and 8.4 - 2.1 h are
+    # two times, and the unit is down at the first of them alone.
+    life = surv.Weibull.from_params([6.0 * every, 3.0])
+    better = surv.Weibull.from_params([3.0 * every, 2.0])
+    upgrade = {"at": 3 * every, "reliability": better}
+    if kept:
+        upgrade["replace_in_service"] = False
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": life,
+                "repairability": "instant",
+                "inspection": {"interval": every},
+                "upgrade": upgrade,
+            }
+        },
+    )
+    dates = every * np.arange(1.0, 25.0)
+    np.testing.assert_allclose(
+        rbd.point_unavailability(dates), 0.0, atol=1e-12
+    )
+    before = dates * (1.0 - 2.0**-40)
+    assert rbd.point_unavailability(before).min() > 1e-3
+    # A test's failures are those found by it, not the next one's.
+    found = rbd.expected_failures(dates)
+    np.testing.assert_allclose(found, rbd.expected_failures(before), rtol=1e-9)
+
+
+@pytest.mark.parametrize("every", EVERY)
 @pytest.mark.parametrize("state", ["new", "since the last", "long run"])
 def test_a_group_that_is_tested_changes_at_its_tests(state, every):
     # Two redundant units with a common cause, on the diagram's calendar,
