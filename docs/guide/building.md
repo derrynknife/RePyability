@@ -47,7 +47,7 @@ A node model is anything that exposes `sf(t)` and `ff(t)`:
 | A surpyval parametric distribution (`Weibull`, `Exponential`, `LogNormal`, …) | An ordinary component with a fitted lifetime. |
 | A surpyval `MixtureModel` | A population of failure modes (infant mortality and wear-out). |
 | A surpyval Bayesian fit (`fit_bayes`, a `BayesianParametric`) | A component whose life is known with uncertainty: the life is the fit's posterior predictive (see [below](#a-bayesian-fit-as-a-life)). |
-| A surpyval `WienerProcess` or `GammaProcess` fit | A component that fails when its degradation reaches a threshold: its life is the time to the threshold (see [Costs](system-maintenance.md#replacing-on-the-measured-level) for replacing it on the measured level). |
+| A surpyval `WienerProcess` or `GammaProcess` fit | A component that fails when its degradation reaches a threshold: its life is the time to the threshold (see [Maintaining a system](system-maintenance.md#replacing-on-the-measured-level) for replacing it on the measured level). |
 | A surpyval non-parametric fit (`KaplanMeier`, `NelsonAalen`, …) | Refused (`ValueError`): its curve ends at the data, and says nothing beyond it. Fit a parametric distribution in surpyval instead. |
 | `surpyval.FixedEventProbability` | A component with a fixed probability of failure (a demand, a mission). |
 | [`PerfectReliability`][repyability.PerfectReliability] / [`PerfectUnreliability`][repyability.PerfectUnreliability] | A node that never fails / has always failed (a junction, a placeholder). |
@@ -149,7 +149,7 @@ round(lower, 3), round(upper, 3)             # (0.483, 0.847)
 ```
 
 Against the closed form: the Gamma(5, 1250) quantiles give `(0.475,
-0.845)` (times the valve's 0.9978); the 4000 draws the fit is made of are
+0.845)` (with the valve's 0.9889 multiplied in); the 4000 draws the fit is made of are
 that posterior to within their own sampling error.
 
 By default every fitted block is drawn: the Bayesian ones from their
@@ -284,8 +284,9 @@ shared_supply.sf()        # -> 0.9405   = 0.95 × (1 − 0.1²)
 shared_supply.repeated    # {'ps2': 'ps'}
 ```
 
-Treating the two supply nodes as independent would give `(1 − 0.05 · 0.1)² =
-0.99`, a large over-estimate. Each appearance keeps its place in the diagram,
+Treating the two supply nodes as independent would give two branches that
+each work with probability `0.95 × 0.9 = 0.855`, and `1 − (1 − 0.855)² = 0.979`,
+a large over-estimate. Each appearance keeps its place in the diagram,
 its edges and its own `k`, so the paths are exactly as drawn, and every
 calculation treats the appearances as the one component: the result is
 exact however they are arranged. A repeated node cannot be forced working or
