@@ -963,3 +963,55 @@ def test_the_result_says_which_test_it_is_and_goes_through_json():
     assert saved["test_unavailability"] == 8.0 / 17_520.0
     assert saved["mean_unavailability"] == result.mean_unavailability
     assert saved["cost_rate"] == result.cost_rate
+
+
+@pytest.mark.parametrize(
+    "dead, never",
+    [
+        (dead, never)
+        for dead in (0.0, 0.3, 0.6, 0.9)
+        for never in (0.0, 0.3, 0.6, 0.9)
+        if dead + never < 1.0
+    ],
+)
+def test_the_cheapest_interval_with_shares_dead_and_that_never_fail(
+    dead, never
+):
+    # As new after every test, a device of a steady rate once it works: of
+    # each unit put in, a share is dead on arrival and another never fails.
+    # So a cycle of one interval costs a test, a repair where it has failed,
+    # and the demands while it is failed.
+    rate, alive = 0.001, 1.0 - dead - never
+    prices = {
+        "test_cost": 10.0,
+        "repair_cost": 100.0,
+        "demand_rate": 0.001,
+        "consequence_cost": 10_000.0,
+    }
+
+    def cost(tau):
+        ended = -np.expm1(-rate * tau)
+        failed = dead * tau + alive * (tau - ended / rate)
+        found = dead + alive * ended
+        return (10.0 + 100.0 * found + 10.0 * failed) / tau
+
+    shares = {"f0": dead} if dead else {}
+    if never:
+        shares["lfp_p"] = 1.0 - never
+    device = NonRepairable(surv.Exponential.from_params([rate], **shares))
+    found = optimal_failure_finding_interval(
+        device, renewed_at_test=True, **prices
+    )
+    # (Never tested, it is failed for good but where it never fails.)
+    least = min(cost(np.geomspace(0.1, 1e6, 200_001)).min(), 10 * (1 - never))
+    assert found.cost_rate == pytest.approx(least, rel=1e-6)
+    if math.isfinite(found.interval):
+        assert cost(found.interval) == pytest.approx(least, rel=1e-6)
+    # Keeping its age, a share that never fails leaves nothing to test for
+    # in the long run, and it says what to ask instead.
+    if never:
+        with pytest.raises(NotImplementedError, match="failure_finding_win"):
+            optimal_failure_finding_interval(device, **prices)
+    else:
+        kept = optimal_failure_finding_interval(device, **prices)
+        assert kept.cost_rate <= found.cost_rate * (1.0 + 1e-9)

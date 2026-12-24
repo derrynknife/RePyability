@@ -1674,6 +1674,7 @@ def warned_of_failure(rng):
 
 
 @drawn(STEPS)
+@drawn_again
 def visits_in_layers(rng):
     """Visits that renew one part each time and a deeper one every so many
     times: what they cost, and the best time between them and depth."""
