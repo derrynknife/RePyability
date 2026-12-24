@@ -238,22 +238,10 @@ def _follow(cells: _Cells, h: float, n: int) -> np.ndarray:
 def _summed(cells: _Cells, starts: np.ndarray, h: float) -> np.ndarray:
     """The probability that the pair is down after a later start, and its
     failures by then, at each point of the grid of the ``starts``. A start
-    with ``v`` left adds ``D`` and ``M`` at the time since, up to ``v``: how
-    much they change within each cell, times the mean over the cell of the
-    starts that long before."""
-    lag = _lagged.Lag(cells.ends[:-1], cells.ends[1:], h)
-    # The starts with more than each cell left, or as much.
-    longer = np.cumsum(starts[::-1], axis=0)[::-1]
-    within = lag.over(starts)
-    past = lag.over(np.append(longer[1:], np.zeros_like(longer[:1]), axis=0))
-    down, failures = cells.down, cells.failures
+    with ``v`` left adds ``D`` and ``M`` at the time since, up to ``v``."""
+    on = _lagged.While(starts, cells.ends, h)
     return np.array(
-        [
-            down[0] * longer[0] + np.diff(down) @ past - down[:-1] @ within,
-            failures[0] * longer[0]
-            + np.diff(failures) @ past
-            + (cells.failed - failures[:-1]) @ within,
-        ]
+        [on.adds(cells.down), on.adds(cells.failures, cells.failed)]
     )
 
 
