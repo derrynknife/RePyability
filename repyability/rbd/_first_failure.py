@@ -975,9 +975,9 @@ _MAY_REFUSE = {
     AS_PHASES: "the values are refused (NotSettled, a NotImplementedError) "
     "when no two levels agree to rtol within the states and the steps that "
     "they may take, which grow with each level (a looser rtol takes them), "
-    "and when a chance of lasting is so small that it comes of lives longer "
-    "than any that are followed: method='simulate' estimates them, and "
-    "first_failure_bounds brackets them.",
+    "and when a chance of lasting is so small that it comes of a few long "
+    "lives, which they do not follow closely enough: method='simulate' "
+    "estimates them, and first_failure_bounds brackets them.",
 }
 
 
@@ -1449,13 +1449,15 @@ class _Factored:
             waiting = later
         return np.stack([lasts, gone])
 
-    def told(self, x: np.ndarray, share: float) -> np.ndarray:
-        """Whether each chance of no failure leaves out no more than a
-        ``share`` of itself (``AnyLives.told``)."""
-        out = np.ones(x.shape, dtype=bool)
+    def off(self, x: np.ndarray, lasts: np.ndarray) -> np.ndarray:
+        """About how far off the chance ``lasts`` of no failure by each time
+        is, where it is small (``AnyLives.tail``)."""
+        out = np.zeros(x.shape)
         for chain in self.chains:
             if isinstance(chain, _any_lives.AnyLives):
-                out &= chain.told(x, share)
+                own, off = chain.tail(x)
+                rest = np.ones(x.shape)
+                out += off * np.divide(lasts, own, out=rest, where=own > 0.0)
         return out
 
     def mean(self) -> float:
@@ -1506,7 +1508,7 @@ def _check_rtol(rtol) -> float:
 
 def _settled(
     factored: _Factored,
-    value: Callable[[_Factored], np.ndarray],
+    value: Callable[[_Factored], Tuple[np.ndarray, np.ndarray]],
     rtol: float,
     size: Callable[[np.ndarray], np.ndarray],
     last: float = math.inf,
@@ -1516,7 +1518,7 @@ def _settled(
     until they agree to ``rtol * size(values)`` (``_any_lives.settled``)."""
     if not factored.runs:
         try:
-            return value(factored)
+            return value(factored)[0]
         except _phase_type.Unaffordable as error:
             _refuse(str(error))
     return _any_lives.settled(
@@ -1541,13 +1543,13 @@ def _sf_by_phases(rbd, states: dict, x: np.ndarray, rtol: float) -> np.ndarray:
         on = np.flatnonzero(halvings == by)
         fails: Any = None
 
-        def lesser(at: _Factored) -> np.ndarray:
+        def lesser(at: _Factored) -> Tuple[np.ndarray, np.ndarray]:
             nonlocal fails
             lasts, gone = at.chances(x[on])
             if fails is None:  # at the first level
                 fails = gone < lasts
-            told = fails | at.told(x[on], 0.1 * rtol)
-            return np.where(fails, gone, np.where(told, lasts, np.nan))
+            off = np.where(fails, 0.0, at.off(x[on], lasts))
+            return np.where(fails, gone, lasts), off
 
         values = _settled(
             factored,
@@ -1610,7 +1612,7 @@ def _exact_mean(rbd, state, rtol: float) -> float:
         return float(
             _settled(
                 _Factored(rbd, states),
-                lambda factored: np.array([factored.mean()]),
+                lambda factored: (np.array([factored.mean()]), np.zeros(1)),
                 rtol,
                 lambda value: np.maximum(np.abs(value), 1e-300),
             )[0]

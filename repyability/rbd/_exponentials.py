@@ -98,8 +98,9 @@ class Time(NamedTuple):
     """A life or a repair, or what is left of one at an age: the chances
     ``over(x)`` that it has ended within ``x`` and ``left(x)`` that it has
     not, each worked out as itself; the times at which they may jump or
-    bend; the share that never ends; its ``rate`` if it is exponential; and
-    a ``typical`` length."""
+    bend; the share that never ends; its ``rate`` if it is exponential; a
+    ``typical`` length; and the ``least`` that can be told of what is left at
+    an age, which rounds what is added to it."""
 
     over: Callable[[np.ndarray], np.ndarray]
     left: Callable[[np.ndarray], np.ndarray]
@@ -107,6 +108,7 @@ class Time(NamedTuple):
     never: float
     rate: float
     typical: float
+    least: float = 0.0
 
 
 def at_rate(rate: float) -> Time:
@@ -147,6 +149,7 @@ def time_of(model, age: float = 0.0) -> Time:
         never,
         _constant_rate(model) or 0.0,
         float(np.median(ends)) if ends.size else math.inf,
+        float(np.spacing(age)) if age > 0.0 else 0.0,
     )
 
 

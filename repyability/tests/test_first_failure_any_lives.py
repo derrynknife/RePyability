@@ -266,18 +266,54 @@ def test_a_guaranteed_life_that_then_fails_at_once():
     assert mean == pytest.approx(pair.mean(), rel=RTOL)
 
 
-def test_a_chance_that_rests_on_the_longest_lives_is_refused():
-    # At 141 mean lives it is 2.55e-11, most of it of one lognormal life in
-    # the far tail, which no level's terms follow: they agree on 9.3e-12.
+def test_a_small_chance_of_lasting_that_is_one_long_life():
+    # At 43 times the mean it is 1.78e-5, most of it of one lognormal life
+    # that has gone on ever since. The third level is 1.7e-3 off, as it says
+    # itself, so the fourth, 6e-5 off, need not agree with it.
+    fails, mends, age, t = 5e-4, 1e-3, 500.0, 1.8e5
     rbd = beside(
-        [
-            spec(LN([7.28, 0.761]), FIXED([104.5])),
-            spec(E([2.62e-4]), E([5.17e-4])),
-        ]
+        [spec(LN([5.2, 1.5]), G([4.0, 0.02])), spec(E([fails]), E([mends]))]
     )
-    with pytest.raises(NotImplementedError, match="lives longer than") as e:
-        rbd.first_failure_sf([1000.0, 274000.0])
+    pair = BesideOneAtRandom(
+        Life("lognormal", (5.2, 1.5)),
+        Life("gamma", (4.0, 0.02)),
+        fails,
+        mends,
+        begun=age,
+    )
+    given = rbd.first_failure_sf(t, state={"a": NodeState(age=age)})
+    assert given == pytest.approx(pair.chances(t)[1], rel=RTOL)
+
+
+@pytest.mark.parametrize(
+    "life, repair, rates, age, t",
+    [
+        # 2.55e-11, where two levels agree on 9.3e-12.
+        (LN([7.28, 0.761]), FIXED([104.5]), (2.62e-4, 5.17e-4), 0.0, 274e3),
+        # 3.43e-6, which the last level gives 1.2% off, and says so.
+        (W([640.0, 0.53]), G([4.0, 0.02]), (8e-4, 1.8e-3), 500.0, 104e3),
+    ],
+)
+def test_a_chance_that_rests_on_a_few_long_lives_is_refused(
+    life, repair, rates, age, t
+):
+    fails, mends = rates
+    rbd = beside([spec(life, repair), spec(E([fails]), E([mends]))])
+    with pytest.raises(NotImplementedError, match="a few long lives") as e:
+        rbd.first_failure_sf([1000.0, t], state={"a": NodeState(age=age)})
     assert "method='simulate'" in str(e.value)
+
+
+def test_an_age_does_not_shorten_the_first_steps():
+    # What is left of a life at 500 h is known to 1e-13 h, and no step has to
+    # tell how it is rounded: one of 1e-12 h took hundreds more.
+    rbd = beside([spec(LN([5.2, 1.5]), E([0.05]))] * 2)
+    followed = _first_failure._Factored(
+        rbd, {"a": NodeState(age=500.0), "b": NodeState()}
+    )
+    chain = followed.at(_any_lives.LEVELS[2]).chains[0]
+    chain.chances(np.array([1e4]))
+    assert 0 < len(chain.steps) < 200
 
 
 def test_lives_that_take_too_much_work_are_refused(monkeypatch):

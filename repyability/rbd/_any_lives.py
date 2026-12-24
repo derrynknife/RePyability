@@ -743,7 +743,11 @@ class AnyLives:
     # -- in time
 
     def _begin(self) -> None:
-        self.long = self.least = _FIRST * self.level.step * self.short
+        # (Of a shorter one, too much may be how an age is rounded.)
+        rounded = max((time.least for time in self.clocks), default=0.0)
+        self.long = self.least = max(
+            _FIRST * self.level.step * self.short, rounded / self.level.step
+        )
         self.chance = np.zeros(self.size, dtype=complex)
         for place, chance in self.places.starts.items():
             put = _beside(
@@ -1012,17 +1016,20 @@ class AnyLives:
         out = np.stack([left, 1.0 - self.at_start + gone])
         return out.reshape(2, *np.shape(x))
 
-    def told(self, x: np.ndarray, share: float) -> np.ndarray:
-        """Whether the chance of no failure by each time leaves out no more
-        than a ``share`` of itself. A later life that outlasts all its terms,
-        as so few do that it hardly matters otherwise, may be most of a tiny
-        one: so about how many go on at each time, of those begun before a
-        failure, is held against it."""
-        lasts = self.chances(x)[0]
+    def tail(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The chance of no failure by each time, as far as it is followed,
+        and about how far off a small one is. The terms of a later life
+        follow it to a share of all lives, and a tiny chance of lasting may
+        be that of a few, far longer than the rest: so what the terms are off
+        by is taken as a share of what is left of the lives still under way
+        at the time, by when they may have begun."""
+        there = np.flatnonzero(self.over | (x <= self.now))
+        lasts, off = np.ones(x.shape), np.zeros(x.shape)
+        lasts[there] = self.chances(x[there])[0]
         # (Of a life's, fewer than 1e-2 of the tolerance outlast its terms.)
-        small = np.flatnonzero((lasts < 1e-2) & (lasts > 0.0))
+        small = np.flatnonzero(lasts < 1e-2)
         if not small.size or not self.steps:
-            return np.ones(x.shape, dtype=bool)
+            return lasts, off
         nodes, weights, _ = gauss()
         begins, long = (
             np.array([getattr(step, name) for step in self.steps])[:, None]
@@ -1030,26 +1037,23 @@ class AnyLives:
         )
         at = (begins + long * nodes).ravel()
         going = self.chances(at)[0] * (long * weights).ravel()
-        more = np.zeros(x.shape)
         for (i, k), run in self.runs.items():
             time = self.units[i].times[k]
             if run is _KNOWN or k >= self.units[i].lives or time.rate:
                 continue
-            units = max(
-                m
-                for each in self.places.runs
-                for kind, m in each
-                if kind == (i, k)
-            )
             ends, shares = run.rates != 0.0, run.begins * run.left
             mean = np.real(np.sum(shares[ends] / run.rates[ends]))
             for j in small:
                 ages = x[j] - at[at < x[j]]
                 left = time.left(ages)
                 terms = np.exp(-np.multiply.outer(ages, run.rates)) @ shares
-                left = np.where(np.real(terms) < 0.5 * left, left, 0.0)
-                more[j] += units / mean * (left @ going[: len(ages)])
-        return more <= share * lasts
+                began = going[: len(ages)]
+                lives = left @ began
+                if lives > 0.0:
+                    share = np.abs(left - np.real(terms)) @ began / lives
+                    # (Of about all such lives, where its terms leave none.)
+                    off[j] += share * (lasts[j] or lives / mean)
+        return lasts, off
 
     def _in_step(self, step: _Step, x: np.ndarray) -> tuple:
         """``chances`` at times in a step, before either is taken from the
@@ -1163,21 +1167,23 @@ def _stages() -> Tuple[np.ndarray, ...]:
 
 
 def settled(
-    value: Callable[[Level], np.ndarray],
+    value: Callable[[Level], Tuple[np.ndarray, np.ndarray]],
     rtol: float,
     size: Callable[[np.ndarray], np.ndarray],
     instead: str,
 ) -> np.ndarray:
     """The values that ``value`` gives at one of the ``LEVELS`` after
-    another: each from the first that agrees on it with the one before, to
-    within ``rtol * size(values)``. Raise ``NotSettled`` where none does, or
-    a level is too large to work out, saying what to do ``instead``."""
-    out = before = np.empty(0)
+    another, with about how far off each is known to be: each from the first
+    at which that is within half of ``rtol * size(values)`` and that agrees
+    on it with the level before to within the whole, but for what that one is
+    known to be off by. Raise ``NotSettled`` where none does, or a level is
+    too large to work out, saying what to do ``instead``."""
+    out = before = known = np.empty(0)
     left = np.empty(0, dtype=bool)
     short, reached = "", "it could take none"
     for level in LEVELS:
         try:
-            got = np.asarray(value(level), dtype=float)
+            got, off = value(level)
         except Unaffordable as error:
             short = f"{error}: "
             break
@@ -1188,20 +1194,20 @@ def settled(
             with np.errstate(invalid="ignore"):
                 apart = np.abs(got - before) / size(got)
             apart[got == before] = 0.0
+            told = off <= 0.5 * rtol * size(got)
             out[left] = got[left]
-            left &= ~(apart <= rtol)
+            left &= ~(told & (apart <= rtol + known / size(got)))
             if not left.any():
                 return out
-            worst = apart[left].max()
             reached = (
-                "so small a chance of lasting so long comes of lives longer "
-                "than any that are followed"
-                if np.isnan(worst)
-                else f"the last two it could take agree to {worst:.1e} of "
-                f"their size, short of rtol={rtol:g} (a looser rtol takes "
+                f"the last two it could take agree to {apart[left].max():.1e} "
+                f"of their size, short of rtol={rtol:g} (a looser rtol takes "
                 "them)"
+                if told[left].all()
+                else "so small a chance of lasting so long comes of a few "
+                "long lives, which they do not follow closely enough"
             )
-        before = got
+        before, known = got, off
     raise NotSettled(
         f"{short}Lives and repairs that are not exponential are followed "
         "closer and closer, until two levels in a row agree, and "

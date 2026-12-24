@@ -799,7 +799,7 @@ Each series factor of the structure is chained on its own (the first failure of 
 
 Each unit here has a Weibull life and a lognormal repair of its own (the trains' repairs are exponential), and the times are one processor core's for three values of `first_failure_sf`, or for the mean. A coupling between the units (limited repair crews, dependencies) and lives of very wide spread take longer.
 
-A part too large refuses. So do values that do not settle to `rtol`, saying how far they agree (a looser `rtol` takes them); lives of so wide a spread that they would take minutes to follow; and a chance of lasting so tiny that it is that of one life far longer than any that is followed. `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
+A part too large refuses. So do values that do not settle to `rtol`, saying how far they agree (a looser `rtol` takes them); lives of so wide a spread that they would take minutes to follow; and a chance of lasting so tiny that it comes of a few lives far longer than the rest. `analysis_routes()` says so in the route's `may_refuse`, as this depends on the times and `rtol` asked.
 
 Common-cause groups and standby groups (load-sharing groups and blocks of identical units too) are in the chain when their units have exponential lives and repairs, exactly: a group's shared causes strike its members together, as the simulation's do, and a standby group's own chain of its units goes beside the rest, from every unit ready or, with `state="stationary"`, from its long-run state.
 
