@@ -5,6 +5,7 @@ process on its operating unit's used life and a repair's time left
 
 import math
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ import surpyval as surv
 
 from repyability import RepairableRBD
 from repyability.rbd import (
+    _lagged,
     _standby_both,
     _standby_chain,
     _standby_warm,
@@ -251,3 +253,18 @@ def test_a_failing_switch_against_the_simulation():
     assert within(rates, values.failure_frequency)
     route = rbd.analysis_routes()["mean_availability"]
     assert route.route == "numerical" and "both units" in route.reason
+
+
+def test_what_did_not_settle_is_said_each_time():
+    """The long run is worked out once for a life and a repair, and kept: the
+    second value asked for of it warned of nothing."""
+    life, repair = W([10.0, 1.0]), E([1.0])
+    said, store = "did not settle", weakref.WeakKeyDictionary()
+
+    def work():
+        warnings.warn(said)
+        return 1.0
+
+    for _ in range(2):
+        with pytest.warns(UserWarning, match=said):
+            assert _lagged.kept(store, life, repair, (0.5,), work) == 1.0

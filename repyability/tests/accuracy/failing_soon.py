@@ -39,8 +39,14 @@ class FailingSoon:
     replacing: float = 0.0
     dead: float = 0.0
 
+    @property
+    def _same(self) -> float:
+        """How far apart rounding may put two times that are the same: what
+        falls at a time is not before it."""
+        return 1e-11 * self.age
+
     def _ended(self, n: int, left: np.ndarray) -> np.ndarray:
-        """The chance that ``n`` lives one after another are over within each
+        """The chance that ``n`` lives one after another are over before each
         of the times ``left``: so many of them of units not dead on arrival."""
         if not self.dead:
             return gammainc(n * self.shape, self.rate * np.maximum(left, 0.0))
@@ -56,13 +62,13 @@ class FailingSoon:
         over = np.maximum(left, 0.0)[..., None]
         lives = np.maximum(live, 1) * self.shape
         within = np.where(live > 0, gammainc(lives, self.rate * over), 1.0)
-        return np.where(left >= 0.0, within @ chances, 0.0)
+        return np.where(left > self._same, within @ chances, 0.0)
 
     def _uncut(self, turns: int, t: np.ndarray) -> np.ndarray:
-        """The units put in by ``t``, were none replaced, each of the
+        """The units put in before ``t``, were none replaced, each of the
         ``turns`` following the last at any one of its units."""
         t = np.asarray(t, dtype=float)
-        out, n = (t >= 0.0).astype(float), 0
+        out, n = (t > self._same).astype(float), 0
         while True:
             n += 1
             ended = self._ended(n, t - n * self.repair)
@@ -103,7 +109,7 @@ class FailingSoon:
         """The units put in before ``t``, the first one too."""
         assert t < 2.0 * self.age
         out, n = 0.0, 0
-        while t - n * (self.age + self.replacing) > 0.0:
+        while t - n * (self.age + self.replacing) > self._same:
             left = t - n * (self.age + self.replacing)
             out += self._reaches**n * self._cut(n + 1, left)
             n += 1
@@ -111,7 +117,7 @@ class FailingSoon:
 
     def replaced(self, t: float) -> float:
         """The replacements before ``t``."""
-        if t <= self.age:
+        if t <= self.age + self._same:
             return 0.0
         return self._reaches * self.put_in(t - self.age)
 
