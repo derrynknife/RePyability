@@ -48,6 +48,7 @@ from repyability.tests.accuracy.single_parts import (
 )
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = (
     "every state followed (chain.Chain), each cost charged where the guide "
@@ -473,7 +474,12 @@ def when_to_replace_or_test_one(rng):
     if not tested:
         lasted = (1 - life.dead) * life.mean
         never = 0.0 if life.never else unplanned / lasted
-    tried = [never, least(cost, max(1e-3 * mean, 1.01 * off), life.ends)[1]]
+    # (Of tests at a small price, the best may be closer together: about
+    # where each costs what is lost while a failure waits for it.)
+    low = max(1e-3 * mean, 1.01 * off)
+    if tested:
+        low = min(low, 0.5 * math.sqrt(planned * mean / lost))
+    tried = [never, least(cost, low, life.ends)[1]]
     if life.offset > off:
         tried.append(cost(life.offset))
     kind = "inspection" if tested else "replacement"
@@ -845,10 +851,12 @@ def a_pump_over_five_years():
         )
         if not more:
             # The slope of the closed form, by a step off the real line.
+            slope = (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20
             yield Answer(
                 said + "rate_sensitivity",
-                lambda ask=ask: ask().rate_sensitivity,
-                (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20,
+                lambda ask=ask: rate * ask().rate_sensitivity,
+                rate * slope,
+                size=slopes_beside(rate * slope, earned(rate) - spent(rate)),
             )
     ever = (500 + 100 * 10) / 1010
     yield Answer(

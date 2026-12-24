@@ -173,8 +173,10 @@ def test_a_test_at_the_start_is_off_line_too():
 
 def test_a_demand_during_a_test_costs_when_it_comes():
     # A test of 10 days on 27 January: 5 of them in February. The trip never
-    # fails, so the demands in the test are all there is to pay.
-    never = surv.Exponential.from_params([1e-9])
+    # fails (once in 1e15 years: at 1e-9 a year its failures would be worth
+    # 5e-7, more than the value is out), so the demands in the test are all
+    # there is to pay.
+    never = surv.Exponential.from_params([1e-15])
     finds = Finds(
         NonRepairable(never),
         demand_rate=DEMAND,

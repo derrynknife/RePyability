@@ -28,7 +28,8 @@ from scipy.optimize import minimize
 from repyability.rbd import _crews, _discounted_long_run, _requirements
 from repyability.rbd._block_replacement import _Duration
 from repyability.rbd._common import _crew_salaries, _discount_rate
-from repyability.rbd._model_utils import model_mean
+from repyability.rbd._mean_lifetime import model_breaks
+from repyability.rbd._model_utils import MODEL_ERRORS, model_mean
 from repyability.rbd._spec import _mean_cost
 from repyability.rbd.results import (
     MaintenancePlan,
@@ -892,6 +893,10 @@ def _planned(
 #: The intervals looked at along a component's whole range, a decade.
 _DENSITY = 10
 
+#: The intervals looked at for each whole number of tests that a time holds
+#: (see ``_Search.dip_by_dip``).
+_A_TURN = 8
+
 #: What a search compares: a plan's merit (see ``_merit``), and the plan.
 _Looked = Tuple[tuple, dict]
 
@@ -948,8 +953,10 @@ class _Search:
         never: Collection[Hashable],
         acts,
         targets: Tuple[Optional[float], Optional[float]],
+        turns: Optional[dict] = None,
     ):
         self.rbd, self.targets = rbd, targets
+        self.turns = turns or {}
         self.ranges, self.never, self.acts = ranges, never, acts
         #: Whether the shortest interval looked at is as good as the best,
         #: by component; and why it is the shortest, if the values at a
@@ -1009,12 +1016,50 @@ class _Search:
             if (before is None or _lower(merit, before))
             and (after is None or not _lower(after, merit))
         ]
-        choices = [self.downhill([node], dips)]
+        # (One shorter than those looked at is not the best, and may be too
+        # short for its values to be worked out.)
+        least = looked[-1][1][node]
+        choices = [self.downhill([node], dips, least)]
+        if node in self.turns:
+            choices.append(self.dip_by_dip(node, choices[0], least))
         if node in self.never:
             choices.insert(0, {**plan, node: math.inf})
         best = _lowest([(self.merit(each), each) for each in choices])
         self.open[node] = not _lower(best[0], looked[-1][0])
         return best
+
+    def dip_by_dip(self, node, plan: dict, least: float) -> dict:
+        """The best plan about ``plan``, by ``node``'s interval (``least`` or
+        more), where the cost may dip many times within a range the first
+        look steps over.
+
+        A new unit that is sure to work for a time ``turn``, or fails at
+        about that age, fails just before one of its tests or just after it,
+        by how many whole intervals fill the ``turn``: the cost dips once
+        for each number of them, and each dip's bottom is a little higher
+        or lower than the next one's. ``turns`` has each ``turn``, and how
+        long a test takes. The intervals looked at put a whole number of
+        ``_A_TURN``-ths of an interval in it, from a whole interval more
+        than the best's to one fewer, until that finds none better."""
+        best = self.merit(plan), plan
+        longest = self.ranges[node][0]
+        for turn, test in self.turns[node]:
+            looked: set = set()
+            before = None
+            while best is not before and best[1][node] > test:
+                before = best
+                middle = round(_A_TURN * turn / (best[1][node] - test))
+                for k in range(middle - _A_TURN, middle + _A_TURN + 1):
+                    if k < 1 or k in looked:
+                        continue
+                    looked.add(k)
+                    interval = test + turn * _A_TURN / k
+                    if least <= interval <= longest:
+                        each = {**plan, node: interval}
+                        best = _lowest([best, (self.merit(each), each)])
+        if best[1] is plan:
+            return plan
+        return self.downhill([node], [best[1]], least)
 
     def look(self, node, plan: dict, intervals) -> List[_Looked]:
         """``plan`` with each of ``node``'s ``intervals``, longest first,
@@ -1101,12 +1146,14 @@ class _Search:
 
         return within
 
-    def downhill(self, nodes: list, starts: list) -> dict:
+    def downhill(self, nodes: list, starts: list, least: float = 0.0) -> dict:
         """From each of ``starts`` (plans that use all of ``nodes``), the
-        intervals of ``nodes`` moved downhill together, the others held:
-        the best of them (see ``_choose_intervals``)."""
+        intervals of ``nodes`` moved downhill together (to ``least`` or
+        more), the others held: the best of them (see ``_choose_intervals``).
+        """
         held, score = starts[0], self.score
-        ends = [(self.ranges[n][-1], self.ranges[n][0]) for n in nodes]
+        ranges = [self.ranges[n] for n in nodes]
+        ends = [(max(ages[-1], least), ages[0]) for ages in ranges]
         low, high = np.log(np.transpose(ends))
         moved = _choose_intervals(
             nodes,
@@ -1340,6 +1387,21 @@ def _searched_replacements(
     return search.warned(best)
 
 
+def _turns(part, test, per_given: float) -> list:
+    """``(turn, test)`` for ``_Search.dip_by_dip``, in the unit an interval
+    is given in: how long after a test's repair begins a new unit's failures
+    start, stop or are thickest (where its life may jump or bend, and its
+    median), and how long a ``test`` takes."""
+    ages = model_breaks(part.reliability)
+    try:
+        ages = np.append(ages, np.ravel(part.reliability.qf(0.5)))
+    except MODEL_ERRORS:
+        pass  # a life whose quantiles cannot be taken
+    ages = np.unique(ages[(ages > 0.0) & np.isfinite(ages)])
+    repair, lasting = _mean_time(part.time_to_replace), _mean_time(test)
+    return [((age + repair) * per_given, lasting * per_given) for age in ages]
+
+
 def _searched_inspection(
     rbd,
     node,
@@ -1375,6 +1437,7 @@ def _searched_inspection(
         {node},
         acts,
         targets,
+        {node: _turns(part, schedule.duration, per_given)},
     )
     if schedule.partial:
         best = search.dividing(node, schedule.period * per_given)

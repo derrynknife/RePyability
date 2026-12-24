@@ -47,7 +47,7 @@ those of the units dead on arrival as they are put in.
 import math
 import weakref
 from functools import cached_property
-from typing import Any, List, NamedTuple, Tuple
+from typing import Any, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -379,8 +379,10 @@ class WarmPair(AtZero):
     its ``units``, and the probability that it is ``down`` for both."""
 
     close = 1e-4
-    #: How many times as many cells the first solution has.
-    closer = 1.0
+    #: How many times as many cells the first solution has, and the most
+    #: solutions (as ``_lagged`` has it).
+    closer: float = 1.0
+    solutions: Optional[int] = None
     what = "a warm standby pair with one repair at a time"
 
     def __init__(self, life, repair, dormancy: float, other):
@@ -587,6 +589,7 @@ class WarmPair(AtZero):
             self._sizes,
             self.what,
             RTOL,
+            self.solutions,
         )
         long_run = None
         if over:

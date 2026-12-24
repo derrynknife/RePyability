@@ -400,7 +400,11 @@ def compared(mission: Mission, steps, b: str):
     yield Answer(
         "PhasedMission.birnbaum_importance",
         lambda: package.birnbaum_importance()[b],
-        gone.lost[-1] - never.lost[-1],
+        (
+            gone.lost[-1] - never.lost[-1]
+            if gone.lost[-1] < 0.5
+            else never.works[-1] - gone.works[-1]
+        ),
     )
     # A fall from one probability to another is measured by the first.
     yield Answer(
@@ -452,7 +456,8 @@ def steady(rng) -> Tuple[Mission, np.ndarray]:
             )
         )
     length = sum(phase.steps for phase in phases)
-    longest = min(100.0, 400 * share)
+    # (One very long for its repairs takes the package minutes.)
+    longest = min(100.0, 20_000 * share)
     lasts = 1000 * np.exp(rng.uniform(np.log(1e-3 * longest), np.log(longest)))
     mission = Mission(shape, lives, repairs, phases, lasts / length)
     return mission, np.unique(rng.integers(0, length, 6))
@@ -464,8 +469,9 @@ def standby_and_repair(rng):
     setting which stand by, how (warm, or that may not start), which
     cannot fail and which are not needed; most of the blocks repaired, in
     times from a hundred-thousandth of their mean life up to all of it,
-    over missions of up to a hundred mean lives, a mission long for its
-    repairs left out (it is as well settled as a shorter one)."""
+    over missions of up to a hundred mean lives, a mission of
+    twenty thousand repairs and more left out (it is as well settled as a
+    shorter one)."""
     mission, steps = steady(rng)
     yield from compared(mission, steps, str(rng.choice(list(mission.blocks))))
 

@@ -44,6 +44,7 @@ from repyability.tests.accuracy.forecasts import SINCE, Asked
 from repyability.tests.accuracy.kept import Kept, lasted
 from repyability.tests.accuracy.lives import (
     a_life,
+    drawn_again,
     few_digits,
     replacements,
 )
@@ -576,6 +577,7 @@ class Owned:
 
 
 @drawn("its renewals, a small step at a time (lives.replacements)")
+@drawn_again
 def a_plan_for_any_life(rng):
     """The cash flows by period, up to 100 lives on, of a unit of any life
     replaced in no time: as it fails, and at an age or on dates."""

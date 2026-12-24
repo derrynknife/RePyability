@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Dict, Hashable, List, Tuple
 
 import numpy as np
+import surpyval as surv
 
 from repyability import RepairableRBD
 from repyability.tests.accuracy import waves
@@ -335,20 +336,16 @@ def guaranteed(rng, at_once: bool):
     kind, params, its = a_shape(rng, typical)
     wait = 0.0
     if rng.random() < 0.3:
-        wait = typical * float(rng.uniform(0.1, 3))
+        # Beside the repairs, or beside the lives' guarantee.
+        beside = typical if rng.random() < 0.5 else offset
+        wait = beside * float(rng.uniform(0.1, 3))
     repair = kind.from_params(params, **({"gamma": wait} if wait else {}))
     return life, Shape(law, offset, dead), repair, Shape(its, wait), mean
 
 
-@drawn("Laplace transforms from each guaranteed time on (waves)")
-def just_after_each_guaranteed_time(rng):
-    """A cold pair, one repair at a time, whose lives have a guaranteed
-    time: soon after once to four times it, as its failures start again."""
-    life, lives, repair, repairs, mean = guaranteed(rng, rng.random() < 0.3)
-    switches = float(rng.uniform(0.3, 1)) if rng.random() < 0.4 else 1.0
-    rbd = the_diagram(life, repair, 1, switching_probability=switches)
-    since = mean * 10 ** rng.uniform(-4, -0.5, 4)
-    t = np.sort(np.arange(1, 5) * lives.offset + since)
+def by_waves(rbd, lives: Shape, repairs: Shape, switches: float, t):
+    """What the package says of a cold pair with one crew at the times
+    ``t``."""
     each = [waves.values(lives, repairs, switches, at) for at in t]
     keep = np.isfinite(each).all(axis=1)  # those it can say
     if not keep.any():
@@ -375,6 +372,47 @@ def just_after_each_guaranteed_time(rng):
         lambda: events().node_corrective["pair"],
         units,
     )
+
+
+@drawn("Laplace transforms from each guaranteed time on (waves)")
+def just_after_each_guaranteed_time(rng):
+    """A cold pair, one repair at a time, whose lives have a guaranteed
+    time: soon after once to four times it, as its failures start again."""
+    life, lives, repair, repairs, mean = guaranteed(rng, rng.random() < 0.3)
+    switches = float(rng.uniform(0.3, 1)) if rng.random() < 0.4 else 1.0
+    rbd = the_diagram(life, repair, 1, switching_probability=switches)
+    since = mean * 10 ** rng.uniform(-4, -0.5, 4)
+    t = np.sort(np.arange(1, 5) * lives.offset + since)
+    yield from by_waves(rbd, lives, repairs, switches, t)
+
+
+@drawn("Laplace transforms from the end of each repair on (waves)")
+def with_repairs_of_a_fixed_length(rng):
+    """A cold pair, one repair at a time, each as long: at any time, and just
+    after so many repairs or guaranteed times."""
+    mean = float(1000 * np.exp(rng.uniform(-1, 1)))
+    kind, params, law = a_shape(rng, mean)
+    offset = mean * 10 ** float(rng.uniform(-1, 1))
+    offset = offset if rng.random() < 0.3 else 0.0
+    never = float(rng.uniform(0.01, 0.5)) if rng.random() < 0.15 else 0.0
+    options = {"gamma": offset} if offset else {}
+    options.update({"lfp_p": 1 - never} if never else {})
+    lasts = (mean + offset) * 10 ** float(rng.uniform(-5, 0.5))
+    switches = float(rng.uniform(0.3, 1)) if rng.random() < 0.4 else 1.0
+    rbd = the_diagram(
+        kind.from_params(params, **options),
+        surv.ExactEventTime.from_params([lasts]),
+        1,
+        switching_probability=switches,
+    )
+    soon = mean * 10 ** rng.uniform(-4, -0.5, 3)
+    t = np.r_[
+        rng.integers(0, 4, 3) * lasts + rng.integers(0, 4, 3) * offset + soon,
+        (mean + offset) * np.exp(rng.uniform(np.log(0.03), np.log(20), 3)),
+    ]
+    lives = Shape(law, offset, never=never)
+    repairs = Shape(waves.Fixed(), lasts)
+    yield from by_waves(rbd, lives, repairs, switches, np.sort(t))
 
 
 @drawn("both units' first failures, by quadrature (waves.both_down)")

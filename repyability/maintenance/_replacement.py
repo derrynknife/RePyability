@@ -51,6 +51,7 @@ from repyability.maintenance._life import (
     _mean,
     _span,
     _survival,
+    dead_cost,
     never_failing,
 )
 from repyability.maintenance._rule_cost import (
@@ -145,7 +146,7 @@ def _step_on(periods, others, mean: float) -> float:
 def _sweep(
     values: np.ndarray,
     costs: np.ndarray,
-    p: np.ndarray,
+    ages: "_Ages",
     failure: float,
     beta: Any = 1.0,
 ):
@@ -157,31 +158,41 @@ def _sweep(
     array by step, for real dates whose steps are not equally long in
     calendar time).
 
-    Returns each step's first replacing age index (-1: none), and, for the
-    steps whose replacing ages are not all those from it, the indices they
-    start and stop at in turn; and the values at the first step.
+    Returns the age each step replaces from, in steps (-1: none), and, for
+    the steps whose replacing ages are not all those from it, the ages they
+    start and stop at in turn; and the values at the first step. An age
+    falls between two of the grid, where keeping and replacing cost the
+    same: a part is laid on the grid up to a step from its own age.
     """
-    first = np.full(costs.size, -1, dtype=np.int64)
+    first = np.full(costs.size, -1.0)
     ranges: Dict[int, np.ndarray] = {}
-    v = values
+    # (Those dead on arrival come before each part put in.)
+    dead = dead_cost(ages.part, failure)
+    p, v = ages.p, values
     shifted = np.empty_like(values)
     betas = np.broadcast_to(np.asarray(beta, float), costs.shape)
     for n in range(costs.size - 1, -1, -1):
         shifted[:-1] = v[1:]
         shifted[-1] = v[-1]
         keep = p * shifted
-        keep += (1.0 - p) * (failure + 0.5 * (v[0] + v[1]))
+        keep += (1.0 - p) * (failure + dead + 0.5 * (v[0] + v[1]))
         if betas[n] != 1.0:
             keep *= betas[n]
         cost = costs[n]
         if cost < math.inf:
-            replace = cost + keep[0]
+            replace = cost + dead + keep[0]
             act = replace < keep
             if act.any():
-                i = int(np.argmax(act))
-                first[n] = i
-                if not act[i:].all():
-                    ranges[n] = np.flatnonzero(np.diff(act, prepend=False))
+                i = np.flatnonzero(np.diff(act, prepend=False))
+                saved = keep - replace
+                before = np.maximum(i - 1, 0)
+                change = saved[i] - saved[before]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    past = np.where(i > 0, saved[i] / change, 0.0)
+                edges = i - past
+                first[n] = edges[0]
+                if i.size > 1:
+                    ranges[n] = edges
             v = np.minimum(keep, replace)
         else:
             v = keep
@@ -190,18 +201,26 @@ def _sweep(
 
 def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
     """A finite-horizon solve over ``n`` steps from grid index ``start``:
-    each step's first replacing age index, its kind, and the ages that
+    the age each step replaces from, its kind, and the ages that
     replace where they are not a threshold's (``_sweep``)."""
     costs, kinds = grid.prices(start, n)
-    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
+    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages, failure)
     return first, kinds, ranges
+
+
+def _differ(first, kinds, first2, kinds2) -> np.ndarray:
+    """The steps at which two decisions differ: another kind, or ages that
+    replace from another point of the grid."""
+    return np.flatnonzero(
+        (np.ceil(first) != np.ceil(first2)) | (kinds != kinds2)
+    )
 
 
 def _decided_rule(
     grid: _Grid, first, kinds, ranges, start: int, end: float
 ) -> Rule:
-    """The grid's decisions from its index ``start`` (each step's first
-    replacing age index and kind, and its ``ranges``) as a rule at the
+    """The grid's decisions from its index ``start`` (the age each
+    step replaces from and its kind, and its ``ranges``) as a rule at the
     opportunities' own times, from 0 at ``start`` to ``end``."""
     step, n = grid.step, first.size
     begin = start * step
@@ -307,7 +326,7 @@ class _WindowTable(_Thresholds):
 
     def at(self, index):
         index = np.asarray(index, np.int64)
-        first = np.empty(index.shape, np.int64)
+        first = np.empty(index.shape)
         kinds = np.empty(index.shape, np.int64)
         table = self.first.size
         inside = (index >= 0) & (index < table)
@@ -922,7 +941,7 @@ def _require_discountable(calendar, method, rate: float, part) -> None:
 
 def _best_cycle(grid, ages, failure, start: int, rate: float):
     """The best decisions of a cycle that repeats from the grid's index
-    ``start``: each step's first replacing age index and kind, the ages
+    ``start``: the age each step replaces from and its kind, the ages
     that replace where they are no threshold's, the rule they are, and how
     often it was improved."""
     costs, kinds = grid.prices(start, grid.cycle)
@@ -930,13 +949,13 @@ def _best_cycle(grid, ages, failure, start: int, rate: float):
     if ages.never_fails and rate <= 0.0:
         # One of the units that never fail is in place for good in the end:
         # nothing is worth replacing.
-        first = np.full(costs.size, -1)
+        first = np.full(costs.size, -1.0)
         rule = _decided_rule(grid, first, kinds, {}, start, length)
         return first, kinds, {}, rule, 0
     beta = math.exp(-rate * grid.step)
 
     def decide(after):
-        first, ranges, before = _sweep(after, costs, ages.p, failure, beta)
+        first, ranges, before = _sweep(after, costs, ages, failure, beta)
         last = first.copy()
         last[list(ranges)] = [edges[-1] for edges in ranges.values()]
         limits = np.concatenate([first, last])
@@ -1135,7 +1154,7 @@ def _dated_policy(
         tables[name] = (grid, first[:table], kinds[:table], ranges)
     grid, first, kinds, ranges = tables[tail]
     other = tables["anytime" if tail == "repeat" else "repeat"]
-    differ = np.flatnonzero((first != other[1]) | (kinds != other[2]))
+    differ = _differ(first, kinds, other[1], other[2])
     until = (differ[0] if differ.size else table) * step
     repeated = tables["repeat"][0]
     if repeated.cycle is not None and repeated.cycle <= MAX_CYCLE:
@@ -1181,7 +1200,10 @@ def _warn_not_threshold(ranges) -> None:
             "At some times the ages that replace are not all those from "
             "the youngest (a life whose hazard falls): the threshold given "
             "is the youngest age that replaces, and some older ones are "
-            "kept.",
+            "kept. The cost keeps them; next_replacement() and schedule() go "
+            "by the threshold, and replace them. For a rule to follow as it "
+            "is priced, compare one age for each opportunity, with "
+            "opportunity_policy_cost().",
             stacklevel=outside_level(),
         )
 

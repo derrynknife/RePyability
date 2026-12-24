@@ -1730,8 +1730,11 @@ the pair is up 0.9910.)
   0.97351 and has failed 0.5217 times (400,000 runs: 0.97356, +0.8 standard
   errors, and 0.5222, +0.4). A life that
   cannot end before some time (a `gamma`) usually warns: the pair's first
-  failures then come all at once. A life or a repair of a fixed length is not
-  taken over time.
+  failures then come all at once. A repair of a fixed length is taken over time
+  for a cold pair with one repair at a time and no units dead on arrival: with
+  repairs of 300 h each the pair is up 0.99644 of its first 2,500 h and has
+  failed 0.1037 times (60,000 runs: 0.99638, -1.2 standard errors, and 0.1050,
+  +0.9). A life of a fixed length is not.
   More units, and over time a warm pair with a switch that can fail, are
   simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
