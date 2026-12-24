@@ -263,9 +263,11 @@ def _accrued_npv(
         out = np.zeros(at.size)
         for k in np.unique(period):
             its = period == k
-            first, last = begins[k], begins[k + 1]
+            # (What is due just as the forecast starts is the first's.)
+            first, last = begins[k] if k else -1, begins[k + 1]
             since = np.append(0.0, np.cumsum(cost[first + 1 : last + 1]))
-            out[its] = since[at[its] - first]
+            # (A time as good as an edge's may read past it on the meter.)
+            out[its] = since[np.clip(at[its], first, last) - first]
         return out[None, :]
 
     knots, values = usage._map(meter)

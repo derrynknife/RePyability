@@ -687,6 +687,10 @@ release between minors that only adds (0.19.1).
 - Common-cause groups whose tests or repairs take time are followed about ten
   times faster: `system_failure_frequency` of three voted channels tested for
   4 hours a year, 9 seconds, now takes 0.9. The values are the same.
+- Units with hidden failures whose tests or repairs take time are worked out
+  many times faster where a repair lasts many test intervals: the long run of
+  one tested every 22 hours, its repairs of 200 on average, took over 30
+  seconds and takes 2. The values are the same.
 - `sf_uncertainty` and `top_event_probability_uncertainty` of a tree of
   repaired events are refused naming the diagram's methods that answer
   (`to_repairable_rbd().point_availability_uncertainty(t, uncertainty)` and
@@ -740,10 +744,10 @@ release between minors that only adds (0.19.1).
 - A diagram with a crew delay or working hours saves its `repair_crews` as a
   dict, which an earlier release refuses (rather than leave them out); every
   other diagram is saved as before.
-- A `DegradingNode`'s, `StandbyModel`'s or `RepeatedStandbyNode`'s
-  exponential stages or units of different rates are worked out exactly, as
-  the Markov chain they are, in every arrangement; one after another, they
-  were added up numerically.
+- A `DegradingNode` of exponential stages of different rates is worked out
+  exactly, as the Markov chain it is. Its stages were added up numerically:
+  with rates of 0.004, 0.002 and 0.001 an hour, its chance of failing by 0.5 h
+  was 3.1e-10, and is 1.7e-10.
 - **Every refusal says what to do instead.** Each `NotImplementedError` and
   `ValueError` of an analysis that cannot be worked out names the method, the
   option or the change of model that answers.
@@ -1853,9 +1857,6 @@ release between minors that only adds (0.19.1).
 - `RepeatedNode` draws copies of a standby arrangement, a mixture or a
   diagram, and the cost of a window is simulated for a life at one unit's
   covariates: both raised errors.
-- One time and then another (a test that takes time and the repair it calls
-  for, a delay and its repair) is worked out so that a chance below about
-  1e-12 keeps its digits.
 - `sf` and `ff` of a hot standby arrangement take times in rows and columns,
   as every other life's do.
 - **Each period's present value** (`expected_npv` of `failures_by_period`,
@@ -1972,6 +1973,17 @@ release between minors that only adds (0.19.1).
   time, whichever way the best rule was found; `failure_timing` says only how
   it is looked for. With a duty plan, a replacement at a stop is discounted
   from the stop's own date.
+- **The best policy where the opportunities fall together again only after many
+  lives** is priced over all of that cycle, or 1,000 mean lives of it. It was
+  priced over a part too short to tell: a `Weibull(1000, 4)` part at 20 a
+  failure, with stops every 414, 448 and 1,728 at 3, 2 and 1, was given as
+  costing 0.0057696 a unit of time, and costs 0.0058616. A cost over part of a
+  cycle has its standard error (`cost_rate_se`), and says so where that leaves
+  it more than 0.1% uncertain.
+- The ages to replace from at stops on given dates, followed by a long run
+  (`"dated_then_long_run"`), are the best ones: the pump bearing in the guide
+  was told 1,543.8 and 798.5 hours for its two turnarounds, and 1,533.8 and
+  796.6 cost less.
 - A part some of whose units never fail, replaced at opportunities, was refused
   without a `max_age`, and priced as if it failed by then with one. In the long
   run it costs nothing left alone, and is never replaced. `max_age` no longer
