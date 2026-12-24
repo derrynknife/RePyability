@@ -371,7 +371,9 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
     if not message and node in rbd._inspection:
         message = r.refusal(
-            partial(_requirements._require_tested_exact, rbd, node)
+            partial(
+                _requirements._require_tested_exact, rbd, node, window=True
+            )
         )
     upgraded = _requirements._upgrade_kind(rbd, node)
     if not message and upgraded is not None:

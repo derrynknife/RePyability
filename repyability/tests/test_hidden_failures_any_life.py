@@ -24,6 +24,7 @@ from repyability import (
     BetaFactor,
     CCFGroup,
     NodeState,
+    NonRepairableRBD,
     RepairableRBD,
     StandbyModel,
 )
@@ -1013,3 +1014,39 @@ def test_failures_from_the_end_of_a_guaranteed_time(sure):
         },
     )
     assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-4)
+
+
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+def test_a_diagram_some_of_whose_units_never_fail_tested_over_a_window(dead):
+    # A diagram of one part is that part's own life. Three in ten never
+    # fail, so the long run (one of those in service, for good) is never
+    # reached: a window needs none.
+    life = W([500.0, 1.5], lfp_p=0.7, f0=dead)
+    whole = NonRepairableRBD(SINGLE, {"a": life})
+    beside = {"reliability": E([0.002]), "repairability": E([0.05])}
+    part, diagram = (
+        RepairableRBD(PAIR, {"a": hidden(model, 100.0), "b": beside})
+        for model in (life, whole)
+    )
+    ends = np.array([30.0, 250.0, 700.0, 30_000.0])
+    for state in (None, {"a": NodeState(age=300.0, since_scheduled=40.0)}):
+        np.testing.assert_allclose(
+            diagram.point_unavailability(ends, state=state),
+            part.point_unavailability(ends, state=state),
+            rtol=1e-6,
+        )
+        ours, right = (
+            rbd.expected_events(ends, state=state) for rbd in (diagram, part)
+        )
+        for field in ("system_failures", "system_downtime"):
+            np.testing.assert_allclose(
+                getattr(ours, field), getattr(right, field), rtol=1e-6
+            )
+    with pytest.raises(NotImplementedError, match="never fails"):
+        diagram.mean_unavailability()
+    # Nor does the mean of the first failure's bound look so far ahead.
+    route = diagram.analysis_routes()["mean_time_to_first_failure_bound"]
+    assert route.route == routes.REFUSED
+    with pytest.raises(NotImplementedError) as refused:
+        diagram.mean_time_to_first_failure_bound()
+    assert str(refused.value) == route.reason
