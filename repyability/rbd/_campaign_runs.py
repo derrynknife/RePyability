@@ -22,8 +22,9 @@ import numpy as np
 from repyability.rbd import _campaign_play
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd._campaign_play import Place
+from repyability.rbd._measures import failed_by
 from repyability.rbd._mission_results import wilson_band
-from repyability.rbd._model_utils import MODEL_ERRORS
+from repyability.rbd._model_utils import MODEL_ERRORS, is_diagram_life
 
 #: An estimate with its interval's ends.
 Estimate = Tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -61,6 +62,8 @@ def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
     inverse survival function, which keeps the far tail's digits, or its
     quantile function at one less where the model has no ``isf`` (a
     mixture)."""
+    if is_diagram_life(model):  # those that never fail live for ever
+        return failed_by(model.sf, model.ff, 1.0 - np.ravel(survival))
     if hasattr(model, "isf"):
         return np.ravel(model.isf(survival)).astype(float)
     return np.ravel(model.qf(1.0 - survival)).astype(float)

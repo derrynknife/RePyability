@@ -414,6 +414,8 @@ def first_times(
     at_start = past(every, np.zeros(len(works))) >= 0.0
     out[at_start] = 0.0
     i = every[~at_start]
+    if latest is None:  # one never there is not looked for
+        i = i[past(i, np.full(len(i), LATE)) >= 0.0]
     # Each one's bracket: x1, the last point tried, and x2 across the time.
     x1 = np.full(len(i), math.log(latest or 1.0))
     f1 = past(i, np.exp(x1))
@@ -505,6 +507,16 @@ def time_to(
     return float(times) if times.ndim == 0 else times
 
 
+def failed_by(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
+    """The first times by which the ``shares`` have failed of a life (see
+    ``first_times``): ``inf`` for one that never does, as for a share of
+    1."""
+    times = np.where(shares < 1.0, 0.0, np.inf)
+    some = (shares > 0.0) & (shares < 1.0)
+    times[some] = first_times(sf, ff, Level(1.0 - shares[some], shares[some]))
+    return times
+
+
 def quantiles(sf: Callable, ff: Callable, p):
     """The first times by which the shares ``p`` have failed of a life (see
     ``first_times``), for its ``qf``: a float for one, and ``inf`` for a
@@ -516,10 +528,8 @@ def quantiles(sf: Callable, ff: Callable, p):
             "qf takes shares failed in [0, 1] (a probability of failing by "
             f"the time); got {p!r}."
         )
-    times = np.where(shares < 1.0, 0.0, np.inf)
-    some = (shares > 0.0) & (shares < 1.0)
-    times[some] = first_times(sf, ff, Level(1.0 - shares[some], shares[some]))
-    never = np.isinf(times) & some
+    times = failed_by(sf, ff, shares)
+    never = np.isinf(times) & (shares < 1.0)
     if np.any(never):
         left = float(np.ravel(sf(np.array([LATE])))[0])
         raise ValueError(
