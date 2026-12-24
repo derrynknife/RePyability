@@ -190,6 +190,84 @@ def test_the_test_interval_of_a_normal_life(spread, right):
     assert 1.0 - mean / (tau * (1.0 + passed)) == pytest.approx(0.01)
 
 
+def tested(life, repair, **tests):
+    """A unit with hidden failures, tested every 100."""
+    return RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": life,
+                "repairability": repair,
+                "inspection": {"interval": 100.0, **tests},
+            }
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "life, sf",
+    [
+        (
+            surv.Weibull.from_params([1000.0, 2.0], gamma=-300.0),
+            lambda t: np.exp(-(((t + 300.0) / 1000.0) ** 2)),
+        ),
+        (
+            surv.Weibull.from_params([1000.0, 2.0], gamma=-300.0, hr=3.0),
+            lambda t: np.exp(-3.0 * ((t + 300.0) / 1000.0) ** 2),
+        ),
+        (
+            surv.Weibull.from_params([1000.0, 2.0], gamma=-300.0, f0=0.1),
+            lambda t: 0.9 * np.exp(-(((t + 300.0) / 1000.0) ** 2)),
+        ),
+        (
+            surv.Normal.from_params([500.0, 400.0]),
+            lambda t: norm.sf(t, 500.0, 400.0),
+        ),
+        (
+            surv.MixtureModel.from_params(
+                surv.Normal, [[100.0, 80.0], [900.0, 200.0]], [0.3, 0.7]
+            ),
+            lambda t: 0.3 * norm.sf(t, 100.0, 80.0)
+            + 0.7 * norm.sf(t, 900.0, 200.0),
+        ),
+    ],
+    ids=["Weibull", "hazard ratio", "f0 too", "Normal", "mixture"],
+)
+def test_a_unit_with_hidden_failures(life, sf):
+    # From the test that finds one unit failed to the one that finds the
+    # next: the repair takes 30, the new unit fails at its life (at once if
+    # it is dead on arrival), and the next test finds it.
+    unit = tested(life, surv.ExactEventTime.from_params([30.0]))
+    mean = quad(sf, 0.0, 5000.0, points=[100.0, 300.0, 1000.0, 2000.0])[0]
+    passed = sf(100.0 * np.arange(1, 60) - 30.0).sum()
+    cycle = 100.0 * (1.0 + passed)
+    assert unit.mean_unavailability() == pytest.approx(
+        1.0 - mean / cycle, rel=1e-4
+    )
+    # From new, before the first test: down is failed.
+    t = np.array([0.0, 1.0, 50.0, 99.0])
+    np.testing.assert_allclose(
+        unit.point_unavailability(t), 1.0 - sf(t), rtol=1e-6
+    )
+
+
+def test_hidden_failures_against_the_simulation():
+    unit = tested(
+        surv.Weibull.from_params([400.0, 1.7], gamma=-120.0),
+        surv.LogNormal.from_params([2.0, 0.5]),
+        coverage=0.8,
+        full_test=400.0,
+        duration=surv.Uniform.from_params([1.0, 5.0]),
+    )
+    run = unit.availability(
+        1500.0, mc_samples=6000, seed=5, control_variate=False
+    )
+    down = 1.0 - np.asarray(run.uptimes) / 1500.0
+    error = np.std(down, ddof=1) / 6000**0.5
+    exact = unit.mission_unavailability(1500.0)
+    assert abs(np.mean(down) - exact) < 4 * error
+
+
 def test_a_sharded_run_is_the_whole_run():
     # A shard's system is saved, and must load as the system it is.
     rbd = RepairableRBD(
@@ -289,10 +367,6 @@ def test_every_diagram_takes_them_as_dead_on_arrival(kinds):
         for asked, right in other.items():
             if isinstance(right, str):
                 assert one[asked] == right, (name, asked)
-                continue
-            if "'inspection'" in str(saved) and isinstance(one[asked], str):
-                # (The values of hidden failures cover f0 alone.)
-                assert one[asked] == "NotImplementedError", (name, asked)
                 continue
             np.testing.assert_allclose(
                 one[asked],

@@ -143,6 +143,36 @@ def _again(cls: type, state: dict) -> Any:
     return cut
 
 
+class Working:
+    """The life of the units of a ``life`` cut at 0 that work as they are
+    put in: its own, given that it does not end by 0, which leaves out the
+    share ``dead`` on arrival."""
+
+    def __init__(self, life: Any):
+        self.life = life
+        self.dead = float(np.ravel(life.ff(np.zeros(1)))[0])
+
+    def sf(self, x):
+        return np.asarray(self.life.sf(x), dtype=float) / (1.0 - self.dead)
+
+    def ff(self, x):
+        failed = np.asarray(self.life.ff(x), dtype=float) - self.dead
+        return np.maximum(failed, 0.0) / (1.0 - self.dead)
+
+    def df(self, x):
+        return np.asarray(self.life.df(x), dtype=float) / (1.0 - self.dead)
+
+    def hf(self, x):
+        return self.life.hf(x)
+
+    def qf(self, p):
+        p = np.asarray(p, dtype=float)
+        return self.life.qf(self.dead + (1.0 - self.dead) * p)
+
+    def mean(self) -> float:
+        return float(self.life.mean()) / (1.0 - self.dead)
+
+
 #: The cut model of each model given that needs one, while it lives.
 _CUT: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
 

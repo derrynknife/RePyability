@@ -104,7 +104,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from, _cdf_values
-from ._from_zero import some_before_zero
+from ._from_zero import _FromZero, Working, from_zero, some_before_zero
 from ._measures import density, life_edges
 from ._model_utils import (
     before_nudge,
@@ -157,15 +157,26 @@ def _followed(life) -> bool:
 
 
 def shares(life) -> Tuple[Any, float, float]:
-    """A life with units dead on arrival (``f0``) or that never fail
-    (``lfp_p`` below 1), as the life of its other units, and the shares of
-    each; any other as it is."""
-    dead, never = float(getattr(life, "f0", 0.0) or 0.0), never_fails(life)
-    if distribution_name(life) is None or not (dead or never):
-        return life, 0.0, 0.0
-    whole = {"f0": 0.0, "lfp_p": 1.0}
-    none = {name: whole[name] for name in whole if name in life.extras}
-    return life.with_params(life.params, **none), dead, never
+    """A life with units dead on arrival (``f0``, or that would end before
+    0) or that never fail (``lfp_p`` below 1), as the life of its other
+    units, and the shares of each; any other as it is."""
+    dead, never = _given_shares(life)
+    if dead or never:
+        whole = {"f0": 0.0, "lfp_p": 1.0}
+        none = {name: whole[name] for name in whole if name in life.extras}
+        life = from_zero(life.with_params(life.params, **none))
+    if isinstance(life, _FromZero):
+        life = Working(life)
+        dead += (1.0 - dead - never) * life.dead
+    return life, dead, never
+
+
+def _given_shares(life) -> Tuple[float, float]:
+    """The shares dead on arrival and that never fail which a life is given
+    beside its distribution."""
+    if distribution_name(life) is None:
+        return 0.0, 0.0
+    return float(getattr(life, "f0", 0.0) or 0.0), never_fails(life)
 
 
 def check(
@@ -180,29 +191,27 @@ def check(
     """Raise unless a unit with hidden failures has numerical values (see
     ``TestedUnit``): a surpyval parametric life with a density, or a mixture
     of them (with units dead on arrival, or that never fail, unless it is
-    ``upgraded`` or the life has a hazard ratio); a repair and a test time
-    each none, fixed or a surpyval parametric model, every one ending; and
-    tests over within the interval. Cheap: nothing is worked out.
-    ``instead`` ends a refusal, with what to do."""
+    ``upgraded``, or the shares are given beside a hazard ratio); a repair
+    and a test time each none, fixed or a surpyval parametric model, every
+    one ending; and tests over within the interval. Cheap: nothing is
+    worked out. ``instead`` ends a refusal, with what to do."""
     where = f"Component {node!r} has hidden failures: their numerical values"
     if not _followed(life):
         raise NotImplementedError(
             f"{where} need a surpyval parametric lifetime with a density, "
             f"and its reliability model is not one. {instead}"
         )
-    _, dead, never = shares(life)
+    dead, never = _given_shares(life)
     rated = float(getattr(life, "hr", 1.0) or 1.0) != 1.0
-    if (dead or never) and (upgraded or rated):
+    early = upgraded and some_before_zero(life, interval)
+    if (dead or never) and (upgraded or rated) or early:
         some = "are dead on arrival (f0 > 0)" if dead else "never fail (p < 1)"
+        if early and not dead:
+            some = "are dead on arrival (their life would end before 0)"
         why = "it is upgraded" if upgraded else "its life has a hazard ratio"
         raise NotImplementedError(
             f"{where} do not cover units some of which {some} where {why}. "
             f"{instead}"
-        )
-    if some_before_zero(life, interval):
-        raise NotImplementedError(
-            f"{where} do not cover units dead on arrival because their life "
-            f"would end before 0. {instead}"
         )
     for model, what in ((repair, "repair"), (test, "test")):
         if model is None or distribution_name(model) == "ExactEventTime":
