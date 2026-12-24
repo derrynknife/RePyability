@@ -647,6 +647,133 @@ def of_fixed_lengths():
             )
 
 
+@drawn("its stages from inspection to inspection, by hand, and mpmath")
+def condition_moved(rng):
+    """How the availability of a unit replaced on condition moves with the
+    numbers of its plan and with its life's rate, in proportion.
+
+    Its life has two stages of the same rate and a failure is mended at once,
+    so only its replacements, a fixed time each, keep it down. It fails at the
+    rate times the chance that it is at its second stage: ``(1 - exp(-2 rate
+    t)) / 2``, a time ``t`` after it was at the first, or ``(1 + exp(-2 rate
+    t)) / 2`` after the second. An inspection leaves alone a unit younger than
+    an age, at which it is as likely as the threshold to fail before the next:
+    one that has failed since the inspection before."""
+    rate = 2 / (1000 * np.exp(rng.uniform(-1, 1)))
+    every = 2 / rate * 10 ** rng.uniform(-1, 0.3)
+    taking = every * 10 ** rng.uniform(-2.5, -0.7)
+    age = (every - taking) * rng.uniform(0.05, 0.95)
+
+    def lasts(t):
+        return np.exp(-rate * t) * (1 + rate * t)
+
+    names = {
+        "reliability.beta": rate,
+        "preventive.interval": every,
+        "preventive.threshold": 1 - lasts(age + every) / lasts(age),
+        "preventive.duration.T": taking,
+    }
+
+    def left_alone(rate, every, threshold, taking):
+        """The chances that an inspection leaves the unit alone at each stage,
+        for one left at the first stage at the inspection before, left at the
+        second, and replaced there: the integral over the ages of the rate of
+        failing that long before, times the chance of being at the stage."""
+        grown = (1 - threshold) * mpmath.exp(rate * every) - 1
+        z = rate * every / grown - 1  # the rate by the age
+
+        def chances(sign, since):
+            faded = sign * mpmath.exp(-2 * rate * since)
+            return (
+                (1 - mpmath.exp(-z) + faded * (mpmath.exp(z) - 1)) / 2,
+                (
+                    1
+                    - mpmath.exp(-z) * (1 + z)
+                    + faded * (1 + mpmath.exp(z) * (z - 1))
+                )
+                / 2,
+            )
+
+        return (
+            chances(-1, every),
+            chances(1, every),
+            chances(-1, every - taking),
+        )
+
+    def replaced(most, *numbers):
+        """The chance of a replacement at each inspection, from new."""
+        moves = left_alone(*numbers)
+        stages, out = moves[0], []
+        for _ in range(most):
+            out.append(1 - sum(stages))
+            now = *stages, out[-1]
+            stages = [
+                sum(p * m[i] for p, m in zip(now, moves)) for i in (0, 1)
+            ]
+        return out
+
+    def in_the_long_run(*numbers):
+        one, two, new = left_alone(*numbers)
+        stay = mpmath.matrix([[1 - one[0], -two[0]], [-one[1], 1 - two[1]]])
+        kept = mpmath.lu_solve(stay, mpmath.matrix(new))
+        return numbers[-1] / numbers[1] / (1 + kept[0] + kept[1])
+
+    tests = np.sort(rng.integers(1, 40, 3))
+    window = float((tests[-1] + rng.uniform(0.2, 0.9)) * every)
+    asked = {
+        "at times": (
+            {"x": tests * every + taking * rng.uniform(0.1, 0.9, 3)},
+            lambda *v: [replaced(int(k), *v)[-1] for k in tests],
+        ),
+        "window": (
+            {"window": window},
+            lambda *v: [sum(replaced(int(tests[-1]), *v)) * v[-1] / window],
+        ),
+        "long run": ({}, lambda *v: [in_the_long_run(*v)]),
+    }
+    unit = {
+        "reliability": surv.Gamma.from_params([2.0, rate]),
+        "repairability": "instant",
+        "preventive": {
+            "policy": "condition",
+            "interval": every,
+            "threshold": names["preventive.threshold"],
+            "duration": surv.ExactEventTime.from_params([taking]),
+        },
+    }
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": unit})
+    when = rng.choice(list(asked))
+    at, down = asked[when]
+    with mpmath.workdps(30):
+        here = [mpmath.mpf(v) for v in names.values()]
+        value = np.array(down(*here), dtype=float)
+        slopes = [
+            [
+                now
+                * mpmath.diff(
+                    lambda v, i=i, k=k: down(*here[:i], v, *here[i + 1 :])[k],
+                    now,
+                )
+                for k in range(len(value))
+            ]
+            for i, now in enumerate(here)
+        ]
+        right = np.array(slopes, dtype=float)
+
+    def given():
+        found = rbd.parameter_sensitivity(**at)["a"]
+        return np.array(
+            [-by * np.atleast_1d(found[name]) for name, by in names.items()]
+        )
+
+    yield Answer(
+        f"RepairableRBD.parameter_sensitivity on condition {when}",
+        given,
+        right,
+        size=slopes_beside(right, value, 1e-2),
+    )
+
+
 @problem("what the answer does not turn on, by the guide's rules")
 def what_does_not_matter():
     """A number that changes nothing has a slope of 0 itself: when the first

@@ -95,6 +95,18 @@ def test_a_bend_is_no_slope():
     assert found[0] == pytest.approx(1.0, rel=2e-5)
 
 
+def test_a_jump_a_little_way_off_is_left_behind():
+    # Steps past a thousandth go at 3 for 1, less a jump: the first two agree
+    # better with each other than the third, the first within it, with them.
+    def at(v):
+        way = v - 1.0
+        far = 3.0 * way - math.copysign(0.00025, way)
+        return np.array([1.0 + (far if abs(way) > 1e-3 else way)])
+
+    found = settled_slope(at, 1.0, 1.0, np.array([1.0]))
+    assert found[0] == pytest.approx(1.0, rel=1e-6)
+
+
 def test_the_end_of_a_range_gives_a_slope_from_one_side():
     def at_most_one(v):
         return None if v > 1.0 else np.array([math.exp(3.0 * v)])
