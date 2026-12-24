@@ -147,6 +147,7 @@ Not yet single:
 | UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
 | UC-207 | A spare that ages as it waits, a fitter for each unit, and a changeover that does not always work: how much of the time there is no flow, and how often it stops | **Built**: `RepairableRBD.mean_unavailability`, `system_failure_frequency`, `expected_cost_rate`, numerical, in the long run |
 | UC-114 | Two pumps installed together, the spare turning over, and a fitter for each: what does the first year look like? | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a warm or hot pair with a crew each and a sure switch |
+| UC-115 | The spare is on the shelf, and the workshop turns a pump round in twelve days, always: when in the first year are we without flow? | **Built**: the same methods, numerical, for a cold pair with `repair_crews=1`, a repair of a fixed length and no units dead on arrival |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -7909,7 +7910,7 @@ coarsest grid's refusal.
     takes it just below: a share of 0.00006 a cycle grew to 0.8% in 90
     lives.
   - A fixed life or repair time is refused (its failures fall at exact
-    times), and simulated.
+    times), and simulated. (A fixed repair with one fitter: UC-115.)
 
 ### UC-206: "Our spare pump is piped in and turning over, so it wears too, and we have one fitter. What does the first year look like?"
 
@@ -8016,6 +8017,35 @@ coarsest grid's refusal.
     halving does not see as it should.
   - A life that cannot end before some time, a switch that can fail, and fixed
     times are as in UC-206.
+
+### UC-115: "The workshop takes twelve days to turn a pump round, every time, one at a time. We have one spare on the shelf. When in the first year are we without flow?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a cold
+  `"standby"` pair with `repair_crews=1` and a repair of a fixed length (an
+  `ExactEventTime`, or a fixed `crew_delay` and one).
+- **Who asks, and why.** Whoever has a turn-round time from a contract and no
+  spread for it. A repair drawn about the same mean says something else: the
+  pair is down as a second pump fails within the twelve days, never after them.
+- **What they know, and want back.** As in UC-205, the repair one number.
+- **How it is solved.** As with any repair, one at a time (`_standby_cycle`): a
+  repair is only asked for its distribution. What changes at its end changes
+  all at once, so the grid's points fall there; and where many units fail soon
+  after they start, what follows each end is told apart on a grid of its own,
+  as what follows the lives' guaranteed time is.
+- **Today** (by hand). Pumps that fail every 1,000 h at a steady rate, 288 h a
+  repair. Until 288 h no repair is over: the pair is down at `t` with the
+  chance of two failures in turn, `1 - e^-x (1 + x)`, `x = t / 1000`: 0.0341 at
+  288 h.
+- **Checks.** `test_standby_fixed_repair.py`: by hand; the Laplace transforms
+  of what follows each repair (`accuracy/waves.py`); the simulation; the long
+  run by its own quadrature. `accuracy/standby_pairs.py`: random pairs, repairs
+  from a hundred-thousandth of a life to three.
+- **Learned / open questions.**
+  - What goes on until the end of a repair, taken as what always goes on less
+    what does from then on, keeps the end sharp but cancels: an outage of 1e-12
+    was lost in it. It is only done where the lives' density has no bound.
+  - Units dead on arrival make the pair's values jump at every multiple of the
+    repair: refused, and simulated. So are a fitter each and an ageing spare.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 

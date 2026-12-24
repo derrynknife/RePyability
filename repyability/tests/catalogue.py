@@ -2000,6 +2000,23 @@ def repairable_kinds():
                 unit(standby={"dormancy_factor": 0.5}, repair_cost=3.0),
                 downtime_cost_rate=5.0,
             ),
+            "cold standby pair, Weibull, one crew, fixed repairs": (
+                RepairableRBD(
+                    [("s", "a"), ("a", "t")],
+                    {
+                        "a": {
+                            "reliability": W([1000.0, 2.5]),
+                            "repairability": surv.ExactEventTime.from_params(
+                                [300.0]
+                            ),
+                            "standby": {"units": 2, "k": 1},
+                            "repair_cost": 3.0,
+                        }
+                    },
+                    repair_crews=1,
+                    downtime_cost_rate=5.0,
+                )
+            ),
             "cold standby pair, Weibull, one crew": RepairableRBD(
                 [("s", "a"), ("a", "t")],
                 {
