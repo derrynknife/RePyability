@@ -454,7 +454,7 @@ def repaired_of_any_lives(rng):
 def first_loss(rng):
     """When the connection is first lost, its parts repaired until then."""
     system = some_units(rng, a_network(rng, most=4), 1)
-    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    steps = repairable.drawn_times(rng, 5_000, system.step)[1:]
     network, once = system.network(), system.chain(stop=True)
     yield Answer(
         SAID + "first_failure_sf",

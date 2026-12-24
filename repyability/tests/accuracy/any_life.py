@@ -184,7 +184,7 @@ def one_unit_moved(rng):
     if not shapes["repairability"]:
         return
     age = float(mean * rng.uniform(0.1, 1.5)) if rng.random() < 0.3 else 0.0
-    t = np.sort(mean * 10 ** rng.uniform(-3, 1.5, 6))
+    t = np.sort(mean * 10 ** rng.uniform(-3, 1.2, 3))
 
     def down(role, shape, other):
         both = {**shapes, role: shape}

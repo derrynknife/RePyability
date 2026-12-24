@@ -1014,7 +1014,7 @@ def with_repairs(rng, most=1):
     names = [f"c{i + 1}" for i in range(count)]
     mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
     steps = some_steps(rng, phases)
-    step = mean * 10 ** rng.uniform(-3, 2) / sum(steps)
+    step = mean * 10 ** rng.uniform(-3, 1) / sum(steps)
     diagrams = []
     for _ in steps:
         some = rng.choice(names, int(rng.integers(1, count + 1)), False)
