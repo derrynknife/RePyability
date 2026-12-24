@@ -132,6 +132,7 @@ def a_repaired_unit(rng):
         "RepairableRBD.expected_events system_downtime",
         lambda: events().system_downtime,
         downtime,
+        whole=t,
     )
 
 
