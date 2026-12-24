@@ -202,9 +202,9 @@ def test_a_fixed_repair_is_worked_out_in_the_long_run_and_over_time():
         1,
     )
     down = r - (1.0 - np.exp(-a * r)) / a
-    assert rbd.mean_unavailability() == pytest.approx(
-        down / (1.0 / a + down), rel=1e-8
-    )
+    ever = down / (1.0 / a + down)
+    assert rbd.mean_unavailability() == pytest.approx(ever, rel=1e-8)
+    assert rbd.point_unavailability(1e5) == pytest.approx(ever, rel=1e-7)
     # Over time: ``R(t)``, down ``t`` after a repair starts, is ``1 - exp(-a
     # t)`` until it ends, and then what it is from both ready, or from a
     # repair starting, as the other unit has lasted it or not; and from both
