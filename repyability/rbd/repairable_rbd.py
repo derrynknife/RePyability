@@ -3428,12 +3428,13 @@ class RepairableRBD(RBD):
 
         The components allocated, and those that keep their availability,
         are as for ``availability_allocation``, and the system is scored as
-        ``mean_availability`` scores it. It is solved with
-        ``scipy.optimize.minimize`` (SLSQP) with exact gradients, from the
-        point where every lever costs the same, and the design returned
-        meets the target. The solver's result is stored on the RBD as
-        ``res``, replacing any earlier one; its ``fun`` is the log of the
-        total cost of the levers that may change.
+        ``mean_availability`` scores it. It is solved as
+        [`cost_based_allocation`][repyability.RBD.cost_based_allocation]
+        is, by a search from the point where every lever costs the same to
+        where no small change is cheaper, and the design returned meets the
+        target. The solver's result is stored on the RBD as ``res``,
+        replacing any earlier one; its ``fun`` is the log of the total cost
+        of the levers that may change.
 
         Parameters
         ----------
@@ -3483,7 +3484,7 @@ class RepairableRBD(RBD):
         Warns
         -----
         UserWarning
-            If the solver stops before converging; the design returned
+            If the search stops before converging; the design returned
             still meets the target, but may not be the cheapest.
 
         Examples

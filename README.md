@@ -465,7 +465,7 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | A surpyval model that wears out | N | E | N | N | N | N |
 | An exponential life | N | E | E N | N | N | N |
 | A life some units of which never fail | N | E | E N | N | N | N |
-| A life with units dead on arrival | N | E | N | N | N | ✗ |
+| A life with units dead on arrival | N | E | N | N | N | N |
 | A fitted degradation process | N | E | N | N | N | N |
 | A non-parametric estimate | – | – | E N | ✗ | ✗ | N |
 | A nested RBD (a subassembly) | N | N | N | N | N | N |

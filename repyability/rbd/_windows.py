@@ -52,6 +52,7 @@ from repyability.rbd._point_availability import (
     Atoms,
     SystemCurve,
     curve_breaks,
+    curve_jumps,
     integrated,
 )
 from repyability.rbd._spec import _mean_cost
@@ -67,7 +68,12 @@ from repyability.utils.checks import (
     nonnegative_times,
     structure_method,
 )
-from repyability.utils.vectors import ROUNDED
+from repyability.utils.vectors import (
+    ROUNDED,
+    just_after,
+    just_before,
+    on_dates,
+)
 from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
@@ -231,13 +237,21 @@ def _point(
     horizon = float(times.max()) if times.size else 0.0
     horizon *= 1.0 + ahead
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
-    system_at, _, _ = _system_at(
+    system_at, curves, _ = _system_at(
         rbd, horizon, working_nodes, broken_nodes, method, states, value
     )
-    values = system_at(times.ravel())
+    values = system_at(at_instants(curves, times.ravel()))
     if np.ndim(x) == 0:
         return float(values[0])
     return values.reshape(times.shape)
+
+
+def at_instants(curves, times: np.ndarray) -> np.ndarray:
+    """``times`` as the values of ``curves`` there are read: just after what
+    happens at the instant of each (see ``vectors.on_dates``)."""
+    stop = just_after(float(times.max())) if times.size else 0.0
+    jumps = [curve_jumps(c, 0.0, stop) for c in curves]
+    return on_dates(times, np.concatenate([np.empty(0), *jumps]))
 
 
 def _system_at(
@@ -586,8 +600,9 @@ def _window(
     state=None,
     causes: bool = False,
 ):
-    """The windows ``t`` checked, flat, and the nodes' curves and the
-    system's expected events over them (see ``_window_counts``): the
+    """The windows ``t`` checked, their ends as what falls in them is
+    counted to (flat; see ``vectors.just_before``), and the nodes' curves and
+    the system's expected events over them (see ``_window_counts``): the
     forced nodes have no curves. With ``setups``, the stops of each
     maintenance group with a set-up cost are counted too; with
     ``causes``, the system failures each node (or common cause)
@@ -597,8 +612,8 @@ def _window(
     windows = nonnegative_times(t)
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     forced = working | broken
-    ends = windows.ravel()
-    horizon = float(ends.max()) if ends.size else 0.0
+    horizon = float(windows.max()) if windows.size else 0.0
+    ends = just_before(windows.ravel())
     states = _curves._states(rbd, state, forced)
     groups = None
     if setups:
@@ -682,7 +697,7 @@ def expected_events(
         node: (
             counts["downtime"][node]
             if node in curves
-            else (ends if node in broken else zero)
+            else (windows.ravel() if node in broken else zero)
         )
         for node in rbd.components
     }
@@ -712,7 +727,7 @@ def expected_events(
             },
         )
     return ExpectedEvents(
-        window=shaped(ends),
+        window=shaped(windows.ravel()),
         system_failures=shaped(counts["failures"]),
         system_planned_outages=shaped(counts["planned"]),
         system_downtime=shaped(system_down),
@@ -910,7 +925,9 @@ def _own_cost(
             down = (
                 counts["downtime"][node]
                 if node in curves
-                else (ends if node in broken else np.zeros(len(ends)))
+                else (
+                    windows.ravel() if node in broken else np.zeros(len(ends))
+                )
             )
             charges.append(("component_downtime", rate * down))
         for category, charge in charges:
@@ -927,7 +944,7 @@ def _own_cost(
         categories["shutdown"] = _shutdowns.cost_before(rbd, ends)
     if _crew_salaries(rbd):
         # The repair crews' salaries, paid from 0 whatever happens.
-        categories["crews"] = _crew_salaries_to(rbd, ends)
+        categories["crews"] = _crew_salaries_to(rbd, windows.ravel())
     if "call_out" in counts:
         # A call-out crew's fees and its rate while engaged, from the
         # crews' chain (see _curves._crew_window).
@@ -949,7 +966,7 @@ def _own_cost(
     for values in categories.values():
         mean = mean + values
     return ExpectedCost(
-        window=_shaped(ends, t, windows),
+        window=_shaped(windows.ravel(), t, windows),
         mean=_shaped(mean, t, windows),
         by_category={
             category: _shaped(values, t, windows)

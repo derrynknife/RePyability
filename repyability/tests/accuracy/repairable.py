@@ -4,11 +4,11 @@ import functools
 import math
 from dataclasses import replace
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
 from repyability import PerfectReliability, RepairableRBD
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,

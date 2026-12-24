@@ -4,7 +4,9 @@ RePyability to them."""
 
 import numpy as np
 import pytest
+import surpyval as surv
 
+from repyability.rbd._point_availability import repair_scale, soon_step
 from repyability.tests.accuracy.failing_soon import FailingSoon
 
 
@@ -54,3 +56,15 @@ def test_down_after_an_age(shape, rate):
     right = [unit.failed(t) - unit.failed(t - 3.0) for t in times]
     given = unit.diagram().point_unavailability(times)
     np.testing.assert_allclose(given, right, rtol=6e-4)
+
+
+def test_units_dead_on_arrival_need_no_finer_grid():
+    """They are followed by themselves, and the grid is as fine as the live
+    ones need (it was 256 times as fine, and took a hundred times as long)."""
+    repair = surv.Exponential.from_params([0.1])
+    lasting = repair_scale(repair.sf, repair.qf(np.arange(0.01, 1.0, 0.01)))
+    for dead in (0.0, 0.3):
+        life = surv.Weibull.from_params([1000.0, 2.0], f0=dead)
+        assert soon_step(life.ff, lasting, 2.0, 1000.0) == 2.0
+        often = surv.Weibull.from_params([1000.0, 0.4], f0=dead)
+        assert soon_step(often.ff, lasting, 2.0, 1000.0) < 0.1

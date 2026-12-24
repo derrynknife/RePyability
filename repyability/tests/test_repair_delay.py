@@ -8,7 +8,6 @@ and what takes, saves and refuses a delay."""
 import json
 import math
 
-import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -74,6 +73,7 @@ def down_over(rates, down, t=1500.0):
 
 @pytest.mark.parametrize("rate", [2.0, 0.025, 0.025 * (1 + 1e-9), 1e-4])
 def test_two_exponentials_keep_their_digits_on_both_sides(rate):
+    mpmath = pytest.importorskip("mpmath")
     # Rates 1/20 and another (twice ``rate``, by a hazard ratio), far apart,
     # the same or nearly: worked out to 60 digits.
     delay, repair = E([0.05]), E([rate], hr=2.0)

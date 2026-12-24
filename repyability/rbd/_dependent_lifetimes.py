@@ -386,11 +386,12 @@ class InTurnSurvival(TabulatedLife):
     @functools.cached_property
     def _stays(self) -> List[Tabulated]:
         """For each unit but the first, called on by a time, whether it has
-        ended by then or runs (cold, with every switch and start sure)."""
+        ended by then or is to end later (cold, with every switch and start
+        sure)."""
         tables = []
         for m, call in enumerate(self.calls, 1):
 
-            def chances(t, call=call, life=self._lives[m], m=m):
+            def chances(t, call=call, life=self._lives[m]):
                 # Of those not dead on arrival, which are the same share of
                 # any: each over the two of them, however few are called on
                 # yet.
@@ -401,8 +402,7 @@ class InTurnSurvival(TabulatedLife):
                 called = np.where(none, 1.0, called)
                 runs = np.where(none, 1.0, runs / called)
                 now = np.full_like(called, life.now)
-                runs = ends * runs + self._never[m]
-                return np.stack((now, ends * ended / called, runs))
+                return np.stack((now, ends * ended / called, ends * runs))
 
             # From when enough are called on for their share to be told, and
             # as far as one more is, beside those called on at 0.
@@ -412,7 +412,8 @@ class InTurnSurvival(TabulatedLife):
                 call.times[-1],
             )
             off = call.least[0] / call.by(low) if call.least[0] else 0.0
-            tables.append(self._table(chances, m, [call], 1.0, low, off))
+            ever = self._lives[m].ever
+            tables.append(self._table(chances, m, [call], ever, low, off))
         return tables
 
     def running(self, m: int, t) -> np.ndarray:
@@ -420,8 +421,8 @@ class InTurnSurvival(TabulatedLife):
         ``t`` (cold, with every switch and start sure)."""
         if m == 0:
             return _sf(self.models[0], t)
-        stays = _settled(self._stays[m - 1])
-        return self.calls[m - 1].by(t) * stays.later(t)
+        stays = _settled(self._stays[m - 1]).later(t) + self._never[m]
+        return self.calls[m - 1].by(t) * stays
 
 
 def served_probabilities(

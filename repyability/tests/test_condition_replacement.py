@@ -264,6 +264,10 @@ def test_the_long_run_values_match_a_direct_simulation():
         )
 
 
+def _failures_between(life, ages):
+    return from_age(life, ages[:-1], ages[1:])[1]
+
+
 def test_the_chance_of_failing_before_the_next_inspection():
     life = W([100.0, 3.0])
     ages = np.array([0.0, 20.0, 40.0, 60.0])

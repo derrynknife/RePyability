@@ -297,9 +297,17 @@ def test_a_mean_over_part_of_a_long_cycle_says_how_close_it_is(monkeypatch):
     rule = {"a": 90.0, "b": 60.0, "c": 20.0}
     with pytest.warns(UserWarning, match="two standard errors"):
         found = solve(LONG, calendar, step=1.0, method="dp")
-    assert found.cost_rate_se > 0.0
+    assert 0.0 < found.cost_rate_se < 2.5e-3 * found.cost_rate
     monkeypatch.setattr(_replacement, "LIVES", 10_000.0)
     whole = price(LONG, calendar, rule)
+    # Over all of the cycle: the same cost, and each kind as often.
+    best = solve(LONG, calendar, step=1.0, method="dp")
+    assert abs(found.cost_rate - best.cost_rate) < 3.0 * found.cost_rate_se
+    for given, right in (
+        (found.replacement_rates, best.replacement_rates),
+        (found.cost_rates, best.cost_rates),
+    ):
+        assert given == pytest.approx(right, rel=2e-3)
     monkeypatch.setattr(_replacement, "LIVES", 1_000.0)
     monkeypatch.setattr(_replacement, "MAX_CYCLE", 1_000)
     with pytest.warns(UserWarning, match="may be off by about"):

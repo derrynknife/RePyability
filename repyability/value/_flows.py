@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Tuple
 
 import numpy as np
 
+from repyability.utils.vectors import just_after
 from repyability.value._categories import CATEGORIES
 from repyability.value._rates import discounted_span
 
@@ -45,12 +46,13 @@ class Ledger:
         growth: float = 0.0,
     ):
         """``price`` charged at each of ``times``, in its history, grown
-        to then at ``growth`` (``price * exp(growth t)``)."""
+        to then at ``growth`` (``price * exp(growth t)``). One at a period's
+        end is in the next (or the last, if that is what it ends)."""
         times = np.asarray(times, float)
         if not price or not times.size:
             return
         history = np.asarray(history, np.int64)
-        periods = np.searchsorted(self.ends, times, side="right")
+        periods = np.searchsorted(self.ends, just_after(times), side="right")
         periods = np.minimum(periods, len(self.ends) - 1)
         present = price * np.exp(-(self.rate - growth) * times)
         nominal = (

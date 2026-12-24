@@ -6,11 +6,14 @@ each, which writes the page's table: see CONTRIBUTING.)"""
 import numpy as np
 import pytest
 
-from repyability.tests.accuracy import coverage, load, standard
+from repyability.tests.accuracy import coverage, digits, load, standard
 from repyability.tests.accuracy.__main__ import shown, table, unchecked
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.repairable import SHAPES
 from repyability.tests.accuracy.systems import Stages, System, Unit
+
+# The whole check, or none of it, and said so.
+pytest.importorskip("mpmath", reason=digits.NEEDED)
 
 PROBLEMS = load()
 SEEDS = 1
