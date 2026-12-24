@@ -1944,6 +1944,20 @@ release between minors that only adds (0.19.1).
   a year at 10%, not $367.91. A diagram's
   `expected_cost(t, discount_rate=)` at several `t` is worked out the same
   way, and moves by about 1e-9 of itself.
+- **Windows that end soon after a planned replacement** (`cost_distribution`,
+  `cost_by_window`, `counts_by_window`, and what is worked out from them:
+  `failures_by_period`'s ranges, `spares_demand` of units replaced in no
+  time). Such a window leaves little time for the failures of a part that has
+  its last planned replacement in it, and the grid's step was longer than
+  that time. A part of a gamma life of shape 0.7 and mean 1,000 h, replaced
+  100 h old, had over 1,200.1 h twelve planned replacements and two failures
+  with a chance of 1.94e-5, for 1.26e-5, and four with 2.2e-9 for 1.0e-10. The
+  grid now starts from the shortest such time and is halved until each chance
+  has settled; one that the finest grid leaves unsure by more than 0.1% of
+  itself is warned of, with how far off it may be. The expected failures of a
+  life of steep infant mortality settle too: a gamma life of shape 0.111 and
+  mean 1,000 h, 400 h old and so overdue for its replacement at 333 h, expects
+  1.766 between 700 h and 1,000 h from now, which was 1.730.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
