@@ -266,23 +266,34 @@ def test_a_guaranteed_life_that_then_fails_at_once():
     assert mean == pytest.approx(pair.mean(), rel=RTOL)
 
 
-def test_a_small_chance_of_lasting_that_is_one_long_life():
-    # At 43 times the mean it is 1.78e-5, most of it of one lognormal life
-    # that has gone on ever since. The third level is 1.7e-3 off, as it says
-    # itself, so the fourth, 6e-5 off, need not agree with it.
-    fails, mends, age, t = 5e-4, 1e-3, 500.0, 1.8e5
-    rbd = beside(
-        [spec(LN([5.2, 1.5]), G([4.0, 0.02])), spec(E([fails]), E([mends]))]
-    )
+@pytest.mark.parametrize(
+    "life, repair, rates, age, t",
+    [
+        # At 43 times the mean it is 1.78e-5, most of it of one lognormal
+        # life that has gone on ever since. The third level is 1.7e-3 off, as
+        # it says itself, so the fourth, 6e-5 off, need not agree with it.
+        (("lognormal", (5.2, 1.5)), (4.0, 0.02), (5e-4, 1e-3), 500.0, 1.8e5),
+        # 7.76e-6, nearly all of it of the first life, which is exact.
+        (("gamma", (0.5, 1e-3)), (4.0, 2.7e-4), (6e-3, 6.7e-5), 0.0, 1e4),
+    ],
+)
+def test_a_small_chance_of_lasting_that_is_one_long_life(
+    life, repair, rates, age, t
+):
     pair = BesideOneAtRandom(
-        Life("lognormal", (5.2, 1.5)),
-        Life("gamma", (4.0, 0.02)),
-        fails,
-        mends,
-        begun=age,
+        Life(*life), Life("gamma", repair), *rates, begun=age
     )
-    given = rbd.first_failure_sf(t, state={"a": NodeState(age=age)})
-    assert given == pytest.approx(pair.chances(t)[1], rel=RTOL)
+    fails, mends = rates
+    rbd = beside(
+        [
+            spec({"lognormal": LN, "gamma": G}[life[0]](life[1]), G(repair)),
+            spec(E([fails]), E([mends])),
+        ]
+    )
+    # (Long after, there is none.)
+    given = rbd.first_failure_sf([t, 1e3 * t], state={"a": NodeState(age=age)})
+    assert given[0] == pytest.approx(pair.chances(t)[1], rel=RTOL)
+    assert 0.0 <= given[1] < 1e-15
 
 
 @pytest.mark.parametrize(
