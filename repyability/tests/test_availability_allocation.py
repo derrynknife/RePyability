@@ -481,6 +481,7 @@ def test_a_design_cut_short_still_meets_the_target(monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, "minimize", one_step)
+    monkeypatch.setattr(module, "STEPS", 1)
     rbd = plant()
     with pytest.warns(UserWarning, match="stopped before converging"):
         design = rbd.mttf_mttr_allocation(0.98)
