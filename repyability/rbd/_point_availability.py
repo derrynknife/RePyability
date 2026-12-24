@@ -1975,7 +1975,7 @@ def _grid_curve(
     chain, count = None, 0
     schedule: Any = None
     if plan is not None:
-        chain, follow, schedule = plan
+        chain, follow, schedule, split = plan
         count = chain.count
     elif (
         first_survive > 0.0
@@ -2019,10 +2019,10 @@ def _grid_curve(
     # failed twice (``held``).
     units, held = later, None
     if chain is not None:
-        brief, long = repair, None
-        if limit <= t[-1]:
-            brief, long = parted(*repair, limit)
         if plan is None:
+            split = repair, None
+            if limit <= t[-1]:
+                split = parted(*repair, limit, float(t[-1]))
             follow = resolved(chain, step)
             schedule = on_schedule(
                 chain,
@@ -2034,12 +2034,14 @@ def _grid_curve(
                     else (first_cdf, first_splits)
                 ),
                 (up_cdf, up_splits),
-                brief,
+                split[0],
                 step,
                 float(t[-1]),
                 None if first is None else first.later.unit,
             )
-            plan = chain, follow, schedule
+            plan = chain, follow, schedule, split
+        # (Of a grid that ends before the age, no repair is so long.)
+        brief, long = split if limit <= t[-1] else (repair, None)
         units = others
         if first_survive > 0.0:
             once1, once = after1, by_failure
@@ -3884,7 +3886,8 @@ class GridCurve:
         self.unit_events: Optional[UnitEvents] = None
         self.stages: Optional[StageCurves] = None
         #: What of the units on schedule is followed by itself: the
-        #: ``ChainDips``, how many maintenances, and the ``OnSchedule``.
+        #: ``ChainDips``, how many maintenances, the ``OnSchedule``, and the
+        #: repairs in two (``_on_schedule.parted``).
         self.plan: Optional[tuple] = None
         #: When the unit after each one is put in, if that is followed (see
         #: ``_kept_in_service.Successors``).

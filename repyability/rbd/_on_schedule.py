@@ -543,18 +543,21 @@ def resolved(chain: Any, step: float) -> int:
 
 
 def parted(
-    sf: Callable, splits, age: float
+    sf: Callable, splits, age: float, end: float
 ) -> Tuple[Tuple[Callable, Any], Optional[Tuple[Callable, Any]]]:
     """A down time in two, each a survival function and the times it changes
     quickly at: ``sf`` (quantiles ``splits``) brought smoothly to 0 from
     ``age`` to twice it, and the rest (None, where all but none last less
-    than ``age``)."""
+    than ``age``, or where none is over by ``end``, the last time asked for:
+    no unit is then back, and nothing changes once it is down)."""
     from ._point_availability import _NEVER
 
     q = np.asarray(splits, dtype=float)
     q = q[np.isfinite(q) & (q > 0.0)]
     if float(np.asarray(sf(np.array([age])))[0]) <= _NEVER:
         return (sf, q), None
+    if float(np.asarray(sf(np.array([end])))[0]) >= 1.0:
+        return (sf, np.empty(0)), None
 
     def left_out(s):
         u = np.clip(np.asarray(s, dtype=float) / age - 1.0, 0.0, 1.0)
