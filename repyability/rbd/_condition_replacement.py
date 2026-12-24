@@ -83,7 +83,6 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from, _constant_rate, _old_enough
-from ._hidden_tests import _merge
 from ._model_utils import model_mean, never_fails
 
 #: Grid steps, at least, up to the age from which an inspection replaces a
@@ -309,6 +308,21 @@ def _kept_failing(ages: _Ages, lo: int, weight: np.ndarray, steps: int):
 
     ending = _failing(ages.F[lo : lo + len(weight) + steps])  # noqa: E203
     return fftconvolve(ending, weight[None, ::-1], mode="valid", axes=1)
+
+
+def _merge(lo_a: int, a: np.ndarray, lo_b: int, b: np.ndarray):
+    """Two arrays of masses on the age grid, from ages ``lo_a`` and
+    ``lo_b``, added: from the smaller, as one array."""
+    if not a.size:
+        return lo_b, b
+    if not b.size:
+        return lo_a, a
+    lo = min(lo_a, lo_b)
+    hi = max(lo_a + len(a), lo_b + len(b))
+    out = np.zeros(hi - lo)
+    out[lo_a - lo : lo_a - lo + len(a)] += a  # noqa: E203
+    out[lo_b - lo : lo_b - lo + len(b)] += b  # noqa: E203
+    return lo, out
 
 
 def _the_rest(total: float, up: float) -> float:
