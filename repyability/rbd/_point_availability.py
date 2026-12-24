@@ -4760,9 +4760,7 @@ class ShiftedCurve:
     """A unit on a calendar in its long-run state, ``shift`` into ``curve``
     (one settled into repeating with its ``period``): from new, then far
     enough on for its long-run cycle, and on to the phase of its
-    calendar. A time within rounding (1e-9 of the period) of a scheduled
-    time is that time, so that the events there fall where the curve
-    says."""
+    calendar."""
 
     def __init__(self, curve, shift: float):
         self.curve = curve
@@ -4772,16 +4770,13 @@ class ShiftedCurve:
         # scheduled times: that time's events are past, so the first period
         # is not like the later ones, and it repeats from the second.
         self.settle = 0.0
-        if self.period and self._past().times.size:
+        if self._past().times.size:
             self.settle = float(self.period)
 
     def _position(self, x) -> np.ndarray:
-        position = np.asarray(x, dtype=float) + self.shift
-        if self.period:
-            k = np.round(position / self.period)
-            near = np.abs(position - k * self.period) <= 1e-9 * self.period
-            position = np.where(near, k * self.period, position)
-        return position
+        """Where ``curve`` is at each time ``x`` (see ``since_block``: the
+        first of its scheduled times is ``shift`` before the start)."""
+        return since_block(x, -self.shift, self.period)
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return self.curve.at(self._position(x))
