@@ -605,18 +605,19 @@ def in_repair(
     placed = _grid._cell_integrals(
         lambda x: x * failures(start + x) * ending(x), t, splits
     )
-    # Where the quadrature does not give the repairs that end in a cell, their
-    # density having no bound as the first can: those, at their mean time.
-    _, over, place = _grid._cells(
-        lambda x: _values(repair, start + x, "ff"), t, splits
-    )
-    rough = np.abs(_grid._cell_integrals(ending, t, splits) - over) > (
-        ROUGH * over
-    )
-    rough[0] = False  # the failures start there
-    at = (t[:-1] + step * place)[rough]
-    ended[rough] = over[rough] * failures(start + at)
-    placed[rough] = at * ended[rough]
+    if not _values(repair, [start + step], "ff")[0] > 0.0:
+        # The first repairs end in a later cell, and their density may have no
+        # bound there. Where the quadrature does not give those that end in a
+        # cell, they are taken at their mean time.
+        _, over, place = _grid._cells(
+            lambda x: _values(repair, start + x, "ff"), t, splits
+        )
+        rough = np.abs(_grid._cell_integrals(ending, t, splits) - over) > (
+            ROUGH * over
+        )
+        at = (t[:-1] + step * place)[rough]
+        ended[rough] = over[rough] * failures(start + at)
+        placed[rough] = at * ended[rough]
     mass = np.diff(ends) + ended
     mean = np.diff(t * ends) - _grid._cell_integrals(edge, t, splits) + placed
     position = np.full(n, 0.5)
