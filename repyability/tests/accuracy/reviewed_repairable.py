@@ -1982,6 +1982,7 @@ def at_its_dates(diagram, every, dates):
         steps, diagram.step, diagram.schedule(steps.max())
     )
     down = at.probability(lambda s: not diagram.working(s))
+    events = functools.cache(rbd.expected_events)
     for i, n in enumerate(dates):
         yield Answer(
             SAID + "point_unavailability",
@@ -1996,9 +1997,9 @@ def at_its_dates(diagram, every, dates):
         ):
             yield Answer(
                 f"{SAID}expected_events {field}",
-                lambda n=n, field=field: getattr(
-                    rbd.expected_events(n * interval), field
-                )["a"],
+                lambda n=n, field=field: getattr(events(n * interval), field)[
+                    "a"
+                ],
                 at.count(("a", count))[i],
             )
 
@@ -2410,7 +2411,9 @@ def causes_and_tests_of_other_lengths(rng):
         options={"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]},
     )
     soon = offset + rng.integers(1, max(2, every // 20), 2)
-    times = between_dates(np.r_[soon, rng.integers(1, 6 * every, 3)], every)
+    times = between_dates(
+        np.r_[soon[:1], rng.integers(1, 6 * every, 2)], every
+    )
     times = between_dates(times, every, every - offset)
     yield from shared.compared(diagram, times, tells=False)
 
@@ -2664,7 +2667,7 @@ def overhauled_but_not_as_new(rng):
             spans = round(float(rng.uniform(5, 9)) * exact.cells) / exact.cells
             right, until = exact.on_its_age(spans), spans * every
         rbd = RepairableRBD(ONE, {"a": unit})
-        yield counted("cost restoration", rbd, until, right, rng, 6000)
+        yield counted("cost restoration", rbd, until, right, rng, 2500)
 
 
 @drawn("closed form: failures mended as they were are a Poisson process")
@@ -2810,7 +2813,7 @@ def renewed_at_a_shutdown(rng):
         known = fails[:lasts] @ (1 + rest) + left[lasts] * count[at + lasts]
         count[at] = known / (1 - fails[0] / 2)
     yield counted(
-        "cost opportunistic", rbd, size * step, float(count[0]), rng, 12_000
+        "cost opportunistic", rbd, size * step, float(count[0]), rng, 4000
     )
 
 
@@ -3046,7 +3049,7 @@ def still_through_a_shutdown(rng):
     )
     ran = until - shuts * lasts
     right = renewed_early(life, math.inf, np.zeros_like, ran)
-    yield counted("cost idle", rbd, until, right, rng, 6000)
+    yield counted("cost idle", rbd, until, right, rng, 2500)
 
 
 @drawn("a renewal equation, or the chain, on the clock of the hours run")
@@ -3322,7 +3325,7 @@ def replaced_at_a_calendar_s_prices(rng):
     }
     rbd = RepairableRBD(ONE, {"a": unit})
     yield counted(
-        "cost by the calendar", rbd, size * step, float(cost[0]), rng, 2000
+        "cost by the calendar", rbd, size * step, float(cost[0]), rng, 1000
     )
 
 

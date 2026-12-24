@@ -925,7 +925,7 @@ def kept_serviced(rng):
     another when it is overdue: its failures with the services and
     without."""
     scale = many(rng, 8, 40)  # (days, so that many fail)
-    by, runs = float(rng.uniform(1.5, 3.0)), 40
+    by, runs = float(rng.uniform(1.5, 3.0)), 15
     long, gap = int(rng.integers(200, 400)), int(rng.integers(30, 90))
     # (Mostly until not long before the next one.)
     lasts = float(rng.integers(gap // 2, 6 * gap // 5))

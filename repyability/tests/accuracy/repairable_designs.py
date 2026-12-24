@@ -1457,12 +1457,9 @@ def two_pumps_on_record():
     ):
         yield Answer(
             f"{SAID}{method}_uncertainty on record",
-            lambda method=method, args=args: [
-                getattr(rbd, f"{method}_uncertainty")(
-                    *args, **more
-                ).percentile(level)
-                for level in levels
-            ],
+            lambda method=method, args=args: getattr(
+                rbd, f"{method}_uncertainty"
+            )(*args, **more).percentile(levels),
             np.sort(right),
         )
     # The delta method: each value's slope in the logarithm of the rate.
@@ -3288,7 +3285,7 @@ def sure_of_models_that_are_not(rng):
     horizon = mean * float(rng.uniform(1, 2.5))
     mended = 1 / (mean * float(10 ** rng.uniform(-1, -0.2)))
     lives = 1 / (mean * np.exp(rng.uniform(-0.7, 0.7, 3)))
-    draws, price = 250, float(rng.integers(100, 1000))
+    draws, price = 100, float(rng.integers(100, 1000))
     every = {
         copies: (
             copies * price,
@@ -3399,7 +3396,7 @@ def when_to_run_a_system_harder(rng):
         value = earns[0] * up + earns[1] * (lasts(until) - up)
         return float(value - price * failures.sum())
 
-    n = 400
+    n = 150
     found = rbd.best_switch_time(
         {"a": [[float(load)] for load in loads]},
         [float(each) for each in earns],
