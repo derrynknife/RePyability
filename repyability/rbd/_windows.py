@@ -39,6 +39,7 @@ from repyability.rbd import (
     _shutdowns,
     _unplanned,
 )
+from repyability.rbd._chain_transient import CrewNodeEvents
 from repyability.rbd._common import (
     _crew_salaries,
     _crew_salaries_to,
@@ -69,12 +70,7 @@ from repyability.utils.checks import (
     nonnegative_times,
     structure_method,
 )
-from repyability.utils.vectors import (
-    ROUNDED,
-    just_after,
-    just_before,
-    on_dates,
-)
+from repyability.utils.vectors import ROUNDED, just_after, on_dates, outside
 from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
@@ -257,6 +253,24 @@ def at_instants(curves, times: np.ndarray) -> np.ndarray:
     stop = just_after(just_after(float(times.max()))) if times.size else 0.0
     jumps = [curve_jumps(c, 0.0, stop) for c in curves]
     return on_dates(times, np.concatenate([np.empty(0), *jumps]))
+
+
+def _counted_to(rbd, curves: dict, ends: np.ndarray) -> np.ndarray:
+    """``ends``, of windows, as what falls in each is counted to: one that
+    is a rounding after something happens, to one of the nodes (whose
+    ``curves`` say when) or at a date of the diagram's own, is at that (see
+    ``vectors.outside``)."""
+    if not ends.size:
+        return ends
+    stop = just_after(float(ends.max()))
+    dates = [np.empty(0)]
+    dates += [shut.starts(stop) for shut in rbd._shutdowns.values()]
+    dates += [np.array([upgrade.at]) for upgrade in rbd._upgrades.values()]
+    for curve in curves.values():
+        # (A component whose jobs wait for a crew has no dates.)
+        if not isinstance(curve, CrewNodeEvents):
+            dates += [curve_breaks(curve, 0.0, stop), curve.atoms(stop).times]
+    return outside(ends, np.concatenate(dates))
 
 
 def _system_at(
@@ -618,7 +632,7 @@ def _window(
     causes: bool = False,
 ):
     """The windows ``t`` checked, their ends as what falls in them is
-    counted to (flat; see ``vectors.just_before``), and the nodes' curves and
+    counted to (flat; see ``_counted_to``), and the nodes' curves and
     the system's expected events over them (see ``_window_counts``): the
     forced nodes have no curves. With ``setups``, the stops of each
     maintenance group with a set-up cost are counted too; with
@@ -629,8 +643,8 @@ def _window(
     windows = nonnegative_times(t)
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     forced = working | broken
-    horizon = float(windows.max()) if windows.size else 0.0
-    ends = just_before(windows.ravel())
+    ends = windows.ravel()
+    horizon = float(ends.max()) if ends.size else 0.0
     states = _curves._states(rbd, state, forced)
     groups = None
     if setups:
@@ -639,19 +653,28 @@ def _window(
             for name, spec in rbd._maintenance.items()
             if spec.setup_cost
         }
-    if rbd._crews_couple():
-        curves, counts = _curves._crew_window(
-            rbd, ends, working, broken, method, states, nodes, groups, causes
+    if rbd._crews_couple() or rbd._joint_groups:
+        together = (
+            _curves._crew_window
+            if rbd._crews_couple()
+            else _curves._groups_window
         )
-        return windows, ends, curves, counts, working, broken
-    if rbd._joint_groups:
-        curves, counts = _curves._groups_window(
-            rbd, ends, working, broken, method, states, nodes, groups, causes
-        )
-        return windows, ends, curves, counts, working, broken
+
+        def counted(to):
+            return together(
+                rbd, to, working, broken, method, states, nodes, groups, causes
+            )
+
+        # (The curves, which say when things happen, come with the counts.)
+        curves, counts = counted(ends)
+        to = _counted_to(rbd, curves, ends)
+        if np.any(to != ends):
+            curves, counts = counted(to)
+        return windows, to, curves, counts, working, broken
     curves = _curves._availability_curves(
         rbd, horizon, forced, counts=True, state=states
     )
+    ends = _counted_to(rbd, curves, ends)
     counts = _window_counts(
         rbd,
         curves,

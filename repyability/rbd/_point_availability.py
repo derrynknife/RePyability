@@ -6370,9 +6370,23 @@ class StartedBlockCurve:
                 max(start, self.length) - self.shift,
                 stop - self.shift,
             )
-            parts.append(later + self.shift)
+            parts.append(self._dated(later))
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop)]
+
+    def _dated(self, later: np.ndarray) -> np.ndarray:
+        """When the times ``later`` on the tail's clock are: a block time, or
+        one by which what begins then is over (if that takes a time that is
+        known), on the date that ``_since`` has it at."""
+        times = later + self.shift
+        if not isinstance(self.tail, BlockCurve):
+            return times
+        blocks = self.length, self.tail.interval
+        for takes in (0.0, self.tail.replace.fixed or 0.0):
+            own, at = _nearest_block(later - takes, *blocks)
+            due = np.isclose(later, own + takes, rtol=ROUNDED, atol=0.0)
+            times = np.where(due, at + takes, times)
+        return times
 
     def grids(self) -> list:
         head = [
