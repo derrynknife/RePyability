@@ -192,7 +192,7 @@ def test_a_fixed_life_is_refused_by_name(dormancy):
     assert rbd.analysis_routes()["mean_unavailability"].route == "refused"
 
 
-def test_a_fixed_repair_is_worked_out_in_the_long_run_alone():
+def test_a_fixed_repair_in_the_long_run_by_hand():
     # Up through a life of rate a, a repair of r outlasts it with
     # 1 - exp(-a r), and the pair is down for what is left of it.
     a, r = 1e-3, 50.0
@@ -202,8 +202,6 @@ def test_a_fixed_repair_is_worked_out_in_the_long_run_alone():
         1,
     )
     down = r - (1.0 - np.exp(-a * r)) / a
-    assert rbd.mean_unavailability() == pytest.approx(
-        down / (1.0 / a + down), rel=1e-8
-    )
-    with pytest.raises(NotImplementedError, match="its repair takes a fixed"):
-        rbd.point_unavailability(100.0)
+    ever = down / (1.0 / a + down)
+    assert rbd.mean_unavailability() == pytest.approx(ever, rel=1e-8)
+    assert rbd.point_unavailability(1e5) == pytest.approx(ever, rel=1e-7)

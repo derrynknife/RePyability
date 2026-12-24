@@ -442,17 +442,14 @@ class Pair(AtZero):
         next to none fail within the grid's first steps, and for a repair's
         that is short beside the life's (its end is followed on the grids
         from the wait before it). A repair of a fixed length, after which a
-        pair that is down starts afresh, is told apart too where units fail
-        ``at_once`` as they start."""
+        pair that is down starts afresh, is told apart with no such life
+        too."""
         life = _told_apart(self.life, step)
-        if has_density(self.repair):
-            repair = _told_apart(self.repair, step) if life > 0.0 else 0.0
-        else:
+        if not has_density(self.repair):
             repair = model_mean(self.repair)
-            if repair < LEAST_STEPS * step:
-                repair = 0.0
-            if self.at_once:
-                return life, repair
+            repair = repair if repair >= LEAST_STEPS * step else 0.0
+        else:
+            repair = _told_apart(self.repair, step) if life > 0.0 else 0.0
         return life, repair if repair > SHORT_WAIT * life else 0.0
 
     @cached_property
@@ -1020,10 +1017,10 @@ def _in_turn(pair: Pair, waits, step: float) -> Tuple[List[Key], float]:
     life, repair = waits
     shortest = min(wait for wait in waits if wait > 0.0)
     more = [(1, 0)] if life > 0.0 else []
-    if repair > life or (repair > 0.0 and pair.dead > 0.0):
+    if repair > 0.0 and (
+        repair > life or pair.dead > 0.0 or pair.switching < 1.0
+    ):
         more.append((0, 1))
-    elif repair > 0.0 and pair.switching < 1.0:
-        more.append((1, 1))  # one that a life comes before
     keys: List[Key] = []
     ahead = [(0.0, (0, 0))]
     while len(keys) < max(MOST_STARTS, FIRST_STEPS * step / shortest):

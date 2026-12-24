@@ -243,7 +243,7 @@ def both_down(life: Shape, repair: Shape, since: float) -> float:
 
     # Closer near both ends of a piece, where a density may have no bound
     # and a repair may be far shorter than the time since.
-    near = np.r_[np.geomspace(1e-60, 1e-12, 80), np.geomspace(1e-11, 0.5, 28)]
+    near = np.r_[np.geomspace(1e-60, 1e-12, 48), np.geomspace(1e-11, 0.5, 28)]
     x, w = _steps(np.r_[0.0, near])
     law, out = life.law, 0.0
     kink = min(repair.offset, since)
