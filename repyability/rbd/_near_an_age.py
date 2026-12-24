@@ -75,8 +75,8 @@ class Ages(NamedTuple):
         the wrong place, ``since`` they were."""
         near = _STEPS * step
         if self.fixed is None:
-            over = 1.0 - float(self.repair(np.array([step]))[0])
-            return 2.0 * over * (since <= step)
+            lasting = np.asarray(self.repair(np.array([0.0, step])))
+            return 2.0 * float(lasting[0] - lasting[1]) * (since <= step)
         starts = [self.fixed, 2.0 * self.fixed]
         starts += [0.0] if self.fixed < step else []
         ends = since[:, None] - np.array(starts)
@@ -142,11 +142,16 @@ def warn(
     if not len(over):
         return
     worst = over[np.argmax(may[over] / np.maximum(values[over], _LEAST))]
-    share = may[worst] / max(values[worst], _LEAST)
+    share = 100.0 * may[worst] / max(values[worst], _LEAST)
+    much = (
+        f"up to {share:.2g}% of itself"
+        if share < 100.0
+        else "more than itself"
+    )
     listed = ", ".join(repr(node) for node in off)
     warnings.warn(
-        f"The probability of being down at {x[worst]:g} may be off by up to "
-        f"{100.0 * share:.2g}% of itself ({len(over)} of the times asked for "
+        f"The probability of being down at {x[worst]:g} may be off by "
+        f"{much} ({len(over)} of the times asked for "
         "may be off by more than 0.1%): it is just by a replacement age of "
         f"component(s) {listed}, where the few units that have failed twice "
         "by then are not followed as closely as the rest. Ask for a time a "

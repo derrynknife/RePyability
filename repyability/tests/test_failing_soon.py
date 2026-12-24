@@ -87,7 +87,7 @@ def test_it_says_where_it_is_not_followed_closely():
     of a 32nd of the step. It warns there once, and nowhere else."""
     fixed = surv.ExactEventTime.from_params([0.5])
     rbd = replaced(surv.Weibull.from_params([1000.0, 12.0]), fixed, 1000.0)
-    with pytest.warns(UserWarning, match="may be off by up to") as said:
+    with pytest.warns(UserWarning, match="may be off by") as said:
         rbd.point_unavailability([500.0, 2001.0, 2500.0])
     assert len(said) == 1
     assert "at 2001 " in str(said[0].message)
@@ -109,3 +109,14 @@ def test_it_says_nothing_of_ordinary_lives(shape):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         rbd.point_unavailability(times)
+
+
+def test_it_says_nothing_of_units_that_are_never_down():
+    """Dead on arrival or not, a unit repaired in no time is never down."""
+    life = surv.Weibull.from_params([1000.0, 1.2], f0=0.4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        given = replaced(life, "instant", 1000.0).point_unavailability(
+            [999.9, 1000.0, 1000.1, 2000.0]
+        )
+    assert not np.any(given)
