@@ -8,7 +8,7 @@ import surpyval as surv
 
 from repyability import RepairableRBD
 from repyability.rbd import routes as r
-from repyability.rbd._event_loop import _failures_between
+from repyability.rbd._model_utils import from_age
 
 E, W, L = (
     surv.Exponential.from_params,
@@ -262,6 +262,10 @@ def test_the_long_run_values_match_a_direct_simulation():
         assert abs(result.cost.by_category[category] - counts.mean()) < (
             4.0 * spread
         )
+
+
+def _failures_between(life, ages):
+    return from_age(life, ages[:-1], ages[1:])[1]
 
 
 def test_the_chance_of_failing_before_the_next_inspection():
