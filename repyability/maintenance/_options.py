@@ -56,6 +56,7 @@ from typing import List, Mapping, Optional
 
 import numpy as np
 
+from repyability.rbd._model_utils import reached
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
@@ -118,7 +119,7 @@ def _survival(part, age: float):
     from repyability.non_repairable import _from
 
     sf = part.reliability_function
-    if not float(np.ravel(sf(age))[0]) > 0.0:
+    if not reached(sf(age)):
         raise ValueError(
             f"The life gives no chance of a unit working at age {age:g}."
         )

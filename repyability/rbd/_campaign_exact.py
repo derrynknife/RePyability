@@ -40,29 +40,8 @@ from typing import (
 import numpy as np
 
 from repyability.rbd._campaign_play import Place
+from repyability.rbd._model_utils import from_age
 from repyability.rbd.helper_classes import PerfectUnreliability
-
-
-def _between(ff_from, ff_by, sf_from, sf_by) -> np.ndarray:
-    """The probability that a new unit fails between two ages, from its
-    chances of having failed and of working at each: a difference of the
-    first while it is more likely to work than not at the earlier, else of
-    the second, so that it keeps its digits either way."""
-    with np.errstate(all="ignore"):
-        gone = np.where(ff_from < 0.5, ff_by - ff_from, sf_from - sf_by)
-    return np.clip(gone, 0.0, None)
-
-
-def _lost(model: Any, age, later) -> np.ndarray:
-    """The probability that a new unit of ``model`` fails between the
-    ages ``age`` and ``later`` (arrays alike; see ``_between``)."""
-    with np.errstate(all="ignore"):
-        chances = (
-            np.asarray(chance(at), dtype=float)
-            for chance in (model.ff, model.sf)
-            for at in (age, later)
-        )
-        return _between(*chances)
 
 
 class FromAge:
@@ -71,23 +50,12 @@ class FromAge:
 
     def __init__(self, model: Any, age: float):
         self.model, self.age = model, float(age)
-        self._alive = float(np.ravel(model.sf(self.age))[0])
-        self._gone = float(np.ravel(model.ff(self.age))[0])
 
     def sf(self, x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        if not self._alive > 0.0:
-            return np.zeros(x.shape)
-        return np.clip(np.asarray(self.model.sf(self.age + x)), 0.0, None) / (
-            self._alive
-        )
+        return from_age(self.model, self.age, self.age + np.asarray(x))[0]
 
     def ff(self, x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        if not self._alive > 0.0:
-            return np.ones(x.shape)
-        gone = _lost(self.model, np.full(x.shape, self.age), self.age + x)
-        return np.clip(gone / self._alive, 0.0, 1.0)
+        return from_age(self.model, self.age, self.age + np.asarray(x))[1]
 
     def __repr__(self) -> str:
         return f"FromAge({self.model!r}, age={self.age:g})"
@@ -99,13 +67,9 @@ class Mixed:
     the chances ``weights``, or has failed already (the rest)."""
 
     def __init__(self, model: Any, ages: np.ndarray, weights: np.ndarray):
-        with np.errstate(all="ignore"):
-            alive = np.ravel(model.sf(ages)).astype(float)
-            gone = np.ravel(model.ff(ages)).astype(float)
-        keep = (weights > 0.0) & (alive > 0.0)
+        keep = weights > 0.0
         self.model = model
         self.ages, self.weights = ages[keep], weights[keep]
-        self._alive, self._gone = alive[keep], gone[keep]
         self.down = max(1.0 - float(self.weights.sum()), 0.0)
         self._asked: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
@@ -115,14 +79,10 @@ class Mixed:
         x = np.asarray(x, dtype=float)
         if self._asked is not None and np.array_equal(x, self._asked[0]):
             return self._asked[1:]
-        at = self.ages[:, None] + np.ravel(x)[None, :]
-        with np.errstate(all="ignore"):
-            sf = np.asarray(self.model.sf(at), dtype=float).reshape(at.shape)
-            ff = np.asarray(self.model.ff(at), dtype=float).reshape(at.shape)
-        gone = _between(self._gone[:, None], ff, self._alive[:, None], sf)
-        share = (self.weights / self._alive)[:, None]
-        works = (share * np.clip(sf, 0.0, None)).sum(axis=0)
-        fails = self.down + (share * gone).sum(axis=0)
+        ages = self.ages[:, None]
+        each = from_age(self.model, ages, ages + np.ravel(x))
+        works, fails = (self.weights @ chance for chance in each)
+        fails += self.down
         self._asked = x.copy(), works.reshape(x.shape), fails.reshape(x.shape)
         return self._asked[1:]
 
@@ -288,18 +248,9 @@ def _walk(
         """The mission from ``boundary``."""
         # A unit not fitted yet (no chance of it) is taken as new.
         ages = np.maximum(times[boundary] - born, 0.0)
-        with np.errstate(all="ignore"):
-            alive = np.ravel(model.sf(ages)).astype(float)
-            gone = np.ravel(
-                _lost(
-                    model,
-                    ages,
-                    ages + (times[boundary + 1] - times[boundary]),
-                )
-            )
-            chance = np.where(alive > 0.0, gone / alive, 1.0)
-        chance = np.clip(chance, 0.0, 1.0)[:, None]
-        failing = working * chance
+        flown = times[boundary + 1] - times[boundary]
+        _, chance = from_age(model, ages, ages + flown)
+        failing = working * chance[:, None]
         working[:] = working - failing
         down[:] = down + failing.sum(axis=0)
         failures[index] += float(failing.sum())

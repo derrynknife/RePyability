@@ -323,14 +323,14 @@ def test_nothing_is_kept_between_calls():
 def test_a_far_tail_keeps_its_digits():
     # A unit that has all but certainly failed by its age: the life left
     # is drawn through isf(u R(age)), where qf(1 - u R(age)) is qf(1).
-    from repyability.rbd._campaign_runs import life_left
+    from repyability.rbd._sampling import lives_left
 
     rate, age = 1 / 10.0, 600.0
     unit = surv.Exponential.from_params([rate])
     assert float(unit.sf(age)) < 1e-25
     u = np.array([0.9, 0.5, 0.01])
     np.testing.assert_allclose(
-        life_left(unit, age, u), -np.log(u) / rate, rtol=1e-9
+        lives_left(unit, age, u), -np.log(u) / rate, rtol=1e-9
     )
 
 
@@ -412,6 +412,36 @@ def test_a_life_that_cannot_be_drawn_is_refused_by_name():
         campaign.completion("simulate", mc_samples=100, seed=1)
     # Its exact values need no draws.
     assert 0.0 < campaign.completion().campaign["x"] < 1.0
+
+
+def test_units_most_of_which_never_fail_are_drawn():
+    """A life with no median, as six in ten units never fail, was refused as
+    one that cannot be drawn."""
+    life = surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.4)
+    rbd = NonRepairableRBD([("s", "x"), ("x", "t")], {"x": life})
+    leg = Leg("leg", PhasedMission([("fly", 500.0, rbd)]), count=2)
+    campaign = Campaign([leg], {"m": {}, "old": {"x": 1000.0}})
+    done = campaign.completion(method="simulate", mc_samples=RUNS, seed=SEED)
+    # Of the old one's kind, those that fail and have not yet: 0.4 / e.
+    left = 0.4 * np.exp(-1.0) / (0.4 * np.exp(-1.0) + 0.6)
+    right = {
+        "m": 1.0 - 0.4 * -np.expm1(-1.0),
+        "old": 1.0 - left * -np.expm1(-3.0),
+    }
+    for member, exact in right.items():
+        assert campaign.completion().campaign[member] == pytest.approx(exact)
+        chance_agrees(exact, done.campaign[member], RUNS, member)
+
+
+def test_units_that_all_last_as_long_are_drawn():
+    """A fixed life's own inverse survival function raises, and so did the
+    simulation."""
+    life = surv.ExactEventTime.from_params([10.0])
+    rbd = NonRepairableRBD([("s", "x"), ("x", "t")], {"x": life})
+    leg = Leg("leg", PhasedMission([("fly", 4.0, rbd)]), count=2)
+    campaign = Campaign([leg], {"new": {}, "old": {"x": 3.0}})
+    done = campaign.completion(method="simulate", mc_samples=50, seed=SEED)
+    assert done.campaign == {"new": 1.0, "old": 0.0}
 
 
 @pytest.mark.parametrize("c", [1e-6, 1e6])

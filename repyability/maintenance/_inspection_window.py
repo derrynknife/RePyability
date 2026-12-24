@@ -67,6 +67,7 @@ from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy as np
 
+from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
 
 from ._dead_on_arrival import dead_share, working
@@ -460,7 +461,7 @@ def _grid(
             "on_condition."
         )
     for age in ages:
-        if not float(_survival_at(model, age)) > 0.0:
+        if not reached(_survival_at(model, age)):
             raise ValueError(
                 f"The part has no chance of reaching age={age:g}: give the "
                 "age of a working part."

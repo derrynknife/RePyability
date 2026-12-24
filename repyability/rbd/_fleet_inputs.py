@@ -5,6 +5,7 @@ stock. ``Campaign`` and ``MissionProgramme`` take them alike."""
 import math
 from typing import Any, Dict, Hashable, Iterable, Mapping
 
+from repyability.rbd._model_utils import require_told
 from repyability.rbd.node_state import NodeState
 from repyability.utils.checks import number_or_nan, whole_number
 
@@ -74,8 +75,8 @@ def member_states(
     whose: str,
 ) -> Dict[Hashable, Dict[Hashable, NodeState]]:
     """Each member's every component's state at the start, a component
-    left out being new; ``where`` the components are from (``"the
-    legs"``) and ``whose`` start it is (``"a campaign"``)."""
+    left out being new, from the ``components``' models; ``where`` they are
+    from (``"the legs"``) and ``whose`` start it is (``"a campaign"``)."""
     out: Dict[Hashable, Dict[Hashable, NodeState]] = {}
     for member, states in members.items():
         if not isinstance(states, Mapping):
@@ -95,6 +96,10 @@ def member_states(
             node: unit_state(member, node, states.get(node, 0.0), whose)
             for node in components
         }
+        for node, unit in out[member].items():
+            if unit.alive:
+                who = f"Component {node!r} of member {member!r}"
+                require_told(components[node], 0.0, unit.age, who)
     return out
 
 

@@ -35,10 +35,12 @@ import numpy as np
 from repyability.rbd._degradation import density_by_differences
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    TOLD_TO,
     always_works,
     distribution_name,
     failure_time_scale,
     is_fixed_probability,
+    model_hazard,
     nonparametric,
 )
 from repyability.rbd.helper_classes import (
@@ -322,6 +324,34 @@ def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
     return _slope(model, x, dx) if found is None else found
 
 
+def density_from(
+    model, age: float, x: np.ndarray, new: bool = False
+) -> np.ndarray:
+    """The density of the failure, at the ages ``x``, of a unit that works at
+    ``age``, or is ``new`` there (see ``_model_utils.from_age``): its model's
+    over the chance of getting to ``age``; and at an age that a float cannot
+    tell the chance of getting to, how fast its cumulative hazard rises
+    there, times the chance of lasting from ``age`` until then."""
+    spent = 0.0 if new else float(model_hazard(model, age))
+    by, out = model_hazard(model, x), np.zeros(x.shape)
+    if np.isposinf(spent):
+        return out  # it fails at once
+    told = by <= TOLD_TO
+    if told.any():
+        out[told] = density(model, x[told]) / math.exp(-spent)
+    old = ~told & np.isfinite(by)
+    if old.any():
+        # (Of the second order: twice the slope over one step less that over
+        # two, as ``_slope``.)
+        step = 1e-6 * x[old]
+        once, twice = (
+            model_hazard(model, x[old] + k * step) - by[old] for k in (1, 2)
+        )
+        rate = np.clip((2.0 * once - 0.5 * twice) / step, 0.0, None)
+        out[old] = rate * np.exp(spent - by[old])
+    return out
+
+
 def _slope(model, x: np.ndarray, dx: float) -> np.ndarray:
     """An element's failure density at the times ``x`` by differences of its
     probability of failing, of a relative step ``dx``: from ``x`` on, so that
@@ -530,13 +560,20 @@ def time_to(
     return float(times) if times.ndim == 0 else times
 
 
-def failed_by(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
+def failed_by(
+    sf: Callable,
+    ff: Callable,
+    shares: np.ndarray,
+    left: Optional[np.ndarray] = None,
+) -> np.ndarray:
     """The first times by which the ``shares`` have failed of a life (see
-    ``first_times``): ``inf`` for one that never does, as for a share of
-    1."""
-    times = np.where(shares < 1.0, 0.0, np.inf)
-    some = (shares > 0.0) & (shares < 1.0)
-    times[some] = first_times(sf, ff, Level(1.0 - shares[some], shares[some]))
+    ``first_times``): ``inf`` for one that never does, as for a share of 1.
+    So much is ``left`` by then, one less the shares, to be given where few
+    are, as a share next to 1 does not tell how few."""
+    left = 1.0 - shares if left is None else left
+    times = np.where(left > 0.0, 0.0, np.inf)
+    some = (shares > 0.0) & (left > 0.0)
+    times[some] = first_times(sf, ff, Level(left[some], shares[some]))
     return times
 
 
