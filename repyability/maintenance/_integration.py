@@ -13,7 +13,8 @@ with ``V_{k+1}`` the cost to go at the next by the part's age:
     V_k(a) = min(W_k(a), c_k + W_k(0))
 
 ``G(s)`` is the cost to go of a new unit put in at ``s`` in the gap (after
-a failure), a Volterra equation solved backward on ``NODES + 1`` nodes:
+a failure), a Volterra equation solved backward on ``NODES + 1`` nodes or
+more:
 each integral by product integration, the distribution's increase over a
 piece times the mean of the integrand's ends (exact in the density, so a
 density unbounded at 0 is integrated as well as any). ``V_k`` lives on an
@@ -59,6 +60,8 @@ from repyability.maintenance._rule_cost import (
 
 #: Quadrature pieces in each gap between opportunities.
 NODES = 32
+#: And a mean life, at least.
+NODES_A_MEAN = 100
 #: Points of the age grid the cost to go is kept on, at least (more where
 #: the shortest gap needs them: the spacing is a whole fraction of it).
 AGES = 801
@@ -134,12 +137,11 @@ class _Gap:
     ``rho`` discounts the values continuously at that rate a unit of time
     (each piece's failures at its middle, the end's at the end)."""
 
-    def __init__(self, length, sf, ages, failure, rho=0.0):
+    def __init__(self, length, sf, mean, ages, failure, rho=0.0):
         self.length = length
         self.rho = rho
-        x = np.linspace(0.0, length, NODES + 1)
-        self.x = x
-        m = NODES
+        self.nodes = m = max(NODES, math.ceil(NODES_A_MEAN * length / mean))
+        self.x = x = np.linspace(0.0, length, m + 1)
         # G at node i: a new unit at x_i, to the end at x_m.
         left = x[None, :-1] - x[:, None]
         right = x[None, 1:] - x[:, None]
@@ -185,11 +187,11 @@ class _Gap:
     def new_unit(self, after: np.ndarray, grid: np.ndarray) -> np.ndarray:
         """``G`` at the gap's nodes, given the cost to go ``after`` (on
         the age grid ``grid``) at its end."""
-        rhs = np.empty(NODES + 1)
-        rhs[:NODES] = self.failed_new + self.lasting_new * np.interp(
+        rhs = np.empty(self.nodes + 1)
+        rhs[:-1] = self.failed_new + self.lasting_new * np.interp(
             self.remaining, grid, after
         )
-        rhs[NODES] = after[0]
+        rhs[-1] = after[0]
         return self.a_inverse @ rhs
 
     def kept(self, g_nodes, after, grid, ages=None) -> np.ndarray:
@@ -384,12 +386,8 @@ def integrated_policy(
     def gap(width):
         key = round(width, 9)
         if key not in shapes:
-            shapes[key] = _Gap(width, sf, grid, failure, rate)
+            shapes[key] = _Gap(width, sf, mean, grid, failure, rate)
         return shapes[key]
-
-    # Timed from the plan's first date, if it has one.
-    origin = calendar.plan_start or 0.0
-    since = np.mod(times - origin, length)
 
     def decide(after):
         stretches: list = [None] * times.size
@@ -401,10 +399,13 @@ def integrated_policy(
                 shape, g_nodes, after, w, prices[k], grid
             )
             after = np.minimum(w, prices[k] + w[0])
-        limits = np.array([ages[0][0] for ages in stretches])
-        return limits, stretches, rule_of(stretches)
+        limits = np.array([ages[i][0] for ages in stretches for i in (0, -1)])
+        return stretches, limits, after
 
-    def rule_of(stretches):
+    def rule_of(stretches, origin=times[0]):
+        """The rule, timed from ``origin``: the first opportunity's time, as
+        the values that decide are."""
+        since = np.mod(times - origin, length)
         return Rule.of(
             (since[k], a, b, prices[k], names[kinds[k]], False)
             for k, ages in enumerate(stretches)
@@ -414,11 +415,13 @@ def integrated_policy(
     stretches, improved = [[(math.inf, math.inf)]] * times.size, 0
     if rate > 0.0 or not never_failing(sf, mean):
         stretches, improved = best_rule(
-            decide, part, failure, length, rate, grid
+            decide, rule_of, part, failure, length, rate, grid
         )
     thresholds = np.array([ages[0][0] for ages in stretches])
     upper = all(len(ages) == 1 for ages in stretches)
-    rule = rule_of(stretches)
+    # Priced from 0, or from the plan's first date.
+    origin = calendar.plan_start or 0.0
+    rule = rule_of(stretches, origin)
     found = long_run_cost(part, rule, failure, length)
     rates, spent = _by_kind(names, None, found)
     discounted: Dict[str, float] = {}

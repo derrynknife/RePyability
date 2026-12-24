@@ -164,7 +164,7 @@ def _sweep(
 
     Returns each step's first replacing age index (-1: none), and, for the
     steps whose replacing ages are not all those from it, the indices they
-    start and stop at in turn.
+    start and stop at in turn; and the values at the first step.
     """
     first = np.full(costs.size, -1, dtype=np.int64)
     ranges: Dict[int, np.ndarray] = {}
@@ -190,7 +190,7 @@ def _sweep(
             v = np.minimum(keep, replace)
         else:
             v = keep
-    return first, ranges
+    return first, ranges, v
 
 
 def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
@@ -198,7 +198,7 @@ def _window(grid: _Grid, start: int, n: int, ages: _Ages, failure: float):
     each step's first replacing age index, its kind, and the ages that
     replace where they are not a threshold's (``_sweep``)."""
     costs, kinds = grid.prices(start, n)
-    first, ranges = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
+    first, ranges, _ = _sweep(np.zeros(ages.size + 1), costs, ages.p, failure)
     return first, kinds, ranges
 
 
@@ -941,19 +941,28 @@ def _best_cycle(grid, ages, failure, start: int, rate: float):
     beta = math.exp(-rate * grid.step)
 
     def decide(after):
-        first, ranges = _sweep(after, costs, ages.p, failure, beta)
-        rule = _decided_rule(grid, first, kinds, ranges, start, length)
-        limits = np.where(first >= 0, first * ages.step, math.inf)
-        return limits, (first, ranges, rule), rule
+        first, ranges, before = _sweep(after, costs, ages.p, failure, beta)
+        last = first.copy()
+        last[list(ranges)] = [edges[-1] for edges in ranges.values()]
+        limits = np.concatenate([first, last])
+        limits = np.where(limits >= 0, limits * ages.step, math.inf)
+        return (first, ranges), limits, before
 
-    (first, ranges, rule), improved = best_rule(
+    def rule_of(decided):
+        first, ranges = decided
+        return _decided_rule(grid, first, kinds, ranges, start, length)
+
+    decided, improved = best_rule(
         decide,
+        rule_of,
         ages.part,
         failure,
         length,
         rate,
         np.arange(ages.size + 1) * ages.step,
     )
+    first, ranges = decided
+    rule = rule_of(decided)
     return first, kinds, ranges, rule, improved
 
 
