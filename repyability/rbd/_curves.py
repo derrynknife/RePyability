@@ -81,6 +81,7 @@ from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
 from repyability.rbd._measures import density, gained, guaranteed
+from repyability.rbd._minimal_repair import MinimalRepairCurve, minimal_curve
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -99,7 +100,6 @@ from repyability.rbd._point_availability import (
     FixedCycleCurve,
     InspectionCurve,
     Later,
-    MinimalRepairCurve,
     MixedCurve,
     OffLine,
     PartialTestCurve,
@@ -2431,9 +2431,9 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
     """A minimally repaired component's point availability and expected
     failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``):
     exact, as its life's cumulative hazard, with repairs in no time; with
-    repairs that take time, on a grid of ``_POINT_STEPS`` steps over its
-    typical up time (no coarser than 1024 steps over the window) to the
-    horizon, as the curve never settles."""
+    repairs that take time (``minimal_curve``), on a grid of ``_POINT_STEPS``
+    steps over its typical up time (no coarser than 1024 steps over the
+    window) to the horizon, as the curve never settles."""
     _requirements._require_minimal_repair(rbd, node)
     component = rbd.components[node]
     life = component.reliability
@@ -2444,12 +2444,19 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
         return MinimalRepairCurve(life, scale, _POINT_STEPS, counts)
     repair = component.time_to_replace
     horizon = max(horizon, 0.0)
+    if horizon > 0.0 and np.isfinite(scale):
+        horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale) and scale > 0.0:
         step = min(step, scale / _POINT_STEPS)
     if not np.isfinite(step):
         step = 1.0
-    n = int(np.ceil(horizon / step))
+    repair_sf = on_grids(_lasting, repair, powers=3)
+    own = guaranteed(life), repair_scale(repair_sf, point_knots(repair)).fixed
+    bends = [t for t in own if t is not None and t > step]
+    if bends:
+        step = on_grid(step, *bends)
+    n = _steps_to(max(horizon, 16.0 * step), step)
     if n > _MINIMAL_POINTS:
         step = horizon / _MINIMAL_POINTS
         if np.isfinite(scale) and step > scale / 250.0:
@@ -2463,15 +2470,13 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
         n = _MINIMAL_POINTS
     try:
         with np.errstate(divide="ignore", invalid="ignore"):
-            return MinimalRepairCurve(
+            return minimal_curve(
                 life,
-                scale,
-                _POINT_STEPS,
-                counts,
-                repair_sf=lambda s: _sf_values(repair.sf, s),
-                repair_splits=point_knots(repair),
-                step=step,
-                n=max(n, 1),
+                point_knots(life),
+                repair_sf,
+                point_knots(repair),
+                step,
+                n,
             )
     except NotImplementedError as error:
         raise NotImplementedError(
