@@ -9,6 +9,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import NodeState, RepairableRBD
 from repyability.rbd import _curves, _lagged
@@ -171,3 +172,36 @@ def test_a_solution_that_does_not_settle_warns(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         pair(W([1000.0, 2.5]), LN([5.0, 0.6])).point_unavailability([500.0])
+
+
+def test_a_pair_of_which_some_never_fail_many_lives_on():
+    # Three units in ten never fail, and once one is in the pair is up for
+    # good, so that it is down ever more rarely: by a chain of whether the
+    # unit in service will fail, and how far the repairs, of two stages,
+    # have come.
+    fails, share, stage = 1e-3, 0.7, 3e-4
+    ready, first, second, both_new, one_each, both_late = range(6)
+    rates = np.zeros((6, 6))
+    out = np.array([fails, fails + stage, fails + stage] + [2 * stage] * 3)
+    rates[ready, first] = share * fails
+    rates[first, both_new], rates[first, second] = fails, stage
+    rates[second, one_each], rates[second, ready] = fails, stage
+    rates[both_new, one_each] = 2 * stage
+    rates[one_each, both_late], rates[one_each, first] = stage, share * stage
+    rates[both_late, second] = 2 * share * stage
+    rates -= np.diag(out)
+    t = np.array([1e4, 3e4, 8e4])
+    right = [share * expm(rates * x)[ready, both_new:].sum() for x in t]
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Exponential.from_params(
+                    [fails], lfp_p=share
+                ),
+                "repairability": surv.Gamma.from_params([2.0, stage]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    np.testing.assert_allclose(rbd.point_unavailability(t), right, rtol=2e-4)

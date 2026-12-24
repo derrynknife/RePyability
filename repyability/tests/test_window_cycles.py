@@ -111,7 +111,8 @@ def test_the_chances_add_up(every, age, start):
         cycles = Cycles(life, every)
         cycles.span = start + length
         for step in (2.0, 1.769, 0.995):
-            P = cycles.counts(age, start, start + length, step)
+            h = cycles.step(step, (age, start, start + length))
+            P = cycles.counts(age, start, start + length, h)
             assert P.sum() == pytest.approx(1.0, abs=1e-12)
             assert P.min() >= 0.0
 
@@ -148,9 +149,9 @@ def test_the_grid_has_the_plans_times_and_the_windows_on_its_points():
     cycles = Cycles(surv.Weibull.from_params([900.0, 0.4], gamma=60.0), 300.0)
     cycles.span = 2400.0
     times = (150.0, 2300.0, 2400.0)
-    h = cycles.new(7.0, times).h
+    h = cycles.step(7.0, times)
     assert 7.0 / 8 <= h <= 7.0
     points = np.array([300.0, 60.0, *times]) / h
     assert points == pytest.approx(np.round(points), abs=1e-9)
     # A time with no measure in common with the plan's is left where it is.
-    assert cycles.new(7.0, (100.0 * math.pi,)).h == pytest.approx(20 / 3)
+    assert cycles.step(7.0, (100.0 * math.pi,)) == pytest.approx(20 / 3)

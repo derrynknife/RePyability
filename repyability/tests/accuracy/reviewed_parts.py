@@ -1149,7 +1149,8 @@ def on_order_for_a_unit_down_at_times(rng):
         return now.reshape(most + 1, 3).sum(1)
 
     turn = every * (math.ceil(lead / every) - lead / every)
-    x, w = np.polynomial.legendre.leggauss(12)
+    # (Points enough for work that is a two-hundredth of the time between.)
+    x, w = np.polynomial.legendre.leggauss(24)
     usual, before = np.zeros(most + 1), np.zeros(most + 1)
     for a, b in ((0.0, turn), (turn, every)):
         for at, share in zip(a + (b - a) * (1 + x) / 2, w * (b - a) / 2):

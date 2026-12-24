@@ -871,21 +871,19 @@ def _ccf_long_run(rbd, working_nodes, broken_nodes) -> tuple:
     _require_ccf_long_run(rbd)
     _require_free_groups(rbd, working_nodes, broken_nodes)
     times, weights = _long_run._long_run_grid(rbd)
-    p = rbd._probabilities_with_overrides(
-        _long_run._availabilities_at(rbd, times), working_nodes, broken_nodes
-    )
-    q = rbd._failures_with_overrides(
-        _long_run._unavailabilities_at(rbd, times), working_nodes, broken_nodes
-    )
+    up, down = _long_run._states_at(rbd, times)
+    p = rbd._probabilities_with_overrides(up, working_nodes, broken_nodes)
+    q = rbd._failures_with_overrides(down, working_nodes, broken_nodes)
     # The groups' chains, kept for the other long-run values (#229):
     # a choice of intervals asks for the cost rate and the
     # availability of each plan.
-    tables = rbd._cache.ccf_tables
-    if tables is None:
-        tables = rbd._cache.ccf_tables = [
-            _group_states(rbd, group, times) for group in rbd._joint_groups
-        ]
-    return times, weights, (p, q, tables)
+    kept = rbd._cache.ccf_tables
+    if kept is None or not np.array_equal(kept[0], times):
+        kept = rbd._cache.ccf_tables = (
+            times,
+            [_group_states(rbd, group, times) for group in rbd._joint_groups],
+        )
+    return times, weights, (p, q, kept[1])
 
 
 def _ccf_long_run_measure(

@@ -11,8 +11,15 @@ import surpyval as surv
 from scipy import stats
 
 from repyability import NodeState, RepairableRBD
+from repyability.tests.accuracy import load
 from repyability.tests.accuracy.lives import Life, exponential, weibull
-from repyability.tests.accuracy.on_a_lattice import Exact, Kept, Time, compared
+from repyability.tests.accuracy.on_a_lattice import (
+    Exact,
+    Kept,
+    OnDates,
+    Time,
+    compared,
+)
 
 EIGHT = Time(life=exponential(8.0))
 
@@ -284,6 +291,21 @@ def test_a_repair_at_first_of_two_kinds():
     np.testing.assert_allclose(down, right, rtol=5e-5)
 
 
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        ("with_a_replacement_moved", 150006),
+        ("kept_through_an_upgrade", 150001),
+    ],
+)
+def test_units_in_after_all_but_a_known_time(name, seed):
+    """Some dead on arrival, so that the sum of the replacements' times and
+    those until a live one is in all but jumps, from one number to its
+    neighbour: what is between them was halved for ever."""
+    for answer in load()[f"on_a_lattice.{name}"].answers(seed):
+        assert not answer.check().missed, answer.result
+
+
 def test_units_repaired_for_many_ages():
     """The times of many replacements and repairs together spread past what
     is asked about: the rest of them is not forgotten."""
@@ -409,3 +431,99 @@ def test_a_guaranteed_life_put_in_late(dead, new):
     unit = Kept(life, np.inf, repair, Time(), start)
     given = unit.diagram().point_unavailability(known + soon, state=unit.state)
     np.testing.assert_allclose(given, right, rtol=1e-4)
+
+
+@pytest.mark.parametrize("takes", [Time(), Time(8.0), EIGHT])
+def test_the_lattice_of_units_replaced_on_dates(takes):
+    """An exponential life, 0.2 of them dead on arrival, repaired in no time
+    and replaced every 100 h: it fails at a constant rate while up, and each
+    put in comes after 0.25 dead ones on average. Up again, but for one in
+    e^12.5, by the next date."""
+    unit = OnDates(exponential(500.0, dead=0.2), 100.0, takes)
+    t = np.array([50.0, 100, 101, 108, 109, 150, 200, 201, 250])
+    k, since = np.floor(t / 100), t % 100
+    down = np.exp(-since / 8) if takes == EIGHT else (since < takes.fixed)
+    until = 8 * (1 - down) if takes == EIGHT else np.minimum(since, 8.0)
+    # Down after a date, down by then, and replaced before.
+    out = (down * (k > 0)).astype(float)
+    lasted = (until + 8.0 * (k - 1)) * (k > 0) * (takes != Time())
+    done = np.where(since > 0, k, k - 1) * (k > 0)
+    fails = (t - lasted) / 500
+    # (What is over at a time, or begins, is not before it.)
+    waits = out * (since > 0) + (takes == Time(8.0)) * (since == 8)
+    dead = 0.25 * (1 + fails + done - waits)
+    values = unit.values(t, 1.0)
+    for name, right in (
+        ("down", out),
+        ("downtime", lasted),
+        ("failures", fails + dead),
+        ("preventive", done),
+    ):
+        found, settled = values[name]
+        assert (settled | (right < 1e-6)).all()
+        np.testing.assert_allclose(found, right, rtol=1e-5, atol=1e-8)
+
+
+SOME_DEAD = weibull(1000.0, 2.0, dead=0.2)
+ON_DATES = {
+    "every 250 h, for 8 h": OnDates(SOME_DEAD, 250.0, Time(8.0)),
+    "in a varying time, up at first": OnDates(
+        SOME_DEAD, 250.0, EIGHT, start=("up", 400.0)
+    ),
+    "at given times": OnDates(SOME_DEAD, (180.0, 250.0, 700.0), Time(8.0)),
+    "guaranteed for more than one": OnDates(
+        weibull(500.0, 1.5, offset=300.0, dead=0.4), 200.0
+    ),
+    "if old enough": OnDates(SOME_DEAD, 100.0, Time(8.0), older=330.0),
+    # Back 10 h after the start, and old enough at the second date.
+    "if old enough, replaced at first": OnDates(
+        weibull(1000.0, 1.25, dead=0.05),
+        229.0,
+        Time(24.0),
+        older=430.0,
+        start=("replacement", 14.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("unit", ON_DATES.values(), ids=ON_DATES)
+def test_units_some_dead_replaced_on_dates(unit):
+    dates = unit.dates
+    if not isinstance(dates, tuple):
+        dates = dates * np.arange(1.0, 5.0)
+    t = np.add.outer(np.array(dates), [0.0, 0.5, 8, 9, 24, 60]).ravel()
+    for answer in compared(unit, np.append([0.5, 9.5, 10.5, 90], t), 0.5):
+        assert not answer.check().missed, answer.check()
+
+
+def test_dead_on_arrival_long_before_the_last_time_asked_for():
+    """More than one in four dead on arrival, their repairs Weibull of shape
+    0.46, some very long, and no live unit failing before 9,000 h: down for as
+    many repairs as it takes, whatever later time is asked for with it. The
+    share still in repair at that one was left out of the earlier ones."""
+    dead, scale, shape = 0.2868, 26.3, 0.4565
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.LogNormal.from_params(
+                    [6.686, 0.09975], f0=dead
+                ),
+                "repairability": surv.Weibull.from_params([scale, shape]),
+            }
+        },
+    )
+    times = np.array([10.0, 160.0])
+    right = rbd.point_unavailability(times)
+    # (Off a simulation of 2,000,000 units.)
+    rng, n = np.random.default_rng(5), 2_000_000
+    down, repairs = np.zeros(n), rng.geometric(1.0 - dead, n) - 1
+    for k in range(int(repairs.max())):
+        on = np.flatnonzero(repairs > k)
+        down[on] += scale * rng.weibull(shape, len(on))
+    found = np.mean(down[:, None] > times, axis=0)
+    error = np.sqrt(found * (1.0 - found) / n)
+    assert np.all(np.abs(right - found) < 4.0 * error)
+    for last in (400.0, 1705.677, 5000.0):
+        given = rbd.point_unavailability(np.append(times, last))[:2]
+        np.testing.assert_allclose(given, right, rtol=1e-4)

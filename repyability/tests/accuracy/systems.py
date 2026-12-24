@@ -316,8 +316,19 @@ class Unit:
         return up + [(dead * c, s, n) for c, s, n in self.failed()]
 
     def starts(self):
-        """What it is doing at the start: up, at its age."""
-        return self.new(self.age)
+        """What it is doing at the start: up, at its age. (Mended in no time,
+        one that is dead on arrival is told from one that is not: as many
+        more are, on average, before one works.)"""
+        dead = 0.0 if self.age else self.life.at_once
+        starts = self.new(self.age)
+        if not dead or self.repair is not None or self.tested:
+            return starts
+        many = {"failures": 1 / (1 - dead), "corrective": 1 / (1 - dead)}
+        return [
+            (share * chance, state, counts)
+            for share, counts in ((1 - dead, {}), (dead, many))
+            for chance, state, _ in starts
+        ]
 
     def failed(self):
         """What a failure leads to."""
@@ -665,7 +676,18 @@ class System:
             start[state] += chance
             # Those dead on arrival all fail at once.
             counts = counts_of(more)
-            counts["failures"] = float(not works(state))
+            now = tuple(
+                ("dead", None) if each.get("failures") else unit
+                for unit, each in zip(state, more)
+            )
+            counts["failures"] = float(not works(now))
+            # Those mended in no time are then back, one by one, each after
+            # the others that are dead.
+            for i, unit in enumerate(state):
+                if now[i] != unit and unit[0] == "up":
+                    others = {"failures": more[i]["failures"] - 1}
+                    counts["failures"] += failures(now, i, others)
+                    now = (*now[:i], unit, *now[i + 1 :])
             for count, amount in counts.items():
                 begun[count] += chance * amount
         return Chain(start, moves, gains, tasks, begun)
