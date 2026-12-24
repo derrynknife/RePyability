@@ -675,6 +675,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     else ""
                 )
                 + (
+                    " The values for a stock are exact for units with one "
+                    "constant failure rate replaced in no time, and an "
+                    "approximation, which it warns of, for the others: "
+                    'method="simulate" runs the shelf.'
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "
