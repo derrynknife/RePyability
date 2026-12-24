@@ -49,7 +49,8 @@ is all but surely over (``TAIL``).
   quantiles, steps of the life's spread and a geometric run-in to 0: a
   repair far shorter than a step of the grid costs nothing. The time up
   after ``R`` is the trapezoid rule on the grid. The grids are nested,
-  so a finer one works out only the points between the coarser's.
+  so a finer one works out only the points between the coarser's, and
+  not those that are read from the points about them.
 - The two expectations take ``U``, ``R`` and ``L / d`` each as a measure
   on the grid's points that keeps every cell's mass and mean
   (``_point_availability``), a tie ``U - R = x`` counted half, and ``W``
