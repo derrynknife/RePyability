@@ -57,6 +57,25 @@ def test_every_result_is_checked_or_said_not_to_be():
     assert unchecked() in text, "The page lists others: write it again."
 
 
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # The cost dips many times along the tests' interval.
+        ("money.when_to_replace_or_test_one", 310017),
+        # A planned replacement that one run in a thousand misses.
+        ("money.what_the_runs_say", 300014),
+        # The best age is a hundredth of the time between failures.
+        ("single_parts.mended_or_replaced", 310002),
+        # A density with no bound, where no point of the grid is.
+        ("single_parts.the_next_one", 310017),
+    ],
+)
+def test_a_right_answer_that_was_wrong(name, seed):
+    for answer in PROBLEMS[name].answers(seed):
+        check = answer.check()
+        assert not check.missed, str(check)
+
+
 def test_a_miss_is_seen():
     # 0.2% off is a miss, and one that was warned of or refused is not.
     def warned():

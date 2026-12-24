@@ -2186,11 +2186,13 @@ def mended_or_replaced(rng):
         cost / time
         for cost, time in fleet.counted(fleet.units, 0.0, fail + replace)
     )
+    # (Where mending costs far more than replacing, the best age is a small
+    # part of the time between failures.)
     aged = least(
         lambda until: by_age(fleet.units, 0.0, until),
-        1e-2 * min(often, fleet.lasts),
+        1e-4 * min(often, fleet.lasts),
         20 * fleet.lasts,
-        points=50,
+        points=80,
         thirds=20,
     )[1]
     best = min(keep, counts, aged)

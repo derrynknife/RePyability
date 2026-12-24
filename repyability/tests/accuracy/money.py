@@ -479,9 +479,24 @@ def when_to_replace_or_test_one(rng):
     low = max(1e-3 * mean, 1.01 * off)
     if tested:
         low = min(low, 0.5 * math.sqrt(planned * mean / lost))
-    tried = [never, least(cost, low, life.ends)[1]]
+    best, found = least(cost, low, life.ends)
+    tried = [never, found]
     if life.offset > off:
         tried.append(cost(life.offset))
+    if tested and life.offset:
+        # The cost dips between each two intervals that divide the offset,
+        # each dip's bottom a little higher or lower than the next one's:
+        # on from the best's, a dip at a time, while that is better.
+        def dip(k):
+            ends = life.offset / (k + 1), life.offset / k
+            return least(cost, *ends, points=12, thirds=30)[1]
+
+        for way in (1, -1):
+            k = max(1, math.floor(life.offset / best))
+            found = dip(k)
+            while k + way >= 1 and (then := dip(k + way)) < found:
+                k, found = k + way, then
+            tried.append(found)
     kind = "inspection" if tested else "replacement"
     lone = rng.random() < 0.5  # by its plan, or by a diagram of it
     alone = UnitPlan(
@@ -627,8 +642,12 @@ def what_it_is_worth_now(rng):
 def met(priced: Priced, seen, ends) -> np.ndarray:
     """Whether what is spent by each of ``ends`` after the one before is
     made of things that happen in some 25 of the runs or more: a standard
-    error from the runs is no guide to a cost that hardly any has met."""
+    error from the runs is no guide to a cost that hardly any has met. Nor
+    is it where hardly any has missed one, of a planned replacement that is
+    done but when its date finds the unit down: with no miss among the
+    runs, they all pay the same."""
     whole = rare = np.zeros(len(ends))
+    all_but_sure = np.zeros(len(ends), bool)
     amounts = priced.bill(lambda *_: seen.count)
     for (category, unit), amount in amounts.items():
         names = {"corrective", "preventive", "inspections"}
@@ -639,9 +658,13 @@ def met(priced: Priced, seen, ends) -> np.ndarray:
         else:
             number = sum(seen.count((unit, name)) for name in names)
         whole = whole + np.diff(amount)
-        few = np.diff(number) * RUNS < 25
+        each = np.diff(number)
+        few = each * RUNS < 25
         rare = rare + np.where(few, np.diff(amount), 0.0)
-    return rare <= 0.01 * whole
+        if category in CHARGED and names <= {"preventive", "inspections"}:
+            missed = (np.ceil(each - 1e-9) - each) * RUNS
+            all_but_sure |= (missed > 1e-6) & (missed < 25)
+    return (rare <= 0.01 * whole) & ~all_but_sure
 
 
 @drawn(HOW)

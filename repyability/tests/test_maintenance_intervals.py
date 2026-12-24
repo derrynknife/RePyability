@@ -10,6 +10,7 @@ intervals.
 
 import itertools
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ import surpyval as surv
 from scipy import special
 
 from repyability import NonRepairable, RepairableRBD
-from repyability.rbd import _intervals
+from repyability.rbd import _hidden_life, _intervals
 
 W = surv.Weibull.from_params
 E = surv.Exponential.from_params
@@ -641,6 +642,28 @@ def test_the_best_of_many_dips_is_found(guaranteed, downtime, price):
     # (Never tested, it is failed for good.)
     least = min(rate(np.geomspace(5.0, 20000.0, 200_001)).min(), downtime)
     np.testing.assert_allclose(plan.cost_rate, least, rtol=1e-6)
+
+
+@pytest.mark.parametrize("most, unsure", [(100, True), (200_000, False)])
+def test_a_search_cut_short_says_so(monkeypatch, most, unsure):
+    # The best interval is well above the shortest looked at, but where the
+    # values at one shorter still cannot be worked out, a unit that is
+    # guaranteed for a time may have a deeper dip among those.
+    monkeypatch.setattr(_hidden_life, "MAX_INTERVALS", most)
+    spec = {
+        "reliability": W([1000.0, 2.0], gamma=700.0),
+        "repairability": "instant",
+        "inspection": {"interval": 100.0, "cost": 1.0},
+    }
+    rbd = RepairableRBD(
+        [("s", "v"), ("v", "t")], {"v": spec}, downtime_cost_rate=1.0
+    )
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        plan = rbd.optimal_inspection_intervals()
+    assert plan.intervals["v"] == pytest.approx(57.345, rel=1e-3)
+    unsaid = [str(w.message) for w in said]
+    assert any("A shorter one may be better" in w for w in unsaid) == unsure
 
 
 def test_what_the_inspection_choice_refuses():

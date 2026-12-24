@@ -960,8 +960,8 @@ class _Search:
         self.turns = turns or {}
         self.ranges, self.never, self.acts = ranges, never, acts
         #: Whether the shortest interval looked at is as good as the best,
-        #: by component; and why it is the shortest, if the values at a
-        #: shorter one cannot be worked out.
+        #: by component; and why no shorter one was, where one that might
+        #: be the best has values that cannot be worked out.
         self.open: dict = {}
         self.refused: dict = {}
         self.goal = goal
@@ -1302,6 +1302,20 @@ class _Search:
                 UserWarning,
                 stacklevel=outside_level(),
             )
+        for node, why in self.refused.items():
+            if self.open[node]:
+                continue  # (said above)
+            shortest = self.ranges[node][-1]
+            limit = self.limit(node, {**plan, node: shortest})
+            if limit is None or _lower(limit(shortest), self.merit(plan)):
+                warnings.warn(
+                    f"The plan found for component {node!r} is the best of "
+                    f"intervals of {shortest:.6g} or longer. A shorter one "
+                    "may be better, and is not compared, as its exact "
+                    f"values cannot be worked out. {why}",
+                    UserWarning,
+                    stacklevel=outside_level(),
+                )
         return plan
 
 
