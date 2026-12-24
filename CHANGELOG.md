@@ -1946,6 +1946,9 @@ release between minors that only adds (0.19.1).
   be in (0, 1]") for a component whose share that ever fails is within 1% of 1.
 - A diagram some of whose units never fail can be used as a life and simulated;
   a draw past its last failure raised a `ValueError`.
+- Such a diagram used as a life, and tested and renewed in no time, has its
+  values over a window worked out as a plain life's are; they were refused for
+  the want of a long run.
 - The availability over time of a unit whose life is a `DegradingNode` or a
   `StandbyModel` with a share that never fails is followed on a grid of its own
   life, not of the window: at 120 mean lives it was 0.5% out.
