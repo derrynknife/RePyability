@@ -19,7 +19,6 @@ from repyability import (
     NonRepairable,
     StandbyModel,
 )
-from repyability.maintenance._replacement import _Ages, _Grid, _sweep
 from repyability.schedule import DutyPlan, Recurrence, Shifts
 from repyability.tests._priced import (
     Calendar,
@@ -29,6 +28,7 @@ from repyability.tests._priced import (
     calendar_policy_cost,
     optimal_calendar_policy,
 )
+from repyability.tests._swept import swept
 
 HOURS_A_YEAR = 8760.0
 
@@ -321,22 +321,17 @@ def test_the_calendar_s_present_value_is_a_long_horizon_s():
     # A plain backward sweep over many cycles from nothing, discounted a
     # step at a time, comes to the long run's present value.
     policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=A_DAY_30)
-    ages = _Ages(BEARING, policy.step, None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        grid = _Grid(SHUTS, None, policy.step)
-    costs, _ = grid.prices(0, grid.cycle)
-    cycles = int(math.ceil(40.0 / (A_DAY_30 * 364.0)))
-    values, _, _ = _sweep(
-        np.zeros(ages.size + 1),
-        np.tile(costs, cycles),
-        ages.p,
+    cycles = int(math.ceil(25.0 / (A_DAY_30 * 364.0)))
+    prices = SHUTS.planned_cost(np.arange(0.0, 364.0))
+    found = swept(
+        BEARING.reliability.sf,
+        np.tile(prices, cycles),
+        1.0,
         20.0,
-        math.exp(-A_DAY_30 * policy.step),
+        A_DAY_30,
+        oldest=3400.0,
     )
-    assert policy.npv == pytest.approx(values[0], rel=1e-9)
-    low, high = policy.settings["npv_bounds"]
-    assert low <= policy.npv <= high
+    assert policy.npv == pytest.approx(found[0], rel=2e-6)
 
 
 def test_the_grid_and_the_quadrature_agree_discounted():

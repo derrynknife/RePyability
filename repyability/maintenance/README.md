@@ -1326,6 +1326,17 @@ answers back into dates is Reliafy's too.)
     about half a step a failure (1.7e-4 for this bearing at a step of a
     day). Renewing it half a step on average (as new or a step old, half
     each) makes the error second order (1.3e-7).
+  - **The grid finds the ages; what they cost is worked out apart**
+    (`_rule_cost.py`, `test_rule_cost.py`). A stop laid at the grid time
+    nearest it makes a part old enough, or too young, that is not: up to
+    0.6% of the cost at stops on real dates, and 0.36% for a life of shape
+    0.7, whose failures crowd the start of a step. A part's future depends
+    only on when it was put in, so a rule's cost is one equation in one
+    function of time, with the stops at their own times: exact to about a
+    part in a million, in hundredths of a second. The best rule is found
+    from each rule's own values (Howard's policy iteration) rather than by
+    sweeping the cycle until it settles: stops every 153 days for a part
+    that hardly wears took minutes, and take a tenth of a second.
   - At prices like these the annual shut does nearly all the work: the
     quarterly and weekly stops matter only for a unit a failure renewed
     early in the year, so a calendar with a dearer failure (40) is the
@@ -1647,14 +1658,11 @@ answers back into dates is Reliafy's too.)
     bounded search on the cost by quadrature (`age_replacement_value`'s);
     against running to failure, `cu (1 - r M) / M` with `M` to infinity.
     A non-parametric estimate is scanned on its own grid.
-  - **A calendar in model time**, periodic, short cycle: value iteration
-    over the cycle, each grid step discounted by `exp(-r step)` (or each
-    gap of the quadrature at `r`), from the last sweep's values less a new
-    part's, stopped by MacQueen's bounds: every path through a cycle is
-    discounted by the same `exp(-r L)`, so the fixed point lies in a known
-    band of the last sweep. `npv` is a new part's at time 0. The rule so
-    chosen is then priced undiscounted by relative value iteration with
-    its decisions fixed.
+  - **A calendar in model time**, periodic, short cycle: each rule's own
+    discounted values give the next (`_rule_cost.best_rule`), each grid
+    step discounted by `exp(-r step)` (or each gap of the quadrature at
+    `r`). `npv` is a new part's at time 0, and the rule so chosen is priced
+    undiscounted too.
   - **A site:** `discount=` with no horizon takes the exact routes
     discounted (the yearly rate as `ln(1 + d)` over the part's units a
     year), plain age replacement on any day by Fox's formula, and the
