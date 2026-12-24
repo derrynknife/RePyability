@@ -83,10 +83,11 @@ if TYPE_CHECKING:
 _AHEAD = 2.0**-8
 
 #: How closely a component's chance of being up is known, as one less its
-#: chance of being down; and the chance of its being up below which a system's
-#: failures while it is up are asked whether that has cost them their digits.
-_UP_DIGITS = 1e-15
-_SCARCELY_UP = 1e-12
+#: chance of being down (some tens of its roundings); and the chance of its
+#: being up below which a system's failures while it is up are asked whether
+#: that has cost them their digits.
+_UP_DIGITS = 1e-14
+_SCARCELY_UP = 1e-10
 
 
 class _Instants(NamedTuple):

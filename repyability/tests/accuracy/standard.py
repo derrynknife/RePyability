@@ -38,6 +38,9 @@ TOLERANCE = 1e-3
 #: that.
 SMALLEST = 1e-12
 
+#: The same for a chance of being up, which is one less that of being down.
+SMALLEST_UP = 1e-9
+
 #: A simulated result is within this many of its own standard errors.
 STANDARD_ERRORS = 5.0
 
@@ -96,19 +99,27 @@ class Answer:
     ``standard_error`` is a simulated result's own, a function of what was
     given where that holds it. ``whole`` is what a time or an amount of money
     is a chance of, the window's length or the price, which ``SMALLEST`` is a
-    share of; a probability or a count is one of 1."""
+    share of (one for each value, or one for all); a probability or a
+    count is one of 1."""
 
     result: str
     given: Any
     right: Any
     size: Optional[Any] = None
     standard_error: Optional[Any] = None
-    whole: float = 1.0
+    whole: Any = 1.0
 
     @property
     def method(self) -> str:
         """The analysis, without the field."""
         return self.result.partition(" ")[0]
+
+    @property
+    def least(self) -> float:
+        """The size that a smaller right answer is held to."""
+        if self.method.endswith("_availability"):
+            return SMALLEST_UP
+        return SMALLEST * self.whole
 
     def check(self) -> "Check":
         """Asks for the result and sets it against the right answer. (What
@@ -163,7 +174,7 @@ class Check:
             size = np.asarray(self.standard_error, float)
         with np.errstate(invalid="ignore", divide="ignore"):
             apart = np.where(given == right, 0.0, np.abs(given - right))
-            off = apart / np.maximum(size, SMALLEST * self.answer.whole)
+            off = apart / np.maximum(size, self.answer.least)
         return float(np.where(np.isnan(off), np.inf, off).max(initial=0.0))
 
     @property

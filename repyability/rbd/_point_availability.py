@@ -158,7 +158,7 @@ from typing import (
 import numpy as np
 
 from repyability.utils.roots import last_within
-from repyability.utils.vectors import ROUNDED
+from repyability.utils.vectors import ROUNDED, just_after, just_before
 
 from ._kept_in_service import PutIn, Successors
 from ._model_utils import MODEL_ERRORS, never_fails
@@ -193,6 +193,9 @@ _CHAIN_VALUES = 2**24
 #: asked for of it).
 _DEAD_STEPS = 16
 _CHAIN_MOST = 2**14
+#: How closely such a grid reads what is left of a down time that a unit
+#: starts in, between its points, if it may (``_followed``).
+_START_CLOSE = 1e-8
 #: The parts a sum of those times is taken in, for what follows from the
 #: units put in as each maintenance is over: the shares of them that are over
 #: by the end of each. They are ever smaller towards both ends: as few as are
@@ -273,6 +276,11 @@ _KNOT_PROBABILITIES = np.concatenate(
 )
 
 
+#: By how much a survival function falls within a rounding of a time that
+#: many end at together, at least (see ``ending_together``): one that falls
+#: over as little as a hundredth of the time falls by less.
+_TOGETHER = 1e-12
+
 #: Each model's ``knots``, kept while the model lives: a search over ages
 #: asks for them at every age, and a Bayesian fit's take a second or more.
 _KNOTS: "weakref.WeakKeyDictionary[Any, np.ndarray]" = (
@@ -294,6 +302,18 @@ def knots(model) -> np.ndarray:
     except TypeError:  # not weakly referenced
         pass
     return found
+
+
+def ending_together(sf: Callable, splits) -> np.ndarray:
+    """Those of ``splits``, quantiles of the time that ``sf`` is the survival
+    function of, at which many units' times end at once: it is always as long
+    (a fixed time), or is with a chance of its own. At any other it only
+    falls fast, as just after 0, and a value there is not one to be read just
+    after it (see ``curve_jumps``)."""
+    splits = np.asarray(splits, dtype=float)
+    before, after = just_before(splits), just_after(splits)
+    falls = np.asarray(sf(before)) - np.asarray(sf(after))
+    return splits[falls > _TOGETHER]
 
 
 def _quantiles(model) -> np.ndarray:
@@ -1468,13 +1488,16 @@ def unit_curve(
         """The unit's curve on one grid."""
         if live is None:
             return _grid_curve(*unit, step, n, **arguments)
-        # (How fast it fails is worked out with the dead ones among them.)
-        given = {**arguments, "rates": True}
+        # How fast it fails is worked out with the dead ones among them: on
+        # early grids of their own, as one dead on arrival may be again within
+        # a step, however late the live ones fail.
+        given = {**arguments, "counts": True, "as_given": True}
+        del given["by_itself"]
         of_live = {
             **arguments,
             **live[1],
             "intensity": intensity
-            or (lambda: _grid_curve(*unit, step, n, **given)),
+            or (lambda: unit_curve(*unit, step, n, **given).intensity),
         }
         return _grid_curve(*live[0], step, n, **of_live)
 
@@ -2935,6 +2958,23 @@ def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
     )
 
 
+def _followed(time: _Lasting) -> _Lasting:
+    """``time`` with its step halved until the cubic by the points about each
+    cell is, halfway across it, its chance of not being over (to
+    ``_START_CLOSE``), or as often as it may be (``_CHAIN_MOST``): one of
+    several kinds, as when the unit after another is put in, may change within
+    far less than all of it is spread over."""
+    while time.top / time.step < _CHAIN_MOST:
+        points = np.arange(0.0, time.top + 0.25 * time.step, 0.5 * time.step)
+        left = time.sf(points)
+        at, halfway = left[::2], left[3:-3:2]
+        read = (9.0 * (at[1:-2] + at[2:-1]) - at[:-3] - at[3:]) / 16.0
+        if np.max(np.abs(read - halfway), initial=0.0) <= _START_CLOSE:
+            break
+        time = time._replace(step=0.5 * time.step)
+    return time
+
+
 class ChainDips:
     """The preventive maintenance of a unit under age replacement whose
     units, one after another, each reach their replacement age ``age``
@@ -3014,6 +3054,8 @@ class ChainDips:
         # what is left of the first down time, and until a live unit is in.
         self.least, self._lasts = _lasting(sf, splits)
         self._begin, self._start = _lasting(*(start or (None, ())))
+        if self._start is not None:
+            self._start = _followed(self._start)
         self._dead: Optional[_Lasting] = None
         if until_live is not None and until_live.fixed is None:
             self._dead = _Lasting(
@@ -4327,8 +4369,9 @@ class GridCurve:
     def _jumps(self) -> np.ndarray:
         """Those times, but for its early grids'."""
         parts = [np.empty(0)]
-        for _, begin, _, splits in self.dips:
-            parts.append(begin + np.append(0.0, splits))
+        for _, begin, sf, splits in self.dips:
+            together = ending_together(sf, splits)
+            parts.append(begin + np.append(0.0, together))
         parts += [part.may_jump(0.0, np.inf) for part in self.followed]
         return np.concatenate(parts)
 
@@ -4993,13 +5036,17 @@ class BlockCurve:
     def may_jump(self, start: float, stop: float) -> np.ndarray:
         """The times in ``[start, stop]`` at which it may jump (see
         ``curve_jumps``): where units replaced together are taken down, if
-        that takes time, and are likely to be back; where those put in at an
-        exact time may; and where what it was in at the start is likely to
-        end."""
+        that takes time, and where many of them are back at once; where those
+        put in at an exact time may; and where what it was in at the start
+        may end for many at once."""
+
+        def back(time) -> np.ndarray:
+            return ending_together(time.sf, knots(time.model))
+
         first = max(0, int(start // self.interval) - self.past)
         k = np.arange(first, stop // self.interval + 1.0)
         row = np.minimum(k, len(self.replaced) - 1).astype(int)
-        taken = knots(self.replace.model)
+        taken = back(self.replace)
         if self.replace.model is not None:
             taken = np.append(0.0, taken)
         after = [
@@ -5007,7 +5054,7 @@ class BlockCurve:
             *(own.may_jump(self.interval) for own in self.bends.own),
         ]
         chances = np.column_stack([self.replaced, self.weights])[row]
-        parts = [knots(one.time.model) - one.since for one in self.begun]
+        parts = [back(one.time) - one.since for one in self.begun]
         for times, chance in zip(after, chances.T):
             blocks = self.interval * k[chance > 0.0]
             parts.append(np.add.outer(blocks, times).ravel())
@@ -6255,15 +6302,18 @@ class StartedBlockCurve:
         self.shift = 0.0 if isinstance(tail, PlanCurve) else self.length
         self.settle = self.shift + tail.settle
         self.period = tail.period
+        #: How far the tail's jumps are known, and those (``_own_jumps``).
+        self._jumps = -1.0, np.empty(0)
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long after the tail's start each time ``x`` is: before, at or
         after each time at which its units go down together (its block
         times), or are back if what began then takes a time that is known,
-        as ``x`` is before, at or after that time here, as ``atoms`` gives it
-        (the difference, rounded, may not be)."""
+        or at which it may jump, as ``x`` is before, at or after that time
+        here, as ``atoms`` and ``may_jump`` give it (the difference, rounded,
+        may not be)."""
         if not isinstance(self.tail, BlockCurve):
-            return np.asarray(x - self.shift, dtype=float)
+            return since_start(x, self.shift, self._own_jumps(x))
         since = since_start(x, self.shift, self.tail.ends)
         blocks, takes = (self.length, self.tail.interval), self.tail.replace
         if takes.fixed:
@@ -6272,6 +6322,19 @@ class StartedBlockCurve:
             since = _beside(since, own, x, at)
         own, at = _nearest_block(since, *blocks)
         return _beside(since, own, x, at)
+
+    def _own_jumps(self, x: np.ndarray) -> np.ndarray:
+        """When the tail may jump, by the last of the times ``x``, on its own
+        clock and in order (none are needed where the two are one)."""
+        last = float(np.max(x, initial=0.0)) - self.shift
+        if not self.shift or last < 0.0:
+            return np.empty(0)
+        to, times = self._jumps
+        if last > to:
+            to = just_after(just_after(last))
+            times = np.unique(curve_jumps(self.tail, 0.0, to))
+            self._jumps = to, times
+        return times
 
     def _here(self, own: np.ndarray) -> np.ndarray:
         """When ``own``, times at which something happens to the tail, are on

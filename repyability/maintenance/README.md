@@ -1866,7 +1866,8 @@ answers back into dates is Reliafy's too.)
   `(planned + unplanned M(P)) / P` with `M` the renewal count (exact,
   `NonRepairable.failures`); the package is `visit_cost / T +
   rate_light(T) + rate_deep(k T)`; for each `k` the best `T` is found on
-  a grid and refined. One layer without a visit cost is the optimal
+  a grid and refined, every count read from one curve of each part. One
+  layer without a visit cost is the optimal
   block-replacement interval.
 - **Checks:** the cost rate against the closed form for exponential
   lives and a seeded simulation of the plan; the optimum and each

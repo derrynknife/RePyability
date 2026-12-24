@@ -254,10 +254,13 @@ class _Window:
     """The grid over a window of ``length``, its points counted back from its
     end: a cell before the window, one that it has the last ``short`` of, and
     those after. Only the first ``cells`` of all it has (``whole``) are
-    followed, where the totals end long before it does (``reach``)."""
+    followed, where the totals end long before it does (``reach``). The
+    parts it leaves in may be followed to a later end, so long ``after`` it."""
 
-    def __init__(self, new: _New, length: float, reach: float):
-        self.new, self.length, h = new, length, new.h
+    def __init__(
+        self, new: _New, length: float, reach: float, after: float = 0.0
+    ):
+        self.new, self.length, self.after, h = new, length, after, new.h
         within = max(int(math.ceil(length / h - _ONE)), 1)
         self.short = length - (within - 1) * h
         if abs(self.short - h) <= _ONE * h:
@@ -270,6 +273,10 @@ class _Window:
         self.first = self.short - 2.0 * h
         #: The ages there can be at the end, in cells.
         self.ages = new.cells if math.isfinite(new.T) else self.whole
+        #: Its end and the later one, in cells after its end.
+        self.ends = {0}
+        if math.isfinite(new.T) and abs(after / h - round(after / h)) <= _ONE:
+            self.ends.add(round(after / h))
 
     def fails(self, put_in: float) -> np.ndarray:
         """The chance that a new part put in at ``put_in`` (from the window's
@@ -290,30 +297,35 @@ class _Window:
         return self.placed(between(start, end), later)
 
     def _sure_to_fill(self, time: float) -> bool:
-        """Whether from ``time`` to the window's end is just as long as some
-        guaranteed lives, one at least, and some intervals: were it any
-        longer, one more failure would have room."""
-        sure, T, left = self.new.sure, self.new.T, self.length - time
+        """Whether from ``time`` to the window's end, or to the later one, is
+        just as long as some guaranteed lives, one at least, and some
+        intervals: were it any longer, one more failure would have room."""
+        sure, T = self.new.sure, self.new.T
         if not sure > 0.0:
             return False
-        planned = np.arange(left // T + 1.0) * T if T < math.inf else 0.0
-        failed = np.asarray(left - planned)
-        lives = np.round(failed / sure)
-        near = np.abs(failed - lives * sure) <= _ONE * self.new.h
-        return bool(np.any(near & (lives >= 1.0)))
+        for left in (self.length - time, self.length + self.after - time):
+            planned = np.arange(left // T + 1.0) * T if T < math.inf else 0.0
+            failed = np.asarray(left - planned)
+            lives = np.round(failed / sure)
+            near = np.abs(failed - lives * sure) <= _ONE * self.new.h
+            if np.any(near & (lives >= 1.0)):
+                return True
+        return False
 
     def placed(self, chances: np.ndarray, later: np.ndarray) -> np.ndarray:
         """The ``chances`` of an event in each cell, with some of each cell's
         in the one beside it, so that its mean time is kept: what comes next
         starts in a cell at any time alike. ``later`` is how much later than
         its middle the mean is, in cells, times the chance. None is placed
-        past the window's end, or a whole number of intervals before it: one
-        planned replacement more, or less, would have room."""
-        ages = self.whole - 1 - np.arange(self.cells)
+        past the window's end, or a whole number of intervals before it or
+        the later one: one planned replacement more, or less, would have
+        room."""
         later = np.clip(later, -0.5 * chances, 0.5 * chances)  # (but rounding)
         later[np.abs(later) <= _ONE * chances] = 0.0
-        later[(ages % self.ages == 0) & (later > 0.0)] = 0.0
-        later[((ages + 1) % self.ages == 0) & (later < 0.0)] = 0.0
+        for end in self.ends:
+            ages = end + self.whole - 1 - np.arange(self.cells)
+            later[(ages % self.ages == 0) & (later > 0.0)] = 0.0
+            later[((ages + 1) % self.ages == 0) & (later < 0.0)] = 0.0
         out = chances - np.abs(later)
         out[1:] += np.maximum(later[:-1], 0.0)
         out[:-1] += np.maximum(-later[1:], 0.0)
@@ -554,10 +566,11 @@ class Cycles:
         rare = betainc(i, self.span // T + 1, fails) < _LEAST
         return (float(i[rare][0]) + 3.0) * T if rare.any() else math.inf
 
-    def _at(self, new: _New, so_far: Cut) -> Tuple[float, Ages]:
+    def _at(self, new: _New, so_far: Cut, after: float) -> Tuple[float, Ages]:
         """The parts there can be in once the time ``so_far`` from now is
-        over: the chance of the one known, and the others' ages."""
-        window = _Window(new, so_far.length, self._reach)
+        over, for a window that ends so long ``after`` it: the chance of the
+        one known, and the others' ages."""
+        window = _Window(new, so_far.length, self._reach, after)
         first = _First(window, so_far, self._in_now(new, so_far), None)
         put_in = np.zeros(window.ages)
         for some in _followed(window, first):
@@ -580,7 +593,7 @@ class Cycles:
         window = _Window(new, cut.length, self._reach)
         chance, ages = self._in_now(new, cut), None
         if so_far is not None:
-            chance, ages = self._at(new, so_far)
+            chance, ages = self._at(new, so_far, cut.length)
         first = _First(window, cut, chance, ages)
         found: List[Tuple[int, np.ndarray, np.ndarray]] = [
             (0, np.zeros(1, dtype=int), np.array([first.none]))

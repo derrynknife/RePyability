@@ -40,6 +40,7 @@ from typing import (
 import numpy as np
 
 from repyability.rbd._campaign_play import Place
+from repyability.rbd._mean_lifetime import put_on_breaks
 from repyability.rbd._model_utils import from_age
 from repyability.rbd.helper_classes import PerfectUnreliability
 
@@ -51,11 +52,15 @@ class FromAge:
     def __init__(self, model: Any, age: float):
         self.model, self.age = model, float(age)
 
+    def _reached(self, x) -> np.ndarray:
+        """The unit's age after ``x``."""
+        return put_on_breaks(self.age + np.asarray(x, dtype=float), self.model)
+
     def sf(self, x) -> np.ndarray:
-        return from_age(self.model, self.age, self.age + np.asarray(x))[0]
+        return from_age(self.model, self.age, self._reached(x))[0]
 
     def ff(self, x) -> np.ndarray:
-        return from_age(self.model, self.age, self.age + np.asarray(x))[1]
+        return from_age(self.model, self.age, self._reached(x))[1]
 
     def __repr__(self) -> str:
         return f"FromAge({self.model!r}, age={self.age:g})"
@@ -80,7 +85,8 @@ class Mixed:
         if self._asked is not None and np.array_equal(x, self._asked[0]):
             return self._asked[1:]
         ages = self.ages[:, None]
-        each = from_age(self.model, ages, ages + np.ravel(x))
+        later = put_on_breaks(ages + np.ravel(x), self.model)
+        each = from_age(self.model, ages, later)
         works, fails = (self.weights @ chance for chance in each)
         fails += self.down
         self._asked = x.copy(), works.reshape(x.shape), fails.reshape(x.shape)
@@ -249,7 +255,7 @@ def _walk(
         # A unit not fitted yet (no chance of it) is taken as new.
         ages = np.maximum(times[boundary] - born, 0.0)
         flown = times[boundary + 1] - times[boundary]
-        _, chance = from_age(model, ages, ages + flown)
+        _, chance = from_age(model, ages, put_on_breaks(ages + flown, model))
         failing = working * chance[:, None]
         working[:] = working - failing
         down[:] = down + failing.sum(axis=0)

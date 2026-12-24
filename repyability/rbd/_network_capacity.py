@@ -62,6 +62,7 @@ from repyability.rbd._curves import _nodes_down_at
 from repyability.rbd._event_curves import _curves_to
 from repyability.rbd._long_run import _long_run_unavailabilities
 from repyability.rbd._model_utils import is_repaired
+from repyability.rbd._windows import at_instants
 from repyability.rbd.capacity import tidy
 from repyability.rbd.non_repairable_rbd import (
     NonRepairableRBD,
@@ -796,8 +797,8 @@ def point_capacity(
     hold = _held(net, working_nodes, broken_nodes)
     samples = _options(method, mc_samples, seed, "point_capacity")
     times = nonnegative_times(x).ravel()
-    _, at = _over_time(net, times)
-    chances = _given(net, at(times), hold)
+    curves, at = _over_time(net, times)
+    chances = _given(net, at(at_instants(curves.values(), times)), hold)
     levels, rows = _worked_out(net, chances, samples, seed)
     return _result(levels, rows, np.ndim(x) == 0)
 
@@ -846,7 +847,8 @@ def capacity_importance(net, demand, x) -> Dict[Tuple[Hashable, float], Any]:
         chances, weights = _long_run(net)
     else:
         times = nonnegative_times(x).ravel()
-        chances = _over_time(net, times)[1](times)
+        curves, at = _over_time(net, times)
+        chances = at(at_instants(curves.values(), times))
     states = tree(net)
     met = _meeting(states.levels, demand)
     size = chances[0].shape[1]

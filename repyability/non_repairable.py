@@ -620,6 +620,19 @@ class NonRepairable:
 
         return RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
 
+    def _followed(self, horizon: float, age: float = 0.0) -> tuple:
+        """The part alone as a diagram, and its curve, by name, followed
+        from its age to ``horizon``: what ``failures`` counts are read
+        from."""
+        from repyability.rbd import _curves
+        from repyability.rbd.node_state import NodeState
+
+        unit = self._diagram()
+        states = _curves._states(unit, {"unit": NodeState(age=age)}, set())
+        return unit, _curves._availability_curves(
+            unit, float(horizon), set(), counts=True, state=states
+        )
+
     def _failures_error(self, horizon: float, age: float = 0.0) -> float:
         """How far ``failures``' expected count may be from the true one
         anywhere in ``[0, horizon]``, from its age: the renewal count's
@@ -628,16 +641,9 @@ class NonRepairable:
         count's curvature, the largest second difference of the grid's
         counts over 8. 0 where the count has no such grid (the first
         unit's failures are its life's own CDF, exactly)."""
-        from repyability.rbd import _curves
-        from repyability.rbd.node_state import NodeState
-
         if not horizon > 0.0:
             return 0.0
-        unit = self._diagram()
-        states = _curves._states(unit, {"unit": NodeState(age=age)}, set())
-        curves = _curves._availability_curves(
-            unit, float(horizon), set(), counts=True, state=states
-        )
+        _, curves = self._followed(horizon, age)
         events = getattr(curves.get("unit"), "unit_events", None)
         later = getattr(events, "later", None)
         if events is None or later is None or len(later) < 3:

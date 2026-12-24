@@ -946,6 +946,11 @@ release between minors that only adds (0.19.1).
   guaranteed life (an offset) is followed on steps that resolve the ages it
   can fail at: a very small one, that takes several failures in turn, was up
   to 0.3% off.
+- **A life that ends exactly as a mission does has failed**, in any unit of
+  time, in `PhasedMission` and `Campaign`, exact and simulated: a mission of
+  seven phases of 3,000 h on a part that lasts 21,000 h had a reliability of 0
+  in hours and of 1 in years (0.22), and a campaign's simulation counted its
+  last mission as completed.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.
@@ -1001,6 +1006,9 @@ release between minors that only adds (0.19.1).
   54.5 h at 100 a time cost 900 over ten intervals in hours and 1,000 in years
   (0.22). A log's event at a period's end is likewise in the next period, and
   a value over time asked for a rounding before a date is the one just after
+  it, a diagram's as a repaired fault tree's or network's, and a unit's after
+  an upgrade: one tested every 0.7 h and upgraded at the third test was down
+  with a chance of 0.23 at its twelfth, 8.4 h, where the test has just renewed
   it.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
@@ -1470,6 +1478,14 @@ release between minors that only adds (0.19.1).
   one a day from day 1 to 10, in series with an Exponential(0.2) gave
   3.04719, and the area under it is 3.04730. A piece of the integral now
   starts at each failure in the data.
+- **`opportunity_policy_cost` and `optimal_opportunity_policy` of a life read
+  off its records** (a Kaplan-Meier fit, say) were up to several percent out: a
+  fit of 60 records gave 0.003549 an hour where it costs 0.003440. A cost that
+  does not settle now says so in a warning.
+- `optimal_replacement_intervals` could miss the best age of a unit under
+  minimal repair that is replaced at a set failure. A Cox-Lewis process (rate
+  0.001 an hour, growing by 0.5% an hour) replaced at its second failure was
+  best replaced at 400 h, for 0.02166 an hour; it is at 361 h, for 0.02143.
 - **When to replace a part next** (`NonRepairable.optimal_next_replacement`).
   Its integrals missed the whole of a life that is long in the unit it is
   counted in, so that running to failure was costed at a failure and nothing
@@ -2002,6 +2018,15 @@ release between minors that only adds (0.19.1).
   life of steep infant mortality settle too: a gamma life of shape 0.111 and
   mean 1,000 h, 400 h old and so overdue for its replacement at 333 h, expects
   1.766 between 700 h and 1,000 h from now, which was 1.730.
+- **Lives that end just as a window does** (`counts_by_window`,
+  `cost_by_window`, `cost_distribution`, `failures_by_period`). What falls on
+  a window's end is in the next one for a part's own counts too: a part that
+  lasts 54.5 hours every time fails twice in 163.5 hours and four times in the
+  218 after them, whether run to failure, replaced at an age of 54.5 or on
+  fixed times that far apart. It was given 2.79 and 5.04 failures, 2.79 and
+  4.38, and 3 and 4. And a window that ends a moment after a planned
+  replacement has it: one of 8,760.000001 hours, with a replacement every
+  8,760, had none.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
@@ -2130,6 +2155,14 @@ release between minors that only adds (0.19.1).
   units in 10 never fail and 2 repairs in 10 never end, at a ratio of 2), and a
   window or a replacement age for a chance of failure above the plain share was
   refused as out of reach.
+- **A part that fails at once with a given chance, or never** (a
+  `surpyval.FixedEventProbability` as the life of a `NonRepairable` or a
+  component) was given that chance as its mean life, which is what surpyval's
+  own `mean()` of one is. With a chance of 0.1 and replacements of 2 h its
+  long-run availability was 0.048, with a failure every 2.1 h; sooner or later
+  a unit that never fails is in, so it is 1, with no failures and nothing to
+  pay. `spares_stock` refuses it, as it does any life that may never end;
+  `spares_demand` counts its spares over a window.
 - `run_to_failure` of a part some of whose units never fail gives an
   availability of 1, where it gave `nan`: sooner or later one of those is in.
 - `RepairableRBD.parameter_sensitivity` raised a `ValueError` ("`lfp_p` ... must
@@ -2181,7 +2214,17 @@ release between minors that only adds (0.19.1).
   a small one as close as a large one. For swaps far shorter than the time
   between them the chances were wrong outright: of a part swapped every 7 hours
   of running, in 3 minutes on average, the chance that just 212 are used in
-  1,500 hours was given as 0.593, for 0.989.
+  1,500 hours was given as 0.593, for 0.989. Where the times cannot be told
+  finely enough for chances within 0.1%, a warning names the component.
+- `spares_demand` and `spares_stock` leave out a failure that falls just as the
+  time counted to ends, as the simulation does: a unit that lasts 1,000 hours
+  every time (`ExactEventTime`) uses 6 spares in 7,000. The seventh was counted
+  half the time.
+- `spares_front` and `spares_allocation` warn where a part's units are replaced
+  or tested on the same dates in every system. They take a base's demands as
+  coming one at a time, which holds too little for a date: of four pumps swapped
+  every 1,000 hours, a spare taking 500, two held leave 1.0 owed on average,
+  not the 0.54 they give.
 - **Units far older than their kind get to be.** What is left of a unit at an
   age was worked out over its chance of getting there, which a float cannot
   tell once the unit has spent some 710 of its cumulative hazard: the values

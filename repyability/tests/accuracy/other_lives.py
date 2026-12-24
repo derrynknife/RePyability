@@ -1681,7 +1681,10 @@ def in_a_repaired_diagram(rng):
     events = functools.cache(lambda: rbd.expected_events(until))
     said += "expected_events "
     yield Answer(
-        said + "system_downtime", lambda: events().system_downtime, downtime
+        said + "system_downtime",
+        lambda: events().system_downtime,
+        downtime,
+        whole=until,
     )
     yield Answer(
         said + "system_failures", lambda: events().system_failures, failures

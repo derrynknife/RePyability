@@ -22,10 +22,12 @@ network's made thousands too many.
 """
 
 import warnings
-from typing import Callable, List, Set
+from typing import Any, Callable, List, Set
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
+from repyability.utils.vectors import on_dates
 from repyability.utils.wrappers import outside_level
 
 from ._model_utils import MODEL_ERRORS, is_mixture
@@ -302,6 +304,23 @@ def model_breaks(model) -> np.ndarray:
     offset, a fixed life), a step schedule's changes, and the sums of them
     at which a life made of others may."""
     return _times(_gathered(model)[2])
+
+
+#: The breaks of the models asked of ``put_on_breaks``, while they live.
+_BREAKS: "WeakKeyDictionary[Any, np.ndarray]" = WeakKeyDictionary()
+
+
+def put_on_breaks(ages, model) -> np.ndarray:
+    """``ages`` of a unit of the life ``model``, one that a sum rounds to just
+    short of an age at which its survival may jump put at it (see
+    ``vectors.on_dates``)."""
+    try:
+        breaks = _BREAKS.get(model)
+        if breaks is None:
+            breaks = _BREAKS[model] = model_breaks(model)
+    except TypeError:  # a model that cannot be kept so
+        breaks = model_breaks(model)
+    return on_dates(np.asarray(ages, dtype=float), breaks)
 
 
 def _gathered(model) -> tuple:

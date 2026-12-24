@@ -118,6 +118,7 @@ def one_unit(rng):
             said + "system_downtime",
             lambda: events().system_downtime,
             downtime,
+            whole=t,
         )
         yield Answer(
             "RepairableRBD.mission_unavailability",
@@ -368,7 +369,10 @@ def a_tested_life(rng):
         said + "system_failures", lambda: events().system_failures, failures
     )
     yield Answer(
-        said + "system_downtime", lambda: events().system_downtime, downtime
+        said + "system_downtime",
+        lambda: events().system_downtime,
+        downtime,
+        whole=end,
     )
     yield Answer(
         "RepairableRBD.point_unavailability",
@@ -512,6 +516,7 @@ def tested_systems(rng):
         said + "system_downtime",
         lambda: events().system_downtime,
         integrals(values, pieces)[0],
+        whole=end,
     )
     yield Answer(
         "RepairableRBD.point_unavailability",
