@@ -13,7 +13,7 @@ import dataclasses
 import functools
 import math
 from datetime import date, timedelta
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
@@ -43,6 +43,7 @@ from repyability.schedule import (
     failures_by_period,
     task_value,
 )
+from repyability.tests.accuracy import shared
 from repyability.tests.accuracy.calendar import (
     PERIODS,
     UNITS,
@@ -743,25 +744,34 @@ class Early(Tasked):
         self.age = mean * float(rng.choice([0.0, rng.uniform(0.01, 1.5)]))
 
 
-def by_fields(
-    asked: Callable, name: str, rows, words: str = "", price: float = 1.0
-):
-    """An answer for each of ``rows``, ``(field, right, size)``, of what
-    ``asked`` gives; a field of its ``total`` after a point. Amounts of money
-    are chances of the ``price``."""
+#: The fields of a forecast, and of what a task is worth, that are amounts of
+#: money.
+MONEY = {
+    *("expected_cost", "expected_npv", "npv", "eac"),
+    *("with_task", "without_task", "value"),
+    *("task_cost", "cost_with", "cost_without"),
+}
 
-    def of(field: str):
+
+def by_fields(asked, name: str, rows, words: str = "", price: float = 1.0):
+    """An answer for each of ``rows``, ``(field, right, size)``, of what
+    ``asked``, a function or one asked already (``shared.Asked``), gives; a
+    field of its ``total`` after a point. An amount of money is a chance of
+    ``price``."""
+    known = asked if isinstance(asked, shared.Asked) else shared.Asked(asked)
+
+    def of(field: str, value):
         whole, _, key = field.partition(".")
-        found = getattr(asked(), whole)
+        found = getattr(value, whole)
         return found[key] if key else found
 
     for field, right, size in rows:
         yield Answer(
             f"{name} {field}{words}",
-            functools.partial(of, field),
+            known.of(functools.partial(of, field)),
             right,
             size,
-            whole=price,
+            whole=price if field.split(".")[-1] in MONEY else 1.0,
         )
 
 
@@ -807,7 +817,10 @@ def failures_in_each_month(rng):
     ]
     if part.policy or part.kind in ("replaced", "inspected"):
         rows.append(("expected_planned", planned, None))
-    yield from by_fields(asked, "failures_by_period", rows, f", {part.named}")
+    # (Of its two prices, the lesser.)
+    price = min(part.failure, part.change)
+    words = f", {part.named}"
+    yield from by_fields(asked, "failures_by_period", rows, words, price)
 
 
 TRANSFORM = "the renewal equation's transform, inverted (mpmath)"
@@ -1111,11 +1124,9 @@ def what_a_task_on_a_part_is_worth(rng):
     price = part.change
     if kind != "replaced":
         price = part.failure * float(np.exp(rng.uniform(np.log(1e-4), 0.0)))
-    asked = functools.cache(lambda: part.worth(price))
-    try:
-        asked()
-    except NotImplementedError:  # so there is nothing to set it against
-        yield Answer(f"task_value with_task, {kind}", asked, np.nan)
+    asked = shared.Asked(lambda: part.worth(price))
+    if asked.refusal is not None:  # so there is nothing to set it against
+        yield Answer(f"task_value with_task, {kind}", asked.of(float), np.nan)
         return
     fails, worth, planned, planned_worth, _ = part.expected()
     left, left_worth, *_ = part.expected(tasked=False)
@@ -1130,34 +1141,32 @@ def what_a_task_on_a_part_is_worth(rng):
     avoided = part.failure * left_worth
     if part.discount is None:
         pay, avoided, spent = cost, without, price * times
-    money = [
+    rows = [
+        ("model_times", part.ran, part.clock.total),
         ("with_task", pay, None),
         ("without_task", avoided, None),
         ("value", avoided - pay, avoided + pay),
         ("task_cost", spent, None),
         ("cost_with", cost, None),
         ("cost_without", without, None),
-        ("total.with_task", pay.sum(), None),
-        ("total.without_task", avoided.sum(), None),
-        ("total.value", (avoided - pay).sum(), (avoided + pay).sum()),
-    ]
-    counts = [
-        ("model_times", part.ran, part.clock.total),
         ("failures_with", fails, None),
         ("failures_without", left, None),
         ("failures_avoided", left - fails, left + fails),
         ("total.count", part.done.size, None),
+        ("total.with_task", pay.sum(), None),
+        ("total.without_task", avoided.sum(), None),
+        ("total.value", (avoided - pay).sum(), (avoided + pay).sum()),
         ("total.failures_with", fails.sum(), None),
     ]
     if kind == "inspected":
-        counts.append(("found", planned, None))
+        rows.append(("found", planned, None))
     if part.discount is not None:
-        for name, paid in ("with_task", pay), ("without_task", avoided):
-            yearly = a_year(paid.sum(), part.net, part.years)
-            money.append((f"eac.{name}", yearly, None))
-    words = f", {kind}"
-    yield from by_fields(asked, "task_value", money, words, part.failure)
-    yield from by_fields(asked, "task_value", counts, words)
+        for name, money in ("with_task", pay), ("without_task", avoided):
+            yearly = a_year(money.sum(), part.net, part.years)
+            rows.append((f"eac.{name}", yearly, None))
+    yield from by_fields(
+        asked, "task_value", rows, f", {kind}", min(part.failure, price)
+    )
 
 
 class Tested:
