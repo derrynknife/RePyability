@@ -513,10 +513,11 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
 
 def _points(step: float, size: int, splits) -> np.ndarray:
     """The first ``size`` points of a grid of ``step``, each that only
-    rounding tells from one of a life's quantiles ``splits`` at it: a last
-    digit past the time it is guaranteed for, many units may have failed."""
+    rounding tells from one of a life's quantiles ``splits`` at the first of
+    those: a last digit past the time it is guaranteed for, many units may
+    have failed."""
     t = step * np.arange(size)
-    splits = np.asarray(splits, dtype=float)
+    splits = -np.sort(-np.asarray(splits, dtype=float))
     k = np.rint(splits / step)
     near = (k > 0.0) & (k < size)
     k, splits = k[near].astype(int), splits[near]
@@ -1421,6 +1422,7 @@ def unit_curve(
     ``_kept_in_service``).
     """
     from ._dead_on_arrival import live_alone
+    from ._sure_again import again_soon
 
     unit = up_cdf, up_splits, repair_sf, repair_splits
     arguments = dict(
@@ -1495,6 +1497,18 @@ def unit_curve(
         begin = _guaranteed(first.cdf, first.splits, curve.times, first.due)
     if switch is not None and switch[0] <= begin:
         begin = 0.0
+    follow = None
+    if (
+        counts
+        and age is None
+        and switch is None
+        and first.cdf is not None
+        and float(repair_sf(np.zeros(1))[0]) == 0.0
+    ):
+        # (Repairs that take time spread when it can fail again.)
+        follow = again_soon(first, up_cdf, up_splits, curve.times)
+    if follow is not None:
+        follow(curve, 0.0)
     if begin > 0.0:
         arguments["first"] = first = first.after(begin)
         n = max(n - int(begin / step), 1)
@@ -1538,6 +1552,8 @@ def unit_curve(
             n = int(np.ceil(end / finer - 1e-9))
         step = finer
         last.early = followed(step, n)
+        if follow is not None:
+            follow(last.early, begin)
         if last.failed_curve is not None:
             last.failed_curve.early = last.early.failed_curve
         last = last.early
@@ -3544,6 +3560,9 @@ class UnitEvents:
         self.arrivals = arrivals
         self.failure_rate: Optional[float] = None
         self.preventive_rate: Optional[float] = None
+        #: What to add to them just after a multiple of a guaranteed life
+        #: (``_sure_again.AgainSoon``).
+        self.again_soon: Optional[Callable] = None
         #: Whether what is counted as maintenance is of units that fail then
         #: (see ``_failing_at_age``).
         self.all_failures = False
@@ -3594,6 +3613,8 @@ class UnitEvents:
         early = inside < self.times[1]
         later[early] = self.first_later(inside[early])
         failures = first + later
+        if self.again_soon is not None:
+            failures += self.again_soon(inside)
         if self.schedule is not None:
             failures += self.schedule.counted().failures.before(begun)
         preventive = self._maintained(begun)

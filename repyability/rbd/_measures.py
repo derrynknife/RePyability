@@ -207,13 +207,13 @@ def difference_steps(x: np.ndarray, dx: float, scale) -> np.ndarray:
 
 
 def guaranteed(model) -> float:
-    """The time by which none of a life have failed, from its
-    ``life_edges`` (0 where they say of none)."""
+    """The time by which none of a life have failed but those dead on
+    arrival, from its ``life_edges`` (0 where they say of none)."""
     edges = life_edges(model)
     if edges is None or not len(edges):
         return 0.0
-    first = np.min(edges)
-    return float(first) if model.ff(np.array([first]))[0] == 0.0 else 0.0
+    at_0, first = model.ff(np.array([0.0, np.min(edges)]))
+    return float(np.min(edges)) if first == at_0 else 0.0
 
 
 def aged(model) -> Callable:
