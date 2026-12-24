@@ -16,7 +16,8 @@ class TwoTimes(TabulatedLife):
 
     def __init__(self, first, second):
         total = InTurnSurvival([first, second])
-        self.life, self.never_fails = total.life, total.never_fails
+        self._worked_out = total._worked_out
+        self.never_fails = total.never_fails
 
 
 #: The totals made, by the first time's model and then the second's: a curve

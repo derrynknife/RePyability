@@ -10,7 +10,6 @@ of working are checked relative to themselves, from the first instants to
 the far tail."""
 
 import itertools
-import warnings
 
 import numpy as np
 import pytest
@@ -227,6 +226,25 @@ def test_the_first_to_fail_are_told_from_the_dead_on_arrival():
         since += np.prod(chance) * G([shape, 1e-3]).ff(t)
     assert life.ff(0.0) == pytest.approx(0.03, rel=1e-12)
     np.testing.assert_allclose(life.ff(t) - life.ff(0.0), since, rtol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "dead, ever", [(0.486, 0.5), (0.0, 1e-3), (0.0, 0.02)]
+)
+def test_units_of_which_few_ever_fail_later(dead, ever):
+    # Of the units these few fail after 0: the chance that one does later is
+    # known to a digit of the many that never will.
+    unit, spare = E([0.002], f0=dead, lfp_p=ever), E([0.005])
+    life = InTurnSurvival([unit, spare])
+    t = np.array([1e-3, 0.1, 10.0, 500.0, 5000.0])
+    first, second = np.exp(-0.002 * t), np.exp(-0.005 * t)
+    works = (0.005 * first - 0.002 * second) / 0.003
+    by = (-0.005 * np.expm1(-0.002 * t) + 0.002 * np.expm1(-0.005 * t)) / 0.003
+    by[:2] = 0.002 * 0.005 * t[:2] ** 2 / 2.0 * (1.0 - 0.007 * t[:2] / 3.0)
+    failed = (ever - dead) * by - dead * np.expm1(-0.005 * t)
+    np.testing.assert_allclose(life.ff(t), failed, rtol=1e-6)
+    left = 1.0 - ever + (ever - dead) * works + dead * second
+    np.testing.assert_allclose(life.sf(t), left, rtol=1e-6)
 
 
 @pytest.mark.parametrize("dead", [0.2, 1e-4])
@@ -535,9 +553,9 @@ def test_a_life_that_is_not_smooth_warns(monkeypatch):
 
     monkeypatch.setattr(_tabulated, "_MOST", 200)
     model = StandbyModel([Rounded(), E([0.01])])
+    # Each time: whatever is read from the table rests on it.
+    for value in (model.sf, model.sf, model.ff, model.df):
+        with pytest.warns(RuntimeWarning, match="did not settle"):
+            value(50.0)
     with pytest.warns(RuntimeWarning, match="did not settle"):
-        model.sf(50.0)
-    # Once: the table is kept.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        model.sf(60.0)
+        model.mean()
