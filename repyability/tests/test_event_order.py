@@ -22,9 +22,12 @@ from surpyval.degradation import GammaProcessModel
 
 from repyability import (
     BetaFactor,
+    Campaign,
     CCFGroup,
+    Leg,
     NodeState,
     NonRepairableRBD,
+    PhasedMission,
     RepairableRBD,
     Shocks,
 )
@@ -1780,3 +1783,35 @@ def test_a_value_just_before_a_date_is_the_one_just_after(task):
                 down = rbd.point_unavailability(np.array(asked))[0]
                 assert down == pytest.approx(1.0, abs=1e-9)
         assert rbd.point_unavailability(date * (1.0 - 1e-9)) < 0.9
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("method", ["exact", "simulate"])
+def test_a_life_that_ends_as_a_mission_does_fails_it_in_any_unit(method, unit):
+    # The chance of lasting past the end is none, however the phases' lengths,
+    # or the missions', add up.
+    hour = 1.0 / UNITS[unit]
+    how: dict = {"method": method}
+    if method == "simulate":
+        how.update(mc_samples=20, seed=1)
+    for every in (3000, 1100, 700, 130, 54.5):
+        line = NonRepairableRBD(
+            [("s", "a"), ("a", "t")], {"a": FIXED([7 * every * hour])}
+        )
+        for shares in ((1, 2, 4), (1,) * 7, (7,)):
+            phases = [
+                (n, x * every * hour, line) for n, x in enumerate(shares)
+            ]
+            assert PhasedMission(phases).reliability(**how) == 0.0
+        # Six of the seven missions, and one failure, in the last.
+        for age in (0, 2):
+            leg = Leg(
+                "flown",
+                PhasedMission([("out", every * hour, line)]),
+                count=7 - age,
+            )
+            campaign = Campaign([leg], {"A": {"a": age * every * hour}})
+            done = campaign.missions_completed(**how).completed["A"]
+            assert float(np.sum(done)) == 6 - age
+            failed = campaign.failures(**how).failures["A"]["a"]
+            assert float(np.sum(failed)) == 1.0

@@ -927,6 +927,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A life that ends exactly as a mission does has failed**, in any unit of
+  time, in `PhasedMission` and `Campaign`, exact and simulated: a mission of
+  seven phases of 3,000 h on a part that lasts 21,000 h had a reliability of 0
+  in hours and of 1 in years (0.22), and a campaign's simulation counted its
+  last mission as completed.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.

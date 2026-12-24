@@ -71,9 +71,11 @@ from repyability.rbd import (
 )
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import bdd, modular, routes
+from repyability.rbd._campaign_exact import FromAge, Mixed
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
 from repyability.rbd._importances import with_importances
+from repyability.rbd._mean_lifetime import put_on_breaks
 from repyability.rbd._measures import Level, Stretch, SystemValues
 from repyability.rbd._mission_results import (
     MissionDrivers,
@@ -624,7 +626,16 @@ class PhasedMission:
                     )
             end += float(duration)
             read.append(_Phase(name, float(duration), rbd, end, used))
-        return components, read, end
+        # A life that ends as a phase does has ended, whichever side of the
+        # phase's end the sum of the durations rounds to.
+        ends = np.array([phase.end for phase in read])
+        for model in components.values():
+            # (A campaign's units, of an age, are put on theirs as they are
+            # asked.)
+            if not isinstance(model, (FromAge, Mixed)):
+                ends = put_on_breaks(ends, model)
+        read = [p._replace(end=float(e)) for p, e in zip(read, ends)]
+        return components, read, read[-1].end if read else end
 
     @classmethod
     def from_diagram(

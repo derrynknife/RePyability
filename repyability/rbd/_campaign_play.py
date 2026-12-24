@@ -38,6 +38,8 @@ from typing import Any, Callable, Dict, Hashable, List, NamedTuple, Tuple
 
 import numpy as np
 
+from repyability.utils.vectors import WITHIN
+
 #: A place: a member and one of its components.
 Place = Tuple[Hashable, Hashable]
 
@@ -60,8 +62,9 @@ class Fleet:
 
     def failed(self, place: Place) -> np.ndarray:
         """Whether the unit at ``place`` has failed by now, in each
-        campaign."""
-        return self.fails[place] <= self.now
+        campaign (one that fails at this instant has: see
+        ``vectors.WITHIN``)."""
+        return self.fails[place] <= self.now * WITHIN
 
     def age(self, place: Place) -> np.ndarray:
         """The age of the unit at ``place`` now, or when it failed."""
@@ -112,7 +115,7 @@ def play(
         lives = renew(place, which, fleet.now)
         # One of any length fails after it is fitted, however short: only
         # one dead on arrival fails as it is.
-        after = np.nextafter(fleet.now, np.inf)
+        after = np.nextafter(fleet.now * WITHIN, np.inf)
         fails = np.maximum(fleet.now + lives, after)
         fleet.fails[place][which] = np.where(lives > 0.0, fails, fleet.now)
         failures[place][which] += fleet.failed(place)[which]
@@ -177,14 +180,16 @@ def play(
                     node: fleet.fails.get((member, node), always)
                     for node in nodes
                 }
-                succeeded[member] &= structure.lifetime(lives, size) > end
+                succeeded[member] &= (
+                    structure.lifetime(lives, size) > end * WITHIN
+                )
         for member in members:
             completed[member] &= succeeded[member]
             flown[member] += succeeded[member]
         fleet.now = begun + (k + 1) * leg.mission_time
         for place in places:
             fails = fleet.fails[place]
-            failures[place] += (fails > start) & (fails <= fleet.now)
+            failures[place] += (fails > start * WITHIN) & fleet.failed(place)
         if leg.spares:
             swap()
         if leg.repair_time is not None:
