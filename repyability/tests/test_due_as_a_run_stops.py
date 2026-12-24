@@ -9,8 +9,14 @@ from datetime import datetime, timedelta
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.special import gammainc, gammaincc
 
-from repyability import NonRepairable, RepairableRBD
+from repyability import (
+    NonRepairable,
+    Opportunities,
+    Opportunity,
+    RepairableRBD,
+)
 from repyability.maintenance import (
     BlockPolicy,
     Inspection,
@@ -292,6 +298,146 @@ def test_due_as_a_month_ends_is_in_the_next_though_nothing_runs_in_it():
     np.testing.assert_array_equal(
         got.events.node_preventive["unit"], [0, 1, 0]
     )
+
+
+#: Eight hours a day, every day: 248 hours in January, 224 in February.
+DAILY = Shifts("Mon-Sun", "08:00", "16:00")
+#: A life of which many end in the first minutes, of mean 500 hours.
+SHAPE, MEAN = 0.2, 500.0
+STEEP = surv.Gamma.from_params([SHAPE, SHAPE / MEAN])
+
+
+def renewals(hours: float) -> float:
+    """How many parts of the life ``STEEP`` fail, one put in after another,
+    in so many hours from new: so many such lives in a row are a gamma life of
+    as many times the shape."""
+    lives = SHAPE * np.arange(1, 400)
+    return float(gammainc(lives, hours * SHAPE / MEAN).sum())
+
+
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+def test_a_part_put_in_as_the_last_run_stops_runs_from_the_next(dead):
+    """Changed every 248 running hours whatever fails: on 31 January at 16:00,
+    as the last run of the month stops. The new part runs none of them in
+    January, and all of February's 224; March has 24 on it before the change
+    that is due on the 3rd, and 224 after. Each part put in may be dead on
+    arrival, and is then changed where it is put in."""
+    life = surv.Gamma.from_params([SHAPE, SHAPE / MEAN], f0=dead)
+    part = NonRepairable(life, planned_cost=100.0, unplanned_cost=1000.0)
+    got = failures_by_period(
+        part,
+        DutyPlan(DAILY).forecast("2027-01-01", "2027-04-01"),
+        "month",
+        every=248.0,
+        resets=False,
+        discount=0.1,
+        seed=1,
+        mc_samples=200,
+    )
+    # (Before each part that works, those dead on arrival.)
+    each = 1.0 / (1.0 - dead)
+    january, february = renewals(248.0), renewals(224.0)
+    failures = each * np.array([january, february, january])
+    failures += (each - 1.0) * np.array([2.0, 0.0, 1.0])
+    assert got.expected_planned == pytest.approx([1.0, 0.0, 1.0], abs=1e-9)
+    assert got.expected_failures == pytest.approx(failures, rel=1e-4)
+    lasts = [float(gammaincc(SHAPE, h * SHAPE / MEAN)) for h in (248, 224)]
+    none = np.cumprod([lasts[0] / each**2, lasts[1], lasts[0] / each])
+    assert got.probability == pytest.approx(1.0 - none, rel=1e-6)
+    # Each month's present value: what it costs, as some time in it.
+    worth = got.expected_npv / got.expected_cost
+    ends = np.array([0.0, 31.0, 59.0, 90.0]) / 365.25
+    assert np.all(worth < 1.1 ** -ends[:-1])
+    assert np.all(worth > 1.1 ** -ends[1:])
+
+
+@pytest.mark.parametrize("resets", [True, False])
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+def test_what_is_due_while_the_plant_stands_as_the_forecast_starts(
+    resets, dead
+):
+    """From a Saturday, on shifts from Monday to Friday, changed every 40
+    hours: a new part is not due, and has nothing done to it, or to be paid,
+    until it runs on Monday; one of 40 hours or more is changed at once, where
+    its age is what counts."""
+    life = surv.Gamma.from_params([SHAPE, SHAPE / MEAN], f0=dead)
+    part = NonRepairable(life, planned_cost=100.0, unplanned_cost=1000.0)
+    forecast = DutyPlan(DAYS).forecast("2027-01-02", "2027-01-05")
+    each = 1.0 / (1.0 - dead)
+    for age, due in ((0.0, 0.0), (55.0, 1.0)) if resets else ((0.0, 0.0),):
+        got = failures_by_period(
+            part,
+            forecast,
+            "day",
+            every=40.0,
+            resets=resets,
+            age=age,
+            discount=0.1,
+            seed=1,
+            mc_samples=200,
+        )
+        # Those dead on arrival, of the parts put in at the start: the new
+        # one, or the one it is changed for.
+        monday = each * renewals(8.0)
+        assert got.expected_planned == pytest.approx([due, 0, 0], abs=1e-15)
+        assert got.expected_failures == pytest.approx(
+            [each - 1.0, 0.0, monday], rel=1e-4, abs=1e-15
+        )
+        at_once = 100.0 * due + 1000.0 * (each - 1.0)
+        assert got.expected_npv[:2] == pytest.approx([at_once, 0.0])
+
+
+def test_a_calendar_s_stop_as_the_last_run_stops():
+    """A stop every 248 running hours, at which the part is changed: in
+    January as above, with next to no part failed by it."""
+    part = NonRepairable(
+        W([1000.0, 8.0]), unplanned_cost=1e6, opportunity_cost=1.0
+    )
+    stops = Opportunities([Opportunity("stop", period=248.0)], any_day=False)
+    got = failures_by_period(
+        part,
+        DutyPlan(DAILY).forecast("2027-01-01", "2027-03-01"),
+        "month",
+        calendar=part.optimal_opportunity_policy(stops),
+    )
+    fails = [-math.expm1(-((h / 1000.0) ** 8)) for h in (248.0, 224.0)]
+    assert got.expected_planned == pytest.approx([1.0, 0.0], abs=1e-4)
+    assert got.expected_failures == pytest.approx(fails, rel=1e-3)
+    assert got.probability == pytest.approx(
+        [fails[0], 1.0 - (1.0 - fails[0]) * (1.0 - fails[1])], rel=1e-3
+    )
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [{}, {"every": 744.0, "resets": True}, {"every": 744.0, "resets": False}],
+    ids=["run to failure", "at an age", "on fixed times"],
+)
+def test_a_part_that_fails_as_a_month_ends(policy):
+    """Parts that last 744 hours each: run round the clock, the first of them
+    fails at midnight on 1 February, in February, and the second 744 hours on,
+    on 4 March; on a plant that stops as January does and stands all February,
+    the first is in February too, and the second as March ends, in none. A
+    failure comes before what is due at the same instant: nothing is left to
+    change at an age, and on fixed times the new part is changed as well."""
+    part = NonRepairable(
+        surv.ExactEventTime.from_params([744.0]),
+        planned_cost=1.0,
+        unplanned_cost=10.0,
+    )
+    shut = DutyPlan(Continuous(), outages=[("2027-02-01", "2027-03-01")])
+    for duty, right in (
+        (DutyPlan(Continuous()), [0.0, 1.0, 1.0]),
+        (shut, [0.0, 1.0, 0.0]),
+    ):
+        got = failures_by_period(
+            part, duty.forecast("2027-01-01", "2027-04-01"), "month", **policy
+        )
+        assert got.expected_failures == pytest.approx(right, abs=1e-9)
+        assert got.probability == pytest.approx([0.0, 1.0, 1.0], abs=1e-9)
+        if policy:
+            planned = np.zeros(3) if policy["resets"] else right
+            assert got.expected_planned == pytest.approx(planned, abs=1e-9)
 
 
 # ------------------------------------------------------------- counts of runs
