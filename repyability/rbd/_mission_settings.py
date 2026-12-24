@@ -973,6 +973,40 @@ class Life(NamedTuple):
         ``phase``: none where it is ``fresh``, no phase having run it."""
         return np.where(fresh, 0.0, _hazard(self.at(phase), age))
 
+    def through(
+        self, phase: int, first: np.ndarray, last: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The probabilities that the block, working at each of the ages
+        ``first``, still works at ``last`` on the model of ``phase``, and
+        that it has failed by then: by the hazard it spends in between,
+        which tells them apart at an age that next to no unit gets to. While
+        most get to ``first`` the second is by the model's ``ff``, which
+        keeps the digits of a small one. One past the end of all its life
+        fails at once."""
+        model = self.at(phase)
+        begun, over = _hazard(model, first), _hazard(model, last)
+        with np.errstate(all="ignore"):
+            works, fails = np.exp(begun - over), -np.expm1(begun - over)
+            failed = np.ravel(model.ff(last)) - np.ravel(model.ff(first))
+            fails = np.where(
+                begun < math.log(2.0), failed * np.exp(begun), fails
+            )
+        ended = np.isposinf(begun)
+        return (
+            np.where(ended, 0.0, np.minimum(works, 1.0)),
+            np.where(ended, 1.0, np.maximum(fails, 0.0)),
+        )
+
+    def fails_at(self, age: float, u: np.ndarray) -> np.ndarray:
+        """The ages at which blocks that work at ``age``, on the model of the
+        first phase, fail, from uniforms ``u`` in [0, 1): where each has
+        spent an exponential budget more than it had by then. One past the
+        end of all its life fails at once."""
+        model, ages = self.at(0), np.full(u.shape, float(age))
+        spent = _hazard(model, ages)
+        ends = np.maximum(_inverse(model, spent - np.log1p(-u)), ages)
+        return np.where(np.isposinf(spent), ages, ends)
+
     def budget(
         self, phase: int, end: np.ndarray, place: Optional[np.ndarray] = None
     ) -> np.ndarray:

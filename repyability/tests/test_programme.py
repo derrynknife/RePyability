@@ -22,9 +22,11 @@ from repyability import (
     PerfectUnreliability,
     PhasedMission,
     ProgrammeTask,
+    RegressionNode,
     RepeatedNode,
     StandbyModel,
 )
+from repyability.tests import catalogue
 
 E = surv.Exponential.from_params
 
@@ -796,6 +798,8 @@ def lives_of_every_kind():
     wears, steady = surv.Weibull.from_params([30.0, 2.0]), E([1 / 25])
     modes = [[10.0, 1.0], [40.0, 3.0]]
     parallel = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    hard, loads = catalogue.weibull_aft(), [[1.0], [2.0]]
+    steps = surv.StepSchedule.from_changepoints([0.0, 12.0], loads)
     return {
         "mixture": surv.MixtureModel.from_params(
             surv.Weibull, modes, [0.3, 0.7]
@@ -807,6 +811,8 @@ def lives_of_every_kind():
         "dead on arrival": surv.Weibull.from_params([20.0, 2.0], f0=0.1),
         "hazard ratio": surv.Weibull.from_params([20.0, 2.0], hr=1.5),
         "one length": surv.ExactEventTime.from_params(21.0),
+        "regression": RegressionNode(hard, covariates=[2.0]),
+        "regression along steps": RegressionNode(hard, schedule=steps),
     }
 
 
@@ -820,11 +826,6 @@ def test_every_kind_of_life_is_drawn_as_it_is(kind, age):
         1,
         per=24.0,
     )
-    if age and kind in ("standby", "copies", "one length"):
-        # The life left to an old one has no formula to be drawn by.
-        with pytest.raises(NotImplementedError, match="start each of its"):
-            programme.simulate(192.0, seed=1)
-        return
     exact = programme.spares_demand(192.0).used["a"]
     spares = programme.simulate(192.0, mc_samples=8000, seed=11).spares
     error = spares.standard_errors["used"]["a"]

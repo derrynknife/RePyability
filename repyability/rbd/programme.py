@@ -38,7 +38,6 @@ from repyability.rbd import (
     _programme_stock,
     routes,
 )
-from repyability.rbd._campaign_runs import _age_at
 from repyability.rbd._mission_settings import (
     Life,
     PhasedLife,
@@ -46,7 +45,7 @@ from repyability.rbd._mission_settings import (
     _probability,
     behaviour,
 )
-from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
+from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._montecarlo import check_count
 from repyability.rbd._programme_play import (
     SAME,
@@ -795,32 +794,11 @@ class MissionProgramme:
         """Refuse to simulate lives that cannot be drawn one by one from
         uniform numbers."""
         for node, life in self._played._lives.items():
-            aged = any(
-                units[node].alive and units[node].age > 0.0
-                for units in self.fleet.values()
-            )
-            model = life.at(0)
-            if replayed_sampler(model) is None:
+            if replayed_sampler(life.at(0)) is None:
                 raise NotImplementedError(
                     f"The life of component {node!r} cannot be drawn from "
                     "uniform numbers: give it a surpyval distribution, or a "
                     "node of the package made of them."
-                )
-            if not aged or node in self._chances:
-                continue
-            try:
-                # Infinite for one that more likely than not never fails.
-                ages = _age_at(model, np.array([0.5, 1e-3]))
-                drawn = not np.isnan(ages).any()
-            except MODEL_ERRORS:
-                drawn = False
-            if not drawn:
-                raise NotImplementedError(
-                    f"The life of component {node!r} has no inverse survival "
-                    "or quantile function, by which the life left to a unit "
-                    "that is not new is drawn: start each of its units new "
-                    "(fleet), or give it a surpyval distribution or a diagram "
-                    "of its parts."
                 )
 
     # -- the analyses -------------------------------------------------------
@@ -983,8 +961,7 @@ class MissionProgramme:
         Raises
         ------
         NotImplementedError
-            If a component's life, or what is left of it to a unit that is
-            not new, cannot be drawn from uniform numbers.
+            If a component's life cannot be drawn from uniform numbers.
         ValueError
             If the periods, ``levels``, ``mc_samples`` or ``seed`` are not
             as above.
