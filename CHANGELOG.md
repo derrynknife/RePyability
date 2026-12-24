@@ -364,7 +364,8 @@ release between minors that only adds (0.19.1).
   a model of the time. The component is down for the delay and then for the
   repair, worked out exactly or numerically wherever a repair time is; before
   a limited crew it is simulated: the delay runs first, then the job asks for
-  a crew. It is a lever, can be uncertain, and is saved with the diagram.
+  a crew (a component down at the start, or that may not start, too). It is a
+  lever, can be uncertain, and is saved with the diagram.
   `UnitPlan` takes it as `repair_delay=`.
 - **Availability by its named kinds (UC-130).**
   `RepairableRBD.availability_kinds()` gives the inherent, the achieved and
@@ -542,9 +543,16 @@ release between minors that only adds (0.19.1).
 - **Standby pairs of any lives and repairs, worked out where they were
   simulated.** A cold pair with a crew each over time (UC-205), a switch that
   can fail included; a warm or hot pair with one repair at a time and a sure
-  switch over time (UC-206); and a warm pair with a crew each and a switch
-  that can fail in the long run (UC-207): their availability, their expected
-  failures and the costs that rest on them.
+  switch over time (UC-206); a warm or hot pair with a crew each over time
+  (UC-114); and one whose switch can fail in the long run (UC-207): their
+  availability, their expected failures and the costs that rest on them. Two
+  pumps of `Weibull(1000, 2.5)` lives and `Weibull(300, 1.5)` repairs, the
+  spare ageing at half the rate, are up 97.35% of their first 2,500 hours with
+  a crew each and 96.24% with one; 0.22 refused both. Where a pair is all that
+  limited crews work on, a `crew_delay` before every repair is taken with them.
+  Still simulated over time, unless the units are exponential: a warm pair
+  whose switch can fail, more than two units, and lives or repairs of a fixed
+  length.
 - **`analysis_routes()` on a single part and on every life**:
   `NonRepairable`, `Repairable`, `RepairOrReplace` and the nodes that are
   lives (`StandbyModel`, `DegradingNode`, `LoadSharingModel`, ...) say how
@@ -830,6 +838,19 @@ release between minors that only adds (0.19.1).
 - A network with a node's capacity, or with an element at several levels, is
   saved as version 2 of its form, so that an earlier release refuses it
   rather than reading it without them.
+- **The best rule for replacing at opportunities is found in seconds** where it
+  took minutes, over a calendar of stops that repeats. So the default answers
+  calendars that it refused as too long to work out: stops every 100 hours for
+  a life of 1,000 hours whose failures come ever slower, or a rule's cost at
+  stops every 153 hours. Periods that are multiples of one another once
+  converted to the life's unit share one cycle. A policy's `settings` have
+  `improved`, the times its rule was made better, in place of `sweeps`,
+  `converged`, `cost_rate_bounds` and `npv_bounds`.
+- What a `UnitPlan` refuses names methods that a plan can reach
+  (`diagram().availability()`, `diagram().cost()`), and `npv_distribution`'s
+  refusal no longer says that `expected_npv` takes every plan it refuses. The
+  warnings of opportunities off the grid, and of older ages kept, say what to
+  do.
 
 ### Fixed
 
@@ -920,6 +941,21 @@ release between minors that only adds (0.19.1).
   and in series 10 for 6.07. `mean_up_time` and `mean_down_time` follow (in
   series 77.5 hours up for the 55.4 they gave). Parts in a common-cause group
   are counted the same way.
+- **Planned outages that depended on the unit of time.** Work that falls due
+  together by intervals of its own (every 163.5 hours, every 109 and every
+  54.5) falls at times that differ in their last digits, and was taken as one
+  thing after another. Two of three needed, two of them replaced on dates for
+  an hour and the third tested in no time (a failure in 1,000 hours), have
+  2.323 planned outages in 681.25 hours; 0.22 gave 2.006 in hours, and 2.165
+  with the same system in months. Dates within a rounding of each other are now
+  one instant, over a window as in the long run. (A simulation still takes them
+  in the order of their last digits.)
+- **Units that fail in step.** The expected failures of a diagram over a window
+  (`expected_failures`, `expected_events`) now count units that fail together
+  because their lives and repairs are of fixed lengths. Two side by side, each
+  up for 10 hours and down for 2, fail the system 100 times in 1,200 hours,
+  where 0.22 gave 34. Where such lengths are several, taken by chance, a
+  warning says what the count leaves out.
 - **Parts dead on arrival that are put in at one instant fail one at a
   time**, in the diagram's order, each before the next is in, in the exact
   methods as in the simulations.
@@ -1367,6 +1403,11 @@ release between minors that only adds (0.19.1).
     0.392 an hour; now every 16.2 h, at 0.0983. For 30% of units of
     Weibull(2,000 h, 2) and the rest of Weibull(20,000 h, 4), at the same
     prices: every 12,098 h, at 0.0442; now every 116 h, at 0.0173.
+  - A tested unit that is sure to work for a time was given a test interval far
+    from the best: its cost dips once for each number of tests that fill that
+    time, and the search stepped over the dips. For a mean life of 1,000 h after
+    2,493 h guaranteed, a test at 1.6, a failure at 1,000 and 119 an hour down:
+    every 34.8 h, at 0.919 an hour; now every 9.72 h, at 0.616.
   - Never replacing is `inf` where it is as good as any interval (for
     Weibull(1,000 h, 2) at 90 and 100 it was given as 886,227 h).
   - **Tests that cost more than they save are never made**: the interval
@@ -1587,10 +1628,17 @@ release between minors that only adds (0.19.1).
   before it, with no warning, where no later time was asked for in the same
   call and the date, divided by the interval, came to a rounding less than a
   whole number: inspected every 0.7, 0.0 at the third inspection for the
-  right 0.958, and 0.96 at the fourth for 0.0093. So it was at the date of a
-  test for hidden failures: tested every 0.7 and renewed in no time, 0.0294
-  at `3 * 0.7` for 0, with a later time asked for too; and of a group with
-  shared causes, whose tests of a fixed length were as wrong at their ends.
+  right 0.958, and 0.96 at the fourth for 0.0093. Where the replacement takes
+  a fixed time, or the date is a test's for hidden failures, it was so with a
+  later time asked for too: replaced on condition every 0.7, for 0.05, the
+  part was down with a chance of 0 at `3 * 0.7`, for 0.843; and tested every
+  0.7 and renewed in no time, 0.0294 for 0. A group with shared causes, whose
+  tests take a fixed time, was as wrong at their ends.
+- **The end of work of a fixed length.** A replacement or a test of a fixed
+  time that begins on a date, asked about at the moment it ends, could be read
+  as still going on, by a rounding: replaced every half an hour for 0.025
+  hours, a part was down for certain at 1.025 hours, when it is back. Its end
+  is now the date and its length added up, as you would add them.
 - **The chance of being down in the hours after a planned replacement was
   off**, by up to 0.7% on a period, at given times, on condition or by level,
   and by much more at the second and later replacements at an age, which the
@@ -1768,10 +1816,12 @@ release between minors that only adds (0.19.1).
   chance that the model gives it there, and a repair or a task takes no time.
   Draws, a unit's mean life and long-run values averaged in the time below 0,
   and the survival function did not: for `Weibull(1000, 2)` from -300 with a
-  mean repair of 10, the long-run unavailability was 0.01677 for 0.01653. The
-  exact values of block replacement, of replacement on condition and of hidden
-  failures refuse such a life, unless hardly any of its units would fail
-  before 0.
+  mean repair of 10, the long-run unavailability was 0.01677 for 0.01653. Nor
+  did the hidden failures of such a unit: tested every 200 hours, it was given
+  as down 6.8% of the time at 100 hours, where 14.8% is right, and as failing
+  1.153 times in 1,000 hours for 1.239. The exact values of block replacement
+  and of replacement on condition, and those of a tested unit that is upgraded,
+  refuse such a life, unless hardly any of its units would fail before 0.
 - **A block task in no time done twice on one date.** A planned replacement
   every 247.47301339000353 hours that takes no time was simulated, and paid
   for, seven times by 6.5 intervals: at one of its dates the next came to the
@@ -1803,11 +1853,19 @@ release between minors that only adds (0.19.1).
   or a Weibull shape well below 1) lost some of the failures of their first
   moments. A unit of gamma shape 1/9 and a mean life of 1,000 h, tested every
   500, fails 7.110e-4 times an hour in the long run, not 7.047e-4; and two
-  tested in turn were given a rate of 9.4e290 an hour for 5.53e-4.
+  tested in turn were given a rate of 9.4e290 an hour for 5.53e-4. Nor is a failure lost where such a life starts within a rounding of a
+  test: two in line tested every hour, half an hour apart, the second a gamma
+  of shape 0.15 after 0.3 hours without failures, fail 0.696 times an hour in
+  the long run, not 0.538.
 - **How often a cold standby pair with one repair crew fails in the long run**
   was too low where the units' lives have an offset and then fail without
   bound: 1.212e-6 an hour for 1.253e-6, for lives of 300 h and then
   `Weibull(200, 0.6)`, mended in 50 h.
+- **A cold standby pair just after the time its units are guaranteed for.** Its
+  chance of being down there was read off a grid of a few hours: for
+  `Weibull(200, 1.5)` after 300 hours, repairs of 50 hours on the mean, one
+  crew and a switch that works 8 times in 10, it was 1.260e-5 at 300.3 hours
+  where 1.159e-5 is right.
 - **A mission's block that is guaranteed past its life.** Exposed after a
   phase that guarantees it, a block so old that next to none would be left
   failed with a chance of 0 in `unreliability` and the phases' chances, where
@@ -1842,6 +1900,49 @@ release between minors that only adds (0.19.1).
   has it on.
 - `Recurrence.to_rrule()` of a rule of given dates with a `season` wrote the
   dates out of the season too.
+- **What a rule for replacing at opportunities costs.** With stops on real
+  dates, or every so many days, `opportunity_policy_cost` and
+  `optimal_opportunity_policy` moved each stop to the nearest step of a grid,
+  and were up to about 0.6% off with nothing said: a part guaranteed for 350
+  days and then failing once in 415 on average, at 10,000 a failure and 1,000 a
+  stop, replaced at each of four stops in 772 days, costs 4,378.20, and 0.22
+  gave 4,370.55. A rule's cost is now worked out with every stop at its own
+  time, whichever way the best rule was found; `failure_timing` says only how
+  it is looked for. With a duty plan, a replacement at a stop is discounted
+  from the stop's own date.
+- A part some of whose units never fail, replaced at opportunities, was refused
+  without a `max_age`, and priced as if it failed by then with one. In the long
+  run it costs nothing left alone, and is never replaced. `max_age` no longer
+  changes an answer.
+- **A share that never fails, of a life with a hazard ratio** (`lfp_p` and
+  `hr`), is the share to the power of the ratio. The long-run availability of a
+  unit some of whose repairs never end was wrong with one (0.682 for 0.712: 3
+  units in 10 never fail and 2 repairs in 10 never end, at a ratio of 2), and a
+  window or a replacement age for a chance of failure above the plain share was
+  refused as out of reach.
+- `run_to_failure` of a part some of whose units never fail gives an
+  availability of 1, where it gave `nan`: sooner or later one of those is in.
+- `RepairableRBD.parameter_sensitivity` raised a `ValueError` ("`lfp_p` ... must
+  be in (0, 1]") for a component whose share that ever fails is within 1% of 1.
+- A diagram some of whose units never fail can be used as a life and simulated;
+  a draw past its last failure raised a `ValueError`.
+- The availability over time of a unit whose life is a `DegradingNode` or a
+  `StandbyModel` with a share that never fails is followed on a grid of its own
+  life, not of the window: at 120 mean lives it was 0.5% out.
+- `RepairableRBD(repair_crews="one")` is refused naming the argument; it said
+  "invalid literal for int() with base 10".
+- A phased mission whose repairs are too quick for its Markov chain to be
+  followed (time for more than a million of them in a phase) is refused, saying
+  what to give instead. It went on for minutes.
+- **The counts and costs of a window for lives that many fail of in their first
+  moments, and small chances** (`cost_distribution`, `cost_by_window`,
+  `counts_by_window`). A failure was placed at the middle of its step, so those
+  came late, and each chance was a difference of larger ones. For a gamma life
+  of shape 0.15 the expected cost of a short window long after the start was
+  0.3% low (0.6724 for 0.6744), and a part of `Weibull(1000, 0.5)` replaced at
+  500 h had a chance of 2.6e-6 that nothing was done to it from 300 h to 800 h,
+  which cannot be. Each chance is now a sum of chances, right to a share of
+  itself down to 1e-12, and what cannot happen has the chance 0.
 
 ## [0.22] - 2026-12-23
 

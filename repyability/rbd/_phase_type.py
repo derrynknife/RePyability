@@ -220,10 +220,16 @@ def _finer(survival: Callable, size: float, by: float) -> float:
     half of the life's ``by`` an age, at the least level a value may settle
     at. An Erlang of ``k`` phases has a spread of ``1 / sqrt(k)`` of its
     mean."""
-    ages = _ages(size, LEAST, 16 * LEAST)
-    early, middle, late = np.interp(
-        [-0.84, -0.5, -0.16], -survival(ages), ages
-    )
+    count = 16 * LEAST
+    while True:
+        # As far as the age by which all but 0.16 of the lives have ended: a
+        # life much of which ends at once has a small ``size`` (``_early``).
+        ages = _ages(size, LEAST, count)
+        left = survival(ages)
+        if left[-1] <= 0.16 or not np.isfinite(ages[-1]):
+            break
+        count *= 2
+    early, middle, late = np.interp([-0.84, -0.5, -0.16], -left, ages)
     alike = (2.0 * middle / (late - early)) ** 2
     needed = 2.0 * alike * min(by / middle, 1.0) / LEAST
     return max(math.ceil(4.0 * needed) / 4.0, 1.0)

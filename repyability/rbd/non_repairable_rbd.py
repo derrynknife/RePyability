@@ -3039,6 +3039,8 @@ class NonRepairableRBD(RBD):
         distribution with the same parameters, or two node models of
         RePyability's (a standby group, a repeated node, ...) that save the
         same way, as two equal standby groups do (#179)."""
+        from repyability.rbd._repair_delay import DelayedRepair
+
         if a is b:
             return True
         if is_mixture(a) or is_mixture(b):
@@ -3053,6 +3055,11 @@ class NonRepairableRBD(RBD):
                 )
                 and np.array_equal(np.ravel(a.w), np.ravel(b.w))
             )
+        if isinstance(a, DelayedRepair) and isinstance(b, DelayedRepair):
+            # Its dist is a name alone: what it is, is its two times.
+            return NonRepairableRBD._same_model(
+                a.delay, b.delay
+            ) and NonRepairableRBD._same_model(a.repair, b.repair)
         name_a = getattr(getattr(a, "dist", None), "name", None)
         name_b = getattr(getattr(b, "dist", None), "name", None)
         if name_a is None and name_b is None:
