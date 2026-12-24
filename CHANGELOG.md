@@ -896,6 +896,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A part already past its replacement age**, in `failures_by_period` with
+  `every=`: it is replaced as the forecast starts, and its next replacement,
+  due just as a run stops, is counted in that period. A part 44 h old, replaced
+  every 40 h on weekday shifts of 8 h, is replaced twice in the first week and
+  once in each after it; 0.22 gave once in the first too.
 - **A unit replaced at an age whose new units often fail at once** (a gamma
   life of shape 0.24, say) has its values right about each age: units that
   had failed twice soon after the age before were taken to come to theirs

@@ -518,7 +518,9 @@ def past_due(plan: _Plan, times, stood) -> np.ndarray:
         )
     if math.isinf(plan.every):
         return times
-    since = plan.age if plan.since is None else plan.since
+    since = plan.since
+    if since is None:  # (A part past its age is replaced at once.)
+        since = plan.age if plan.age < plan.every else 0.0
     intervals = (times + since) / plan.every
     due = np.abs(intervals - np.rint(intervals)) <= _ROUND
     return np.where(stood & due, times + 2.0 * _ROUND * plan.every, times)
