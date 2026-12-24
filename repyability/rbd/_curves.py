@@ -1233,7 +1233,7 @@ def _tested_life_curve(
     def initial_rate(x):
         return density(model, start.age + np.asarray(x, float)) / known_up
 
-    return to(first, initial, initial_down, initial_rate)
+    return to(first, initial, initial_down, initial_rate, age=start.age)
 
 
 def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:

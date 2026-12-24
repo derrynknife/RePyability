@@ -178,10 +178,12 @@ _CHAIN_POINTS = 4096
 #: one before it over ``_CHAIN_RATIO``, and ``_EARLY_STEPS`` steps long,
 #: until a maintenance is over within ``_CHAIN_FIRST`` steps, which a cubic
 #: may not follow the first small chances between, with a chance of at most
-#: ``_CHAIN_SOON`` (``_EARLY_GRIDS`` of them at most).
+#: ``_CHAIN_SOON`` (``_CHAIN_GRIDS`` of them at most: over the steps of a
+#: finer one, chances known to 1e-16 change by little more than that).
 _CHAIN_RATIO = 16
 _CHAIN_FIRST = 16
 _CHAIN_SOON = 1e-12
+_CHAIN_GRIDS = 8
 #: The parts of a finer grid up to where it is read, from the one before it
 #: on: each to twice it (see ``_Nested.knots``).
 _HALVED = 2.0 ** np.arange(-4, 1)
@@ -3204,7 +3206,7 @@ class ChainDips:
             most = max(most, int(2.0 * widest / step))
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
         grids: list = [([], []) for _ in range(last + 1)]
-        for level in range(_EARLY_GRIDS + 1):
+        for level in range(_CHAIN_GRIDS + 1):
             sums = self._distributions(step, most, early=level > 0)
             for kept, of_step in zip(grids, sums):
                 for finer, each in zip(kept, of_step):

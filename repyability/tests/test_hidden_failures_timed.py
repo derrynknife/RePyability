@@ -1002,3 +1002,45 @@ def test_no_unit_is_lost_or_gained_at_a_test(left, repair, test):
     put_in[:count] = restart.masses.sum(axis=1)[:count]
     ahead = cycle.p + put_in - cycle.fail
     np.testing.assert_allclose(cycle.p[1:], ahead[:-1], rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("takes", [None, 1.7])
+@pytest.mark.parametrize("starts", ["new", "of an age", "in a repair"])
+@pytest.mark.parametrize("shape", [0.7, 2.0])
+def test_soon_after_a_guaranteed_life_can_first_end(shape, starts, takes):
+    # Each unit is sure to last its first 100 h of running, several tests: from
+    # then on it fails as its Weibull life does from 0. (On the grid, whose
+    # steps are of a quarter of an hour, half as many again were down soon
+    # after, or none; and none for any time to the end of a window that ends
+    # within half an hour of it.)
+    life = W([790.0, shape], gamma=100.0)
+    rbd = RepairableRBD(
+        SINGLE, {"c": hidden(life, X([7.0]), takes and X([takes]), 33.0)}
+    )
+    age, back, state = 0.0, 0.0, None
+    if starts == "of an age":
+        age, state = 40.0, {"c": NodeState(age=40.0)}
+    elif starts == "in a repair":
+        back, state = 5.0, {"c": NodeState(alive=False, down_for=2.0)}
+    # The tests it goes through before then keep it off line, not ageing.
+    tests = 1 if starts == "of an age" else 3
+    since = np.array([0.005, 0.04, 0.4, 3.0])
+    times = back + (100.0 - age) + tests * (takes or 0.0) + since
+    terms = np.arange(1.0, 9.0)
+    signs = -((-1.0) ** terms) / [math.factorial(int(k)) for k in terms]
+    powers = np.power.outer(since / 790.0, shape * terms)
+    failed = powers @ signs
+    lost = since * (powers @ (signs / (shape * terms + 1.0)))
+    rate = shape * (powers @ (signs * terms)) / since
+
+    given = {} if state is None else {"state": state}
+    down = rbd.point_unavailability(times, **given)
+    np.testing.assert_allclose(down, failed, rtol=1e-6)
+    often = rbd.failure_frequency(times, **given)
+    np.testing.assert_allclose(often, rate, rtol=1e-6)
+    for i, time in enumerate(times):
+        events = rbd.expected_events(time, **given)
+        assert events.node_failures["c"] == pytest.approx(failed[i], rel=1e-6)
+        unplanned = events.node_downtime["c"] - back
+        unplanned -= events.node_planned_downtime["c"]
+        assert unplanned == pytest.approx(lost[i], rel=1e-5, abs=1e-12)
