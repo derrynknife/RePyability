@@ -138,7 +138,9 @@ With independent components it is the component's own chance of having
 failed (or of being down) that is moved, times its Birnbaum importance, so
 that the slope of a chance of one in a billion keeps its digits. A slope of
 less than about `1e-5` of the value for a change of the lever by its whole
-size is good to that rather than to 0.1%.
+size is good to that rather than to 0.1%. Of several times asked for
+together, one whose small chance is lost beside the later ones is worked out
+again without them.
 
 Some slopes do not exist. The valves still in their first life are replaced
 at 80 days, all at once, and any change of the interval moves that day past
@@ -154,7 +156,9 @@ late         # -> -0.0517
 ```
 
 Ask a little before or after such a time, or ask `tornado()` below what a
-change of a size you choose does, across the jump or not.
+change of a size you choose does, across the jump or not. Two parallel units
+that are off line for their work on the same dates have no slope in how often
+either is: whichever way its dates move, they are down together for less.
 
 ### The levers themselves
 
