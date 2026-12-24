@@ -1277,7 +1277,12 @@ def _change(
         return np.full_like(base, np.nan) if more is None else more - base
     size = size_of(lever.value, lever.scale, lever.bounds, whole)
     least = _least_slope(lever.name)
-    return settled(at, lever.value, size, base, first, least)
+    low, high = lever.bounds
+
+    def valid(v, *which):
+        return at(v, *which) if low <= v <= high else None
+
+    return settled(valid, lever.value, size, base, first, least)
 
 
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses

@@ -978,10 +978,12 @@ CALLS = {
         name: (lambda name: lambda net: getattr(net, name)(10.0))(name)
         for name in (
             "capacity_distribution",
+            "capacity_importance",
             "point_capacity",
             "mission_capacity",
         )
     },
+    "capacity_importance": lambda net: net.capacity_importance(1.0, 10.0),
 }
 
 
@@ -1036,7 +1038,7 @@ def test_the_routes_say_how_each_analysis_is_worked_out(monkeypatch):
             # Refused whatever the size: the links are not repaired.
             assert "repaired elements" in route.reason
             continue
-        if name.endswith("capacity") or name == "capacity_distribution":
+        if "capacity" in name:
             # Refused whatever the size: no link has a capacity.
             assert "capacity={link: amount}" in route.reason
             continue

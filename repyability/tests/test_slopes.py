@@ -10,6 +10,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import (
     FaultTree,
@@ -93,6 +94,18 @@ def test_a_bend_is_no_slope():
     # One a hundred times smaller beside a slope is a slope still.
     found, _ = slope_of(lambda v: np.array([v + 1e-5 * max(v, 2.0)]), 2.0)
     assert found[0] == pytest.approx(1.0, rel=2e-5)
+
+
+def test_a_jump_a_little_way_off_is_left_behind():
+    # Steps past a thousandth go at 3 for 1, less a jump: the first two agree
+    # better with each other than the third, the first within it, with them.
+    def at(v):
+        way = v - 1.0
+        far = 3.0 * way - math.copysign(0.00025, way)
+        return np.array([1.0 + (far if abs(way) > 1e-3 else way)])
+
+    found = settled_slope(at, 1.0, 1.0, np.array([1.0]))
+    assert found[0] == pytest.approx(1.0, rel=1e-6)
 
 
 def test_the_end_of_a_range_gives_a_slope_from_one_side():
@@ -284,6 +297,28 @@ def test_a_rare_failure_s_rate(rate):
     assert found["reliability.failure_rate"] == pytest.approx(-right, rel=1e-8)
 
 
+@pytest.mark.parametrize("fails", [0.5, 0.999, 1.0 - 1e-9])
+def test_a_share_that_a_step_takes_past_1(fails):
+    # A new unit fails, ever, by a chance of p. A chain of those that will
+    # (up, or down), with p moved by an imaginary step for its slope.
+    rate, mend = 1e-3, 0.02
+    rbd = RepairableRBD(
+        LINE,
+        {
+            "a": {
+                "reliability": E([rate], lfp_p=fails),
+                "repairability": E([mend]),
+            }
+        },
+    )
+    t, by = np.array([20.0, 500.0, 3000.0]), 1e-30j
+    p = fails + by
+    chain = np.array([[-rate, rate], [mend * p, -mend]])
+    down = [(np.array([p, 0]) @ expm(chain * each))[1].imag for each in t]
+    found = rbd.parameter_sensitivity(x=t)["a"]["reliability.lfp_p"]
+    np.testing.assert_allclose(found, -np.array(down) / by.imag, rtol=1e-3)
+
+
 def test_a_lever_that_does_not_matter():
     # When the first of the tests is changes nothing in the long run, nor
     # does the interval before it: exactly 0, not the last digits of a grid.
@@ -400,3 +435,22 @@ def test_a_slope_is_that_of_the_system_with_its_levers_set(kind, name):
                 rel=1e-4 if getattr(system, "is_repairable", False) else 1e-6,
                 abs=1e-15 / steps[1],
             ), lever
+
+
+@pytest.mark.parametrize("ever", [0.998, 0.9995, 1 - 1e-6])
+def test_a_share_near_its_end_is_stepped_one_way(ever):
+    """A share that ever fails so near 1 that the first step would take it
+    past: its slope is taken from below, and is as good as that of a share
+    further off, the probability of being down going as the share does."""
+
+    def slope(ever):
+        life = surv.Weibull.from_params([1000.0, 2.0], lfp_p=ever)
+        repair = surv.LogNormal.from_params([3.0, 0.8])
+        rbd = RepairableRBD(
+            [("s", "a"), ("a", "t")],
+            {"a": {"reliability": life, "repairability": repair}},
+        )
+        found = rbd.parameter_sensitivity(x=50.0)["a"]
+        return found["reliability.lfp_p"]
+
+    assert slope(ever) == pytest.approx(slope(0.9), rel=1e-4)

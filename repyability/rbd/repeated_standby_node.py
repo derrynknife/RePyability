@@ -4,6 +4,7 @@ from repyability.utils.checks import whole_number
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import InTurnSurvival, node_density
+from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._sampling import RowSampler, column, inverse_sampler
 from .standby_node import is_perfect_switching, switch_success_probs
@@ -74,7 +75,7 @@ class RepeatedStandbyNode(LifeRoutes):
     """
 
     def __init__(self, model, repeats, *, switching_probability=1.0):
-        self.model = model
+        self.model = from_zero(model)
         self.repeats = whole_number(repeats, "repeats")
         self.switching_probability = switching_probability
 

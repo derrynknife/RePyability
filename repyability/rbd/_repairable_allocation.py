@@ -33,6 +33,7 @@ from repyability.rbd import (
     _costs,
     _crew_allocation,
     _crews,
+    _in_step,
     _long_run,
     _requirements,
     _tied_chain,
@@ -286,6 +287,7 @@ def allocate_redundancy(
     grouped = _require_groups_allocated(rbd, chosen, drawn)
     # Every node's availability (and unavailability) over the times the
     # long-run values average over, and each component's own cost.
+    _in_step.warn(rbd, [node for node, more in copied.items() if more])
     times, weights = _long_run._long_run_grid(rbd)
     up = {
         node: np.atleast_1d(np.asarray(a, dtype=float))

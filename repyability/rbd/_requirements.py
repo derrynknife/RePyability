@@ -34,6 +34,7 @@ from repyability.rbd._hidden_life import TestedLife
 from repyability.rbd._hidden_life import check as check_life
 from repyability.rbd._hidden_tests import TestedUnit
 from repyability.rbd._hidden_tests import check as check_tested
+from repyability.rbd._hidden_tests import shares
 from repyability.rbd._model_utils import (
     failure_time_scale,
     is_fixed_probability,
@@ -799,6 +800,7 @@ def _require_upgrade_followed(rbd, node) -> None:
             inspection.interval,
             node,
             simulate[0].upper() + simulate[1:],
+            upgraded=True,
         )
 
 
@@ -929,7 +931,7 @@ def _require_block_models(rbd, node) -> None:
             node,
         )
         return
-    _check_life(component.reliability, node)
+    _check_life(component.reliability, node, schedule.interval)
     _Duration(component.time_to_replace, "repair", node)
     _Duration(schedule.duration, "replacement", node)
 
@@ -994,14 +996,19 @@ def _tested_kind(rbd, node) -> str:
     ``"closed"``, closed forms, for a constant failure rate and tests
     and repair in no time; ``"life"``, summed over the test intervals
     (``TestedLife``, #144), for any other life with those and tests
-    that find every failure; and ``"unit"``, its renewal cycle followed
-    test by test on a grid (``TestedUnit``, #159), for tests or repairs
-    that take time, or tests that can miss a failure of a life that is
-    not exponential."""
+    that find every failure, whose units all fail in the end; and
+    ``"unit"``, its renewal cycle followed test by test on a grid
+    (``TestedUnit``, #159), for tests or repairs that take time, tests that
+    can miss a failure of a life that is not exponential, or a life that
+    some units have no end to."""
     instant = _instant_tests(rbd, node)
     if instant and _constant_rate(rbd.components[node].reliability):
         return "closed"
-    if instant and not rbd._inspection[node].partial:
+    if (
+        instant
+        and not rbd._inspection[node].partial
+        and shares(rbd.components[node].reliability)[2] == 0.0
+    ):
         return "life"
     return "unit"
 
@@ -1010,9 +1017,10 @@ def _require_tested_exact(rbd, node) -> None:
     """Raise unless a component with hidden failures has exact or
     numerical values (long-run, or over time): with tests and repair in
     no time, any life that ends (#144) but a fixed time; with tests or
-    repairs that take time, or tests that can miss a failure, a surpyval
-    parametric life that ends, with a density, and repair and test times
-    that end, the tests within the interval (#159)."""
+    repairs that take time, tests that can miss a failure, or units that
+    never fail, a surpyval parametric life with a density or a mixture of
+    them, and repair and test times that end, the tests within the interval
+    (#159)."""
     kind = _tested_kind(rbd, node)
     component = rbd.components[node]
     if kind == "life":
@@ -1047,20 +1055,23 @@ def _inspected_rate(rbd, node) -> Tuple[float, float]:
     return rate, rbd._inspection[node].interval
 
 
-def _tested_life(rbd, node) -> Optional[TestedLife]:
+def _tested_life(rbd, node, horizon=math.inf) -> Optional[TestedLife]:
     """For a component with hidden failures, a life other than
     exponential, and tests and repair in no time that find every
     failure, its long run under its tests (see ``_hidden_life``),
-    worked out once; None for any other (see ``_tested_kind``)."""
+    worked out once; None for any other (see ``_tested_kind``). Over a
+    window to a ``horizon``, no further than its tests by then."""
     _require_tested_exact(rbd, node)
     if _tested_kind(rbd, node) != "life":
         return None
     component = rbd.components[node]
     interval = float(rbd._inspection[node].interval)
     cache = rbd._cache.kept("tested_lives")
-    key = (node, id(component.reliability), interval)
+    # (By powers of two, for windows of about a length to share.)
+    tests = float(np.exp2(np.ceil(np.log2(horizon / interval + 2.0))))
+    key = (node, id(component.reliability), interval, tests)
     if key not in cache:
-        cache[key] = TestedLife(component.reliability, interval)
+        cache[key] = TestedLife(component.reliability, interval, tests)
     return cache[key]
 
 
@@ -1140,13 +1151,23 @@ def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
 def _tested_failed(
     rbd, node, middle: np.ndarray, apart: np.ndarray
 ) -> np.ndarray:
-    """A tested component's long-run failures since the last test before
-    each time of ``middle``, by each of the times ``apart`` from it (a row
-    each, none past the next test), for a life that is not exponential."""
+    """A tested component's long-run failures since the last test before the
+    ``middle`` of each cell of the long run's calendar, by each of the times
+    ``apart`` from it (a row each, from the cell's start to its end), for a
+    life that is not exponential."""
+    interval = rbd._inspection[node].interval
+    since = _tested_phase(rbd, node, middle)[:, None] + apart
+    # A cell that starts or ends within a rounding of a test does so at it:
+    # a unit may fail as it is put in at a rate with no bound, so that enough
+    # do within a rounding to show.
+    near = 0.5 * _long_run.APART * middle
+    since[:, 0] = np.where(since[:, 0] < near, 0.0, since[:, 0])
+    since[:, -1] = np.where(
+        since[:, -1] > interval - near, interval, since[:, -1]
+    )
     unit = _tested_unit(rbd, node)
     if unit is not None:
-        phase = _unit_phase(rbd, node, middle)
-        return unit.long_run.failed(phase, apart)
+        return unit.long_run.failed(_unit_phase(rbd, node, middle), since)
     life = _tested_life(rbd, node)
     assert life is not None  # an exponential life has its rate
-    return life.failed(_tested_phase(rbd, node, middle), apart)
+    return life.failed(since)

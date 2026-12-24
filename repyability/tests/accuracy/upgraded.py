@@ -226,13 +226,20 @@ def upgraded_and_tested(rng, how, kept):
     steps = np.setdiff1d(steps, [*dates, at])
     if not steps.size or steps[-1] < at:
         steps = np.r_[steps, dates[-1] + 1]
-    found = unit.chain(dates).follow(steps, 1.0, schedule)
+    chain = unit.chain(dates)
+    found, n = chain.follow(steps, 1.0, schedule), len(chain.states)
     spec = units[0].spec(1.0)
     spec["upgrade"] = {
         "at": float(at),
         "reliability": units[1].life.model(),
         "replace_in_service": not unit.kept,
     }
+    rbd, t = RepairableRBD(ONE, {"a": spec}), steps.astype(float)
+    yield Answer(
+        SAID + "failure_frequency",
+        lambda: rbd.failure_frequency(t),
+        found.rows[:, :n] @ chain.rates[:n, n + chain.names["failures"]],
+    )
     names = ("failures", "preventive", "inspections", "downtime")
     names += ("planned downtime", "planned outages")
     yield from compared(

@@ -14,6 +14,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.optimize import brentq
 
 from repyability import (
     BetaFactor,
@@ -177,6 +178,84 @@ def test_from_a_state():
     assert down.lower.tolist() == [0.0] * TIMES.size
     assert down.upper.tolist() == [0.0] * TIMES.size
     assert rbd.mean_time_to_first_failure_bound(state=both) == 0.0
+
+
+def dead_on_arrival(lam, mu, dead):
+    """A unit that fails at lam and is mended at mu, a share ``dead`` of
+    those put in dead on arrival: Q' = lam (1 - Q) - mu (1 - dead) Q from
+    Q(0) = dead, and its failures W' = lam (1 - Q) + mu dead Q from W = dead
+    just after 0. W, and the area under it to a time."""
+    s = lam + mu * (1 - dead)
+    rate = lam + (mu * dead - lam) * lam / s
+    first = (mu * dead - lam) * (dead - lam / s) / s
+
+    def failures(t):
+        return dead + rate * t - first * np.expm1(-s * t)
+
+    def area(t):
+        return dead * t + rate * t**2 / 2 + first * (t + np.expm1(-s * t) / s)
+
+    return failures, area
+
+
+@pytest.mark.parametrize("dead", [0.05, 0.3, 0.6])
+def test_a_unit_dead_on_arrival_fails_once_at_0(dead):
+    failures, _ = dead_on_arrival(0.001, 0.05, dead)
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.001], f0=dead), E([0.05]))})
+    bounds = rbd.first_failure_bounds(TIMES)
+    right = np.maximum(1.0 - failures(TIMES), 0.0)
+    np.testing.assert_allclose(bounds.lower, right, atol=1e-7)
+    assert np.all(bounds.lower <= (1 - dead) * np.exp(-TIMES / 1000) + 1e-12)
+    # In line with another, both start with that chance.
+    two = [("s", "a"), ("a", "b"), ("b", "t")]
+    line = RepairableRBD(two, {n: unit(E([0.001], f0=dead)) for n in "ab"})
+    assert line.first_failure_bounds(0.0).lower == pytest.approx(
+        (1 - dead) ** 2, rel=1e-12
+    )
+
+
+def test_the_mean_s_bound_of_a_unit_dead_on_arrival():
+    # (More than half the time, where counting them twice left nothing.)
+    failures, area = dead_on_arrival(0.001, 0.05, 0.6)
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.001], f0=0.6), E([0.05]))})
+    end = brentq(lambda t: failures(t) - 1.0, 0.0, 1e6)
+    bound = rbd.mean_time_to_first_failure_bound()
+    assert bound == pytest.approx(end - area(end), rel=1e-6)
+    # (The exact one: those not dead on arrival, for a mean life.)
+    mean = rbd.mean_time_to_first_failure()
+    assert mean == pytest.approx(0.4 * 1000, rel=1e-12)
+    assert bound < mean
+
+
+def test_a_unit_mended_at_once_may_fail_at_0():
+    # Dead with chance f, and each that takes its place: f / (1 - f) failures
+    # at 0, where it is up again. The first failure has happened with chance
+    # f; and half of them dead, one failure is expected there.
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.01], f0=0.2), "instant")})
+    bounds = rbd.first_failure_bounds([0.0, 10.0])
+    assert bounds.lower[0] == pytest.approx(0.75, rel=1e-12)
+    assert bounds.lower[1] < bounds.lower[0] < 0.8 < bounds.upper[0]
+    half = RepairableRBD(ONE, {"a": unit(E([0.01], f0=0.5), "instant")})
+    assert half.first_failure_bounds(0.0).lower == 0.0
+    assert half.mean_time_to_first_failure_bound() == 0.0
+
+
+def test_a_stop_due_at_the_start_is_no_failure():
+    # Taken down at 0 for a replacement that takes as long as a repair:
+    # Q(0) = 1, and its failures only once it is back.
+    lam, mu = 0.01, 0.1
+    s = lam + mu
+    task = {"policy": "block", "interval": 100.0, "duration": E([mu])}
+    rbd = RepairableRBD(ONE, {"a": unit(E([lam]), E([mu]), preventive=task)})
+    now = {"a": NodeState(age=100.0, since_scheduled=100.0)}
+    t = np.array([0.0, 1.0, 10.0, 90.0])
+    bounds = rbd.first_failure_bounds(t, state=now)
+    assert bounds.unavailability[0] == 1.0
+    failures = lam * mu / s * (t + np.expm1(-s * t) / s)
+    np.testing.assert_allclose(bounds.lower, 1.0 - failures, atol=1e-7)
+    # One that is down for it already has not started.
+    begun = {"a": NodeState(alive=False)}
+    assert rbd.first_failure_bounds(t, state=begun).lower.tolist() == [0.0] * 4
 
 
 def test_started_stationary():

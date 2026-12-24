@@ -49,6 +49,7 @@ from typing import (
 
 import numpy as np
 
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._mission_settings import behaviour
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._sampling import (
@@ -118,7 +119,7 @@ def checked(
                 "its repair times (a surpyval distribution's model, such "
                 f"as surv.Exponential.from_params([2.0])), got {model!r}."
             )
-        out[node] = model
+        out[node] = from_zero(model)
     return out
 
 

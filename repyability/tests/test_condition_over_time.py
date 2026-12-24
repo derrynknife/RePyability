@@ -6,9 +6,12 @@ Checked against block replacement (a threshold of 0 replaces at every
 inspection), its long-run values, the inspection that decides on the unit
 in service at the start at its exact age, and the simulation."""
 
+import math
+
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.optimize import brentq
 
 from repyability import NodeState, RepairableRBD
@@ -222,6 +225,108 @@ def test_a_unit_first_replaced_after_many_inspections(threshold, mended):
     inspections = inspected(inspection_cost=1.0).expected_cost_rate()
     assert replacements == pytest.approx(1.0 / (n * T), rel=2 * fails)
     assert inspections == pytest.approx(1.0 / T, rel=2 * fails)
+
+
+@pytest.mark.parametrize("age", [0.0, 30.0], ids=["new", "from a state"])
+@pytest.mark.parametrize("intervals", [2, 5, 15])
+def test_a_unit_guaranteed_for_many_inspections(intervals, age):
+    # None can fail before the inspection at the end of its guarantee, and
+    # none is likely enough to fail before the next to be replaced: until the
+    # one that takes its place could fail, the failures are those of the
+    # first, and it is down for 5 hours after them.
+    guaranteed = 100.0 * intervals
+    life = E([1 / 900.0], gamma=guaranteed)
+    preventive = {
+        "interval": 100.0,
+        "policy": "condition",
+        "threshold": 0.9999,
+    }
+    rbd = single(
+        {
+            "reliability": life,
+            "repairability": FIXED([5.0]),
+            "preventive": preventive,
+        }
+    )
+    state = {"c": NodeState(age=age)} if age else None
+    left = np.array([-10.0, 2.0, 50.0, 0.7 * guaranteed, guaranteed + 4.0])
+    failed = -np.expm1(-np.maximum([left, left - 5.0], 0.0) / 900.0)
+    times = guaranteed - age + left
+    events = rbd.expected_events(times, state=state)
+    np.testing.assert_allclose(events.node_failures["c"], failed[0], 1e-5)
+    np.testing.assert_allclose(
+        rbd.point_unavailability(times, state=state),
+        failed[0] - failed[1],
+        rtol=1e-5,
+        atol=1e-15,
+    )
+    for time, expected in zip(times, failed[0]):
+        assert rbd.expected_failures(time, state=state) == pytest.approx(
+            expected, rel=1e-5
+        )
+
+
+@pytest.mark.parametrize(
+    "every, old", [(8682.0, 15644.0), (1000.0, 15000.0), (500.0, 18000.0)]
+)
+def test_few_replacements_are_counted_to_their_own_size(every, old):
+    # A life of three exponential stages, mended in no time, and replaced at
+    # the first stop that finds it ``old``: one unit in 10 billion, or in a
+    # trillion, gets there. Units are put in at the rate ``put_in`` of such
+    # lives one after another.
+    rate = 0.002
+    turn = math.sqrt(3.0) / 2.0 * rate
+
+    def put_in(t):
+        wave = math.cos(turn * t) + math.sqrt(3.0) * math.sin(turn * t)
+        return rate / 3.0 * (1.0 - math.exp(-1.5 * rate * t) * wave)
+
+    def reaches(a):
+        x = rate * a
+        return math.exp(-x) * (1.0 + x + x**2 / 2.0)
+
+    def total(low, high, f):
+        return quad(f, low, high, epsabs=0.0, epsrel=1e-10, limit=200)[0]
+
+    def replaced(n):
+        """By just after the ``n``-th stop: at the ``k``-th, the units it is
+        the first to find ``old``, the one new at 0 perhaps among them."""
+        first = every * math.ceil(old / every)
+        out = reaches(first) if first <= n * every else 0.0
+        for k in range(1, n + 1):
+            by = k * every
+            if by > old:
+                out += total(
+                    max(by - old - every, 0.0),
+                    by - old,
+                    lambda t: put_in(t) * reaches(by - t),
+                )
+        return out
+
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": surv.Gamma.from_params([3.0, rate]),
+                "repairability": "instant",
+                "preventive": {
+                    "shutdown": "stop",
+                    "older_than": old,
+                    "cost": 1.0,
+                },
+            }
+        },
+        shutdowns={"stop": {"period": every, "duration": 0.0}},
+    )
+    stops = np.array([4, 45, 90])
+    events = rbd.expected_events((stops + 0.5) * every)
+    np.testing.assert_allclose(
+        events.node_preventive["c"], [replaced(n) for n in stops], rtol=1e-5
+    )
+    # In the long run each unit is first found so at an age anywhere in the
+    # ``every`` hours from ``old`` on.
+    settled = rate / 3.0 * total(old, old + every, reaches)
+    assert rbd.expected_cost_rate() * every == pytest.approx(settled, rel=1e-5)
 
 
 @pytest.mark.parametrize(

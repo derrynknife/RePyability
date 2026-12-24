@@ -247,6 +247,69 @@ def replaced_units(rng):
     yield from compared(system, drawn_times(rng, on_dates(mean, every), 1))
 
 
+@drawn("the state's delay equations (by_age)")
+def replaced_units_at_work_at_first(rng):
+    """One or two units, each replaced at an age of its own, that start in a
+    repair or in a replacement that has taken some time, or new: how long each
+    takes is fixed or varies, and a share of some units is dead on
+    arrival."""
+    from repyability.tests.accuracy.by_age import ByAge, BySteps, compared
+
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    units, visits = {}, []
+    for name in names:
+        mean = 1000 * np.exp(rng.uniform(-0.5, 0.5))
+        life = a_life(rng, mean, one=True)
+        # In parts of the time that come to the exact times as floats do.
+        part = 2.0 ** np.round(np.log2(mean * 10 ** rng.uniform(-1, 0.5)) - 8)
+        at = int(rng.integers(180, 360))
+        works = []
+        fixed = rng.random(2) < 0.5
+        for each in fixed:
+            if each:
+                works.append(int(at ** rng.uniform(0, 1)))
+            elif fixed.any():
+                longest = 2 * part * at ** rng.uniform(0, 1)
+                works.append(a_time(rng, longest, 2, one=True))
+            else:
+                longest = mean * 10 ** rng.uniform(-5, -0.5)
+                works.append(a_time(rng, longest, 2, one=True))
+        if rng.random() < 0.3:
+            works[1] = 0 if fixed.any() else None
+        down, rest = None, 0.0
+        what = rng.choice(["repair", "task", "new"], p=[0.4, 0.4, 0.2])
+        work = works[what == "task"]
+        if what != "new" and work:
+            if isinstance(work, int):
+                down = str(what), int(rng.integers(0, work)) * part
+                rest = work * part - down[1]
+            else:
+                down = str(what), float(work.mean * rng.uniform(0, 2))
+        if fixed.any():
+            unit = BySteps(life, works[0], at, works[1], 0, down, part)
+        else:
+            unit = ByAge(life, works[0], at * part, works[1], down=down)
+        units[name] = unit
+        busy = [w * part if isinstance(w, int) else w.mean for w in works if w]
+        # When the first comes to the age, if the clock says, and others.
+        every = unit.every + busy[1] if works[1] else unit.every
+        visits.append((rest + unit.every, every, busy))
+    # Near the first few visits of the one replaced most often.
+    first, every, busy = min(visits, key=lambda visit: visit[1])
+    visit = first + every * rng.integers(0, 3, 4)
+    longest = 4 * every
+    t = np.r_[
+        longest * 10 ** rng.uniform(-4, 0, 4),
+        visit + rng.choice(busy, 4) * 10 ** rng.uniform(-2, 0.5, 4),
+        visit - rng.choice(busy, 4) * 10 ** rng.uniform(-2, 0.5, 4),
+        # (Where the clock ends all their times: the other reference counts
+        # what falls on a time as before it.)
+        visit[: 4 * all(isinstance(u, BySteps) for u in units.values())],
+    ]
+    t = np.unique(t[(t > 0) & (t < longest)])
+    yield from compared(units, edges, votes, t)
+
+
 def a_first_test(rng, every, soonest=1000):
     """When the first of the tests comes: at an interval, as often as not,
     or before it, as soon as that share of one after the start."""
@@ -698,6 +761,133 @@ def of_fixed_lengths():
                 lambda q=quantity, n=name: given()[q]["a"][n],
                 float(slope) * (1 if q else -1),
             )
+
+
+@drawn("its stages from inspection to inspection, by hand, and mpmath")
+def condition_moved(rng):
+    """How the availability of a unit replaced on condition moves with the
+    numbers of its plan and with its life's rate, in proportion.
+
+    Its life has two stages of the same rate and a failure is mended at once,
+    so only its replacements, a fixed time each, keep it down. It fails at the
+    rate times the chance that it is at its second stage: ``(1 - exp(-2 rate
+    t)) / 2``, a time ``t`` after it was at the first, or ``(1 + exp(-2 rate
+    t)) / 2`` after the second. An inspection leaves alone a unit younger than
+    an age, at which it is as likely as the threshold to fail before the next:
+    one that has failed since the inspection before."""
+    rate = 2 / (1000 * np.exp(rng.uniform(-1, 1)))
+    every = 2 / rate * 10 ** rng.uniform(-1, 0.3)
+    taking = every * 10 ** rng.uniform(-2.5, -0.7)
+    age = (every - taking) * rng.uniform(0.05, 0.95)
+
+    def lasts(t):
+        return np.exp(-rate * t) * (1 + rate * t)
+
+    names = {
+        "reliability.beta": rate,
+        "preventive.interval": every,
+        "preventive.threshold": 1 - lasts(age + every) / lasts(age),
+        "preventive.duration.T": taking,
+    }
+
+    def left_alone(rate, every, threshold, taking):
+        """The chances that an inspection leaves the unit alone at each stage,
+        for one left at the first stage at the inspection before, left at the
+        second, and replaced there: the integral over the ages of the rate of
+        failing that long before, times the chance of being at the stage."""
+        grown = (1 - threshold) * mpmath.exp(rate * every) - 1
+        z = rate * every / grown - 1  # the rate by the age
+
+        def chances(sign, since):
+            faded = sign * mpmath.exp(-2 * rate * since)
+            return (
+                (1 - mpmath.exp(-z) + faded * (mpmath.exp(z) - 1)) / 2,
+                (
+                    1
+                    - mpmath.exp(-z) * (1 + z)
+                    + faded * (1 + mpmath.exp(z) * (z - 1))
+                )
+                / 2,
+            )
+
+        return (
+            chances(-1, every),
+            chances(1, every),
+            chances(-1, every - taking),
+        )
+
+    def replaced(most, *numbers):
+        """The chance of a replacement at each inspection, from new."""
+        moves = left_alone(*numbers)
+        stages, out = moves[0], []
+        for _ in range(most):
+            out.append(1 - sum(stages))
+            now = *stages, out[-1]
+            stages = [
+                sum(p * m[i] for p, m in zip(now, moves)) for i in (0, 1)
+            ]
+        return out
+
+    def in_the_long_run(*numbers):
+        one, two, new = left_alone(*numbers)
+        stay = mpmath.matrix([[1 - one[0], -two[0]], [-one[1], 1 - two[1]]])
+        kept = mpmath.lu_solve(stay, mpmath.matrix(new))
+        return numbers[-1] / numbers[1] / (1 + kept[0] + kept[1])
+
+    tests = np.sort(rng.integers(1, 40, 3))
+    window = float((tests[-1] + rng.uniform(0.2, 0.9)) * every)
+    asked = {
+        "at times": (
+            {"x": tests * every + taking * rng.uniform(0.1, 0.9, 3)},
+            lambda *v: [replaced(int(k), *v)[-1] for k in tests],
+        ),
+        "window": (
+            {"window": window},
+            lambda *v: [sum(replaced(int(tests[-1]), *v)) * v[-1] / window],
+        ),
+        "long run": ({}, lambda *v: [in_the_long_run(*v)]),
+    }
+    unit = {
+        "reliability": surv.Gamma.from_params([2.0, rate]),
+        "repairability": "instant",
+        "preventive": {
+            "policy": "condition",
+            "interval": every,
+            "threshold": names["preventive.threshold"],
+            "duration": surv.ExactEventTime.from_params([taking]),
+        },
+    }
+    rbd = RepairableRBD(SHAPES["one"][1], {"a": unit})
+    when = rng.choice(list(asked))
+    at, down = asked[when]
+    with mpmath.workdps(30):
+        here = [mpmath.mpf(v) for v in names.values()]
+        value = np.array(down(*here), dtype=float)
+        slopes = [
+            [
+                now
+                * mpmath.diff(
+                    lambda v, i=i, k=k: down(*here[:i], v, *here[i + 1 :])[k],
+                    now,
+                )
+                for k in range(len(value))
+            ]
+            for i, now in enumerate(here)
+        ]
+        right = np.array(slopes, dtype=float)
+
+    def given():
+        found = rbd.parameter_sensitivity(**at)["a"]
+        return np.array(
+            [-by * np.atleast_1d(found[name]) for name, by in names.items()]
+        )
+
+    yield Answer(
+        f"RepairableRBD.parameter_sensitivity on condition {when}",
+        given,
+        right,
+        size=slopes_beside(right, value, 1e-2),
+    )
 
 
 @problem("what the answer does not turn on, by the guide's rules")

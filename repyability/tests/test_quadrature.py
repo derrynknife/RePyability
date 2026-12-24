@@ -425,9 +425,34 @@ def test_the_chained_maintenance_counts_do_not_dip():
     # counts dipped by 1e-4 (#164). The cubic may still wiggle by its own
     # accuracy.
     chain = ChainDips(200.0, 0.6, E([1.0]).sf, [0.0, 1.0, 5.0, 20.0, 40.0], 3)
-    for total in chain.by:
+    for total in [chain.sum_of(n, 0).by for n in range(1, 5)]:
         cdf = total.at(np.linspace(0.0, total.end, 20001))
         assert cdf.min() >= 0.0 and cdf.max() <= 1.0
     x = np.linspace(380.0, 660.0, 20001)
-    counts = chain.before(x)
+    counts = chain.maintenance.before(x)
     assert np.diff(counts).min() > -1e-6
+
+
+@pytest.mark.parametrize("threshold", [0.0, 300.0])
+@pytest.mark.parametrize("end", [0.99, 20.0, 400.0, 990.0])
+def test_two_units_that_fail_without_bound_as_they_start(end, threshold):
+    # Neither unit's repair is over by the end, so the pair in parallel
+    # fails where both have: at a rate with no bound at the start, in which
+    # one unit's failures and its chance of being down rise together. (By a
+    # last digit past 300 both have failed with a chance of 1.5e-4.)
+    lives = {
+        name: surv.Gamma.from_params([0.111, 0.111 / mean], gamma=threshold)
+        for name, mean in (("a", 1000.0), ("b", 3000.0))
+    }
+    repair = surv.ExactEventTime.from_params(1000.0)
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            name: {"reliability": life, "repairability": repair}
+            for name, life in lives.items()
+        },
+    )
+    right = float(lives["a"].ff(end) * lives["b"].ff(end))
+    assert rbd.expected_events(end).system_failures == pytest.approx(
+        right, rel=2e-4 if threshold else 2e-5
+    )

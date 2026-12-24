@@ -4,21 +4,24 @@ are flown (or completed), or the fleet is fit to fly enough of the time.
 
 Each stock is played out on the same draws (``_programme_play``), so two of
 them differ by what the spares do and not by luck, and one more spare is
-taken to do no harm. The search is then four steps:
+taken to do no harm. (Now and then it does: a member that waits for a part
+does not fly, and so neither fails nor takes the spare that another needs.)
+The search is then five steps:
 
-1. every part always at hand: if that misses the target, no stock meets it;
-2. for each part, the fewest that meet it with every other part at hand. A
+1. no spares at all: if that meets the target, nothing costs less;
+2. every part always at hand: if that misses the target, no stock meets it;
+3. for each part, the fewest that meet it with every other part at hand. A
    stock that meets it holds no fewer of any part, as holding fewer of the
    others can only do harm;
-3. from those, one more spare at a time, of the part the fleet waits for
+4. from those, one more spare at a time, of the part the fleet waits for
    most for its price, until the target is met;
-4. every stock that costs less than the one found, but for those that hold
+5. every stock that costs less than the one found, but for those that hold
    no more of anything than one that has missed the target. The nearest is
    tried first, so the first few are the stock found with a spare fewer. If
    one meets the target the search goes on from it, less what it can do
    without of the cheapest part.
 
-Once step 4 has nothing left to try, the stock is the cheapest that meets
+Once step 5 has nothing left to try, the stock is the cheapest that meets
 the target on the programmes simulated. With many parts there can be more
 to try than there is time for, so it stops after so many (``tries``), and
 the result says so.
@@ -140,19 +143,23 @@ class Search:
 
     def cheapest(self, tries: int) -> Found:
         """The cheapest stock that meets the target (see the module)."""
+        none = self.play(dict.fromkeys(self.parts, 0))
         at_hand = self.play({})
+        if none.share >= self.target:
+            return Found(none, True, [none], at_hand)
         if at_hand.share < self.target:
             raise ValueError(
-                f"No stock of spares meets {self.of}={self.target:g}: with "
-                f"every part always at hand, {at_hand.share:.4g} "
-                f"{TARGETS[self.of]}. Give a lower target, or change what "
-                "else holds the fleet back (more members or repair crews, a "
+                f"No stock of spares was found to meet {self.of}="
+                f"{self.target:g}: with every part always at hand, "
+                f"{at_hand.share:.4g} {TARGETS[self.of]}, and with no spares "
+                f"{none.share:.4g}. Give a lower target, or change what else "
+                "holds the fleet back (more members or repair crews, a "
                 "shorter turnaround or repairs, fewer missions)."
             )
         low = {part: self.least(part, at_hand) for part in self.parts}
         last = self.by_price[-1]
         best = self.play(dict(low))
-        tried = [best]
+        tried = [none] if best is none else [none, best]
         while best.share < self.target:
             waits = best.waits
             part = max(self.parts, key=lambda p: waits[p] / self.prices[p])

@@ -135,8 +135,6 @@ def _chain_at(component: MarkovComponent, level: float) -> MarkovComponent:
     fails into: they are one state here, as no level tells them apart."""
     assert component.capacity is not None
     above = [s for s in component.up if tidy(component.capacity[s]) > level]
-    if len(above) == len(component.up):
-        return component
     end = {state: state for state in component.states}
     if not component.repairable:
         failed = [s for s in component.states if s not in component.up]

@@ -240,6 +240,37 @@ def test_a_plan_that_starts_with_the_unit_down():
     )
 
 
+@pytest.mark.parametrize("policy", ["block", "age"])
+@pytest.mark.parametrize(
+    "every, horizon, dates, done",
+    [(1 / 12, 1.0, 11, 7), (0.7, 2.1, 3, 1)],
+    ids=["at the end", "just before it"],
+)
+def test_a_plan_kept_to_the_day_is_worth_what_it_was(
+    policy, every, horizon, dates, done
+):
+    # A unit that cannot fail, replaced on dates, one of them at the very end
+    # of the plan (or, by its last digits, just before it): it is outside it,
+    # or in it, whatever day the plan is valued on. It earns all the time, at
+    # one rate and then at another.
+    unit = one(
+        W([1e9, 3.0]),
+        preventive={"interval": every, "policy": policy, "cost": 100.0},
+    )
+    history = [replaced(k * every) for k in range(1, done + 1)]
+    value = adds_up(
+        unit.value_now(
+            history,
+            (done + 0.4) * every,
+            horizon,
+            value_rate=ValueSchedule([0.0, 0.5], [30.0, 40.0]),
+        )
+    )
+    worth = 30.0 * 0.5 + 40.0 * (horizon - 0.5) - 100.0 * dates
+    np.testing.assert_allclose(value.plan_npv, worth)
+    np.testing.assert_allclose([line.npv for line in value.lines], worth)
+
+
 def test_a_unit_that_wears_out_is_worth_more_once_it_has_failed():
     unit = spread()
     history = [failed(300.0), PlanEvent(400.0, "aged", "a", age=250.0)]

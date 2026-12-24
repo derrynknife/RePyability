@@ -45,8 +45,11 @@ import numpy as np
 _MAX_STEPS = 2000
 #: The relative accuracy surpyval's quadrature works a cumulative hazard
 #: along a ``CovariatePath`` out to (its documented 1e-10), to which a
-#: life along one is found (``PathLife.life_left``).
+#: life along one is found (``PathLife.lives_left``).
 PATH_RTOL = 1e-10
+#: The ages a search for lives along a path first asks for, and how far past
+#: a typical life it looks before a unit is one that never fails.
+_AGES, _NEVER = 1024, 2.0**200
 
 #: The components' spec keys a covariate schedule cannot go with, and why.
 _REFUSED_KEYS = {
@@ -428,14 +431,12 @@ class _Shifted:
     """A covariate function read ``shift`` later: a path on a unit's own
     ages, from the one on the diagram's clock (picklable)."""
 
-    def __init__(self, func, shift: float, start: float = -math.inf):
+    def __init__(self, func, shift: float):
         self.func = func
         self.shift = float(shift)
-        self.start = start
 
     def __call__(self, t) -> np.ndarray:
-        t = np.asarray(t, dtype=float) + self.shift
-        return np.asarray(self.func(np.maximum(t, self.start)))
+        return np.asarray(self.func(np.asarray(t, dtype=float) + self.shift))
 
 
 class PathLife(ClockLife):
@@ -446,7 +447,8 @@ class PathLife(ClockLife):
     service at ``t0`` at age ``a0`` sees the path on its own ages,
     ``Z(a - a0 + t0)``, along which surpyval works out its cumulative hazard
     (``Hf_tvc``, by its own quadrature, or the cumulative exposure for
-    accelerated failure time or life); its life is where that reaches
+    accelerated failure time or life), its panels ending where the path
+    jumps or kinks (``on_ages``); its life is where that reaches
     ``-log(1 - u)``. As a ``ScheduledLife``, only the simulations take
     it."""
 
@@ -461,12 +463,7 @@ class PathLife(ClockLife):
         from .regression_node import _is_semiparametric, covariate_count
 
         lead = f"Component {node!r}: its covariate path"
-        #: Where the path jumps or kinks on the diagram's clock, for the
-        #: quadrature on each unit's ages: a service's times; None for a
-        #: path given as a function (surpyval's quadrature finds them).
-        self._breaks: Optional[np.ndarray] = None
         if isinstance(path, SinceService):
-            self._breaks = path.times
             path = path.path()
         kind = getattr(model, "kind", None)
         if kind is None or not callable(getattr(model, "Hf_tvc", None)):
@@ -507,6 +504,14 @@ class PathLife(ClockLife):
         self.model = model
         self.schedule = path
         self.node = node
+        # The path's points, and its values there and just after each (one
+        # through points alone starts at a time: surpyval's ``start``).
+        self._points: Optional[tuple] = None
+        if path.period is None and math.isfinite(path.start):
+            at = np.append(path.start, path.breakpoints(math.inf))
+            at = np.unique(at)
+            sides = [path(at), path(np.nextafter(at, math.inf))]
+            self._points = at, np.stack(sides, axis=1).reshape(-1, path.p)
 
     def sf(self, x):
         raise self._no_reliability()
@@ -523,30 +528,41 @@ class PathLife(ClockLife):
     def random(self, size):
         raise self._no_reliability("draws without a start time")
 
-    def _row(self, t: float) -> np.ndarray:
-        """The covariates at ``t`` of the diagram's clock, as a row."""
-        return np.asarray(self.schedule([t]), dtype=float).reshape(1, -1)
+    def _rows(self, t) -> np.ndarray:
+        """The covariates at the times ``t`` of the diagram's clock, a
+        row each."""
+        return np.asarray(self.schedule(t), dtype=float)
 
     def on_ages(self, t0: float, age: float):
         """The path a unit put into service at ``t0`` at ``age`` sees on
-        its own ages: ``Z(a - age + t0)``."""
+        its own ages: ``Z(a - age + t0)``, with its points, or the times it
+        says that it jumps or kinks at, moved with it."""
         from surpyval.univariate.regression import CovariatePath
 
-        path = self.schedule
-        shift = t0 - age
-        breaks = None
-        if self._breaks is not None:
-            breaks = self._breaks - shift
-            breaks = breaks[breaks > 0.0]
-        # At ages from before the path starts (of a unit in service then)
-        # it is held as it starts: what the unit gathered by its age now is
-        # taken off again.
-        start = getattr(path, "start", None)
-        begins = -math.inf if start is None else float(start)
+        path, shift = self.schedule, t0 - age
+        if self._points is not None:
+            at, values = self._points
+            ages = np.repeat(at - shift, 2)
+            if ages[0] > 0.0:
+                # A unit in service from before the path starts: only what
+                # it gathers from its age now on is asked for.
+                ages = np.append(0.0, ages)
+                values = np.append(values[:1], values, axis=0)
+            return CovariatePath.from_points(ages, values)
+        period = path.period
+        breaks = path.breakpoints(math.inf if period is None else period)
+        if period is not None:
+            breaks = np.append(0.0, breaks)
+        breaks = breaks - shift
         return CovariatePath.from_callable(
-            _Shifted(path, shift, begins),
+            _Shifted(path, shift),
             p=path.p,
-            breakpoints=breaks if breaks is not None and breaks.size else None,
+            breakpoints=(
+                None
+                if not breaks.size
+                else breaks if period is None else np.mod(breaks, period)
+            ),
+            period=period,
         )
 
     def life_left(self, t0: float, age: float, u: float) -> float:
@@ -559,73 +575,118 @@ class PathLife(ClockLife):
 
     def lives_left(self, t0: float, age: float, u) -> np.ndarray:
         """``life_left`` for each of the uniforms ``u`` of units put into
-        service at ``t0`` at ``age``, which see one path: surpyval's
-        ``qf_tvc`` from ``age`` draws them all in one call, and one call
-        of ``Hf_tvc`` checks them. A life whose cumulative hazard is not
-        within ``PATH_RTOL`` of its target (``qf_tvc`` is good to some
-        4e-10 of it, where ``Hf_tvc`` is to the last bits) goes on by
-        Newton's steps on ``Hf_tvc`` from there, inside the bracket that
-        check gives (usually one step). So each life is where ``Hf_tvc``
-        reaches its target to ``PATH_RTOL``."""
+        service at ``t0`` at ``age``, which see one path. The cumulative
+        hazard from ``age`` (surpyval's ``Hf_tvc``) is worked out at many
+        ages in one call, about and below where the lives would be were the
+        covariates to stay as they are at ``t0``, and further out until it
+        has passed every target; each life then goes on by Newton's steps
+        inside the two of those ages either side of it (``_between``), to
+        where ``Hf_tvc`` reaches its target to ``PATH_RTOL``."""
         u = np.asarray(u, dtype=float)
         with np.errstate(divide="ignore"):
             exposure = -np.log1p(-u)
-        model = self.model
-        path = self.on_ages(t0, age)
         drawn = (exposure > 0.0) & np.isfinite(exposure)
         out = np.where(exposure > 0.0, math.inf, 0.0)
         if not drawn.any():
             return out
-        lives = np.ravel(model.qf_tvc(u[drawn], path, start=age)) - age
-        finite = np.isfinite(lives)
-        lives = np.where(finite, np.maximum(lives, 0.0), math.inf)
-
-        def Hs(x: np.ndarray) -> np.ndarray:
-            ages = np.concatenate(([age], age + x)) if age > 0.0 else age + x
-            values = np.ravel(model.Hf_tvc(ages, path))
-            return values[1:] - values[0] if age > 0.0 else values
-
-        def H(x: float) -> float:
-            return float(Hs(np.array([x]))[0])
-
-        def h(x: float) -> float:
-            row = self._row(t0 + x)
-            return float(np.ravel(model.hf(np.array([age + x]), row))[0])
-
         targets = exposure[drawn]
-        values = np.full(lives.shape, math.inf)
-        values[finite] = Hs(lives[finite])
-        off = finite & (
-            np.abs(values - targets)
-            > np.maximum(4.0 * np.spacing(targets), PATH_RTOL * targets)
+        model, path, row = self.model, self.on_ages(t0, age), self._rows([t0])
+
+        def H(ages: np.ndarray) -> np.ndarray:
+            return np.ravel(model.Hf_tvc(ages, path, start=age))
+
+        def h(ages: np.ndarray, gone: np.ndarray) -> np.ndarray:
+            rows = self._rows(t0 + (ages - age))
+            if self.clock:
+                # The age it would have at these covariates all along.
+                ages = np.ravel(model.qf(-np.expm1(-gone), rows))
+            return np.ravel(model.hf(ages, rows))
+
+        scale = float(np.ravel(model.qf(np.array([0.5]), row))[0])
+        used = np.ravel(model.Hf(np.array([age]), row)) if age > 0.0 else 0.0
+        about = np.ravel(model.qf(-np.expm1(-(used + targets)), row)) - age
+        about = np.where((about > 0.0) & np.isfinite(about), about, scale)
+        ages = np.append(
+            age, age + np.geomspace(about.min() / 16, about.max() * 2, _AGES)
         )
-        if off.any():
-            row = self._row(t0)
-            scale = float(np.ravel(model.qf(np.array([0.5]), row))[0])
-        for k in np.flatnonzero(off):
-            x, target = float(lives[k]), float(targets[k])
-            lo, hi = (x, math.inf) if values[k] < target else (0.0, x)
-            slope = h(x)
-            step = x - (values[k] - target) / slope if slope > 0.0 else x
-            start = step if lo < step < hi else x
-            lives[k] = _solve(H, h, target, lo, hi, start, scale, PATH_RTOL)
-        out[drawn] = lives
+        gone = np.append(0.0, H(ages[1:]))
+        # (It is nan past where an additive hazard has fallen below 0.)
+        while gone[-1] < targets.max() and ages[-1] - age < scale * _NEVER:
+            more = age + (ages[-1] - age) * np.geomspace(1, 8, 65)[1:]
+            ages, gone = np.append(ages, more), np.append(gone, H(more))
+        gone = np.maximum.accumulate(
+            np.nan_to_num(gone, nan=-1.0, posinf=np.inf)
+        )
+        place = np.searchsorted(gone, targets)
+        ends = place < gone.size
+        lives = np.full(targets.shape, math.inf)
+        after = place[ends]
+        lives[ends] = _between(
+            H,
+            h,
+            targets[ends],
+            *ages[[after - 1, after]],
+            *gone[[after - 1, after]],
+        )
+        out[drawn] = lives - age
         return out
 
     def __repr__(self) -> str:
         return f"PathLife({type(self.model).__name__}, path={self.schedule!r})"
 
 
-def _solve(H, h, target, lo, hi, x, scale, rtol: float = 0.0) -> float:
+def _between(H, h, targets, lo, hi, at_lo, at_hi) -> np.ndarray:
+    """The ages, each between its ``lo`` and ``hi``, at which the rising
+    cumulative hazard ``H`` (hazard ``h``, of an age and ``H`` there)
+    reaches each of ``targets``, ``H`` being ``at_lo`` below it and
+    ``at_hi`` at or past it there: ``_solve`` for many at once, from
+    where the cubic with the hazard at both ends puts each (or the line
+    between them), to within ``PATH_RTOL`` of the target, the accuracy of an
+    ``H`` worked out by quadrature."""
+    allowed = np.maximum(4.0 * np.spacing(targets), PATH_RTOL * targets)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rise = at_hi - at_lo
+        s = (targets - at_lo) / rise
+        line = lo + (hi - lo) * s
+        out, back = rise / h(lo, at_lo), rise / h(hi, at_hi)
+        bend = (1 - s) * (out - (hi - lo)) - s * (back - (hi - lo))
+        x = line + s * (1 - s) * bend
+    x = np.where((lo < x) & (x < hi), x, line)
+    x = np.where(np.isfinite(at_hi), x, 0.5 * (lo + hi))
+    left = np.arange(targets.size)
+    for _ in range(_MAX_STEPS):
+        now, target = x[left], targets[left]
+        value = H(now)
+        off = value - target
+        hi[left] = np.where(off >= 0.0, now, hi[left])
+        lo[left] = np.where(off < 0.0, now, lo[left])
+        low, high = lo[left], hi[left]
+        met = np.abs(off) <= allowed[left]
+        shut = ~met & (np.nextafter(low, math.inf) >= high)
+        x[left[shut]] = high[shut]
+        on = ~(met | shut)
+        left = left[on]
+        if not left.size:
+            break
+        now, off, value, low, high = (
+            each[on] for each in (now, off, value, low, high)
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            step = now - off / h(now, value)
+        inside = (low < step) & (step < high)
+        x[left] = np.where(inside, step, 0.5 * (low + high))
+    return x
+
+
+def _solve(H, h, target, lo, hi, x, scale) -> float:
     """The age ``x`` in ``[lo, hi]`` at which the rising cumulative hazard
     ``H`` (hazard ``h``) reaches ``target``, ``H(lo) <= target`` and, for
     a finite ``hi``, ``H(hi) >= target``: Newton's steps from the guess
     ``x`` kept inside a bracket that each step narrows, halving it (or,
     with no upper end yet, doubling past ``lo`` by ``scale``) where a
-    step would leave it; to where ``H(x)`` is ``target`` to the last bits
-    (or within ``rtol`` of it, the accuracy of an ``H`` worked out by
-    quadrature), or the bracket's ends are neighbouring numbers. ``inf``
-    if ``H`` never reaches it."""
+    step would leave it; to where ``H(x)`` is ``target`` to the last bits,
+    or the bracket's ends are neighbouring numbers. ``inf`` if ``H`` never
+    reaches it."""
     if not lo <= x <= hi:
         x = 0.5 * (lo + hi) if math.isfinite(hi) else lo + scale
     for _ in range(_MAX_STEPS):
@@ -636,7 +697,7 @@ def _solve(H, h, target, lo, hi, x, scale, rtol: float = 0.0) -> float:
             hi = x
         else:
             lo = x
-        if abs(value - target) <= max(4.0 * np.spacing(target), rtol * target):
+        if abs(value - target) <= 4.0 * np.spacing(target):
             return x
         if math.isfinite(hi) and math.nextafter(lo, math.inf) >= hi:
             return hi
@@ -794,7 +855,7 @@ def check_state(rbd, node, state, inspected: bool) -> None:
             )
         return
     if isinstance(life, PathLife):
-        row = life._row(0.0)
+        row = life._rows([0.0])
         if not float(np.ravel(life.model.sf(np.array([age]), row))[0]) > 0:
             raise ValueError(
                 f"Component {node!r} cannot be up at age {age:g}: its "

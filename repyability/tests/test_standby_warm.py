@@ -457,3 +457,21 @@ def test_a_failing_switch_against_the_simulation(
     assert within(rates, values.failure_frequency)
     route = rbd.analysis_routes()["mean_availability"]
     assert route.route == "numerical" and "warm standby pair" in route.reason
+
+
+def test_a_halved_grid_is_as_its_quadrature():
+    # Read where the last grid was read closely, and worked out elsewhere: a
+    # function that bends, one that does not, and one that jumps.
+    class Quadrature:
+        asked = 0
+
+        def at(self, x):
+            self.asked += len(x)
+            return np.array([np.exp(-3 * x), np.where(x < 0.3, 1, 2) + x])
+
+    given = Quadrature()
+    halved = _standby_warm._Halved(given)
+    for steps in 2 ** np.arange(7, 15):
+        x = np.linspace(0.0, 1.0, steps + 1)
+        assert halved.on(x) == pytest.approx(Quadrature().at(x), rel=1e-11)
+    assert given.asked < 800
