@@ -51,6 +51,10 @@ release pull request.
 - A test that asks for the compiled engine (`engine="numba"`) skips without
   numba (`pytest.importorskip("numba")`). With numba installed, also check
   such tests with it hidden, as CI's plain jobs have none.
+- A test that uses mpmath (in the `dev` extra) skips without it, as in CI's
+  job on the oldest dependencies, by `pytest.importorskip("mpmath")` inside
+  the test; the accuracy check needs it, and refuses to run without it
+  (`repyability/tests/accuracy/digits.py`).
 - The documentation's code is run too: every ```` ```python ```` block in
   `docs/` and the README runs in order, and a value quoted after `# ->` is
   checked against what the line returns (`test_docs_examples.py`).
