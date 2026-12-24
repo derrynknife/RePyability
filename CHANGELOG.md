@@ -824,10 +824,10 @@ release between minors that only adds (0.19.1).
   to four times as long for replacement on a period, and up to ten times for
   one replaced at an age (typically 0.1 to 1 seconds of processor time; 1 to
   4 where units may be dead on arrival).
-- What a window counts is integrated once for all the times it is read at:
-  six calls of `plan_vs_actual` took 31 s and take 7 s, and a discounted
-  `expected_npv` of two units replaced at an age 7.8 s, now 1.5 s. The values
-  are the same.
+- What a window counts is integrated once for all the times it is read at.
+  Of two units replaced at an age, six calls of `plan_vs_actual` took 34 s and
+  take 20 s, and a discounted `expected_npv` over a year took 6 s and takes 3.
+  The values are the same.
 - `analysis_routes()` says that `plan_vs_actual` is refused where it is: a
   diagram of several components of which one has a `"retire_at"` of its own,
   and a `"salvage"` that goes by the unit's age.
@@ -853,9 +853,8 @@ release between minors that only adds (0.19.1).
   a pair in parallel (a `NonRepairableRBD` of lives of 1,000 hours, shape 2,
   and 1,500, shape 1.5), replaced whole every 700 hours, fails 0.427 times in
   3,000 hours.
-- The values over time of units replaced at an age, discounted costs and NPVs,
-  a `MarkovComponent`'s simulated life and the long-run values of warm standby
-  pairs are worked out faster, and are the same.
+- The long-run values of a warm standby pair are worked out several times
+  faster (0.9 s, now 0.15 s), and are the same.
 - `RepairableRBD.availability(demand=)` refuses a `DemandSchedule` by name:
   what is delivered against one is `delivery`'s to say.
 - `spares_front` and `spares_allocation` take about a quarter of the time
@@ -989,8 +988,11 @@ release between minors that only adds (0.19.1).
   0.6321.
 - **Small amounts keep their digits**: a discounted cost by category, component
   and period is held to its own size (`expected_npv` gave 4.7610e-7 for
-  4.7737e-7 beside costs of thousands), and the failures by period of a part
-  just changed are counted from it (9.983e-13 for 1.0000e-12).
+  4.7737e-7 beside costs of thousands), the failures by period of a part
+  just changed are counted from it (9.983e-13 for 1.0000e-12), and so are a
+  unit's under block replacement over a window far shorter than its interval
+  (1.23e-9 in the first 0.01 h for 1.23e-10: a Weibull life of 900 h and shape
+  2, replaced every 200 h).
 - **`failure_finding_window` leaves a test on the window's end to the next
   window**, in any unit of time: tested every month over seven it paid for
   seven tests, where six fall inside, and refused the times if their sum
@@ -999,6 +1001,10 @@ release between minors that only adds (0.19.1).
   test in `task_value`'s `unavailability_with`: tested every midnight on a
   plant that runs Monday to Friday, it was given Friday's 1.6% all weekend
   though Saturday's test had found what failed (0.22).
+- **A task by use that falls due in the hour that comes twice**, as the clocks
+  go back, is done in the one of the two that its use is reached in:
+  `task_value` and the counts by period had it done in the first, up to an
+  hour of running early (at 8.5 h for 9.5 on a night shift in Havana).
 - **What falls as a window ends is outside it in any unit of time**, in the
   exact methods as in the simulation: `expected_events`, `expected_cost`,
   `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
@@ -2024,9 +2030,11 @@ release between minors that only adds (0.19.1).
   lasts 54.5 hours every time fails twice in 163.5 hours and four times in the
   218 after them, whether run to failure, replaced at an age of 54.5 or on
   fixed times that far apart. It was given 2.79 and 5.04 failures, 2.79 and
-  4.38, and 3 and 4. And a window that ends a moment after a planned
-  replacement has it: one of 8,760.000001 hours, with a replacement every
-  8,760, had none.
+  4.38, and 3 and 4. Simulated, on a calendar too, it was replaced each time
+  and never failed: the failure now comes first there as well, and a seeded
+  simulation changes only where the two fall at one instant. And a window that
+  ends a moment after a planned replacement has it: one of 8,760.000001 hours,
+  with a replacement every 8,760, had none.
 - `Network.availability` and the simulated first failure of a network with a
   link whose life is a `DegradingNode` refused, as though asked what the
   network delivers: they are of the connection, which asks only whether the
@@ -2161,8 +2169,9 @@ release between minors that only adds (0.19.1).
   own `mean()` of one is. With a chance of 0.1 and replacements of 2 h its
   long-run availability was 0.048, with a failure every 2.1 h; sooner or later
   a unit that never fails is in, so it is 1, with no failures and nothing to
-  pay. `spares_stock` refuses it, as it does any life that may never end;
-  `spares_demand` counts its spares over a window.
+  pay. `spares_stock`, `spares_front` and `spares_allocation` refuse it, as
+  they do any life that may never end; `spares_demand` counts its spares over a
+  window.
 - `run_to_failure` of a part some of whose units never fail gives an
   availability of 1, where it gave `nan`: sooner or later one of those is in.
 - `RepairableRBD.parameter_sensitivity` raised a `ValueError` ("`lfp_p` ... must
@@ -2298,6 +2307,15 @@ release between minors that only adds (0.19.1).
   `is_system_working` of a diagram that were given no entry for one of its
   nodes said its name alone (`KeyError: 'v'`). They say which are missing and
   what to give, a junction included.
+- **Parts that fail together at an age, or in their first moments**
+  (`counts_by_window`, `cost_by_window`, `cost_distribution`,
+  `failures_by_period`): lives that end at a fixed time if nothing ends them
+  before, of steep infant mortality, replaced on fixed times as far apart. A
+  part put in a moment after a replacement was taken to reach that age by the
+  next, which only one put in at the replacement does. Of a gamma life of
+  shape 0.12 and mean 1,000 h that ends at 100 h if not before, replaced
+  every 100 h whatever fails, 5.127 fail in 250 h, not 5.358; at a shape of
+  0.2, 3.565 and not 3.684 (and the chance of so many was up to 28% off).
 
 ## [0.22] - 2026-12-23
 

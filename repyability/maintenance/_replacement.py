@@ -114,17 +114,19 @@ class _Ages:
         self.size = size
 
 
-def _default_step(calendar: Calendar, mean: float) -> float:
-    """About ``mean / STEPS_PER_LIFE``, but a whole fraction of the
-    largest step every period (and the period a plan of given dates
-    repeats with) lies on, so that a periodic calendar keeps its period
-    on the grid whatever its offsets; and of the offsets and dates too,
-    unless that makes the step far finer (below a tenth of the life's),
-    when each is laid at the grid time nearest it (``_Grid``, which
-    warns). An offset of a few hours on a period of days is what dates
-    turned into model time give, and must not cost the period."""
+def _default_step(
+    calendar: Calendar, mean: float, repeats: bool = True
+) -> float:
+    """About ``mean / STEPS_PER_LIFE``, but a whole fraction of the largest
+    step every period (and, where it ``repeats``, the period a plan of given
+    dates repeats with) lies on, so that a periodic calendar keeps its period
+    on the grid whatever its offsets; and of the offsets and dates too, unless
+    that makes the step far finer (below a tenth of the life's), when each is
+    laid at the grid time nearest it (``_Grid``, which warns). An offset of a
+    few hours on a period of days is what dates turned into model time give,
+    and must not cost the period."""
     periods = [o.period for o in calendar.opportunities if o.periodic]
-    if not calendar.periodic:
+    if repeats and not calendar.periodic:
         periods.append(calendar._repeat())
     others = [o.offset for o in calendar.opportunities if o.periodic]
     others += [
@@ -171,14 +173,16 @@ def _sweep(
     ranges: Dict[int, np.ndarray] = {}
     # (Those dead on arrival come before each part put in.)
     dead = dead_cost(ages.part, failure)
-    p, v = ages.p, values
-    shifted = np.empty_like(values)
+    p, fails, v = ages.p, 1.0 - ages.p, values
+    # (Each step's values are worked out in place: new arrays of them, a step,
+    # take longer than the sums.)
+    keep, spare, failed = np.empty((3, values.size))
     betas = np.broadcast_to(np.asarray(beta, float), costs.shape)
     for n in range(costs.size - 1, -1, -1):
-        shifted[:-1] = v[1:]
-        shifted[-1] = v[-1]
-        keep = p * shifted
-        keep += (1.0 - p) * (failure + dead + 0.5 * (v[0] + v[1]))
+        np.multiply(p[:-1], v[1:], out=keep[:-1])
+        keep[-1] = p[-1] * v[-1]
+        new = failure + dead + 0.5 * (v[0] + v[1])
+        keep += np.multiply(fails, new, out=failed)
         if betas[n] != 1.0:
             keep *= betas[n]
         cost = costs[n]
@@ -196,9 +200,8 @@ def _sweep(
                 first[n] = edges[0]
                 if i.size > 1:
                     ranges[n] = edges
-            v = np.minimum(keep, replace)
-        else:
-            v = keep
+            np.minimum(keep, replace, out=keep)
+        v, keep, spare = keep, spare, keep
     return first, ranges, v
 
 
@@ -706,10 +709,10 @@ class CalendarPolicy(_ResultMapping):
         return out
 
 
-def _resolve_step(step, calendar, part) -> float:
+def _resolve_step(step, calendar, part, repeats: bool = True) -> float:
     if step is None:
         sf = _survival(part)
-        return _default_step(calendar, _mean(part, sf))
+        return _default_step(calendar, _mean(part, sf), repeats)
     if not (checks.is_number(step) and 0.0 < float(step) < math.inf):
         raise ValueError(f"step must be a number, more than 0; got {step!r}.")
     return float(step)
@@ -792,7 +795,8 @@ def optimal_calendar_policy(
             calendar,
             anytime,
             failure,
-            _resolve_step(step, calendar, part),
+            # (To a horizon, given dates are not taken again after the last.)
+            _resolve_step(step, calendar, part, repeats=False),
             None if max_age is None else float(max_age),
             end,
             rate,

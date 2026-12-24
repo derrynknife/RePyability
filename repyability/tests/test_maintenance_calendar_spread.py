@@ -316,3 +316,25 @@ def test_a_free_stop_replaces_a_part_of_any_age_once():
     assert found.expected_failures == pytest.approx(
         dated.expected_failures, rel=1e-4
     )
+
+
+@pytest.mark.filterwarnings("ignore:The cost of the rule has not settled")
+@pytest.mark.filterwarnings("ignore:At some times the ages that replace")
+def test_simulated_a_part_that_fails_as_a_shut_starts_fails_first():
+    """A part that lasts 100 days each time, and a shut every 100 days, in
+    which one so old is replaced: it fails as each shut starts, and the new
+    part has run nothing, so it is left in. Once replaced and never failed."""
+    part = bearing(surv.ExactEventTime.from_params([100.0]))
+    shuts = Calendar(
+        [Opportunity("shut", 100.0, period=100.0)], failure=400.0, anytime=None
+    )
+    policy = solve(part, shuts, step=1.0)
+    got = part.counts_by_window(
+        [250.0, 700.0, 1000.0],
+        calendar=policy,
+        method="simulate",
+        mc_samples=2,
+        seed=1,
+    )
+    assert got.expected_failures.tolist() == [2, 4, 3]
+    assert got.expected_planned.tolist() == [0, 0, 0]

@@ -12,6 +12,7 @@ from scipy import stats
 from scipy.optimize import brentq
 
 from repyability import RepairableRBD
+from repyability.rbd import _block_replacement
 from repyability.rbd import _condition_replacement as condition
 from repyability.rbd import _curves, _long_run
 from repyability.rbd import routes as r
@@ -247,3 +248,21 @@ def test_the_routes():
     route, reason = _curves._node_over_time(rbd, "a", "availability")
     assert route == r.NUMERICAL and "replacement on condition" in reason
     assert 0.0 < float(np.ravel(rbd.point_availability(10.0))[0]) < 1.0
+
+
+def test_a_cycle_that_has_settled_is_not_followed_on(monkeypatch):
+    """A unit rarely replaced, whose repairs take the time of an interval on
+    average and up to 28 times it: a cycle is of some 674 intervals, each as
+    the last from the fortieth or so on. (What the rounding of its repairs'
+    running total left in the ages of its units hid that, and 8,000 were
+    followed.)"""
+    life = surv.Gamma.from_params([3.0, 0.00216185657])
+    monkeypatch.setattr(_block_replacement, "_MAX_INTERVALS", 100)
+    found = condition.condition_cycle(
+        life, E([0.00063262]), None, 1590.0, 0.9411664384
+    )
+    assert found.length / 1590.0 == pytest.approx(673.8, abs=0.1)
+    # Each cycle is its lives, one for each unit put in but the one replaced,
+    # and their repairs.
+    down = found.length - found.up
+    assert down == pytest.approx(found.failures / 0.00063262, rel=1e-9)
