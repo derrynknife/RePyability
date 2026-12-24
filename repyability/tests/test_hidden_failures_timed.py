@@ -797,15 +797,16 @@ def test_the_walk_is_every_unit_s_age_carried_from_test_to_test(repair, test):
     place = int(first / setup.h) if at_once else steps
     origin = first - place * setup.h
     size = (lags + 2) * steps
-    lasts = ht._Survival(setup, origin, spread=not at_once)
-    lasts = lasts.window(0, size + steps)[0]
-    ages, new = np.zeros(size), np.zeros(steps + 1)
+    # (By age, from a step before 0.)
+    lasts = ht._Survival(setup, origin).window(-1, size + steps - 1)[0]
+    ages, new = np.zeros(size), np.zeros(steps + 3)
     for lag in range(lags):
         works = np.correlate(lasts, ages, "valid")
         if not at_once and 0 < lag <= restart.lags:
             # First tested now: as they went in, and from now on by age.
             works = works + restart.lasting(lag - 1)
-            ages[: steps + 1] += new[::-1]
+            # (From a step before an interval to one after it.)
+            ages[: steps + 3] += new[::-1]
         failures = setup.failed_after(works[0] - works) + restart.failed(lag)
         assert cycle.p[lag] == pytest.approx(works[0], rel=1e-10, abs=1e-14)
         np.testing.assert_allclose(
@@ -813,9 +814,9 @@ def test_the_walk_is_every_unit_s_age_carried_from_test_to_test(repair, test):
         )
         on = steps - (len(g) - 1)
         ages = np.append(np.zeros(on), np.convolve(ages, g[::-1]))[:size]
-        new = restart.masses[lag] if lag < restart.lags else 0.0 * new
+        new = restart.spread[lag] if lag < restart.lags else 0.0 * new
         if at_once:
-            ages[place] += new.sum()
+            ages[place + 1] += new.sum()
     assert cycle.p[1:].max() > 0.1 and cycle.p[lags - 1] < 1e-3
 
 
@@ -959,3 +960,23 @@ def test_the_few_units_that_last_an_interval_keep_their_digits():
     assert setup.restart.lasting(0)[0] == pytest.approx(
         lasting, rel=1e-4, abs=0.0
     )
+
+
+@pytest.mark.parametrize("test", [None, X([0.7]), LN([-1.5, 0.4])])
+@pytest.mark.parametrize("repair", [E([500.0]), W([25.0, 1.5]), LN([1.0, 0.3])])
+@pytest.mark.parametrize("left", [0.0, 3.2123])
+def test_no_unit_is_lost_or_gained_at_a_test(left, repair, test):
+    # Working at a test are those at the last and those put in since, less
+    # those failed since, whichever way each is worked out; also where the
+    # units start going in within a cell. Out by 1e-9, a curve had steps at
+    # its tests for an integral over them to chase.
+    setup = ht.TestedUnit(W([30.0, 1.8]), repair, test, 10.0).setup
+    restart = setup.restart
+    if left:
+        restart = ht._Restart.after(setup, left, setup.fix)
+    cycle = ht._walk(setup, restart)
+    put_in = np.zeros(len(cycle.p))
+    count = min(restart.lags, len(put_in))
+    put_in[:count] = restart.masses.sum(axis=1)[:count]
+    ahead = cycle.p + put_in - cycle.fail
+    np.testing.assert_allclose(cycle.p[1:], ahead[:-1], rtol=0, atol=1e-12)
