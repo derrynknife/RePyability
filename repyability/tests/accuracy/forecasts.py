@@ -636,6 +636,13 @@ class Aged(Tasked):
         chance = self.lasting(ran)
         of, worth = self.asked.of(when), clock.worth_at(when)
         until = self.cells_ * self.every / self.steps
+        failed, old = self.life.failed, self.old
+
+        def first(t: np.ndarray) -> np.ndarray:
+            """The chance that the part in now has failed by ``t``: its
+            life's own, however few of its failures are in a cell."""
+            by = failed(np.minimum(old + t, self.every))
+            return (by - failed(old)) / self.life.lasts(old)
 
         def work(times: int) -> np.ndarray:
             cells = self.cells_ * times
@@ -648,8 +655,9 @@ class Aged(Tasked):
             marks = marks[marks <= clock.total * (1 + 1e-12)]
             here = np.searchsorted(ends, marks[:-1] + 1e-9 * clock.total)
             money, rows = clock.worth(marks), []
-            for by in fails, moved:
-                each = np.diff(PchipInterpolator(grid, by)(marks))
+            own = np.diff(first(marks))
+            for by, more in (fails - part.now[0], own), (moved, 0.0):
+                each = np.diff(PchipInterpolator(grid, by)(marks)) + more
                 for x in each, each * money:
                     rows.append(np.bincount(here, x, periods)[:periods])
             return np.array(rows)
