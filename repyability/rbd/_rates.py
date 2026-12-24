@@ -34,6 +34,10 @@ from ._point_availability import curve_breaks, curve_grids, curve_jumps
 #: for, where it is not linear on a grid.
 _RELATIVE_STEP = 1e-6
 
+#: The times at which a rate is taken for its limit at 0, as shares of the
+#: last time asked for: so soon that nothing else has happened yet.
+_SOON = np.array([1e-40, 1e-80, 1e-120])
+
 #: A curve's change at an instant smaller than this is no jump.
 JUMP = 1e-12
 
@@ -58,11 +62,60 @@ def derivative(curve, x: np.ndarray, scale: float) -> np.ndarray:
     bend at ``x``, its rate from then on. A curve that knows parts of its
     rate exactly gives it (its ``derivative``: the down times it keeps off
     its grid, which may be far shorter than a step, see ``GridCurve``);
-    any other is differenced (``differences``)."""
+    any other is differenced (``differences``). At 0 it is the limit just
+    after, where the curve knows it (``just_after_0``)."""
+    x = np.asarray(x, dtype=float).ravel()
     own = getattr(curve, "derivative", None)
     if callable(own):
-        return own(np.asarray(x, dtype=float).ravel(), scale)
-    return differences(curve, x, scale)
+        out = own(x, scale)
+    else:
+        out = differences(curve, x, scale)
+    if callable(getattr(curve, "soon", None)) and np.any(x == 0.0):
+        return np.where(x == 0.0, limit(curve.soon(scale * _SOON)), out)
+    return out
+
+
+def limit(values: np.ndarray) -> float:
+    """What the ``values`` of a rate at ``_SOON``'s times go to at 0: nan if
+    they grow without end. A rate starts as a constant and a power of the
+    time (or as less), whose values are then as far from the constant as the
+    terms of a geometric series."""
+    first, middle, last = (float(v) for v in values)
+    before, since = middle - first, last - middle
+    size = max(abs(first), abs(middle), abs(last))
+    if not np.isfinite(size):
+        return np.nan
+    if max(abs(before), abs(since)) <= 1e-9 * size:
+        return last
+    if abs(since) >= abs(before):
+        return np.nan
+    ratio = since / before
+    found = last + since * ratio / (1.0 - ratio)
+    return found if abs(found) > 1e-9 * size else 0.0
+
+
+def just_after_0(
+    curves: Dict[Hashable, Any], importances: Callable, scale: float
+) -> Dict[Hashable, float]:
+    """Each node's part in its system's rate of change just after 0 (nan
+    where it has no limit): of its importance there, from the nodes'
+    probabilities of being down (``importances``), times its own rate, as
+    either may go to 0 as the other grows."""
+    t = scale * _SOON
+    weights = importances({node: c.down_at(t) for node, c in curves.items()})
+    return {
+        node: limit(weights[node] * soon(curve, t, scale))
+        for node, curve in curves.items()
+    }
+
+
+def soon(curve, t: np.ndarray, scale: float) -> np.ndarray:
+    """``curve``'s rate of change at ``_SOON``'s times ``t``: its own, or
+    its rate at 0 where it does not say."""
+    own = getattr(curve, "soon", None)
+    if callable(own):
+        return np.asarray(own(t), dtype=float)
+    return np.full(t.shape, derivative(curve, np.zeros(1), scale)[0])
 
 
 def _values(curve, *points: np.ndarray) -> np.ndarray:

@@ -5915,6 +5915,12 @@ class MixedCurve:
         unit that degrades (one row per stage), weighted."""
         return self._sum(lambda curve: curve.stages_at(x))
 
+    def soon(self, t: np.ndarray) -> np.ndarray:
+        """Its parts' rates just after 0, weighted (see ``_rates.soon``)."""
+        from repyability.rbd._rates import soon
+
+        return self._sum(lambda curve: soon(curve, t, float(t.max()) * 1e40))
+
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         from repyability.rbd._rates import derivative
 
@@ -6296,6 +6302,26 @@ class SystemCurve:
 
         return _unplanned.system_failed_at(
             self.rbd, self.curves, np.asarray(x, dtype=float), set(), set()
+        )
+
+    def soon(self, t: np.ndarray) -> np.ndarray:
+        """Its nodes' rates just after 0 (see ``_rates.soon``), each times
+        its importance then."""
+        from repyability.rbd._rates import soon
+
+        from . import _windows
+
+        down = {node: c.down_at(t) for node, c in self.curves.items()}
+        importance = self.rbd._importances(
+            *_windows._filled_pair(self.rbd, down, len(t), set(), set())
+        )[0]
+        scale = float(t.max()) * 1e40
+        return sum(
+            (
+                importance[n] * soon(c, t, scale)
+                for n, c in self.curves.items()
+            ),
+            np.zeros(len(t)),
         )
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:

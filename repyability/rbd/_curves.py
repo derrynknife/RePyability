@@ -724,15 +724,20 @@ def _availability_curves(
             if kept is not None and key is not None:
                 built = kept.get((key, counts))
             if built is None:
-                built = _node_curve(
+                built = _starting(
                     rbd,
                     node,
-                    component,
-                    horizon,
-                    counts,
-                    node in degrading,
-                    stages,
                     start,
+                    _node_curve(
+                        rbd,
+                        node,
+                        component,
+                        horizon,
+                        counts,
+                        node in degrading,
+                        stages,
+                        start,
+                    ),
                 )
             curves[node] = built
             if _rests_on(rbd, node) is not None:
@@ -1004,6 +1009,56 @@ def _node_curve(
     return InspectionCurve(rate, interval, phase, since)
 
 
+def _starting(rbd, node, start, curve):
+    """The unit's ``curve``, which then says how fast it changes just after
+    0 (its ``soon``, see ``_rates.soon``) where that is not its own to say,
+    and is a life's or a repair's just begun: its failures come at the life's
+    density, and those dead on arrival, or down since 0, are back at the
+    repair's, but for those that are dead again."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    component = rbd.components[node]
+    if (
+        hasattr(curve, "soon")
+        or isinstance(curve, (ExponentialCurve, SystemCurve, TimeChangedCurve))
+        or isinstance(component, RepairableRBD)
+        or node in rbd._standby
+        or _demands.demand_times_life(rbd, node) is not None
+        or _demands.planned_demands_life(rbd, node) is not None
+        or _duty.planned_life(rbd, node) is not None
+    ):
+        return curve
+    fresh = start is None or (
+        not start.stationary
+        and start.new
+        and not start.own_life
+        and start.due_in is None
+        and not start.since_scheduled
+    )
+    down = start is not None and not (
+        start.stationary or start.alive or start.down_for or start.own_life
+    )
+    if not (fresh or down) or (
+        start is not None and start.start_probability < 1.0
+    ):
+        return curve
+    life, back = component.reliability, component.time_to_replace
+    if down and start.maintenance:
+        back = rbd._preventive[node].duration
+    dead = float(_cdf_values(life, np.zeros(1))[0])
+    if back is None or float(_cdf_values(back, np.zeros(1))[0]) > 0.0:
+        return curve  # (Some are back at once.)
+    if down:
+        curve.soon = lambda t: (1.0 - dead) * density(back, t)
+    elif node in rbd._inspection:
+        curve.soon = lambda t: -density(life, t)  # (Unseen until a test.)
+    else:
+        curve.soon = lambda t: (
+            dead * (1.0 - dead) * density(back, t) if dead else 0.0
+        ) - density(life, t)
+    return curve
+
+
 def _called_curve(
     rbd,
     node,
@@ -1020,10 +1075,12 @@ def _called_curve(
     (chance, starts), (missed, fails) = _starts.possible(start)
     options = (horizon, counts, degrading, stages)
     up = _node_curve(rbd, node, component, *options, starts)
+    up = _starting(rbd, node, starts, up)
     if isinstance(up, ExponentialCurve):
         return ExponentialCurve(up.life, up.total, chance)
     with _starts.in_one(node, start, fails):
         down = _node_curve(rbd, node, component, *options, fails)
+        down = _starting(rbd, node, fails, down)
     return MixedCurve([(chance, up), (missed, down)])
 
 
