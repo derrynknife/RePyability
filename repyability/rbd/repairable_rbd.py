@@ -2237,7 +2237,9 @@ class RepairableRBD(RBD):
         would be that of ``S`` or more replacements in a lead time from a
         random time, and the fill rate that of fewer than ``S`` in the lead
         time before a replacement (``on_order`` and
-        ``on_order_at_demand``). For a fleet, the systems' demands add up.
+        ``on_order_at_demand``). For a fleet, the systems' demands add up;
+        those of units replaced or tested on a calendar come on the same
+        dates (see below).
 
         **A unit waiting for a spare makes no demand.** It is down until
         the spare comes, so with ``n`` units on the shelf (the fleet times
@@ -2275,6 +2277,19 @@ class RepairableRBD(RBD):
         (``method="simulated"`` and its ``reason``) and so does a warning,
         with the values at every stock tried (``simulated``).
 
+        **On the same dates.** Units under block replacement on one interval,
+        or tested on the same dates, are replaced together: every system of
+        the fleet, and the components of a part. A date's demands come at one
+        instant, the first of them finding what was on order and the last the
+        others' too. What each demand finds is worked out so; but the units
+        are taken to go on asking for spares while they wait for one
+        (``SparesStock.sources`` is None), which errs on the side of holding
+        more: by little at a high target, and by several percent or more where
+        stock-outs are common, as a warning says (the runs above are not made
+        for them). Systems each on dates of their own need fewer: the
+        [guide](../guide/spares.md#a-fleets-stock-on-the-same-dates) adds
+        them up from one system's ``on_order`` and ``on_order_at_demand``.
+
         The counts are worked out on a grid, for components
         with corrective repair alone or under age replacement; and on its
         tests, for a component with hidden failures (from a random time,
@@ -2285,27 +2300,16 @@ class RepairableRBD(RBD):
         tests that can miss a failure, over where each cycle starts between
         the full tests, see ``_spares``).
 
-        Under block replacement every ``T``, with repairs and block
-        replacements in no time, each block interval starts with a new
-        unit, so the demand repeats every interval, and a lead time's
-        depends on where in the interval it starts: it is averaged over
-        that, uniform on ``[0, T)`` from a random time, and as the
-        replacements fall from a replacement (a failure, at the renewal
-        density, or a block replacement), on a grid of the interval.
-        With repairs or block replacements that take time, a
-        unit down at a block time is not replaced there, and an interval
-        need not start new: the demand is counted from a typical
-        replacement in the long run, a failure at each phase of the
-        interval or a block replacement, each followed block interval by
-        block interval, the replacements before one as those after it,
-        and from a random time by Campbell's formula; on grids of the
-        interval, extrapolated. A unit dead on arrival
-        fails as it is put in: with repairs and block replacements in no
-        time, each replacement brings a geometric number more at its
-        instant, which the lasting units' count is compounded with
-        (#322); taking time, they are followed on the grid. A fleet's
-        systems are taken as on block schedules of their own, out of step
-        with each other.
+        Units on the same dates are counted together (see ``_on_dates``):
+        between the dates each goes its own way, so in a window of time at a
+        known place in the interval what a fleet uses is what one unit does,
+        added up. Under block replacement a unit's part of it is counted on a
+        grid of the interval, refined and extrapolated: with repairs and
+        block replacements in no time each interval starts with a new unit;
+        with some that take time a unit down at a block time is not replaced
+        there, and its place is followed from one interval to the next until
+        each is as the one before. A unit dead on arrival fails as it is put
+        in, a demand of its own (#322).
 
         A part's components draw on one shelf, which needs fewer
         spares than a shelf each: its spares on order are the sum of its
@@ -2400,9 +2404,8 @@ class RepairableRBD(RBD):
             ``spares_demand``.
         NotImplementedError
             For a part with two members in one common-cause group, or two
-            under block replacement, a component under block replacement
-            whose repairs or block replacements take time or whose life
-            may end at 0, with hidden failures whose tests can last
+            under block replacement on different intervals, a component
+            with hidden failures whose tests can last
             as long as their interval, a standby group or a life that may
             never end, or while a component can wait for a repair crew, or
             if more than 2,000 replacements are likely in a lead time. With
