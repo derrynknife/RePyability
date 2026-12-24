@@ -1478,6 +1478,14 @@ release between minors that only adds (0.19.1).
   one a day from day 1 to 10, in series with an Exponential(0.2) gave
   3.04719, and the area under it is 3.04730. A piece of the integral now
   starts at each failure in the data.
+- **`opportunity_policy_cost` and `optimal_opportunity_policy` of a life read
+  off its records** (a Kaplan-Meier fit, say) were up to several percent out: a
+  fit of 60 records gave 0.003549 an hour where it costs 0.003440. A cost that
+  does not settle now says so in a warning.
+- `optimal_replacement_intervals` could miss the best age of a unit under
+  minimal repair that is replaced at a set failure. A Cox-Lewis process (rate
+  0.001 an hour, growing by 0.5% an hour) replaced at its second failure was
+  best replaced at 400 h, for 0.02166 an hour; it is at 361 h, for 0.02143.
 - **When to replace a part next** (`NonRepairable.optimal_next_replacement`).
   Its integrals missed the whole of a life that is long in the unit it is
   counted in, so that running to failure was costed at a failure and nothing
@@ -2147,6 +2155,14 @@ release between minors that only adds (0.19.1).
   units in 10 never fail and 2 repairs in 10 never end, at a ratio of 2), and a
   window or a replacement age for a chance of failure above the plain share was
   refused as out of reach.
+- **A part that fails at once with a given chance, or never** (a
+  `surpyval.FixedEventProbability` as the life of a `NonRepairable` or a
+  component) was given that chance as its mean life, which is what surpyval's
+  own `mean()` of one is. With a chance of 0.1 and replacements of 2 h its
+  long-run availability was 0.048, with a failure every 2.1 h; sooner or later
+  a unit that never fails is in, so it is 1, with no failures and nothing to
+  pay. `spares_stock` refuses it, as it does any life that may never end;
+  `spares_demand` counts its spares over a window.
 - `run_to_failure` of a part some of whose units never fail gives an
   availability of 1, where it gave `nan`: sooner or later one of those is in.
 - `RepairableRBD.parameter_sensitivity` raised a `ValueError` ("`lfp_p` ... must

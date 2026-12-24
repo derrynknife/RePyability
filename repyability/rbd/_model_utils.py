@@ -317,6 +317,7 @@ def has_density(model) -> bool:
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
     limited-failure-population model, to the power of its hazard ratio;
+    those that do not fail at once, for a probability of failing;
     for a life made of others (a standby arrangement, a degrading part),
     some of which may never end, the probability that it never fails; for
     a Bayesian fit's posterior predictive, or a model taken by its
@@ -333,6 +334,8 @@ def never_fails(model) -> float:
             return floor if 0.0 < floor <= 1.0 else 0.0
         survival = getattr(model, "_sf_model", None)
         return float(getattr(survival, "never_fails", 0.0) or 0.0)
+    if is_fixed_probability(model):
+        return float(np.ravel(model.sf(np.ones(1)))[0])
     p = lfp_p(model)
     if p is None:
         return 0.0
@@ -407,7 +410,10 @@ def life_parameters(model) -> Optional[Tuple[str, Tuple[float, ...]]]:
 
 def model_mean(model) -> float:
     """The model's mean lifetime as a plain float: infinite for a
-    limited-failure-population model, some of whose units never fail."""
+    limited-failure-population model, some of whose units never fail, or a
+    probability of failing (whose own ``mean`` is the probability)."""
+    if is_fixed_probability(model):
+        return math.inf if never_fails(model) > 0.0 else 0.0
     return float(np.ravel(model.mean())[0])
 
 
