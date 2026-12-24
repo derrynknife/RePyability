@@ -483,7 +483,9 @@ def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
     met = np.searchsorted(rounds, edges[:-1], side="right")
     # Each part's age at the cell's end, and the cell's own; and at the first
     # start it is in for (the last cell's end is the next one's start).
-    work = float(np.sum(2.0 + np.arange(cells) + met)) + cells + met[-1]
+    # (No cells, where the part never runs.)
+    work = float(np.sum(2.0 + np.arange(cells) + met) + cells)
+    work += float(np.max(met, initial=0))
     k = np.arange(rounds.size)
     before = np.searchsorted(edges, rounds, side="right") - 1
     near = k - np.searchsorted(rounds + pf, rounds, side="right")
