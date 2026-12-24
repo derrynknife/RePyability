@@ -57,7 +57,7 @@ def working(model):
 
 def hazard_in(model) -> Callable[..., np.ndarray]:
     """The cumulative hazard of a part that worked as it was put in."""
-    from repyability.rbd._point_availability import cumulative_hazard
+    from repyability.rbd._minimal_repair import cumulative_hazard
 
     dead = dead_share(model)
     if not dead:

@@ -632,7 +632,7 @@ def _minimal_repair_blocker(rbd, node) -> Optional[str]:
     which its repairs leave as it is: repaired in no time it is up
     throughout and fails ``H(t)`` times by ``t`` on average, ``H`` the
     life's cumulative hazard, and with repairs that take time its
-    operating age is followed on a grid (see ``MinimalRepairCurve``)."""
+    operating age is followed on a grid (see ``_minimal_repair``)."""
     imperfect = rbd._imperfect[node]
     component = rbd.components[node]
     if imperfect.process is not None:
