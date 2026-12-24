@@ -1738,6 +1738,11 @@ def test_the_readme_says_what_is_simulated():
             (
                 repairable["standby group, Weibull"],
                 "point_availability",
+                "numerical",
+            ),
+            (
+                repairable["warm standby pair, Weibull, failing switch"],
+                "point_availability",
                 "refused",
             ),
         ],
