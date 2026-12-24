@@ -168,7 +168,13 @@ in the diagram's order, and one that is dead on arrival fails before the next
 is in. Put in at a test, it waits for the next test to be found.
 
 The exact methods copy this order, over a window and in the long run: the
-repair crews' chain takes a strike of any number of members.
+repair crews' chain takes a strike of any number of members. They take times
+that only a computer's rounding tells apart as one instant, whatever the unit
+of time: three intervals of 2,000 h and two of 3,000 h both end at 6,000 h,
+but added up in years they differ in their last digit. A simulation takes each
+time as it is added up. So where the tasks of several components fall due
+together, simulate in a unit in which their intervals are whole numbers
+(here, hours).
 
 ## Simulating to a tolerance
 

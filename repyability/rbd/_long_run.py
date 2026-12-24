@@ -1000,17 +1000,20 @@ def _exact_terms(
         return [], 0.0
     period = _common_period(intervals)
     stop = (2.0 - 1e-9) * period
-    atoms = {node: curve.atoms(stop) for node, curve in curves.items()}
     held = set(working_nodes or ()), set(broken_nodes or ())
+    groups = None
+    if rbd._joint_groups:
+        groups = _ccf_groups._settled_system(rbd, *held)
+    instants = _windows._instants(rbd, curves, stop, groups)
+    atoms = {node: curve.atoms(stop) for node, curve in curves.items()}
     jumps = _windows._atom_groups(
         rbd,
         curves,
-        atoms,
-        stop,
+        instants.joined(atoms),
+        instants,
         *held,
-        _ccf_groups._settled_system(rbd, *held) if rbd._joint_groups else None,
+        groups,
         causes=True,
-        lattice=period,
     )
     counted = jumps.times > (1.0 - 1e-9) * period
     assert jumps.caused is not None
