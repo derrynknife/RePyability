@@ -27,6 +27,7 @@ from repyability.rbd import (
     _ccf_modules,
     _curves,
     _long_run,
+    _measures,
     _requirements,
     _starts,
     _tied_chain,
@@ -1025,7 +1026,7 @@ def _ccf_outage_terms(
             group.model, group.members, life
         ):
             hit = {group.members[position]: False for position in struck}
-            rise = evaluation.system(hold=hit)[1] - Q_t
+            rise = _measures.gained((R_t, Q_t), evaluation.system(hold=hit))
             cause = (
                 group.members[struck[0]]
                 if len(struck) == 1

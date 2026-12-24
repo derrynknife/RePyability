@@ -22,6 +22,7 @@ from repyability import (
     RepairableRBD,
 )
 from repyability.tests.accuracy import diagrams, tied, unrepaired
+from repyability.tests.accuracy.chain import as_events
 from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import estimated
@@ -737,7 +738,8 @@ def simulated(draw, rng):
     end /= max(part.fails / part.stages for part in parts)
     slow = [n for n in plant.names if plant.parts[n].mends < math.inf]
     down = tuple(slow[: rng.integers(0, 2)])
-    at = plant.chain(down).follow([1000], end / 1000)
+    states = plant.chain(down)
+    at = states.follow([1000], end / 1000)
 
     def count(name):
         return at.count(name)[0]
@@ -750,7 +752,11 @@ def simulated(draw, rng):
         "state": tied.state(down),
     }
     run = rbd.availability(end, control_variate=False, **given)
-    if often(runs * count("system failures")):
+    # (A system may fail often for no time, and seldom for long: no run that
+    # sees none of those can say how far off its time down may be.)
+    if count("system down") and often(
+        runs * as_events(states, "system down", end)
+    ):
         yield estimated(
             "RepairableRBD.availability mean_availability_interval",
             run.mean_availability_interval(),
