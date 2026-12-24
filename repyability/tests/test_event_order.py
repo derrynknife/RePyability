@@ -30,6 +30,7 @@ from repyability import (
     Network,
     NodeState,
     NonRepairableRBD,
+    PerfectReliability,
     PhasedMission,
     RepairableRBD,
     Shocks,
@@ -1967,3 +1968,51 @@ def test_a_tested_unit_is_up_at_its_tests_from_any_start(kind, start):
         at = rbd.point_unavailability(ways, **given)
         after = rbd.point_unavailability(ways * (1 + 1e-12), **given)
         np.testing.assert_allclose(at, after, rtol=0, atol=1e-9)
+
+
+def voted(k, lives):
+    """A vote of ``k`` of units of the ``lives``, each repaired in 50 h."""
+    return RepairableRBD(
+        [("s", n) for n in lives] + [(n, "v") for n in lives] + [("v", "t")],
+        {
+            **{
+                n: {"reliability": life, "repairability": FIXED([50.0])}
+                for n, life in lives.items()
+            },
+            "v": PerfectReliability,
+        },
+        k={"v": k},
+    )
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_whose_failure_it_is_when_units_are_dead_on_arrival(k):
+    # They fail at 0 one at a time in the diagram's order, so the one that
+    # leaves too few is known in each of the eight cases. (Its order is not
+    # the alphabet's; and none fails later, to speak of.)
+    dead = {"c": 0.4, "a": 0.35, "b": 0.2}
+    never = surv.Exponential.from_params
+    rbd = voted(k, {n: never([1e-15], f0=q) for n, q in dead.items()})
+    right = dict.fromkeys(dead, 0.0)
+    for states in itertools.product((True, False), repeat=3):
+        failed = [n for n, at_once in zip(dead, states) if at_once]
+        if len(failed) > 3 - k:
+            right[failed[3 - k]] += np.prod(
+                [q if on else 1 - q for q, on in zip(dead.values(), states)]
+            )
+    total = sum(right.values())
+    assert rbd.expected_failures(4.0) == pytest.approx(total)
+    found = rbd.barlow_proschan_importance(window=4.0)
+    assert found == pytest.approx({n: x / total for n, x in right.items()})
+    run = rbd.availability(4.0, mc_samples=4000, seed=1, control_variate=False)
+    index = run.criticalities.failure_criticality_index.per_system_failure
+    for node, share in found.items():
+        assert abs(index[node] - share) < 4 * (0.25 / (4000 * total)) ** 0.5
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_whose_failure_it_is_when_units_last_as_long(k):
+    rbd = voted(k, {n: FIXED([30.0]) for n in "cab"})
+    found = rbd.barlow_proschan_importance(window=[31.0, 60.0])
+    for node in "cab":
+        assert found[node] == pytest.approx([float(node == "cab"[3 - k])] * 2)
