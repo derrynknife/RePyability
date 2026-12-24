@@ -311,7 +311,7 @@ def test_a_failure_no_test_sees_and_no_demand_shows_stays():
         ({"coverage": 0.0}, "coverage must be the share"),
         ({"coverage": 1.1}, "coverage must be the share"),
         ({"coverage": "most"}, "coverage must be the share"),
-        ({"test_duration": -1.0}, "test_duration must be a number"),
+        ({"test_duration": -1.0}, "test_duration must be a finite number"),
         ({"test_duration": 0.6}, "closer than a test's duration"),
     ],
 )

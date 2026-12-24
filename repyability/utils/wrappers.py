@@ -134,7 +134,7 @@ def conditional_survival(model, x, X, *args, **kwargs):
     It is worked out from the cumulative hazard ``Hf`` where the model has
     one, which keeps its precision where ``R(X + x)`` and ``R(X)`` are
     both too small for a float (an age far past the model's lives),
-    and as the ratio of ``sf`` otherwise.
+    and as the ratio of ``sf`` otherwise (``_model_utils.from_age``).
 
     Parameters
     ----------
@@ -154,47 +154,24 @@ def conditional_survival(model, x, X, *args, **kwargs):
         cumulative hazard) it is ``0``.
         A float if both ``x`` and ``X`` are scalars, otherwise an array.
     """
+    from repyability.rbd._model_utils import from_age
+
     scalar_in = np.ndim(x) == 0 and np.ndim(X) == 0
     x = np.atleast_1d(np.asarray(x, dtype=float))
     X = np.atleast_1d(np.asarray(X, dtype=float))
-    hazard = getattr(model, "Hf", None)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        if hazard is None:
-            out = np.asarray(
-                model.sf(x + X, *args, **kwargs), dtype=float
-            ) / np.asarray(model.sf(X, *args, **kwargs), dtype=float)
-        else:
-            out = np.exp(
-                -(
-                    np.asarray(hazard(x + X, *args, **kwargs), dtype=float)
-                    - np.asarray(hazard(X, *args, **kwargs), dtype=float)
-                )
-            )
-    out = np.where(np.isfinite(out), out, 0.0)
-    out = np.clip(out, 0.0, 1.0)
+    out, _ = from_age(model, X, X + x, *args, **kwargs)
+    out = np.where(np.isnan(out), 0.0, out)
     return out.item() if scalar_in else out
 
 
 def conditional_failure(model, x, X) -> np.ndarray:
     """The probability of failing within a further ``x`` given survival to
     ``X``: one less ``conditional_survival``, worked out as itself so that
-    a small one keeps its digits.
-
-    It is ``(F(X + x) - F(X)) / R(X)`` from the model's ``ff`` while fewer
-    than half of all units have failed by ``X + x``, and past that
-    ``1 - exp(-(H(X + x) - H(X)))`` from its cumulative hazard ``Hf``,
-    which holds at an age past any the model's ``sf`` can tell from 0. A
-    model without both is taken from ``conditional_survival``; and an age
-    ``X`` that cannot be reached gives 1, as it gives that 0.
+    a small one keeps its digits (``_model_utils.from_age``). An age ``X``
+    that cannot be reached gives 1, as it gives that 0.
     """
-    later = np.atleast_1d(np.asarray(x, dtype=float)) + X
-    if not (hasattr(model, "ff") and hasattr(model, "Hf")):
-        return 1.0 - np.atleast_1d(conditional_survival(model, x, X))
-    with np.errstate(all="ignore"):
-        gone = np.asarray(model.ff(later), dtype=float)
-        from_ff = (gone - model.ff(X)) / np.asarray(model.sf(X), dtype=float)
-        from_hazard = -np.expm1(
-            np.asarray(model.Hf(X), dtype=float) - model.Hf(later)
-        )
-    out = np.where(gone <= 0.5, from_ff, from_hazard)
-    return np.clip(np.where(np.isnan(out), 1.0, out), 0.0, 1.0)
+    from repyability.rbd._model_utils import from_age
+
+    x = np.atleast_1d(np.asarray(x, dtype=float))
+    _, out = from_age(model, X, X + x)
+    return np.where(np.isnan(out), 1.0, out)

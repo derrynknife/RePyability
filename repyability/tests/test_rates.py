@@ -10,7 +10,6 @@ ended each), and against the simulated failure criticality index."""
 
 import warnings
 
-import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -1105,6 +1104,7 @@ def test_window_shares_with_crews_against_the_simulation():
 
 
 def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
+    mpmath = pytest.importorskip("mpmath")
     # A unit and a cold spare with a crew each: the availability falls by
     # 1e-11 an hour in the end, which rounding hides in values near 1.
     fails, mended = 1e-3, 4.0

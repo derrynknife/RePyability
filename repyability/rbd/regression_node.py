@@ -165,7 +165,7 @@ class RegressionNode(LifeRoutes):
     ``sf`` and ``ff`` evaluate that curve directly, so the node takes part
     in system reliability, importance measures and the condition-based
     (``age``) methods with no special handling. ``mean`` integrates the
-    curve to a relative 1e-10, and ``random`` inverts it exactly (the
+    curve, and ``random`` inverts it exactly (the
     model's quantile at fixed covariates; the cumulative hazard along a
     schedule), which needs a proper parametric curve: a semiparametric
     model such as ``surpyval.CoxPH`` supports ``sf`` but not ``mean`` or
@@ -282,6 +282,12 @@ class RegressionNode(LifeRoutes):
             return np.asarray(self.model.sf_tvc(x, self.schedule), dtype=float)
         return np.asarray(self.model.sf(x, self._Z(len(x))), dtype=float)
 
+    def _Hf_at(self, x: np.ndarray) -> np.ndarray:
+        """The fitted model's cumulative hazard there."""
+        if self.schedule is not None:
+            return np.asarray(self.model.Hf_tvc(x, self.schedule), dtype=float)
+        return np.asarray(self.model.Hf(x, self._Z(len(x))), dtype=float)
+
     # -- Node reliability interface ---------------------------------------
 
     def sf(self, x: ArrayLike) -> np.ndarray:
@@ -329,8 +335,7 @@ class RegressionNode(LifeRoutes):
         scalar = np.ndim(x) == 0
         x = np.atleast_1d(np.asarray(x, dtype=float))
         if self.schedule is not None:
-            H = np.asarray(self.model.Hf_tvc(x, self.schedule), dtype=float)
-            out = -np.expm1(-H)
+            out = -np.expm1(-self._Hf_at(x))
         else:
             out = np.asarray(self.model.ff(x, self._Z(len(x))), dtype=float)
         return out[0] if scalar else out
@@ -408,7 +413,7 @@ class RegressionNode(LifeRoutes):
         """Mean time to failure at the stored covariates / along the schedule.
 
         For a non-negative lifetime ``E[T] = integral of R(t)``, integrated
-        to a relative accuracy of 1e-10 on pieces split at the model's
+        on pieces split at the model's
         quantiles (fixed covariates) or the schedule's change points, as
         an RBD's MTTF is: ``inf`` if some lifetimes never end.
 

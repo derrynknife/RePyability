@@ -64,14 +64,9 @@ from typing import Callable, List, NamedTuple, Tuple
 
 import numpy as np
 
-from repyability.rbd._common import (
-    _cdf_from,
-    _cdf_values,
-    _constant_rate,
-    _sf_values,
-)
+from repyability.rbd._common import _cdf_values, _constant_rate, _sf_values
 from repyability.rbd._mean_lifetime import model_breaks
-from repyability.rbd._model_utils import never_fails
+from repyability.rbd._model_utils import from_age, never_fails
 from repyability.rbd._phase_type import Unaffordable
 from repyability.rbd._point_availability import knots
 
@@ -122,20 +117,27 @@ def at_rate(rate: float) -> Time:
 
 def time_of(model, age: float = 0.0) -> Time:
     """The time of a ``model``, or what is left of it at an ``age``."""
-    rate = _constant_rate(model) or 0.0
-    reached = 1.0
-    if age > 0.0:
-        reached = float(_sf_values(model.sf, np.array([age]))[0])
     ends = np.asarray(knots(model), dtype=float) - age
     ends = ends[ends > 0.0]
-    never = min(never_fails(model) / reached, 1.0)
     breaks = np.asarray(model_breaks(model), dtype=float) - age
+    over, left = partial(_cdf_values, model), partial(_sf_values, model.sf)
+    never = never_fails(model)
+    if age > 0.0:
+        works = left(np.array([age]))[0]
+        never = min(never / works, 1.0) if works > 0.0 else 0.0
+
+        def over(x):
+            return from_age(model, age, age + x)[1]
+
+        def left(x):
+            return from_age(model, age, age + x)[0]
+
     return Time(
-        _cdf_from(model, age) if age > 0.0 else partial(_cdf_values, model),
-        lambda x: _sf_values(model.sf, age + x) / reached,
+        over,
+        left,
         breaks[(breaks > 0.0) & np.isfinite(breaks)],
         never,
-        rate,
+        _constant_rate(model) or 0.0,
         float(np.median(ends)) if ends.size else math.inf,
     )
 

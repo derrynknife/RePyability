@@ -20,7 +20,7 @@ import numpy as np
 import surpyval as surv
 from scipy import signal, special
 
-from repyability.tests.accuracy.standard import RANGE
+from repyability.tests.accuracy.standard import RANGE, within
 
 GAUSS = np.polynomial.legendre.leggauss(20)
 
@@ -106,6 +106,23 @@ class Life:
                 "gamma": lambda x, k, r: special.gammaincc(k, r * x),
             },
         )
+
+    def log_lasts(self, t) -> np.ndarray:
+        """The logarithm of ``lasts``: still a number at an age that is too
+        great for that (but a gamma's, some 700 stages on)."""
+        x = np.maximum(np.asarray(t, float) - self.offset, 0.0)
+        logs: Dict[str, Callable] = {
+            "weibull": lambda x, a, b: -((x / a) ** b),
+            "lognormal": lambda x, m, s: special.log_ndtr((m - np.log(x)) / s),
+            "gamma": lambda x, k, r: np.log(special.gammaincc(k, r * x)),
+        }
+        with np.errstate(divide="ignore"):
+            each = [
+                np.log(self.later * share) + logs[kind](x, a, b)
+                for share, kind, a, b in self.modes
+            ]
+            each.append(np.full(x.shape, np.log(self.never)))
+        return special.logsumexp(each, axis=0)
 
     def density(self, t) -> np.ndarray:
         """The rate at which new units fail at age ``t``, above 0."""
@@ -217,6 +234,10 @@ def of_spread(kind: str, mean: float, spread: float) -> tuple:
     return mean / math.gamma(1 + 1 / shape), shape
 
 
+#: The share dead on arrival and that which never fails, as ``RANGE`` says.
+ENDS = {"dead": "share dead on arrival", "never": "share that never fails"}
+
+
 def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
     """A life of the mean given, its kind and its spread drawn from the
     range; one in four of two modes, one in four with an offset, and with
@@ -247,7 +268,9 @@ def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
             for name in (("dead",), ("never",), ("dead", "never"))[
                 int(rng.integers(3))
             ]:
-                more[name] = float(rng.uniform(0.001, 0.5))
+                more[name] = within(rng, ENDS[name])
+            if sum(more.get(name, 0.0) for name in ENDS) > 0.99:
+                return a_life(rng, mean, wears, shares)
     drawn = Life(modes, **more)
     # Two modes may spread further than either, and an offset narrows it.
     low, high = RANGE["spread of a life"]
@@ -342,7 +365,7 @@ def drawn_again(problem: Callable) -> Callable:
         while True:
             try:
                 answers = list(problem(rng))
-            except ArithmeticError:
+            except (ArithmeticError, np.linalg.LinAlgError):
                 continue
             yield from answers
             return
@@ -548,6 +571,7 @@ def replacements(
     every=None,
     unit=None,
     due=None,
+    agree=1e-6,
 ) -> tuple:
     """The expected number of failures up to ``until`` of a part replaced
     in no time whenever it fails and at the age ``every``, and of those
@@ -555,7 +579,7 @@ def replacements(
     the one in now is ``age`` old and working, or put in now if that is 0,
     and replaced after ``due`` more where that is not when it is ``every``
     old. ``until``, ``every`` and ``due`` (or ``every - age``) are whole
-    numbers of ``unit``s. Good to about 1e-6.
+    numbers of ``unit``s. Good to about ``agree``.
 
     A share dead on arrival is replaced at once, by a unit that may be
     dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
@@ -572,7 +596,7 @@ def replacements(
         inside = (now * numbers)[:, 1:] + (now * numbers)[:, :-1]
         return now[-1] * numbers[:, -1] + rate * part.step / 2 * inside.sum(1)
 
-    failures, planned = halved(work, each)
+    failures, planned = halved(work, each, agree)
     more = (failures + planned + (not age)) * dead / (1 - dead)
     return float(failures + more), float(planned)
 

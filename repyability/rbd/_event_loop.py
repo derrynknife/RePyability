@@ -7,6 +7,7 @@ one simulation (``_replicate``) and a run of them (``_run``, holding
 loop (``_kernel``) must agree with this one to the last bit.
 """
 
+import bisect
 import heapq
 import math
 import pickle
@@ -21,6 +22,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -91,6 +93,7 @@ from repyability.rbd._measures import failed_by
 from repyability.rbd._model_utils import (
     always_works,
     distribution_name,
+    from_age,
     hazard_ratio,
     is_diagram_life,
     life_parameters,
@@ -119,6 +122,7 @@ from repyability.utils.checks import (
     is_whole,
     simulation_window,
 )
+from repyability.utils.vectors import WITHIN
 from repyability.utils.wrappers import SIMULATIONS
 
 if TYPE_CHECKING:
@@ -386,8 +390,9 @@ def _aged_life(model, age: float, u: float) -> float:
         fails, works = (
             float(np.ravel(f(age))[0]) for f in (model.ff, model.sf)
         )
-        gone = np.array([fails + (1.0 - u) * works])
-        return max(float(failed_by(model.sf, model.ff, gone)[0]) - age, 0.0)
+        gone, left = np.array([[fails + (1.0 - u) * works], [u * works]])
+        ends = failed_by(model.sf, model.ff, gone, left)
+        return max(float(ends[0]) - age, 0.0)
     from surpyval.recurrent import conditional_gaps
 
     ratio = hazard_ratio(model)
@@ -951,8 +956,9 @@ class _Shut:
     nodes' own processes still and renews each of its ``opportunistic``
     components (with its age) that is that old (see ``_outage_renewals``),
     and an end ``duration`` later (status True), which lets them go.
-    ``places`` gives each start's place in a simulation's
-    ``outage_jobs``, where its renewals are counted."""
+    ``starts`` are its windows' and ``first`` the place of the first of
+    them in a simulation's ``outage_jobs``, where its renewals are
+    counted (see ``place``)."""
 
     __slots__ = (
         "name",
@@ -961,7 +967,8 @@ class _Shut:
         "duration",
         "cost",
         "opportunistic",
-        "places",
+        "_starts",
+        "_first",
     )
 
     def __init__(
@@ -972,11 +979,19 @@ class _Shut:
         duration: float,
         cost: float,
         opportunistic: tuple = (),
-        places: Optional[dict] = None,
+        starts: Sequence[float] = (),
+        first: int = 0,
     ):
         self.name, self.nodes, self.paused = name, nodes, paused
         self.duration, self.cost = duration, cost
-        self.opportunistic, self.places = opportunistic, places or {}
+        self.opportunistic = opportunistic
+        self._starts, self._first = starts, first
+
+    def place(self, t: float) -> int:
+        """The place among the run's outages (``outage_starts``) of the
+        window that starts at ``t`` (or a rounding before it, put at another
+        event's time: see ``_events._EventQueue``)."""
+        return self._first + bisect.bisect_right(self._starts, t) - 1
 
 
 def outage_starts(rbd, t_simulation: float) -> List[Tuple[Hashable, float]]:
@@ -1025,13 +1040,18 @@ def _shut_events(rbd, t_simulation: float, forced: set) -> list:
         if not shut.duration > 0.0:
             nodes = paused = ()
         starts = [float(start) for start in shut.starts(t_simulation)]
-        places = {}
-        if rbd._outage_rules.get(shut.name):
-            places = {start: first + k for k, start in enumerate(starts)}
-            first += len(starts)
         source = _Shut(
-            shut.name, nodes, paused, shut.duration, shut.cost, rules, places
+            shut.name,
+            nodes,
+            paused,
+            shut.duration,
+            shut.cost,
+            rules,
+            starts,
+            first,
         )
+        if rbd._outage_rules.get(shut.name):
+            first += len(starts)
         for start in starts:
             # A planned stop (see _EventQueue's order at one instant).
             out.append(Event(start, source, False, True))
@@ -1237,28 +1257,6 @@ def _validate_priority(node, priority) -> float:
             f"Component {node!r}: priority must be finite, got {priority!r}."
         )
     return float(priority)
-
-
-def _failures_between(model, ages: np.ndarray) -> np.ndarray:
-    """The probability that a unit of ``model`` that has survived to each
-    of ``ages`` but the last fails before the next, ``1 - sf(next) /
-    sf(age)``: from its cumulative hazard where the model gives one, which
-    keeps a small probability precise."""
-    ages = np.asarray(ages, dtype=float)
-    out = np.full(len(ages) - 1, np.nan)
-    Hf = getattr(model, "Hf", None)
-    if Hf is not None:
-        with np.errstate(all="ignore"):
-            hazard = np.asarray(Hf(ages), dtype=float)
-            out = -np.expm1(-np.maximum(np.diff(hazard), 0.0))
-    missing = np.flatnonzero(np.isnan(out))
-    if missing.size:
-        with np.errstate(all="ignore"):
-            survival = np.asarray(model.sf(ages), dtype=float)
-            now, later = survival[missing], survival[missing + 1]
-            fails = np.where(now > 0.0, 1.0 - later / now, 1.0)
-        out[missing] = np.clip(np.nan_to_num(fails, nan=1.0), 0.0, 1.0)
-    return out
 
 
 def _on_duty(components: dict) -> Tuple[dict, dict, dict]:
@@ -2460,7 +2458,7 @@ def _due(rbd, node, schedule, t: float) -> float:
     if moved and node in moved:
         dues = moved.pop(node) if schedule.policy == "age" else moved[node]
         for due in dues:
-            if t < due:
+            if t * WITHIN < due:
                 return due
     phase = (
         rbd._run_state._phases.get(node) if rbd._run_state._phases else None
@@ -2492,15 +2490,12 @@ def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
         # In operating time on a plan that changes: the phase is too.
         plain = inspection._replace(clock=None)
         at = float(clock.operating(t))
-        found = plain.finds(at + phase) - phase
-        if found < at or found < 0.0:
-            found += inspection.interval
+        found = max(plain.finds(at + phase) - phase, at)
         when = clock.inverse(found)
-        return when if when >= t else clock.inverse(found + plain.interval)
-    found = inspection.finds(t + phase)
-    if found - phase < t or found - phase < 0.0:
-        found = inspection.due(found)
-    return found - phase
+        if when * WITHIN >= t:
+            return max(when, t)
+        return clock.inverse(found + plain.interval)
+    return max(inspection.finds(t + phase) - phase, t)
 
 
 def _follow_up(rbd, event: Event, source) -> Event:
@@ -2522,6 +2517,9 @@ def _follow_up(rbd, event: Event, source) -> Event:
     _clock(source, event.time)
     t, status = source.next_event()
     if isinstance(rbd.components[node], RepairableRBD):
+        # (Another's event may have put this one's a rounding later, past
+        # what is left of its own instant: see _EventQueue.)
+        t = max(t, event.time)
         return Event(t, node, status, _planned(source, status))
     return Event(event.time + t, node, status)
 
@@ -2772,7 +2770,7 @@ def _renewal(
         # A task that takes time is a crew's: due off shift, it is put off
         # to the start of the next, the unit working on until then.
         due = crews.on_from(due)
-    if t + life <= due:
+    if t + life <= due * WITHIN:
         event = Event(t + life, node, False)
     else:
         # Maintenance that takes time is a planned outage; in zero time
@@ -2931,7 +2929,7 @@ def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
             # Counted in operating time on a plan that changes.
             else schedule.clock.operated_between(renewed, t)
         )
-        if age < schedule.opportunity:
+        if not _old_enough(age, schedule.opportunity):
             continue
         pending = rbd._run_state._pending_event.get(member)
         if pending is not None and pending.time <= t:
@@ -2966,7 +2964,7 @@ def _outage_renewals(rbd, rules: tuple, t: float) -> List[Event]:
             member not in run._renewed_at
             or member in run._renewing
             or not run.component_status[member]
-            or t - run._renewed_at[member] < age
+            or not _old_enough(t - run._renewed_at[member], age)
         ):
             continue
         pending = run._pending_event.get(member)
@@ -3028,7 +3026,7 @@ def _replaced_at(
     else:
         ages = plan.operating(times) - plan.operating(renewed)
         life = plan.model
-    likely = _failures_between(life, ages)
+    _, likely = from_age(life, ages[:-1], ages[1:])
     above = np.flatnonzero(likely > schedule.threshold)
     return dues[above[0]] if above.size else math.inf
 
@@ -3102,7 +3100,7 @@ def _condition_next(
     the unit's failure is drawn afresh from the level found."""
     failure, replaced = rbd._run_state._in_service[node]
     due = _due(rbd, node, schedule, t)
-    if failure <= due:
+    if failure <= due * WITHIN:
         return Event(failure, node, False)
     if schedule.level is not None:
         process = rbd.components[node].reliability
@@ -3247,7 +3245,7 @@ def _inspected_next(
         # Replaced, in no time, by a unit of the new life.
         rbd._run_state._pending_failure[node] = None
         return Event(swap, node, True, True)
-    if failure <= due:  # type: ignore[operator]
+    if failure <= due * WITHIN:  # type: ignore[operator]
         return Event(failure, node, False)  # type: ignore[arg-type]
     return Event(due, node, inspection.duration is None, inspection=True)
 
@@ -3270,7 +3268,10 @@ def next_event(rbd, method, sources: Optional[dict]):
     # Use a while loop to find the next time/event at which the system
     # status changes.
     while new_system_state == rbd._run_state.system_state:
-        if rbd._run_state._event_queue.qsize() == 0:
+        queue = rbd._run_state._event_queue
+        event: Any = queue.get() if queue.qsize() else None
+        # (What falls at the end of the window is outside it.)
+        if event is None or event.time >= rbd._run_state.t_simulation / WITHIN:
             if sound is not None:
                 sound.catch_up(
                     math.inf, rbd._run_state.component_status, new_system_state
@@ -3279,7 +3280,6 @@ def next_event(rbd, method, sources: Optional[dict]):
             rbd._run_state.last_change_planned = False
             return rbd._run_state.t_simulation, rbd._run_state.system_state
 
-        event = rbd._run_state._event_queue.get()
         if sound is not None and sound.side:
             sound.catch_up(
                 event.time, rbd._run_state.component_status, new_system_state
@@ -3803,8 +3803,8 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     node_up, both_up, both_down = [0.0] * n, [0.0] * n, [0.0] * n
 
     # The queue's heap, worked directly (see _EventQueue).
-    heap = rbd._run_state._event_queue._heap
-    entry = rbd._run_state._event_queue.entry
+    queue = rbd._run_state._event_queue
+    heap, entry = queue._heap, queue.entry
     push, pop = heapq.heappush, heapq.heappop
 
     # When each group last stopped: the work started at one instant is
@@ -3846,10 +3846,18 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             by_category[6] += setup
         return setup
 
-    # No event at or after the end of the window is queued, so the
-    # simulation runs until the queue is empty.
+    # No event after the end of the window is queued, so the simulation
+    # runs until the queue is empty, or comes to the end itself. The events
+    # are taken as the queue's get takes them.
+    instant, end = -1.0, t_simulation / WITHIN
     while heap:
-        event = pop(heap)[2]
+        due, rank, event = pop(heap)
+        if due != instant:
+            if heap and heap[0][0] <= due * WITHIN:
+                due, _, event = queue.at_one_time((due, rank, event))
+            if due >= end:
+                break
+            instant = due
         if sound is not None and sound.side:
             # Nested RBDs' failures up to now (see _unplanned).
             sound.catch_up(event.time, status, up)
@@ -3925,7 +3933,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 if node.opportunistic:
                     renewals = _outage_renewals(rbd, node.opportunistic, t)
                     assert outage_jobs is not None  # it has rules
-                    outage_jobs[node.places[t]] += len(renewals)
+                    outage_jobs[node.place(t)] += len(renewals)
                     for renewal in renewals:
                         push(heap, entry(renewal))
             if changed is not None and works(view) != up:

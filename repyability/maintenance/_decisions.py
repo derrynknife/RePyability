@@ -98,20 +98,6 @@ _SHARES = np.concatenate(
 )
 
 
-def _number(value, name: str, low: float = 0.0, strict: bool = False) -> float:
-    ok = (
-        checks.is_number(value)
-        and math.isfinite(float(value))
-        and (float(value) > low if strict else float(value) >= low)
-    )
-    if not ok:
-        bound = "more than" if strict else "at least"
-        raise ValueError(
-            f"{name} must be a number, {bound} {low:g}; got {value!r}."
-        )
-    return float(value)
-
-
 def _survival_at(model, times) -> np.ndarray:
     times = np.asarray(times, dtype=float)
     return np.asarray(model.sf(times), dtype=float).reshape(times.shape)
@@ -400,7 +386,7 @@ def scheduled_replacement(
         basis = "cost"
     else:
         basis = "given"
-    interval = _number(interval, "interval", strict=True)
+    interval = checks.finite(interval, "interval", strict=True)
     survival = float(_survival_at(part.reliability, interval))
     cycle = _life_integral(part, interval)
     failures = _failed_by(part.reliability, interval)
@@ -453,7 +439,7 @@ def _age_for_probability(part, probability) -> float:
     within ``p``, the last number with ``F(T) <= p`` (``last_within``)."""
     from repyability.rbd._model_utils import never_fails
 
-    p = _number(probability, "target_failure_probability", strict=True)
+    p = checks.finite(probability, "target_failure_probability", strict=True)
     if p >= 1.0:
         raise ValueError(
             "target_failure_probability is a probability, less than 1; "
@@ -498,7 +484,7 @@ def _age_for_rate(part, rate) -> float:
     from repyability.rbd._mean_lifetime import _integrate
     from repyability.rbd._model_utils import model_mean
 
-    r = _number(rate, "target_failure_rate", strict=True)
+    r = checks.finite(rate, "target_failure_rate", strict=True)
     model = part.reliability
     mean = model_mean(model)
     if not (math.isfinite(mean) and r * mean < 1.0):
@@ -873,11 +859,13 @@ def _check_protective(part) -> None:
 
 
 def _prices(test_cost, repair_cost, consequence_cost, demand_rate):
-    test = _number(test_cost, "test_cost")
-    repair = _number(repair_cost, "repair_cost")
-    consequence = _number(consequence_cost, "consequence_cost")
+    test = checks.finite(test_cost, "test_cost")
+    repair = checks.finite(repair_cost, "repair_cost")
+    consequence = checks.finite(consequence_cost, "consequence_cost")
     demand = (
-        None if demand_rate is None else _number(demand_rate, "demand_rate")
+        None
+        if demand_rate is None
+        else checks.finite(demand_rate, "demand_rate")
     )
     if consequence > 0.0 and demand is None:
         raise ValueError(
@@ -899,7 +887,7 @@ def _coverage(share) -> float:
 def _how_tested(
     part, test_duration, renewed_at_test, coverage, demands_reveal, demand
 ) -> _Tests:
-    duration = _number(test_duration, "test_duration")
+    duration = checks.finite(test_duration, "test_duration")
     for name, value in (
         ("renewed_at_test", renewed_at_test),
         ("demands_reveal", demands_reveal),
@@ -987,8 +975,8 @@ def failure_finding(
     the device off line for a while (``test_duration``), and sees every
     failure, unless some are of a kind it misses (``coverage``) and wait
     for a demand to show them (``demands_reveal``). In the long run (see
-    the module's notes): exact, but numerical, to about one part in a
-    million, where demands show failures and the life is not exponential.
+    the module's notes): exact, but numerical where demands show failures
+    and the life is not exponential.
 
     Parameters
     ----------
@@ -1097,7 +1085,7 @@ def failure_finding(
     0.0246
     """
     _check_protective(protective)
-    tau = _number(test_interval, "test_interval", strict=True)
+    tau = checks.finite(test_interval, "test_interval", strict=True)
     prices = _prices(test_cost, repair_cost, consequence_cost, demand_rate)
     how = _how_tested(
         protective,
@@ -1591,7 +1579,7 @@ def optimal_failure_finding_interval(
                 "target_multiple_failure_rate, not both: each is the "
                 "other given the demand_rate."
             )
-        limit = _number(
+        limit = checks.finite(
             target_multiple_failure_rate,
             "target_multiple_failure_rate",
             strict=True,
@@ -1610,7 +1598,7 @@ def optimal_failure_finding_interval(
         target_unavailability = limit / demand
     target = None
     if target_unavailability is not None:
-        target = _number(
+        target = checks.finite(
             target_unavailability, "target_unavailability", strict=True
         )
         if target >= 1.0:
@@ -1710,7 +1698,7 @@ class OnCondition(_ResultMapping):
 def _warning_model(warning):
     """``(sf, mean)`` of the warning time: a number is a fixed warning."""
     if checks.is_number(warning):
-        x = _number(warning, "pf_interval", strict=True)
+        x = checks.finite(warning, "pf_interval", strict=True)
         return (lambda t: np.where(np.asarray(t) < x, 1.0, 0.0)), x, x
     if not hasattr(warning, "sf"):
         raise TypeError(
@@ -1874,19 +1862,19 @@ def _on_condition_inputs(
     found_cost,
     failure_cost,
 ):
-    p = _number(detection_probability, "detection_probability")
+    p = checks.finite(detection_probability, "detection_probability")
     if not 0.0 < p <= 1.0:
         raise ValueError(
             "detection_probability is a probability, more than 0 and at "
             f"most 1; got {detection_probability!r}."
         )
-    onset = _number(onset_rate, "onset_rate", strict=True)
+    onset = checks.finite(onset_rate, "onset_rate", strict=True)
     return (
         p,
         onset,
-        _number(inspection_cost, "inspection_cost"),
-        _number(found_cost, "found_cost"),
-        _number(failure_cost, "failure_cost"),
+        checks.finite(inspection_cost, "inspection_cost"),
+        checks.finite(found_cost, "found_cost"),
+        checks.finite(failure_cost, "failure_cost"),
     )
 
 
@@ -1956,7 +1944,9 @@ def on_condition(
     >>> on_condition(30.0, 60.0, onset_rate=1 / 400).detection_probability
     0.5
     """
-    tau = _number(inspection_interval, "inspection_interval", strict=True)
+    tau = checks.finite(
+        inspection_interval, "inspection_interval", strict=True
+    )
     inputs = _on_condition_inputs(
         detection_probability,
         onset_rate,
@@ -2124,7 +2114,9 @@ def _on_condition_for_target(
         0.0 if failure_cost is None else failure_cost,
     )
     p, onset = inputs[0], inputs[1]
-    limit = _number(target_failure_rate, "target_failure_rate", strict=True)
+    limit = checks.finite(
+        target_failure_rate, "target_failure_rate", strict=True
+    )
     if limit >= onset:
         raise ValueError(
             f"The failures come at most at the onset_rate ({onset:g}), "

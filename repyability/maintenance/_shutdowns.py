@@ -26,6 +26,7 @@ import numpy as np
 from repyability.maintenance._calendar import ANYTIME, _common_multiple
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.deprecation import REMOVED_IN_0_24, refuses_from
 
 #: Hours in a plain period's units: a month is a twelfth of a year of
 #: 365.25 days. A plain period (``every="30 days"``) is a fixed length of
@@ -92,8 +93,8 @@ FAILURE_TIMINGS = ("half_step", "exact")
 class SlowSolverWarning(UserWarning):
     """A policy worked out by quadrature (``failure_timing="exact"``) will
     take a while: the warning says about how long, and that
-    ``failure_timing="half_step"``, whose ages cost the same to about
-    1e-6, takes far less."""
+    ``failure_timing="half_step"``, whose ages cost all but the
+    same, takes far less."""
 
 
 # ---------------------------------------------------------------- words
@@ -1188,6 +1189,8 @@ class _Kind:
         """The kind's gaps in words, for the averaged route's statement."""
         layout = self.layout
         shut = self.shut
+        if shut.by_use and layout.now is None:
+            return f"{shut.name}: {shut.every.describe()}"
         if shut.by_use:
             stamps = [layout.origin] + layout.use_moments(
                 shut, layout.span_end()
@@ -1374,30 +1377,37 @@ class _Layout:
                         f"The {shut.name} has a calendar limit "
                         f"({shut.also_every}): give now= too."
                     )
-            elif (
-                part is not None
-                and not isinstance(shut.every, float)
-                and shut.every is not None
-                and self.unit_hours_or_none() is None
-                and plan is None
-            ):
-                if self.unit is None:
-                    raise ValueError(
-                        f"The {shut.name} is every {shut.every}, and the "
-                        "part's life names no unit: give unit= (the unit it "
-                        "was fitted in, such as 'days' or 'hours')."
-                    )
-                raise ValueError(
-                    f"The {shut.name} is every {shut.every}, but the part's "
-                    f"life is in {self.unit_words()}: give plan= to turn "
-                    "calendar time into its clock."
-                )
+            elif shut.every is not None and not isinstance(shut.every, float):
+                self.require_calendar(f"The {shut.name} is every {shut.every}")
             if isinstance(shut.every, float) and self.now is not None:
                 raise ValueError(
                     f"The {shut.name} is every {_number(shut.every)} of the "
                     "part's units, which has no dates: give every as text "
                     "('30 days') to use it with now=."
                 )
+        if self.now is not None and self.unplaced():
+            refuses_from(
+                (
+                    "The part's life names no unit"
+                    if self.unit is None
+                    else f"The part's life is in {self.unit}, which no plan "
+                    "turns into dates"
+                )
+                + ", so its times are taken as hours.",
+                "give unit= (the unit it was fitted in, such as 'days' or "
+                "'hours'), or a model that carries it (surpyval's unit=)"
+                + (
+                    "."
+                    if self.unit is None
+                    else "; or plan=, how the equipment runs."
+                ),
+                REMOVED_IN_0_24,
+            )
+        if part is not None and plan is not None and self.unit is None:
+            self.notes.append(
+                "The part's life names no unit: its ages are taken as hours "
+                "of the plan's running (give unit= if they are not)."
+            )
         self._forecast_obj: Any = None
         self._forecast_end: Any = None
         self._first: Any = None
@@ -1440,6 +1450,33 @@ class _Layout:
                 f"drive (its meters are {', '.join(map(repr, meters))})."
             )
         return chosen, chosen, 1.0
+
+    def require_calendar(self, what: str) -> None:
+        """Refuse, for ``what`` is on the calendar, a part whose clock can't
+        be put on it (``unplaced``)."""
+        if not self.unplaced():
+            return
+        if self.unit is None:
+            raise ValueError(
+                f"{what}, and the part's life names no unit: give unit= (the "
+                "unit it was fitted in, such as 'days' or 'hours'), or a "
+                "model that carries it (surpyval's unit=)."
+            )
+        raise ValueError(
+            f"{what}, but the part's life is in {self.unit_words()}: give "
+            "plan= to turn calendar time into its clock."
+        )
+
+    def unplaced(self) -> bool:
+        """Whether the part's clock can't be put on the calendar: its life
+        names no unit, or one that is no time, and no plan drives it. (On a
+        plan, a life that names none is in the hours it runs, as ``notes``
+        says.)"""
+        return (
+            self.part is not None
+            and self.plan is None
+            and self.unit_hours_or_none() is None
+        )
 
     def unit_hours_or_none(self) -> Optional[float]:
         """Hours in one of the part's units, None for a meter or no unit."""
@@ -1692,6 +1729,11 @@ class _Layout:
         years = (end - self.origin).total_seconds() / 3600.0 / (24.0 * 365.25)
         return float(self.model_at([end])[0]) / years
 
+    def pace_on_dates(self) -> float:
+        """``pace``, a clock that has none taken as hours (which warns, and
+        0.24 refuses)."""
+        return self.pace() or 24.0 * 365.25
+
     def years_at(self, model_times: np.ndarray) -> np.ndarray:
         """Calendar years from now at which model time reaches each of
         ``model_times`` (for discounting)."""
@@ -1699,9 +1741,7 @@ class _Layout:
 
         model_times = np.asarray(model_times, float)
         if self.plan is None:
-            pace = self.pace()
-            assert pace is not None
-            return model_times / pace
+            return model_times / self.pace_on_dates()
         forecast = self._forecast(self.span_end())
         top = float(np.max(model_times)) if model_times.size else 0.0
         # model_at looks a day past what it is asked, so ask a day short
@@ -1894,7 +1934,7 @@ def _decide(
                     f"failure_timing='exact' is refused beyond "
                     f"{MAX_OPPORTUNITIES:,} shuts, and the horizon to {words} "
                     f"has {shuts:,}: use failure_timing='half_step' (the "
-                    "default), whose ages cost the same to about 1e-6."
+                    "default), whose ages cost all but the same."
                 )
             text = (
                 f"Lowest net present cost on the real dates to {words} at "
@@ -1904,7 +1944,7 @@ def _decide(
                 "(failure_timing='exact'). "
                 f"{_seconds_text(seconds).capitalize()}. "
                 "The default, failure_timing='half_step', finds ages that "
-                "cost the same to about 1e-6, faster."
+                "cost all but the same, faster."
             )
             solver = "quadrature"
         else:
@@ -2074,8 +2114,8 @@ def _decide(
             f"failure_timing='exact' is refused beyond {MAX_OPPORTUNITIES:,} "
             f"shuts a cycle, and this cycle ({repeat}) has {int(total):,}: "
             "use "
-            "failure_timing='half_step' (the default), whose ages cost the "
-            "same to about 1e-6."
+            "failure_timing='half_step' (the default), whose ages cost all "
+            "but the same."
         )
     how = how_words(failure_timing)
     lead = "Exact long-run average"
@@ -2199,6 +2239,8 @@ def _long_run_discount(layout: _Layout, discount, method) -> Optional[float]:
             "on the real dates to then, through the plan, and its "
             "equivalent annual cost; or leave discount= out."
         )
+    if layout.unit is None:
+        layout.require_calendar("discount= is a yearly rate")
     if layout.pace() is None:
         raise ValueError(
             f"The part's clock ({layout.unit}) has no pace in time, so a "

@@ -120,8 +120,8 @@ def test_turnarounds_before_sep_2028_and_annual_shuts_after(plant_policy):
     window, after = best.rule.text.split(" After 9 Sep 2028: ")
     assert window.startswith(
         "To 9 Sep 2028: replace at the turnaround on 3 Mar 2027 if older "
-        "than 1,533 hours; at the turnaround on 9 Sep 2028 if older than "
-        "794.4 hours;"
+        "than 1,534 hours; at the turnaround on 9 Sep 2028 if older than "
+        "796.6 hours;"
     )
     assert after.startswith("Replace at an annual shut if older than 1,949")
     assert [r[:2] for r in best.rule.dated] == [
@@ -249,11 +249,15 @@ def test_the_window_is_the_horizon_route_far_out_at_no_discount():
         # (The grid lays the shuts at its own steps.)
         assert abs(a[2] - b[2]) <= step
     assert by_quadrature.cost == pytest.approx(on_grid.cost, rel=1e-4)
-    # (The part of it to the last turnaround, which the rule does not make
-    # the least of, so it moves with thresholds that differ by part of a step.)
     assert by_quadrature.dated_cost == pytest.approx(
-        on_grid.dated_cost, rel=3e-5
+        on_grid.dated_cost, rel=1e-5
     )
+    # By value iteration over 120 years and more, on steps of a day and less:
+    # over 30 it is still 0.6% from settling.
+    for found in (by_quadrature, on_grid):
+        assert [a for _, _, a in found.rule.dated] == pytest.approx(
+            [28.398, 42.649], rel=3e-4
+        )
 
 
 def _keep_less_replace(policy, at, ages, per_day=8, years=20.0):
@@ -518,9 +522,13 @@ def test_the_guide_plant_example(plant_policy):
         "then the recurring shuts' long-run average after 9 Sep 2028."
     )
     assert [(d, k, round(a, 1)) for d, k, a in best.rule.dated] == [
-        ("2027-03-03", "turnaround", 1532.6),
-        ("2028-09-09", "turnaround", 794.4),
+        ("2027-03-03", "turnaround", 1533.8),
+        ("2028-09-09", "turnaround", 796.6),
     ]
+    # By value iteration over the real shuts on steps of 16, 8 and 4 hours.
+    assert [a for _, _, a in best.rule.dated] == pytest.approx(
+        [1533.832, 796.610], rel=1e-5
+    )
     assert [k for _, k, _ in best.schedule("2031-12-31")] == [
         "annual shut",
         "turnaround",

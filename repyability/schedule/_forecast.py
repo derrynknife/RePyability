@@ -26,6 +26,7 @@ method, and puts the dates back.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -35,6 +36,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.wrappers import outside_level
 
 from . import _discount
 from ._beyond import replaced_at_once
@@ -171,9 +173,7 @@ def _tolerance(value) -> float:
     return float(value)
 
 
-def _worth_error(
-    discount: float, seconds: float, error: float, on_the_way: float
-) -> float:
+def _worth_error(discount: float, seconds: float, error, on_the_way):
     """How far a present value can be out where the expected cost it
     discounts can be out by ``error`` in all, ``seconds`` from the start,
     and by ``on_the_way`` at any time before: it weighs what accrues by
@@ -181,6 +181,24 @@ def _worth_error(
     much of the first and the rest of the second."""
     left = float(_discount.factor(discount, seconds / _YEAR_SECONDS))
     return left * error + abs(1.0 - left) * on_the_way
+
+
+#: The most a present value may be out, as a share of itself, unsaid.
+ROUGH = 1e-3
+
+
+def warn_rough(
+    what: str, value: float, error: float, asked: float, where: str
+) -> None:
+    """Say so where ``value`` may be out by more than ``ROUGH`` of itself,
+    or than was ``asked``; ``where`` is the field that has its error."""
+    if error > max(ROUGH, asked) * abs(value):
+        share = f" ({error / abs(value):.2g} of itself)" if value else ""
+        warnings.warn(
+            f"{what}, {value:.6g}, may be out by {error:.3g}{share}: see "
+            f"{where}.",
+            stacklevel=outside_level(),
+        )
 
 
 def _accrued_npv(
@@ -227,18 +245,30 @@ def _accrued_npv(
         model = np.maximum(usage._since_start(meter, t) / scale, 0.0)
         return counted(model, usage._stood(meter, t))
 
-    def accrued(years: np.ndarray) -> np.ndarray:
-        """``C`` at ``years`` from the start, as one row. (The forecast's end
-        is among the times each time, so that what is worked out on a grid
-        up to the last of them is on one grid.)"""
+    edges = np.append(0.0, ends)
+
+    def accrued(years: np.ndarray, period: np.ndarray) -> np.ndarray:
+        """What has accrued by ``years`` from the start since the ``period``
+        each is in began, as one row: the sum of its own stretches' costs.
+        (Every period's edges are among the times each time, so that what is
+        worked out on a grid up to the last of them is on one grid.)"""
         knots, where = np.unique(
-            run(np.append(years, ends[-1])), return_inverse=True
+            run(np.append(edges, years)), return_inverse=True
         )
-        moving = knots > 0.0
-        cumulative = np.zeros(knots.size)
+        where = np.ravel(where)
+        begins, at = where[: edges.size], where[edges.size :]
+        cost, moving = np.zeros(knots.size), knots > 0.0
         if moving.any():
-            cumulative[moving] = np.cumsum(costs(knots[moving]))
-        return cumulative[np.ravel(where)[:-1]][None, :]
+            cost[moving] = costs(knots[moving])
+        out = np.zeros(at.size)
+        for k in np.unique(period):
+            its = period == k
+            # (What is due just as the forecast starts is the first's.)
+            first, last = begins[k] if k else -1, begins[k + 1]
+            since = np.append(0.0, np.cumsum(cost[first + 1 : last + 1]))
+            # (A time as good as an edge's may read past it on the meter.)
+            out[its] = since[np.clip(at[its], first, last) - first]
+        return out[None, :]
 
     knots, values = usage._map(meter)
     base = float(usage._at_s(meter, usage._start_s, left=True))
@@ -249,12 +279,9 @@ def _accrued_npv(
         return np.unique(at[np.isfinite(at)]) / _YEAR_SECONDS
 
     present, precision = _discounted_accrual(
-        accrued, ends, rate, tolerance, when(jumps), when(bends)
+        None, ends, rate, tolerance, when(jumps), when(bends), accrued
     )
-    # A period with nothing run, or run while none can fail, accrues nothing:
-    # exactly 0, not what its ends' values leave over in rounding.
-    moved = np.diff(accrued(ends)[0], prepend=0.0) != 0.0
-    by_period = np.where(moved, present[0], 0.0)
+    by_period = present[0]
     total = float(by_period.sum())
     precision += _worth_error(
         discount, float(seconds[-1]), cost_error, cost_error
@@ -1000,9 +1027,7 @@ def failures_by_period(
                 with_task = dated.expected(part, age, total_end)
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * np.diff(
-                        with_task.failures(model_ends), prepend=0.0
-                    )
+                    return part.cu * with_task.in_each(model_ends)
 
             elif timed is not None:
                 jumps = planned_times(timed, total_end)
@@ -1022,9 +1047,7 @@ def failures_by_period(
                 alone = Renewed(part, age, np.array([]))
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * np.diff(
-                        alone.failures(model_ends), prepend=0.0
-                    )
+                    return part.cu * alone.in_each(model_ends)
 
                 # The counts are linear between their grid's points: how
                 # far that can be from the true count is in the precision.
@@ -1068,6 +1091,13 @@ def failures_by_period(
         )
         total["expected_npv"] = npv
         total["npv_precision"] = npv_precision
+        warn_rough(
+            "The forecast's present value",
+            npv,
+            npv_precision,
+            npv_tolerance,
+            "npv_precision",
+        )
         notes.append(
             f"{_discount.words(given, usage.start, escalation)} The "
             "present values (expected_npv, npv) discount the expected "
@@ -1351,6 +1381,13 @@ def _for_ever(
     total["npv_beyond"] = beyond
     total["npv_for_ever"] = npv + beyond
     total["npv_precision_for_ever"] = precision + at_end * error
+    warn_rough(
+        "The present value for ever",
+        npv + beyond,
+        precision + at_end * error,
+        0.0,
+        "npv_precision_for_ever",
+    )
     total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
     per_year = duty.pace * _YEAR_SECONDS
     notes.append(

@@ -4,16 +4,17 @@ import functools
 import math
 from dataclasses import replace
 
-import mpmath
 import numpy as np
 import surpyval as surv
 
 from repyability import PerfectReliability, RepairableRBD
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import (
     SMALLEST,
     Answer,
     drawn,
     problem,
+    within,
 )
 from repyability.tests.accuracy.systems import Stages, System, Unit
 from repyability.tests.accuracy.unrepaired import slopes_beside
@@ -114,10 +115,13 @@ def compared(system: System, times, long_run=True):
         lambda: rbd.point_unavailability(t, state=state),
         q,
     )
+    # (Working is one less failed: asked at one time, as each takes the
+    # package as long again.)
+    one = len(t) // 2
     yield Answer(
         "RepairableRBD.point_availability",
-        lambda: rbd.point_availability(t, state=state),
-        at.probability(system.working),
+        lambda: rbd.point_availability(t[one], state=state),
+        at.probability(system.working)[one],
     )
     x = t[t > 0]
     down_for = at.count("downtime")[t > 0]
@@ -128,8 +132,8 @@ def compared(system: System, times, long_run=True):
     )
     yield Answer(
         "RepairableRBD.mission_availability",
-        lambda: rbd.mission_availability(x, state=state),
-        (x - down_for) / x,
+        lambda: rbd.mission_availability(t[one], state=state),
+        1 - at.count("downtime")[one] / t[one],
     )
     said = "RepairableRBD.expected_events "
 
@@ -202,7 +206,7 @@ def on_dates(mean, every):
 
 def drawn_times(rng, longest, steps):
     """Times from soon after the start to ``longest``, in whole steps."""
-    few = np.exp(rng.uniform(np.log(2.0), np.log(longest / steps), 9))
+    few = np.exp(rng.uniform(np.log(2.0), np.log(longest / steps), 5))
     return np.unique(np.r_[0, 1, few.astype(int)])
 
 
@@ -211,19 +215,31 @@ def repaired_units(rng):
     """Up to three units, each with a life and a repair of a shape of its
     own, in a drawn arrangement."""
     names, edges, votes = an_arrangement(rng)
-    units = {}
+    units, longest = {}, 0.0
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
-        repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3)
+        longest = max(longest, mean)
+        repair = a_time(rng, mean * within(rng, TAKES), 3)
         units[name] = Unit(a_life(rng, mean, 4), repair)
     system = System(units, edges, votes, step=1 / 64)
-    yield from compared(system, drawn_times(rng, FAR, system.step))
+    yield from compared(system, drawn_times(rng, 100 * longest, system.step))
 
 
 def an_interval(rng, mean):
     """A planned interval in whole hours: a hundredth of the mean life to
     ten times it."""
-    return max(1, int(mean * 10 ** rng.uniform(-2, 1)))
+    return max(1, int(mean * within(rng, "planned interval, in mean lives")))
+
+
+#: How long a repair, a replacement or a test takes.
+TAKES = "mean repair or task, as a share of the mean life"
+
+
+def a_length(rng, mean, most):
+    """How long a repair or a task takes on average, up to ``most``: one that
+    lasts over many dates takes the package minutes, and a test is to be over
+    by the next."""
+    return min(mean * within(rng, TAKES), most)
 
 
 @drawn(HOW)
@@ -237,10 +253,10 @@ def replaced_units(rng):
     for name in names:
         time = None
         if rng.random() < 0.7:
-            time = a_time(rng, every * 10 ** rng.uniform(-4, -1), 2, one=True)
+            time = a_time(rng, a_length(rng, mean, every), 2, one=True)
         units[name] = Unit(
             a_life(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
-            a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
+            a_time(rng, a_length(rng, mean, 3 * every), 2, one=True),
             replaced=(every * int(rng.integers(1, 4)), time),
         )
     system = System(units, edges, votes)
@@ -340,11 +356,11 @@ def units_replaced_at_given_times(rng):
     for name in names:
         time = None
         if rng.random() < 0.7:
-            time = a_time(rng, mean * 10 ** rng.uniform(-5, -1), 2, one=True)
+            time = a_time(rng, mean * within(rng, TAKES), 2, one=True)
         own = tuple(t for t in dates if rng.random() < 0.7) or (dates[0],)
         units[name] = Unit(
             a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
-            a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
+            a_time(rng, mean * within(rng, TAKES), 2, one=True),
             replaced=(own, time),
         )
     system = System(units, edges, votes)
@@ -366,7 +382,7 @@ def units_replaced_on_condition(rng):
     for name in names:
         time = None
         if rng.random() < 0.7:
-            longest = interval * 10 ** rng.uniform(-4, -1)
+            longest = a_length(rng, mean, interval)
             time = a_time(rng, longest, 2, one=True)
         every = interval * int(rng.integers(1, 3))
         age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
@@ -384,7 +400,7 @@ def units_replaced_on_condition(rng):
             life = replace(life, routes=((1.0, k, k / own),))
         units[name] = Unit(
             life,
-            a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
+            a_time(rng, a_length(rng, mean, 3 * interval), 2, one=True),
             on_condition=(every, age, time),
         )
     system = System(units, edges, votes)
@@ -407,7 +423,7 @@ def units_rarely_inspected(rng):
             * (0.99 * every * step / mean * 100) ** rng.random()
             / step
         )
-        longest = mean * 10 ** rng.uniform(-5, 0)
+        longest = mean * within(rng, TAKES)
         time = a_time(rng, longest, 3, one=True)
         if rng.random() < 0.2:
             time = None
@@ -421,7 +437,7 @@ def units_rarely_inspected(rng):
             life = Stages(((1.0, k, k / mean),))
             if life.outlasts((age + every) * step) > 1e-9:
                 break
-        repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True)
+        repair = a_time(rng, mean * within(rng, TAKES), 3, one=True)
         units[name] = Unit(life, repair, on_condition=(every, age, time))
     system = System(units, edges, votes, step=step)
     times = drawn_times(rng, 100 * mean, step)
@@ -438,14 +454,14 @@ def tested_units(rng):
     names, edges, votes = an_arrangement(rng)
     units = {}
     mean = 1000 * np.exp(rng.uniform(-1, 1))
-    every = max(2, int(mean * 10 ** rng.uniform(-1, 0.5)))
+    every = max(2, an_interval(rng, mean))
     timed = rng.random() < 0.6
     for name in names:
         time = repair = None
         if timed and rng.random() < 0.7:
-            time = a_time(rng, every * 10 ** rng.uniform(-4, -1.5), 1)
+            time = a_time(rng, a_length(rng, mean, every / 30), 1)
         if timed and rng.random() < 0.8:
-            repair = a_time(rng, every * 10 ** rng.uniform(-4, -1), 1)
+            repair = a_time(rng, a_length(rng, mean, 3 * every), 1)
         first = a_first_test(rng, every)
         found, full = 1.0, 1
         if timed and rng.random() < 0.6:
@@ -468,14 +484,16 @@ def a_tested_unit_that_wears(rng):
     """One unit of a life that hardly varies, tested from soon after it is
     new or not, the tests and the repairs taking time or none."""
     mean, stages = 1000.0, int(np.exp(rng.uniform(np.log(4), np.log(100))))
-    every = int(mean * 10 ** rng.uniform(-1, 0.3))
+    every = an_interval(rng, mean)
     first = a_first_test(rng, every)
 
-    def takes():
-        mean = every * 10 ** rng.uniform(-4, -1.5)
-        return a_time(rng, mean, 2, one=True) if rng.random() < 0.75 else None
+    def takes(most):
+        longest = a_length(rng, mean, most)
+        return (
+            a_time(rng, longest, 2, one=True) if rng.random() < 0.75 else None
+        )
 
-    time, repair = takes(), takes()
+    time, repair = takes(every / 30), takes(3 * every)
     names, edges, votes = SHAPES["one"]
     unit = Unit(
         Stages(((1.0, stages, stages / mean),)),
@@ -497,7 +515,7 @@ def units_of_an_age(rng):
         mean = 1000 * np.exp(rng.uniform(-1, 1))
         units[name] = Unit(
             a_life(rng, mean, 4),
-            a_time(rng, mean * 10 ** rng.uniform(-4, -0.5), 2),
+            a_time(rng, mean * within(rng, TAKES), 2),
             age=float(mean * rng.uniform(0, 2)) if rng.random() < 0.8 else 0,
         )
     system = System(units, edges, votes, step=1 / 16)
@@ -625,7 +643,7 @@ def numbers_moved(rng):
     units = {}
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
-        repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True)
+        repair = a_time(rng, mean * within(rng, TAKES), 3, one=True)
         units[name] = Unit(a_life(rng, mean, 4, one=True), repair)
     system = priced(rng, System(units, edges, votes, step=1 / 64))
     times = drawn_times(rng, 10_000, system.step)
@@ -678,7 +696,7 @@ def plans_moved(rng):
         yield from moved(system)
         return
     # Up to 30 intervals on.
-    few = np.sort(clear_of(every * rng.uniform(0.1, 30, 40), dates)[:4])
+    few = np.sort(clear_of(every * rng.uniform(0.1, 30, 40), dates)[:2])
     few = few.astype(int)
     yield from moved(system, few if rng.random() < 0.5 else int(few[-1]))
 

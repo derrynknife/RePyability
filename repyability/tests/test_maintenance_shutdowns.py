@@ -746,3 +746,129 @@ def test_sampling_and_a_rule_by_quadrature():
     )
     # UC-13: every annual shut costs 25.48 over ten years.
     assert every_annual.cost_rate * 3640 == pytest.approx(25.48, abs=0.01)
+
+
+# ---------------------------------------------- a life that names no unit
+
+
+def dated_stops(any_day):
+    return Shutdowns(
+        [Shutdown("stop", dates=["2027-09-03", "2028-01-16"], replace_cost=1)],
+        any_day=any_day,
+    )
+
+
+UNPLACED = {
+    "on dates": (dated_stops(None), {}),
+    "on dates, by quadrature": (
+        dated_stops(None),
+        {"failure_timing": "exact"},
+    ),
+    "to a horizon": (
+        dated_stops(None),
+        {"horizon": "2029-02-11", "discount": 0.0},
+    ),
+    "to a horizon, by quadrature": (
+        dated_stops(None),
+        {
+            "horizon": "2029-02-11",
+            "discount": 0.1,
+            "failure_timing": "exact",
+        },
+    ),
+    "to a horizon, any day": (
+        dated_stops(4),
+        {"horizon": "2029-02-11", "discount": 0.0},
+    ),
+    "averaged": (
+        Shutdowns(
+            [
+                Shutdown(
+                    "stop", Recurrence.yearly(month=3, day=1), replace_cost=1
+                )
+            ]
+        ),
+        {"method": "averaged"},
+    ),
+    "no stops": (Shutdowns([], any_day=1), {}),
+}
+
+
+@pytest.mark.parametrize("kind", UNPLACED)
+def test_a_life_with_no_unit_is_in_hours_on_every_route_until_0_24(kind):
+    site, asked = UNPLACED[kind]
+    asked = {"now": NOW, **asked}
+    part = NonRepairable(
+        surv.Weibull.from_params([10_000.0, 2.5]),
+        planned_cost=1,
+        unplanned_cost=5,
+    )
+    rule = {name: 3000.0 for name in site.names} or {"any other day": 3000.0}
+    for ask in (
+        lambda **more: optimal_calendar_policy(part, site, **asked, **more),
+        lambda **more: calendar_policy_cost(part, site, rule, **asked, **more),
+        lambda **more: optimal_next_replacement(
+            part, 9.0, site=site, now=NOW, **more
+        ),
+    ):
+        given = ask(unit="hours")
+        for unit, match in (
+            (None, "names no unit, so its times are taken as hours"),
+            ("km", "life is in km, which no plan turns into dates"),
+        ):
+            with pytest.warns(FutureWarning, match=match):
+                found = ask(unit=unit)
+            if hasattr(given, "best_option"):  # (the next replacement)
+                assert found.best_option.date == given.best_option.date
+                assert found.cost_rate == pytest.approx(given.cost_rate)
+            elif given.cost_rate is not None:
+                assert found.cost_rate == pytest.approx(given.cost_rate)
+            if "horizon" in asked and not hasattr(given, "best_option"):
+                assert found.cost == pytest.approx(given.cost)
+    # A label on the model says it.
+    labelled = NonRepairable(
+        surv.Weibull.from_params([10_000.0, 2.5], unit="hours"),
+        planned_cost=1,
+        unplanned_cost=5,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        found = optimal_calendar_policy(labelled, site, **asked)
+    given = optimal_calendar_policy(part, site, **asked, unit="hours")
+    assert found.cost == pytest.approx(given.cost, rel=1e-12)
+
+
+def test_a_period_in_words_needs_the_life_s_unit():
+    site = Shutdowns([Shutdown("stop", every="4 weeks", replace_cost=1)])
+    for now in ({}, {"now": NOW}):
+        with pytest.raises(ValueError, match="names no unit: give unit="):
+            optimal_calendar_policy(textbook(), site, **now)
+        with pytest.raises(ValueError, match="life is in km: give plan="):
+            optimal_calendar_policy(textbook(), site, unit="km", **now)
+
+
+def test_a_discount_a_year_needs_the_life_s_unit():
+    with pytest.raises(ValueError, match="discount= is a yearly rate"):
+        optimal_calendar_policy(
+            textbook(), Shutdowns([], any_day=1), discount=0.1
+        )
+
+
+def test_a_stop_by_use_is_averaged_with_no_dates():
+    # Every 500 km of the life's own meter: nothing needs a day to count
+    # from.
+    site = Shutdowns(
+        [Shutdown("stop", every=Usage(500, "km"), replace_cost=1.0)]
+    )
+    best = optimal_calendar_policy(textbook(), site, method="averaged")
+    assert "stop: every 500 km" in best.route_text
+
+
+def test_a_plan_s_hours_are_taken_where_the_life_names_no_unit():
+    weekdays = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    site = dated_stops(None)
+    asked = dict(plan=weekdays, now=NOW, horizon="2029-02-11", discount=0.0)
+    found = optimal_calendar_policy(textbook(), site, **asked)
+    given = optimal_calendar_policy(textbook(), site, **asked, unit="hours")
+    assert found.cost == given.cost and not given.notes
+    assert "taken as hours of the plan's running" in found.notes[0]

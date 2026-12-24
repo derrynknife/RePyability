@@ -28,6 +28,8 @@ from typing import (
 
 import numpy as np
 
+from repyability.utils.vectors import ROUNDED, WITHIN
+
 if TYPE_CHECKING:
     from repyability.rbd.dependencies import Ties
     from repyability.rbd.repairable_rbd import RepairableRBD
@@ -111,12 +113,20 @@ class _EventQueue:
     compiled engine's heap (``_kernel._push``, ``_pop``) orders by the same
     key.
 
+    **Times that only rounding tells apart are one instant**: three
+    intervals of 2,000 h and two of 3,000 h end together, though added up
+    in years they differ in their last digit. So as the first event of an
+    instant is come to, every event within ``ROUNDED`` of it is put at the
+    last of their times (``at_one_time``), and the order above holds among
+    them (``_kernel._at_one_time`` does the same). At the last, no event is
+    taken before its own time, so that what is due next is past it.
+
     ``rank`` is ``class << 32 | place`` (a node's place from ``1 << 31``),
     one integer, so that entries compare as a float and an integer rather
     than through the events.
     """
 
-    __slots__ = ("_heap", "_places", "_others")
+    __slots__ = ("_heap", "_places", "_others", "_instant")
 
     def __init__(self, nodes=()):
         self._heap: list = []
@@ -124,6 +134,8 @@ class _EventQueue:
         # The causes' and shutdowns' places, by identity (a cause is a
         # dataclass, which two causes could be equal as).
         self._others: Dict[int, int] = {}
+        # The instant whose events are being taken (see get).
+        self._instant = -1.0
 
     def rank(self, event: "Event", tie: Optional[int] = None) -> int:
         """``event``'s rank among events at its time: its class (``tie``
@@ -147,7 +159,32 @@ class _EventQueue:
         heapq.heappush(self._heap, self.entry(event, tie))
 
     def get(self) -> "Event":
-        return heapq.heappop(self._heap)[2]
+        entry = heapq.heappop(self._heap)
+        if entry[0] != self._instant:
+            if self._heap and self._heap[0][0] <= entry[0] * WITHIN:
+                entry = self.at_one_time(entry)
+            self._instant = entry[0]
+        return entry[2]
+
+    def at_one_time(self, first: tuple) -> tuple:
+        """``first``, just taken from the heap, and the entries within
+        ``ROUNDED`` of it put at one time, the last of theirs: the entry
+        that then comes first, taken from the heap."""
+        heap, push, pop = self._heap, heapq.heappush, heapq.heappop
+        within = first[0] * WITHIN
+        together = [first]
+        while heap and heap[0][0] <= within:
+            together.append(pop(heap))
+        time = together[-1][0]
+        if time == first[0]:
+            # At one time already, and so in order.
+            for entry in together[1:]:
+                push(heap, entry)
+            return first
+        for _, rank, event in together:
+            event.time = time
+            push(heap, (time, rank, event))
+        return pop(heap)
 
     def empty(self) -> bool:
         return not self._heap
@@ -322,6 +359,7 @@ class _StandbyGroup:
         "_since",
         "_version",
         "_events",
+        "_now",
         "_order",
         "_clock",
         "_ends",
@@ -361,6 +399,8 @@ class _StandbyGroup:
         self._since = [0.0] * arrangement.units
         self._version = [0] * arrangement.units
         self._events: list = []
+        # When its last event was taken: none is queued before it.
+        self._now = 0.0
         # When each unit's repair waiting for its spare ends, if a crew
         # takes it at once (see _repair).
         self._ends = [0.0] * arrangement.units
@@ -506,12 +546,29 @@ class _StandbyGroup:
         events, version = self._events, self._version
         while events and events[0][5] != version[events[0][4]]:
             heapq.heappop(events)
+        if len(events) > 1:
+            within = events[0][0] * WITHIN
+            if min(entry[0] for entry in events[1:3]) <= within:
+                self._at_one_time(within)
         if not events or events[0][0] >= self._end:
             self.entry = None
             return
-        self.entry = Event(events[0][0], self._node, self.up)
+        time = max(events[0][0], self._now)
+        self.entry = Event(time, self._node, self.up)
         # Ranked at its instant as its unit's event (see _EventQueue).
         self._rbd._run_state._event_queue.put(self.entry, events[0][1])
+
+    def _at_one_time(self, within: float) -> None:
+        """Put the units' events up to ``within`` at one time, the last of
+        theirs (as ``_EventQueue.at_one_time`` does the nodes')."""
+        events, version = self._events, self._version
+        together = []
+        while events and events[0][0] <= within:
+            entry = heapq.heappop(events)
+            if entry[5] == version[entry[4]]:
+                together.append(entry)
+        for entry in together:
+            heapq.heappush(events, (together[-1][0], *entry[1:]))
 
     def holds(self, event: "Event") -> bool:
         """Whether ``event``, from the RBD's queue, is the group's current
@@ -551,6 +608,7 @@ class _StandbyGroup:
         """Take the group's event at ``t`` (its ``entry``): whether it is up
         after it, and how many of its units failed (each is repaired)."""
         self.entry = None
+        self._now = t
         events, version = self._events, self._version
         while events[0][5] != version[events[0][4]]:
             heapq.heappop(events)
@@ -1444,7 +1502,7 @@ class _Preventive(NamedTuple):
             due = self.clock.next_due(self._due, renewed)
         else:
             due = self._due(renewed)
-        if self.upgrade_at is not None and renewed < self.upgrade_at:
+        if self.upgrade_at is not None and renewed * WITHIN < self.upgrade_at:
             return min(due, self.upgrade_at)
         return due
 
@@ -1461,7 +1519,9 @@ class _Preventive(NamedTuple):
         # Block, or inspections, and a shutdown's times: the next multiple of
         # the interval, from the offset, after ``renewed`` (as
         # ``_Inspection.due``; a unit renewed on the schedule is not renewed
-        # again there, so a date is one number however it is come to).
+        # again there, so a date is one number however it is come to; nor on
+        # a date that only rounding puts after it).
+        renewed *= WITHIN
         k = np.floor((renewed - self.offset) / self.interval) + 1.0
         due = float(self.offset + k * self.interval)
         if due > renewed:
@@ -1474,9 +1534,11 @@ class _Preventive(NamedTuple):
         at ``t``; else ``duration``."""
         if self.shuts is None:
             return self.duration
-        before = float(np.nextafter(t, -np.inf))
+        # The first start from the instant of t on: due looks past the
+        # instant it is given.
+        before = t * (1.0 - 3.0 * ROUNDED)
         for shut, model in self.shuts:
-            if shut.due(before) == t:
+            if shut.due(before) <= t * WITHIN:
                 return model
         return self.duration
 
@@ -1613,12 +1675,14 @@ class _Inspection(NamedTuple):
         return int(round(self.period / self.interval))
 
     def due(self, t: float) -> float:
-        """The first inspection after ``t``."""
+        """The first inspection after ``t`` (one that only rounding puts
+        after it is at it)."""
         if self.clock is not None:
             # In operating time, and back on the diagram's clock.
             return self.clock.next_due(self._replace(clock=None).due, t)
         if self.times is not None:
             return _next_time(self.times, t)
+        t *= WITHIN
         if not self.offset:
             k = np.floor(t / self.interval) + 1.0
             due = float(k * self.interval)
@@ -1631,7 +1695,7 @@ class _Inspection(NamedTuple):
 
     def finds(self, t: float) -> float:
         """The inspection that finds a failure at ``t``: the first at or
-        after it."""
+        after it (one that only rounding puts before it is at it)."""
         if self.clock is not None:
             # In operating time: the first test at or after the operating
             # time at t that falls at or after t itself (a test reached
@@ -1640,18 +1704,17 @@ class _Inspection(NamedTuple):
             plain = self._replace(clock=None)
             at = plain.finds(float(clock.operating(t)))
             found = clock.inverse(at)
-            return found if found >= t else clock.inverse(plain.due(at))
+            if found * WITHIN >= t:
+                return max(found, t)
+            return clock.inverse(plain.due(at))
         if self.times is not None:
             return _next_time(self.times, t, at=True)
-        if not self.offset:
-            k = np.ceil(t / self.interval)
-            due = float(k * self.interval)
-            return due if due >= t else float((k + 1.0) * self.interval)
-        k = np.ceil((t - self.offset) / self.interval)
+        first = t / WITHIN
+        k = np.ceil((first - self.offset) / self.interval)
         due = float(self.offset + k * self.interval)
-        if due >= t:
-            return due
-        return float(self.offset + (k + 1.0) * self.interval)
+        if not due >= first:
+            due = float(self.offset + (k + 1.0) * self.interval)
+        return max(due, t)
 
     def is_full(self, t: float) -> bool:
         """Whether the test at ``t`` (one of its tests) finds every
@@ -1671,9 +1734,12 @@ class _Inspection(NamedTuple):
 
 def _next_time(times: Tuple[float, ...], t: float, at: bool = False) -> float:
     """The first of the sorted ``times`` after ``t`` (with ``at``, at or
-    after it); ``inf`` if none is."""
-    find = bisect.bisect_left if at else bisect.bisect_right
-    k = find(times, t)
+    after it), one within ``ROUNDED`` of ``t`` being at it; ``inf`` if none
+    is."""
+    if at:
+        k = bisect.bisect_left(times, t / WITHIN)
+        return max(float(times[k]), t) if k < len(times) else math.inf
+    k = bisect.bisect_right(times, t * WITHIN)
     return float(times[k]) if k < len(times) else math.inf
 
 

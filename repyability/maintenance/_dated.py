@@ -318,7 +318,7 @@ def _settled(layout: _Layout, decision: _Decision):
     found: Any = None
     for _ in range(DOUBLINGS + 1):
         if decision.failure_timing == "exact":
-            shuts = _quadrature_solve(layout, end + extra, discount)
+            shuts = _quadrature_solve(layout, end + extra, discount, end)
             inside = _within(shuts.times, end)
             seen = (
                 tuple(np.asarray(shuts.kinds, object)[inside]),
@@ -332,34 +332,22 @@ def _settled(layout: _Layout, decision: _Decision):
             names = np.array(list(grid.names) + [None], object)
             seen = (tuple(names[kinds[:n]]), first[:n])
             found = ("grid", solved, extra)
-        if previous is not None and _agree(seen, previous, decision):
+        if previous is not None and _agree(seen, previous):
             break
         previous = seen
         extra *= 2.0
     return found
 
 
-def _agree(seen, previous, decision) -> bool:
+def _agree(seen, previous) -> bool:
     """Whether two runs give the window the same decisions: the same
-    kinds, and thresholds within a grid step and 0.1% (where the
-    threshold climbs steeply before a cheap shut, a value's last digits
-    move it several steps) or, by quadrature, within 1e-6."""
+    kinds, and thresholds within 1e-6."""
     kinds, limits = seen
     kinds_before, limits_before = previous
-    if kinds != kinds_before or limits.shape != limits_before.shape:
-        return False
-    if decision.failure_timing == "exact":
-        same = np.isclose(limits, limits_before, rtol=1e-6) | (
-            np.isinf(limits) & np.isinf(limits_before)
-        )
-        return bool(same.all())
-    never = (limits < 0) | (limits_before < 0)
-    return bool(
-        np.all((limits < 0) == (limits_before < 0))
-        and np.all(
-            np.abs(limits - limits_before)[~never]
-            <= 1 + 1e-3 * np.abs(limits)[~never]
-        )
+    return (
+        kinds == kinds_before
+        and limits.shape == limits_before.shape
+        and np.allclose(limits, limits_before, rtol=1e-6, atol=0.0)
     )
 
 

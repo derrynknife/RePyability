@@ -426,13 +426,16 @@ class Owned:
         )
         self.earns *= many > 0
         self.worth, plain = 0.0, kind == "mended" and self.state is None
+        self.varies = 0.0  # (what it is worth, from one run to another)
         salvage = None
         if rng.random() < 0.6:
             salvage = self.worth = an_amount(rng) * float(
                 rng.choice([1, -0.2])
             )
             if plain and not logged and rng.random() < 0.6:
-                salvage, self.worth = self.by_age(rng, an_amount(rng))
+                salvage, self.worth, self.varies = self.by_age(
+                    rng, an_amount(rng)
+                )
         task = {"replaced": BlockPolicy, "tested": Inspection}.get(kind)
         length = "instant" if off is None else off.model()
         self.plan = UnitPlan(
@@ -454,7 +457,7 @@ class Owned:
         """What a unit is worth at the end by its age, ``new`` at none: less
         by the same share each year, or by the same amount down to scrap, or
         all of it while it is under its guarantee and little after; and what
-        that comes to on average."""
+        that comes to on average, and its spread."""
         unit, share = self.unit, float(self.kept.running[0])
         end, cells = self.end, 2 * self.end
         while cells < 4096:
@@ -490,11 +493,13 @@ class Owned:
         put_in = chain.follow(range(cells + 1), length).count("put in")
         first = sum(c for state, c in start.items() if state[0] == "up")
 
-        def left(age):
-            return worth(age) * lasting(unit.life, age)
+        def averaged(n: int, power: int = 1) -> float:
+            """By ``n`` cells, each unit put in at the middle of one (of
+            its worth to a ``power``)."""
 
-        def averaged(n: int) -> float:
-            """By ``n`` cells, each unit put in at the middle of one."""
+            def left(age):
+                return worth(age) ** power * lasting(unit.life, age)
+
             middle = (np.arange(n) + 0.5) * end * self.step * share / n
             some = np.diff(put_in[:: cells // n])[::-1]
             return float(
@@ -502,7 +507,8 @@ class Owned:
             )
 
         fine, coarse = averaged(cells), averaged(cells // 2)
-        return worth, (4 * fine - coarse) / 3
+        spread = math.sqrt(max(averaged(cells, 2) - fine**2, 0.0))
+        return worth, (4 * fine - coarse) / 3, spread
 
     def options(self) -> dict:
         """What the package is asked with, but the periods."""
@@ -620,12 +626,13 @@ def a_plan_for_any_life(rng):
         escalation=growth or None,
     )
 
+    # (An amount is a difference of two of these.)
+    good = functools.partial(replacements, agree=3e-8)
+
     def by(end: int, fall: float) -> tuple:
         """The failures and planned replacements up to a time."""
         if kind == "at an age":
-            return replacements(
-                life, end * step, 0.0, fall, every * step, step
-            )
+            return good(life, end * step, 0.0, fall, every * step, step)
         whole, left = divmod(end, every) if every else (0, end)
         whole, left = (
             (whole, left)
@@ -639,9 +646,9 @@ def a_plan_for_any_life(rng):
         for k in range(whole):
             fails[0] += math.exp(-fall * k * every * step)
         fails[1] = math.exp(-fall * whole * (every or 0) * step)
-        each = [0.0, replacements(life, left * step, 0.0, fall)[0]]
+        each = [0.0, good(life, left * step, 0.0, fall)[0]]
         if whole:
-            each[0] = replacements(life, every * step, 0.0, fall)[0]
+            each[0] = good(life, every * step, 0.0, fall)[0]
         dates = np.arange(1, whole + 1) * (every or 0) * step
         return float(fails @ each), float(np.exp(-fall * dates).sum())
 
@@ -678,7 +685,7 @@ def a_plan_for_any_life(rng):
                 said + f"{category}, {name}",
                 functools.partial(column, category, name),
                 right,
-                # (Each is a difference of sums right to a millionth.)
+                # (Each is a difference of sums right to some 1e-8.)
                 size=np.maximum(right, 1e-4 * right.sum()),
             )
 
@@ -756,8 +763,12 @@ def what_a_unit_s_runs_are_worth(rng):
         """The standard error of a mean (one more of the dearest thing in
         one run may be a cost that no run met)."""
         spread = np.std(getattr(ask(), samples)) / math.sqrt(runs)
-        ours = np.std(own(discounted)[field]) / math.sqrt(runs)
-        return as_ours(spread, ours, dearest / runs)
+        ours = np.std(own(discounted)[field])
+        if field == "npv":
+            # (Our runs do not say how old the unit is at the end.)
+            fall = unit.rate * discounted * unit.end * unit.step
+            ours = np.hypot(ours, unit.varies * math.exp(-fall))
+        return as_ours(spread, ours / math.sqrt(runs), dearest / runs)
 
     said = "UnitPlan.npv_distribution "
     for discounted, before in ((True, ""), (False, "undiscounted_")):

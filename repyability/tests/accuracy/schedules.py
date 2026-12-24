@@ -1133,6 +1133,7 @@ def ranges_of_a_line(rng):
             unit="years",
             cost=True,
             discount=discount,
+            mc_samples=3000,  # (150 of them the worst in 20)
             seed=int(rng.integers(1000)),
         )
     )

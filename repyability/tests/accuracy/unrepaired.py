@@ -14,12 +14,12 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations, product
 from typing import Any, Callable, Dict, List, Set, Tuple
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import special
 from scipy.optimize import brentq
 
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import within
 
 #: The kinds of life drawn, each from its spread and mean.
@@ -333,8 +333,16 @@ class Aged:
         return np.where(near, close, lost) / here if here else np.ones(t.shape)
 
     def density(self, t):
-        here = self.life.lasts(self.age)
-        return self.life.density(self.age + t) / (here or math.inf)
+        if self._rare:
+            with mpmath.workdps(50):
+                alive = self.life.precisely(self.age) or mpmath.inf
+                falls = [
+                    mpmath.diff(self.life.precisely, self.age + float(s))
+                    for s in np.ravel(t)
+                ]
+                found = [-float(fall / alive) for fall in falls]
+            return np.reshape(found, np.shape(t))
+        return self.life.density(self.age + t) / self.life.lasts(self.age)
 
     @property
     def never(self) -> float:
@@ -749,7 +757,8 @@ def by_shared_cause(members, shares, p, q, how) -> Dict[frozenset, Any]:
         if shares[k - 1]
     ]
     if how == "rate":
-        whole = log_of(p, q)
+        # (Long after none is left, still a number: times a share of 0.)
+        whole = np.nan_to_num(log_of(p, q), nan=-1e300, neginf=-1e300)
         return together(
             (some, np.exp(share * whole), -np.expm1(share * whole))
             for some, share in sets

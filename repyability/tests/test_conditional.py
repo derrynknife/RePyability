@@ -11,7 +11,7 @@ import math
 
 import numpy as np
 import pytest
-from surpyval import Exponential, Weibull
+from surpyval import ExactEventTime, Exponential, Weibull
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.rbd import routes as r
@@ -161,6 +161,57 @@ def test_a_module_changing_with_an_exact_node(parallel):
     assert run.system_restorations / n == pytest.approx(
         restored / n - down_at_end
     )
+
+
+@pytest.mark.parametrize("hours", [1.0, 24.0, 168.0, 730.5, 8766.0])
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+@pytest.mark.parametrize("other", ["tested", "off line too"])
+def test_a_module_and_the_rest_at_one_time_in_any_unit(other, arranged, hours):
+    # The module goes off line for 24 h every 3,000 h; y is tested every
+    # 1,000 h (exponential, renewed in no time), or goes off line for 5 h
+    # every 1,500 h. In most units of time their dates that fall together
+    # are a rounding apart. Until 30,000 h, that last date outside, the
+    # module's 9 outages come before what y does at the same time.
+    hour = 1.0 / hours
+
+    def off(every, time):
+        return {
+            "interval": every * hour,
+            "policy": "block",
+            "duration": ExactEventTime.from_params([time * hour]),
+        }
+
+    never = W([1e12 * hour, 1.0])
+    x = imperfect(reliability=never, preventive=off(3000.0, 24.0))
+    if other == "tested":
+        y = {
+            "reliability": E([1e-4 / hour]),
+            "repairability": "instant",
+            "inspection": {"interval": 1000.0 * hour},
+        }
+    else:
+        y = {
+            "reliability": never,
+            "repairability": E([1.0 / hour]),
+            "preventive": off(1500.0, 5.0),
+        }
+    edges = [("s", "x"), ("x", "y"), ("y", "t")]
+    if arranged == "in parallel":
+        edges = [("s", "x"), ("x", "t"), ("s", "y"), ("y", "t")]
+    run = RepairableRBD(edges, {"x": x, "y": y}).availability(
+        30_000.0 * hour, mc_samples=2, seed=1, conditional=True
+    )
+    assert run.conditional.modules == ("x",)
+    failed = 1.0 - math.exp(-0.1)
+    down, up_before = 9 * failed, 9 * (1.0 - failed)
+    outages = {
+        ("in parallel", "tested"): down,
+        ("in series", "tested"): up_before,
+        ("in parallel", "off line too"): 9.0,
+        # y's outages between them too, at 1,500 h and so on.
+        ("in series", "off line too"): 19.0,
+    }[arranged, other]
+    assert run.system_planned_outages / 2 == pytest.approx(outages, rel=1e-6)
 
 
 def test_a_failure_comes_before_the_stop_it_opens():

@@ -21,6 +21,8 @@ from repyability import (
     failure_finding,
     failure_finding_window,
 )
+from repyability.maintenance import _finding_window
+from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._finding_window import _hidden
 
 
@@ -620,7 +622,7 @@ def test_refusals():
         failure_finding_window(valve, [2.0, 1.0], 3.0)
     with pytest.raises(ValueError, match="leave out the tests after it"):
         failure_finding_window(valve, [1.0, 4.0], 3.0)
-    with pytest.raises(ValueError, match="window must be a number"):
+    with pytest.raises(ValueError, match="window must be a finite number"):
         failure_finding_window(valve, [1.0], 0.0)
     with pytest.raises(ValueError, match="needs the demand_rate"):
         failure_finding_window(valve, [1.0], 3.0, consequence_cost=5.0)
@@ -635,3 +637,31 @@ def test_refusals():
     bounded = NonRepairable(surv.Uniform.from_params([0.0, 5.0]))
     with pytest.raises(ValueError, match="age of a working device"):
         failure_finding_window(bounded, [1.0], 3.0, age=6.0)
+
+
+@pytest.mark.parametrize("lasts", [1.0, 0.7])
+def test_what_was_put_in_many_lives_ago_is_counted_together(
+    lasts, monkeypatch
+):
+    # Over a hundred lives, a device put in long ago has failed, or never
+    # will: how it lasts is asked only for ages at which that is not so.
+    life = surv.Weibull.from_params([1.0, 2.0], lfp_p=lasts)
+    tests = np.arange(3.0, 100.0, 3.0)
+    asked = []
+    monkeypatch.setattr(
+        _finding_window,
+        "_survival_at",
+        lambda model, t: asked.append(np.size(t)) or _survival_at(model, t),
+    )
+
+    def hidden():
+        asked.clear()
+        found = _hidden(life, 0.0, tests, 100.0, 0.5, tolerance=1e-4)
+        return found.found, found.failed_time(tests), sum(asked)
+
+    *together, few = hidden()
+    monkeypatch.setattr(_finding_window, "_NOTHING", -1.0)
+    *each, every = hidden()
+    assert few < every / 4
+    for one, other in zip(together, each):
+        np.testing.assert_allclose(one, other, rtol=1e-13, atol=1e-14)

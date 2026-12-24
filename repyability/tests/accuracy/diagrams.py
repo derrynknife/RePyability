@@ -868,8 +868,10 @@ def common_causes(rng):
     yield Answer(SAID + "ff", lambda t=t: rbd.ff(t), fails)
     density = functools.partial(rising, system, weights)
     yield from densities(SAID + "df common cause", rbd, system, t, density)
-    # A ratio of smaller chances is not asked for.
+    # A ratio of smaller chances is not asked for, nor what follows from the
+    # failure of a member when none can have failed.
     some = (fails > 1e-12) & (np.min([*p.values()], axis=0) > 1e-9)
+    some &= first.fails(t) > 0
     if not some.any():
         return
     t, chance, works, fails = (
@@ -1333,7 +1335,7 @@ def a_loaded_pair(rng):
         both = life.lasts(shared * t) ** 2
         return area(after, [0, shared * t], ends=True) + [both, 0, 0]
 
-    t = life.mean / shared * 10 ** rng.uniform(-3, 1, 4)
+    t = life.mean / shared * 10 ** rng.uniform(-3, 2, 4)
     works, fails, density = np.array([chances(x) for x in t]).T
     first = area(lambda x: life.lasts(x) ** 2, pieces(life))
     # The second life to end: both, less the first.
@@ -1493,7 +1495,7 @@ def three_in_turn(rng):
             return chances(t, each / 2)
         return out + [first.lasts(t), 0]
 
-    t = drawn_times(rng, sum(life.mean for life in lives), 4, 1e-6, 10.0)
+    t = drawn_times(rng, sum(life.mean for life in lives), 4, 1e-6)
     works, fails = np.array([chances(x) for x in t]).T
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)
@@ -1554,7 +1556,7 @@ def two_running(rng):
             return chances(t, each / 2)
         return works, fails
 
-    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6, 4.0)
+    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6)
     works, fails = np.array([chances(x) for x in t]).T
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)

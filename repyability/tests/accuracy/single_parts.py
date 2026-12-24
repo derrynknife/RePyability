@@ -61,8 +61,12 @@ from repyability.tests.accuracy.standard import (
     Answer,
     drawn,
     problem,
+    within,
 )
 from repyability.tests.accuracy.systems import System, Unit
+
+#: How often a part is replaced, looked at or visited.
+EVERY = "planned interval, in mean lives"
 
 SUMS = "the textbook's integrals, summed by Gauss's rule (lives.integral)"
 
@@ -440,17 +444,24 @@ def failures_from_an_age(rng):
     limit = least_chance + (most - least_chance) * float(
         10 ** rng.uniform(-4, -0.01)
     )
-    yield Answer(
-        said + "target_failure_probability",
-        lambda: fails_within(
-            life,
-            part.failures(age=age, target_failure_probability=limit).window,
-            age,
-        ),
-        limit,
-    )
+
+    def reached() -> float:
+        """The chance over the window it gives: anywhere from there to the
+        next number after, where a life may start to fail steeply."""
+        given = part.failures(age=age, target_failure_probability=limit)
+        window, after = given.window, np.spacing(age + given.window)
+        low, high = (
+            fails_within(life, w, age) for w in (window, window + after)
+        )
+        return float(np.clip(limit, low, high))
+
+    if limit > 0:  # (Of an age that only those that never fail come to, 0.)
+        yield Answer(said + "target_failure_probability", reached, limit)
     at_once = 0.0 if age else life.dead / (1 - life.dead)
-    if number > at_once + 1e-8 and rng.random() < 0.5:
+    # (Sooner or later a unit that never fails is in, and costs no more.)
+    in_all = most / life.never if life.never else math.inf
+    some = at_once + 1e-8 < number < (1 - 1e-6) * in_all
+    if some and rng.random() < 0.5:
         yield Answer(
             said + "target_expected_cost",
             lambda: unplanned
@@ -1211,10 +1222,15 @@ def some_dead(rng, life: Life) -> Life:
     one mode: surpyval's mixtures have none)."""
     if len(life.modes) > 1 or rng.random() < 0.75:
         return life
-    return Life(life.modes, life.offset, few_digits(rng.uniform(0.01, 0.4)))
+    return Life(
+        life.modes,
+        life.offset,
+        few_digits(within(rng, "share dead on arrival")),
+    )
 
 
 @drawn("a chain over where in the shuts' cycle each part is put in")
+@drawn_again
 def at_shuts(rng):
     """Replacing a part at shuts, cheaply, or on any day: what a rule costs
     in the long run."""
@@ -1225,7 +1241,7 @@ def at_shuts(rng):
     )
     rate = a_rate(rng)
     # Everything falls on an eighth of the time between shuts.
-    step = life.mean * float(10 ** rng.uniform(-1.3, 0.3)) / 8
+    step = life.mean * within(rng, EVERY) / 8
     if life.offset:
         step = life.offset / max(1, round(life.offset / step))
     period = 8 * step
@@ -1272,6 +1288,7 @@ def at_shuts(rng):
 
 
 @drawn("a chain over where in the shuts' cycle each part is put in")
+@drawn_again
 def best_age_at_shuts(rng):
     """The age to replace a part from at a shut, where shuts are all there
     is, and what that costs."""
@@ -1279,7 +1296,7 @@ def best_age_at_shuts(rng):
     mean = 1000 * 10 ** rng.uniform(-1, 2)
     life = a_life(rng, mean, wears=True, shares=False)
     life = Life(((1.0, *life.modes[-1][1:]),), life.offset)
-    period = life.mean * float(10 ** rng.uniform(-1.3, 0.3))
+    period = life.mean * within(rng, EVERY)
     if life.offset:
         period = 8 * life.offset / max(1, round(8 * life.offset / period))
     unplanned = prices(rng)[1]
@@ -1299,16 +1316,20 @@ def best_age_at_shuts(rng):
     # Tried at the edges of the cells a period is cut in.
     n = 32
 
-    def cost(cells):
+    def cost(cells, finer=1):
         times = [(0.0, cells * period / n, price)]
-        return on_shuts(life, period, times, unplanned, rate, None, n)
+        return on_shuts(life, period, times, unplanned, rate, None, n * finer)
 
     last = max(2 * n, round(6 * life.mean / period * n))
     tried = np.unique(np.linspace(0, last, 40).astype(int))
     found = [cost(int(cells)) for cells in tried]
     i = int(np.argmin(found))
     near = np.linspace(tried[max(i - 1, 0)], tried[min(i + 1, 39)], 33)
-    found += [cost(int(cells)) for cells in np.unique(near.round())]
+    near = np.unique(near.round()).astype(int)
+    best = near[int(np.argmin([cost(int(cells)) for cells in near]))]
+    # The best few, each worked out until it has settled.
+    few = range(max(best - 1, 0), best + 2)
+    found = halved(lambda finer: [cost(int(c), finer) for c in few], 1, 1e-5)
     yield Answer(
         "NonRepairable.optimal_opportunity_policy "
         + ("eac" if rate else "cost_rate"),
@@ -1382,7 +1403,7 @@ def on_a_schedule(rng):
         saving_rate=max(ever, now),
     )
     chance = float(life.failed(interval))
-    if max(life.dead, 1e-9) < chance < 1 - 1e-9:
+    if max(life.dead, 1e-9) < chance < (1 - life.never) * (1 - 1e-9):
         yield Answer(
             said + " target_failure_probability",
             lambda: float(
@@ -1619,7 +1640,7 @@ def warned_of_failure(rng):
         warning = Life(((1.0, "weibull", 1e-12, 1.0),), warning.mean)
         interval = warning.offset
     finds = 1.0 if rng.random() < 0.3 else float(rng.uniform(0.5, 1.0))
-    every = warning.mean * float(10 ** rng.uniform(-1.5, 1))
+    every = warning.mean * within(rng, EVERY)
     onsets = float(10 ** rng.uniform(-3, 0)) / warning.mean
     harm = float(10 ** rng.uniform(0, 6))
     look, act = harm * 10 ** rng.uniform(-4, 0, 2)
@@ -1692,7 +1713,7 @@ def visits_in_layers(rng):
     parts = [a_life(rng, mean), a_life(rng, mean * 10 ** rng.uniform(0, 1.3))]
     costs = [prices(rng), prices(rng)]
     visit = costs[0][1] * float(10 ** rng.uniform(-4, 0))
-    interval = mean * float(10 ** rng.uniform(-1.3, 0.5))
+    interval = mean * within(rng, EVERY)
     ratio, most = int(rng.integers(1, 13)), int(rng.integers(1, 7))
     light, deep = (
         NonRepairable(life.model(), planned_cost=c, unplanned_cost=u)
@@ -2177,7 +2198,7 @@ def spares_standing_by(rng):
         float(rng.uniform(0.02, 1)) if kind in ("warm", "steady") else 0.0
     )
     chain = standing_by(lives, k, switches, starts, dormant)
-    steps = np.array([1, 10, 50, 100, 200, 500, 1000])
+    steps = np.array([1, 10, 50, 100, 200, 500, 1000, 10000])
     seen = chain.follow(steps, mean / 100)
     model = functools.cache(
         lambda: StandbyModel(
@@ -2209,7 +2230,7 @@ def one_spare(rng):
         for _ in range(int(rng.integers(2, 5)))
     ]
     first, second = lives[:2]
-    times = mean * 10 ** np.sort(rng.uniform(-2, 1.5, 6))
+    times = mean * 10 ** np.sort(rng.uniform(-2, 2, 6))
     over, left = zip(*(one_after_another(first, second, t) for t in times))
     pair = functools.cache(
         lambda: StandbyModel([first.model(), second.model()])

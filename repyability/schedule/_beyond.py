@@ -106,11 +106,11 @@ class Spent(NamedTuple):
     #: What the side without the task costs a year in the long run, where
     #: that is known.
     known: Optional[float] = None
-    #: How far the present values may be out, in all.
-    halved: float = 0.0
-    #: How far what the two cost between any two dates may be out,
+    #: How far each side's present values may be out, in all.
+    halved: np.ndarray = np.zeros(2)
+    #: How far what each side costs between any two dates may be out,
     #: undiscounted.
-    off: float = 0.0
+    off: np.ndarray = np.zeros(2)
 
 
 class Repeated(NamedTuple):
@@ -120,8 +120,8 @@ class Repeated(NamedTuple):
     #: With the task, without it: all of it for ever as a present value, or
     #: with no discount what it costs a year in the long run.
     costs: np.ndarray
-    #: How far the two may be out, in all.
-    error: float
+    #: How far each of the two may be out.
+    error: np.ndarray
     #: The last date the forecast was taken to.
     to: date
 
@@ -274,9 +274,9 @@ def _settling(
     rate: float,
     window: np.ndarray,
     dates: np.ndarray,
-) -> Tuple[np.ndarray, float, float]:
+) -> Tuple[np.ndarray, np.ndarray, float]:
     """What each side costs past the first of ``edges`` for ever (a year, at
-    no discount), how far the two may be out, and how far they are from
+    no discount), how far each may be out, and how far they are from
     settled, as a share of what a side costs in all.
 
     ``worth(other)`` is what they cost between ``edges`` (seconds), of a
@@ -293,10 +293,10 @@ def _settling(
     left = -float(years[-1]) if rate else 1.0
     coming = _Coming.of(since, dates / _YEAR, rate)
     spent = worth(False)
-    off = spent.off * factors
+    off = np.outer(spent.off, factors)
     by = np.cumsum(spent.costs, axis=1)
     a_year, apart, errors = np.array(
-        [_steady(b, years, off, coming) for b in by]
+        [_steady(b, years, o, coming) for b, o in zip(by, off)]
     ).T
     if spent.known is not None:
         apart[1] = abs(a_year[1] - spent.known)
@@ -316,15 +316,16 @@ def _settling(
     if share() <= SETTLED:
         other = np.cumsum(worth(True).costs, axis=1)
         for i, side in enumerate(other):
-            apart[i] += abs(_steady(side, years, off, coming)[0] - a_year[i])
+            again = _steady(side, years, off[i], coming)[0]
+            apart[i] += abs(again - a_year[i])
     settled = share()
     if not rate and spent.known is not None:
         apart[1] = 0.0
-    error = (float(apart.sum()) + float(errors.max())) * left
+    error = (apart + errors) * left
     if rate:
         # (What is left is taken from what is followed, and so are its errors.)
         followed = np.maximum(by[:, -1] - by[:, 0], 1e-300)
-        error += spent.halved * float(np.max(costs / followed)) + float(off[0])
+        error += spent.halved * costs / followed + off[:, 0]
     return costs, error, settled
 
 
@@ -350,6 +351,7 @@ def repeated(
     rate = _discount.continuous(discount) if discount else 0.0
     span = usage._end_s - usage._start_s
     found, share = None, math.inf
+    best: Optional[Repeated] = None
     while True:
         try:
             on = longer(usage, years)
@@ -375,14 +377,20 @@ def repeated(
                 break
             to = usage.start.date() + timedelta(seconds=float(done[-1]))
             found = Repeated(costs, error, to)
-            if share <= SETTLED:
-                return found
+            # (On a longer forecast the grids are coarser, for the work they
+            # may take: it may be settled better and known worse.)
+            if share <= CLOSE and (
+                best is None or error.sum() < best.error.sum()
+            ):
+                best = found
+            if share <= SETTLED and best is not None:
+                return best
         if cut:
             why = f"{most:,} dates are the most worked out"
             break
         years *= 2.0
-    if found is not None and share <= CLOSE:
-        return found
+    if best is not None:
+        return best
     raise NotImplementedError(
         _unsettled(task, discount, None if found is None else found.to, why)
     )
@@ -647,12 +655,12 @@ def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
     so nothing is taken as a difference (from new, the length is
     ``G(0)`` itself)."""
     from repyability.maintenance._options import REACH, _discounted_length
-    from repyability.non_repairable import _from
+    from repyability.non_repairable import _works_at
 
     reach = REACH / rate
     out = np.zeros(np.size(ages))
     for i, b in enumerate(np.ravel(ages)):
-        alive, _ = _from(part, float(b))
+        alive = _works_at(part, float(b))
         if alive > 0.0:
             out[i] = alive * _discounted_length(part, float(b), reach, rate)
     return out
@@ -666,11 +674,11 @@ def run_to_failure_beyond(
     unit of operating time, and how far it may be from the true one:
     ``(value, error)``. ``duty`` is when the running falls (evenly
     without it)."""
-    from repyability.non_repairable import _from
+    from repyability.non_repairable import _works_at
     from repyability.rbd._model_utils import failure_time_scale, model_mean
 
     cu = float(part.cu)
-    R_age, _ = _from(part, age)
+    R_age = _works_at(part, age)
 
     def summed(n: int) -> float:
         u = np.linspace(0.0, end, n + 1)

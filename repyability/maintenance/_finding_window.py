@@ -63,19 +63,21 @@ from typing import Callable, Literal, Optional, Tuple
 import numpy as np
 
 from repyability.rbd._common import _cdf_from, _cdf_values
+from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.roots import last_within
 from repyability.utils.vectors import dot
 
 from ._decisions import (
     _check_protective,
     _coverage,
-    _number,
     _prices,
     _survival_at,
 )
 from ._two_grids import (
+    PERIOD,
     STEPS,
     TOLERANCE,
     extrapolated,
@@ -88,7 +90,12 @@ MAX_TESTS = 2000
 #: The least steps after a test, or from when a device can first fail, to
 #: the next edge of the grid.
 _LEAST = 2
+#: How many nodes' survival values are worked out in one call.
+_ROWS = 64
 _TINY = float(np.finfo(float).tiny)
+#: What of a survival value is nothing beside the chances of being failed,
+#: which are the rounding of 1 out: well under it.
+_NOTHING = 1e-20
 
 
 @dataclass(frozen=True)
@@ -113,6 +120,7 @@ class _Pass:
 def _solve(
     first: Callable,
     survival: Callable,
+    settled: Tuple[float, float],
     dead: float,
     tests: np.ndarray,
     edges: np.ndarray,
@@ -122,10 +130,12 @@ def _solve(
 ) -> _Pass:
     """One grid's pass: ``counts`` steps between each two of ``edges``, the
     ``tests`` among them. ``first`` is the chance that the device in at the
-    start has failed by a time; ``survival`` a new one's of an age, and
-    ``dead`` that it is dead on arrival; ``reveal`` the rate at which a
-    failed device is shown and repaired (the demand rate, or 0), and
-    ``coverage`` the share of failures a test can see."""
+    start has failed by a time; ``survival`` a new one's of an age, which past
+    the first of ``settled`` is the second, whatever the age (those of its
+    units that never fail), and ``dead`` that it is dead on arrival;
+    ``reveal`` the rate at which a failed device is shown and repaired (the
+    demand rate, or 0), and ``coverage`` the share of failures a test can
+    see."""
     inside = tests[tests < edges[-1]]
     # Each piece starts at the node the last one ends at, but after a test,
     # which has a node of its own (as the start has).
@@ -152,10 +162,27 @@ def _solve(
     for i in range(nodes.size):
         m = int(stretch[i])
         value = float(alone[i])
+        row = i % _ROWS
+        if row == 0:
+            # The chance that a device put in at each test, and at each
+            # node, before these nodes survives to them.
+            at = nodes[i : i + _ROWS, None]
+            # Those put in so long ago that no more will fail are counted
+            # together.
+            tested = int(stretch[i : i + _ROWS][-1])
+            long_ago = nodes[i] - settled[0]
+            t, j = (np.searchsorted(x, long_ago) for x in (inside, nodes))
+            old = settled[1] * float(mass[:t].sum() + flow[:j].sum())
+            if tested:
+                of_tests = survival(np.maximum(at - inside[t:tested], 0.0))
+            if reveal > 0.0 and i + at.size > 1:
+                before = nodes[j : i + at.size - 1]
+                of_nodes = survival(np.maximum(at - before, 0.0))
+        value -= old
         if m > 0:
-            value -= dot(mass[:m], survival(nodes[i] - inside[:m]))
+            value -= dot(mass[t:m], of_tests[row, : m - t])
         if reveal > 0.0 and i > 0:
-            value -= dot(flow[:i], survival(nodes[i] - nodes[:i]))
+            value -= dot(flow[j:i], of_nodes[row, : i - j])
             # This node's own half step of the integral.
             value /= 1.0 + 0.5 * reveal * step[i] * (1.0 - dead)
         down[i] = min(max(value, 0.0), 1.0)
@@ -403,13 +430,17 @@ def _hidden(
     def survival(times) -> np.ndarray:
         return _survival_at(model, times)
 
-    if not survival(np.array([age]))[0] > 0.0:
+    if not reached(survival(np.array([age]))):
         raise ValueError(
             f"The device has no chance of reaching age={age:g}: give "
             "the age of a working device."
         )
     first = _cdf_from(model, age)
     dead = float(_cdf_values(model, np.zeros(1))[0])
+    never = float(survival(np.array([window]))[0])
+    settled = last_within(
+        lambda x: survival(np.array([x]))[0] - never > _NOTHING, 0.0, window
+    )
     edges, least = _edges(first, model, tests, window, marks)
     counts = np.ceil(np.diff(edges) / (window / STEPS)).astype(int)
 
@@ -420,13 +451,23 @@ def _hidden(
     def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), tests, fine, coarse)
         total = float(solved.failed_time(np.array([window]))[0])
-        return solved.time_error <= tolerance * total and (
-            solved.found_error <= tolerance * float(solved.found.sum())
+        return (
+            solved.time_error <= tolerance * total
+            and solved.found_error <= tolerance * float(solved.found.sum())
+            and solved.period_error <= max(tolerance, PERIOD) * total
         )
 
     fine, coarse = refined(
         lambda steps: _solve(
-            first, survival, dead, tests, edges, steps, reveal, coverage
+            first,
+            survival,
+            (settled, never),
+            dead,
+            tests,
+            edges,
+            steps,
+            reveal,
+            coverage,
         ),
         np.maximum(counts, least),
         close,
@@ -848,18 +889,18 @@ def failure_finding_window(
     (0.0432, 4151.0)
     """
     _check_protective(protective)
-    window = _number(window, "window", strict=True)
-    age = _number(age, "age")
+    window = checks.finite(window, "window", strict=True)
+    age = checks.finite(age, "age")
     test, repair, consequence, demand = _prices(
         test_cost, repair_cost, consequence_cost, demand_rate
     )
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     if not isinstance(demands_reveal, (bool, np.bool_)):
         raise ValueError(
             f"demands_reveal must be True or False; got {demands_reveal!r}."
         )
     coverage = _coverage(coverage)
-    duration = _number(test_duration, "test_duration")
+    duration = checks.finite(test_duration, "test_duration")
     if not (checks.is_number(tolerance) and 0.0 < float(tolerance) < 1.0):
         raise ValueError(
             "tolerance must be a share, more than 0 and less than 1 "

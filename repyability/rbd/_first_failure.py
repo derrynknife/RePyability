@@ -75,6 +75,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Hashable,
     List,
     NamedTuple,
     NoReturn,
@@ -95,6 +96,7 @@ from repyability.rbd import (
     _overrides,
     _phase_type,
     _requirements,
+    _shutdowns,
     _starts,
     _unplanned,
 )
@@ -117,6 +119,7 @@ from repyability.rbd._mean_lifetime import (
     mean_lifetime,
     model_knots,
 )
+from repyability.rbd._model_utils import never_fails
 from repyability.rbd._repair_delay import DelayedRepair
 from repyability.rbd.dependencies import (
     Cascade,
@@ -1797,17 +1800,113 @@ _BATCH = 16
 _END_RTOL = 1e-6
 
 
+#: The expected failures left to a unit, some of which never fail, that are
+#: next to none; and how far short of what is looked for the system's have to
+#: be then: a thousand times as many, as the others may fail while one of
+#: those units is down.
+_NONE_LEFT = 1e-6
+_WELL_SHORT = 1e-3
+
+
+def _some_never_fail(rbd) -> bool:
+    """Whether some units of a component never fail."""
+    lives = [getattr(c, "reliability", None) for c in rbd.components.values()]
+    return any(life is not None and never_fails(life) for life in lives)
+
+
+def mean_bound_may_refuse(rbd) -> str:
+    """When ``mean_time_to_first_failure_bound`` can still refuse, for its
+    route ("" where it cannot)."""
+    if not _some_never_fail(rbd) or _all_failures(rbd, None) is not None:
+        return ""
+    return (
+        "where the system's expected failures level off below 1, as some "
+        "units never fail: ask for the bounds at the times that matter, "
+        "with first_failure_bounds(t)."
+    )
+
+
+def _stops_failing(rbd) -> bool:
+    """Whether the system fails no more in the long run, as units that never
+    fail take the others' places in the end."""
+    if not _some_never_fail(rbd):
+        return False
+    try:
+        return rbd.system_failure_frequency() == 0.0
+    except (NotImplementedError, ValueError):  # it has no long run
+        return False
+
+
+def _all_failures(rbd, state) -> Optional[Dict[Hashable, float]]:
+    """For each component some of whose units never fail, all the failures
+    it will ever have: one renewed at each failure, a new unit failing with
+    chance ``p``, has ``p / (1 - p)`` from new. None where that is not known
+    of each."""
+    if rbd._preventive or rbd._upgrades or _shutdowns.timed(rbd):
+        return None
+    states = _curves._states(rbd, state)
+    out = {}
+    for node, component in rbd.components.items():
+        if node in rbd._standby or isinstance(component, type(rbd)):
+            return None
+        life = component.reliability
+        never = never_fails(life)
+        if never == 0.0:
+            continue
+        if node in rbd._imperfect:
+            return None
+        first, start = 1.0 - never, states.get(node)
+        if start is not None and not start.new:
+            if (
+                start.stationary
+                or not start.alive
+                or start.start_probability < 1
+            ):
+                return None
+            first = 1.0 - never / float(np.ravel(life.sf(start.age))[0])
+        out[node] = first / never
+    return out
+
+
 def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
-    """``(low, high)``, within ``_END_RTOL`` of each other, with ``W(low) <
-    up <= W(high)``: where the lower bound ``up - W(t)``, above 0 at the
-    start, reaches 0; ``(inf, inf)`` if it never does. Searched for from 1
+    """``(low, high)``, the second at most twice the first, with ``W(low)
+    < up <= W(high)``: where the lower bound ``up - W(t)``, above 0 at the
+    start, reaches 0; ``(inf, inf)`` if it never does, as where the system
+    has had all the failures it will (``_all_failures``). Searched for from 1
     (whatever the unit of time): down by powers of 2, ``_BATCH`` at a time;
     up by doubling one at a time, as the expected events are worked out to
-    the furthest time asked; then on a geometric grid between the two
-    found."""
+    the furthest time asked."""
     low = high = 1.0
     if _expected_failures(rbd, np.array([1.0]), state)[0] < up:
-        while _expected_failures(rbd, np.array([high]), state)[0] < up:
+        ends, before = _stops_failing(rbd), math.inf
+        ever = _all_failures(rbd, state) if ends else None
+        had = False
+        while True:
+            events = rbd.expected_events(high, state=state)
+            failures = float(events.system_failures)
+            if not failures < up:
+                break
+            # Level since half the time, and well short of what is looked
+            # for: for good, if its units had had all their failures by then.
+            level = abs(failures - before) <= _NONE_LEFT * failures
+            if ends and level and up - failures > _WELL_SHORT:
+                if had:
+                    return math.inf, math.inf
+                if ever is None and failures > 0.0:
+                    raise NotImplementedError(
+                        "The mean of the first failure's lower bound needs "
+                        "to know whether the system's expected failures ever "
+                        f"reach 1: some units never fail, by {high:g} they "
+                        f"have levelled off at {failures:.6g}, and whether "
+                        "more are to come is not worked out for this "
+                        "diagram's components. Ask for the bounds at the "
+                        "times that matter, with first_failure_bounds(t)."
+                    )
+            before = failures
+            had = ever is not None and all(
+                abs(events.node_failures[node] - each) <= _NONE_LEFT
+                for node, each in ever.items()
+            )
             low, high = high, 2.0 * high
             if high > 1e300:
                 return math.inf, math.inf
@@ -1821,12 +1920,6 @@ def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
             k = int(np.sum(short))
             low = times[k - 1]
             high = times[k] if k < times.size else high
-    while high - low > _END_RTOL * high:
-        times = np.geomspace(low, high, _BATCH + 2)[1:-1]
-        short = _expected_failures(rbd, times, state) < up
-        k = int(np.sum(short))
-        low = times[k - 1] if k else low
-        high = times[k] if k < times.size else high
     return low, high
 
 
@@ -1837,18 +1930,29 @@ def mean_time_to_first_failure_bound(rbd, state=None) -> float:
     up = 1.0 - given
     if up <= begun:
         return 0.0
-    low, high = _bound_ends(rbd, state, up)
-    if not math.isfinite(high):
-        return math.inf
+    # (The curves to the last time asked for are worked out once.)
+    with rbd._sharing_curves():
+        low, high = _bound_ends(rbd, state, up)
+        if not math.isfinite(high):
+            return math.inf
+        last = high
 
-    def bound(x: np.ndarray) -> np.ndarray:
-        # Always with ``high`` among the windows, so that every call sums
-        # on the same pieces and the curve is one function of time.
-        counted = _expected_failures(rbd, np.append(x, high), state)[:-1]
-        return np.maximum(up - counted, 0.0)
+        def failures(x: np.ndarray) -> np.ndarray:
+            # Always with ``last`` among the windows, so that every call
+            # sums on the same pieces and they are one function of time.
+            return _expected_failures(rbd, np.append(x, last), state)[:-1]
 
-    # Pieces an octave long up to ``low``; the rest, to ``high``, is a
-    # triangle at most ``_END_RTOL`` of the whole.
-    edges = np.concatenate(([0.0], low * 2.0 ** -np.arange(30.0, -1.0, -1.0)))
-    mean = _integrate(bound, edges, _MEAN_RTOL)
-    return mean + 0.5 * float(bound(np.array([low]))[0]) * (high - low)
+        def bound(x: np.ndarray) -> np.ndarray:
+            return np.maximum(up - failures(x), 0.0)
+
+        # Where it reaches 0, to ``_END_RTOL``, on geometric grids.
+        while high - low > _END_RTOL * high:
+            times = np.geomspace(low, high, _BATCH + 2)[1:-1]
+            k = int(np.sum(failures(times) < up))
+            low = times[k - 1] if k else low
+            high = times[k] if k < times.size else high
+        # Pieces an octave long up to ``low``; the rest, to ``high``, is a
+        # triangle at most ``_END_RTOL`` of the whole.
+        octaves = low * 2.0 ** -np.arange(30.0, -1.0, -1.0)
+        mean = _integrate(bound, np.append(0.0, octaves), _MEAN_RTOL)
+        return mean + 0.5 * float(bound(np.array([low]))[0]) * (high - low)

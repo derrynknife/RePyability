@@ -1,23 +1,27 @@
 import copy
 import math
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 from surpyval import ExactEventTime, NonParametric, Parametric
 
 from repyability.maintenance import MaintenancePolicy, SkipValue
-from repyability.maintenance._decisions import _number
 from repyability.rbd._bayesian_life import PosteriorPredictive, as_life
 from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._degradation import check_life, is_degradation
 from repyability.rbd._model_utils import (
     by_functions,
     distribution_name,
+    from_age,
     is_exponential,
     is_mixture,
     life_functions,
+    model_ff,
     model_mean,
     never_fails,
+    reached,
 )
 from repyability.rbd._usage import first_clock_life
 from repyability.rbd.helper_classes import PerfectReliability, perfect_class
@@ -25,6 +29,7 @@ from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
 from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.rbd.standby_node import StandbyModel
+from repyability.utils import checks
 from repyability.utils.checks import is_number, no_distribution, real_array
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.roots import last_within
@@ -568,8 +573,7 @@ class NonRepairable:
         if not (is_number(age) and 0.0 <= float(age) < np.inf):
             raise ValueError(f"age must be a number, at least 0; got {age!r}.")
         age = float(age)
-        surviving = float(np.ravel(self.reliability_function(age))[0])
-        if not surviving > 0.0:
+        if not reached(self.reliability_function(age)):
             raise ValueError(
                 f"The life gives no chance of a unit working at age {age:g}."
             )
@@ -2066,7 +2070,7 @@ class NonRepairable:
         whatever its age (``replace_at``), or on condition (``rounds``:
         inspected at given times for a warning, and changed when one is
         found); replacements take no time. Numerical by default (to the
-        ``precision`` reported, about 1e-6), simulated with
+        ``precision`` reported), simulated with
         ``method="simulate"``. How it is worked out: the
         [maintenance guide](../guide/maintenance.md).
 
@@ -2701,6 +2705,9 @@ class NonRepairable:
         unit : str, optional
             With a site: the part's unit (``"days"``, ``"hours"``, or a meter
             of the plan such as ``"km"``), by default its model's label.
+            Where neither names one, its times are taken as hours: of
+            running, with a ``plan``, with a note; else, given ``now``, with
+            a ``FutureWarning``, as 0.24 refuses them.
         method : str, optional
             With a site: None (exact where the shuts allow), ``"exact"``,
             ``"sampling"`` or ``"averaged"``. With a calendar: ``"auto"``
@@ -3325,52 +3332,32 @@ def _survival_at(part, ages) -> np.ndarray:
     return values.reshape(ages.shape)
 
 
-def _failed(part, ages) -> np.ndarray:
-    """``F`` at ``ages``: the life's own ``ff`` where its survival is its
-    ``sf`` (keeping the digits of a small chance), else one less the
-    survival."""
-    ages = np.asarray(ages, dtype=float)
+def _life_of(part) -> Any:
+    """The part's life, as the chances of failing are taken from it: its
+    model, or its survival function alone where that is not the model's
+    ``sf``."""
     life = part.reliability
-    own = getattr(life, "ff", None)
-    if callable(own) and part.reliability_function == getattr(life, "sf", 0):
-        values = own(np.atleast_1d(ages))
-    else:
-        values = 1.0 - _survival_at(part, ages)
-    return np.asarray(values, dtype=float).reshape(ages.shape)
+    if callable(getattr(life, "ff", None)) and (
+        part.reliability_function == getattr(life, "sf", 0)
+    ):
+        return life
+    return SimpleNamespace(sf=partial(_survival_at, part))
 
 
-def _from(part, age: float) -> tuple:
-    """``(R, F)`` the chance of failing is taken from: the unit's at its
-    age, or ``(1, 0)`` for a new one, which may be dead on arrival."""
-    if age == 0.0:
-        return 1.0, 0.0
-    return (
-        float(_survival_at(part, age)),
-        float(_failed(part, age)),
-    )
+def _works_at(part, age: float) -> float:
+    """The chance that a unit gets to its ``age``: 1 for a new one, which
+    may be dead on arrival."""
+    return 1.0 if age == 0.0 else float(_survival_at(part, age))
 
 
 def _failing_chance(part, age: float, window) -> Any:
-    """The chance a unit ``age`` old and working fails within ``window``,
-    ``(F(age + t) - F(age)) / R(age)``, or a new one's, ``F(t)`` for a
-    window more than 0 (units dead on arrival included, just after 0, as
-    the expected failures count them), and 0 in a window of 0: from the
-    failures where they are under half (their digits kept for a small
-    chance), from the survival above (its digits kept at a large age)."""
+    """The chance a unit ``age`` old and working fails within ``window``
+    (``from_age``), or a new one's, ``F(t)`` for a window more than 0 (units
+    dead on arrival included, just after 0, as the expected failures count
+    them), and 0 in a window of 0."""
     window = np.asarray(window, dtype=float)
-    ends = age + window
-    surviving, failed_then = _from(part, age)
-    failed = _failed(part, ends)
-    survival = _survival_at(part, ends)
-    chance = np.where(
-        window > 0.0,
-        np.where(
-            failed <= 0.5,
-            (failed - failed_then) / surviving,
-            1.0 - survival / surviving,
-        ),
-        0.0,
-    )
+    _, chance = from_age(_life_of(part), age, age + window, new=age == 0.0)
+    chance = np.where(window > 0.0, chance, 0.0)
     return chance if chance.ndim else float(chance)
 
 
@@ -3384,14 +3371,14 @@ def _window_for_probability(part, age: float, probability):
     when the unit stays within the limit however long it runs."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    p = _number(probability, "target_failure_probability", strict=True)
+    p = checks.finite(probability, "target_failure_probability", strict=True)
     if p >= 1.0:
         raise ValueError(
             "target_failure_probability is a probability, less than 1; "
             f"got {probability!r}."
         )
     model = part.reliability
-    surviving = _from(part, age)[0]
+    surviving = _works_at(part, age)
     ever = 1.0 - never_fails(model) / surviving
     if ever <= p:
         return None, (
@@ -3405,7 +3392,7 @@ def _window_for_probability(part, age: float, probability):
 
     # Just after 0: a new unit's chance of being dead on arrival (a unit
     # known to work at its age has none).
-    at_once = float(_failed(part, 0.0)) if age == 0.0 else 0.0
+    at_once = float(model_ff(_life_of(part), 0.0)) if age == 0.0 else 0.0
     if at_once >= p:
         raise ValueError(
             "A new unit has failed on arrival with a chance of "
@@ -3445,7 +3432,7 @@ def _window_for_cost(part, age: float, cost):
     the counts resolve (``_COUNT_RESOLUTION``) is refused, naming it."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    limit = _number(cost, "target_expected_cost", strict=True)
+    limit = checks.finite(cost, "target_expected_cost", strict=True)
     if not hasattr(part, "cu"):
         raise ValueError(
             "A target_expected_cost needs the part's unplanned_cost: what "
@@ -3454,9 +3441,8 @@ def _window_for_cost(part, age: float, cost):
     if part.cu > 0.0 and limit / part.cu < _COUNT_RESOLUTION:
         raise ValueError(
             f"A limit of {limit:g} is {limit / part.cu:g} expected "
-            "failures, fewer than the expected counts resolve (they are "
-            "worked out to about 1e-16, so to 1e-4 of themselves from "
-            f"{_COUNT_RESOLUTION:g}): give a limit of at least "
+            "failures, fewer than the expected counts resolve: give a "
+            "limit of at least "
             f"{_COUNT_RESOLUTION * part.cu:g}, or use the chance of a "
             "failure (target_failure_probability), which keeps its digits."
         )
@@ -3468,7 +3454,7 @@ def _window_for_cost(part, age: float, cost):
     never = never_fails(model)
     most = 0.0 if part.cu == 0.0 else np.inf
     if never > 0.0 and part.cu > 0.0:
-        most = part.cu * (1.0 - never / _from(part, age)[0]) / never
+        most = part.cu * (1.0 - never / _works_at(part, age)) / never
     if most <= limit:
         return None, (
             f"The expected cost of failures comes to at most {most:g} "

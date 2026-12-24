@@ -639,6 +639,94 @@ def test_two_operating_some_dead_on_arrival_are_those_that_are_not():
     np.testing.assert_allclose(got, right, rtol=1e-4)
 
 
+def test_how_fast_it_fails_between_two_ways_of_failing():
+    # A hundredth of the units that run first are dead on arrival, and their
+    # spares last for an hour or so; the others wear out long after. What has
+    # failed stands still in between, to 1e-7 of itself an hour or less: how
+    # fast it fails is told by a sum of its own alone.
+    dead, x = 0.01, np.array([5.0, 10.0, 15.0, 20.0, 25.0, 40.0])
+    lasting, quick = W([1000.0, 6.0], f0=dead), E([1.0])
+    runs = W([1000.0, 6.0])
+
+    def spares_end(n):
+        """How fast ``n`` spares, one after another, end: from 0 on, and from
+        when a unit wears out."""
+        worn = [
+            si.quad(
+                lambda u: runs.df(u) * stats.gamma.pdf(t - u, n),
+                0.0,
+                t,
+                points=[t / 2.0, max(t - 5.0, 0.0)],
+                epsabs=0.0,
+                epsrel=1e-10,
+            )[0]
+            for t in x
+        ]
+        return stats.gamma.pdf(x, n), np.array(worn)
+
+    for n in (1, 2):
+        now, worn = spares_end(n)
+        right = dead * now + (1.0 - dead) * worn
+        units = [lasting] + [quick] * n
+        in_turn = StandbyModel(units)
+        np.testing.assert_allclose(in_turn.df(x), right, rtol=1e-6)
+        stages = DegradingNode([(1.0, unit) for unit in units])
+        np.testing.assert_allclose(stages.df(x), right, rtol=1e-6)
+    # Two run, with two spares: with one of them dead they are both called on
+    # one after the other, with neither only once one wears out (they do not
+    # both), and with both the first of the two spares to end ends it.
+    right = 2.0 * dead * (1.0 - dead) * now + 2.0 * (1.0 - dead) ** 2 * worn
+    right += dead**2 * 2.0 * np.exp(-2.0 * x)
+    alike = StandbyModel([lasting] * 2 + [quick] * 2, k=2)
+    np.testing.assert_allclose(alike.df(x), right, rtol=1e-6)
+    # Two run and the spares differ: not worked out as a sum, and said so.
+    differ = StandbyModel([lasting] * 2 + [quick, E([2.0])], k=2)
+    with pytest.warns(RuntimeWarning, match="next to nothing fails"):
+        differ.df(x)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        differ.df(np.array([0.0, 0.1, 1.0, 500.0, 1000.0, 1e5]))
+        differ.sf(x), differ.ff(x)
+
+
+def test_how_fast_it_fails_at_first_where_some_lives_end_before_0():
+    # Of these normal lives 4 in 10,000 end before 0: those units are dead on
+    # arrival. A third unit is called on at 0 only after two such.
+    unit, x = surv.Normal.from_params([100.0, 30.0]), np.array(
+        [1e-9, 1e-3, 0.1]
+    )
+    rate, dead = stats.norm(100.0, 30.0).pdf, stats.norm.cdf(-100.0 / 30.0)
+    # Two lives in one so short: the density of each hardly changes in it.
+    two = rate(x / 2.0) ** 2 * x
+    right = 3.0 * dead**2 * rate(x) + 3.0 * dead * two
+    right += rate(x / 3.0) ** 3 * x**2 / 2.0
+    given = StandbyModel([unit] * 3).df(x)
+    np.testing.assert_allclose(given, right, rtol=1e-5)
+
+
+def test_a_spare_many_of_which_end_just_as_they_start():
+    # Two gammas of one rate make a gamma. Of the spares, 6 in 10,000 end
+    # within e^-37 of its mean life.
+    rate, x = 0.02, np.array([1e-6, 1e-3, 0.1, 5.0, 50.0, 300.0, 1000.0])
+    unit, spare = (surv.Gamma.from_params([a, rate]) for a in (0.7, 0.2))
+    model = StandbyModel([unit, spare])
+    right = stats.gamma(0.9, scale=1.0 / rate)
+    np.testing.assert_allclose(model.df(x), right.pdf(x), rtol=1e-6)
+    np.testing.assert_allclose(model.ff(x), right.cdf(x), rtol=1e-6)
+    np.testing.assert_allclose(model.sf(x), right.sf(x), rtol=1e-6)
+
+
+@pytest.mark.parametrize("switches", [0.0, 1e-20])
+def test_how_fast_it_fails_with_a_spare_all_but_never_switched_in(switches):
+    # It is its first unit, from 0 on, and nothing is said on the way.
+    unit, x = W([100.0, 2.0]), np.array([0.0, 1e-9, 1.0, 50.0, 400.0])
+    model = StandbyModel([unit] * 2, switching_probability=switches)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        given = model.df(x)
+    np.testing.assert_allclose(given, unit.df(x), rtol=1e-6)
+
+
 def test_what_may_fail_at_one_given_instant_has_no_density():
     # Fixed lives: beside a pump, two in turn, and one whose spare may not
     # be switched in. A step function's lives are the same.

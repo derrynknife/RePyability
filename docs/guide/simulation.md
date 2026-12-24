@@ -168,13 +168,11 @@ in the diagram's order, and one that is dead on arrival fails before the next
 is in. Put in at a test, it waits for the next test to be found.
 
 The exact methods copy this order, over a window and in the long run: the
-repair crews' chain takes a strike of any number of members. They take times
-that only a computer's rounding tells apart as one instant, whatever the unit
-of time: three intervals of 2,000 h and two of 3,000 h both end at 6,000 h,
-but added up in years they differ in their last digit. A simulation takes each
-time as it is added up. So where the tasks of several components fall due
-together, simulate in a unit in which their intervals are whole numbers
-(here, hours).
+repair crews' chain takes a strike of any number of members.
+
+Both take times that only a computer's rounding tells apart as one instant,
+whatever the unit of time: three intervals of 2,000 h and two of 3,000 h both
+end at 6,000 h, but added up in years they differ in their last digit.
 
 ## Simulating to a tolerance
 
@@ -468,11 +466,10 @@ without the spread.
   `max_samples`. `conditional.states` counts the joint states met. Run
   more simulations to sample the outages.
 - **The exact part.** Each joint state of the modules the simulations meet
-  (each up or down) is worked out once: the system's expected up time,
-  failures and planned outages with the modules held so, on a grid of
-  some 1 300 times (finer near 0, and at the curves' breaks), read between
-  them to about 1e-8 of the window. It costs about what
-  `expected_events` does, per state met, whatever the number of
+  (each up or down) is worked out once: the system's expected up time, failures
+  and planned outages with the modules held so, on a grid of some 1 300 times
+  (finer near 0, and at the curves' breaks), read between them. It costs about
+  what `expected_events` does, per state met, whatever the number of
   simulations.
 - **What it needs.** The other nodes must be independent of the modules,
   and exact. Limited repair crews make every node they serve a module,

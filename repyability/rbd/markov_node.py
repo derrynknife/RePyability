@@ -477,9 +477,8 @@ class MarkovComponent(MarkovChain):
         """The time by which a share ``p`` of units have failed: the
         inverse of ``ff``, for each ``p`` in [0, 1], found as a
         diagram's is
-        ([`NonRepairableRBD.qf`][repyability.NonRepairableRBD.qf]). The
-        chain's probabilities are accurate to about 1e-13, so a share
-        within that of 0 or 1 is not resolved.
+        ([`NonRepairableRBD.qf`][repyability.NonRepairableRBD.qf]). A
+        share within some 1e-13 of 0 or 1 is not told from it.
         Parameters
         ----------
         p : float or array_like
@@ -560,8 +559,7 @@ class MarkovComponent(MarkovChain):
         """
         over_time = routes.AnalysisRoute(
             routes.EXACT,
-            "The chain's matrix exponential, by doubling the time (to "
-            "about 1e-13 of each value).",
+            "The chain's matrix exponential, by doubling the time.",
         )
         solved = routes.AnalysisRoute(
             routes.EXACT, "The chain's own equations, solved directly."

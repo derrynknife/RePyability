@@ -21,7 +21,7 @@ from repyability.utils.wrappers import (
 
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
 from ._measures import Level, first_times, quantiles, time_to
-from ._model_utils import model_ff
+from ._model_utils import model_ff, model_hazard, own_hazard
 from ._overrides import life_now
 
 #: A time is warned about where the rounding of the ages may move the
@@ -71,13 +71,13 @@ class LifeLeft:
         rounding in it: that chance comes from the change of its cumulative
         hazard since its age, which is told only to within what the hazard
         there, and the age itself, are rounded by."""
-        if not self.age or not hasattr(self.life, "Hf"):
+        if not self.age or own_hazard(self.life) is None:
             return self.ff(x)
         ages = np.append(
             [self.age, np.nextafter(self.age, np.inf)], self.age + x
         )
+        used, next_used, *later = model_hazard(self.life, ages)
         with np.errstate(all="ignore"):
-            used, next_used, *later = np.ravel(self.life.Hf(ages))
             rounding = max(next_used - used, np.finfo(float).eps * used)
             surely = -np.expm1(-np.maximum(later - used - rounding, 0.0))
         return (1.0 - self.starts) + self.starts * surely

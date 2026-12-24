@@ -10,7 +10,6 @@ of working are checked relative to themselves, from the first instants to
 the far tail."""
 
 import itertools
-import warnings
 
 import numpy as np
 import pytest
@@ -229,6 +228,25 @@ def test_the_first_to_fail_are_told_from_the_dead_on_arrival():
     np.testing.assert_allclose(life.ff(t) - life.ff(0.0), since, rtol=1e-4)
 
 
+@pytest.mark.parametrize(
+    "dead, ever", [(0.486, 0.5), (0.0, 1e-3), (0.0, 0.02)]
+)
+def test_units_of_which_few_ever_fail_later(dead, ever):
+    # Of the units these few fail after 0: the chance that one does later is
+    # known to a digit of the many that never will.
+    unit, spare = E([0.002], f0=dead, lfp_p=ever), E([0.005])
+    life = InTurnSurvival([unit, spare])
+    t = np.array([1e-3, 0.1, 10.0, 500.0, 5000.0])
+    first, second = np.exp(-0.002 * t), np.exp(-0.005 * t)
+    works = (0.005 * first - 0.002 * second) / 0.003
+    by = (-0.005 * np.expm1(-0.002 * t) + 0.002 * np.expm1(-0.005 * t)) / 0.003
+    by[:2] = 0.002 * 0.005 * t[:2] ** 2 / 2.0 * (1.0 - 0.007 * t[:2] / 3.0)
+    failed = (ever - dead) * by - dead * np.expm1(-0.005 * t)
+    np.testing.assert_allclose(life.ff(t), failed, rtol=1e-6)
+    left = 1.0 - ever + (ever - dead) * works + dead * second
+    np.testing.assert_allclose(life.sf(t), left, rtol=1e-6)
+
+
 @pytest.mark.parametrize("dead", [0.2, 1e-4])
 def test_between_the_dead_on_arrival_and_an_offset_nothing_fails(dead):
     # Some first units are dead on arrival, and the others last 100 hours,
@@ -426,6 +444,27 @@ def test_a_stage_far_shorter_than_its_neighbours(length):
     np.testing.assert_allclose(found, right, rtol=1e-5)
 
 
+def test_a_stage_that_may_never_end():
+    # Nine in ten come to the second stage, and stay in it for ever two times
+    # in ten: 0.18 are there, however many mean lives later.
+    a, ends, stays = 1e-3, 0.9, 0.2
+    first = Exponential.from_params([a], lfp_p=ends)
+    second = Exponential.from_params([a], lfp_p=1.0 - stays)
+    node = DegradingNode([(2, first), (1, second)])
+    t = np.array([1.0, 1000.0, 2e4, 7e4, 1e5, 1e6])
+    gone = np.exp(-a * t)
+    comes = ends * -np.expm1(-a * t)
+    right = np.array(
+        [
+            1.0 - ends + ends * gone,
+            stays * comes + ends * (1.0 - stays) * a * t * gone,
+        ]
+    )
+    found = node.stage_probabilities(t)
+    np.testing.assert_allclose(found, right, rtol=1e-6)
+    np.testing.assert_allclose(found.sum(axis=0), node.sf(t), rtol=1e-6)
+
+
 def test_a_late_stage_that_may_be_dead_on_arrival():
     # Four exponential stages alike, 30% of the last dead on arrival: a part
     # that has come to it is in it, or has failed at once, from when next to
@@ -535,9 +574,9 @@ def test_a_life_that_is_not_smooth_warns(monkeypatch):
 
     monkeypatch.setattr(_tabulated, "_MOST", 200)
     model = StandbyModel([Rounded(), E([0.01])])
+    # Each time: whatever is read from the table rests on it.
+    for value in (model.sf, model.sf, model.ff, model.df):
+        with pytest.warns(RuntimeWarning, match="did not settle"):
+            value(50.0)
     with pytest.warns(RuntimeWarning, match="did not settle"):
-        model.sf(50.0)
-    # Once: the table is kept.
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        model.sf(60.0)
+        model.mean()

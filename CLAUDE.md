@@ -785,8 +785,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   is replaced (taking the replacement's time), an inspection in a repair
   or replacement is not done, and a unit put into service starts at `y0`.
   Started from a state, the unit up at 0 is at its measured level (`y0`
-  if new; `_renewal`'s `level`, `LevelHead.level`), which the first
-  inspection reads from.
+  if new), which `LevelModel._head_levels` takes to the first inspection.
   The level's law between inspections is surpyval's
   (`level_at(..., given_survival=True)`), which the simulation draws by
   its quantile function; the grid of levels takes differences of
@@ -808,7 +807,8 @@ and tested against: an offset fit's draws are its case bootstrap's).
   result; its `NOT_YET` only shrinks), whose right answers never come from
   RePyability's own code: `chain.py` follows every state of a system of
   exponential stages, `transform.py` a repaired unit of any life,
-  `by_age.py` a unit replaced at an age. CONTRIBUTING's "The accuracy
+  `by_age.py` a unit replaced at an age, `on_a_lattice.py` one whose times
+  are of any kind. CONTRIBUTING's "The accuracy
   standard" has the rules.
 
 - **A `RepairableRBD`'s junctions are folded out of its structure.** A node
@@ -1152,7 +1152,10 @@ and tested against: an offset fit's draws are its case bootstrap's).
 - **Units under age replacement that run to plan are followed apart from
   their grid** (`_on_schedule.py`), as each is put in at a time all but
   known: one unit's own curve from then (`Own`), summed over all of them
-  (`Following`), until each has failed and been repaired once. A unit down
+  (`Following`), until each has failed and been repaired once. So are those
+  put in late of a guaranteed life that no task replaces (`_starts_late`),
+  and a life that is surely over at an age is one replaced at it, in a
+  repair's time, whose events are failures (`_failing_at_age`). A unit down
   at 0 for a known time is a `BackCurve`: down for that long, and then a
   new unit's curve. A curve that may change at once says when
   (`may_jump`, `_point_availability.curve_jumps`): a rate of change is
@@ -1432,8 +1435,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   on the public forms. 0.21 and 0.22 deprecate nothing, so 0.22 and
   0.23 remove nothing (`NEXT_REMOVAL`, which
   `test_what_0_22_deprecates_goes_in_0_23` in `test_api_consistency.py`
-  reminds); a deprecation in 0.23's development goes in
-  `REMOVED_IN_0_24`. A new
+  reminds). 0.23 deprecates, for 0.24 to refuse (`REMOVED_IN_0_24`,
+  `test_what_0_23_deprecates_goes_in_0_24`), a life's times taken as
+  hours at stops on dates where it names no unit of time and no plan
+  runs it (`_shutdowns._Layout`), and a forecast's `calendar=` timed
+  from another day or plan than the forecast
+  (`_site_policy.on_a_forecast`). A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.

@@ -7,7 +7,6 @@ the importance measures with crews."""
 
 from fractions import Fraction
 
-import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -802,6 +801,7 @@ FAR_APART = {
 
 @pytest.mark.parametrize("name", list(FAR_APART))
 def test_a_small_chain_is_followed_however_far_apart_its_rates(name):
+    mpmath = pytest.importorskip("mpmath")
     # Against the matrix exponential in 60 digits, of the chain with its
     # integral beside it: each probability, and each time in a state, to
     # the last few of its own digits, long before it settles and after.

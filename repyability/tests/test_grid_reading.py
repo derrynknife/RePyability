@@ -534,3 +534,18 @@ def test_expected_failures_never_fall(life, repair, age):
         counts = grid.unit_events.events(x)["failures"]
         rounding = 1e-15 * len(grid.times) * counts.max()
         assert np.diff(counts).min() >= -rounding
+
+
+@pytest.mark.parametrize("sure", [97.0, 300.0, 1000.0])
+@pytest.mark.parametrize("stages", [0.111, 0.4, 3.0])
+def test_at_whole_multiples_of_a_guaranteed_life(sure, stages):
+    # So many gamma lives in a row are a gamma after as many guaranteed
+    # times: by k of these, no k-th failure can have come, however many of
+    # those that start then fail at once.
+    life = surv.Gamma.from_params([stages, stages / 1000.0], gamma=sure)
+    k = np.arange(1, 8)
+    at = sure * k
+    by = np.maximum(at[:, None] - sure * k, 0.0) * stages / 1000.0
+    right = gammainc(stages * k, by).sum(axis=1)
+    found = NonRepairable(life).failures(at).expected_failures
+    np.testing.assert_allclose(found, right, rtol=5e-5)
