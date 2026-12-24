@@ -59,8 +59,12 @@ from scipy import sparse
 from scipy.sparse.linalg import expm_multiply
 
 from repyability.rbd._common import _constant_rate
-from repyability.rbd._mission_settings import PhasedLife, _hazard, behaviour
-from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
+from repyability.rbd._mission_settings import PhasedLife, behaviour
+from repyability.rbd._model_utils import (
+    MODEL_ERRORS,
+    is_fixed_probability,
+    model_hazard,
+)
 
 #: The most states the chain may reach in one phase before the exact
 #: values refuse, pointing to the simulation.
@@ -153,13 +157,14 @@ class ChainValues(NamedTuple):
             np.reshape(np.clip(density, 0.0, None), shape),
         )
 
-    def failed_integral(self) -> float:
+    def failing_later(self) -> float:
         """The integral over the mission's time of the probability of
-        having failed: each phase's by the exponential of the generator
-        bordered by its start (``_integral``)."""
+        failing later in it: in each phase, of failing in it or after less
+        having failed in it, by the exponential of the generator bordered
+        by its start (``_integral``)."""
         total = 0.0
         for j, phase in enumerate(self.phases):
-            total += sum(self.failing[:j]) * phase.duration + _dead(
+            total += sum(self.failing[j:]) * phase.duration - _dead(
                 phase.states,
                 _integral(phase.generator, phase.vector, phase.duration),
             )
@@ -179,11 +184,11 @@ def _rate(model) -> Optional[float]:
     if not callable(getattr(model, "sf", None)):
         return None
     try:
-        from repyability.rbd._mission_settings import _inverse
+        from repyability.rbd._sampling import age_by_hazard
 
-        scale = float(_inverse(model, np.array([1.0]))[0])
+        scale = float(age_by_hazard(model, np.array([1.0]))[0])
         t = scale * np.array([0.01, 0.5, 1.0, 2.0, 5.0])
-        hazard = np.asarray(_hazard(model, t), dtype=float)
+        hazard = model_hazard(model, t)
     except MODEL_ERRORS:
         return None
     if not (np.isfinite(scale) and scale > 0 and np.isfinite(hazard).all()):

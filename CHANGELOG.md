@@ -874,6 +874,21 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A unit of a guaranteed or exactly known life that no task replaces**, put
+  in late after a repair of varying length (down at first, dead on arrival,
+  or, for an exact life, as every unit after the first is), has the right
+  values just after its first possible failure: with 1,000 h guaranteed and
+  repairs of 10 h on average, its chance of being down half an hour later was
+  2.7e-8 for 4.1e-9, and with a life of 1,000 h exactly it was down at 2,000 h
+  with a chance of 0.023 for none.
+- **An upgrade under age replacement** gives the right values at the very
+  times that its new unit is back, comes to its age and is back from that,
+  where these are known (it read those of an instant before, or something
+  between), and a unit back from a repair or a replacement at the instant of
+  the upgrade is no longer replaced again, as in the simulation. Replaced at
+  the age of 783 hours for 24, and upgraded at 807 hours as the first
+  replacement ends, a part was given 52.7 hours of planned downtime in 2,000
+  where 43.3 is right.
 - **A life along a covariate that changes continuously** (a surpyval
   `CovariatePath`, or a condition of the time since the last service) is
   drawn faster: under additive hazards about 0.01 s a life where it was 0.1
@@ -968,8 +983,17 @@ release between minors that only adds (0.19.1).
   an hour and the third tested in no time (a failure in 1,000 hours), have
   2.323 planned outages in 681.25 hours; 0.22 gave 2.006 in hours, and 2.165
   with the same system in months. Dates within a rounding of each other are now
-  one instant, over a window as in the long run. (A simulation still takes them
-  in the order of their last digits.)
+  one instant, over a window as in the long run.
+- **A simulation takes times that only rounding tells apart as one instant**
+  too, whatever the unit of time. Work that falls due together could be taken
+  one thing after another: of two units, either enough, one is off line for 24
+  hours every 3,000 and the other tested every 1,000; they had 0.94 planned
+  outages in 30,000 hours simulated in months, and 0.85 in hours, where 0.856
+  is right. Runs given one node's history (`conditional=True`) are cured the
+  same way. Seeded results move only where such times met. A simulation is a
+  little slower (by up to 14% where many units are tested on the same dates),
+  and `engines.API` is 5: an engine from another package must take its events
+  so.
 - **Units that fail in step.** The expected failures of a diagram over a window
   (`expected_failures`, `expected_events`) now count units that fail together
   because their lives and repairs are of fixed lengths. Two side by side, each
@@ -1946,6 +1970,9 @@ release between minors that only adds (0.19.1).
   be in (0, 1]") for a component whose share that ever fails is within 1% of 1.
 - A diagram some of whose units never fail can be used as a life and simulated;
   a draw past its last failure raised a `ValueError`.
+- Such a diagram used as a life, and tested and renewed in no time, has its
+  values over a window worked out as a plain life's are; they were refused for
+  the want of a long run.
 - The availability over time of a unit whose life is a `DegradingNode` or a
   `StandbyModel` with a share that never fails is followed on a grid of its own
   life, not of the window: at 120 mean lives it was 0.5% out.
@@ -1983,6 +2010,76 @@ release between minors that only adds (0.19.1).
   were off where units often fail early: for a gamma life of shape 0.111 and
   mean 700 h, replaced at 700 h, the chance that one is used by then was 0.137
   for 0.159, and the mean 3.730 for 3.696.
+- **Units far older than their kind get to be.** What is left of a unit at an
+  age was worked out over its chance of getting there, which a float cannot
+  tell once the unit has spent some 710 of its cumulative hazard: the values
+  were off from there, and from 745 the unit failed at once, with nothing said.
+  They go by the hazard spent from then on now:
+  - `PhasedMission`: a block that a phase guarantees until it is that old, or
+    that goes on with another model (`BlockSetting(model=)`, `covariates=`)
+    from there. One of Weibull scale 1 and shape 12, guaranteed for 1.8 and
+    then used for 0.0001, was said to fail surely, and fails with probability
+    0.53766. The simulations were right.
+  - `Campaign`: units as old as that at the start. One of a constant rate, 800
+    mean lives old, flown for a twentieth of one more, was said to fail
+    surely, exactly and by simulation, where 0.04877 is right; one of Weibull
+    scale 1,000 h and shape 4, 5,300 h old, was never to complete an hour's
+    mission, which it does with 0.5512.
+  - A `RegressionNode`'s value from its age (`sf_given_state`), and in a
+    mission.
+
+  A life worked out from others' (a standby arrangement, a repeated or
+  load-sharing block, a nested diagram) is known by its reliability alone,
+  which says nothing of what is left of it at such an age: a mission, a
+  campaign or a programme that meets one refuses now, naming the block and its
+  age. A repaired diagram, a part's planned replacements and its costs over a
+  window refuse a unit from the age that fewer than 2.2e-308 of its kind get
+  to, as their values had lost their digits there: at 744 mean lives of a
+  constant rate, `delay_effect` gave a chance of 0.5 of failing in the next
+  tenth of one, for 0.0952.
+- **Simulated lives of units of some age.** The simulated costs and counts of a
+  part (`cost_distribution`, `cost_by_window` and `counts_by_window` with
+  `method="simulate"`, and the ranges of `failures_by_period`'s present
+  values) drew the life left to it wrongly: from any age, if its life is a
+  Bayesian fit's (4.97 for the 3.27 that a part 700 h old costs over the next
+  500 h, its life 300 draws of a Weibull of about 1,000 h), and for every life
+  from the age that fewer than one in 1e16 of its kind get to (a part of a
+  constant rate, 38 of its mean lives old, never failed). A `Campaign`'s
+  simulation did the same with the units of a mixture
+  (`surpyval.MixtureModel`) and of a nested diagram: of units of two
+  exponential modes, 0.3 at rate 1 and 0.7 at rate 0.5, 76 old, none failed in
+  the next 0.1, where 0.0488 do. All are drawn in one way now, right at any
+  age, and these simulations change with the same seed. 20,000 campaigns of a
+  Bayesian fit's units take well under a second, where 1,000 took 5.
+- `Campaign` simulates units of which more than half never fail (`lfp_p` under
+  0.5), and units that all last as long (`surpyval.ExactEventTime`): it refused
+  the one, and raised surpyval's words about a hazard rate for the other.
+- A mission whose phase puts a block on a life that has ended by its age (a
+  uniform life to 10 h, from 12 h on) gave `nan`, and its simulation counted
+  the failure in the phase before. The block fails as the phase begins.
+- `mean_time_to_first_failure_bound` gives `inf` where units that never fail
+  end a system's failures before one is expected (a pair in parallel, 30% of
+  one's units never failing). It did not finish, or refused.
+- `total_cost_by_window` keeps up to 50,000 totals (it kept 5,000), and puts
+  those past that together in cells a share of the amount wide. A percentile
+  far below the rest of the totals could be 0.5% off; it warns now where one
+  may still be 0.1% off.
+- **Expected failures at whole multiples of a guaranteed life.** A unit
+  guaranteed for a time, of whose kind many then fail at once, was given too
+  many failures at twice that time and later multiples: 5% at 194 h, of a
+  gamma life of shape 0.111 and mean 1,000 h after 97 h guaranteed.
+- **The value of a test by period** (`task_value` with `Finds`) of a device
+  that hardly ever fails (one in ten can, twice a year): the failures without
+  the test in the third of twenty years were 0.002835 for 0.002871, stated to
+  within 9. Each period is settled now, not the total alone, and a value that
+  may be more than 0.1% off warns.
+- The chances of the rarest numbers of spares keep their digits: eleven parts
+  of a gamma life of shape 2 and mean 200 h used in 400 h had a chance of
+  3.3690e-10, for 3.3652e-10.
+- `system_probability`, `system_capacity`, `importance` and
+  `is_system_working` of a diagram that were given no entry for one of its
+  nodes said its name alone (`KeyError: 'v'`). They say which are missing and
+  what to give, a junction included.
 
 ## [0.22] - 2026-12-23
 

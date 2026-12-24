@@ -382,7 +382,9 @@ def test_with_levers_names_the_kind_of_diagram():
     repairable = RepairableRBD(
         PARALLEL, {n: {"reliability": W, "repairability": E} for n in "ab"}
     )
-    with pytest.raises(ValueError, match="or the repair crews \\(None\\)"):
+    with pytest.raises(
+        ValueError, match="nor the system's own \\(None: its repair crews"
+    ):
         repairable.with_levers({("zz", "reliability.alpha"): 5.0})
 
 

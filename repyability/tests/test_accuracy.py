@@ -1,18 +1,19 @@
 """Every result against the accuracy standard (``docs/accuracy.md``): the
-fixed problems, three seeds of each drawn one, and that no result is left
-out of the check without saying so."""
+fixed problems, one seed of each drawn one, and that no result is left out
+of the check without saying so. (A release is checked with twenty seeds of
+each, which writes the page's table: see CONTRIBUTING.)"""
 
 import numpy as np
 import pytest
 
 from repyability.tests.accuracy import coverage, load, standard
-from repyability.tests.accuracy.__main__ import shown, unchecked
+from repyability.tests.accuracy.__main__ import shown, table, unchecked
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.repairable import SHAPES
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
 PROBLEMS = load()
-SEEDS = 3
+SEEDS = 1
 
 
 CASES = [
@@ -71,6 +72,9 @@ def test_a_miss_is_seen():
     assert [c.missed for c in checks] == [False, True, True, False, False]
     assert checks[3].warned == ["Only about right."]
     assert checks[4].refused == "Not worked out."
+    # The page's worst error is of what was given with nothing said.
+    said = [("", None, checks[k]) for k in (0, 3, 4)]
+    assert table(said).endswith("| `it` | 3 | 1 | 1 | 0.05% |")
 
 
 def test_what_a_result_is_measured_by():

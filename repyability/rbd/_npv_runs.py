@@ -274,7 +274,7 @@ def _contract(contract) -> Optional[AvailabilityContract]:
 
 def _settings(rbd, horizon, money, contract, mc_samples):
     """The checked settings both methods share."""
-    horizon = _npv._number(horizon, "horizon", strict=True)
+    horizon = checks.finite(horizon, "horizon", strict=True)
     contract = _contract(contract)
     ends = (
         None if contract is None else np.array(contract.period_ends(horizon))

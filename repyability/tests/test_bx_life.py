@@ -11,6 +11,7 @@ import pytest
 import surpyval as surv
 
 from repyability import FaultTree, Network, PhasedMission
+from repyability.rbd._measures import Level, first_times
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
 FEP = surv.FixedEventProbability
@@ -252,3 +253,30 @@ def test_an_upper_bound_has_to_reach_the_level():
     for bound in (0.0, -1.0, math.inf):
         with pytest.raises(ValueError, match="upper_bound must be a time"):
             rbd.time_to_reliability(0.9, upper_bound=bound)
+
+
+def test_a_life_is_asked_for_no_time_long_past_the_level():
+    # So late as 1e300 a life can take seconds to say how many have failed (a
+    # joint model's did): it is asked only where the level may never come.
+    life = surv.Weibull.from_params([1000.0, 1.5])
+    latest = []
+
+    def noted(function):
+        def ask(t):
+            latest.append(np.max(t, initial=0.0))
+            return function(t)
+
+        return ask
+
+    level = Level(np.array([0.9, 1e-9]), np.array([0.1, 1.0 - 1e-9]))
+    found = first_times(noted(life.sf), noted(life.ff), level)
+    np.testing.assert_allclose(found, life.qf(level.fails), rtol=1e-6)
+    assert max(latest) < 1e5
+    # Three in ten ever fail; and a level that is far off is still found.
+    some = surv.Weibull.from_params([1000.0, 1.5], lfp_p=0.3)
+    level = Level(np.array([0.9, 0.5]), np.array([0.1, 0.5]))
+    found = first_times(some.sf, some.ff, level)
+    assert np.isfinite(found[0]) and found[1] == np.inf
+    life = surv.Weibull.from_params([1e40, 1.5])
+    found = first_times(life.sf, life.ff, level)
+    np.testing.assert_allclose(found, life.qf(level.fails), rtol=1e-9)

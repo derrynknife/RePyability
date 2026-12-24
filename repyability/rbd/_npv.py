@@ -156,17 +156,6 @@ def _require_age_known(rbd, node) -> None:
         )
 
 
-def _number(value, name: str, strict: bool) -> float:
-    number = checks.number_or_nan(value)
-    low = number > 0.0 if strict else number >= 0.0
-    if not (math.isfinite(number) and low):
-        what = "more than 0" if strict else "at least 0"
-        raise ValueError(
-            f"{name} must be a finite number, {what}; got {value!r}."
-        )
-    return number
-
-
 class Money:
     """How amounts are valued, checked from the arguments the NPV methods
     share: the rate given (``given_rate``) and the one amounts are
@@ -277,7 +266,7 @@ def _retirement(retire_at, horizon: float) -> float:
     retired at."""
     if retire_at is None:
         return horizon
-    stop = _number(retire_at, "retire_at", strict=True)
+    stop = checks.finite(retire_at, "retire_at", strict=True)
     if math.isclose(stop, horizon, rel_tol=1e-12):
         return horizon
     if stop > horizon:
@@ -438,7 +427,7 @@ def expected_npv(
             f"the NPV's derivative in the discount rate); got "
             f"{rate_sensitivity!r}."
         )
-    horizon = _number(horizon, "horizon", strict=True)
+    horizon = checks.finite(horizon, "horizon", strict=True)
     salvage, escalation, retire_at = own_terms(
         rbd, horizon, salvage, escalation, retire_at, nodes=True
     )
@@ -773,7 +762,7 @@ def _retired_as(rbd, retire_at: dict, retired, horizon: float):
         )
     for node, at in retire_at.items():
         _requirements._require_component(rbd, node, "retire_at")
-        t = _number(at, f"The retirement of {node!r}", strict=False)
+        t = checks.finite(at, f"The retirement of {node!r}", strict=False)
         if t > horizon and not math.isclose(t, horizon, rel_tol=1e-12):
             raise ValueError(
                 f"Component {node!r} retires at {t:g}, past the horizon "

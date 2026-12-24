@@ -444,17 +444,24 @@ def failures_from_an_age(rng):
     limit = least_chance + (most - least_chance) * float(
         10 ** rng.uniform(-4, -0.01)
     )
-    yield Answer(
-        said + "target_failure_probability",
-        lambda: fails_within(
-            life,
-            part.failures(age=age, target_failure_probability=limit).window,
-            age,
-        ),
-        limit,
-    )
+
+    def reached() -> float:
+        """The chance over the window it gives: anywhere from there to the
+        next number after, where a life may start to fail steeply."""
+        given = part.failures(age=age, target_failure_probability=limit)
+        window, after = given.window, np.spacing(age + given.window)
+        low, high = (
+            fails_within(life, w, age) for w in (window, window + after)
+        )
+        return float(np.clip(limit, low, high))
+
+    if limit > 0:  # (Of an age that only those that never fail come to, 0.)
+        yield Answer(said + "target_failure_probability", reached, limit)
     at_once = 0.0 if age else life.dead / (1 - life.dead)
-    if number > at_once + 1e-8 and rng.random() < 0.5:
+    # (Sooner or later a unit that never fails is in, and costs no more.)
+    in_all = most / life.never if life.never else math.inf
+    some = at_once + 1e-8 < number < (1 - 1e-6) * in_all
+    if some and rng.random() < 0.5:
         yield Answer(
             said + "target_expected_cost",
             lambda: unplanned
@@ -1396,7 +1403,7 @@ def on_a_schedule(rng):
         saving_rate=max(ever, now),
     )
     chance = float(life.failed(interval))
-    if max(life.dead, 1e-9) < chance < 1 - 1e-9:
+    if max(life.dead, 1e-9) < chance < (1 - life.never) * (1 - 1e-9):
         yield Answer(
             said + " target_failure_probability",
             lambda: float(

@@ -32,11 +32,14 @@ from ._degradation import is_degradation
 from ._from_zero import _FromZero
 from ._measures import failed_by
 from ._model_utils import (
+    MODEL_ERRORS,
+    TOLD_TO,
     by_functions,
     has_none_of,
     is_diagram_life,
     is_fixed_probability,
     is_mixture,
+    model_hazard,
 )
 from ._point_availability import _inverted
 from .helper_classes import PerfectReliability, PerfectUnreliability
@@ -168,6 +171,54 @@ def stream_sampler(model) -> Optional[Sampler]:
         # own quantile function.
         return lambda u: np.asarray(model.qf(u), dtype=float)
     return sampler
+
+
+def age_at(model, survival: np.ndarray) -> np.ndarray:
+    """The ages at which the survival of the life ``model`` falls to each of
+    ``survival``: its inverse survival function, which keeps the far tail's
+    digits, or, of a life without one that works (a fixed one), the first by
+    which no more are left (``inf`` for those that never fail)."""
+    survival = np.ravel(survival)
+    try:
+        return np.ravel(model.isf(survival)).astype(float)
+    except MODEL_ERRORS:
+        return failed_by(model.sf, model.ff, 1.0 - survival, survival)
+
+
+def age_by_hazard(model, hazard: np.ndarray) -> np.ndarray:
+    """The ages at which units of the life ``model`` have spent each
+    cumulative ``hazard``, however few get to them."""
+    from .regression_node import _inverse_hazard
+
+    return _inverse_hazard(lambda t: model_hazard(model, t), hazard)
+
+
+def age_spent(model, hazard: np.ndarray) -> np.ndarray:
+    """``age_by_hazard``, by the life's own inverse survival function
+    (``age_at``) where a float holds the survival there in full
+    (``TOLD_TO``)."""
+    ages = age_at(model, np.exp(-hazard))
+    far = np.isfinite(hazard) & (hazard > TOLD_TO)
+    if far.any():
+        ages[far] = age_by_hazard(model, hazard[far])
+    return ages
+
+
+def lives_left(
+    model, age: float, u: np.ndarray, new: bool = False
+) -> np.ndarray:
+    """The lives left to units of the life ``model`` that work at ``age``,
+    from uniforms ``u`` in (0, 1], one each: each fails once it has spent
+    ``-log(u)`` more of the cumulative hazard than at its age. Those that
+    are ``new``, at 0, may be dead on arrival."""
+    from ._bayesian_life import PosteriorPredictive
+
+    spent = 0.0 if new else float(model_hazard(model, age))
+    if isinstance(model, PosteriorPredictive) and not model._is_closed:
+        if spent <= TOLD_TO:  # each by its own point of the posterior
+            return model._lives_left(age, u, new)
+    with np.errstate(all="ignore"):
+        return np.maximum(age_spent(model, spent - np.log(u)) - age, 0.0)
 
 
 def replayed_sampler(model) -> Optional[RowSampler]:

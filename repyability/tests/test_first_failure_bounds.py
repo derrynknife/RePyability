@@ -14,6 +14,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import trapezoid
 from scipy.optimize import brentq
 
 from repyability import (
@@ -362,3 +363,59 @@ def test_a_system_that_never_fails_has_an_infinite_mean_bound():
     )
     # Instant repairs of a pair: the system never goes down.
     assert rbd.mean_time_to_first_failure_bound() == math.inf
+
+
+@pytest.mark.parametrize("tested", [False, True])
+def test_the_mean_of_the_bound_where_some_units_never_fail(tested):
+    # Three in ten never fail, so a component fails 0.7 / 0.3 times in all:
+    # alone, the first of them ends the bound; beside another, the pair has
+    # had all its failures long before one is expected.
+    life = surv.Weibull.from_params([500.0, 1.5], lfp_p=0.7)
+    fast = surv.Exponential.from_params([0.05])
+    unit = {"reliability": life, "repairability": fast}
+    if tested:
+        unit = {
+            "reliability": life,
+            "repairability": "instant",
+            "inspection": {"interval": 100.0},
+        }
+    other = {
+        "reliability": surv.Exponential.from_params([0.002]),
+        "repairability": fast,
+    }
+    pair = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": other},
+    )
+    assert pair.expected_events(1e6).system_failures < 0.4
+    for state in (None, {"a": NodeState(age=300.0)}):
+        assert pair.mean_time_to_first_failure_bound(state=state) == math.inf
+
+    alone = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    # Nothing has failed yet at first, which is not the end of it.
+    times = np.linspace(0.0, 1500.0, 1501)
+    left = 1.0 - alone.expected_events(times).system_failures
+    assert left[-1] < 0.0
+    assert alone.mean_time_to_first_failure_bound() == pytest.approx(
+        trapezoid(np.maximum(left, 0.0), times), rel=1e-4
+    )
+
+
+def test_a_standby_pair_s_mean_bound_where_some_units_never_fail():
+    # Its group's failures level off at a chance under 1, and how many more
+    # are to come is not known: it says so, and what to ask.
+    pair = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": W([500.0, 1.5], lfp_p=0.7),
+                "repairability": E([0.05]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    route = pair.analysis_routes()["mean_time_to_first_failure_bound"]
+    assert "first_failure_bounds(t)" in route.may_refuse
+    with pytest.raises(NotImplementedError, match="levelled off at 0.017"):
+        pair.mean_time_to_first_failure_bound()
+    assert pair.first_failure_bounds(1e5).lower > 0.98

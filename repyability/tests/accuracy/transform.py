@@ -248,7 +248,8 @@ class Repaired:
 
     def _early(self, t, failed):
         """The ``values`` at a time ``t`` while its first failure is all
-        that can have happened: integrals over when that was."""
+        that can have happened: integrals over when that was, and what is
+        dead on arrival."""
         start, share = self._start()
         edges = np.linspace(math.log(1e-13 * t), math.log(0.5 * t), 60)
         half = 0.5 * np.diff(edges)[:, None]
@@ -263,4 +264,13 @@ class Repaired:
         down = (1 - self.repair.at_once) * self.repair.law.sf(ago)
         lasted = np.minimum(ago[:, None], x[None, :]) @ chance
         weight = np.r_[weight, weight] * rate
-        return weight @ down, rate_now, failed, weight @ lasted
+        # And those that failed at 0.
+        dead = 0.0 if self.age else self.life.at_once
+        still = dead * (1 - self.repair.at_once) * self.repair.law.sf(t)
+        spent = dead * (np.minimum(t, x) @ chance)
+        return (
+            weight @ down + still,
+            rate_now,
+            failed,
+            weight @ lasted + spent,
+        )

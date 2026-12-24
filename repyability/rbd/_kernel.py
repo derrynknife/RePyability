@@ -38,7 +38,7 @@ from repyability.rbd._events import (
     TALLY_PREVENTIVE,
     TALLY_TEST,
 )
-from repyability.utils.vectors import ROUNDED
+from repyability.utils.vectors import ROUNDED, WITHIN
 
 # The kinds of term of the structure (see ``modular``).
 _NODE, _SERIES, _PARALLEL = 0, 1, 2
@@ -159,6 +159,27 @@ def _pop(heap, size):
         states[pos] = state
         tags[pos] = tag
     return t0, c0, state0, tag0, size
+
+
+@njit(cache=True)
+def _at_one_time(heap, size, t, c, state, tag):
+    """``_events._EventQueue.at_one_time``: the entry just popped and those
+    within ``ROUNDED`` of it put at one time, the last of theirs, and the
+    first of them then popped (as ``_pop`` gives it). They wait in the
+    heap's arrays, past its size, where popping them leaves the room."""
+    times, nodes, states, tags = heap
+    within = t * WITHIN
+    taken = 0
+    while True:
+        times[size], nodes[size] = t, c
+        states[size], tags[size] = state, tag
+        taken += 1
+        if size == 0 or times[0] > within:
+            break
+        t, c, state, tag, size = _pop(heap, size)
+    for _ in range(taken):
+        size = _push(heap, size, t, nodes[size], states[size], tags[size])
+    return _pop(heap, size)
 
 
 @njit(cache=True, inline="always")
@@ -379,6 +400,7 @@ def _task_due(r, policy, interval, phase):
         return r + interval
     # The next multiple of the interval, from a shutdown's first time (its
     # ``phase``, or below 0 for none).
+    r = r * WITHIN
     first = max(phase, 0.0)
     k = np.floor((r - first) / interval) + 1.0
     due = first + k * interval
@@ -411,12 +433,12 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
         # (``PlannedLife.next_due``.)
         y = _task_due(_operating(p, t, maintenance), policy, interval, phase)
         due = _inverse(p, y, maintenance)
-        if not due > t:
+        if not due > t * WITHIN:
             y = _task_due(y, policy, interval, phase)
             due = _inverse(p, y, maintenance)
     else:
         due = _task_due(t, policy, interval, phase)
-    if t + life <= due:
+    if t + life <= due * WITHIN:
         return 0, t + life, _FAIL
     if maintenance[2][c] < 0:
         return 0, due, _PM_IN_PLACE
@@ -426,6 +448,7 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
 @njit(cache=True, inline="always")
 def _test_due(t, interval, offset):
     """``_Inspection.due``: the first test after ``t``."""
+    t = t * WITHIN
     if offset == 0.0:
         k = np.floor(t / interval) + 1.0
         due = k * interval
@@ -442,17 +465,12 @@ def _test_due(t, interval, offset):
 @njit(cache=True, inline="always")
 def _test_finding(t, interval, offset):
     """``_Inspection.finds``: the first test at or after ``t``."""
-    if offset == 0.0:
-        k = np.ceil(t / interval)
-        due = k * interval
-        if due >= t:
-            return due
-        return (k + 1.0) * interval
-    k = np.ceil((t - offset) / interval)
+    first = t / WITHIN
+    k = np.ceil((first - offset) / interval)
     due = offset + k * interval
-    if due >= t:
-        return due
-    return offset + (k + 1.0) * interval
+    if not due >= first:
+        due = offset + (k + 1.0) * interval
+    return max(due, t)
 
 
 @njit(cache=True, inline="always")
@@ -485,7 +503,7 @@ def _next_test(c, t, upkeep):
         return _test_due(t, interval[c], offset[c])
     y = _test_due(_operating(p, t, upkeep), interval[c], offset[c])
     due = _inverse(p, y, upkeep)
-    if due > t:
+    if due > t * WITHIN:
         return due
     return _inverse(p, _test_due(y, interval[c], offset[c]), upkeep)
 
@@ -501,8 +519,8 @@ def _finding_test(c, t, upkeep):
         return _test_finding(t, interval[c], offset[c])
     at = _test_finding(_operating(p, t, upkeep), interval[c], offset[c])
     found = _inverse(p, at, upkeep)
-    if found >= t:
-        return found
+    if found * WITHIN >= t:
+        return max(found, t)
     return _inverse(p, _test_due(at, interval[c], offset[c]), upkeep)
 
 
@@ -525,7 +543,7 @@ def _tested_next(c, t, upkeep, pending):
     test_time = upkeep[10]
     failure = pending[c]
     due = _next_test(c, t, upkeep)
-    if failure <= due:
+    if failure <= due * WITHIN:
         return failure, _FAIL
     if test_time[c] < 0:
         return due, _TEST_UP
@@ -667,6 +685,7 @@ def _release(
         return _arm(
             g,
             group_node[g],
+            t,
             t_end,
             group_first,
             group_count,
@@ -789,11 +808,31 @@ def _group_next(g, first, count, units):
 
 
 @njit(cache=True, inline="always")
-def _arm(g, c, t_end, first, count, units, groups, heap, size, tags):
+def _units_at_one_time(g, first, count, units):
+    """``_StandbyGroup._at_one_time``: the events of group ``g``'s units
+    within ``ROUNDED`` of its earliest put at the last of their times."""
+    times, valid = units[2], units[5]
+    earliest = np.inf
+    for u in range(first[g], first[g] + count[g]):
+        if valid[u] and times[u] < earliest:
+            earliest = times[u]
+    last = earliest
+    for u in range(first[g], first[g] + count[g]):
+        if valid[u] and last < times[u] <= earliest * WITHIN:
+            last = times[u]
+    if last > earliest:
+        for u in range(first[g], first[g] + count[g]):
+            if valid[u] and times[u] <= last:
+                times[u] = last
+
+
+@njit(cache=True, inline="always")
+def _arm(g, c, now, t_end, first, count, units, groups, heap, size, tags):
     """``_StandbyGroup._arm``: queue group ``g``'s next event in the heap,
     as node ``c``'s, under a new tag (an earlier entry there is left, and
-    skipped); none if it falls at or after the end. The heap's new size,
-    or -1 if it has no room."""
+    skipped), not before ``now``; none if it falls at or after the end. The
+    heap's new size, or -1 if it has no room."""
+    _units_at_one_time(g, first, count, units)
     best = _group_next(g, first, count, units)
     entry_tag, entry_time = groups[4], groups[5]
     if best < 0 or units[2][best] >= t_end:
@@ -803,10 +842,11 @@ def _arm(g, c, t_end, first, count, units, groups, heap, size, tags):
         return -1
     tags[0] += 1
     entry_tag[g] = tags[0]
-    entry_time[g] = units[2][best]
+    time = max(units[2][best], now)
+    entry_time[g] = time
     # Ranked at its instant as its unit's event (see _events._EventQueue).
     kind = _GROUP_UP if units[4][best] == _UNIT_REPAIRED else _GROUP
-    return _push(heap, size, units[2][best], c, kind, tags[0])
+    return _push(heap, size, time, c, kind, tags[0])
 
 
 @njit(cache=True, inline="always")
@@ -1044,6 +1084,8 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
         np.empty((levels, cap), np.int64),
     )
     sizes = np.zeros(levels, np.int64)
+    # The instant whose events each level is taking.
+    instants = np.empty(levels)
     # Each level's system state; and the levels stepping to their next
     # change (see ``_advance``): their stack, the nested node whose event
     # each is taking, and whether that event changed it, to what, when and
@@ -1217,6 +1259,8 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
         # wanted takes its events to it, its level stacked on the one
         # waiting for it (numba's cache keeps no recursive functions).
         code = 0
+        instants[:] = -1.0
+        time_[:] = 0.0
         stack[0] = 0
         depth = 1
         returned = False
@@ -1245,6 +1289,8 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     if _take_trail(split, child_level[c], L, c) < 0:
                         code = -1
                         break
+                # (Not before the event taken: see _event_loop._follow_up.)
+                rt = max(rt, time_[L])
                 if rt < t_end:
                     if size == heap[0].size:
                         code = -1
@@ -1352,6 +1398,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     size = _arm(
                         g,
                         c,
+                        0.0,
                         t_end,
                         group_first,
                         group_count,
@@ -1406,6 +1453,17 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                 returned = True
                 continue
             t, c, kind_now, tag_now, size = _pop(heap, size)
+            if t != instants[L]:
+                # A new instant (see _events._EventQueue).
+                if size > 0 and heap[0][0] <= t * WITHIN:
+                    t, c, kind_now, tag_now, size = _at_one_time(
+                        heap, size, t, c, kind_now, tag_now
+                    )
+                instants[L] = t
+                if t >= t_end / WITHIN:
+                    # At the end of the window, so outside it.
+                    sizes[L] = 0
+                    continue
             sizes[L] = size
             if split_on and split[5][L] > 0:
                 # Its nested RBDs' failures up to now (see _unplanned).
@@ -1566,6 +1624,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                 size = _arm(
                     g,
                     c,
+                    t,
                     t_end,
                     group_first,
                     group_count,

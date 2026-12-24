@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 import warnings
 from datetime import timedelta
+from functools import partial
 from typing import Any, Dict, List, Tuple, cast
 
 import numpy as np
@@ -56,6 +57,18 @@ from repyability.value._rates import equivalent as _equivalent
 LATER_YEARS = 5.0
 
 
+def site_step(layout: _Layout, mean: float) -> float:
+    """The step of a grid over a site's real dates, for a part of a ``mean``
+    life: one that every stop falls on over the span its repeating is judged
+    by, where that need not be far finer than the life asks for. (The same
+    wherever a horizon ends, so that two can be compared.)"""
+    from repyability.maintenance._replacement import _step_on
+
+    span = layout.span_model()
+    times = [t for kind in layout.kinds for t in kind.times(span).tolist()]
+    return _step_on([], times, mean)
+
+
 def _grid_setup(layout: _Layout, end: float):
     from repyability.maintenance import _replacement as R
     from repyability.maintenance._site_policy import _dated_calendar
@@ -63,7 +76,7 @@ def _grid_setup(layout: _Layout, end: float):
     part = layout.part
     sf = R._survival(part)
     mean = R._mean(part, sf)
-    step = mean / R.STEPS_PER_LIFE
+    step = site_step(layout, mean)
     calendar = _dated_calendar(layout, end)
     failure, anytime = calendar._prices(part)
     with warnings.catch_warnings():
@@ -299,31 +312,36 @@ class _Shuts:
             )
         return self._shapes[key]
 
-    def solve(self):
-        """Backward from ``end`` (nothing after it): each shut's threshold."""
-        from repyability.maintenance._integration import replaced_from
+    def solve(self, until: float = math.inf):
+        """Backward from ``end`` (nothing after it): the threshold of each
+        shut to ``until`` (one after it is decided at the ages of the grid
+        alone)."""
+        from repyability.maintenance._integration import (
+            replaced_from,
+            through,
+        )
 
         grid = self.grid
         after = np.zeros(grid.size)
         m = self.times.size
+        wanted = self.times <= until + 1e-9 * max(1.0, abs(until))
         self.thresholds = np.full(m, math.inf)
         self.stretches: list = [[(math.inf, math.inf)]] * m
         for k in range(self.gaps.size - 1, -1, -1):
             width = self.gaps[k]
             if width > 0.0:
-                shape = self._gap(width, float(self.rhos[k]))
-                g_nodes = shape.new_unit(after, grid)
-                w = shape.kept(g_nodes, after, grid)
+                gap = partial(self._gap, rho=float(self.rhos[k]))
+                first, w = through(gap, width, self.mean, after, grid)
             else:
-                shape, g_nodes, w = None, None, after
+                first, w = None, after
             if k == 0:
                 return
             i = k - 1  # the shut at the start of this gap
             price = self.prices[i] + self.dead
-            if shape is not None:
-                self.stretches[i] = replaced_from(
-                    shape, g_nodes, after, w, price, grid
-                )
+            if not wanted[i]:
+                pass
+            elif first is not None:
+                self.stretches[i] = replaced_from(first, w, price, grid)
             elif (price + w[0] < w).any():
                 youngest = float(grid[np.argmax(price + w[0] < w)])
                 self.stretches[i] = [(youngest, math.inf)]
@@ -415,7 +433,9 @@ def _segment_rates(layout: _Layout, edges: np.ndarray, discount: float):
     return rho
 
 
-def _quadrature_solve(layout: _Layout, end: float, discount: float):
+def _quadrature_solve(
+    layout: _Layout, end: float, discount: float, until: float = math.inf
+):
     rows = _real_shuts(layout, end)
     times = [r[0] for r in rows]
     edges = np.concatenate([[0.0], times, [end]])
@@ -429,7 +449,7 @@ def _quadrature_solve(layout: _Layout, end: float, discount: float):
         layout.part.cu,
         _segment_rates(layout, edges, discount),
     )
-    shuts.solve()
+    shuts.solve(until)
     return shuts
 
 
@@ -462,7 +482,7 @@ def horizon_policy(layout: _Layout, decision: _Decision, age: float, life):
         shuts = _quadrature_solve(layout, end, discount)
         found = site_cost(layout, shuts.rule(), end, discount, age)
         later_end = _later_end(layout, end)
-        shuts2 = _quadrature_solve(layout, later_end, discount)
+        shuts2 = _quadrature_solve(layout, later_end, discount, end)
         m = shuts.times.size
         same = np.isclose(
             shuts.thresholds, shuts2.thresholds[:m], rtol=1e-6

@@ -86,6 +86,28 @@ def test_after_each_repair_and_later(scale, shape, guarantee, lasts, switches):
     )
 
 
+@pytest.mark.parametrize("lasts", [2.0, 45.4, 187.6, 629.0])
+@pytest.mark.parametrize("switches", [1.0, 0.7])
+def test_as_each_repair_is_over(lasts, switches):
+    # At the corner itself, wherever it is among a grid's steps: between what
+    # it is a moment before and after.
+    lives = Shape(stats.expon(scale=1000.0))
+    repairs = Shape(waves.Fixed(), lasts)
+    t, moment = lasts * np.array([1.0, 2.0, 3.0]), 1e-6 * lasts
+    right = [
+        0.5
+        * sum(
+            waves.values(lives, repairs, switches, x + side)[0]
+            for side in (-moment, moment)
+        )
+        for x in t
+    ]
+    rbd = the_diagram(
+        E([1e-3]), fixed(lasts), 1, switching_probability=switches
+    )
+    assert rbd.point_unavailability(t) == pytest.approx(right, rel=6e-4)
+
+
 def test_against_the_simulation_and_the_long_run():
     rbd = the_diagram(W([1000.0, 2.5]), fixed(300.0), 1)
     runs, window = 20_000, 2500.0

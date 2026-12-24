@@ -66,6 +66,11 @@ class TwoWaySurvival(TabulatedLife):
         """The times at which its distribution may jump or bend."""
         return np.zeros(1)
 
+    @property
+    def _rests_on(self) -> List[Tabulated]:
+        """The tables it is worked out from."""
+        return []
+
     def _ends(self) -> Tabulated:
         never, agreed = self.never_fails, False
         kept, times = self._at_step(self._steps[0])
@@ -89,7 +94,7 @@ class TwoWaySurvival(TabulatedLife):
             (_WITHIN * self._little, _WITHIN * never),
             agreed,
         )
-        life.settled &= agreed
+        life.settled &= agreed and all(x.settled for x in self._rests_on)
         return life
 
 
@@ -375,6 +380,10 @@ class ColdPairSurvival(TwoWaySurvival):
             )
             for i, life in enumerate(self._lives, 1)
         ]
+
+    @property
+    def _rests_on(self) -> List[Tabulated]:
+        return [group._worked_out for group in self._in_turn]
 
     @functools.cached_property
     def _first_two(self) -> Tuple[float, List[Tuple[float, int, int]]]:

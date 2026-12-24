@@ -67,11 +67,13 @@ from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy as np
 
+from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
 
 from ._dead_on_arrival import dead_share, working
 from ._decisions import _failed_at, _survival_at
 from ._two_grids import (
+    PERIOD,
     STEPS,
     TOLERANCE,
     extrapolated,
@@ -169,7 +171,16 @@ class _Chances:
         # in), each missed.
         low = np.maximum(np.searchsorted(self.ends_of, b, side="left"), after)
         missed = np.maximum(met - low, 0)
-        return self.q**missed * _between(self.lasts(a - s), self.lasts(b - s))
+        before, by = np.maximum(a - s, 0.0), np.maximum(b - s, 0.0)
+        failed = _failed_at(self.model, by)
+        # (As ``_between``, what is left asked for only where it is used.)
+        ends = failed - _failed_at(self.model, before)
+        late = failed > 0.5
+        if late.any():
+            before = np.broadcast_to(before, late.shape)
+            ends[late] = _survival_at(self.model, before[late])
+            ends[late] -= _survival_at(self.model, by[late])
+        return self.q**missed * ends
 
     def fails_at_once(self, length) -> np.ndarray:
         """The chance a part put in ``length`` before its cell's end fails
@@ -325,6 +336,10 @@ class _Solved:
         )
         return both.reshape(times.shape)
 
+    def in_each(self, ends) -> np.ndarray:
+        """Those in each stretch, from 0, that ends at one of ``ends``."""
+        return np.diff(self.failures(ends), prepend=0.0)
+
     @property
     def found(self) -> np.ndarray:
         """The chance each inspection finds a warning."""
@@ -450,7 +465,7 @@ def _grid(
             "on_condition."
         )
     for age in ages:
-        if not float(_survival_at(model, age)) > 0.0:
+        if not reached(_survival_at(model, age)):
             raise ValueError(
                 f"The part has no chance of reaching age={age:g}: give the "
                 "age of a working part."
@@ -547,14 +562,17 @@ def solved(
     tolerance: float = TOLERANCE,
 ) -> _Solved:
     """``solve``'s passes, the grid halved until the failures over the
-    ``window`` and the finds are each within ``tolerance`` of themselves
-    (or the next grid's ``work`` is too much: ``refined``)."""
+    ``window`` and the finds are each within ``tolerance`` of themselves,
+    and the failures in any period of it within ``PERIOD`` of them all (or
+    the next grid's ``work`` is too much: ``refined``)."""
 
     def close(fine: _Pass, coarse: _Pass) -> bool:
         found = _Solved(float(window), fine, coarse)
         failures = float(found.failures(np.array([window]))[0])
-        return found.failures_error <= tolerance * failures and (
-            found.found_error <= tolerance * float(found.found.sum())
+        return (
+            found.failures_error <= tolerance * failures
+            and found.found_error <= tolerance * float(found.found.sum())
+            and found.period_error <= max(tolerance, PERIOD) * failures
         )
 
     fine, coarse = refined(solve, counts, close, work)

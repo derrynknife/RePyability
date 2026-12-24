@@ -1677,6 +1677,9 @@ class Task:
                 f"Summed date by date to {to} ({count} times); a task done "
                 f"every day after it would add {left:.3g}, which this one "
                 "cannot exceed."
+                if count
+                else f"Its rules leave it no date to {to}, as far as dates "
+                "go: it is never done, and costs nothing."
             )
         return LongRunValue(
             task=self.name,
@@ -1772,6 +1775,8 @@ class Task:
             if npv > 0.0 and left <= precision * npv:
                 return npv, left, end, len(done)
             if days == latest:
+                if not done:  # (Never done: the calendar has come round.)
+                    return 0.0, 0.0, end, 0
                 break
             # Where the bound falls to the precision of what is summed so
             # far (the whole value is no less); twice as far with nothing

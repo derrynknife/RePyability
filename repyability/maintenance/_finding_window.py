@@ -63,6 +63,7 @@ from typing import Callable, Literal, Optional, Tuple
 import numpy as np
 
 from repyability.rbd._common import _cdf_from, _cdf_values
+from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
@@ -71,11 +72,11 @@ from repyability.utils.vectors import dot
 from ._decisions import (
     _check_protective,
     _coverage,
-    _number,
     _prices,
     _survival_at,
 )
 from ._two_grids import (
+    PERIOD,
     STEPS,
     TOLERANCE,
     extrapolated,
@@ -88,6 +89,8 @@ MAX_TESTS = 2000
 #: The least steps after a test, or from when a device can first fail, to
 #: the next edge of the grid.
 _LEAST = 2
+#: How many nodes' survival values are worked out in one call.
+_ROWS = 64
 _TINY = float(np.finfo(float).tiny)
 
 
@@ -152,10 +155,21 @@ def _solve(
     for i in range(nodes.size):
         m = int(stretch[i])
         value = float(alone[i])
+        row = i % _ROWS
+        if row == 0:
+            # The chance that a device put in at each test, and at each
+            # node, before these nodes survives to them.
+            at = nodes[i : i + _ROWS, None]
+            tested = int(stretch[i : i + _ROWS][-1])
+            if tested:
+                of_tests = survival(np.maximum(at - inside[:tested], 0.0))
+            if reveal > 0.0 and i + at.size > 1:
+                before = nodes[: i + at.size - 1]
+                of_nodes = survival(np.maximum(at - before, 0.0))
         if m > 0:
-            value -= dot(mass[:m], survival(nodes[i] - inside[:m]))
+            value -= dot(mass[:m], of_tests[row, :m])
         if reveal > 0.0 and i > 0:
-            value -= dot(flow[:i], survival(nodes[i] - nodes[:i]))
+            value -= dot(flow[:i], of_nodes[row, :i])
             # This node's own half step of the integral.
             value /= 1.0 + 0.5 * reveal * step[i] * (1.0 - dead)
         down[i] = min(max(value, 0.0), 1.0)
@@ -403,7 +417,7 @@ def _hidden(
     def survival(times) -> np.ndarray:
         return _survival_at(model, times)
 
-    if not survival(np.array([age]))[0] > 0.0:
+    if not reached(survival(np.array([age]))):
         raise ValueError(
             f"The device has no chance of reaching age={age:g}: give "
             "the age of a working device."
@@ -420,8 +434,10 @@ def _hidden(
     def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), tests, fine, coarse)
         total = float(solved.failed_time(np.array([window]))[0])
-        return solved.time_error <= tolerance * total and (
-            solved.found_error <= tolerance * float(solved.found.sum())
+        return (
+            solved.time_error <= tolerance * total
+            and solved.found_error <= tolerance * float(solved.found.sum())
+            and solved.period_error <= max(tolerance, PERIOD) * total
         )
 
     fine, coarse = refined(
@@ -848,18 +864,18 @@ def failure_finding_window(
     (0.0432, 4151.0)
     """
     _check_protective(protective)
-    window = _number(window, "window", strict=True)
-    age = _number(age, "age")
+    window = checks.finite(window, "window", strict=True)
+    age = checks.finite(age, "age")
     test, repair, consequence, demand = _prices(
         test_cost, repair_cost, consequence_cost, demand_rate
     )
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     if not isinstance(demands_reveal, (bool, np.bool_)):
         raise ValueError(
             f"demands_reveal must be True or False; got {demands_reveal!r}."
         )
     coverage = _coverage(coverage)
-    duration = _number(test_duration, "test_duration")
+    duration = checks.finite(test_duration, "test_duration")
     if not (checks.is_number(tolerance) and 0.0 < float(tolerance) < 1.0):
         raise ValueError(
             "tolerance must be a share, more than 0 and less than 1 "
