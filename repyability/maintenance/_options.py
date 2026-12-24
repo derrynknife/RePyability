@@ -911,24 +911,13 @@ def _scale(part) -> float:
 
 def last_failure(part, chance: float, age: float = 0.0) -> float:
     """How long from now a part ``age`` old has failed by, but for a
-    ``chance`` of the units that ever do: doubled from the life's own
-    scale past it, then halved down to it."""
+    ``chance`` of the units that ever do."""
+    from repyability.rbd._point_availability import _inverted
+
     lasting = _survival(part, age)
     never = float(lasting(math.inf))
-
-    def failed(u: float) -> bool:
-        return float(lasting(u)) - never <= chance * (1.0 - never)
-
-    low, high = 0.0, _scale(part)
-    while not failed(high):
-        low, high = high, 2.0 * high
-    for _ in range(40):
-        middle = 0.5 * (low + high)
-        if failed(middle):
-            high = middle
-        else:
-            low = middle
-    return high
+    left = np.array([chance * (1.0 - never)])
+    return float(_inverted(lambda u: lasting(u) - never, left)[0])
 
 
 def _reach(part, rate: float) -> float:
