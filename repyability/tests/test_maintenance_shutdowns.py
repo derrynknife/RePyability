@@ -780,10 +780,6 @@ UNPLACED = {
         dated_stops(4),
         {"horizon": "2029-02-11", "discount": 0.0},
     ),
-    "every so often": (
-        Shutdowns([Shutdown("stop", every="4 weeks", replace_cost=1)]),
-        {},
-    ),
     "averaged": (
         Shutdowns(
             [
@@ -795,17 +791,19 @@ UNPLACED = {
         {"method": "averaged"},
     ),
     "no stops": (Shutdowns([], any_day=1), {}),
-    "no stops, discounted": (Shutdowns([], any_day=1), {"discount": 0.1}),
 }
 
 
 @pytest.mark.parametrize("kind", UNPLACED)
-def test_dates_need_the_life_s_unit_on_every_route(kind):
-    # How long a unit of the life is, is not guessed (it was taken as an
-    # hour, or ended in an AssertionError).
+def test_a_life_with_no_unit_is_in_hours_on_every_route_until_0_24(kind):
     site, asked = UNPLACED[kind]
-    part, asked = textbook(), {"now": NOW, **asked}
-    rule = {name: 300.0 for name in site.names} or {"any other day": 300.0}
+    asked = {"now": NOW, **asked}
+    part = NonRepairable(
+        surv.Weibull.from_params([10_000.0, 2.5]),
+        planned_cost=1,
+        unplanned_cost=5,
+    )
+    rule = {name: 3000.0 for name in site.names} or {"any other day": 3000.0}
     for ask in (
         lambda **more: optimal_calendar_policy(part, site, **asked, **more),
         lambda **more: calendar_policy_cost(part, site, rule, **asked, **more),
@@ -813,20 +811,40 @@ def test_dates_need_the_life_s_unit_on_every_route(kind):
             part, 9.0, site=site, now=NOW, **more
         ),
     ):
-        with pytest.raises(ValueError, match="names no unit: give unit="):
-            ask()
-        with pytest.raises(ValueError, match="life is in km: give plan="):
-            ask(unit="km")
-    # A label on the model does.
+        given = ask(unit="hours")
+        for unit, match in (
+            (None, "names no unit, so its times are taken as hours"),
+            ("km", "life is in km, which no plan turns into dates"),
+        ):
+            with pytest.warns(FutureWarning, match=match):
+                found = ask(unit=unit)
+            if hasattr(given, "best_option"):  # (the next replacement)
+                assert found.best_option.date == given.best_option.date
+                assert found.cost_rate == pytest.approx(given.cost_rate)
+            elif given.cost_rate is not None:
+                assert found.cost_rate == pytest.approx(given.cost_rate)
+            if "horizon" in asked and not hasattr(given, "best_option"):
+                assert found.cost == pytest.approx(given.cost)
+    # A label on the model says it.
     labelled = NonRepairable(
-        surv.Weibull.from_params([1000.0, 2.5], unit="days"),
+        surv.Weibull.from_params([10_000.0, 2.5], unit="hours"),
         planned_cost=1,
         unplanned_cost=5,
     )
-    given = optimal_calendar_policy(part, site, **asked, unit="days")
-    assert optimal_calendar_policy(
-        labelled, site, **asked
-    ).cost == pytest.approx(given.cost, rel=1e-12)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        found = optimal_calendar_policy(labelled, site, **asked)
+    given = optimal_calendar_policy(part, site, **asked, unit="hours")
+    assert found.cost == pytest.approx(given.cost, rel=1e-12)
+
+
+def test_a_period_in_words_needs_the_life_s_unit():
+    site = Shutdowns([Shutdown("stop", every="4 weeks", replace_cost=1)])
+    for now in ({}, {"now": NOW}):
+        with pytest.raises(ValueError, match="names no unit: give unit="):
+            optimal_calendar_policy(textbook(), site, **now)
+        with pytest.raises(ValueError, match="life is in km: give plan="):
+            optimal_calendar_policy(textbook(), site, unit="km", **now)
 
 
 def test_a_discount_a_year_needs_the_life_s_unit():

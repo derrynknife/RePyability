@@ -83,7 +83,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from, _constant_rate, _old_enough
-from ._model_utils import model_mean, never_fails
+from ._model_utils import from_age, model_mean, never_fails
 
 #: Grid steps, at least, up to the age from which an inspection replaces a
 #: unit: those kept, put into service since the last, are of ages up to it.
@@ -131,22 +131,8 @@ class _Ages:
 
     def likely(self, ages: np.ndarray) -> np.ndarray:
         """The chance that a unit of each age fails before the next
-        inspection, ``1 - R(a + T) / R(a)``: from the cumulative hazard
-        where the model gives one, which keeps a small one precise."""
-        later = ages + self.interval
-        Hf = getattr(self.life, "Hf", None)
-        out = np.full(ages.shape, np.nan)
-        if Hf is not None:
-            gained = _values(Hf, later) - _values(Hf, ages)
-            out = -np.expm1(-np.maximum(gained, 0.0))
-        missing = np.isnan(out)
-        if missing.any():
-            now = np.clip(_values(self.life.sf, ages[missing]), 0.0, 1.0)
-            then = np.clip(_values(self.life.sf, later[missing]), 0.0, 1.0)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                fails = np.where(now > 0.0, 1.0 - then / now, 1.0)
-            out[missing] = fails
-        return np.clip(np.nan_to_num(out, nan=1.0), 0.0, 1.0)
+        inspection."""
+        return from_age(self.life, ages, ages + self.interval)[1]
 
     def cover(self, last: int) -> None:
         """Extend the grid to cover the ages up to index ``last``."""
@@ -215,10 +201,9 @@ class _Ages:
         """Of the ``units`` of ages known, the chances that each is still in
         service a time ``by`` later, and its age then."""
         chances, ages = units
-        now, then = _values(self.life.sf, np.array([ages, ages + by]))
-        stay = chances * then > 0.0
-        chances = chances[stay] * then[stay] / now[stay]
-        return np.array([chances, (ages + by)[stay]])
+        chances = chances * from_age(self.life, ages, ages + by)[0]
+        stay = chances > 0.0
+        return np.array([chances[stay], (ages + by)[stay]])
 
     def failing(self, units: np.ndarray, grid: np.ndarray) -> np.ndarray:
         """The failures of the ``units`` of ages known in each cell of

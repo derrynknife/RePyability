@@ -257,12 +257,12 @@ prices a rule given as the age from which each kind of replacement replaces):
 **How exact it is.** The grid's step is not an argument: it is a numerical
 setting, sized from the life and put on the shuts' periods (here 0.875 days),
 not a choice of when decisions are made, which the calendar says by its
-opportunities. A periodic calendar keeps its period on the grid whatever
-its offsets: an offset or date off the grid (a shut 0.1234 days, three
-hours, into the day, as dates turned into model time give) is laid at the
-grid time nearest it, within half a step, with a warning, to find the ages.
-What the ages cost is then worked out with every shut at its own time, so the
-cost is the policy's own to about a part in a million: for this plant
+opportunities. A periodic calendar keeps its period on the grid whatever its
+offsets: an offset or date off the grid (a shut 0.1234 days, three hours, into
+the day, as dates turned into model time give) is laid at the grid time nearest
+it, within half a step, with a warning, to find the ages. What the ages cost is
+then worked out with every shut at its own time, so the cost is the policy's
+own: for this plant
 2.5272586 a year. With no replacement on any day, `method="integration"`
 finds the ages between the shuts in continuous time (2.5272583 a year here). A plan of given dates is extended past its
 last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
@@ -948,12 +948,12 @@ its cost and chance, most likely first). How it is worked out:
   their number is known, and the failures are a sum of independent counts,
   one per stretch between them. The times need not be evenly apart:
   `replace_at=` takes them, from now, in place of `every`.
-- **Precision:** the grid's step is halved until every chance is right to
-  about a ten-thousandth of itself, down to 1e-12, whatever the life: one of
-  which many fail in their first moments (a Weibull shape well below 1) too.
-  What cannot happen has the chance 0. `precision` is the largest change of
-  any probability at the last halving, plus any mass left out; typically
-  1e-10 to 1e-7.
+- **Precision:** the grid's step is halved until every chance has settled, the
+  small ones too, whatever the life: one of which many fail in their first
+  moments (a Weibull shape well below 1) too. [Accuracy](../accuracy.md) says
+  how close that is. What cannot happen has the chance 0. `precision` is the
+  largest change of any probability at the last halving, plus any mass left
+  out.
 - **Many intervals:** the work goes with the failures there can be, not
   with the planned replacements, so a part replaced every hour for 20,000
   hours takes a fraction of a second.
@@ -1046,8 +1046,8 @@ counts so far (failures, and planned replacements by kind); each count's
 failures are a convolution of its renewals, cut at their planned times, so
 the counts are taken in order without a sweep in time, and before the
 window the renewals are followed forward uncounted. `precision` compares
-it with the policy's own step, as above (about 3e-7 for the bearing,
-half a second a window). A policy worked out by `method="integration"` has
+it with the policy's own step, as above (half a second a window for the
+bearing). A policy worked out by `method="integration"` has
 no grid, so it is simulated (`method="simulate"`).
 
 **Inspected for a warning.** Some failures show first, a P-F interval
@@ -1335,8 +1335,7 @@ By default (`demands_reveal=False`) only a test finds a failure, and a
 Where it is a full test every few years that finds what the others miss, the
 device is a [tested component of a diagram](system-maintenance.md#hidden-failures-and-inspection),
 with a `"coverage"` and a `"full_test"`. These numbers are exact for an
-exponential life. For any other they are numerical, to about one part in a
-million.
+exponential life. For any other they are numerical.
 
 **A tolerable risk in place of a cost.** A failure mode with safety or
 environmental consequences has no cost to trade, only a limit on its risk

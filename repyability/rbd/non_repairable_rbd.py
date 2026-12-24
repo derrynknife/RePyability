@@ -5376,8 +5376,8 @@ class NonRepairableRBD(RBD):
             if states or lifetimes
             else built(
                 r.NUMERICAL,
-                "The reliability given the state, integrated by quadrature "
-                "(to about 1e-10)." + note,
+                "The reliability given the state, integrated by "
+                "quadrature." + note,
             )
         )
         capacity = r.refusal(self._require_capacity) or r.refusal(
@@ -5546,7 +5546,7 @@ class NonRepairableRBD(RBD):
                 else built(
                     r.NUMERICAL,
                     "The exact reliability, integrated over time by adaptive "
-                    "Gauss-Legendre quadrature (to about 1e-10, relative).",
+                    "Gauss-Legendre quadrature.",
                 )
             ),
         )
@@ -6146,7 +6146,7 @@ class NonRepairableRBD(RBD):
         Exact by default: the area under the system reliability,
         ``MTTF = integral from 0 to infinity of R(t) dt``, with ``R`` the
         exact [`sf`][repyability.NonRepairableRBD.sf], integrated by
-        adaptive Gauss-Legendre quadrature to about ``1e-10``, relative. It
+        adaptive Gauss-Legendre quadrature. It
         is as exact as the node reliabilities it is made of: a node whose
         reliability is numerical, or a fit to simulated lifetimes, brings
         its own error (see ``analysis_routes``). A system that may never
@@ -7529,7 +7529,7 @@ class NonRepairableRBD(RBD):
         state falls to a target, a percentile of the remaining life; this
         is its mean, the area under
         [`sf_given_state`][repyability.NonRepairableRBD.sf_given_state]
-        from now, by quadrature (to about 1e-10), as ``mean`` integrates
+        from now, by quadrature, as ``mean`` integrates
         ``sf``. With every node new it is ``mean()``.
 
         Parameters

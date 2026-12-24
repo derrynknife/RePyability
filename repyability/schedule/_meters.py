@@ -317,7 +317,8 @@ class Clock:
     def wall(self, moment: datetime) -> datetime:
         """A wall-clock time at the site (naive) as a real instant, moving
         a time that doesn't exist to the end of its gap and taking the
-        first of a time that happens twice, with a note."""
+        first of a time that happens twice, with a note, unless its
+        ``fold`` says that it is the second."""
         if self.zone is None:
             return moment.replace(tzinfo=UTC)
         first = moment.replace(tzinfo=self.zone, fold=0)
@@ -327,6 +328,8 @@ class Clock:
         early, late = sorted((first.astimezone(UTC), second.astimezone(UTC)))
         back = first.astimezone(UTC).astimezone(self.zone).replace(tzinfo=None)
         if back == moment:
+            if moment.fold:
+                return late
             self._note(
                 f"{format_moment(moment)} happens twice in {self.name} "
                 "(the clocks go back): taken as the first."
