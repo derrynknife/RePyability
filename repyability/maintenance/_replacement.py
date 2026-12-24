@@ -67,6 +67,7 @@ from repyability.maintenance._rule_cost import (
     over_a_window,
     over_many_lives,
 )
+from repyability.rbd._model_utils import from_age
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 from repyability.utils.wrappers import outside_level
@@ -97,6 +98,8 @@ class _Ages:
     oldest)."""
 
     def __init__(self, part, step: float, max_age: Optional[float]):
+        from repyability.non_repairable import _life_of
+
         self.part, self.step = part, step
         self.sf = _survival(part)
         self.mean = _mean(part, self.sf)
@@ -107,11 +110,7 @@ class _Ages:
         oldest = _age_where(self.sf, FAR, self.mean)
         size = int(math.ceil(max(oldest, max_age or 0.0) / step))
         ages = np.arange(size + 1) * step
-        held = self.sf(ages)
-        later = self.sf(ages + step)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            p = np.where(held > 0.0, later / held, 0.0)
-        self.p = np.clip(np.nan_to_num(p), 0.0, 1.0)
+        self.p = from_age(_life_of(part), ages, ages + step)[0]
         self.size = size
 
 
