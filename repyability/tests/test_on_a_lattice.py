@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+import surpyval as surv
 from scipy import stats
 
 from repyability import NodeState, RepairableRBD
@@ -124,6 +125,27 @@ LATE = {
         start=("replacement", 0.0),
     ),
 }
+
+
+@pytest.mark.parametrize("end", [50.0, 5000.0])
+@pytest.mark.parametrize("policy", [None, "age"])
+def test_dead_ones_whose_repairs_outlast_the_window(policy, end):
+    """Units that all but never fail within 50 h: those down are the dead ones,
+    in one repair after another, of a gamma time that may take years."""
+    dead, shape, scale = 0.1, 1 / 9, 10800.0
+    unit = {
+        "reliability": surv.Weibull.from_params([1000.0, 12.0], f0=dead),
+        "repairability": surv.Gamma.from_params([shape, 1 / scale]),
+    }
+    if policy:
+        unit["preventive"] = {"policy": policy, "interval": 400.0}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    t = np.array([1.0, 5.0, 50.0])
+    n = np.arange(1, 17)[:, None]
+    waits = stats.gamma.sf(t, n * shape, scale=scale)
+    right = (1 - dead) * np.sum(dead**n * waits, axis=0)
+    found = rbd.point_unavailability(np.append(t, end))[:3]
+    np.testing.assert_allclose(found, right, rtol=1e-4)
 
 
 @pytest.mark.parametrize("unit", LATE.values(), ids=LATE)

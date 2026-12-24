@@ -679,6 +679,35 @@ def uptimes_given(timelines, inner_integral, n):
     return np.array(out)
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside x"])
+def test_a_standby_group_keeps_the_crew_it_has_to_itself(beside):
+    """A crew that repairs one standby group's units alone ties no nodes
+    together: the group is worked out given the modules, with that one crew."""
+    spare = {"units": 2, "k": 1, "dormancy_factor": 0.5}
+    p = exponential(0.001, 1.0 / 800.0, standby=spare)
+    # (x, a system within it repaired at once, has crews of its own.)
+    x = RepairableRBD(
+        [("s", "x"), ("x", "t")],
+        {"x": {**imperfect(), "repairability": "instant"}},
+    )
+    pair = [("s", "p"), ("p", "t")]
+    alone = RepairableRBD(pair, {"p": p}, repair_crews=1)
+    right = alone.mission_availability(5000.0)
+    # (A crew for each of them would be another answer.)
+    assert RepairableRBD(pair, {"p": p}).mission_availability(
+        5000.0
+    ) == pytest.approx(1.13 * right, rel=0.02)
+    rbd = alone
+    if beside:
+        edges = [("s", "x"), ("x", "p"), ("p", "t")]
+        rbd = RepairableRBD(edges, {"x": x, "p": p}, repair_crews=1)
+    for conditional in (True, None):
+        run = rbd.availability(
+            5000.0, mc_samples=20, seed=1, conditional=conditional
+        )
+        assert run.mean_availability == pytest.approx(right, rel=1e-6)
+
+
 def test_crews_tie_the_components_into_one_module():
     # One crew for the two pumps: every node it serves is a module, and
     # the nested RBD, with crews of its own, is taken exactly.

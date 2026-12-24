@@ -140,7 +140,16 @@ import math
 import weakref
 from fractions import Fraction
 from functools import cached_property, partial
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -176,7 +185,8 @@ _HALVED = 2.0 ** np.arange(-4, 1)
 _CHAIN_VALUES = 2**24
 #: Of a sum of a unit's maintenance times and those until one that is not dead
 #: on arrival is in: the steps across what a repair's end is spread over, and
-#: the most across the wider of the two times.
+#: the most across the wider of the two times (or, of one alone, of what is
+#: asked for of it).
 _DEAD_STEPS = 16
 _CHAIN_MOST = 2**14
 #: The parts a sum of those times is taken in, for what follows from the
@@ -2931,13 +2941,16 @@ class ChainDips:
             for time in (self._lasts, self._start, self._dead)
             if time is not None
         ]
-        step, most = min(time.step for time in varying), _CHAIN_POINTS
+        widest = max(time.top for time in varying)
+        # (One that may be over far sooner than others, or than it is asked
+        # for, is followed on the finer grids until then.)
+        across = widest if len(varying) > 1 else min(widest, self._within)
+        step = max(min(time.step for time in varying), across / _CHAIN_MOST)
+        if self._start is not None:
+            # (What is left of a down time may bend as it ends.)
+            step = on_grid(step, self._start.top)
+        most = _CHAIN_POINTS
         if len(varying) > 1:
-            widest = max(time.top for time in varying)
-            step = max(step, widest / _CHAIN_MOST)
-            if self._start is not None:
-                # (What is left of a down time may bend as it ends.)
-                step = on_grid(step, self._start.top)
             most = max(most, int(2.0 * widest / step))
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
         grids: list = [([], []) for _ in range(last + 1)]
@@ -3013,19 +3026,22 @@ class ChainDips:
 
         last = self._place(self.count + 1, self.count + 1 + self._as_new)
         before: list = []
+        # (Once some of a sum is past the grid, some of every later one is:
+        # also of one in wider cells, which may end short of its reach.)
+        cut = False
         for k in range(last + 1):
+            cut = cut or first + coming.shape[1] >= reach()
             if none == 1.0:
                 yield [], []
             else:
                 if early and none + float(np.sum(coming[0])) < _NEVER:
                     return
-                cut = first + coming.shape[1] >= reach()
                 own = fine(none, first, coming, bend, cut)
                 yield own, before
                 before = own
             if k == last:
                 return
-            alone, start, old, bent = none, first, coming, bend
+            alone, start, old, bent, was = none, first, coming, bend, cut
             # The next sum is a time more.
             time = passing(self._turn(k))
             if not time.none:
@@ -3037,6 +3053,7 @@ class ChainDips:
                 after = later
             none = none * time.none if none * time.none >= _NEVER else 0.0
             coming = after[:, : max(reach() - first, 1)]
+            cut = cut or first + coming.shape[1] >= reach()
             if early:
                 continue
             there = np.flatnonzero(np.abs(coming[0]) >= _NEVER)
@@ -3052,7 +3069,7 @@ class ChainDips:
                 bend, bent = (0 if at % 2 else at // 2 for at in (bend, bent))
                 if before:
                     old, start = self._wider(old, start)
-                    before = fine(alone, start, old, bent, cut)
+                    before = fine(alone, start, old, bent, was)
 
     def _keep(self, values: int) -> None:
         """Count what is kept, up to ``_CHAIN_VALUES``."""
@@ -4432,13 +4449,64 @@ class Own(NamedTuple):
         return self.after + np.append(start[dead], within)
 
 
+class Lasting:
+    """The repairs of failures before a block time that go on past it, where
+    the interval before had a finer grid than this one: the probability of one
+    (``values``) at the finer points ``at`` from the block time on, linear
+    between them. It has the functions of ``Own``, but of repairs alone: they
+    end, and nothing fails. ``still`` is the probability, at the same points,
+    of being down in any way that is to end so."""
+
+    def __init__(self, at: np.ndarray, values: np.ndarray, still: np.ndarray):
+        self.at, self.values, self.still = at, values, still
+        cells = 0.5 * np.diff(at) * (values[1:] + values[:-1])
+        self.held = np.append(0.0, np.cumsum(cells))
+
+    def first(self) -> "First":
+        """The down time that is left of those that are ``still`` down."""
+        lasts = self.still / self.still[0]
+        levels = np.append(
+            np.linspace(0.95, 0.05, 19), 10.0 ** -np.arange(2, 13)
+        )
+        return First(
+            down_sf=lambda s: np.interp(s, self.at, lasts, right=0.0),
+            down_splits=np.interp(-levels, -lasts, self.at),
+            maintenance=True,
+        )
+
+    def failed(self, s: np.ndarray) -> np.ndarray:
+        """The probability of being in one of them at each ``s``."""
+        return np.interp(s, self.at, self.values, right=0.0)
+
+    def failures(self, s: np.ndarray) -> np.ndarray:
+        """No failures."""
+        return np.zeros(len(s))
+
+    def time(self, s: np.ndarray) -> np.ndarray:
+        """The expected time in one of them by each ``s``."""
+        return np.interp(s, self.at, self.held)
+
+    def rate(self, s: np.ndarray, scale: float) -> np.ndarray:
+        """The rate at which ``failed`` changes at each ``s``."""
+        slopes = np.append(np.diff(self.values) / np.diff(self.at), 0.0)
+        return slopes[np.searchsorted(self.at, s, side="right") - 1]
+
+    def breaks(self, stop: float) -> np.ndarray:
+        """No times but those at which the repairs under way end anyway
+        (``Bends.breaks``)."""
+        return np.empty(0)
+
+    may_jump = breaks
+
+
 class Bends:
     """How a unit's values over a block interval go between the points of its
     grid: as those of the units put into service at an exact time go (each of
-    ``own``, see ``Own``), whose failures and repairs start there, and as the
-    repairs under way at the interval's start end (each taking the time
-    ``left`` is of), which no later ones make up for: units replaced then, all
-    at once, fail at the rate they did no more.
+    ``own``, see ``Own``), whose failures and repairs start there; as those
+    carried from an interval of a finer grid end (``Lasting``, among ``own``
+    too); and as the repairs under way at the interval's start end (each
+    taking the time ``left`` is of), which no later ones make up for: units
+    replaced then, all at once, fail at the rate they did no more.
 
     Each function gives a row for each of ``own`` and two for those repairs,
     for failures at a rate of 1 until the start and for a rate that rose to
@@ -4446,7 +4514,7 @@ class Bends:
     by its own (see ``BlockAvailability.weights``), and what is left of them on
     its grid, which bends no more than the grid can follow."""
 
-    def __init__(self, own: Tuple[Own, ...], left: Remaining):
+    def __init__(self, own: Tuple[Union[Own, Lasting], ...], left: Remaining):
         self.own = own
         self.left = left
 

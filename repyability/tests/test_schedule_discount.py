@@ -872,3 +872,61 @@ def test_events_discount_needs_cost():
         events_by_period(
             costed_pump(), usage, unit="hours", cost=True, discount="7%"
         )
+
+
+def test_a_present_value_of_a_part_changed_as_the_forecast_starts():
+    fails, rate = 1 / 400.0, np.log(1.1) / 365.25
+    part = NonRepairable(
+        surv.Exponential.from_params([fails]),
+        planned_cost=600.0,
+        unplanned_cost=700.0,
+    )
+    end = date(2026, 1, 1) + timedelta(90)
+    usage = UsageForecast.calendar("2026-01-01", end)
+    ends = np.array([0.0, 31.0, 59.0, 90.0])
+    right = 700.0 * fails * -np.diff(np.exp(-rate * ends)) / rate
+    right[0] += 600.0
+    for resets in (True, False):
+        state = {} if resets else {"since_renewal": 60.0}
+        found = failures_by_period(
+            part,
+            usage,
+            "month",
+            every=150.0,
+            resets=resets,
+            age=150.0,
+            unit="days",
+            discount=0.1,
+            **state,
+        )
+        due = right.copy()
+        if not resets:  # (90 days on, so in none of the months.)
+            due[0] -= 600.0
+        assert found.expected_npv == pytest.approx(due, rel=2e-5)
+
+
+@pytest.mark.parametrize("resets", [True, False])
+@pytest.mark.parametrize("age", [0.0, 30.0])
+def test_the_chance_of_a_failure_under_a_policy_by_hand(resets, age):
+    # No failure yet: each part so far got to its change, 50 days old, and
+    # the one in now to what it is, the first from its age on.
+    scale, shape, every = 400.0, 3.0, 50.0
+    part = NonRepairable(
+        surv.Weibull.from_params([scale, shape]),
+        planned_cost=1.0,
+        unplanned_cost=2.0,
+    )
+    found = failures_by_period(
+        part,
+        UsageForecast.calendar("2026-01-01", "2026-12-31"),
+        "month",
+        every=every,
+        resets=resets,
+        age=age,
+        unit="days",
+    )
+    days = np.cumsum([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 30]) + age
+    changes, old = np.divmod(days, every)
+    ran = changes * every**shape + old**shape - age**shape
+    right = -np.expm1(-ran / scale**shape)
+    assert found.probability == pytest.approx(right, rel=1e-12)
