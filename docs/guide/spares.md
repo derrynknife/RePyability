@@ -370,7 +370,11 @@ base's order to its arrival once the depot has one to send. Its demand
 is, by default, the long-run replacement rate of its components in the
 diagram (its `"nodes"`, or the component of its name), as `spares_stock`
 counts them, and its `"quantity"` in a system the number of those nodes;
-`"demand_rate"` (failures per system per unit time) gives it directly.
+`"demand_rate"` (failures per system per unit time) gives it directly. The
+systems are taken to ask for their spares one at a time: where they are swapped
+or tested on the same dates, and ask all at once, it warns, as it then holds too
+little for a date ([one site's stock](#a-fleets-stock-on-the-same-dates) counts
+them together).
 
 `spares_front` returns every point on the way, from nothing held, until
 a `budget` or a `target_availability` is reached:

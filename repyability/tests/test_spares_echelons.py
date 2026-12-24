@@ -6,6 +6,7 @@ UC-74)."""
 import itertools
 import json
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -354,6 +355,33 @@ def test_the_demand_is_the_diagram_s_long_run_rate():
     assert point.backorders == pytest.approx(mean, rel=1e-5)
     cycle = W([2000.0, 2.5]).mean() + math.exp(2.0 + 0.125)
     assert point.backorders == pytest.approx(5 * lead / cycle, rel=1e-9)
+
+
+def test_a_part_swapped_on_the_same_dates_in_every_system_warns():
+    # Four pumps swapped every 1,000 hours, which hardly fail, a spare taking
+    # 500: each date takes all four, so with two held two are owed for half
+    # of the time, 1.0 on average. Asked for one at a time, 2 are on order on
+    # average, and Poisson(2) owes 2 - 2 + 2 exp(-2) + 2 exp(-2) = 0.54.
+    swaps = {"policy": "block", "interval": 1000.0}
+    pump = {"reliability": E([1e-9]), "repairability": "instant"}
+    rbd = RepairableRBD(
+        [("s", "pump"), ("pump", "t")], {"pump": {**pump, "preventive": swaps}}
+    )
+    part = {"price": 1.0, "base_repair_time": 500.0}
+    with pytest.warns(UserWarning, match="'pump' is replaced or tested on"):
+        front = rbd.spares_front({"site": 4}, {"pump": part}, budget=2.0)
+    assert front[-1].backorders == pytest.approx(4 * math.exp(-2), rel=1e-5)
+    stock = rbd.spares_stock(500.0, stockout_probability=0.4, fleet=4)["pump"]
+    np.testing.assert_allclose(
+        stock.on_order[:5], [0.5, 0, 0, 0, 0.5], atol=1e-5
+    )
+    # One system's pump asks for one at a time; and so may a rate that is
+    # given.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rbd.spares_front({"site": 1}, {"pump": part}, budget=2.0)
+        part["demand_rate"] = 0.001
+        rbd.spares_front({"site": 4}, {"pump": part}, budget=2.0)
 
 
 def test_a_demand_rate_given_replaces_the_diagram_s():
