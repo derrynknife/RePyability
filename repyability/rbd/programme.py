@@ -1028,13 +1028,18 @@ class MissionProgramme:
         programme starts, each one used being reordered at once (the
         programme's own ``stock`` is left aside). The programme is played
         out with one stock after another, on the same draws, so that they
-        differ by the spares alone: first with every part at hand, which
-        says whether the target is within reach; then for the fewest of
-        each part with the others at hand, below which none can go; then
-        adding the spare the fleet waits for most for its price until the
-        target is met; and last each cheaper stock that those tried do not
-        rule out. Each stock tried is a simulation, so a long programme
-        takes a while: try it with few ``mc_samples`` first.
+        differ by the spares alone: first with none, and with every part at
+        hand, which says whether the target is within reach; then for the
+        fewest of each part with the others at hand, below which none can
+        go; then adding the spare the fleet waits for most for its price
+        until the target is met; and last each cheaper stock that those
+        tried do not rule out. Each stock tried is a simulation, so a long
+        programme takes a while: try it with few ``mc_samples`` first.
+
+        One more spare is taken to do no harm. Now and then it does: a
+        member that waits for a part does not fly, and so neither fails nor
+        takes the spare that another needs. A cheaper stock that meets the
+        target for that reason alone may be missed.
 
         Parameters
         ----------
@@ -1073,8 +1078,9 @@ class MissionProgramme:
             If a component's life cannot be drawn from uniform numbers.
         ValueError
             If no part has a lead time, not exactly one target is given,
-            no stock meets it (the message says what every part at hand
-            gives), or an argument is out of its range.
+            no stock is found to meet it (the message says what every part
+            at hand gives, and no spares), or an argument is out of its
+            range.
 
         Examples
         --------
