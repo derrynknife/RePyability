@@ -3081,7 +3081,8 @@ class ChainDips:
             else:
                 if early and none + float(np.sum(coming[0])) < _NEVER:
                     return
-                cut = first + coming.shape[1] >= reach()
+                # (Widened, they may end up to two cells sooner.)
+                cut = first + coming.shape[1] >= reach() - 2
                 own = fine(none, first, coming, cut)
                 yield (*own, until, *before)
                 before = own
