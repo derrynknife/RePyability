@@ -2,7 +2,6 @@ from queue import PriorityQueue
 from typing import Any, cast
 
 import numpy as np
-from surpyval import Hypoexponential
 
 from repyability.utils.checks import simulation_options, whole_number
 from repyability.utils.deprecation import refuse_removed_names
@@ -14,6 +13,7 @@ from ._dependent_lifetimes import (
     KOutOfNSurvival,
     node_density,
 )
+from ._from_zero import from_zero
 from ._life_routes import LifeRoutes
 from ._markov_standby import MarkovStandbySurvival, TooManyStates
 from ._model_utils import is_exponential
@@ -228,8 +228,7 @@ class StandbyModel(LifeRoutes):
        ``Erlang(n - k + 1, k * rate)`` for any ``k``; warm or hot, it is
        hypoexponential with stage rates
        ``rate * (k + (j - k) * dormancy_factor)`` for ``j = n, ..., k``
-       units alive (unless the stage rates are too close for surpyval to
-       separate, as with a tiny ``dormancy_factor``).
+       units alive, worked out as the chain below.
     2. **Exact k-out-of-n**, for hot standby of any units with perfect
        switching and starts: the arrangement works while at least ``k`` of
        its units do, each independently.
@@ -397,6 +396,7 @@ class StandbyModel(LifeRoutes):
                 "dormancy_factor is the dormant-to-operating aging ratio, in "
                 f"[0, 1] (0 = cold, 1 = hot); got {dormancy_factor!r}."
             )
+        reliabilities = [from_zero(model) for model in reliabilities]
         self.reliabilities = reliabilities
         self.k = k
         self.N = len(reliabilities)
@@ -435,29 +435,19 @@ class StandbyModel(LifeRoutes):
                     f"Its units are exponential, but {error}: give more of "
                     "its units one model, or fewer spares."
                 )
-        closed_form: Any = None
-        if rate is not None and perfect and self.dormancy_factor > 0.0:
-            # Identical Exponential units: with j units alive, k operate at
-            # rate `rate` and j - k sit dormant at `dormancy_factor * rate`,
-            # and by memorylessness the stage durations are independent
-            # Exponentials. The lifetime is hypoexponential with those stage
-            # rates; dormancy_factor == 1 gives j*rate, the ordinary k-out-of-n
-            # parallel order statistic.
-            stage_rates = [
-                rate * (self.k + (j - self.k) * self.dormancy_factor)
-                for j in range(self.N, self.k - 1, -1)
-            ]
-            try:
-                closed_form = Hypoexponential.from_params(stage_rates)
-            except ValueError:
-                # A tiny dormancy factor leaves the stage rates too close
-                # for surpyval to separate: the Markov chain below.
-                closed_form = None
-        elif rate is not None and perfect:
-            # Cold, it is exactly Erlang(N-k+1, k*rate) for any k.
-            closed_form = _ExponentialStandbySurvival(rate, self.N, k)
-        if closed_form is not None:
-            self._sf_model = closed_form
+        exact: Any = None
+        if rate is not None and perfect:
+            # Identical Exponential units: cold, it is exactly
+            # Erlang(N-k+1, k*rate) for any k. Warm or hot, with j units
+            # alive, k operate at `rate` and j - k sit dormant at
+            # `dormancy_factor * rate`: the chain is those stages, one after
+            # another (dormancy_factor == 1 gives j*rate, the ordinary
+            # k-out-of-n parallel order statistic).
+            exact = markov
+            if self.dormancy_factor == 0.0:
+                exact = _ExponentialStandbySurvival(rate, self.N, k)
+        if exact is not None:
+            self._sf_model = exact
         elif perfect and (self.dormancy_factor == 1.0 or not spares):
             # Hot standby, or no spares, is active k-out-of-n redundancy:
             # exact.

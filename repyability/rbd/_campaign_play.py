@@ -109,7 +109,12 @@ def play(
 
     def fit(place: Place, which: np.ndarray) -> None:
         fleet.fitted[place][which] = fleet.now
-        fleet.fails[place][which] = fleet.now + renew(place, which, fleet.now)
+        lives = renew(place, which, fleet.now)
+        # One of any length fails after it is fitted, however short: only
+        # one dead on arrival fails as it is.
+        after = np.nextafter(fleet.now, np.inf)
+        fails = np.maximum(fleet.now + lives, after)
+        fleet.fails[place][which] = np.where(lives > 0.0, fails, fleet.now)
         failures[place][which] += fleet.failed(place)[which]
 
     def swap() -> None:

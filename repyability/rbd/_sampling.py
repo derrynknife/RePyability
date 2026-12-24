@@ -29,6 +29,7 @@ import numpy as np
 from surpyval import Parametric
 
 from ._degradation import is_degradation
+from ._from_zero import _FromZero
 from ._model_utils import (
     by_functions,
     has_none_of,
@@ -113,14 +114,16 @@ def inverse_sampler(model) -> Optional[Sampler]:
     model takes, operation for operation, so the values are identical: the
     distribution's quantile function plus the offset for a plain model, and
     the model's own quantile function for a limited-failure-population or
-    zero-inflated one, or one with a hazard ratio.
+    zero-inflated one, one with a hazard ratio, or one cut at 0.
     """
     if (
         isinstance(model, Parametric)
-        and type(model).random is Parametric.random
+        and type(model).random in (Parametric.random, _FromZero.random)
         and hasattr(model.dist, "qf")
     ):
-        if has_none_of(model, ("lfp_p", "f0", "hr")):
+        if has_none_of(model, ("lfp_p", "f0", "hr")) and not isinstance(
+            model, _FromZero
+        ):
             dist, params, gamma = model.dist, model.params, model.gamma
             return lambda u: dist.qf(u, *params) + gamma
         return lambda u: np.asarray(model.qf(u), dtype=float)
@@ -159,3 +162,16 @@ def stream_sampler(model) -> Optional[Sampler]:
         # own quantile function.
         return lambda u: np.asarray(model.qf(u), dtype=float)
     return sampler
+
+
+def replayed_sampler(model) -> Optional[RowSampler]:
+    """What a ``model``'s lives or times are drawn by from uniforms that
+    are given, where they need not be the ones that its own ``random``
+    draws (common random numbers, antithetic pairs, rare events):
+    :func:`lifetime_sampler`'s, or, for a model that draws its own way (a
+    mixture), its quantile function at one uniform (see
+    :func:`stream_sampler`). None if it has neither."""
+    found, one = lifetime_sampler(model), stream_sampler(model)
+    if found is None and one is not None:
+        return RowSampler(1, lambda u: column(u, 0, one))
+    return found

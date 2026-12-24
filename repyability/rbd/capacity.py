@@ -35,7 +35,7 @@ rounding (``0.1 + 0.2`` and ``0.3``) are one level.
 
 import functools
 import math
-from typing import Callable, Dict, Hashable, List, Optional, Tuple
+from typing import Callable, Dict, Hashable, List, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -47,6 +47,7 @@ from repyability.rbd.modular import (
     SERIES,
     FlowGraph,
 )
+from repyability.utils.checks import is_number
 
 Distribution = Tuple[np.ndarray, np.ndarray]
 
@@ -62,6 +63,42 @@ def tidy(value: float) -> float:
     if value == 0.0 or not math.isfinite(value):
         return value
     return round(value, 11 - math.floor(math.log10(abs(value))))
+
+
+def is_distribution(model) -> bool:
+    """Whether a component's model is the probability of each level it can
+    be at, ``{level: probability}`` (a component's spec is a dict too, by
+    names)."""
+    return (
+        isinstance(model, Mapping)
+        and bool(model)
+        and all(is_number(level) for level in model)
+    )
+
+
+def checked_distribution(what: str, model: Mapping) -> Dict[float, float]:
+    """The probability of each level of ``what`` (a component, as a message
+    names it), checked: levels of at least 0, failed, the highest first, and
+    probabilities that add up to 1."""
+    out: Dict[float, float] = {}
+    for level, chance in model.items():
+        if not float(level) >= 0.0:
+            raise ValueError(
+                f"{what}: a level must be 0 (failed) or more, got {level!r}."
+            )
+        if not is_number(chance) or not 0.0 <= float(chance) <= 1.0:
+            raise ValueError(
+                f"{what}: the probability of level {level!r} must be a "
+                f"number in [0, 1], got {chance!r}."
+            )
+        out[float(level)] = float(chance)
+    total = math.fsum(out.values())
+    if abs(total - 1.0) > 1e-9:
+        raise ValueError(
+            f"{what}: the probabilities of its levels must add up to 1 (they "
+            f"are all the levels it can be at), got {total!r}."
+        )
+    return {level: out[level] / total for level in sorted(out, reverse=True)}
 
 
 def merged(levels: np.ndarray, probabilities: np.ndarray) -> Distribution:

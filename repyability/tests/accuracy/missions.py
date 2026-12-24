@@ -29,6 +29,7 @@ from repyability import (
 from repyability.tests.accuracy.diagrams import (
     built,
     by_name,
+    ends_of_ranges,
     rows,
     simulated,
     table,
@@ -44,7 +45,12 @@ from repyability.tests.accuracy.flown import (
     Use,
     chance_of_failing,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.unrepaired import (
     Diagram,
     Life,
@@ -115,7 +121,7 @@ def some_lengths(rng, count, longest) -> List[float]:
     """The lengths of ``count`` phases of a mission, from a millionth of the
     ``longest`` mean life to five of them in all; now and then a phase of no
     length, for a check."""
-    whole = longest * 10 ** rng.uniform(-6, 0.7)
+    whole = longest * 10 ** rng.uniform(-6, 2)
     parts = rng.dirichlet(np.full(count, 0.7)) + 1e-4
     checks = rng.random(count) < 0.1
     if checks.all():
@@ -131,6 +137,13 @@ def renamed(diagram: Diagram, names) -> Diagram:
         parts=[*names],
         edges=[(called.get(a, a), called.get(b, b)) for a, b in diagram.edges],
     )
+
+
+def first_used(diagrams) -> List[str]:
+    """The parts of the ``diagrams`` in the order that the edges name them."""
+    edges = [edge for diagram in diagrams for edge in diagram.edges]
+    named = dict.fromkeys(n for edge in edges for n in edge)
+    return [n for n in named if any(n in d.parts for d in diagrams)]
 
 
 def how_many(rng, most):
@@ -209,7 +222,7 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
         given.expected_mission_time,
         mission.runs,
     )
-    if fails < 1e-12:
+    if fails < SMALLEST:
         return
     yield in_one(mission, given, t)
     yield Answer(SAID + "df", lambda: t * given.df(t), t * mission.density(t))
@@ -228,7 +241,8 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
             given.mean_time_to_failure,
             mission.failed_at,
         )
-    shares = fails * 10 ** rng.uniform(-3, 0, 4)
+    few = math.exp(rng.uniform(math.log(SMALLEST), math.log(fails)))
+    shares = np.r_[few, fails * 10 ** rng.uniform(-3, 0, 4)]
     yield Answer(
         SAID + "bx_life",
         lambda: given.bx_life(100 * shares),
@@ -241,7 +255,7 @@ def in_one(mission: Mission, given: PhasedMission, t) -> Answer:
     failing = mission.failing()
     fails, left = failing.sum(), 1 - np.cumsum(np.r_[0, failing])
     # A phase that hardly any reach, or fail in, is not asked for.
-    some = (left[:-1] > 1e-9) & (failing > 1e-12)
+    some = (left[:-1] > 1e-9) & (failing > SMALLEST)
 
     def said():
         found = given.summary(t)
@@ -452,10 +466,12 @@ def measures(mission: Mission, given: PhasedMission):
         ("proportional", "failure", of("up")),
         ("proportional", "success", of("down")),
     ):
-        if moved.sum() > 1e-12:
+        if moved.sum() > SMALLEST:
             options = (("change", change), ("kind", kind))
             right["differential_importance", options] = moved / moved.sum()
     for (method, options), values in right.items():
+        if not works and ("kind", "success") in options:
+            continue  # a share of nothing
         yield Answer(
             " ".join([SAID + method, *(str(v) for _, v in options)]),
             rows(names, getattr(given, method), **dict(options)),
@@ -484,7 +500,7 @@ def importances(rng):
     """Every measure of a part's importance over the mission."""
     plan = a_plan(rng, most=5)
     mission, given = plan.mission(), plan.given()
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     each = [*measures(mission, given)]
     yield from each
@@ -559,11 +575,11 @@ def causes_of_failure(rng):
 def causes(rng, mission: Mission, given: PhasedMission):
     """Each part's share of the failures within the phases, by the end and
     by a time drawn."""
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     for x in None, mission.lasts * float(rng.uniform(0.1, 0.9)):
         ways = mission.caused(x)
-        if ways.sum() > 1e-12:
+        if ways.sum() > SMALLEST:
             yield Answer(
                 SAID + "barlow_proschan_importance",
                 rows(mission.names, given.barlow_proschan_importance, x),
@@ -577,7 +593,7 @@ def numbers_moved(rng):
     phase's length, and what a range of it does."""
     plan = a_plan(rng, most=4, chances=0.0)
     mission, given = plan.mission(), plan.given()
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     ends = np.array(mission.starts[1:])
     named, right, sizes = [], [], []
@@ -607,6 +623,19 @@ def numbers_moved(rng):
         size=slopes_beside(right, min(mission.result(mission.chances()))),
     )
     moved = given.tornado().rows
+    lasts = {
+        f"phase.{phase.name}.duration": phase.lasting
+        for phase in mission.phases
+    }
+    yield ends_of_ranges(
+        SAID,
+        moved,
+        # (One of nothing is not moved.)
+        {each: size for each, size in zip(named, sizes) if size},
+        lambda name, number: (
+            lasts[number] if name is None else plan.lives[name].number(number)
+        ),
+    )
     for end in "low", "high":
         values = []
         for row in moved:
@@ -816,7 +845,7 @@ def one_diagram_set(rng):
 def importances_set(rng):
     """The importances over a mission whose phases set its blocks."""
     mission, given = one_diagram(rng, most=4)
-    if mission.result(mission.chances())[1] < 1e-12:
+    if mission.result(mission.chances())[1] < SMALLEST:
         return
     yield from measures(mission, given)
     yield pairs(mission, given)
@@ -905,7 +934,7 @@ def common_causes(rng):
         ]
     )
     yield from compared(rng, mission, given, mean=len(lives) < 5)
-    if mission.result(mission.chances())[1] > 1e-12:
+    if mission.result(mission.chances())[1] > SMALLEST:
         yield from measures(mission, given)
         yield structural(mission, given, names)
 
@@ -940,7 +969,7 @@ def with_spares(rng, most=1):
     diagram = a_diagram(rng, count)
     mean = 1000 * 10.0 ** float(rng.choice([0, 0, -4, -6]))
     steps = some_steps(rng, phases)
-    step = mean * 10 ** rng.uniform(-4, 0.7) / sum(steps)
+    step = mean * 10 ** rng.uniform(-4, 2) / sum(steps)
     stages = {name: int(rng.integers(1, most + 1)) for name in diagram.parts}
     rates = {
         name: k / (mean * math.exp(rng.uniform(-1, 1)))
@@ -953,6 +982,10 @@ def with_spares(rng, most=1):
         for name in (str(n) for n in rng.permutation(diagram.parts)):
             states = ["working", "standby", "guaranteed", "not_needed"]
             state = str(rng.choice(states, p=(0.4, 0.35, 0.1, 0.15)))
+            if state == "guaranteed" and stages[name] > 1:
+                # It ages all the same, which its stages cannot tell of one
+                # that is known not to fail.
+                state = "working"
             rate, more = rates[name], {}
             if most == 1 and rng.random() < 0.2:
                 rate *= 10 ** rng.uniform(-1, 1)
@@ -1060,7 +1093,7 @@ def played(rng, follow, given: PhasedMission):
             given.expected_mission_time,
             lasting[-1],
         )
-    if whole < 1e-12:
+    if whole < SMALLEST:
         return
     states = len(mission.chain.states)
     density = at.rows[:, :states] @ mission.losing
@@ -1100,7 +1133,15 @@ def played(rng, follow, given: PhasedMission):
     )
     for method, right, size in (
         ("improvement_potential", lambda n: whole - left[n], whole),
-        ("birnbaum_importance", lambda n: failed[n] - left[n], None),
+        (
+            # (A difference no smaller than what the two are rounded to.)
+            "birnbaum_importance",
+            lambda n: failed[n] - left[n],
+            [
+                max(abs(failed[n] - left[n]), 1e-9 * (failed[n] + left[n]))
+                for n in names
+            ],
+        ),
         ("risk_achievement_worth", lambda n: failed[n] / whole, None),
         ("criticality_importance", lambda n: 1 - left[n] / whole, 1.0),
     ):
@@ -1168,7 +1209,8 @@ def simulations(rng):
     )
     steps = np.arange(mission.steps + 1)
     gone_on = 1 - mission.failing(mission.at(steps)).sum(0)
-    t, some = steps * mission.step, rng.integers(0, mission.steps + 1, 5)
+    t = np.minimum(steps * mission.step, given.duration)
+    some = rng.integers(0, mission.steps + 1, 5)
     yield fraction(
         SAID + "reliability_over_time",
         lambda: given.reliability_over_time(t[some], **options),
@@ -1333,6 +1375,7 @@ def a_tour(rng, how) -> Tour:
     models = {name: life.model() for name, life in lives.items()}
     whole = mean * 10 ** rng.uniform(-4, 0.5) * rng.dirichlet(np.ones(legs))
     flying, given, left = [], [], set(names)
+    served: Dict[str, None] = {}  # in the order of their first use
     for k, lasts in enumerate(whole):
         phases_ = int(rng.integers(1, 4))
         count = int(rng.integers(1, 4 if how == "bare" else 3))
@@ -1351,6 +1394,7 @@ def a_tour(rng, how) -> Tour:
             diagrams.append(
                 renamed(a_diagram(rng, len(some)), sorted(map(str, some)))
             )
+        served |= dict.fromkeys(first_used(diagrams))
         rbds = [built(d, {n: models[n] for n in d.parts}) for d in diagrams]
         over = tuple((float(x), d.works) for x, d in zip(shares, diagrams))
         if period:
@@ -1408,12 +1452,12 @@ def a_tour(rng, how) -> Tour:
         if how == "shared" or (how == "apart" and fitted.count(part) == 1):
             stock[part] = int(rng.integers(0, 4))
     campaign = Campaign(given, members, stock=stock, parts=parts)
-    # In the order that they are served, which is that of their first use.
-    lives = {name: lives[name] for name in campaign.components}
+    lives = {name: lives[name] for name in served}
+    held = {parts[name]: stock.get(parts[name], 0) for name in served}
     return Tour(
         campaign,
-        lambda: Fleet(flying, units, lives, campaign.stock, parts),
-        list(campaign.stock),
+        lambda: Fleet(flying, units, lives, held, parts),
+        list(held),
     )
 
 
@@ -1639,19 +1683,23 @@ def campaigns_played(rng):
     some = failed < 0.9
     ages = np.array([fleet.age[place] for place in fleet.places])[some]
 
-    def ends():
-        """The ends of each mean age's interval."""
-        both = tour.each(states().intervals["age"])
-        return [np.array(end)[some] for end in zip(*both)]
+    def error(_):
+        """Each mean age's error, by its interval: where nothing was seen to
+        happen, that of as rare an age as the oldest."""
+        low, high = (
+            np.array(end)[some]
+            for end in zip(*tour.each(states().intervals["age"]))
+        )
+        seen = np.maximum((high - low) / 2 / 1.959963985, 1e-3 * ages)
+        rare = np.sqrt(ages * ages.max() / size)
+        return np.where(high > low, seen, rare)
 
     if some.any():
         yield Answer(
             CAMPAIGN + "states age",
             lambda: np.array(tour.each(states().age))[some],
             ages,
-            standard_error=lambda _: np.maximum(
-                (ends()[1] - ends()[0]) / 2 / 1.959963985, 1e-3 * ages
-            ),
+            standard_error=error,
         )
     yield fraction(
         CAMPAIGN + "states failed",

@@ -1105,3 +1105,24 @@ def test_from_diagram_refuses_in_plain_words(aft):
         mission.reliability_over_time(2.0)
     with pytest.raises(ValueError, match="mc_samples"):
         mission.reliability_over_time(0.5, "exact", mc_samples=10)
+
+
+@pytest.mark.parametrize("sure", [200.0, 250.0, 300.0])
+def test_a_block_guaranteed_past_its_life_can_fail_after(sure):
+    """Guaranteed until next to none of its life's units would be left, and
+    then not: it fails as one of that age does, in the unreliability as in
+    the reliability."""
+    life = surv.Weibull.from_params([100.0, 4.0])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            MissionPhase("test", sure, blocks={"a": "guaranteed"}),
+            MissionPhase("fly", 1.0),
+        ],
+    )
+    spent = ((sure + 1.0) / 100.0) ** 4 - (sure / 100.0) ** 4
+    assert mission.reliability() == pytest.approx(np.exp(-spent), rel=1e-9)
+    assert mission.unreliability() == pytest.approx(
+        -np.expm1(-spent), rel=1e-9
+    )

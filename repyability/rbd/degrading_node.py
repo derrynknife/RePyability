@@ -10,6 +10,7 @@ from repyability.utils.deprecation import refuse_removed_names
 
 from . import routes
 from ._dependent_lifetimes import InTurnSurvival
+from ._from_zero import from_zero
 from ._markov_standby import MarkovStandbySurvival
 from ._model_utils import model_mean, never_fails
 from .results import CapacityDistribution
@@ -113,7 +114,7 @@ class DegradingNode(StandbyModel):
                     f"limit), got {capacity!r}."
                 )
             capacities.append(float(capacity))
-            models.append(model)
+            models.append(from_zero(model))
         super().__init__(models)
         self.capacities = tuple(capacities)
         self.stages = tuple(zip(self.capacities, models))

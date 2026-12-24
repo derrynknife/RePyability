@@ -34,6 +34,7 @@ from repyability.schedule import (
     _beyond,
     task_value,
 )
+from repyability.tests.accuracy import load
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 RHO = math.log(1.07)
@@ -123,6 +124,34 @@ def test_uc121_a_half_yearly_test_for_ever():
     )
     assert value.eac_for_ever["precision"] < 1.0
     assert "with_task_for_ever" not in value.total
+
+
+def test_first_mondays_for_ever():
+    # For six years together the first Mondays of a quarter come round in 364
+    # days, and then in 371: no year of them says what they do for ever.
+    first = [
+        date(year, month, day)
+        for year in range(2027, 2227)
+        for month in (1, 4, 7, 10)
+        for day in range(1, 8)
+        if date(year, month, day).weekday() == 0
+    ]
+    rule = Recurrence.monthly(weekday="Mon", nth=1, every=3, anchor=START)
+    rho, device = math.log(1.08), NonRepairable(E([1.6]))
+    value = task_value(
+        Task("trip test", every=rule, cost=5.0),
+        Finds(device, demand_rate=0.03, consequence_cost=0.2, repair_cost=4.7),
+        _calendar(),
+        unit="years",
+        discount=0.08,
+        for_ever=True,
+    )
+    days = [START.toordinal(), *(day.toordinal() for day in first)]
+    years = np.diff(days) / 365.25
+    right = _hidden(1.6, 0.03, 4.9, 4.7, 5.0, years, rho)
+    got, precision = _ends(value)
+    assert precision < 1e-3 * right
+    assert got == pytest.approx(right, abs=precision)
 
 
 def test_a_test_that_misses_failures_for_ever():
@@ -611,6 +640,41 @@ def test_a_few_units_that_outlast_the_rest_settle_late():
         )
 
 
+@pytest.mark.parametrize("to", ["2028-01-01", "2028-08-15"])
+@pytest.mark.parametrize(
+    "a_year, rule",
+    [
+        (4, dict(weekday="Monday", nth=1, every=3, anchor="2027-01-01")),
+        (12, dict(weekday="Monday", nth=1)),
+        (12, dict(day=1)),
+    ],
+)
+def test_a_year_of_first_mondays_is_not_always_52_weeks(to, a_year, rule):
+    # A unit of a constant rate, made new at each date: so many services a
+    # year in the long run, and its failures. Four quarters' first Mondays
+    # are most often 52 weeks, as if there were 4.014 of them a year.
+    part = UnitPlan(E([1 / 300]), "instant", prices=Prices(replace=100.0))
+    value = task_value(
+        Task("service", every=Recurrence.monthly(**rule), cost=1000.0),
+        Services(part, Restoration(0.0)),
+        _calendar(to),
+        unit="days",
+        for_ever=True,
+    )
+    assert value.eac_for_ever["with_task"] == pytest.approx(
+        1000.0 * a_year + 100.0 * 365.25 / 300, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("seed", [20020, 20024])
+def test_quarterly_mondays_drawn(seed):
+    # Services that make a unit new on the first Monday of each quarter, a
+    # year's cost and at a discount, against every state followed.
+    for answer in load()["schedules.renewed_for_ever"].answers(seed):
+        check = answer.check()
+        assert not check.missed and not check.refused, str(check)
+
+
 def test_how_many_dates_cost_the_same_a_year():
     # What each date costs repeats every 7 (a year holds 10 of them), and
     # what it costs before it has settled dies away.
@@ -622,7 +686,8 @@ def test_how_many_dates_cost_the_same_a_year():
         paid = costs * np.exp(-rate * years[1:])
         by = np.append(0.0, np.cumsum(paid))
         clock = -np.exp(-rate * years) / rate if rate else years
-        return _beyond._steady(by, clock, off)
+        coming = _beyond._Coming.of(years, np.arange(800) / 10.0, rate)
+        return _beyond._steady(by, clock, off, coming)
 
     a_year, apart, _ = steady(np.tile(each, 30))
     assert a_year == pytest.approx(10.0 * each.mean(), rel=1e-12)
@@ -655,7 +720,9 @@ def test_dates_that_cost_the_same_have_settled_if_from_any_start(
         each = [[from_another_start if other else 3.0], [2.0]]
         return _beyond.Spent(np.tile(each, edges.size))
 
-    a_year, error, share = _beyond._settling(worth, edges, 0.0, np.zeros(2))
+    a_year, error, share = _beyond._settling(
+        worth, edges, 0.0, np.zeros(2), np.arange(200) * _beyond._YEAR / 4
+    )
     np.testing.assert_allclose(a_year, [12.0, 8.0], rtol=1e-12)
     assert (error, share) == pytest.approx((12 * apart, apart), abs=1e-12)
 

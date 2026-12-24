@@ -49,9 +49,14 @@ from typing import (
 
 import numpy as np
 
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._mission_settings import behaviour
 from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd._sampling import lifetime_sampler, uniform_column
+from repyability.rbd._sampling import (
+    lifetime_sampler,
+    replayed_sampler,
+    uniform_column,
+)
 from repyability.utils.checks import no_distribution
 
 if TYPE_CHECKING:
@@ -114,7 +119,7 @@ def checked(
                 "its repair times (a surpyval distribution's model, such "
                 f"as surv.Exponential.from_params([2.0])), got {model!r}."
             )
-        out[node] = model
+        out[node] = from_zero(model)
     return out
 
 
@@ -153,9 +158,10 @@ def _draws(
             if uniforms is None
             else uniforms(0)
         )
-    sampler = lifetime_sampler(model)
+    given = antithetic or uniforms is not None
+    sampler = (replayed_sampler if given else lifetime_sampler)(model)
     if sampler is None:
-        if antithetic or uniforms is not None:
+        if given:
             raise NotImplementedError(
                 "Antithetic sampling and common random numbers need every "
                 "block's draws, its repairs' too, to be replayable from "
@@ -248,7 +254,7 @@ def replayable(mission) -> None:
     """Raise unless every repair's draws can be replayed from uniforms,
     as common random numbers need."""
     for node, model in mission.repairability.items():
-        if lifetime_sampler(model) is None:
+        if replayed_sampler(model) is None:
             raise NotImplementedError(
                 "Common random numbers need every block's draws to be "
                 "replayable from uniforms (surpyval parametric "

@@ -23,6 +23,7 @@ from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._degradation import (
     is_degradation,
 )
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import is_mixture
 from repyability.rbd._repair_delay import fixed_time
 
@@ -1136,7 +1137,7 @@ def _validate_upgrade(node, spec: dict) -> _Upgrade:
             "positive, finite number, in the diagram's time from 0, got "
             f"{upgrade['at']!r}."
         )
-    life = upgrade["reliability"]
+    life = from_zero(upgrade["reliability"])
     no_distribution(life, f"Component {node!r}: the upgrade's reliability")
     if not (hasattr(life, "sf") and hasattr(life, "ff")):
         raise ValueError(
@@ -1532,7 +1533,7 @@ def _duration(node, what: str, model: str, duration):
             "as a fitted surpyval distribution), a fixed time (a number), "
             f"or 'instant', got {duration!r}."
         )
-    return duration
+    return from_zero(duration)
 
 
 def _repair_delay(node, spec: dict):
@@ -1651,7 +1652,7 @@ def _crew_time(value, name: str):
         )
     if not is_number(value):
         no_distribution(value, name)
-        return value
+        return from_zero(value)
     if not (math.isfinite(value) and value >= 0.0):
         raise ValueError(
             f"{name} must be a time 0 or more and finite; got {value!r}."

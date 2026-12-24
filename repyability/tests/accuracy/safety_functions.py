@@ -27,8 +27,8 @@ from repyability import (
     sil_band,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.standard import Answer, drawn, problem
-from repyability.tests.accuracy.unrepaired import when
+from repyability.tests.accuracy.standard import Answer, drawn, problem, within
+from repyability.tests.accuracy.unrepaired import a_life, area, pieces, when
 
 MONTH = 730.0
 YEAR = 12 * MONTH
@@ -186,15 +186,15 @@ def proof_tested(which, repaired=-1, full=1) -> dict:
     }
 
 
-def drawn_rates(rng, count, most=2.0) -> np.ndarray:
+def drawn_rates(rng, count, most=10.0) -> np.ndarray:
     """Failure rates per hour: up to ``most`` failures a year, the time
     between proof tests, and down to one in ten thousand years."""
     return np.exp(rng.uniform(np.log(1e-4), np.log(most), count)) / YEAR
 
 
 def drawn_repairs(rng, count) -> np.ndarray:
-    """Mean repair times: from an hour to three months."""
-    return np.exp(rng.uniform(0.0, np.log(3 * MONTH), count))
+    """Mean repair times: from an hour to half a year."""
+    return np.exp(rng.uniform(0.0, np.log(6 * MONTH), count))
 
 
 class Known:
@@ -1261,3 +1261,102 @@ def architectures(rng):
         yield Answer(
             f"{name} allowed", list(claim.sil_allowed.values()), allowed
         )
+
+
+@drawn("sums over the tests, one of which puts in each new channel")
+def channels_of_any_lives(rng):
+    """One channel or two of which either will do, tested together and
+    renewed in no time, whose dangerous failures have any life in the range:
+    some dead on arrival, some that never fail or none before an offset."""
+    lives = [a_life(rng) for _ in range(int(rng.integers(1, 3)))]
+    every = lives[0].mean * within(rng, "planned interval, in mean lives")
+    # As a channel is tested it is as old as so many tests, or new: the more
+    # that last so long, the likelier.
+    olds = []
+    for life in lives:
+        end = pieces(life)[-1]
+        while life.lasts(end / 2) - life.never < 1e-9:
+            end /= 2
+        olds.append(every * np.arange(1, 2 + int(end / every)))
+
+    def down(since):
+        """The chance that all are down so long after a test."""
+        found = 1.0
+        for life, old in zip(lives, olds):
+            if life.never:  # in the end one of these is in for good
+                return np.zeros(np.shape(since))
+            since = np.asarray(since, float)
+            lost = life.fails(since)
+            for some in np.array_split(old, 1 + len(old) // 100):
+                later = life.lasts(some + since[..., None])
+                lost = lost + (life.lasts(some) - later).sum(-1)
+            found = found * lost / (1 + life.lasts(old).sum())
+        return found
+
+    function = SafetyFunction(
+        {
+            f"c{i}": SafetyChannel(
+                life.model(), repair="instant", proof_test_interval=every
+            )
+            for i, life in enumerate(lives)
+        },
+        1,
+    )
+    bends = [at % every for life in lives for at in life.bends]
+    share = 0.0
+    if not any(life.never for life in lives):
+        share = float(area(down, sorted({0.0, *bends, every}))) / every
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, share)
+    # Down until a test, and once more if the first renewed is dead on arrival,
+    # as it fails before the second is renewed.
+    twice = lives[0].at_once * (len(lives) > 1)
+    yield Answer(
+        "SafetyFunction.pfh",
+        function.pfh,
+        float(down(every)) * (1 + twice) / every,
+    )
+
+
+@drawn("closed form: a cycle is a test more for each that finds it up")
+def a_channel_repaired_after_its_test(rng):
+    """One channel of any life, a part of which may come after an offset,
+    whose failure a test finds and whose repair then takes a set time, or
+    any between two, of up to the whole time between tests."""
+    life = a_life(rng)
+    while life.at_once or life.never:  # which are refused
+        life = a_life(rng)
+    every = life.mean * within(rng, "planned interval, in mean lives")
+    # (A long tail against a short interval is refused, after a while.)
+    if life.lasts(100 * every) > 0.05:
+        every *= 10
+    low, high = np.sort(rng.uniform(0, every, 2) * 10 ** rng.uniform(-3, 0))
+    if rng.random() < 0.5:
+        low, repair = high, surv.ExactEventTime.from_params(float(high))
+    else:
+        repair = surv.Uniform.from_params([float(low), float(high)])
+    function = SafetyFunction(
+        {
+            "c": SafetyChannel(
+                life.model(),
+                repair=0.0,
+                undetected_repair=repair,
+                proof_test_interval=every,
+            )
+        },
+        1,
+    )
+    # Back a repair after a test, it is that much younger at those after.
+    x, weight = np.polynomial.legendre.leggauss(32)
+    late = low + (high - low) * (1 + x) / 2
+    tests, first, count = 1.0, 1, 1000
+    while True:
+        ages = every * np.arange(first, first + count)[:, None] - late
+        up = life.lasts(ages) @ weight / 2
+        tests, first, count = tests + up.sum(), first + count, 2 * count
+        if first * up[-1] < 1e-9:
+            break
+    cycle = float(tests) * every
+    yield Answer(
+        "SafetyFunction.pfd_avg", function.pfd_avg, 1 - life.mean / cycle
+    )
+    yield Answer("SafetyFunction.pfh", function.pfh, 1 / cycle)

@@ -560,6 +560,106 @@ def test_what_is_no_delay_is_refused(delay, error, message):
         one(delay=delay)
 
 
+def changes_from(state, a, b, t=20.0, **more):
+    """When each of a pair in series, with a crew between them, changes in
+    one simulation from ``state``."""
+    rbd = pair(a, b, 1, SERIES)
+    run = rbd.simulate_timelines(t, 1, seed=1, state=state, **more)
+    return {n: run.components[n][0].changes.tolist() for n in "ab"}
+
+
+def test_one_down_at_the_start_asks_for_its_crew_once_its_delay_is_over():
+    # The crew mends b as it fails, at 1, 5 and 9, until a asks at 10: it
+    # has a from 12 to 14, and b, down again at 13, from then to 17. (Held
+    # by a from 0, it left b down until 12.)
+    a = {
+        "reliability": fixed(1000.0),
+        "repairability": fixed(2.0),
+        "repair_delay": 10.0,
+    }
+    b = {"reliability": fixed(1.0), "repairability": fixed(3.0)}
+    each = {
+        "a": [14.0],
+        "b": [1.0, 4.0, 5.0, 8.0, 9.0, 12.0, 13.0, 17.0, 18.0],
+    }
+    assert changes_from({"a": NodeState(alive=False)}, a, b) == each
+
+
+@pytest.mark.parametrize(
+    "waits, back",
+    [
+        ((10.0, 5.0), (13.0, 8.0)),
+        ((6.0, 5.0), (11.0, 8.0)),
+        ((5.0, 6.0), (8.0, 11.0)),
+        # Together: the diagram's first.
+        ((5.0, 5.0), (8.0, 11.0)),
+        # One is only sent for after the end.
+        ((25.0, 5.0), (None, 8.0)),
+    ],
+)
+def test_those_down_at_the_start_are_mended_as_their_delays_end(waits, back):
+    # More of them than crews: none has one yet.
+    a, b = (
+        {
+            "reliability": fixed(1000.0),
+            "repairability": fixed(3.0),
+            "repair_delay": wait,
+        }
+        for wait in waits
+    )
+    down = NodeState(alive=False)
+    found = changes_from({"a": down, "b": down}, a, b)
+    assert found == {
+        name: [] if t is None else [t] for name, t in zip("ab", back)
+    }
+
+
+def test_one_that_may_not_start_waits_for_its_delay_and_then_the_crew():
+    # Two in parallel and a crew, every time exponential: up, waiting out a
+    # delay, asking for the crew ("q") or being mended ("r"). The first
+    # starts with a chance of 0.4, the second has just failed.
+    lam, delay, repair, starts, t = 0.02, 0.05, 0.1, 0.4, 60.0
+    states = [
+        x + y for x in "udqr" for y in "udqr" if x + y not in ("qq", "rr")
+    ]
+    # One waits for the crew only while the other has it.
+    states = [s for s in states if "q" not in s or "r" in s]
+    rates = np.zeros((len(states),) * 2)
+    for i, state in enumerate(states):
+        for k in (0, 1):
+            unit, other = state[k], state[1 - k]
+            if unit == "q":
+                continue  # its repair starts as the other's ends
+            to, rate = {
+                "u": ("d", lam),
+                "d": ("q" if other == "r" else "r", delay),
+                "r": ("u", repair),
+            }[unit]
+            other = "r" if (unit, other) == ("r", "q") else other
+            j = states.index(to + other if k == 0 else other + to)
+            rates[i, j] += rate
+            rates[i, i] -= rate
+    chances = np.zeros(len(states))
+    chances[states.index("ud")] = starts
+    chances[states.index("dd")] = 1 - starts
+    down = np.array(["u" not in state for state in states], dtype=float)
+    # The time down is one state more, which each that is down adds to.
+    wider = np.zeros((len(states) + 1,) * 2)
+    wider[:-1, :-1], wider[:-1, -1] = rates, down
+    exact = float(np.r_[chances, 0.0] @ expm(wider * t)[:, -1])
+    spec = {
+        "reliability": E([lam]),
+        "repairability": E([repair]),
+        "repair_delay": E([delay]),
+    }
+    state = {
+        "a": NodeState(start_probability=starts),
+        "b": NodeState(alive=False),
+    }
+    rbd = pair(spec, dict(spec), 1)
+    assert abs(errors_apart(rbd, exact, t=t, state=state)) < 4
+
+
 def test_what_a_limited_crew_s_queue_does_not_follow_is_refused():
     waits = {
         "reliability": E([0.01]),
@@ -575,7 +675,7 @@ def test_what_a_limited_crew_s_queue_does_not_follow_is_refused():
         rbd.mean_availability()
     with pytest.raises(NotImplementedError, match="stepping a simulation"):
         rbd.initialize_event_queue(100.0)
-    with pytest.raises(NotImplementedError, match="repair_delay"):
+    with pytest.raises(NotImplementedError, match="repair_delay.*down_for at"):
         rbd.availability(
             100.0,
             mc_samples=5,

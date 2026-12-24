@@ -692,21 +692,17 @@ def renewal_forecast(
     risks += [1.0 - float(np.ravel(part.reliability_function(every))[0])] * (
         max(len(services) - 1, 0)
     )
-    plan = {"interval": every, "cost": part.cp}
-    if not resets:
-        plan["policy"] = "block"
-    unit = _unit(part, plan)
-    state = {
-        "unit": (
-            NodeState(age=age)
-            if resets
-            else NodeState(age=age, since_scheduled=since)
-        )
-    }
-    events = unit.expected_events(window, state=state)
-    failures = float(events.node_failures["unit"])
-    renewals = float(events.node_preventive["unit"])
-    cost = float(unit.expected_cost(window, state=state).mean)
+    if resets:
+        unit = _unit(part, {"interval": every, "cost": part.cp})
+        state = {"unit": NodeState(age=age)}
+        events = unit.expected_events(window, state=state)
+        failures = float(events.node_failures["unit"])
+        renewals = float(events.node_preventive["unit"])
+        cost = float(unit.expected_cost(window, state=state).mean)
+    else:
+        failures = _between_services(part, age, services, window)
+        renewals = float(len(services))
+        cost = part.cp * renewals + part.cu * failures
     bare = part.failures(window, age=age)
     policy = part.optimal_replacement_policy()
     if resets:
@@ -734,6 +730,18 @@ def renewal_forecast(
         float(policy.cost_rate),
         bool(plan_rate < rtf),
     )
+
+
+def _between_services(part, age: float, services, window: float) -> float:
+    """The expected failures over ``window`` of a part ``age`` old, renewed
+    at the ``services`` whatever its age: from new after each, so those of
+    each stretch between them are a count of its own."""
+    lengths = np.diff(np.r_[0.0, services, window])
+    failures = float(part.failures(lengths[0], age=age).expected_failures)
+    if len(services):
+        new = part.failures(lengths[1:]).expected_failures
+        failures += float(np.sum(new))
+    return failures
 
 
 # -- an age replacement's present value (Fox, 1966) --------------------------

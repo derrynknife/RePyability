@@ -170,16 +170,20 @@ _CHAIN_SOON = 1e-10
 _HALVED = 2.0 ** np.arange(-4, 1)
 #: The most values the dips of one unit may keep (its fine grids).
 _CHAIN_VALUES = 2**24
+#: Of a sum of a unit's maintenance times and those until one that is not dead
+#: on arrival is in: the steps across what a repair's end is spread over, and
+#: the most across the wider of the two times.
+_DEAD_STEPS = 16
+_CHAIN_MOST = 2**14
 #: The parts a sum of those times is taken in, for what follows from the
 #: units put in as each maintenance is over: the shares of them that are over
-#: by the end of each. They are ever smaller towards both ends, and much more
-#: so towards the last: whatever share of the units is still in maintenance,
-#: the parts then ending are no larger, so that what is off by a part is
-#: beside it.
+#: by the end of each. They are ever smaller towards both ends: as few as are
+#: over yet, or still under way, the parts then ending are no larger, so that
+#: what is off by a part is beside them.
 _CHAIN_PARTS = np.concatenate(
     [
         [0.0],
-        0.1 * 0.6 ** np.arange(14, 0, -1.0),
+        0.1 * 0.6 ** np.arange(50, 0, -1.0),
         np.linspace(0.1, 0.9, 33),
         1.0 - 0.1 * 0.6 ** np.arange(1, 47),
         [1.0],
@@ -1182,12 +1186,18 @@ def _switched(
     return _Switched(old, new, old_chain, new_chain, weights, convolve)
 
 
-def _guaranteed(cdf: Optional[Callable], splits, times: np.ndarray) -> float:
+def _guaranteed(
+    cdf: Optional[Callable],
+    splits,
+    times: np.ndarray,
+    due: Optional[float] = None,
+) -> float:
     """The last time by which a unit cannot have failed, by its failure
     time's ``cdf`` (quantiles ``splits``): its life's offset, looked for in
     the first cell of the grid ``times`` in which its failures, but for those
     at exact times, can start (0 for a unit that may have failed by then, one
-    dead on arrival, say, or is not up at 0)."""
+    dead on arrival, say, or is not up at 0; and for one ``due`` to be
+    replaced before it can fail: by then, but for the time's last digits)."""
     if cdf is None:
         return 0.0
     spread = _without(cdf, _atoms(cdf, splits, float(times[-1])))(times)
@@ -1202,7 +1212,10 @@ def _guaranteed(cdf: Optional[Callable], splits, times: np.ndarray) -> float:
 
     if not start > 0.0 or not unfailed(start) or unfailed(end):
         return 0.0
-    return last_within(unfailed, start, end)
+    begin = last_within(unfailed, start, end)
+    if due is not None and due <= begin * (1.0 + 1e-12):
+        return 0.0
+    return begin
 
 
 def unit_curve(
@@ -1221,6 +1234,7 @@ def unit_curve(
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     up_pdf: Optional[Callable] = None,
     alone: bool = False,
+    as_given: bool = False,
 ) -> "GridCurve":
     """The point availability of a unit new at 0 over ``[0, n step]``, on
     the grid ``k step`` (see the module's docstring).
@@ -1260,6 +1274,11 @@ def unit_curve(
     takes no time, and only those started before ``at``; else the grid
     takes them.
 
+    Of units that may be dead on arrival, under age replacement or repaired
+    in a fixed time, the live ones alone are followed, each put in once one is
+    (see ``_dead_on_arrival``, which has how long that takes from the curve of
+    the unit ``as_given``).
+
     The grid's step follows the unit's life, and a repair many times
     shorter bends the curve within the first steps: a unit that fails at
     once is back within a step. The curve from 0 is therefore worked out
@@ -1274,7 +1293,8 @@ def unit_curve(
     is all but linear across the first cells (``_bend``). So is a unit down
     at 0, which the grid puts into service at its points: they go on until
     it can hardly have failed again by the end of the last
-    (``_failing_again``). A unit of a life
+    (``_failing_again``), but for one followed by itself from when it is
+    back (see ``_on_schedule``). A unit of a life
     with an offset does all this from its offset, not from 0
     (``_guaranteed``), and its early grids start there: nothing happens to
     it before, so it is then a unit of that age. A fixed
@@ -1288,6 +1308,9 @@ def unit_curve(
     ``alone``, the curve is of the first unit alone, to the end of its first
     repair or to when it reaches its age (see ``_on_schedule.own``).
     """
+    from ._dead_on_arrival import live_alone
+
+    unit = up_cdf, up_splits, repair_sf, repair_splits
     arguments = dict(
         age=age,
         maintenance_sf=maintenance_sf,
@@ -1299,18 +1322,41 @@ def unit_curve(
         up_pdf=up_pdf,
         alone=alone,
     )
-    curve = _grid_curve(
-        up_cdf, up_splits, repair_sf, repair_splits, step, n, **arguments
-    )
+    live = None
+    if switch is None and not (alone or as_given):
+        live = live_alone(*unit, stages, age, (n + 1) * step)
+    if live is not None:
+        up_cdf = live[0][0]
+
+    def followed(step: float, n: int) -> GridCurve:
+        """The unit's curve on one grid."""
+        if live is None:
+            return _grid_curve(*unit, step, n, **arguments)
+        # (How fast it fails is worked out with the dead ones among them.)
+        given = {**arguments, "rates": True}
+        of_live = {
+            **arguments,
+            **live[1],
+            "intensity": lambda: _grid_curve(*unit, step, n, **given),
+        }
+        return _grid_curve(*live[0], step, n, **of_live)
+
+    curve = followed(step, n)
     # The down times whose units are put into service soon after 0: its
     # repairs, and what is left of the one it starts in.
     downs = [repair_scale(repair_sf, repair_splits)]
+    # Whether the grid is to follow what a unit down at 0 does once back.
+    again = False
+    # Where the early grids start: at 0, if one new then may be in a repair.
+    begin, dead = 0.0, False
     if first is None:
         first = First(up_cdf, up_splits, age, stages=stages, pdf=up_pdf)
-    elif first.down_sf is not None:
+        dead = live is not None and live[1]["until_live"].time is not None
+    elif first.down_sf is not None and curve.plan is None:
         downs.append(repair_scale(first.down_sf, first.down_splits))
-    # Where the early grids start.
-    begin = _guaranteed(first.cdf, first.splits, curve.times)
+        again = True
+    if not dead:
+        begin = _guaranteed(first.cdf, first.splits, curve.times, first.due)
     if switch is not None and switch[0] <= begin:
         begin = 0.0
     if begin > 0.0:
@@ -1320,10 +1366,11 @@ def unit_curve(
         if switch is not None:
             switch = (switch[0] - begin, *switch[1:])
             arguments["switch"] = switch
+    else:
+        # What is followed by itself is so on them all.
+        arguments["plan"] = curve.plan
     limit = None if age is None else age - begin
     cdfs = [cdf for cdf in (up_cdf, first.cdf) if cdf is not None]
-    # Whether what a unit down at 0 does once it is back is asked for.
-    again = first.down_sf is not None and (counts or first.maintenance)
     last = curve
     for _ in range(_EARLY_GRIDS_DOWN if again else _EARLY_GRIDS):
         fine = [(down, _fine(down, cdfs, step)) for down in downs]
@@ -1354,9 +1401,7 @@ def unit_curve(
         if fixed and (limit is None or limit > n * finer):
             finer = on_grid(finer, *fixed)
         step = finer
-        last.early = _grid_curve(
-            up_cdf, up_splits, repair_sf, repair_splits, step, n, **arguments
-        )
+        last.early = followed(step, n)
         if last.failed_curve is not None:
             last.failed_curve.early = last.early.failed_curve
         last = last.early
@@ -1379,9 +1424,23 @@ def _grid_curve(
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     up_pdf: Optional[Callable] = None,
     alone: bool = False,
-) -> "GridCurve":
+    until_live: Any = None,
+    intensity: Optional[Callable] = None,
+    plan: Optional[tuple] = None,
+    rates: bool = False,
+) -> Any:
     """A unit's curve on one grid, ``k step`` for ``k`` up to ``n`` (see
-    ``unit_curve``, which gives it its early grids)."""
+    ``unit_curve``, which gives it its early grids).
+
+    Of units that may be dead on arrival, but of which the live ones alone
+    are followed (see ``_dead_on_arrival``), ``until_live`` is how long after
+    one is put in a live one is, and ``intensity()`` works out how fast they
+    fail, the dead ones too.
+
+    ``plan`` is what another grid of the unit's curve has of the units on
+    schedule (``GridCurve.plan``), which this one is then to follow alike.
+    With ``rates``, what is worked out is how fast the unit fails alone (see
+    ``FailureIntensity``)."""
     from ._on_schedule import on_schedule, parted, resolved
 
     if switch is not None and stages is not None:
@@ -1423,26 +1482,54 @@ def _grid_curve(
     # A unit dead on arrival and replaced in no time is renewed at that
     # instant: the cycle's atom at 0, ``a0``. Each start is then
     # ``1 / (1 - a0)`` units at that instant (a geometric series), and the
-    # rest of the cycle is ``rest / (1 - a0)``. From new, the units at 0
-    # are the first unit's, at that weight, at 0 exactly.
+    # rest of the cycle is ``rest / (1 - a0)``.
     a0 = atom * repair_cells[0]
     per_start = 1.0 / (1.0 - a0)
-    weight = per_start if first is None and not alone else 1.0
 
-    # The unit at 0: new; up, with what is left of its life, and its
-    # maintenance due sooner; or down (``first_cdf`` None). ``first_due``
-    # and ``first_survive``: when its maintenance is due, and the
-    # probability that it reaches it.
-    first_cdf: Optional[Callable] = _weighted(fail_cdf, weight)
-    first_splits = fail_splits
-    first_due: Optional[float] = limit if preventive > 0.0 else None
-    first_survive = weight * preventive
-    if first is not None:
-        first_due, first_survive = None, 0.0
+    # The unit at 0: up, new or with what is left of its life and its
+    # maintenance due sooner; or down, and then one is put in as new, by
+    # ``put_in1`` later on. From new, the units at 0 are the first unit's, at
+    # that ``weight``, at 0 exactly (as one put in after no time is).
+    # ``first_due`` and ``first_survive``: when its maintenance is due, and
+    # the probability that it reaches it.
+    as_new = first is None or first.cdf is None
+    put_in1, weight = np.zeros(size), 1.0
+    if as_new and not alone:
+        weight = per_start
+    left = again = None
+    if first is not None and first.down_sf is not None:
+        left = first.down_sf, first.down_splits
+    if until_live is not None:
+        again = until_live.time
+    # What may keep it from being in at 0: what is ``left`` of a down time,
+    # and as after any maintenance, until one that is live is in (``again``).
+    delays = [time for time in (left, again) if as_new and time is not None]
+    if delays:
+        at_0 = 1.0
+        for time in delays:
+            cells = _cells(_ended(time[0]), t, time[1])
+            each = _lattice(*cells)
+            put_in1 = convolve(put_in1, each) if at_0 < 1.0 else each
+            at_0 *= cells[0]
+        put_in1[0] -= at_0
+        weight *= at_0
+    first_cdf: Optional[Callable] = None
+    first_splits: Any = ()
+    first_due: Optional[float] = None
+    first_survive = 0.0
+    if as_new:
+        if weight > 0.0:
+            first_cdf, first_splits = _weighted(fail_cdf, weight), fail_splits
+        if preventive > 0.0 and not (delays and switch is not None):
+            first_due = limit
+            first_survive = preventive * (1.0 if delays else weight)
+    else:
+        assert first is not None
         first_cdf, first_splits = first.cdf, first.splits
-        if first.cdf is not None and first.due is not None:
+        if first.due is not None:
             due = max(float(first.due), 0.0)
             if due <= t[-1]:
+                assert first.cdf is not None
                 F_due = float(first.cdf(np.array([due]))[0]) if due else 0.0
                 first_cdf = _capped(first.cdf, due, F_due)
                 first_splits = np.append(np.asarray(first.splits), due)
@@ -1455,7 +1542,7 @@ def _grid_curve(
     fails1 = weight * fails
     exact: list = []
     if first_cdf is not None:
-        if first is not None:
+        if not as_new:
             atom1, mass1, position1 = _cells(first_cdf, t, first_splits)
             fails1 = _lattice(atom1, mass1, position1)
         exact = _atoms(first_cdf, first_splits, t[-1])
@@ -1525,14 +1612,20 @@ def _grid_curve(
     maintains = np.zeros(size)
     if preventive > 0.0:
         maintains = _atom_lattice(preventive, limit, t)
-    done: Optional[np.ndarray] = None
+    # How long a maintenance takes, and then until a live unit is in.
+    lasting: list = []
     if maintenance_sf is not None and (
         preventive > 0.0 or first_survive > 0.0 or preventive2 > 0.0
     ):
-        done = _lattice(*_cells(_ended(maintenance_sf), t, maintenance_splits))
+        cells = _cells(_ended(maintenance_sf), t, maintenance_splits)
+        lasting.append(_lattice(*cells))
+    if again is not None:
+        lasting.append(_lattice(*_cells(_ended(again[0]), t, again[1])))
     # The first unit's maintenance (the units at 0's, from new).
     maintains1 = weight * maintains
-    if first is not None:
+    if delays:
+        maintains1 = maintains1 + per_start * convolve(put_in1, maintains)
+    elif not as_new:
         maintains1 = np.zeros(size)
         if first_survive > 0.0:
             assert first_due is not None
@@ -1540,9 +1633,9 @@ def _grid_curve(
 
     def maintained(lattice: np.ndarray) -> np.ndarray:
         """The renewals after the maintenance of ``lattice``'s starts."""
-        if done is None:
-            return lattice
-        return convolve(lattice, done)
+        for time in lasting:
+            lattice = convolve(lattice, time)
+        return lattice
 
     def repaired(cells: tuple) -> np.ndarray:
         """A new unit's renewal by a failure and a repair of ``cells`` (but
@@ -1570,27 +1663,32 @@ def _grid_curve(
     inverse = renewals(per_start * rest)
 
     def failed1(cells: tuple) -> np.ndarray:
-        """The first unit's renewal by a failure and a repair of ``cells``,
-        or as it is back from what it was down in at 0."""
-        if first is None:
+        """The renewal by a failure and a repair of ``cells`` of the first
+        unit, if one is up at 0."""
+        if first_cdf is None:
+            return np.zeros(size)
+        if as_new:
             return weight * repaired(cells)
-        if first.down_sf is not None:
-            ended = _ended(first.down_sf)
-            return _lattice(*_cells(ended, t, first.down_splits))
         return convolve(fails1, _lattice(*cells))
 
-    # The units that each reach their age, one after another, put in after
-    # the first's maintenance (``planned``), and the ``others``.
+    # The units put in as the first one's down time at 0 is over (``put_in1``)
+    # and those that each reach their age, one after another, put in after the
+    # first's maintenance (``planned``); and the ``others``.
     planned = np.zeros(size)
     others = after1 = failed1(repair_cells)
-    if first_survive > 0.0 and switch is None:
-        along = renewals(per_start * maintained(maintains))
-        planned = convolve(maintained(maintains1), along)
-        others = others + per_start * convolve(planned, by_failure)
-    elif first_survive > 0.0:
-        others = others + maintained(maintains1)
+    if switch is not None:
+        others = others + put_in1
+        if first_survive > 0.0:
+            others = others + maintained(maintains1)
+        on_plan = np.zeros(size)
+    else:
+        if first_survive > 0.0:
+            along = renewals(per_start * maintained(maintains))
+            planned = convolve(maintained(maintains1), along)
+        on_plan = put_in1 + planned
+        others = others + per_start * convolve(on_plan, by_failure)
     cycle1, others = others, convolve(others, inverse)
-    later = per_start * (planned + others)
+    later = per_start * (on_plan + others)
     switched = None
     if switch is not None:
         cycle = rest.copy()
@@ -1629,18 +1727,71 @@ def _grid_curve(
             chain_plan,
         )
 
+    # How fast it fails.
+    lives = [
+        _Units(fail_cdf, fail_splits, fails, atom, up_pdf, limit, preventive)
+    ]
+    if switch is not None:
+        lives.append(
+            _Units(
+                fail_cdf2,
+                fail_splits2,
+                fails2,
+                atom2,
+                switch[3],
+                limit,
+                preventive2,
+            )
+        )
+    unit1 = None
+    if first_cdf is not None:
+        pdf1 = up_pdf if as_new else first.pdf  # type: ignore[union-attr]
+        if as_new and pdf1 is not None:
+            pdf1 = _weighted(pdf1, weight)
+        unit1 = _Units(
+            first_cdf,
+            first_splits,
+            fails1,
+            atom1,
+            pdf1,
+            np.inf if first_due is None else first_due,
+            first_survive,
+        )
+    maintaining = None
+    if maintenance_sf is not None:
+        maintaining = (_ended(maintenance_sf), maintenance_splits)
+    down1 = None
+    if first is not None and first.down_sf is not None:
+        down1 = (_ended(first.down_sf), first.down_splits)
+    # (Worked out when it is asked for.)
+    intensity = intensity or partial(
+        _failure_intensity,
+        t,
+        unit1,
+        first is None,
+        down1,
+        lives,
+        [later] if switched is None else [switched.old, switched.new],
+        (_ended(repair_sf), repair_splits),
+        maintaining,
+        None if switch is None else float(switch[0]),
+    )
+    if rates:
+        return intensity()
+
     # When they are maintained: the n-th after the first at ``first_due``
     # plus n ages and n maintenance times, for n up to ``count`` (past it,
     # beyond the grid or all but never).
-    chain = None
+    chain, count = None, 0
+    schedule: Any = None
     if switched is not None:
         # Those followed across the switch (see ``_switched_chain``).
-        count, link = len(switched.weights) - 1, preventive
-        if count > 0 and maintenance_sf is not None:
+        count = len(switched.weights) - 1
+        if count > 0:
             assert first_due is not None
             chain = ChainDips(
                 limit,
-                link,
+                preventive,
                 maintenance_sf,
                 maintenance_splits,
                 count,
@@ -1649,76 +1800,91 @@ def _grid_curve(
                 weights=switched.weights,
                 within=float(t[-1]) - first_due - limit,
             )
-    else:
-        count, link = 0, per_start * preventive
+    elif plan is not None:
+        chain, follow, schedule = plan
+        count = chain.count
+    elif first_survive > 0.0 or until_live is not None:
+        # (None at all, if no maintenance is due on the grid.)
+        count, within = -1, float(t[-1])
         if first_survive > 0.0:
             assert first_due is not None
-            if link > 0.0:
-                on_grid = float(t[-1]) - (0.0 if first is None else first_due)
-                count = int(np.floor(on_grid / limit)) - (first is None)
-            if 0.0 < link < 1.0:
-                ever = np.log(1e-15 / first_survive) / np.log(link)
-                count = min(count, int(ever))
-            count = max(count, 0)
-            chain = ChainDips(
-                limit,
-                link,
-                maintenance_sf,
-                maintenance_splits,
-                count,
-                first_due=first_due,
-                first_survive=first_survive,
-                within=float(t[-1]) - first_due,
-            )
+            on_plan_for = within - (0.0 if as_new else first_due)
+            count = 0
+            if preventive > 0.0:
+                count = max(int(np.floor(on_plan_for / limit)) - as_new, 0)
+            if 0.0 < preventive < 1.0:
+                ever = np.log(1e-15 / first_survive) / np.log(preventive)
+                count = min(count, int(max(ever, 0.0)))
+            if not delays:
+                within -= first_due
+        chain = ChainDips(
+            limit,
+            preventive,
+            maintenance_sf,
+            maintenance_splits,
+            count,
+            first_due=first_due,
+            first_survive=first_survive,
+            within=within,
+            until_live=until_live,
+            as_new=as_new,
+            start=left,
+        )
     # Those on schedule are followed by themselves until each has failed and
     # been repaired once (see ``_on_schedule``): the grid has the ``units``
     # put in after a failure, and the maintenance of those of them that have
     # failed twice (``held``).
-    schedule = None
     units, held = later, None
     if switched is not None:
         if first_survive > 0.0 or preventive > 0.0 or preventive2 > 0.0:
             held = switched.maintained(maintains, maintains2)
     elif chain is not None:
-        follow = resolved(chain, step)
-        brief, long = parted(*repair, limit)
-        assert first_cdf is not None
-        schedule = on_schedule(
-            chain,
-            follow,
-            link,
-            per_start,
-            None if first is None else (first_cdf, first_splits),
-            (up_cdf, up_splits),
-            brief,
-            step,
-            float(t[-1]),
-        )
-        on_plan, once1, once = per_start * planned, after1, by_failure
-        if long is not None:
-            cells = _cells(_ended(brief[0]), t, brief[1])
-            once1, once = failed1(cells), repaired(cells)
-        once = convolve(on_plan, once)
-        followed = convolve(once1 + once, along)
-        late = np.zeros(size)
-        if follow < count:
-            # What comes after the last maintenance followed is the grid's.
-            cycle = per_start * maintained(maintains)
-            past = _power(cycle, follow, convolve)
-            late = convolve(convolve(once1, cycle) + once, along)
-            followed = followed - convolve(late + follow * once, past)
-            late = convolve(on_plan, past)
-        units = per_start * others
-        held = convolve(units - per_start * followed, maintains)
-        units, on_plan = units + late, on_plan - late
+        brief, long = repair, None
+        if limit <= t[-1]:
+            brief, long = parted(*repair, limit)
+        if plan is None:
+            follow = resolved(chain, step)
+            schedule = on_schedule(
+                chain,
+                follow,
+                preventive,
+                (
+                    None
+                    if as_new or first_cdf is None
+                    else (first_cdf, first_splits)
+                ),
+                (up_cdf, up_splits),
+                brief,
+                step,
+                float(t[-1]),
+            )
+            plan = chain, follow, schedule
+        units = others
+        if first_survive > 0.0:
+            once1, once = after1, by_failure
+            if long is not None:
+                cells = _cells(_ended(brief[0]), t, brief[1])
+                once1, once = failed1(cells), repaired(cells)
+            once1 = once1 + convolve(put_in1, once)
+            once = convolve(planned, once)
+            followed = convolve(once1 + once, along)
+            if follow < count:
+                # What comes after the last maintenance followed is the
+                # grid's.
+                cycle = maintained(maintains)
+                past = _power(cycle, follow, convolve)
+                late = convolve(convolve(once1, cycle) + once, along)
+                followed = followed - convolve(late + follow * once, past)
+                late = convolve(planned, past)
+                units, on_plan = others + late, on_plan - late
+            held = convolve(others - followed, maintains)
     elif preventive > 0.0:
         held = convolve(later, maintains)
 
-    # Down at 0, what is left of its down time is exact.
-    if first_cdf is None:
-        assert first is not None and first.down_sf is not None
-        dips.append((1.0, 0.0, first.down_sf, first.down_splits))
-    elif schedule is None:
+    # What is left of the down time that it starts in is exact.
+    if left is not None:
+        dips.append((1.0, 0.0, *left))
+    if first_cdf is not None and schedule is None:
         dips += first_repairs(*repair)
     # Later units, through the grid.
     if switched is None:
@@ -1730,14 +1896,21 @@ def _grid_curve(
     add(_Term(later_failures, None, *repair))
     if schedule is not None and long is not None:
         # The rest of the longer repairs of those on schedule.
-        dips += first_repairs(*long)
+        if first_cdf is not None:
+            dips += first_repairs(*long)
         add(_Term(convolve(on_plan, fails), None, *long))
+    if again is not None and held is not None:
+        # After the maintenance, until a live one is in.
+        over = held if maintenance_sf is None else convolve(held, lasting[0])
+        add(_Term(over, None, *again))
     # Down in a repair, after a failure (the rest is maintenance).
-    failed, failed_terms = down.copy(), list(terms)
-    repairs_dips = [] if first is not None and first.maintenance else dips
+    failed, failed_terms, repairs_dips = down.copy(), list(terms), dips
+    if first is not None and first.maintenance:
+        repairs_dips = dips[1:]
     if maintenance_sf is not None and held is not None:
         add(_Term(held, None, maintenance_sf, maintenance_splits))
-    if maintenance_sf is not None and first_survive > 0.0:
+    alone1 = chain is None or not chain.first
+    if maintenance_sf is not None and first_survive > 0.0 and alone1:
         # The first unit's, at exactly ``first_due``, however short it is.
         maintenance = (maintenance_sf, maintenance_splits)
         dips = dips + [(first_survive, first_due, *maintenance)]
@@ -1770,15 +1943,20 @@ def _grid_curve(
             out += spread_cdf(x) - spread_cdf(np.zeros(1))
         return out
 
-    repaired_apart = [] if schedule is None else [schedule.repairs]
-    followed_apart: list = list(repaired_apart)
+    repaired_apart: list = []
+    if chain is not None and schedule is not None:
+        repaired_apart.append(schedule.repairs)
+        if until_live is not None:
+            repaired_apart += [chain.dead, schedule.waiting]
+    followed_apart = list(repaired_apart)
     if maintenance_sf is not None and chain is not None:
-        followed_apart.append(chain)
+        followed_apart.append(chain.maintenance)
         if schedule is not None:
             followed_apart.append(schedule.under_way)
     curve = GridCurve(
         step, down[:-1], terms, first_failures, dips, followed=followed_apart
     )
+    curve.plan = plan
     if maintenance_sf is not None or (first is not None and first.maintenance):
         # Down in a repair alone, on the same grid, for the split of its
         # downtime into planned and unplanned.
@@ -1801,7 +1979,8 @@ def _grid_curve(
             for row in _rows_of(stages, len(np.asarray(stages(t[:1]))))
         ]
         first_stages = _weighted(stages, weight)
-        if first is not None:
+        if not as_new:
+            assert first is not None
             first_stages = first.stages or (
                 lambda x: np.zeros((len(occupied), np.size(x)))
             )
@@ -1814,9 +1993,6 @@ def _grid_curve(
         )
     if not counts:
         return curve
-    # Which of the maintenance starts at exact times: none in no time but
-    # that of the units on schedule.
-    fixed: Optional[float] = 0.0 if chain is None else chain.fixed
     # The later units' failures before each grid point: the renewals
     # against the life's exact CDF there (a unit renewed at the point
     # itself, spread over its hat, is dead on arrival before it half the
@@ -1832,55 +2008,6 @@ def _grid_curve(
     first_atoms = list(exact)
     if first_cdf is not None and atom1 > 0.0:
         first_atoms.insert(0, (0.0, atom1))
-    # How fast they fail.
-    lives = [
-        _Units(fail_cdf, fail_splits, fails, atom, up_pdf, limit, preventive)
-    ]
-    if switch is not None:
-        lives.append(
-            _Units(
-                fail_cdf2,
-                fail_splits2,
-                fails2,
-                atom2,
-                switch[3],
-                limit,
-                preventive2,
-            )
-        )
-    unit1 = None
-    if first_cdf is not None:
-        pdf1 = up_pdf if first is None else first.pdf
-        if first is None and pdf1 is not None:
-            pdf1 = _weighted(pdf1, weight)
-        unit1 = _Units(
-            first_cdf,
-            first_splits,
-            fails1,
-            atom1,
-            pdf1,
-            np.inf if first_due is None else first_due,
-            first_survive,
-        )
-    maintaining = None
-    if maintenance_sf is not None:
-        maintaining = (_ended(maintenance_sf), maintenance_splits)
-    down1 = None
-    if first is not None and first.down_sf is not None:
-        down1 = (_ended(first.down_sf), first.down_splits)
-    # (Worked out when it is asked for.)
-    intensity = partial(
-        _failure_intensity,
-        t,
-        unit1,
-        first is None,
-        down1,
-        lives,
-        [later] if switched is None else [switched.old, switched.new],
-        (_ended(repair_sf), repair_splits),
-        maintaining,
-        None if switch is None else float(switch[0]),
-    )
     curve.unit_events = UnitEvents(
         t[:-1],
         first_cdf if first_cdf is not None else (lambda x: np.zeros(len(x))),
@@ -1890,23 +2017,30 @@ def _grid_curve(
         _bends(later_lived[:-1], later_failures[:-1]),
         renewed_failures,
         intensity,
-        age=None if held is None else limit,
-        survive=link,
-        fixed=fixed,
-        chain=chain,
-        count=count,
         others=None if held is None else held[:-1],
-        takedown=maintenance_sf is not None,
+        chain=chain,
+        schedule=schedule,
         maintenance_drop=(
-            0.0
+            None
             if maintenance_sf is None
             else float(maintenance_sf(np.zeros(1))[0])
         ),
-        first_due=first_due,
-        first_survive=first_survive,
-        weights=None if switched is None else switched.weights,
-        schedule=schedule,
+        first_maintenance=(
+            (first_due, first_survive)
+            if first_due is not None and alone1
+            else None
+        ),
         again=atom1 - atom if first is None else 0.0,
+        arrivals=(
+            None
+            if until_live is None
+            else _Arrivals(
+                until_live.odds,
+                until_live.dead if first is None else 0.0,
+                1.0 if as_new else 0.0,
+                curve._own_down,
+            )
+        ),
     )
     return curve
 
@@ -1978,6 +2112,29 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
     return out
 
 
+def last_test(
+    x: np.ndarray,
+    first: float,
+    interval: float,
+    since: float = 0.0,
+    strictly: bool = False,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """For each time ``x``, how many tests there are by then (``strictly``
+    before it), the first at ``first`` and one every ``interval`` after it
+    (see ``since_block``), and the time since the last of them; with none
+    yet, since a time ``since`` before 0."""
+    x = np.asarray(x, dtype=float)
+    with np.errstate(invalid="ignore"):
+        after = since_block(x, first, interval)
+        n = np.where(after >= 0.0, block_place(after, interval) + 1.0, 0.0)
+        after = after - (n - 1.0) * interval
+    if strictly:
+        on = (n > 0.0) & (after <= 0.0)
+        n, after = np.where(on, n - 1.0, n), np.where(on, interval, after)
+    after = np.where(n > 0.0, np.clip(after, 0.0, interval), x + since)
+    return n, after
+
+
 class _GridPart:
     """A curve's part on its grid, as ``_rates.differences`` takes a
     curve: its values (``at``), the times
@@ -2003,21 +2160,39 @@ def chain_due(first_due: float, age: float, n):
     return first_due + n * age
 
 
+def _beside(
+    since: np.ndarray, own: np.ndarray, x: np.ndarray, at: np.ndarray
+) -> np.ndarray:
+    """``since``, the times ``x`` on another clock but for rounding: before,
+    at or after the times ``own`` there as ``x`` are before, at or after
+    ``at``, the same times on theirs."""
+    since = np.where(
+        x > at, np.maximum(since, np.nextafter(own, np.inf)), since
+    )
+    since = np.where(
+        x < at, np.minimum(since, np.nextafter(own, -np.inf)), since
+    )
+    return np.where(x == at, own, since)
+
+
+def _nearest_block(
+    since: np.ndarray, first: float, interval: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The block time nearest to each time ``since`` the first of them,
+    ``first`` after the unit's start: since the first too, and since the
+    start."""
+    n = np.maximum(np.round(since / interval), 0.0)
+    return n * interval, chain_due(first, interval, n)
+
+
 def since_block(x: np.ndarray, first: float, interval: float) -> np.ndarray:
     """How long after a unit's first block time, ``first`` after its start,
     each time ``x`` is: before, at or after each of its block times as ``x``
     is before, at or after the time that one falls at (see ``chain_due``; the
     difference, rounded, may not be)."""
     since = np.asarray(x - first, dtype=float)
-    n = np.maximum(np.round(since / interval), 0.0)
-    block, at = n * interval, chain_due(first, interval, n)
-    since = np.where(
-        x > at, np.maximum(since, np.nextafter(block, np.inf)), since
-    )
-    since = np.where(
-        x < at, np.minimum(since, np.nextafter(block, -np.inf)), since
-    )
-    return np.where(x == at, block, since)
+    own, at = _nearest_block(since, first, interval)
+    return _beside(since, own, x, at)
 
 
 def block_place(since: np.ndarray, interval: float) -> np.ndarray:
@@ -2203,12 +2378,293 @@ class _Nested:
             reached = until
         return np.unique(np.concatenate(out))
 
+    @cached_property
+    def parts(self) -> Tuple[float, np.ndarray, np.ndarray]:
+        """Of what is over by each time with this chance: that it is at once,
+        and when it is else (but past where it is followed to): some times,
+        in order, and the chance of a time between each and the next, as if
+        any there were as likely. (Of each of ``_CHAIN_PARTS``, two halves:
+        the chances of theirs that keep its mean.)"""
+        times = self.points()
+        chance = np.maximum.accumulate(self.at(times))
+        if chance[-1] - chance[0] <= _NEVER:
+            return chance[0], np.zeros(1), np.empty(0)
+        by = chance[0] + (chance[-1] - chance[0]) * _CHAIN_PARTS
+        ends = np.interp(by, chance, times)
+        start, stop, width = by[:-1], by[1:], np.diff(ends)
+        halfway = 0.5 * (start + stop)
+        wide = width > 0.0
+        mean = np.diff(self.integral(ends))[wide] / width[wide]
+        halfway[wide] = 2.0 * mean - halfway[wide]
+        halfway = np.clip(halfway, start, stop)
+        middle = ends[:-1] + 0.5 * width
+        late = np.append(np.column_stack([ends[:-1], middle]), ends[-1])
+        by = np.append(np.column_stack([start, halfway]), stop[-1])
+        return chance[0], late, np.diff(by)
+
     def knots(self) -> np.ndarray:
         """Times between which it is smooth, soon after its start: what
         rises from there as a power of the time is, from each time to twice
         it."""
         times = [until * _HALVED for until in self.until[:-1]]
         return np.concatenate([[0.0], *times])
+
+
+class _Sum(NamedTuple):
+    """How long some times come to together: the ``least`` they can and, by
+    how much more it is, the chances that they are over by then (``by``) and
+    that they are not (``left``), each kept as itself so that a small one
+    keeps its digits. (None: they come to the least exactly.)"""
+
+    least: float
+    by: Optional[_Nested] = None
+    left: Optional[_Nested] = None
+
+    def started(self, y: np.ndarray) -> np.ndarray:
+        """The chance that they are over ``y`` past the least."""
+        if self.by is None:
+            return np.where(y >= 0.0, 1.0, 0.0)
+        return self.by.at(y)
+
+    def waiting(self, y: np.ndarray) -> np.ndarray:
+        """The chance that they are not."""
+        if self.left is None:
+            return np.where(y >= 0.0, 0.0, 1.0)
+        return np.where(y >= 0.0, self.left.at(y), 1.0)
+
+    def parts(self) -> Tuple[float, np.ndarray, np.ndarray]:
+        """The chance that they come to the least exactly, and by how much
+        more they do else (see ``_Nested.parts``)."""
+        if self.by is None:
+            return 1.0, np.zeros(1), np.empty(0)
+        return self.by.parts
+
+
+class Span(NamedTuple):
+    """A down period that may come up, with the chance ``chance``: from
+    ``begins`` after the time ``due`` to ``ends`` after it. Or so many of
+    them (``numbers``), which begin ``later`` by each of some times and end
+    later by each of ``until``."""
+
+    due: float
+    chance: float
+    begins: _Sum
+    ends: _Sum
+    later: np.ndarray
+    until: np.ndarray
+    numbers: np.ndarray
+
+    def starts(self) -> np.ndarray:
+        """The first time each can begin."""
+        return self.due + (self.begins.least + self.later)
+
+    def stops(self) -> np.ndarray:
+        """The first time each can end."""
+        return self.due + (self.ends.least + self.until)
+
+
+class Spans:
+    """The chance that a unit is down in one of some down periods, ``spans``
+    (``Span``), which take a time of the same distribution each."""
+
+    def __init__(self, spans: List[Span]):
+        exact: List[Span] = []
+        self._varying: List[Span] = []
+        for span in spans:
+            known = span.begins.by is None and span.ends.by is None
+            (exact if known else self._varying).append(span)
+        self._starts = self._stops = self._numbers = np.empty(0)
+        if exact:
+            starts = np.concatenate([s.starts() for s in exact])
+            order = np.argsort(starts, kind="stable")
+            self._starts = starts[order]
+            self._stops = np.concatenate([s.stops() for s in exact])[order]
+            numbers = [s.chance * s.numbers for s in exact]
+            self._numbers = np.concatenate(numbers)[order]
+
+    def _summed(self, x: np.ndarray, value: Callable, after: Callable):
+        """The sum over those whose times vary of the chance of each times
+        ``value(span, y, z)`` at each time ``x``, ``y`` and ``z`` the times
+        since it can first begin and end, until it is over whatever its
+        times, and ``after(span)`` from then on."""
+        out = np.zeros(len(x))
+        order = np.argsort(x, kind="stable")
+        ordered = x[order]
+        past = np.zeros(len(x) + 1)
+        for span in self._varying:
+            assert span.ends.by is not None
+            level = after(span)
+            chances = span.chance * span.numbers
+            for start, stop, chance in zip(
+                span.starts(), span.stops(), chances
+            ):
+                a = np.searchsorted(ordered, start)
+                b = np.searchsorted(ordered, stop + span.ends.by.end)
+                if b > a:
+                    at = ordered[a:b]
+                    out[order[a:b]] += chance * value(
+                        span, at - start, at - stop
+                    )
+                past[max(a, b)] += chance * level
+        out[order] += np.cumsum(past)[:-1]
+        return out
+
+    def _under_way(self, x: np.ndarray, value: Callable) -> np.ndarray:
+        """The sum of ``value(k, on)`` over those of exact times that are
+        under way at each ``x[on]``, ``k`` which."""
+        begun = np.searchsorted(self._starts, x, side="right")
+        over = np.searchsorted(self._stops, x, side="right")
+        out = np.zeros(len(x))
+        for later in range(int((begun - over).max(initial=0))):
+            on = np.flatnonzero(over + later < begun)
+            out[on] += value(over[on] + later, on)
+        return out
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        """The chance that one is under way at each ``x``."""
+
+        def under_way(span: Span, y: np.ndarray, z: np.ndarray):
+            # Soon after it can begin few have, and later on few are not
+            # over: from the small chances, whose digits are kept.
+            started = span.begins.started(y)
+            out = started - span.ends.started(z)
+            late = started >= 0.5
+            out[late] = span.ends.waiting(z[late])
+            out[late] -= span.begins.waiting(y[late])
+            return out
+
+        out = self._summed(x, under_way, lambda span: 0.0)
+        return out + self._under_way(x, lambda k, on: self._numbers[k])
+
+    def integral(self, x: np.ndarray) -> np.ndarray:
+        """The integral of ``at`` from 0 to each ``x``, exactly as it is
+        read."""
+        x = np.asarray(x, dtype=float)
+
+        def of(times: _Sum, y: np.ndarray) -> np.ndarray:
+            if times.by is None:
+                return np.maximum(y, 0.0)
+            return times.by.integral(y)
+
+        def lasted(span: Span, y: np.ndarray, z: np.ndarray) -> np.ndarray:
+            return of(span.begins, y) - of(span.ends, z)
+
+        def whole(span: Span) -> float:
+            assert span.ends.by is not None
+            end = np.array([span.ends.by.end])
+            lasts = float(span.stops()[0] - span.starts()[0])
+            return float(lasted(span, lasts + end, end)[0])
+
+        out = self._summed(x, lasted, whole)
+        lengths = self._numbers * (self._stops - self._starts)
+        over = np.searchsorted(self._stops, x, side="right")
+        out += np.append(0.0, np.cumsum(lengths))[over]
+        return out + self._under_way(
+            x, lambda k, on: self._numbers[k] * (x[on] - self._starts[k])
+        )
+
+    def rate(self, x: np.ndarray) -> np.ndarray:
+        """The rate at which ``at`` changes at each ``x``: the derivative of
+        its reading (none for exact times, between which it is constant)."""
+
+        def of(times: _Sum, y: np.ndarray) -> np.ndarray:
+            return np.zeros(len(y)) if times.by is None else times.by.rate(y)
+
+        return self._summed(
+            x,
+            lambda span, y, z: of(span.begins, y) - of(span.ends, z),
+            lambda span: 0.0,
+        )
+
+    def before(self, x: np.ndarray) -> np.ndarray:
+        """How many are expected to begin before each ``x``."""
+
+        def begun(span: Span, y: np.ndarray, z: np.ndarray) -> np.ndarray:
+            return np.where(y > 0.0, span.begins.started(y), 0.0)
+
+        out = self._summed(x, begun, lambda span: 1.0)
+        number = np.append(0.0, np.cumsum(self._numbers))
+        return out + number[np.searchsorted(self._starts, x, side="left")]
+
+    def known(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The times that are known exactly at which one may begin, and with
+        what chances."""
+        times, chances = [self._starts], [self._numbers]
+        for span in self._varying:
+            exactly = float(span.begins.started(np.zeros(1))[0])
+            if exactly > 0.0:
+                times.append(span.starts())
+                chances.append(exactly * span.chance * span.numbers)
+        return np.concatenate(times), np.concatenate(chances)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The times in ``[start, stop]`` at which many of them may begin or
+        end at once."""
+        parts = [self._starts, self._stops]
+        for span in self._varying:
+            for times, first in (
+                (span.starts(), span.begins),
+                (span.stops(), span.ends),
+            ):
+                if first.started(np.zeros(1))[0] > 0.0:
+                    parts.append(times)
+        times = np.concatenate(parts)
+        return times[(times >= start) & (times <= stop)]
+
+    def knots(self, start: float, stop: float) -> np.ndarray:
+        """Times in ``[start, stop]`` between which ``at`` is smooth."""
+        parts = [self._starts, self._stops]
+        for span in self._varying:
+            # From the least each of its two times can be (a kink, where it
+            # may be over as soon), soon after it, and evenly until it is.
+            assert span.ends.by is not None
+            starts, stops = span.starts(), span.stops()
+            lasts, begin = float(stops[0] - starts[0]), 0.0
+            at = [lasts + span.ends.by.knots()]
+            if span.begins.by is not None:
+                at.append(span.begins.by.knots())
+                begin = span.begins.by.grids[-1].start
+            at.append(np.linspace(begin, lasts + span.ends.by.end, 257))
+            parts += [starts, stops, starts[0] + np.concatenate(at)]
+        times = np.concatenate(parts)
+        return times[(times >= start) & (times <= stop)]
+
+
+class _Lasting(NamedTuple):
+    """A time that varies, past the least it can be: its survival function
+    ``sf``, its quantiles ``splits``, the most it can be, ``top``, and the
+    step ``step`` that follows its distribution."""
+
+    sf: Callable
+    splits: np.ndarray
+    top: float
+    step: float
+
+
+def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
+    """A time of survival function ``sf`` (quantiles ``splits``; None: no
+    time): the least it can be, and the ``_Lasting`` past that (None for a
+    fixed time)."""
+    splits = np.asarray(splits, dtype=float)
+    splits = splits[np.isfinite(splits) & (splits >= 0.0)]
+    top = float(splits.max(initial=0.0))
+    if sf is None or top <= 0.0:
+        return 0.0, None
+    mean, variance = _moments(sf, np.linspace(0.0, top, 4097), splits)
+    # A fixed time, to rounding: the variance is a difference of two
+    # numbers about ``top ** 2``, so it is uncertain by a few units of
+    # rounding in them (numpy 2.0 sums them to 1e-15 at a top of 5).
+    if variance <= (1e-6 * top) ** 2:
+        # A time known exactly is its atom's, not the mean's rounding.
+        atoms = _atoms(lambda s: 1.0 - sf(s), splits, top)
+        return atoms[0][0] if len(atoms) == 1 else mean, None
+    least = _time_range(sf, splits)[0]
+    return least, _Lasting(
+        lambda s: np.asarray(sf(least + s), dtype=float),
+        splits[splits > least] - least,
+        top - least,
+        math.sqrt(variance) / _CHAIN_STEPS,
+    )
 
 
 class ChainDips:
@@ -2223,9 +2679,19 @@ class ChainDips:
     that it happens, ``survive ** (n + 1)``, times that of ``T_n <= s < T_(n +
     1)``, ``s`` the time since ``(n + 1) age``. So the distributions of the
     sums ``T_n``, for ``n = 1..count + 1``, give it, its integral and its rate
-    of change, and when each maintenance starts (``before``), all by one
-    reading. A maintenance of a fixed time ``d`` is under way on ``[n d, (n +
-    1) d)``, exactly.
+    of change, and when each maintenance starts, all by one reading. A
+    maintenance of a fixed time ``d`` is under way on ``[n d, (n + 1) d)``,
+    exactly.
+
+    With ``until_live`` (``_dead_on_arrival.UntilLive``) a unit put in may be
+    dead on arrival, and the unit is down after each maintenance until a live
+    one is in: the sums are of those times too. If the first unit is itself
+    put in ``as_new``, at 0 or as the down time it starts in is over
+    (``start``: its survival function and quantiles), its own maintenance
+    comes as much later, and is the first of these (``first``).
+    ``maintenance`` and ``dead`` are the two kinds of down periods, and
+    ``put_in`` when each live unit is put in, where some are dead
+    (``Spans``).
 
     The sums are followed on fine grids of their own, from the least each can
     be (``_Passing``: with ``_CHAIN_STEPS`` steps per standard deviation of
@@ -2235,10 +2701,11 @@ class ChainDips:
     worked out again on finer grids from where they start (``_CHAIN_RATIO``),
     as a unit's curve is from when it can first fail (``unit_curve``), and
     each is read on the finest that reaches the time asked for. A sum wider
-    than ``_CHAIN_POINTS`` cells moves to a grid of twice the step.
+    than ``_CHAIN_POINTS`` cells (or, of two times that vary, as many as
+    follow the one across the other) moves to a grid of twice the step.
 
     ``within``, if given, is the last time after its due time at which any of
-    these maintenances is asked for."""
+    these is asked for."""
 
     def __init__(
         self,
@@ -2251,6 +2718,9 @@ class ChainDips:
         first_survive: Optional[float] = None,
         weights: Optional[np.ndarray] = None,
         within: float = np.inf,
+        until_live: Any = None,
+        as_new: bool = False,
+        start: Optional[Tuple[Callable, Any]] = None,
     ):
         self.age = float(age)
         self.survive = float(survive)
@@ -2264,53 +2734,103 @@ class ChainDips:
             self.survive if first_survive is None else float(first_survive)
         )
         self.count = int(count)
-        splits = np.asarray(splits, dtype=float)
-        splits = splits[np.isfinite(splits) & (splits >= 0.0)]
-        top = float(splits.max()) if splits.size else 0.0
-        #: Of each sum ``T_n``, ``n = 1..count + 1``: the chance ``by`` that
-        #: it is over a time past the least it can be, ``n least``, and
-        #: ``left`` that it is not, each kept as itself so that a small one
-        #: keeps its digits.
-        self.by: List[_Nested] = []
-        self.left: List[_Nested] = []
-        self.least = 0.0
-        self.fixed: Optional[float] = None
-        if top <= 0.0:
-            self.fixed = 0.0  # instant: no dips
-            return
-        mean, variance = _moments(sf, np.linspace(0.0, top, 4097), splits)
-        # A fixed time, to rounding: the variance is a difference of two
-        # numbers about ``top ** 2``, so it is uncertain by a few units of
-        # rounding in them (numpy 2.0 sums them to 1e-15 at a top of 5).
-        if variance <= (1e-6 * top) ** 2:
-            # A time known exactly is its atom's, not the mean's rounding.
-            atoms = _atoms(lambda s: 1.0 - sf(s), splits, top)
-            self.fixed = atoms[0][0] if len(atoms) == 1 else mean
-            return
-        self.least = least = _time_range(sf, splits)[0]
-        self._sf = lambda s: np.asarray(sf(least + s), dtype=float)
-        self._splits = splits[splits > least] - least
-        self._top, self._within = top - least, float(within)
+        self._within = float(within)
+        dead = until_live is not None
+        if dead and until_live.time is None:
+            until_live = None  # one is in at once
+        self._until_live = until_live
+        self._repair = 0.0
+        if until_live is not None and until_live.fixed is not None:
+            self._repair = until_live.fixed
+        self._as_new = int(as_new)
+        #: Whether the first unit's maintenance is one of these.
+        self.first = as_new and not (start is None and until_live is None)
+        # Each time's least, and what varies of it past that: a maintenance's,
+        # what is left of the first down time, and until a live unit is in.
+        self.least, self._lasts = _lasting(sf, splits)
+        self._begin, self._start = _lasting(*(start or (None, ())))
+        self._dead: Optional[_Lasting] = None
+        if until_live is not None and until_live.fixed is None:
+            self._dead = _Lasting(
+                until_live.sf,
+                until_live.splits,
+                float(until_live.splits.max()),
+                until_live.width / _DEAD_STEPS,
+            )
         self._kept = 0
-        step = np.sqrt(variance) / _CHAIN_STEPS
-        for by, left in self._sums(step):
-            self.by.append(_Nested([by], [np.inf]))
-            self.left.append(_Nested([left], [np.inf]))
-        for _ in range(_EARLY_GRIDS):
-            if 1.0 - float(self._sf(np.array([step]))[0]) <= _CHAIN_SOON:
+        self._sums: List[_Sum] = [_Sum(0.0)]
+        if self._lasts or self._start or self._dead:
+            self._follow()
+        numbers = range(self.count + 1)
+        self.maintenance = Spans(
+            [self.maintained(n) for n in numbers if n > 0 or self.first]
+        )
+        # (The unit put in at 0, or as what is left of a down time then is
+        # over, comes after none: -1.)
+        put_in = range(-self._as_new, self.count + 1)
+        waits = [self.dead_after(n) for n in put_in]
+        self.dead = Spans([span for span in waits if span is not None])
+        #: When each live unit is put in, of those that may be dead.
+        self.put_in = Spans(
+            [self.put_in_after(n) for n in put_in] if dead else []
+        )
+
+    @property
+    def fixed(self) -> Optional[float]:
+        """The time a maintenance takes, if it is always the same."""
+        return self.least if self._lasts is None else None
+
+    def _place(self, maintained: int, put_in: int) -> int:
+        """Which of ``_sums`` is of so many maintenance times, and times until
+        a live unit is in: one of each in turn, of those that vary."""
+        lasts, dead = self._lasts is not None, self._dead is not None
+        return maintained * lasts + put_in * dead
+
+    def _turn(self, k: int) -> _Lasting:
+        """The time that the sum after the ``k``-th has more."""
+        varying = [t for t in (self._lasts, self._dead) if t is not None]
+        return varying[(k + self._as_new) % 2 if len(varying) == 2 else 0]
+
+    def _follow(self) -> None:
+        """Work out ``_sums``, but for the least each can be: on a grid, and
+        again on finer ones from there."""
+        varying = [
+            time
+            for time in (self._lasts, self._start, self._dead)
+            if time is not None
+        ]
+        step, most = min(time.step for time in varying), _CHAIN_POINTS
+        if len(varying) > 1:
+            widest = max(time.top for time in varying)
+            step = max(step, widest / _CHAIN_MOST)
+            most = max(most, int(2.0 * widest / step))
+        last = self._place(self.count + 1, self.count + 1 + self._as_new)
+        grids: list = [([], [], []) for _ in range(last + 1)]
+        for level in range(_EARLY_GRIDS + 1):
+            sums = self._distributions(step, most, early=level > 0)
+            for grid, of_step in zip(grids, sums):
+                for kept, each in zip(grid, of_step):
+                    kept.insert(0, each)
+            ends = [time.sf(np.array([0.0, step])) for time in varying]
+            if max(float(at[0] - at[1]) for at in ends) <= _CHAIN_SOON:
                 break
             step /= _CHAIN_RATIO
-            finer = zip(self._sums(step, early=True), self.by, self.left)
-            for fine, by, left in finer:
-                for one, nested in zip(fine, (by, left)):
-                    nested.grids.insert(0, one)
-                    nested.until.insert(0, step * _EARLY_STEPS)
+        self._sums = [
+            (
+                _Sum(0.0, _Nested(by, until), _Nested(left, until))
+                if by
+                else _Sum(0.0)
+            )
+            for by, left, until in grids
+        ]
 
-    def _sums(self, step: float, early: bool = False) -> list:
-        """The chances ``by`` and ``left`` of each sum on a grid of ``step``
-        from the least it can be: of all of it (but what is past
-        ``within``); or, ``early``, of its first ``_EARLY_STEPS`` steps
-        alone, for the sums that may end in them."""
+    def _distributions(self, step: float, most: int, early: bool):
+        """The chances ``by`` and ``left`` of each of ``_sums`` in turn, on a
+        grid of ``step`` from the least it can be (nothing, for one that is
+        that exactly), and the time up to which they are read there: of all
+        of it (but what is past ``within``), in ``most`` cells or fewer; or,
+        ``early``, of its first ``_EARLY_STEPS`` steps alone, for the sums
+        that may end in them."""
 
         def reach() -> int:
             """The cells to follow: those asked for, and two more for the
@@ -2318,28 +2838,47 @@ class ChainDips:
             steps = _EARLY_STEPS if early else np.ceil(self._within / step)
             return int(min(steps + 2.0, 2.0**62))
 
-        def passing() -> _Passing:
-            cells = min(int(np.ceil(self._top / step)) + 1, reach())
-            self._keep(cells)
-            return _Passing(self._sf, self._splits, step, cells)
+        known: Dict[int, _Passing] = {}
 
-        time = passing()
-        # The first sum is one time; ``none``, the chance it is the least.
-        none, first, coming = time.none, 0, time.first
-        out = []
-        for n in range(1, self.count + 2):
-            by = none + np.append(0.0, np.cumsum(coming[0]))
-            if early and by[-1] < _NEVER:
-                break
-            left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
-            if first + coming.shape[1] >= reach():
-                left += 1.0 - by[-1]  # the rest of it is past the grid
-            self._keep(2 * len(by))
-            start = first * step
-            out.append((_Fine(start, step, by), _Fine(start, step, left)))
+        def passing(time: _Lasting) -> _Passing:
+            if id(time) not in known:
+                cells = min(int(np.ceil(time.top / step)) + 1, reach())
+                self._keep(cells)
+                known[id(time)] = _Passing(time.sf, time.splits, step, cells)
+            return known[id(time)]
+
+        until = step * _EARLY_STEPS if early else np.inf
+        # ``none`` is the chance that the sum is its least.
+        none, first, coming = 1.0, 0, np.zeros((2, 0))
+        if self._start is not None:
+            none, coming = (
+                passing(self._start).none,
+                passing(self._start).first,
+            )
+        last = self._place(self.count + 1, self.count + 1 + self._as_new)
+        for k in range(last + 1):
+            if none == 1.0:
+                yield ()
+            else:
+                by = none + np.append(0.0, np.cumsum(coming[0]))
+                if early and by[-1] < _NEVER:
+                    return
+                left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
+                if first + coming.shape[1] >= reach():
+                    left += 1.0 - by[-1]  # the rest of it is past the grid
+                self._keep(2 * len(by))
+                start = first * step
+                fine = _Fine(start, step, by), _Fine(start, step, left)
+                yield (*fine, until)
+            if k == last:
+                return
             # The next sum is a time more.
-            after = time.leaving(coming)
-            after[:, : time.first.shape[1]] += none * time.first
+            time = passing(self._turn(k))
+            after = none * time.first
+            if coming.size:
+                later = time.leaving(coming)
+                later[:, : after.shape[1]] += after
+                after = later
             none = none * time.none if none * time.none >= _NEVER else 0.0
             coming = after[:, : max(reach() - first, 1)]
             if early:
@@ -2349,11 +2888,11 @@ class ChainDips:
                 begin = 0 if none else int(there[0])
                 coming = coming[:, begin : there[-1] + 1]  # noqa: E203
                 first += begin
-            if coming.shape[1] > _CHAIN_POINTS:
+            # (The spread of the least of them grows as its root.)
+            if coming.shape[1] > max(_CHAIN_POINTS, most / math.sqrt(k + 1)):
                 coming, first = self._wider(coming, first)
                 step *= 2.0
-                time = passing()
-        return out
+                known.clear()
 
     def _keep(self, values: int) -> None:
         """Count what is kept, up to ``_CHAIN_VALUES``."""
@@ -2379,168 +2918,62 @@ class ChainDips:
 
     def due(self, n: int) -> Tuple[float, float]:
         """When the ``n``-th maintenance after the first is due, before the
-        ``n`` maintenance times, and the probability that it happens."""
+        ``n`` maintenance times, and the probability that it happens. (That
+        before the first, -1, is the start.)"""
+        if n < 0:
+            return 0.0, 1.0
         due = float(chain_due(self.first_due, self.age, n))
         if self.weights is not None:
             return due, float(self.weights[n])
         return due, self.first_survive * self.survive**n
 
-    def sum_of(self, n: int) -> Tuple[float, float, np.ndarray, np.ndarray]:
-        """The sum ``T_n``: the least it can be, the chance that it is that
-        exactly (1 for none, or fixed times), and by how much more, in
-        order, it is with what chances else (but past ``within``): taken in
-        ``_CHAIN_PARTS``, each as two times as likely, of its mean and spread
-        (as of a density linear across it)."""
-        if n == 0 or self.fixed is not None:
-            return n * (self.fixed or 0.0), 1.0, np.empty(0), np.empty(0)
-        by = self.by[n - 1]
-        times = by.points()
-        chance = np.maximum.accumulate(by.at(times))
-        if chance[-1] - chance[0] <= _NEVER:
-            return n * self.least, chance[0], np.empty(0), np.empty(0)
-        levels = chance[0] + (chance[-1] - chance[0]) * _CHAIN_PARTS
-        ends = np.interp(levels, chance, times)
-        part, width = np.diff(levels), np.diff(ends)
-        mean = np.diff(ends * levels) - np.diff(by.integral(ends))
-        mean = np.clip(mean / part, ends[:-1], ends[1:])
-        off = mean - 0.5 * (ends[:-1] + ends[1:])
-        spread = np.sqrt(np.maximum(width**2 / 12.0 - off**2, 0.0))
-        spread = np.minimum(spread, mean - ends[:-1])
-        spread = np.minimum(spread, ends[1:] - mean)
-        late = np.column_stack([mean - spread, mean + spread]).ravel()
-        return n * self.least, chance[0], late, np.repeat(0.5 * part, 2)
+    def sum_of(self, maintained: int, put_in: int) -> _Sum:
+        """What so many maintenance times, and times until a live unit is
+        in, come to together (and what was left of the first down time); but
+        for repairs of a fixed time (``_repairs``)."""
+        times = self._sums[self._place(maintained, put_in)]
+        return times._replace(least=self._begin + maintained * self.least)
 
-    def _summed(self, x: np.ndarray, value: Callable, after: Callable):
-        """The sum over these maintenances of the probability of each times
-        ``value(n, s)`` at each time ``x``, ``s`` since it is due, until it
-        is over, and ``after(n)`` from then on."""
-        out = np.zeros(len(x))
-        order = np.argsort(x, kind="stable")
-        ordered = x[order]
-        past = np.zeros(len(x) + 1)
-        for n in range(1, self.count + 1):
-            due, weight = self.due(n)
-            a, b = np.searchsorted(ordered, [due, due + self._over(n)])
-            if b > a:
-                out[order[a:b]] += weight * value(n, ordered[a:b] - due)
-            past[b] += weight * after(n)
-        out[order] += np.cumsum(past)[:-1]
-        return out
+    def _repairs(self, put_in: int) -> Tuple[np.ndarray, np.ndarray]:
+        """How many units dead on arrival there may have been as so many live
+        ones were put in, and with what chances, where their repair time is
+        fixed, so that the sums do not have it (else none)."""
+        if self._until_live is None or self._dead is not None:
+            return np.zeros(1), np.ones(1)
+        return self._until_live.repairs(put_in)
 
-    def _over(self, n: int) -> float:
-        """How long after its due time the ``n``-th maintenance after the
-        first is over, whatever its times."""
-        return (n + 1) * self.least + self.by[n].end
+    def maintained(self, n: int) -> Span:
+        """The ``n``-th maintenance after the first."""
+        put_in = n + self._as_new
+        begins, ends = self.sum_of(n, put_in), self.sum_of(n + 1, put_in)
+        repairs, chances = self._repairs(put_in)
+        later = repairs * self._repair
+        return Span(*self.due(n), begins, ends, later, later, chances)
 
-    def _of_sum(self, n: int, s: np.ndarray, value: Callable) -> np.ndarray:
-        """``value(T_n's chance by a time, y)`` for each time ``s`` since a
-        due time, ``y`` the time past the least that ``T_n`` can be."""
-        return value(self.by[n - 1], s - n * self.least)
+    def put_in_after(self, n: int) -> Span:
+        """When the unit put in after it (live) is: it begins then."""
+        put_in = n + 1 + self._as_new
+        live = self.sum_of(n + 1, put_in)
+        repairs, chances = self._repairs(put_in)
+        later = repairs * self._repair
+        return Span(*self.due(n), live, live, later, later, chances)
 
-    def _fixed_times(self):
-        """For a maintenance of a fixed time: each one's start and end, and
-        the probability that it happens."""
-        assert self.fixed is not None
-        if self.fixed > 0.0:
-            for n in range(1, self.count + 1):
-                due, weight = self.due(n)
-                yield due + n * self.fixed, due + (n + 1) * self.fixed, weight
-
-    def at(self, x: np.ndarray) -> np.ndarray:
-        """The probability that the unit is down at ``x`` in one of these
-        maintenances."""
-        if self.fixed is not None:
-            out = np.zeros(len(x))
-            for start, end, weight in self._fixed_times():
-                out[(x >= start) & (x < end)] += weight
-            return out
-
-        def waiting(n: int, s: np.ndarray) -> np.ndarray:
-            y = s - n * self.least
-            return np.where(y >= 0.0, self.left[n - 1].at(y), 1.0)
-
-        def under_way(n: int, s: np.ndarray) -> np.ndarray:
-            # Soon after it is due few have started, and later on few are
-            # not over: from the small chances, whose digits are kept.
-            started = self._of_sum(n, s, _Nested.at)
-            out = started - self._of_sum(n + 1, s, _Nested.at)
-            late = started >= 0.5
-            out[late] = waiting(n + 1, s[late]) - waiting(n, s[late])
-            return out
-
-        return self._summed(x, under_way, lambda n: 0.0)
-
-    def integral(self, x: np.ndarray) -> np.ndarray:
-        """The integral of ``at`` from 0 to each ``x``, exactly as it is
-        read."""
-        x = np.asarray(x, dtype=float)
-        if self.fixed is not None:
-            out = np.zeros(len(x))
-            for start, _, weight in self._fixed_times():
-                out += weight * np.clip(x - start, 0.0, self.fixed)
-            return out
-
-        def lasted(n: int, s: np.ndarray) -> np.ndarray:
-            return self._of_sum(n, s, _Nested.integral) - self._of_sum(
-                n + 1, s, _Nested.integral
-            )
-
-        def whole(n: int) -> float:
-            return float(lasted(n, np.array([self._over(n)]))[0])
-
-        return self._summed(x, lasted, whole)
-
-    def rate(self, x: np.ndarray) -> np.ndarray:
-        """The rate at which ``at`` changes at each ``x``: the derivative of
-        its reading (none for a fixed time, constant between its ends)."""
-        if self.fixed is not None:
-            return np.zeros(len(x))
-
-        def rate(n: int, s: np.ndarray) -> np.ndarray:
-            return self._of_sum(n, s, _Nested.rate) - self._of_sum(
-                n + 1, s, _Nested.rate
-            )
-
-        return self._summed(x, rate, lambda n: 0.0)
-
-    def before(self, x: np.ndarray) -> np.ndarray:
-        """The expected number of these maintenances, ``n = 1..count``,
-        that start before each ``x``: ``survive ** (n + 1) * P((n + 1) age
-        + T_n < x)``, for a maintenance whose time varies."""
-
-        def started(n: int, s: np.ndarray) -> np.ndarray:
-            by = self._of_sum(n, s, _Nested.at)
-            return np.where(s > n * self.least, by, 0.0)
-
-        return self._summed(x, started, lambda n: 1.0)
-
-    def knots(self, start: float, stop: float) -> np.ndarray:
-        """Times in ``[start, stop]`` between which the dips are smooth."""
-        parts = []
-        for n in range(1, self.count + 1):
-            due, _ = self.due(n)
-            if self.fixed is not None:
-                parts.append(due + self.fixed * np.array([n, n + 1.0]))
-                continue
-            # From the least each of its two sums can be (a kink, where one
-            # may end as soon), soon after it, and evenly until it is over.
-            for m in (n, n + 1):
-                parts.append(due + m * self.least + self.by[m - 1].knots())
-            begin = due + n * self.least + self.by[n - 1].grids[-1].start
-            parts.append(np.linspace(begin, due + self._over(n), 257))
-        if not parts:
-            return np.empty(0)
-        times = np.concatenate(parts)
-        return times[(times >= start) & (times <= stop)]
-
-    def may_jump(self, start: float, stop: float) -> np.ndarray:
-        """The times in ``[start, stop]`` at which many of them may start or
-        end at once: each time the least that it can be."""
-        least = self.least if self.fixed is None else self.fixed
-        n = np.arange(1, self.count + 1)
-        due = np.array([self.due(k)[0] for k in n.tolist()])
-        times = np.concatenate([due + n * least, due + (n + 1) * least])
-        return times[(times >= start) & (times <= stop)]
+    def dead_after(self, n: int) -> Optional[Span]:
+        """From the end of that maintenance until a live unit is in."""
+        if self._until_live is None:
+            return None
+        due, chance = self.due(n)
+        put_in = n + 1 + self._as_new
+        begins = self.sum_of(n + 1, put_in - 1)
+        repairs, chances = self._repairs(put_in)
+        if self._dead is not None:
+            live, none = self.sum_of(n + 1, put_in), repairs
+            return Span(due, chance, begins, live, none, none, chances)
+        # Of a fixed repair time: in the one after each of the times at which
+        # a unit is put in, if that is dead.
+        later, until = repairs * self._repair, (repairs + 1.0) * self._repair
+        numbers = self._until_live.odds * chances
+        return Span(due, chance, begins, begins, later, until, numbers)
 
 
 class FailureIntensity:
@@ -2756,6 +3189,20 @@ def _failure_intensity(
     return FailureIntensity(step, rate, np.concatenate(bends), sure, echoes)
 
 
+class _Arrivals(NamedTuple):
+    """How those dead on arrival are counted, where the live units alone are
+    followed (see ``_dead_on_arrival``): ``odds`` of them for each live one
+    put in, which are those that have failed or been maintained, and one that
+    is up (it is down with the chance ``down(x)``), but for one up at 0
+    already (``first`` is 0 then, else 1). ``at_0`` is the chance that the
+    unit new at 0 is dead."""
+
+    odds: float
+    at_0: float
+    first: float
+    down: Callable
+
+
 class UnitEvents:
     """What a unit new at 0 is expected to do by each time (see
     ``unit_curve``), on the grid ``times``.
@@ -2771,18 +3218,17 @@ class UnitEvents:
     cell, so that a tiny count keeps its digits. ``intensity()`` works out
     how fast the unit fails (see ``FailureIntensity``).
 
-    Under age replacement at ``age``, the units that each reach it one
-    after another (each with probability ``survive``) are maintained at
-    ``(n + 1) age + T_n``: ``T_n = n * fixed`` for a maintenance of a fixed
-    time (0 for none), or from ``chain``'s CDFs, for ``n`` up to ``count``;
-    ``others`` is the other units' expected maintenance at each grid point,
-    a lattice (see ``_running``), but for the maintenance, and the failures,
-    that ``schedule`` has (see ``_on_schedule.OnSchedule``). ``takedown``: the
-    maintenance takes the
-    unit down (it has a time model), and takes time with probability
-    ``maintenance_drop``. Past the grid's end, the counts grow at
-    ``failure_rate`` and ``preventive_rate``, the long-run rates, which the
-    caller sets when the grid has settled."""
+    Under age replacement the units that each reach their age, one after
+    another, are maintained as ``chain`` has it (``ChainDips``), and the first
+    at ``first_maintenance``, its time and chance, if that is known and not
+    one of the chain's. ``others`` is the other units' expected maintenance at
+    each grid point, a lattice (see ``_running``), but for the maintenance,
+    and the failures, that ``schedule`` has (see ``_on_schedule.OnSchedule``).
+    A maintenance takes time with probability ``maintenance_drop`` (None: it
+    does not take the unit down). ``arrivals`` counts those dead on arrival,
+    where the rest of this is of the live ones alone. Past the grid's end,
+    the counts grow at ``failure_rate`` and ``preventive_rate``, the long-run
+    rates, which the caller sets when the grid has settled."""
 
     def __init__(
         self,
@@ -2794,24 +3240,15 @@ class UnitEvents:
         later_bends: np.ndarray,
         first_later: Callable,
         intensity: Callable,
-        age: Optional[float] = None,
-        survive: float = 0.0,
-        fixed: Optional[float] = None,
-        chain: Optional[ChainDips] = None,
-        count: int = 0,
         others: Optional[np.ndarray] = None,
-        takedown: bool = False,
-        maintenance_drop: float = 0.0,
-        first_due: Optional[float] = None,
-        first_survive: Optional[float] = None,
-        weights: Optional[np.ndarray] = None,
+        chain: Optional[ChainDips] = None,
         schedule: Any = None,
+        maintenance_drop: Optional[float] = None,
+        first_maintenance: Optional[Tuple[float, float]] = None,
         again: float = 0.0,
+        arrivals: Optional[_Arrivals] = None,
     ):
         self.times = times
-        self.weights = weights
-        self.schedule = schedule
-        self.again = again
         self.fail_cdf = fail_cdf
         self.first_atoms = list(first_atoms)
         self.repair_drop = repair_drop
@@ -2819,60 +3256,46 @@ class UnitEvents:
         self.later_bends = later_bends
         self.first_later = first_later
         self._intensity = intensity
-        self.age = age
-        self.survive = survive
-        self.fixed = fixed
-        self.chain = chain
-        self.count = count
         self.others = self.others_bends = None
         if others is not None:
             self.others = _running(others)
             self.others_bends = _bends(self.others, others)
-        self.takedown = takedown
+        self.chain = chain
+        self.schedule = schedule
         self.maintenance_drop = maintenance_drop
-        # The first unit's maintenance: at the age from new, sooner (or
-        # none) from a state.
-        self.first_due = age if first_due is None else first_due
-        self.first_survive = (
-            survive if first_survive is None else first_survive
-        )
+        self.first_maintenance = first_maintenance
+        self.again = again
+        self.arrivals = arrivals
         self.failure_rate: Optional[float] = None
         self.preventive_rate: Optional[float] = None
 
-    def _chain_dues(self) -> Tuple[np.ndarray, np.ndarray]:
-        """When the units that each reach their age are maintained, and
-        the probabilities, for a maintenance of a fixed time (or none):
-        ``n = 0..count``, within the grid (none if the first is never
-        maintained)."""
-        if self.first_due is None or not self.first_survive:
-            return np.empty(0), np.empty(0)
-        assert self.age is not None and self.fixed is not None
-        n = np.arange(self.count + 1, dtype=float)
-        dues = chain_due(self.first_due, self.age, n) + n * self.fixed
-        if self.weights is None:
-            weights = self.first_survive * self.survive**n
-        else:
-            weights = np.asarray(self.weights, dtype=float)[: len(n)]
-        keep = dues <= self.times[-1]
-        return dues[keep], weights[keep]
-
-    def _maintained(self, x: np.ndarray, inside: np.ndarray) -> np.ndarray:
-        """The expected preventive maintenance before each ``x`` (``inside``
-        it, held at the grid's end)."""
-        assert self.others is not None and self.others_bends is not None
+    def _maintained(self, x: np.ndarray) -> np.ndarray:
+        """The expected preventive maintenance before each ``x`` on the
+        grid (none, without age replacement)."""
+        if self.others is None or self.others_bends is None:
+            return np.zeros(len(x))
+        inside = np.minimum(x, self.times[-1])
         out = _read(self.times, self.others, self.others_bends, inside)
-        if self.schedule is not None:
-            out += self.schedule.begun.before(inside)
-        if self.fixed is not None:
-            dues, weights = self._chain_dues()
-            running = np.concatenate([[0.0], np.cumsum(weights)])
-            return out + running[np.searchsorted(dues, x, side="left")]
-        # The first at its due time exactly; the later ones' times vary.
-        if self.first_due is not None and self.first_survive:
-            out += self.first_survive * (x > self.first_due)
         if self.chain is not None:
-            out += self.chain.before(inside)
+            # (None that is put in after 0 comes to its age sooner.)
+            out[x <= self.chain.age] = 0.0
+        if self.first_maintenance is not None:
+            due, chance = self.first_maintenance
+            out += chance * (x > due)
+        if self.chain is not None:
+            out += self.chain.maintenance.before(x)
+        if self.schedule is not None:
+            out += self.schedule.counted().begun.before(x)
         return out
+
+    def _dead(self, x: np.ndarray, others: np.ndarray) -> np.ndarray:
+        """The expected failures of units dead on arrival before each ``x``
+        on the grid, ``others`` being those of the live ones and the
+        maintenance (none, where those are counted with the rest)."""
+        if self.arrivals is None:
+            return np.zeros(len(x))
+        odds, _, first, down = self.arrivals
+        return odds * (others + (first - down(np.nextafter(x, 0.0))))
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The expected failures, planned outages, corrective and
@@ -2880,6 +3303,8 @@ class UnitEvents:
         x = np.asarray(x, dtype=float)
         end = float(self.times[-1])
         inside = np.minimum(x, end)
+        # (What begins at the grid's end exactly has begun by any later time.)
+        begun = np.minimum(x, np.nextafter(end, np.inf))
         # The first unit: its life's continuous part to ``inside``, and its
         # atoms strictly before ``x``.
         first = np.array(self.fail_cdf(inside), dtype=float)
@@ -2891,20 +3316,21 @@ class UnitEvents:
         later[early] = self.first_later(inside[early])
         failures = first + later
         if self.schedule is not None:
-            failures += self.schedule.failures.before(inside)
+            failures += self.schedule.counted().failures.before(begun)
+        preventive = self._maintained(begun)
+        failures = failures + self._dead(begun, failures + preventive)
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
             failures = failures + self.failure_rate * past
         # Nothing happens before 0 (the lattice's rounding aside).
         started = x > 0.0
         failures = np.where(started, failures, 0.0)
-        if self.age is None:
+        if self.others is None:
             return _events(failures)
-        preventive = self._maintained(x, inside)
         if self.preventive_rate is not None:
             preventive = preventive + self.preventive_rate * past
         preventive = np.where(started, preventive, 0.0)
-        planned = preventive if self.takedown else None
+        planned = None if self.maintenance_drop is None else preventive
         return _events(failures, planned, preventive=preventive)
 
     @cached_property
@@ -2923,58 +3349,38 @@ class UnitEvents:
 
     def atoms(self, stop: float) -> Atoms:
         """The unit's events at exact times before ``stop`` (see
-        ``Atoms``): the first unit's failures, its maintenance at its age
-        and, for a fixed time (or none), the later ones', and the units put
-        in after those that are dead on arrival."""
-        first = np.array(self.first_atoms, dtype=float).reshape(-1, 2)
-        first = first[first[:, 0] < stop]
-        zero = np.zeros(len(first))
-        again = np.where(first[:, 0] > 0.0, 0.0, self.again)
-        failing = Atoms(
-            first[:, 0],
-            first[:, 1] - again,
-            zero,
-            zero,
-            first[:, 1] * self.repair_drop,
-            again,
+        ``Atoms``): the first unit's failures, the maintenance that starts at
+        a time known exactly, and those put in then that are dead on
+        arrival."""
+        zero = 0.0
+        rows: list = []
+        for at, chance in self.first_atoms:
+            again = zero if at > 0.0 else self.again
+            drop = chance * self.repair_drop
+            rows.append((at, chance - again, zero, zero, drop, again))
+        out = [np.array(rows, dtype=float).reshape(-1, 6).T]
+
+        def add(*columns) -> None:
+            out.append(np.array(np.broadcast_arrays(*columns), dtype=float))
+
+        maintained: List[Tuple[Any, Any]] = (
+            [] if self.first_maintenance is None else [self.first_maintenance]
         )
-        if self.age is None:
-            return failing
-        if self.fixed is not None:
-            dues, weights = self._chain_dues()
-            # The first is a dip; a later one takes the unit down for the
-            # fixed time, if any.
-            drops = np.full(len(dues), 1.0 if self.fixed > 0.0 else 0.0)
-        elif self.first_due is not None and self.first_survive:
-            dues = np.array([self.first_due])
-            weights = np.array([self.first_survive])
-            drops = np.ones(1)
-        else:
-            dues = weights = drops = np.empty(0)
-        if len(drops):
-            drops[0] = self.maintenance_drop
-        keep = dues < stop
-        dues, weights, drops = dues[keep], weights[keep], drops[keep]
-        takedown = 1.0 if self.takedown else 0.0
-        maintained = Atoms(
-            dues,
-            np.zeros(len(dues)),
-            weights * takedown,
-            weights,
-            weights * drops * takedown,
-            np.zeros(len(dues)),
-        )
-        parts = [failing, maintained]
-        if self.schedule is not None:
-            times, dead = self.schedule.put_in
-            keep = times < stop
-            zero = np.zeros(int(keep.sum()))
-            parts.append(
-                Atoms(times[keep], zero, zero, zero, zero, dead[keep])
-            )
-        merged = Atoms(*(np.concatenate(column) for column in zip(*parts)))
-        order = np.argsort(merged.times, kind="stable")
-        return Atoms(*(column[order] for column in merged))
+        if self.chain is not None:
+            maintained.append(self.chain.maintenance.known())
+        for times, chances in maintained:
+            takes = self.maintenance_drop
+            planned = zero if takes is None else chances
+            drop = zero if takes is None else chances * takes
+            add(np.atleast_1d(times), zero, planned, chances, drop, zero)
+        if self.arrivals is not None and self.chain is not None:
+            times, live = self.chain.put_in.known()
+            at_0 = np.where(times > 0.0, zero, self.arrivals.at_0)
+            dead = self.arrivals.odds * live - at_0
+            add(times, at_0, zero, zero, at_0 * self.repair_drop, dead)
+        merged = np.concatenate(out, axis=1)
+        merged = merged[:, (merged[0] < stop) & (merged[0] <= self.times[-1])]
+        return Atoms(*merged[:, np.argsort(merged[0], kind="stable")])
 
     def settled(self, tolerance: float = 1e-7) -> bool:
         """Whether the counts have reached their long-run rates over the
@@ -2989,7 +3395,7 @@ class UnitEvents:
             ("failures", self.failure_rate),
             ("preventive", self.preventive_rate),
         ):
-            if key == "preventive" and self.age is None:
+            if key == "preventive" and self.others is None:
                 continue
             if rate is None:
                 return False
@@ -3165,6 +3571,9 @@ class GridCurve:
         self.followed = list(followed) + ([] if bent is None else [bent])
         self.unit_events: Optional[UnitEvents] = None
         self.stages: Optional[StageCurves] = None
+        #: What of the units on schedule is followed by itself: the
+        #: ``ChainDips``, how many maintenances, and the ``OnSchedule``.
+        self.plan: Optional[tuple] = None
         #: For a unit whose maintenance takes time: the curve of its
         #: probability of not being in a repair (see ``failed_at``).
         self.failed_curve: Optional["GridCurve"] = None
@@ -3533,7 +3942,7 @@ class GridCurve:
     def breaks(self, start: float, stop: float) -> np.ndarray:
         """The times in ``[start, stop]`` at which the curve bends other
         than at its grid's points (see ``curve_breaks``): the grid's ends,
-        where it starts, and its dips'."""
+        where it starts, just after that, and its dips'."""
         parts = [np.append(self.times[[0, -1]], self.start)]
         for _, begin, _, splits in self.dips:
             parts.append(begin + np.append(0.0, splits))
@@ -3541,9 +3950,17 @@ class GridCurve:
         if self.early is not None:
             # Its ends are in its breaks.
             begin = self.start
-            parts.append(
-                begin + self.early.breaks(start - begin, stop - begin)
-            )
+            own = self.early.breaks(start - begin, stop - begin)
+            # (No nearer its start than a piece's points are told apart.)
+            apart = own > 8.0 * np.spacing(begin)
+            parts.append(begin + own[(own <= 0.0) | apart])
+        else:
+            # Closing in on where its life starts, as far as a new unit
+            # still likely fails nearer (at a rate with no bound: two such
+            # units started together take their system down there).
+            near = self.times[1] * 2.0 ** -np.arange(48.0, 0.0, -1.0)
+            failed = self.first_failures(np.append(0.0, near))
+            parts.append(near[failed[1:] - failed[0] > 1e-6])
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop)]
 
@@ -3551,17 +3968,30 @@ class GridCurve:
         """The times in ``[start, stop]`` at which a down time followed apart
         from its grid may start or end, for many units at once (see
         ``curve_jumps``)."""
+        times = self._jumps
+        if self.early is not None:
+            begin = self.start
+            early = self.early.may_jump(start - begin, stop - begin)
+            times = np.append(times, begin + early)
+        return times[(times >= start) & (times <= stop)]
+
+    @cached_property
+    def _jumps(self) -> np.ndarray:
+        """Those times, but for its early grids'."""
         parts = [np.empty(0)]
         for _, begin, _, splits in self.dips:
             parts.append(begin + np.append(0.0, splits))
-        parts += [part.may_jump(start, stop) for part in self.followed]
-        if self.early is not None:
-            begin = self.start
-            parts.append(
-                begin + self.early.may_jump(start - begin, stop - begin)
-            )
-        times = np.concatenate(parts)
-        return times[(times >= start) & (times <= stop)]
+        parts += [part.may_jump(0.0, np.inf) for part in self.followed]
+        return np.concatenate(parts)
+
+    @cached_property
+    def exact_times(self) -> np.ndarray:
+        """The times at which it may jump, or its events be counted, for many
+        units at once, in order."""
+        times = self._jumps
+        if self.unit_events is not None:
+            times = np.append(times, self.atoms(np.inf).times)
+        return np.unique(times)
 
     def grids(self) -> list:
         """Its grid, to its end, and its early grids, each to its own
@@ -4141,11 +4571,7 @@ class InspectionCurve:
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long before each time ``x`` it was last known up."""
-        position = x + self.phase
-        since = position - self.interval * np.floor(position / self.interval)
-        if self.since != self.phase:
-            since = np.where(x < self.first, x + self.since, since)
-        return since
+        return last_test(x, self.first, self.interval, self.since)[1]
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return np.exp(-self.rate * self._since(x))
@@ -4174,7 +4600,7 @@ class InspectionCurve:
         known up; the tests; and the failures they find (each repaired
         then, as a corrective action)."""
         x = np.asarray(x, dtype=float)
-        tests = multiples_before(x + self.phase, self.interval)
+        tests, _ = last_test(x, self.first, self.interval, strictly=True)
         per_test = -np.expm1(-self.rate * self.interval)
         if self.since == self.phase:
             failures = self._failed(x + self.phase)
@@ -4259,11 +4685,9 @@ class PartialTestCurve:
         """For times ``x`` from the first test on: the full tests' cycles
         since it, the tests since the last full one, and the time since
         the last test."""
-        since = x - self.offset
-        cycles = np.floor(since / self.period)
-        within = since - cycles * self.period
-        tests = np.clip(np.floor(within / self.interval), 0, self.per_full - 1)
-        return cycles, tests, within - tests * self.interval
+        n, since = last_test(x, self.offset, self.interval)
+        cycles, tests = np.divmod(n - 1.0, self.per_full)
+        return cycles, tests, since
 
     def _log_up(self, x: np.ndarray) -> np.ndarray:
         """The log of its probability of being up at each time ``x``."""
@@ -4308,7 +4732,8 @@ class PartialTestCurve:
         failures = head + np.where(
             after, cycles * self.per_cycle + within, 0.0
         )
-        later = multiples_before(x - self.offset, self.interval)
+        tests, _ = last_test(x, self.offset, self.interval, strictly=True)
+        later = np.maximum(tests - 1.0, 0.0)
         whole, rest = np.divmod(later, self.per_full)
         found = whole * self.per_cycle + c * -np.expm1(rest * self.kept) / (
             1.0 - c
@@ -4725,9 +5150,7 @@ class ShiftedCurve:
     """A unit on a calendar in its long-run state, ``shift`` into ``curve``
     (one settled into repeating with its ``period``): from new, then far
     enough on for its long-run cycle, and on to the phase of its
-    calendar. A time within rounding (1e-9 of the period) of a scheduled
-    time is that time, so that the events there fall where the curve
-    says."""
+    calendar."""
 
     def __init__(self, curve, shift: float):
         self.curve = curve
@@ -4737,16 +5160,13 @@ class ShiftedCurve:
         # scheduled times: that time's events are past, so the first period
         # is not like the later ones, and it repeats from the second.
         self.settle = 0.0
-        if self.period and self._past().times.size:
+        if self._past().times.size:
             self.settle = float(self.period)
 
     def _position(self, x) -> np.ndarray:
-        position = np.asarray(x, dtype=float) + self.shift
-        if self.period:
-            k = np.round(position / self.period)
-            near = np.abs(position - k * self.period) <= 1e-9 * self.period
-            position = np.where(near, k * self.period, position)
-        return position
+        """Where ``curve`` is at each time ``x`` (see ``since_block``: the
+        first of its scheduled times is ``shift`` before the start)."""
+        return since_block(x, -self.shift, self.period)
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return self.curve.at(self._position(x))
@@ -5319,18 +5739,26 @@ class StartedBlockCurve:
         self.settle = self.shift + tail.settle
         self.period = tail.period
 
-    def _due(self, n: np.ndarray) -> np.ndarray:
-        """When the ``n``-th block time of a tail on a period falls: at a
-        multiple of the period, from new (as ``chain_due`` has a unit's
-        replacements at its age), or that long after the first."""
-        return chain_due(self.length, self.tail.interval, n)
-
     def _since(self, x: np.ndarray) -> np.ndarray:
-        """How long after the tail's start each time ``x`` is (of a tail on
-        a period, see ``since_block``)."""
+        """How long after the tail's start each time ``x`` is: before, at or
+        after each of its ``_exact_times`` as ``x`` is before, at or after
+        that time here, as ``atoms`` gives it (the difference, rounded, may
+        not be)."""
+        since = np.asarray(x - self.shift, dtype=float)
+        exact = self._exact_times(since)
+        if exact is None:
+            return since
+        return _beside(since, exact[0], x, exact[1])
+
+    def _exact_times(
+        self, since: np.ndarray
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """Of the times at which the tail's units go down together (its
+        block times), the nearest to each ``since``, on the tail's clock and
+        on this curve's (None, for a tail with none)."""
         if not isinstance(self.tail, BlockCurve):
-            return np.asarray(x - self.shift, dtype=float)
-        return since_block(x, self.length, self.tail.interval)
+            return None
+        return _nearest_block(since, self.length, self.tail.interval)
 
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its
@@ -5387,7 +5815,9 @@ class StartedBlockCurve:
         tail = self.tail.atoms(float(self._since(np.array(stop))))
         times = tail.times + self.shift
         if isinstance(self.tail, BlockCurve):
-            times = self._due(np.round(tail.times / self.tail.interval))
+            _, times = _nearest_block(
+                tail.times, self.length, self.tail.interval
+            )
         return Atoms(
             np.concatenate([head.times, times]),
             *(
@@ -5442,10 +5872,30 @@ class BackCurve(StartedBlockCurve):
     from then on: ``tail``, a new unit's curve. It is down for its
     maintenance if ``planned``, else in a repair."""
 
-    def __init__(self, tail, length: float, planned: bool = False):
+    def __init__(self, tail, length: float, planned: bool):
         down = SteadyCurve(1.0, failed=0.0 if planned else 1.0)
         super().__init__(down, tail, length)
         self.planned = planned
+
+    def _exact_times(
+        self, since: np.ndarray
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        times = self.tail.exact_times
+        if not times.size:
+            return None
+        halfway = 0.5 * (times[:-1] + times[1:])
+        own = times[np.searchsorted(halfway, since)]
+        return own, own + self.shift
+
+    def atoms(self, stop: float) -> Atoms:
+        """The new unit's; one that is dead on arrival comes so among the
+        units put into service at that time (``arriving``)."""
+        found = super().atoms(stop)
+        back = found.times == self.length
+        return found._replace(
+            failure=np.where(back, 0.0, found.failure),
+            arriving=np.where(back, found.failure, 0.0) + found.arriving,
+        )
 
     def stages_at(self, x: np.ndarray) -> np.ndarray:
         """The probability that it is up and in each of its stages at each

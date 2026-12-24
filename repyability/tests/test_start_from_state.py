@@ -422,6 +422,27 @@ def test_a_stationary_calendar_starts_at_its_phase():
     )
 
 
+@pytest.mark.parametrize("policy", ["block", "condition"])
+@pytest.mark.parametrize("gone", [0.0, 0.3, 0.999, 1.0])
+def test_a_stationary_calendar_takes_its_system_down_at_its_dates(
+    gone, policy
+):
+    # A unit that all but never fails, replaced for 2 at each date, 100
+    # apart: alone in its system, it takes the system down at each.
+    replaced = {"policy": policy, "interval": 100.0, "duration": X([2.0])}
+    if policy == "condition":
+        replaced["threshold"] = 1e-30
+    rbd = single(
+        reliability=W([1e9, 3.0]), repairability="instant", preventive=replaced
+    )
+    state = {"a": NodeState(stationary=True, since_scheduled=100.0 * gone)}
+    t = np.array([50.0, 440.0])
+    events = rbd.expected_events(t, state=state)
+    dates = np.floor(t / 100.0 + gone)
+    np.testing.assert_allclose(events.node_preventive["a"], dates, atol=1e-9)
+    np.testing.assert_allclose(events.system_planned_outages, dates, atol=1e-9)
+
+
 def test_a_tested_unit_was_last_known_up_at_its_last_test():
     lam = 0.002
     tested = {

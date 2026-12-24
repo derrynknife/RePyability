@@ -38,7 +38,7 @@ from repyability.rbd import (
     _programme_stock,
     routes,
 )
-from repyability.rbd._campaign_runs import _age_at
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._mission_settings import (
     Life,
     PhasedLife,
@@ -46,15 +46,15 @@ from repyability.rbd._mission_settings import (
     _probability,
     behaviour,
 )
-from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
+from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._montecarlo import check_count
 from repyability.rbd._programme_play import (
     SAME,
     Plan,
     Visit,
     instant,
-    sampler,
 )
+from repyability.rbd._sampling import replayed_sampler
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd._window_report import window_ends
@@ -102,14 +102,14 @@ def _job_time(value: Any, what: str) -> Any:
         value is None
         or is_fixed_probability(value)
         or not callable(getattr(value, "sf", None))
-        or sampler(value) is None
+        or replayed_sampler(value) is None
     ):
         raise TypeError(
             f"{what} must be a time (a number) or a model of the time (a "
             "surpyval distribution, such as surv.LogNormal.from_params("
             f"[1.0, 0.5])), got {value!r}."
         )
-    return value
+    return from_zero(value)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -795,32 +795,11 @@ class MissionProgramme:
         """Refuse to simulate lives that cannot be drawn one by one from
         uniform numbers."""
         for node, life in self._played._lives.items():
-            aged = any(
-                units[node].alive and units[node].age > 0.0
-                for units in self.fleet.values()
-            )
-            model = life.at(0)
-            if sampler(model) is None:
+            if replayed_sampler(life.at(0)) is None:
                 raise NotImplementedError(
                     f"The life of component {node!r} cannot be drawn from "
                     "uniform numbers: give it a surpyval distribution, or a "
                     "node of the package made of them."
-                )
-            if not aged or node in self._chances:
-                continue
-            try:
-                # Infinite for one that more likely than not never fails.
-                ages = _age_at(model, np.array([0.5, 1e-3]))
-                drawn = not np.isnan(ages).any()
-            except MODEL_ERRORS:
-                drawn = False
-            if not drawn:
-                raise NotImplementedError(
-                    f"The life of component {node!r} has no inverse survival "
-                    "or quantile function, by which the life left to a unit "
-                    "that is not new is drawn: start each of its units new "
-                    "(fleet), or give it a surpyval distribution or a diagram "
-                    "of its parts."
                 )
 
     # -- the analyses -------------------------------------------------------
@@ -983,8 +962,7 @@ class MissionProgramme:
         Raises
         ------
         NotImplementedError
-            If a component's life, or what is left of it to a unit that is
-            not new, cannot be drawn from uniform numbers.
+            If a component's life cannot be drawn from uniform numbers.
         ValueError
             If the periods, ``levels``, ``mc_samples`` or ``seed`` are not
             as above.
@@ -1051,13 +1029,18 @@ class MissionProgramme:
         programme starts, each one used being reordered at once (the
         programme's own ``stock`` is left aside). The programme is played
         out with one stock after another, on the same draws, so that they
-        differ by the spares alone: first with every part at hand, which
-        says whether the target is within reach; then for the fewest of
-        each part with the others at hand, below which none can go; then
-        adding the spare the fleet waits for most for its price until the
-        target is met; and last each cheaper stock that those tried do not
-        rule out. Each stock tried is a simulation, so a long programme
-        takes a while: try it with few ``mc_samples`` first.
+        differ by the spares alone: first with none, and with every part at
+        hand, which says whether the target is within reach; then for the
+        fewest of each part with the others at hand, below which none can
+        go; then adding the spare the fleet waits for most for its price
+        until the target is met; and last each cheaper stock that those
+        tried do not rule out. Each stock tried is a simulation, so a long
+        programme takes a while: try it with few ``mc_samples`` first.
+
+        One more spare is taken to do no harm. Now and then it does: a
+        member that waits for a part does not fly, and so neither fails nor
+        takes the spare that another needs. A cheaper stock that meets the
+        target for that reason alone may be missed.
 
         Parameters
         ----------
@@ -1096,8 +1079,9 @@ class MissionProgramme:
             If a component's life cannot be drawn from uniform numbers.
         ValueError
             If no part has a lead time, not exactly one target is given,
-            no stock meets it (the message says what every part at hand
-            gives), or an argument is out of its range.
+            no stock is found to meet it (the message says what every part
+            at hand gives, and no spares), or an argument is out of its
+            range.
 
         Examples
         --------

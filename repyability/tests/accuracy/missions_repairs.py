@@ -24,8 +24,10 @@ from repyability import (
     PhasedMission,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.repairable import a_time
+from repyability.tests.accuracy.standard import Answer, drawn, problem, within
 from repyability.tests.accuracy.systems import Stages
+from repyability.tests.accuracy.unrepaired import some_shares
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
 
@@ -126,7 +128,7 @@ class Mission:
             rbd, phases, repairability=repairs
         )
         #: The order that waiting blocks are called on in.
-        self.order = [b for b in mission.components if b in self.blocks]
+        self.order = list(self.blocks)
         return mission
 
     # The rules, each outcome a chance and what each block then does.
@@ -476,14 +478,11 @@ def simulated(rng):
     lives, repairs = {}, {}
     for b in "abc":
         k, mean = int(rng.integers(1, 4)), 1000 * np.exp(rng.uniform(-1, 0))
-        dead, never = rng.uniform(0.01, 0.5, 2) * (rng.random(2) < 0.4)
-        lives[b] = Stages(
-            ((1.0, k, k / mean),),
-            at_once=float(dead),
-            never=float(never * (1 - dead)),
-        )
-        k, mean = int(rng.integers(1, 3)), 100 * np.exp(rng.uniform(-1, 1))
-        repairs[b] = Stages(((1.0, k, k / mean),))
+        lives[b] = Stages(((1.0, k, k / mean),), **some_shares(rng))
+        if rng.random() < 0.3:  # or some that fail early, and spread to 3
+            lives[b] = a_time(rng, mean, 2)
+        mean *= within(rng, "mean repair or task, as a share of the mean life")
+        repairs[b] = a_time(rng, mean, 2)
     spare = (float(rng.uniform(0, 1)), float(rng.uniform(0.7, 1)))
     phases = [
         Phase(int(rng.integers(20, 60)), {"c": spare}, k=2),

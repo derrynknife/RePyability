@@ -241,7 +241,7 @@ class Repaired:
         if not self.repair:
             return 0.0, rate_now, failed, 0.0
         x, chance = self.repair.points()
-        down = self.repair.law.sf(ago)
+        down = (1 - self.repair.at_once) * self.repair.law.sf(ago)
         lasted = np.minimum(ago[:, None], x[None, :]) @ chance
         weight = np.r_[weight, weight] * rate
         return weight @ down, rate_now, failed, weight @ lasted

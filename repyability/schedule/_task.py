@@ -334,7 +334,11 @@ class _Running:
     def after(self, at: _Done, due: _Due) -> Optional[_Due]:
         done, mine = at.moment, due.limit == self.limit.key
         if self.day is None:
-            return None  # its dates are over
+            if self.limit.resets is not True or self.rule.count is not None:
+                return None  # its dates are over
+            # (Counted from another day, it may have some in its season.)
+            self._restart(done.date(), done.date())
+            return self._next(done.date())
         if isinstance(self.limit.resets, str) and _keeps(self, at):
             # On from its due point: the first of its dates still to come.
             return self._next(max(self.day, done.date()))

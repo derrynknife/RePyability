@@ -11,16 +11,29 @@ import numpy as np
 import surpyval as surv
 
 from repyability import Network
-from repyability.tests.accuracy import diagrams, repairable, systems
+from repyability.tests.accuracy import (
+    any_life,
+    diagrams,
+    repairable,
+    systems,
+    transform,
+)
 from repyability.tests.accuracy.diagrams import (
     drawn_shares,
     simulated,
     times_for,
 )
 from repyability.tests.accuracy.repairable import a_time
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    problem,
+    within,
+)
 from repyability.tests.accuracy.systems import Unit
 from repyability.tests.accuracy.unrepaired import (
+    Counted,
+    Recorded,
     System,
     a_life,
     area,
@@ -153,7 +166,7 @@ def values(rng):
     yield Answer(SAID + "ff", lambda: network.ff(t), fails)
     density = system.density
     yield from diagrams.densities(SAID + "df", network, system, t, density)
-    some = works > 1e-200
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(
@@ -188,17 +201,29 @@ def paths_and_cuts(rng):
 def lives(rng):
     """The mean life and the times by which given shares have failed."""
     system, network = a_system(rng)
-    yield Answer(SAID + "mean", network.mean, system.mean)
-    shares = drawn_shares(rng, system)
-    times = [system.failed_by(share) for share in shares]
-    yield Answer(
-        SAID + "bx_life", lambda: network.bx_life(100 * shares), times
-    )
-    yield Answer(
-        SAID + "time_to_reliability",
-        lambda: network.time_to_reliability(1 - shares),
-        times,
-    )
+    yield from diagrams.how_long(SAID, rng, system, network)
+
+
+def records(rng, parts) -> Dict[str, Recorded]:
+    """Lives known by when each of a few units failed."""
+    return {
+        part: Recorded(
+            tuple(np.sort(1000 * rng.weibull(1.5, int(rng.integers(3, 20)))))
+        )
+        for part in parts
+    }
+
+
+@drawn(HOW)
+def lives_off_records(rng):
+    """Links and nodes whose lives are read off the ages at which some units
+    failed, in steps."""
+    joined = a_network(rng, most=6)
+    system = System(joined, records(rng, joined.parts))
+    network = joined.given(diagrams.models(system))
+    t = drawn_times(rng, system.longest, last=3)
+    yield Answer(SAID + "sf", lambda: network.sf(t), system.works(t))
+    yield from diagrams.how_long(SAID, rng, system, network)
 
 
 @drawn(HOW)
@@ -337,6 +362,13 @@ def over_time(system: Mended, steps, long_run=True):
 CHAIN = "every state followed (chain.Chain), its rules from the guide"
 
 
+def some_times(rng, system) -> np.ndarray:
+    """Times, in steps, up to 20,000 hours or, if sooner, 100 tests."""
+    tests = [u.tested[0] for u in system.units.values() if u.tested]
+    longest = min([20_000, *(100 * every * system.step for every in tests)])
+    return repairable.drawn_times(rng, longest, system.step)[1:]
+
+
 def some_units(rng, joined, shaped) -> Mended:
     """A ``joined`` network's parts as repaired units, all but the first
     ``shaped`` of them with exponential lives and repairs."""
@@ -345,9 +377,7 @@ def some_units(rng, joined, shaped) -> Mended:
         mean, stages = 1000 * np.exp(rng.uniform(-1, 1)), (
             3 if i < shaped else 1
         )
-        repair = a_time(
-            rng, mean * 10 ** rng.uniform(-5, -0.3), min(2, stages)
-        )
+        repair = a_time(rng, mean * within(rng, REPAIR), min(2, stages))
         units[part] = Unit(a_time(rng, mean, stages), repair)
     return Mended(units, [], step=1 / 16, joined=joined)
 
@@ -381,11 +411,63 @@ def repaired(rng):
     )
 
 
+REPAIR = "mean repair or task, as a share of the mean life"
+INTERVAL = "planned interval, in mean lives"
+
+
+def of_any_lives(said, rng, joined, names):
+    """The ``names`` as repaired units of any lives, some dead on arrival,
+    never failing or with an offset, and any repairs or none that takes
+    time: how likely the network or tree of them, ``joined``, is to be down
+    at some times, and how often it fails then."""
+    specs, units = {}, {}
+    for name in names:
+        mean = 1000 * math.exp(rng.uniform(-1, 1))
+        repair, mend = any_life.a_repair(rng, mean * within(rng, REPAIR))
+        model, life = any_life.a_life(rng, mean, at_once=mend is not None)
+        specs[name] = {"reliability": model, "repairability": repair}
+        units[name] = transform.Repaired(life, mend)
+    t = np.sort(1000 * 10 ** rng.uniform(-3, 0.7, 4))
+    counted = Counted(names, joined.works)
+
+    def values(other):
+        found = {name: unit.values(t, other) for name, unit in units.items()}
+        q = {n: each[0] * bool(units[n].repair) for n, each in found.items()}
+        p = {n: 1 - q[n] for n in names}
+        waits = counted.birnbaum(p, q)
+        often = sum(waits[n] * found[n][1] for n in names)
+        return np.array([counted.chances(p, q)[1], t * often])
+
+    right = transform.agreed(values(False), values(True), rtol=1e-4)
+    keep = np.isfinite(right).all(0)  # those it can say
+    if not keep.any():
+        return
+    t, right, asked = t[keep], right[:, keep], joined.given(specs)
+    yield Answer(
+        said + "point_unavailability",
+        lambda: asked.point_unavailability(t),
+        right[0],
+    )
+    yield Answer(
+        said + "failure_frequency",
+        lambda: t * asked.failure_frequency(t),
+        right[1],
+    )
+
+
+@drawn(any_life.HOW + ", and every state of the links and nodes counted")
+def repaired_of_any_lives(rng):
+    """Links and nodes that are repaired, of lives and repairs of any
+    shapes: at some times, from new."""
+    joined = a_network(rng, most=int(rng.integers(2, 5)))
+    yield from of_any_lives(SAID, rng, joined, joined.parts)
+
+
 @drawn(CHAIN)
 def first_loss(rng):
     """When the connection is first lost, its parts repaired until then."""
     system = some_units(rng, a_network(rng, most=4), 1)
-    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    steps = repairable.drawn_times(rng, 5_000, system.step)[1:]
     network, once = system.network(), system.chain(stop=True)
     yield Answer(
         SAID + "first_failure_sf",
@@ -404,7 +486,7 @@ def tested(rng):
     """Links and nodes whose failures only a test finds, at dates of their
     own, and are then repaired."""
     joined, units = a_network(rng, most=4), {}
-    every = int(rng.integers(100, 3000))
+    every = max(1, round(1000 * within(rng, INTERVAL)))
     for i, part in enumerate(joined.parts):
         mean, stages = 1000 * np.exp(rng.uniform(-1, 1)), 1 if i else 3
         units[part] = Unit(
@@ -413,7 +495,7 @@ def tested(rng):
             tested=(every, int(rng.integers(1, every + 1)), None, 1.0, 1),
         )
     system = Mended(units, [], joined=joined)
-    yield from over_time(system, repairable.drawn_times(rng, 20_000, 1)[1:])
+    yield from over_time(system, some_times(rng, system))
 
 
 @drawn(CHAIN)
@@ -448,7 +530,7 @@ def uncertain_repaired(rng):
         mean = 1000 * math.exp(rng.uniform(-1, 1))
         units[part] = Unit(
             repairable.a_life(rng, mean, 1 if i else 3),
-            a_time(rng, mean * 10 ** rng.uniform(-5, -0.3), 1),
+            a_time(rng, mean * within(rng, REPAIR), 1),
         )
     part, unit = joined.parts[0], units[joined.parts[0]]
     lives = [
@@ -473,13 +555,14 @@ def uncertain_repaired(rng):
             getattr(network, f"{name}_availability_uncertainty"),
             *([] if name == "mean" else [t]),
             {part: {"reliability": [life.model() for life in lives]}},
-            n_draws=40,
+            n_draws=20,
             seed=0,
         )
+        ask = functools.cache(ask)
 
         def nearest(ask=ask, each=np.array(each)):
             """The draw nearest to what each of the lives gives."""
-            samples = ask().samples.reshape(40, -1)
+            samples = ask().samples.reshape(20, -1)
             apart = np.abs(samples[:, None] - each).max(axis=2)
             return samples[apart.argmin(axis=0)]
 

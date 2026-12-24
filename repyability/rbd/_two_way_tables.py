@@ -49,6 +49,9 @@ class TwoWaySurvival(TabulatedLife):
     A subclass gives ``_steps``, and ``_at_step``, which works it out."""
 
     _steps: Tuple[float, ...]
+    #: What the tables add to a cumulative hazard, so that its log is smooth
+    #: where it is next to nothing.
+    _little = 0.0
 
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
         """The chances, for an array of times, that it has ended by each and
@@ -81,7 +84,7 @@ class TwoWaySurvival(TabulatedLife):
             times[times > 0.0][0],
             times[-1],
             1.0 - never,
-            (0.0, _WITHIN * never),
+            (_WITHIN * self._little, _WITHIN * never),
             agreed,
         )
         life.settled &= agreed
@@ -381,9 +384,7 @@ class ColdPairSurvival(TwoWaySurvival):
         return (2.0, 1.4, 1.0, 0.7, 0.5) if self._smooth else (1.0,)
 
     @property
-    def _little(self) -> float:
-        """What the tables add to a cumulative hazard, so that its log is
-        smooth where it is next to nothing."""
+    def _little(self) -> float:  # type: ignore[override]
         return _LEAST if self._smooth else 1e-3
 
     def _lasts(self, i: int, t) -> np.ndarray:

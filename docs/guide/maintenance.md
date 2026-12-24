@@ -864,7 +864,10 @@ choice = bearing.compare_replacement_options(
 choice.best.name   # -> 'shut'
 ```
 
-For a new part this agrees with `skip_next_replacement`.
+For a new part this agrees with `skip_next_replacement`. For a unit whose
+repairs take time, one that is part of a system, or a plan valued to its end,
+`next_actions` asks the same of the plan's value
+([A plan's value kept current](costs.md#a-plans-value-kept-current)).
 
 **What does a delay cost?** `delay_effect(age, planned_in, done_in)` is the
 extra chance the part fails first, and the extra expected cost, if the
@@ -1079,7 +1082,9 @@ inspections, at a P-F interval before and after each, and at the windows'
 ends; for a part put in at each of its times, the chance that it fails in
 each later cell and that each later inspection finds it; and the counts in a
 window along that chain. `precision` compares the grid with one twice as
-coarse. The work goes with the square of the grid's size, so more than
+coarse. A new part that can be dead on arrival (a life with `f0`) fails as
+it is put in, at the start, at a failure or at a planned replacement, and
+the next is put in at once. The work goes with the square of the grid's size, so more than
 2,000 inspections, or a part renewed hundreds of times, are refused, saying
 what to shorten; `method="simulate"` takes them.
 

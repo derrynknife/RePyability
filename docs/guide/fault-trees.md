@@ -362,8 +362,8 @@ A diagram's and a network's `sf_uncertainty` take the same distributions.
 With lifetime models the top event has a time, and the tree gives what a
 diagram gives of its lifetime (see [Reliability of a
 system](reliability.md)), worked out on the tree's own evaluation: the mean
-time to the top event, the area under `sf` (to about `1e-10`); the time at
-which `sf` falls to a reliability, or by which the top event has occurred
+time to the top event, the area under `sf` (to about `1e-10`); the first
+time by which `sf` is down to a reliability, or the top event has occurred
 in `x` percent of systems, by root-finding; and the density, hazard and
 cumulative hazard. The density is each event's own, times the probability
 that the top event waits for that event alone, added up, so a small one keeps

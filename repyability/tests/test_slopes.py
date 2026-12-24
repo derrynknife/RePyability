@@ -1,7 +1,8 @@
 """The one way every class takes a slope (``repyability.rbd._slopes``): of
 functions whose slopes are known, that rise as a high power, jump on the way
 or at the very point, bend, end, or are followed by a grid of their own; and
-of the systems that no one step suited, against closed forms."""
+of the systems that no one step suited, against closed forms, and every system
+of the catalogue, against itself with its levers set."""
 
 import math
 import warnings
@@ -9,6 +10,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import (
     FaultTree,
@@ -17,7 +19,14 @@ from repyability import (
     PhasedMission,
     RepairableRBD,
 )
-from repyability.rbd._slopes import first_step, settled_slope, warn_undefined
+from repyability.rbd._slopes import (
+    first_step,
+    settled_slope,
+    slopes_at,
+    warn_undefined,
+)
+from repyability.tests import catalogue
+from repyability.tests.test_analysis_routes import networks
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 LINE = [("s", "a"), ("a", "t")]
@@ -87,6 +96,18 @@ def test_a_bend_is_no_slope():
     assert found[0] == pytest.approx(1.0, rel=2e-5)
 
 
+def test_a_jump_a_little_way_off_is_left_behind():
+    # Steps past a thousandth go at 3 for 1, less a jump: the first two agree
+    # better with each other than the third, the first within it, with them.
+    def at(v):
+        way = v - 1.0
+        far = 3.0 * way - math.copysign(0.00025, way)
+        return np.array([1.0 + (far if abs(way) > 1e-3 else way)])
+
+    found = settled_slope(at, 1.0, 1.0, np.array([1.0]))
+    assert found[0] == pytest.approx(1.0, rel=1e-6)
+
+
 def test_the_end_of_a_range_gives_a_slope_from_one_side():
     def at_most_one(v):
         return None if v > 1.0 else np.array([math.exp(3.0 * v)])
@@ -125,6 +146,60 @@ def test_a_grid_s_own_error_is_not_differenced():
 
     found, _ = slope_of(rippled, 1.0)
     assert found[0] == pytest.approx(-math.exp(-1.0), rel=5e-4)
+
+
+def beside_each_other(values, asked):
+    """``at(v, which)`` of ``values(v)``, each with the rounding of the
+    largest of those asked for together, which goes up and down with ``v``;
+    ``asked`` has how many each time."""
+
+    def at(v, which):
+        found = values(v)[which]
+        asked.append(len(found))
+        return found + np.spacing(found.max()) * math.sin(1e9 * v)
+
+    return at
+
+
+def test_a_small_value_is_asked_for_again_without_the_larger():
+    # Beside the third the first has two digits and the second four, too few
+    # to show a slope; together they have enough.
+    size, rate = np.array([1e-14, 1e-12, 1.0]), np.array([3.0, 2.0, 1.0])
+    asked: list = []
+    at = beside_each_other(lambda v: size * np.exp(-rate * v), asked)
+    found = slopes_at(at, 0.5, 0.5, at(0.5, ...))
+    right = -rate * size * np.exp(-rate / 2.0)
+    np.testing.assert_allclose(found, right, rtol=1e-6)
+    assert set(asked) == {3, 2} and asked == sorted(asked, reverse=True)
+    beside = settled_slope(lambda v: at(v, ...), 0.5, 0.5, at(0.5, ...))
+    assert not np.isclose(beside[:2], right[:2], rtol=1e-3, atol=0.0).any()
+
+
+def test_what_does_not_settle_alone_is_asked_for_again_once():
+    # The second and the third jump at the very point.
+    def values(v):
+        return np.array([1.0, 2.0, 3.0]) * math.exp(-v) + [0, v > 2, v > 2]
+
+    asked: list = []
+    at = beside_each_other(values, asked)
+    found = slopes_at(at, 2.0, 2.0, at(2.0, ...))
+    assert found[0] == pytest.approx(-math.exp(-2.0), rel=1e-6)
+    assert np.isnan(found[1:]).all()
+    assert asked.count(2) == asked.count(3)
+
+
+@pytest.mark.parametrize("part", [0.1, 0.3, 0.5, 0.7, 0.9])
+def test_a_value_with_no_digits_to_move_is_not_said_to_stand_still(part):
+    # A slope of -0.002 of a value known to a millionth of it: a step of a
+    # ten-thousandth moves none of its digits.
+    def rounded(v):
+        return np.array([math.floor((1.0 - 0.002 * v) * 1e6 + part) / 1e6])
+
+    found, _ = slope_of(rounded, 1.0)
+    assert np.isnan(found[0]) or found[0] == pytest.approx(-0.002, abs=1e-5)
+    # One that no step of this size moves has a slope of 0 to its digits.
+    found, _ = slope_of(lambda v: np.array([math.floor(v / 9.0) + 5.0]), 1.0)
+    assert found[0] == 0.0
 
 
 @pytest.mark.parametrize("step", [1e-6, 1e-4, 0.1, 0.4])
@@ -222,6 +297,28 @@ def test_a_rare_failure_s_rate(rate):
     assert found["reliability.failure_rate"] == pytest.approx(-right, rel=1e-8)
 
 
+@pytest.mark.parametrize("fails", [0.5, 0.999, 1.0 - 1e-9])
+def test_a_share_that_a_step_takes_past_1(fails):
+    # A new unit fails, ever, by a chance of p. A chain of those that will
+    # (up, or down), with p moved by an imaginary step for its slope.
+    rate, mend = 1e-3, 0.02
+    rbd = RepairableRBD(
+        LINE,
+        {
+            "a": {
+                "reliability": E([rate], lfp_p=fails),
+                "repairability": E([mend]),
+            }
+        },
+    )
+    t, by = np.array([20.0, 500.0, 3000.0]), 1e-30j
+    p = fails + by
+    chain = np.array([[-rate, rate], [mend * p, -mend]])
+    down = [(np.array([p, 0]) @ expm(chain * each))[1].imag for each in t]
+    found = rbd.parameter_sensitivity(x=t)["a"]["reliability.lfp_p"]
+    np.testing.assert_allclose(found, -np.array(down) / by.imag, rtol=1e-3)
+
+
 def test_a_lever_that_does_not_matter():
     # When the first of the tests is changes nothing in the long run, nor
     # does the interval before it: exactly 0, not the last digits of a grid.
@@ -274,3 +371,86 @@ def test_the_slope_at_a_replacement_is_said_to_be_none():
     with pytest.warns(UserWarning, match="the very end of the window"):
         found = replaced.parameter_sensitivity(window=100.0)["a"]
     assert np.isnan(found["preventive.interval"])
+
+
+def joined(net):
+    """The chance that a network's terminals are joined at 30 h."""
+    if net.is_repairable:
+        return net.point_availability(30.0)
+    return net.sf(30.0)
+
+
+#: What the slopes of each class are of, asked for at 30 h (a mission's, by
+#: its end; a tree's, that its top event has not occurred).
+#: (test_repairable_sensitivity has the repairable diagrams.)
+SLOPES_OF = {
+    "diagram": (catalogue.nonrepairable_kinds, lambda s: s.sf(30.0)),
+    "tree": (
+        catalogue.fault_tree_kinds,
+        lambda s: -s.top_event_probability(30.0),
+    ),
+    "network": (networks, joined),
+    "mission": (catalogue.mission_kinds, lambda s: s.reliability()),
+}
+
+
+@pytest.mark.parametrize(
+    "kind, name",
+    [(kind, name) for kind, (all_, _) in SLOPES_OF.items() for name in all_()],
+)
+def test_a_slope_is_that_of_the_system_with_its_levers_set(kind, name):
+    systems, ask = SLOPES_OF[kind]
+    system = systems()[name]
+    when = () if kind == "mission" else (30.0,)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            slopes = system.parameter_sensitivity(*when)
+        except (NotImplementedError, ValueError):
+            assert (
+                system.analysis_routes()["parameter_sensitivity"].route
+                == "refused"
+            )
+            return
+        for lever in system.levers():
+            low, high = lever.bounds
+            steps = [0.01 * abs(lever.value), 0.005 * abs(lever.value)]
+            if not steps[0] or lever.value - steps[0] < low:
+                continue
+            if lever.value + steps[0] > high:
+                continue
+            whole, half = (
+                (
+                    ask(system.with_levers({lever: lever.value + h}))
+                    - ask(system.with_levers({lever: lever.value - h}))
+                )
+                / (2 * h)
+                for h in steps
+            )
+            # (To the rounding of a value near 1 over the smaller step, and
+            # that of a repaired element's curve, whose grid follows its
+            # life.)
+            assert slopes[lever.key][lever.name] == pytest.approx(
+                float(4 * half - whole) / 3,
+                rel=1e-4 if getattr(system, "is_repairable", False) else 1e-6,
+                abs=1e-15 / steps[1],
+            ), lever
+
+
+@pytest.mark.parametrize("ever", [0.998, 0.9995, 1 - 1e-6])
+def test_a_share_near_its_end_is_stepped_one_way(ever):
+    """A share that ever fails so near 1 that the first step would take it
+    past: its slope is taken from below, and is as good as that of a share
+    further off, the probability of being down going as the share does."""
+
+    def slope(ever):
+        life = surv.Weibull.from_params([1000.0, 2.0], lfp_p=ever)
+        repair = surv.LogNormal.from_params([3.0, 0.8])
+        rbd = RepairableRBD(
+            [("s", "a"), ("a", "t")],
+            {"a": {"reliability": life, "repairability": repair}},
+        )
+        found = rbd.parameter_sensitivity(x=50.0)["a"]
+        return found["reliability.lfp_p"]
+
+    assert slope(ever) == pytest.approx(slope(0.9), rel=1e-4)

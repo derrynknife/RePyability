@@ -297,6 +297,24 @@ def test_a_part_that_no_one_waits_for_is_not_held():
     assert found.spend == 0.0 and found.cheapest and found.share == 1.0
 
 
+def test_a_fleet_that_is_fit_for_longer_with_no_spares():
+    # A part that fails in every flight, 10 hours to fit another, and one
+    # for it to come. With spares the aircraft is back at 2, ready at 12 for
+    # the next flight and down from 14: fit for 4 hours of the 24. With none
+    # it is ready at 13, too late to fly again, and fit for all but 11.
+    programme = MissionProgramme(
+        a_flight(2.0, part=surv.ExactEventTime.from_params(1.0)),
+        1,
+        [0.0, 12.0],
+        repair_time=10.0,
+        lead_time=1.0,
+    )
+    found = programme.spares_stock(24.0, fit=0.5, mc_samples=2, seed=1)
+    assert found.stock == {"part": 0} and found.cheapest
+    assert found.share == pytest.approx(13 / 24)
+    assert found.at_hand.fit_share == pytest.approx(4 / 24)
+
+
 # -- what is refused ---------------------------------------------------------
 
 
@@ -310,7 +328,7 @@ def test_a_target_out_of_reach_says_what_is_in_it():
         repair_time=12.0,
         lead_time=50.0,
     )
-    with pytest.raises(ValueError, match="No stock of spares meets") as said:
+    with pytest.raises(ValueError, match="No stock of spares was") as said:
         programme.spares_stock(240.0, flown=0.95, mc_samples=100, seed=0)
     hand = MissionProgramme(
         programme.mission, 1, 6, per=24.0, repair_time=12.0

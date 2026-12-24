@@ -439,7 +439,7 @@ def when_it_gets_there(rng):
         # The stops either side, those before the forecast not known of.
         stops = plant.stops()
         since = plant.begin
-        if plant.read is not None and plant.readings:
+        if plant.read is not None:
             since = min(since, int(site.real_of(plant.read)))
         for x in asked:
             at = reached(x)
@@ -509,15 +509,19 @@ def _due(rng, plant: Plant, ask, meter: str):
     if meter == "starts":
         every, last = float(np.ceil(every)), float(np.floor(last))
     elif begun and rng.random() < 0.2:
-        # One is due just as it starts, so is late.
+        # One is due just as it starts, so is late (at a rate, a hair before:
+        # the walk's sum of it is not exact to the last digits).
         last = max(begun - every * int(rng.integers(1, 4)), 0.0)
+        if meter != "hours":
+            last = max(last - 1e-7, 0.0)
     elif plant.by_runs and meter == "hours" and rng.random() < 0.5:
         # Some are due just as runs stop: all, where they are all alike.
         stops = plant.stops()
         stops = stops[(stops > low) & (stops <= high)]
         if stops.size:
-            last = begun
-            every = float(gauge.at(rng.choice(stops)) - begun)
+            # (Without what the walk's own sum rounds off.)
+            last = round(float(begun), 7)
+            every = round(float(gauge.at(rng.choice(stops))) - last, 7)
             every /= int(rng.integers(1, 15))
     never = rng.random() < 0.3
     limit = Usage(every, meter, first=last + every if never else None)
@@ -680,19 +684,25 @@ class Job:
         # Either each leaves the weekends out or none does: an interval of
         # weeks that counted again from a Saturday would never fall.
         self.weekends, self.rules = rng.random() < 0.7, []
+        self.resets = [None, None, None, True, False][int(rng.integers(5))]
+        counted = False if self.resets else None
         while len(self.rules) < many:
-            rule = a_rule(rng, days, ends=ends, least=least)
+            rule = a_rule(rng, days, ends=ends, least=least, counted=counted)
             if rule.kept[-7:].all() == self.weekends:
                 self.rules.append(rule)
         self.visits = None
         if rng.random() < 0.4:
             self.visits = some_visits(rng, days, not self.weekends)
-        self.resets = [None, None, None, True, False][int(rng.integers(5))]
         self.last = None
         if rng.random() < 0.6:
             self.last = int(rng.integers(500, 1100))
             if not self.weekends:
                 self.last -= max(days.weekday[self.last] - 4, 0)
+        self.first, self.all_of_them = None, many > 1 and rng.random() < 0.3
+        if self.last is None and ends and rng.random() < 0.4:
+            self.first = int(rng.integers(900, 1800))
+            if not self.weekends:
+                self.first -= max(days.weekday[self.first] - 4, 0)
         self.tolerance = int(rng.integers(0, 10))
         self.price = float(rng.integers(1, 5000))
         self.hours = float(rng.integers(1, 80)) / 4
@@ -701,6 +711,8 @@ class Job:
             name,
             every=first,
             also=also or None,
+            which="last" if self.all_of_them else "first",
+            first_due=None if self.first is None else days.date(self.first),
             last_done=None if self.last is None else days.date(self.last),
             visits=self.visits and self.visits.given,
             resets=self.resets,
@@ -711,7 +723,14 @@ class Job:
 
     def walked(self, start: int, end: int):
         return walked(
-            self.rules, self.resets, self.visits, start, end, self.last
+            self.rules,
+            self.resets,
+            self.visits,
+            start,
+            end,
+            self.last,
+            self.first,
+            self.all_of_them,
         )
 
 
@@ -726,9 +745,9 @@ def the_days(years: int) -> Days:
 
 @drawn(BY_DAY)
 def when_tasks_fall_due(rng):
-    """When tasks on one to three rules of any kind fall due and are done,
-    waiting for a visit or overdue, and what they come to in each week,
-    month, quarter or year."""
+    """When tasks on one to three rules of any kind, by the first of them or
+    the last, fall due and are done, waiting for a visit or overdue, and what
+    they come to in each week, month, quarter or year."""
     days = the_days(14)
     jobs = [Job(rng, days, name) for name in "abc"[: int(rng.integers(1, 4))]]
     start = int(rng.integers(1100, 1700))
@@ -901,7 +920,10 @@ def what_a_task_costs_for_ever(rng):
 def when_tasks_by_use_fall_due(rng):
     """When tasks by running hours, by starts and by the calendar fall due
     and are done, on shifts, rosters, rates, exact runs and shutdowns by a
-    rule, and what a meter reads on such a plan."""
+    rule, and what a meter reads on such a plan: the first limit reached or
+    the last, each with an end, counted from when it was done, when it was
+    due or the edge of its window, with a limit it may not pass, and dates
+    put off, left out and counted again from a restart."""
     chance = random.Random(int(rng.integers(2**32)))
     duty = by_minute.Duty(chance)
     meters = {
@@ -927,17 +949,20 @@ def when_tasks_by_use_fall_due(rng):
             right,
             rounding(right),
         )
-    for _ in range(3):
+    for _ in range(12):
         yield from _by_use(rng, chance, duty, meters)
 
 
 def _by_use(rng, chance, duty, meters):
-    made, limits, visits = by_minute.task(
+    made, asked = by_minute.task(
         chance, meters, at_stops=chance.random() < 0.5
     )
-    found = by_minute.walk(limits, visits)
-    many = len(found)
-    due, done, which, at = np.array(found, float).reshape(many, 4).T
+    found = by_minute.walk(*asked)
+    many, met = len(found), asked[-1]
+    changes = {} if met is None else met.asked()
+    due, done, which, at, inside, past = (
+        np.array(found, float).reshape(many, 6).T
+    )
     discount, rises, net = of_money(rng)
     price = float(rng.integers(1, 5000))
     task = dataclasses.replace(made, cost=price)
@@ -948,6 +973,7 @@ def _by_use(rng, chance, duty, meters):
             usage=duty.forecast,
             discount=discount,
             escalation=rises,
+            **changes,
         )
     )
     keys = ["every", "also", "also 2", "also 3"]
@@ -973,6 +999,8 @@ def _by_use(rng, chance, duty, meters):
         ("done", done),
         ("limits", which),
         ("moments", overdue(at)),
+        ("on_time", inside),
+        ("past_limit", past),
         ("npv", price * worth.sum()),
     ):
         yield Answer(

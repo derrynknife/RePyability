@@ -429,6 +429,115 @@ rated.capacity_distribution(1.0, broken_nodes=["GA"]).delivered_fraction(100)   
   take two terminals. `to_rbd()` passes the capacities of a network that
   can be drawn on to its diagram's nodes.
 
+### Links that lose part of their capacity
+
+A road with one lane closed still carries half of its traffic. Give a link
+that can be at several levels the probability of each, 0 for failed: the
+main road from a town to its port carries 100 vehicles a minute, has one
+lane closed one day in ten, and is shut one day in fifty. An old road
+carries 40, and is shut one day in twenty:
+
+```python
+roads = Network(
+    {
+        "main": ("town", "port", {100: 0.88, 50: 0.10, 0: 0.02}),
+        "old": ("town", "port", 0.05),
+    },
+    source="town", target="port", capacity={"old": 40},
+)
+traffic = roads.capacity_distribution()
+traffic.levels.tolist()    # [0.0, 40.0, 50.0, 90.0, 100.0, 140.0]
+traffic.meets(90)          # -> 0.975    0.88 + 0.10 * 0.95: one lane, and the old road
+traffic.mean               # -> 131.0
+roads.sf()                 # -> 0.999    joined, however little is carried
+```
+
+`capacity_importance(demand)` says which loss costs the demand most once it
+has happened, and so what to put right first: for each level of a link, how
+much likelier the demand is to be met with the link one level better than
+with it there. For a link that works or has failed it is Birnbaum's
+importance; with levels it is Griffith's (*Multistate reliability models*,
+Journal of Applied Probability 17, 1980, 735–744):
+
+```python
+loss = roads.capacity_importance(90)
+loss["main", 0]     # -> 0.95    the main road shut, against one lane of it
+loss["main", 50]    # -> 0.05    one lane of it, against all of it
+loss["old", 0]      # -> 0.1     the old road shut
+```
+
+A link's levels can come from a model of how it wears instead: a
+[`DegradingNode`](capacity.md#components-with-several-levels), which runs
+through its stages until it fails, or a
+[`MarkovComponent`](repairable.md#markov-components) with a `capacity` for
+each state. The first takes a repair in a component spec, and the second is
+put right by its own transitions, so it is given as it is. Here the main
+road's surface lasts 8 years at full speed, 2 more with one lane closed, and
+is shut for a quarter of a year to be laid again; a ferry has a small and a
+large boat, and its quay lets 50 through:
+
+```python
+from repyability import DegradingNode, MarkovComponent
+
+surface = DegradingNode([
+    (100, surv.Gamma.from_params([4, 0.5])),        # 8 years on average
+    (50, surv.Exponential.from_params([0.5])),      # 2 years
+])
+ferry = MarkovComponent(
+    ["both", "small boat", "none"],
+    {
+        ("both", "small boat"): 6.0,       # a year
+        ("small boat", "both"): 100.0,
+        ("small boat", "none"): 4.0,
+        ("none", "both"): 50.0,
+    },
+    capacity={"both": 60, "small boat": 30, "none": 0},
+)
+port = Network(
+    {
+        "main": ("town", "port", {
+            "reliability": surface,
+            "repairability": surv.Exponential.from_params([4.0]),
+        }),
+        "ferry": ("town", "quay", ferry),
+        "harbour road": ("quay", "port", 0.01),
+    },
+    source="town", target="port", capacity={"quay": 50},
+)
+port.point_capacity(5.0).meets(100)                  # -> 0.97541   in five years' time
+port.mission_capacity(10.0).delivered_fraction(100)  # -> 0.99063   of ten years' demand
+port.capacity_distribution().meets(100)              # -> 0.96233   in the long run
+port.mean_unavailability()                           # -> 0.00034881   nothing gets through
+```
+
+In the long run the main road is at 100 for 8 years in 10.25 and at 50 for
+2, so a demand of 100 is met `(8 + 2 * 0.9413 * 0.99) / 10.25` of the time,
+0.9413 being the ferry's share with both its boats.
+
+- **Every form.** `capacity={link: {level: probability}}` gives the levels
+  of a link *while it works*, beside its model or its probability of
+  failing. A `NonRepairableRBD` with capacities brings its own too, as it
+  does as a [diagram's node](capacity.md#components-with-several-levels).
+  What `capacity=` says of a link stands in place of its model's levels. A
+  node in `nodes` takes every form that a link does.
+- **How.** A link's levels exclude each other, so the states that change
+  the flow are ranges of them: each branch says of a link that it is at a
+  level or better, or worse, and ends once the flow is the same however the
+  links stand within their ranges. The distribution is as exact as for
+  links that work or have failed.
+- **The connection.** `sf`, `point_availability` and the other measures of
+  the connection ask whether the terminals are joined, and a link joins its
+  nodes at any level above 0.
+- **Simulated.** `availability(t)` follows a Markov component through its
+  states, and gives a link of `{level: probability}` each level with its
+  probability while it works. It does not follow the stages of a
+  `DegradingNode`: the run is then of the connection alone, and with a
+  `demand`, or a capacity given to another link, it refuses until the
+  degrading link is given a capacity too.
+- **Not followed.** What a test finds of a link that wears, and what a
+  diagram carries as the life of a repaired link: these refuse the capacity,
+  and take one given in `capacity=`.
+
 ## Importance, lives, uncertainty and saving
 
 The importance measures of a block diagram (see [Importance
@@ -489,9 +598,9 @@ row = spread.rows[0]                    # the largest swing
 row.key, row.value_low, row.value_high  # -> ("GB", 0.98599, 0.98420)
 ```
 
-`bx_life(x)` and `time_to_reliability(target)` invert `sf`: the time by
-which `x` percent of connections are cut, and at which the reliability
-falls to `target`.
+`bx_life(x)` and `time_to_reliability(target)` invert `sf`: the first time
+by which `x` percent of connections are cut, and by which the reliability
+is down to `target`.
 
 ```python
 grid.bx_life(10)                 # -> 2.6804   years until a tenth of the loads have been cut off

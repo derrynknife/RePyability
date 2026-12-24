@@ -298,6 +298,15 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if (
+            _long_run._standby_by_cycle(rbd, node)
+            and rbd._standby[node].dormancy_factor != 0.0
+        ):
+            return (
+                r.NUMERICAL,
+                "the runs of the units of a warm standby pair with one repair "
+                "at a time, as renewal equations on a grid",
+            )
         if _long_run._standby_by_cycle(rbd, node):
             return (
                 r.NUMERICAL,
@@ -902,9 +911,10 @@ def _node_curve(
     unit = _requirements._tested_unit(rbd, node)
     if unit is not None:
         return _tested_unit_curve(rbd, node, unit, horizon, start)
-    life = _requirements._tested_life(rbd, node)
+    steady = start is not None and start.stationary
+    life = _requirements._tested_life(rbd, node, np.inf if steady else horizon)
     if life is not None:
-        return _tested_life_curve(rbd, node, life, start)
+        return _tested_life_curve(rbd, node, life, start, horizon)
     rate, interval = _requirements._inspected_rate(rbd, node)
     inspection = rbd._inspection[node]
     if inspection.partial:
@@ -1025,23 +1035,26 @@ def _tested_unit_curve(rbd, node, unit: TestedUnit, horizon: float, start):
     return unit.curve(horizon, -phase, 1, ("alive", start.age, since))
 
 
-def _tested_life_curve(rbd, node, life: TestedLife, start):
+def _tested_life_curve(
+    rbd, node, life: TestedLife, start, horizon: float = np.inf
+):
     """A tested component's point availability and events from 0, for
     a life other than exponential (see ``_hidden_life``): new at 0
     (first tested at its offset, or after an interval), in its long-run
     state, or at the age its state gives, known up at its last test unless
-    it was put into service since."""
+    it was put into service since. Followed to the ``horizon`` at most."""
     inspection = rbd._inspection[node]
     interval = inspection.interval
+    to = partial(TestedLifeCurve, life, horizon=horizon)
     if start is None:
-        return TestedLifeCurve(life, inspection.offset or interval)
+        return to(inspection.offset or interval)
     # Up: its repairs take no time (see _check_state).
     phase = _test_phase(inspection, start)
     if start.stationary:
         return TestedLifeSteady(life, phase)
     first = interval - phase if phase else interval
     if not start.age:
-        return TestedLifeCurve(life, first)
+        return to(first)
     model = life.model
     # Last known up at its last test (at 0 with no since_scheduled), at age
     # ``known_age``. Put into service since, it has never been known up.
@@ -1067,7 +1080,7 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
     def initial_rate(x):
         return density(model, start.age + np.asarray(x, float)) / known_up
 
-    return TestedLifeCurve(life, first, initial, initial_down, initial_rate)
+    return to(first, initial, initial_down, initial_rate)
 
 
 def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
@@ -1474,18 +1487,6 @@ def _check_simulated(rbd, states: dict) -> None:
                 "surpyval parametric ones), so it cannot start part way "
                 "through a life or repair: leave it out (new)."
             )
-        if (
-            not start.alive
-            and not start.maintenance
-            and _crews._delays_crews(rbd, node)
-        ):
-            raise NotImplementedError(
-                f"Component {node!r} is down at 0 with a repair_delay before "
-                "it asks for one of the limited repair crews, and its state "
-                "does not say which of the two it is in: simulate it with "
-                "no repair_crews (each repair then has a crew of its own), "
-                "or leave it out (new)."
-            )
         if start.own_life and start.model is not None:
             life, at = _overrides.life_now(node, component, start)
             if at is not None and stream_sampler(life) is None:
@@ -1496,8 +1497,14 @@ def _check_simulated(rbd, states: dict) -> None:
                     "give a surpyval parametric model."
                 )
     if served:
+        # (A repair that waits out its own delay first holds no crew yet.)
         _starts.require_crews(
-            [start for node, start in states.items() if node in served],
+            [
+                start
+                for node, start in states.items()
+                if node in served
+                and (start.maintenance or not _crews._delays_crews(rbd, node))
+            ],
             rbd.repair_crews,
         )
 
@@ -1601,6 +1608,14 @@ def _uniformized(what: str, generator, start, steady, vectors):
         ) from None
 
 
+def _steps_to(end: float, step: float) -> int:
+    """The number of steps of ``step`` that reach ``end``: the last point is
+    never the rounding of ``end / step`` before it, where the curve would be
+    taken at its long run already."""
+    n = int(np.ceil(end / step))
+    return n if n * step >= end else n + 1
+
+
 def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     """A cold standby pair of lives or repairs that are not exponential
     over ``[0, horizon]`` from new (see ``_standby_cycle.over_time``, and
@@ -1620,6 +1635,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     life, repair = component.reliability, component.time_to_replace
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
+    if rbd._standby[node].dormancy_factor != 0.0:
+        return _warm_pair_curve(rbd, node, max(horizon, 0.0))
     scale = _up_scale(life, None)
     alone = _long_run._standby_crews(rbd) == 1  # one repair at a time
     horizon = max(horizon, 0.0)
@@ -1653,7 +1670,7 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         cycle = 1.0 / values.unit_failure_frequency
         end = min(end, max(8.0 * cycle, 16.0 * step))
     while True:
-        n = int(np.ceil(end / step))
+        n = _steps_to(end, step)
         if 2 * n > _POINT_MAX:
             raise NotImplementedError(
                 f"Component {node!r} would need more than {_POINT_MAX} "
@@ -1677,6 +1694,30 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     curve.long_run = values
     _standby_cycle.follow_early(curve)
     return curve
+
+
+def _warm_pair_curve(rbd, node, horizon: float):
+    """A warm standby pair, one repair at a time, over ``[0, horizon]`` from
+    new (see ``_standby_warm_window``)."""
+    from repyability.rbd import _standby_warm_window as _window
+
+    component = rbd.components[node]
+    life, repair = component.reliability, component.time_to_replace
+    dormancy = rbd._standby[node].dormancy_factor
+    scale = _up_scale(life, None)
+    # The same for horizons near each other.
+    reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
+    other = _new_unit_curve(
+        _window.Slower(life, dormancy),
+        repair,
+        reach,
+        first=First(
+            down_sf=lambda x: _sf_values(repair.sf, x),
+            down_splits=point_knots(repair),
+        ),
+    )
+    pair = _window.WarmPair(life, repair, dormancy, other)
+    return pair.curve(reach)
 
 
 def _standby_curve(rbd, node, start: Optional[NodeState] = None):
@@ -2342,18 +2383,24 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
-    alone = first is None and switch is None
-    if alone and start is not None and _draws_start(start):
+    if first is None and start is not None and _draws_start(start):
         back = _back_after(rbd, node, start)
         if back is not None:
-            # Down until a known time, and a new unit from it.
+            # Down until a known time, and a new unit from it (of the life in
+            # service then).
+            served = rbd
+            if switch is not None and back < switch[0]:
+                switch = (switch[0] - back, *switch[1:])
+            elif switch is not None:
+                served, switch = switch[2], None
             new = _unit_curve(
-                rbd,
+                served,
                 node,
                 max(horizon - back, 0.0),
                 counts,
                 stages,
                 unscheduled=unscheduled,
+                switch=switch,
             )
             return BackCurve(new, back, planned=start.maintenance)
     # Whether every unit put into service has the component's own life.
@@ -2489,18 +2536,28 @@ def _followed_curve(
     elif age is None and fixed is not None:
         step = on_grid(step, fixed)
     # Units that each reach their age are maintained at nearly fixed
-    # times, which the curve follows until they have all but ended.
-    survive = 0.0
-    if age is not None and duration is not None:
-        survive = float(_sf_values(up_sf, np.array([age]))[0])
+    # times, which the curve follows until they have all but ended: where
+    # they are down then, for the maintenance or as one put in is dead on
+    # arrival (and is repaired; those live reach their age).
+    survive, dead = 0.0, float(up_cdf(np.zeros(1))[0])
+    takes_time = duration is not None or dead > 0.0
+    if age is not None and takes_time and dead < 1.0:
+        survive = float(_sf_values(up_sf, np.array([age]))[0]) / (1.0 - dead)
     end = max(horizon, 16.0 * step)
     settles = age is None or survive ** (horizon // age) < 1e-10
     # With a switch, the grid reaches past it before it settles.
     reach = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
-        end = min(end, max(reach + 8.0 * cycle, reach + 16.0 * step))
+        first_end = max(8.0 * cycle, 16.0 * step)
+        if age is not None and survive > 0.0:
+            # Those on schedule fade by ``survive`` each age, whatever the
+            # rest does: to where they have three quarters of the way along,
+            # and a cycle more (as ``_settling_end``).
+            faded = math.log(settled_within(long_run)) / math.log(survive)
+            first_end = max(first_end, faded * age / 0.75 + cycle)
+        end = min(end, reach + first_end)
     while True:
-        n = int(np.ceil(end / step))
+        n = _steps_to(end, step)
         if n > _POINT_MAX:
             step = end / _POINT_MAX
             if age is not None and step < age:
@@ -2513,7 +2570,7 @@ def _followed_curve(
                     f"about {scale:.3g}): estimate it by simulation, "
                     "with availability()."
                 )
-            n = min(int(np.ceil(end / step)), _POINT_MAX)
+            n = _steps_to(end, step)
         try:
             with np.errstate(divide="ignore", invalid="ignore"):
                 curve = unit_curve(
@@ -3456,12 +3513,8 @@ def _first_unit(
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
     splits = point_knots(model) - r
-    fixed = _fixed_length(model)
 
     def down_sf(s):
-        if fixed is not None:
-            # Over at one time, which ``r + s`` may round to before it.
-            return np.where(np.asarray(s) < fixed - r, 1.0, 0.0)
         return _sf_values(model.sf, r + s) / left
 
     return First(

@@ -49,7 +49,8 @@ is all but surely over (``TAIL``).
   quantiles, steps of the life's spread and a geometric run-in to 0: a
   repair far shorter than a step of the grid costs nothing. The time up
   after ``R`` is the trapezoid rule on the grid. The grids are nested,
-  so a finer one works out only the points between the coarser's.
+  so a finer one works out only the points between the coarser's, and
+  not those that are read from the points about them.
 - The two expectations take ``U``, ``R`` and ``L / d`` each as a measure
   on the grid's points that keeps every cell's mass and mean
   (``_point_availability``), a tie ``U - R = x`` counted half, and ``W``
@@ -163,6 +164,9 @@ _DECADES = 13
 SPREAD_STEPS = 4
 MAX_SPREAD = 256
 RUN_IN = 50
+#: The points that ``_Halved`` reads a value from, and how closely it has to
+#: have read them on the grid before (relative).
+NEAR, READ_RTOL = 8, 1e-12
 #: The model values worked out in one call, at most.
 BATCH = 2**20
 #: The measure's steps: until what is left of its changes to come is
@@ -190,10 +194,11 @@ def _of(model, name: str, x) -> np.ndarray:
     )
 
 
-def _edges(life, repair, end: float) -> np.ndarray:
+def _edges(life, repair, end: float) -> Tuple[np.ndarray, float]:
     """The ends of the quadrature's pieces over the repair's time (see
     the module's notes), from 0 to where a repair is all but surely
-    over."""
+    over; and how far the run-in to 0 reaches, the last of those that halve
+    towards it."""
     tail = 1.0 - 10.0 ** -np.arange(2, _DECADES + 1)
     with np.errstate(all="ignore"):
         cuts = _of(repair, "qf", np.concatenate([_QUANTILES, tail]))
@@ -208,47 +213,76 @@ def _edges(life, repair, end: float) -> np.ndarray:
     steps = spread * np.arange(1, int(np.ceil(reach / spread)) + 1)
     run_in = spread * 0.5 ** np.arange(1, RUN_IN + 1)
     edges = np.unique(np.concatenate([[0.0], cuts, steps, run_in]))
-    return edges[edges <= top]
+    return edges[edges <= top], float(spread)
+
+
+def _points(edges: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The Gauss-Legendre points and weights of the pieces between
+    ``edges``."""
+    middle = 0.5 * (edges[:-1] + edges[1:])
+    half = 0.5 * (edges[1:] - edges[:-1])
+    return (
+        (middle[:, None] + half[:, None] * _GL_X).ravel(),
+        (half[:, None] * _GL_W).ravel(),
+    )
 
 
 class _Quadrature:
     """The points and weights of the quadrature of ``int (1 - G(s)) ...
-    ds`` over the repair's time."""
+    ds`` over the repair's time. The life's functions are asked for at ``x +
+    s``: the run-in to 0 is for those ``x`` under its ``reach`` alone, near
+    which a density may have no bound; from there on they are smooth over
+    it, and the rest of the pieces do."""
 
     def __init__(self, life, repair, end: float):
         self.life = life
-        edges = _edges(life, repair, end)
-        middle = 0.5 * (edges[:-1] + edges[1:])
-        half = 0.5 * (edges[1:] - edges[:-1])
-        self.s = (middle[:, None] + half[:, None] * _GL_X).ravel()
-        self.w = (half[:, None] * _GL_W).ravel() * _of(repair, "sf", self.s)
+        edges, self.reach = _edges(life, repair, end)
+        rest = np.append(0.0, edges[edges >= self.reach])
+        if len(rest) == 1:  # a repair far shorter than that
+            rest = edges[[0, -1]]
+        rest = np.union1d(
+            rest, _of(repair, "qf", np.array(_QUANTILES)).clip(0, edges[-1])
+        )
+        self.near, self.far = (
+            (s, w * _of(repair, "sf", s))
+            for s, w in (_points(edges), _points(rest[np.isfinite(rest)]))
+        )
+
+    def pieces(self, x: np.ndarray, pace: float = 1.0):
+        """The rows of the sorted ``x`` with each rule, with its points and
+        weights by chunks: for functions of ``x + pace s``."""
+        split = int(np.searchsorted(x, pace * self.reach))
+        for rows, (s, w) in (
+            (slice(0, split), self.near),
+            (slice(split, len(x)), self.far),
+        ):
+            count = len(x[rows])
+            chunk = max(POINTS, BATCH // max(count, 1))
+            for first in range(0, len(s) if count else 0, chunk):
+                yield rows, s[first : first + chunk], w[first : first + chunk]
 
     def at(self, x: np.ndarray) -> np.ndarray:
-        """At each ``x``, a row each: ``1 - F(x)``; ``int (1 - G(s))
-        (F(x + s) - F(x)) ds``; ``int (1 - G(s)) f(x + s) ds``; and ``int
-        (1 - G(s)) (1 - F(x + s)) ds``."""
+        """At each ``x`` (in order), a row each: ``1 - F(x)``; ``int (1 -
+        G(s)) (F(x + s) - F(x)) ds``; ``int (1 - G(s)) f(x + s) ds``; and
+        ``int (1 - G(s)) (1 - F(x + s)) ds``."""
         life = self.life
         below, above = _of(life, "ff", x), _of(life, "sf", x)
         out = np.zeros((4, len(x)))
         out[0] = above
-        small = (below < 0.5)[:, None]
-        chunk = max(POINTS, BATCH // max(len(x), 1))
+        # F(x + s) - F(x), from whichever of F and 1 - F is the smaller at x.
+        small = int(np.searchsorted(below, 0.5))
         with np.errstate(all="ignore"):
-            for first in range(0, len(self.s), chunk):
-                s = self.s[first : first + chunk]
-                w = self.w[first : first + chunk]
-                at = x[:, None] + s[None, :]
+            for rows, s, w in self.pieces(x):
+                at = x[rows][:, None] + s
                 later = _of(life, "sf", at)
-                # F(x + s) - F(x), from whichever of F and 1 - F is the
-                # smaller at x.
-                change = np.where(
-                    small,
-                    _of(life, "ff", at) - below[:, None],
-                    above[:, None] - later,
+                change = above[rows][:, None] - later
+                few = max(small - rows.start, 0)
+                change[:few] = (
+                    _of(life, "ff", at[:few]) - below[rows][:few, None]
                 )
-                out[1] += np.maximum(change, 0.0) @ w
-                out[2] += np.nan_to_num(_of(life, "df", at)) @ w
-                out[3] += later @ w
+                out[1, rows] += np.maximum(change, 0.0) @ w
+                out[2, rows] += np.nan_to_num(_of(life, "df", at)) @ w
+                out[3, rows] += later @ w
         return out
 
 
@@ -258,11 +292,7 @@ class _Waiting:
 
     def __init__(self, life, dormancy: float, end: float):
         self.life, self.dormancy = life, dormancy
-        edges = _edges(life, life, end)
-        middle = 0.5 * (edges[:-1] + edges[1:])
-        half = 0.5 * (edges[1:] - edges[:-1])
-        self.s = (middle[:, None] + half[:, None] * _GL_X).ravel()
-        w = (half[:, None] * _GL_W).ravel()
+        self.s, w = _points(_edges(life, life, end)[0])
         with np.errstate(all="ignore"):
             self.fails = w * np.nan_to_num(_of(life, "df", self.s))
         # The operating unit may be dead on arrival.
@@ -379,6 +409,59 @@ def _three_points(cdf, t: np.ndarray, splits) -> np.ndarray:
     return out[:-1]
 
 
+class _Halved:
+    """What a ``quadrature`` gives at the points of a grid, each time of
+    half the last one's step: worked out at the points between the last
+    one's, but for those where they are read from the ``NEAR`` points about
+    them. That is done where, on the last grid, reading so gave what was
+    worked out to ``READ_RTOL`` for all points about: half the step reads
+    ``2 ** NEAR`` times as closely."""
+
+    def __init__(self, quadrature):
+        self.quadrature = quadrature
+        self.values = np.empty((0, 0))
+        self.smooth = np.empty(0, dtype=bool)
+
+    def on(self, x: np.ndarray) -> np.ndarray:
+        """At each point ``x`` of the grid, a row for each function."""
+        last = self.values
+        if last.shape[1] != (len(x) + 1) // 2:
+            self.values = self.quadrature.at(x)
+            self.smooth = np.zeros(len(x) - 1, dtype=bool)
+            return self.values
+        # In each cell of the last grid, read from the points about it.
+        cell = np.arange(len(x) // 2)
+        first = np.clip(cell - NEAR // 2 + 1, 0, len(cell) + 1 - NEAR)
+        weights = np.array([_reading(i + 0.5) for i in range(NEAR)])
+        read = sum(
+            weights[cell - first, i] * last[:, first + i] for i in range(NEAR)
+        )
+        between, rough = read.copy(), ~self.smooth
+        between[:, rough] = self.quadrature.at(x[1::2][rough])
+        far = np.any(
+            np.abs(read - between) > READ_RTOL * np.abs(between), axis=0
+        )
+        # A cell is smooth if all those about it are.
+        about = np.convolve(far, np.ones(NEAR + 1, dtype=int), "same")
+        self.smooth = np.repeat(about == 0, 2)
+        self.values = np.empty((len(last), len(x)))
+        self.values[:, ::2] = last
+        self.values[:, 1::2] = between
+        return self.values
+
+
+def _reading(at: float) -> np.ndarray:
+    """The weights of ``NEAR`` points one apart by which the polynomial
+    through them is read ``at`` a place from the first."""
+    points = np.arange(NEAR)
+    return np.array(
+        [
+            np.prod((at - points[points != i]) / (i - points[points != i]))
+            for i in points
+        ]
+    )
+
+
 class _Grids:
     """The pair on nested grids of its operating unit's exposure, each
     of half the last one's step."""
@@ -398,27 +481,12 @@ class _Grids:
             else 0.0
         )
         self.waiting = _Waiting(life, dormancy, self.end)
-        self.c = np.empty((2, 0))
+        self.beside = _Halved(self.waiting)
         self.splits = (_grid.knots(life), _grid.knots(repair))
-        self.steps = 0
         # ``b``'s quadratures at the grid's points, and at ``dormancy``
         # times each.
-        self.b = self.b_switched = np.empty((4, 0))
-
-    def _refined(
-        self, b: np.ndarray, x: np.ndarray, quadrature=None
-    ) -> np.ndarray:
-        """``b``'s quadratures at the points ``x`` of a grid: every one,
-        or with ``b`` those at the last grid's points, of twice the
-        step, only the points between them."""
-        if quadrature is None:
-            quadrature = self.quadrature
-        if b.shape[1] != (len(x) + 1) // 2:
-            return quadrature.at(x)
-        out = np.empty((len(b), len(x)))
-        out[:, ::2] = b
-        out[:, 1::2] = quadrature.at(x[1::2])
-        return out
+        self.once = _Halved(self.quadrature)
+        self.once_switched = _Halved(self.quadrature)
 
     def solution(self, steps: int) -> Optional[np.ndarray]:
         """The units' failures, the down time and the system's failures
@@ -432,8 +500,9 @@ class _Grids:
         size = steps + 1
         h = self.end / steps
         t = h * np.arange(size)
-        self.b = self._refined(self.b, t)
-        self.b_switched = self._refined(self.b_switched, d * t)
+        b = self.once.on(t)
+        # (At a hot spare's pace they are the same points.)
+        b_switched = b if d == 1.0 else self.once_switched.on(d * t)
         length = fft.next_fast_len(2 * size, real=True)
 
         def transform(x: np.ndarray) -> np.ndarray:
@@ -504,13 +573,13 @@ class _Grids:
             shared(out, switched(hat))
             return out
 
-        survival, down, fails, before = self.b
+        survival, down, fails, before = b
         every = survival
         if p < 1.0:
             # A switch that fails (see the module's notes): the measure
             # is of both families' points, the repairs' starts and then
             # the starts with a spare waiting on.
-            self.c = self._refined(self.c, t, self.waiting)
+            c = self.beside.on(t)
             slow_life_hat = transform(on_grid(life, d, life_knots))
             slow_repair_hat = transform(on_grid(repair, d, repair_knots))
             slow_both_hat = transform(
@@ -577,7 +646,7 @@ class _Grids:
         moved = switched(transform(measure))
         if p < 1.0:
             moved = switches(measure, transform(measure))
-        survival, down, fails, before = self.b_switched
+        survival, down, fails, before = b_switched
         between = sum(
             share * on_points[:, first + k] for k, share in enumerate(shares)
         )
@@ -589,12 +658,12 @@ class _Grids:
             back = sums[2]
             # Each switch that fails; and from a start with a spare
             # waiting, the time until either unit fails.
-            outlives, both_last = self.c
+            outlives, both_last = c
             failed = (1.0 - p) * (reached @ measure + outlives @ waiting)
             sums += failed * a_repair
             sums[3] += both_last @ waiting
             # Those whose spare fails before the pair comes back.
-            back += max(failed - self.b[0] @ waiting, 0.0)
+            back += max(failed - b[0] @ waiting, 0.0)
         else:
             sums += there @ moved
             back = sums[2]

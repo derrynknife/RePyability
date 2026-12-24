@@ -75,12 +75,17 @@ from numpy.typing import ArrayLike
 
 from repyability import _ft_levels
 from repyability.rbd import _measures
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._importances import with_importances
+from repyability.rbd._model_utils import is_repaired
 from repyability.rbd._ordered_bdd import OrderedBDD
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit
-from repyability.rbd.capacity import tidy
-from repyability.rbd.markov_node import MarkovComponent
+from repyability.rbd.capacity import (
+    checked_distribution,
+    is_distribution,
+    tidy,
+)
 from repyability.rbd.modular import (
     KOON,
     NODE,
@@ -301,22 +306,13 @@ def _parse_gate(name, spec) -> _Gate:
     return _Gate(kind, int(k), inputs)
 
 
-def _is_repaired(model) -> bool:
-    """Whether an event's model is of a component that is repaired (or
-    tested): a spec, or a Markov component with a way back from its failed
-    states."""
-    return isinstance(model, dict) or (
-        isinstance(model, MarkovComponent) and model.repairable
-    )
-
-
 def _parse_event(name, model):
     """A basic event's model: a probability (a float), an object with
     ``sf``, a repaired or tested component's spec (a dict, see
     ``rbd._event_curves``), or the probability of each level its component
     can be at (a dict too, by numbers, see ``_ft_levels``)."""
-    if _ft_levels.is_distribution(model):
-        return _ft_levels.checked_distribution(name, model)
+    if is_distribution(model):
+        return checked_distribution(f"Event {name!r}", model)
     if isinstance(model, Mapping):
         from repyability.rbd._event_curves import checked_spec
 
@@ -340,7 +336,7 @@ def _parse_event(name, model):
             "'repairability'), or the probability of each level its "
             f"component can be at (a dict of numbers), got {model!r}."
         )
-    return model
+    return from_zero(model)
 
 
 #: What a tree with dynamic gates gives (the rest is refused, saying so).
@@ -786,7 +782,7 @@ class FaultTree:
             for e in self.events
             if len(parents.get(self._levels.leaves.get(e, (e,))[0], ())) > 1
         )
-        specs = [e for e, m in self._leaves.items() if _is_repaired(m)]
+        specs = [e for e, m in self._leaves.items() if is_repaired(m)]
         #: Whether events are repaired (or tested) components, whose top
         #: event comes and goes (see ``point_unavailability``); the
         #: others are then fixed probabilities, down with them at every
@@ -843,7 +839,7 @@ class FaultTree:
             # the common-cause groups' chains.
             fixed, lives = {}, {}
             for e, m in self._leaves.items():
-                if _is_repaired(m):
+                if is_repaired(m):
                     continue
                 if isinstance(m, float) or _model_is_fixed(m):
                     fixed[e] = _fixed_probability(m)
@@ -907,7 +903,7 @@ class FaultTree:
                     f"CCF group member {member!r} is not a basic event "
                     "of the tree."
                 )
-            if self.is_repairable and not _is_repaired(self._leaves[member]):
+            if self.is_repairable and not is_repaired(self._leaves[member]):
                 raise NotImplementedError(
                     f"CCF group member {member!r} is a fixed probability "
                     "or a life that is not repaired, in a tree of repaired "
@@ -985,7 +981,7 @@ class FaultTree:
         return {
             event: self._event_model(event)
             for event, model in self._leaves.items()
-            if not _is_repaired(model)
+            if not is_repaired(model)
         }
 
     def _uncertain_events(self, uncertainty) -> tuple:
@@ -2767,16 +2763,16 @@ class FaultTree:
         """The time at which the probability that the top event has not
         occurred falls to ``target``: the inverse of
         [`sf`][repyability.FaultTree.sf] (so it honours the common-cause
-        groups), found by Brent's method between 0 and an upper bound
-        found by doubling from 1 unless given, as
-        ``NonRepairableRBD.time_to_reliability`` finds the diagram's.
+        groups), the first time it is there, found as
+        [`NonRepairableRBD.time_to_reliability`][repyability.NonRepairableRBD.time_to_reliability]
+        finds the diagram's.
 
         Parameters
         ----------
         target : float or array_like
             The reliability to solve for, in (0, 1), or several.
         upper_bound : float, optional
-            A time at which the reliability is below ``target``; by
+            A time at which the reliability is down to ``target``; by
             default found by doubling.
 
         Returns
@@ -2790,10 +2786,10 @@ class FaultTree:
         ValueError
             If ``target`` is not in (0, 1); if every event is a
             probability (the reliability is constant in time); if
-            ``target`` exceeds the reliability at ``t = 0``, so it is
-            never reached; if no upper bound is found (after 1000
-            doublings); or if the reliability at ``upper_bound`` is still
-            above ``target``.
+            ``target`` exceeds the reliability at ``t = 0``, or the
+            reliability never falls so far, so that it is never reached; or
+            if the reliability at ``upper_bound`` is still above
+            ``target``.
 
         Examples
         --------
@@ -2807,17 +2803,23 @@ class FaultTree:
         32.46
         """
         self._refuse("time_to_reliability")
-        from repyability.rbd._measures import invert_reliability
+        from repyability.rbd._measures import reliability_level
+
+        return self._time_to(reliability_level(target), upper_bound)
+
+    def _time_to(self, level, upper_bound: Optional[float]):
+        """The time the reliability falls to each of a ``level``'s
+        (``_measures.Level``)."""
+        from repyability.rbd._measures import rounding, time_to
 
         self._require_time_varying()
-        return invert_reliability(
-            lambda t: float(self.sf(t)), target, upper_bound
-        )
+        close = rounding(self._leaves.values())
+        return time_to(self.sf, self.ff, level, upper_bound, close)
 
     def bx_life(self, x, upper_bound: Optional[float] = None):
         """The Bx life: the time by which the top event has occurred in
-        ``x`` percent of systems, ``time_to_reliability(1 - x / 100)``.
-        ``bx_life(10)`` is the B10 life.
+        ``x`` percent of systems, found as ``time_to_reliability`` finds the
+        time to ``1 - x / 100``. ``bx_life(10)`` is the B10 life.
 
         Parameters
         ----------
@@ -2851,10 +2853,9 @@ class FaultTree:
         32.46
         """
         self._refuse("bx_life")
-        x = real_array(x, "x")
-        if not np.all((0.0 < x) & (x < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
-        return self.time_to_reliability(1.0 - x / 100.0, upper_bound)
+        from repyability.rbd._measures import percent_failed
+
+        return self._time_to(percent_failed(x), upper_bound)
 
     # -- repaired and tested events --------------------------------------
 
@@ -3346,7 +3347,9 @@ class FaultTree:
         Parameters
         ----------
         events : Collection[Hashable]
-            The basic events that have occurred; every other has not.
+            The basic events that have occurred; every other has not. A
+            component that level gates ask about is named with the level it
+            is at, or worse than: ``("pump", 60.0)``.
 
         Returns
         -------
@@ -3737,11 +3740,13 @@ class FaultTree:
 
         Every importance measure of a basic event is made of these and the
         event's own probability (Birnbaum's is the difference of the two
-        conditionals): use them for a measure of your own, or for several
-        measures from one pass. With common-cause groups, a member's
-        occurrence says something of the other members', so the top
-        event's probability given it is summed over its group's outcomes,
-        as the importance measures take it.
+        conditionals, but at a level of a component that has several: see
+        [`ConditionalProbabilities`][repyability.ConditionalProbabilities]):
+        use them for a measure of your own, or for several measures from
+        one pass. With common-cause groups, a member's occurrence says
+        something of the other members', so the top event's probability
+        given it is summed over its group's outcomes, as the importance
+        measures take it.
 
         Parameters
         ----------
@@ -3863,6 +3868,13 @@ class FaultTree:
         ``P(top | e occurred) - P(top | e did not)``: how much the top event
         probability depends on the event, the rate at which it rises with
         the event's probability.
+
+        Of a component at several levels, the event ``(component, level)``
+        has the importance of the level itself (Griffith, 1980):
+        ``P(top | component at level) - P(top | component one level
+        better)``, of the levels that the tree asks about. (Given only that
+        the component is at the level or worse, it may be worse: see
+        [`conditional_probabilities`][repyability.FaultTree.conditional_probabilities].)
 
         Parameters
         ----------
@@ -4476,7 +4488,11 @@ class FaultTree:
         from repyability.rbd import _barlow_proschan
 
         self._require_failures()
-        lives = [m for m in self.events.values() if not isinstance(m, float)]
+        lives = {
+            event: model
+            for event, model in self.events.items()
+            if not isinstance(model, float)
+        }
         return _barlow_proschan.shares(self._system_values(), lives, t)
 
     def parameter_sensitivity(
@@ -4561,8 +4577,8 @@ class FaultTree:
         for event in self.events:
             model = self._event_model(event)
 
-            def alone(model, event=event):
-                return _sensitivity._outcomes(event, model, times)
+            def alone(model, which=..., event=event):
+                return _sensitivity._outcomes(event, model, times[which])
 
             if event not in group_of:
                 if _ft_levels.is_distribution(model):
@@ -4572,13 +4588,15 @@ class FaultTree:
                     _sensitivity._element_slopes(
                         birnbaum[leaf],
                         model,
-                        lambda model, at=at: alone(at(model)),
+                        lambda model, which=..., at=at: alone(
+                            at(model), which
+                        ),
                         first,
                     )
                     for leaf, at in self._levels.asked(event).items()
                 ]
                 found[event] = {
-                    name: sum(slopes[name] for slopes in moved)
+                    name: sum((slopes[name] for slopes in moved), np.zeros(()))
                     for name in moved[0]
                 }
                 continue
@@ -5127,8 +5145,9 @@ class FaultTree:
     ) -> "UncertaintyResult":
         """The Bx life, the time by which the top event has occurred in
         ``x`` percent of systems (the B10 life for ``x = 10``), over
-        plausible event models (parameter uncertainty):
-        ``time_to_reliability_uncertainty(1 - x / 100, ...)``.
+        plausible event models (parameter uncertainty), as
+        ``time_to_reliability_uncertainty`` gives the time to ``1 - x /
+        100``.
 
         Parameters
         ----------
@@ -5176,12 +5195,10 @@ class FaultTree:
         32.46
         """
         self._refuse("bx_life_uncertainty")
-        x = real_array(x, "x")
-        if not np.all((0.0 < x) & (x < 100.0)):
-            raise ValueError("x must be a percentage in (0, 100).")
-        return self.time_to_reliability_uncertainty(
-            1.0 - x / 100.0,
-            uncertainty,
+        self._require_time_varying()
+        return self._rbd().bx_life_uncertainty(
+            x,
+            self._to_draw(uncertainty),
             n_draws=n_draws,
             seed=seed,
             sampling=sampling,
@@ -6204,7 +6221,7 @@ class FaultTree:
         for name, model in self.events.items():
             if isinstance(model, float):
                 events.append({"event": name, "probability": model})
-            elif _ft_levels.is_distribution(model):
+            elif is_distribution(model):
                 events.append(
                     {"event": name, "levels": [list(x) for x in model.items()]}
                 )
@@ -6242,7 +6259,7 @@ class FaultTree:
             out["version"] = CREWS_VERSION
             out["repair_crews"] = self.repair_crews
         if self._levels or any(
-            _ft_levels.is_distribution(m) for m in self.events.values()
+            is_distribution(m) for m in self.events.values()
         ):
             out["version"] = LEVELS_VERSION
         return out

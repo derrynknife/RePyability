@@ -11,9 +11,15 @@ import scipy.stats as st
 import surpyval as surv
 
 from repyability import EventTree, FaultTree
-from repyability.tests.accuracy import repairable, unrepaired
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy import any_life, repairable, unrepaired
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    problem,
+    within,
+)
 from repyability.tests.accuracy.systems import System, Unit
+from repyability.tests.accuracy.transform import Repaired, agreed
 
 S, F = "success", "failure"
 EXPONENTIAL = surv.Exponential.from_params
@@ -22,6 +28,7 @@ NASA = (
     "Probabilistic Risk Assessment Procedures Guide for NASA Managers and "
     "Practitioners, NASA/SP-2011-3421, second edition, December 2011"
 )
+REPAIR = "mean repair or task, as a share of the mean life"
 COUNTED = "every state of the events counted, in exact fractions"
 
 
@@ -566,9 +573,10 @@ def over_time(rng, formulas, models, chances, moved, times, started=(1, 1)):
         right.append(rate * worth * slope)
         size = own_size(worth * slope, parts * np.abs(slope))
         held_to.append(rate * np.maximum(size, np.abs(worth) * least))
-    yield Answer(
-        "EventTree.parameter_sensitivity", slopes, right, size=held_to
-    )
+    if moved:
+        yield Answer(
+            "EventTree.parameter_sensitivity", slopes, right, size=held_to
+        )
 
 
 @drawn("every state of the events counted, each life's formula written out")
@@ -645,11 +653,11 @@ def repaired_units(rng):
     more units; and an outcome's slope with the rates of the unit's life
     and of its repair, and with its test interval."""
     step, mean = 1e-3, 1000 * math.exp(rng.uniform(-1, 1))
-    every = int(mean * 10 ** rng.uniform(-1, 0.5) / step)
+    every = int(mean * within(rng, "planned interval, in mean lives") / step)
     is_tested = rng.random() < 0.5
     unit = Unit(
         repairable.a_life(rng, mean, 4, one=True),
-        repairable.a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True),
+        repairable.a_time(rng, mean * within(rng, REPAIR), 3, one=True),
         tested=(every, every, None, 1.0, 1) if is_tested else None,
     )
     times = unrepaired.drawn_times(rng, mean / step, 4, last=10.0)
@@ -714,6 +722,39 @@ def repaired_units(rng):
             ),
             System(pair, edges).chain().long_run()["failures"],
         ),
+    )
+
+
+@drawn(any_life.HOW + ", and every state of the events counted")
+def units_of_any_lives(rng):
+    """Headings that share a repaired unit whose life and repair have any
+    shape, some dead on arrival, never failing or with an offset."""
+    mean = 1000 * math.exp(rng.uniform(-1, 1))
+    repair, mend = any_life.a_repair(rng, mean * within(rng, REPAIR))
+    model, life = any_life.a_life(rng, mean, at_once=mend is not None)
+    times, unit = mean * 10 ** rng.uniform(-3, 1, 4), Repaired(life, mend)
+    down = agreed(
+        unit.values(times)[0], unit.values(times, True)[0], rtol=1e-5
+    ) * bool(mend)
+    keep = np.isfinite(down)  # those it can say
+    if not keep.any():
+        return
+    times, down = times[keep], down[keep]
+    q = {e: float(10 ** rng.uniform(-3, -0.3)) for e in "bc"}
+    steady = np.ones(len(times))
+    yield from over_time(
+        rng,
+        [
+            (str(rng.choice(["or", "and"])), ["a", "b"]),
+            a_formula(rng, [*"abc"]),
+        ],
+        {"a": {"reliability": model, "repairability": repair}, **q},
+        {
+            "a": (1 - down, down),
+            **{e: ((1 - p) * steady, p * steady) for e, p in q.items()},
+        },
+        {},
+        times,
     )
 
 

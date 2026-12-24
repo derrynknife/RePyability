@@ -170,7 +170,7 @@ held = stocked().spares_stock(720.0, flown=0.95, prices=prices,
 held.stock                              # -> {'engine': 0, 'pump': 4, 'radio': 2}
 held.spend, held.cheapest               # (28.0, True)
 held.share, held.standard_error         # (0.957, 0.004)
-held.at_hand.flown_share                # -> 0.999   what no stock can better
+held.at_hand.flown_share                # -> 0.999   with every part at hand
 ```
 
 Without prices every spare costs the same, and the fewest are found: one
@@ -185,6 +185,10 @@ target is met, and then every cheaper stock that could still meet it is
 tried. `cheapest` is False if there were more of those than `tries`
 allows. Near the target, another seed may find a spare more or fewer:
 compare `share` with its `standard_error`.
+
+All this takes one more spare to do no harm. Now and then it does: a member
+that waits for a part does not fly, and so neither fails nor takes the spare
+that another needs. It shows most in how long a fleet is `fit`.
 
 ## Scheduled work
 

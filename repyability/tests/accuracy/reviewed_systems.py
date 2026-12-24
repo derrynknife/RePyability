@@ -11,6 +11,7 @@ import itertools
 import math
 from collections import defaultdict
 from fractions import Fraction
+from unittest import mock
 
 import mpmath
 import numpy as np
@@ -32,13 +33,16 @@ from repyability import (
     Network,
     NodeState,
     NonRepairableRBD,
+    PerfectReliability,
     PhasedMission,
+    RepairableRBD,
     RepeatedStandbyNode,
     SafetyChannel,
     SafetyFunction,
     StandbyModel,
     stress_strength,
 )
+from repyability.rbd import bdd
 from repyability.tests.accuracy import (
     event_trees,
     fault_trees,
@@ -51,6 +55,7 @@ from repyability.tests.accuracy import (
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.diagrams import (
     a_split,
+    a_system,
     built,
     measures,
     models,
@@ -627,7 +632,8 @@ def several_groups(rng):
             functools.partial(each.sf, t),
             chance[~fails].sum(0),
         )
-        if (top > 1e-12).all():
+        # (Given that a part has failed, once one can have.)
+        if (top > 1e-12).all() and (down @ chance > 0).all():
             yield Answer(
                 said + "risk_achievement_worth several groups",
                 rows(one, each.risk_achievement_worth, t),
@@ -1802,4 +1808,303 @@ def causes_over_votes_of_votes(rng):
             "SafetyFunction.spurious_trip_rate",
             function.spurious_trip_rate,
             trips["failures"],
+        )
+
+
+# What is asked by its options, and what no other problem reaches.
+
+
+@drawn("counting every state of the parts, each life's formula written out")
+def drawn_as_a_tree(rng):
+    """The fault tree that a diagram makes, modules, votes and all: the
+    probability of its top event is the diagram's of having failed."""
+    system, rbd = a_system(rng, fewest=2, most=6)
+    t = drawn_times(rng, system.longest)
+    tree = FaultTree.from_rbd(rbd)
+    yield Answer("FaultTree.ff", lambda: tree.ff(t), system.fails(t))
+    yield Answer("FaultTree.sf", lambda: tree.sf(t), system.works(t))
+
+
+@problem("closed forms, at the numbers that the levers are set to")
+def levers_set():
+    """A tree, a network, a mission and a safety function with some of
+    their numbers set anew."""
+    a, b, t = 3e-4, 7e-4, 500.0
+    lives = {n: surv.Exponential.from_params([1.0]) for n in "ab"}
+    rates = {("a", "failure_rate"): a, ("b", "failure_rate"): b}
+    either = -math.expm1(-(a + b) * t)
+    tree = FaultTree({"top": ("or", ["a", "b"])}, lives)
+    yield Answer("FaultTree.ff", lambda: tree.with_levers(rates).ff(t), either)
+    network = Network(
+        {"a": ("s", "m", lives["a"]), "b": ("m", "t", lives["b"])}, "s", "t"
+    )
+    yield Answer(
+        "Network.ff", lambda: network.with_levers(rates).ff(t), either
+    )
+    rbd = NonRepairableRBD(SERIES, lives)
+    mission = PhasedMission([("out", 1.0, rbd), ("back", 2.0, rbd)])
+    longer = {**rates, (None, "phase.out.duration"): t - 2.0}
+    yield Answer(
+        "PhasedMission.unreliability",
+        lambda: mission.with_levers(longer).unreliability(),
+        either,
+    )
+    # A failure waits for the next test, and is then repaired at once.
+    every = 4_000.0
+    channel = SafetyChannel(1.0, repair="instant", proof_test_interval=1.0)
+    function = SafetyFunction({"one": channel}, 1)
+    set_to = {
+        ("one", "dangerous_undetected"): a,
+        ("one", "proof_test_interval"): every,
+    }
+    yield Answer(
+        "SafetyFunction.pfd_avg",
+        lambda: function.with_levers(set_to).pfd_avg(),
+        1 + math.expm1(-a * every) / (a * every),
+    )
+
+
+@problem("the closed form of a pair, integrated over what beta may be")
+def how_common_the_cause_is():
+    """Two parts of which either will do, and that a shared cause fails, how
+    often known only to a range."""
+    rate, t, low, high = 1e-3, 400.0, 0.02, 0.4
+    unit = surv.Exponential.from_params([rate])
+    group = CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))
+    pair = NonRepairableRBD(
+        PARALLEL, {"a": unit, "b": unit}, ccf_groups=[group]
+    )
+
+    def works(beta):
+        own = -np.expm1(-(1 - beta) * rate * t)
+        return np.exp(-beta * rate * t) * (1 - own**2)
+
+    draws = 2_000
+    found = functools.cache(
+        lambda: pair.sf_uncertainty(
+            t,
+            {group: {"beta": surv.Uniform.from_params([low, high])}},
+            n_draws=draws,
+            seed=1,
+        )
+    )
+    said = "NonRepairableRBD.sf_uncertainty "
+    yield Answer(said + "nominal", lambda: found().nominal, works(0.1))
+    whole = area(lambda beta: works(beta), [low, high]) / (high - low)
+    yield Answer(
+        said + "mean",
+        lambda: found().mean,
+        whole,
+        standard_error=lambda _: found().std / math.sqrt(draws),
+    )
+
+
+@problem("counting: when the parts still up last join the two ends")
+def too_meshed():
+    """The lifetime of a diagram whose decision diagram would take more
+    steps than it is allowed, its parts of lives known beforehand."""
+    rng, layers, wide = np.random.default_rng(5), 5, 5
+    names = [[f"{i}-{j}" for j in range(wide)] for i in range(layers)]
+    edges = [("s", n) for n in names[0]] + [(n, "t") for n in names[-1]]
+    for before, after in zip(names, names[1:]):
+        # Each is fed by the one before it, and by some of the others.
+        edges += [
+            (a, b)
+            for i, a in enumerate(before)
+            for j, b in enumerate(after)
+            if i == j or rng.random() < 0.6
+        ]
+    named = [n for layer in names for n in layer]
+    with mock.patch.object(bdd, "STEP_LIMIT", 200):
+        for order in (rng.permutation(len(named)) for _ in range(4)):
+            fails = {n: 1.0 + float(x) for n, x in zip(named, order)}
+
+            def joined(x, fails=fails):
+                """Whether those up just after ``x`` join the ends."""
+                ahead, seen = ["s"], {"s"}
+                while ahead:
+                    at = ahead.pop()
+                    for a, b in edges:
+                        if a == at and b not in seen and fails.get(b, 99) > x:
+                            seen.add(b)
+                            ahead.append(b)
+                return "t" in seen
+
+            rbd = NonRepairableRBD(
+                edges,
+                {
+                    n: surv.ExactEventTime.from_params(x)
+                    for n, x in fails.items()
+                },
+            )
+            yield Answer(
+                "NonRepairableRBD.random",
+                rbd.random(3, seed=1),
+                next(x for x in sorted(fails.values()) if not joined(x)),
+            )
+
+
+@problem("closed forms: a pair's mean life, and a normal's quantiles")
+def asked_with_options():
+    """A mean life drawn in antithetic pairs, until it is close enough and
+    by several processes, with an interval as sure as is asked; and an
+    unreliability of one in a hundred million by each of its methods."""
+    unit = surv.Weibull.from_params([1_000.0, 2.0])
+    rbd = NonRepairableRBD(PARALLEL, {"a": unit, "b": unit})
+    mean = 1_000 * math.gamma(1.5) * (2 - math.sqrt(0.5))
+    asked = rbd.mean_time_to_failure_interval
+    said = "NonRepairableRBD.mean_time_to_failure_interval"
+    for options in (
+        {"mc_samples": 4_000, "antithetic": True},
+        {"mc_samples": 1_000, "tolerance": 10.0, "max_samples": 40_000},
+        {"mc_samples": 4_000, "n_jobs": 1},
+        {"mc_samples": 4_000, "confidence": 0.8},
+    ):
+        found = asked(seed=1, **options)
+        yield Answer(
+            said,
+            found.estimate,
+            mean,
+            standard_error=found.standard_error,
+        )
+        sure = options.get("confidence", 0.95)
+        yield Answer(
+            said + " bounds",
+            [found.lower, found.upper],
+            found.estimate
+            + st.norm.ppf([(1 - sure) / 2, (1 + sure) / 2])
+            * found.standard_error,
+        )
+        if "tolerance" in options:
+            yield Answer(
+                said + " tolerance",
+                float(found.upper - found.estimate <= 10.0),
+                1.0,
+            )
+    x = 1_000 * math.sqrt(-math.log1p(-1e-4))  # when each has failed by 1e-4
+    for method in "auto", "cross_entropy", "subset":
+        found = rbd.unreliability_interval(x, method=method, seed=1)
+        yield Answer(
+            "NonRepairableRBD.unreliability_interval",
+            found.estimate,
+            1e-8,
+            standard_error=found.standard_error,
+        )
+
+
+@drawn("every state followed (chain.Chain), and counted in the long run")
+def carried_with_common_causes(rng):
+    """Three repaired units of which a shared cause fails two or all, any
+    two of them needed or one beside a pair: what they carry in the long
+    run, and each one's importance."""
+    names, size = ["a", "b", "c"], int(rng.integers(2, 4))
+    alike, beta = names[:size], float(rng.uniform(0.01, 0.4))
+    fails = dict.fromkeys(names, 10 ** rng.uniform(-4, -2))
+    mends = {n: fails["a"] * 10 ** rng.uniform(0, 4) for n in names}
+    mends |= dict.fromkeys(alike, mends["a"])
+    fails["c"] *= 1.0 if "c" in alike else float(rng.uniform(0.2, 5))
+    needs = int(rng.integers(1, 3))
+
+    def moves(up):
+        for i, name in enumerate(names):
+            own = 1 - beta if name in alike else 1.0
+            rate = fails[name] * own if up[i] else mends[name]
+            yield rate, (*up[:i], not up[i], *up[i + 1 :]), {}
+        yield beta * fails["a"], (*(False,) * size, *up[size:]), {}
+
+    ever = Chain({(True,) * 3: 1.0}, moves).long_run()
+    carries = dict(zip(names, 10.0 * rng.integers(1, 6, 3)))
+    rbd = RepairableRBD(
+        [*(("s", n) for n in names), *((n, "v") for n in names), ("v", "t")],
+        {
+            n: {
+                "reliability": surv.Exponential.from_params([fails[n]]),
+                "repairability": surv.Exponential.from_params([mends[n]]),
+            }
+            for n in names
+        }
+        | {"v": PerfectReliability},
+        k={"v": needs},
+        capacity=carries,
+        ccf_groups=[CCFGroup(alike, BetaFactor(beta))],
+    )
+
+    def chance(holds):
+        return math.fsum(ever[up] for up in ever if holds(up))
+
+    def through(up):
+        """What it carries: nothing while too few of them work."""
+        most = sum(c for c, on in zip(carries.values(), up) if on)
+        return most if sum(up) >= needs else 0.0
+
+    demand = float(rng.uniform(1, sum(carries.values())))
+    flow = functools.cache(rbd.capacity_distribution)
+    said = "RepairableRBD.capacity_distribution "
+    yield Answer(
+        said + "meets",
+        lambda: flow().meets(demand),
+        chance(lambda up: through(up) >= demand),
+    )
+    yield Answer(
+        said + "mean",
+        lambda: flow().mean,
+        math.fsum(ever[up] * through(up) for up in ever),
+    )
+    down = chance(lambda up: sum(up) < needs)
+    cuts = [*itertools.combinations(range(3), 4 - needs)]
+    given = []
+    for i in range(3):
+        each = [
+            chance(lambda up, on=on: up[i] == on and sum(up) < needs)
+            / chance(lambda up, on=on: up[i] == on)
+            for on in (False, True)
+        ]
+        mine = [cut for cut in cuts if i in cut]
+        failed = [[not any(up[j] for j in cut) for cut in mine] for up in ever]
+        chances = [*ever.values()]
+        given.append(
+            (
+                each[0] - each[1],
+                math.fsum(p for p, has in zip(chances, failed) if any(has))
+                / down,
+                math.fsum(p * sum(has) for p, has in zip(chances, failed))
+                / down,
+            )
+        )
+    for ask, right in zip(
+        (
+            rbd.birnbaum_importance,
+            rbd.fussell_vesely,
+            functools.partial(rbd.fussell_vesely, method="rare_event"),
+        ),
+        zip(*given),
+    ):
+        name = getattr(ask, "func", ask).__name__
+        yield Answer("RepairableRBD." + name, rows(names, ask), right)
+
+
+@problem(
+    "closed form: e^-H, H the hazard of its life from one age to the other"
+)
+def guaranteed_until_it_is_old():
+    """A block that cannot fail for the first two to three of its mean
+    lives, and then can."""
+    life = surv.Weibull.from_params([100.0, 4.0])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    for sure in 200.0, 250.0, 300.0:
+        mission = PhasedMission.from_diagram(
+            rbd,
+            [
+                MissionPhase("test", sure, blocks={"a": "guaranteed"}),
+                MissionPhase("fly", 1.0),
+            ],
+        )
+        spent = ((sure + 1) / 100) ** 4 - (sure / 100) ** 4
+        yield Answer(
+            "PhasedMission.reliability", mission.reliability, math.exp(-spent)
+        )
+        yield Answer(
+            "PhasedMission.unreliability",
+            mission.unreliability,
+            -math.expm1(-spent),
         )
