@@ -158,7 +158,7 @@ from typing import (
 import numpy as np
 
 from repyability.utils.roots import last_within
-from repyability.utils.vectors import ROUNDED, on_dates
+from repyability.utils.vectors import ROUNDED
 
 from ._kept_in_service import PutIn, Successors
 from ._model_utils import MODEL_ERRORS, never_fails
@@ -5832,10 +5832,7 @@ class TimeChangedCurve:
         after the event from the time it falls on; and only past that time,
         for the events before ``x`` (``counted``)."""
         x = np.asarray(x, dtype=float)
-        # (A window that ends as a run does is counted to just before it: to
-        # all of the run, or its last instant is in the window after.)
-        at = on_dates(x, self.plan._times)
-        own = np.asarray(self.plan.operating(at), dtype=float)
+        own = np.asarray(self.plan.operating(x), dtype=float)
         if not x.size:
             return own
         last = float(np.max(own)) * (1.0 + 2.0 * ROUNDED)
