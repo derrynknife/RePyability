@@ -9,6 +9,7 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import integrate
 
 from repyability import NonRepairable, Opportunities, Opportunity
 from repyability.maintenance._life import _age_where
@@ -202,3 +203,27 @@ def test_periods_in_another_unit_still_share_a_cycle():
             ]
         )
     assert rates[0] == pytest.approx(rates[1], rel=1e-5)
+
+
+def test_a_long_cycle_of_parts_replaced_like_clockwork():
+    # The stops fall together again only after 93,055 days, and all but few
+    # parts are replaced every 148 days, at every fourth of one kind: the
+    # cycle's end cuts one's service short, which is no change of the cost.
+    # The cost of one part over its mean service (after a failure the next is
+    # in for a day or two more, 1e-7 of all).
+    life = surv.Weibull.from_params([535.0, 6.0])
+    prices = {"every 37": 6.9, "every 17": 4.5, "every 29": 0.4, "every 5": 2}
+    part = NonRepairable(
+        life, planned_cost=10.0, unplanned_cost=12.8, opportunity_costs=prices
+    )
+    stops = [
+        Opportunity(kind, period=float(kind.split()[1])) for kind in prices
+    ]
+    ages = {"every 37": 132.0, "every 17": 280.0, "every 29": 372.0}
+    cost = part.opportunity_policy_cost(
+        Opportunities(stops, any_day=False), {**ages, "every 5": 403.0}
+    )
+    fails = float(life.ff(148.0))
+    serves = integrate.quad(life.sf, 0.0, 148.0, epsrel=1e-12)[0]
+    each = 6.9 * (1.0 - fails) + 12.8 * fails
+    assert cost == pytest.approx(each / serves, rel=1e-4)

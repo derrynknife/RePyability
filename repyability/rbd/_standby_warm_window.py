@@ -76,7 +76,7 @@ PACE_STEPS = 6
 #: over: two in turn then are under what counts. The cells start where the
 #: share ``LATE`` of the lives is over, or ``SOON`` of the repairs, and end
 #: where ``LATE`` of either is left.
-FIRST = 1e-7
+FIRST = 1e-9
 SOON, LATE = 1e-5, 1e-10
 #: The first cell is at most this share of a typical life or repair.
 START = 1e-3

@@ -1333,6 +1333,98 @@ def at_shuts(rng):
     )
 
 
+#: How many days apart each kind of stop may be: no two fall together but
+#: at the multiples of both.
+PRIMES = [5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+
+
+def on_many_stops(life: Life, stops, unplanned: float, begin: int, end: int):
+    """What a rule over stops costs a day from the day ``begin`` to ``end``,
+    from a part put in at a day before 0, each as likely: at each multiple of a
+    stop's ``every`` days a part at least its ``age`` old (a hair less than a
+    whole number) is replaced for its ``price`` (``stops`` of ``(every, age,
+    price)``; of two on a day, by the one that takes the younger parts), and a
+    failure at once for ``unplanned``.
+
+    How many parts were put in at each day, and through the day before it, are
+    followed a day at a time, those of a day as if put in at its middle, and
+    fail by the life."""
+    # No part gets to be older than this: its stop has come. (Of those in at
+    # 0, none is more than half as old.)
+    oldest = 2 * min(int(age) + every + 2 for every, age, _ in stops)
+    ages = np.arange(2 * oldest) / 2
+    # Of those put in so long before a day begins, the oldest first.
+    fails = np.diff(life.failed(np.stack([ages, ages + 1])), axis=0)[0][::-1]
+    lasts = life.lasts(ages)[::-1]
+    early = float(life.failed(0.5))
+    put_in = np.zeros(2 * (oldest + end))
+    # (In as many places, as a rule may keep parts' dates as far apart.)
+    put_in[oldest + 1 : 2 * oldest : 2] = 2 / oldest / lasts[oldest + 1 :: 2]
+    spent = 0.0
+    for day in range(end):
+        # Those in place as the day begins, its stops over.
+        here = put_in[2 * day : 2 * (day + oldest)]
+        failed = float(here @ fails)
+        # (One put in may fail in what is left of the day.)
+        failed += failed * early
+        put_in[2 * (day + oldest)] = failed
+        cost = unplanned * failed
+        due = [
+            (age, price)
+            for every, age, price in stops
+            if (day + 1) % every == 0
+        ]
+        if due:
+            age, price = min(due)
+            here = put_in[2 * (day + 1) : 2 * (day + 1 + oldest)]
+            old = slice(0, max(2 * oldest - math.ceil(2 * age), 0))
+            replaced = float(here[old] @ lasts[old])
+            here[old] = 0.0
+            put_in[2 * (day + 1 + oldest) - 1] = replaced
+            cost += price * replaced
+        if day >= begin:
+            spent += cost
+    return spent / (end - begin)
+
+
+@drawn("a chain over the day that each part is put in")
+def at_stops_that_seldom_fall_together(rng):
+    """Replacing a part at stops of four kinds, each every so many days, which
+    all fall on one day again only after tens of thousands of others: what a
+    rule costs in the long run, over a whole such cycle."""
+    life = a_life(rng, float(rng.uniform(300, 900)), wears=True, shares=False)
+    life, stops, many = Life(life.modes), [], 0
+    while not 22_000 < many < 60_000:
+        every = rng.choice(PRIMES, 4, replace=False)
+        cycle = math.prod(map(int, every))
+        many = sum(cycle // int(each) for each in every)
+        if cycle > 200_000:
+            many = 0
+    unplanned = prices(rng)[1]
+    costs = {}
+    for each in map(int, every):
+        price = float(unplanned * 10 ** rng.uniform(-2, -0.1))
+        age = round(life.mean * rng.uniform(0.1, 1.2)) - 2.0**-10
+        costs[f"every {each}"] = price
+        stops.append((each, age, price))
+    part = NonRepairable(
+        life.model(),
+        planned_cost=0.95 * unplanned,
+        unplanned_cost=unplanned,
+        opportunity_costs=costs,
+    )
+    days = [Opportunity(f"every {n}", period=float(n)) for n, _, _ in stops]
+    begin = round(15 * life.mean)
+    yield Answer(
+        "NonRepairable.opportunity_policy_cost over a long cycle",
+        lambda: part.opportunity_policy_cost(
+            Opportunities(days, any_day=False),
+            {f"every {n}": age for n, age, _ in stops},
+        ),
+        on_many_stops(life, stops, unplanned, begin, begin + 3 * cycle),
+    )
+
+
 @drawn("a chain over where in the shuts' cycle each part is put in")
 @drawn_again
 def best_age_at_shuts(rng):

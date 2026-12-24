@@ -450,6 +450,20 @@ def model_hazard(model, x, *args, **kwargs) -> np.ndarray:
         return -np.log(np.clip(_at(model.sf, x, *args, **kwargs), 0.0, 1.0))
 
 
+def dead_apart(model) -> Tuple[Any, float]:
+    """A model of a model's units that are not dead on arrival, and the
+    share that is: the model itself, and 0, where it has none, or the two
+    cannot be told apart (a Bayesian fit has a share for each draw)."""
+    if distribution_name(model) is None or has_none_of(model, ("f0",)):
+        return model, 0.0
+    dead, ever, given = float(model.f0), float(model.lfp_p), {}
+    if ever < 1.0:
+        given["lfp_p"] = (ever - dead) / (1.0 - dead)
+    # (A hazard ratio is kept, and is of the share that is dead too.)
+    live = model.with_params(model.params, f0=0.0, **given)
+    return live, float(np.ravel(model.ff(np.zeros(1)))[0])
+
+
 def from_age(
     model, age, later, *args, new: Any = False, **kwargs
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -463,7 +477,19 @@ def from_age(
     all units have failed by ``later``, the second is ``(F(later) - F(age))
     / (1 - F(age))``, so that a small one keeps its digits. A unit past the
     end of every life fails at once: 0 and 1. One that is ``new`` at its age
-    may be dead on arrival: its are ``1 - F`` and ``F``."""
+    may be dead on arrival: its are ``1 - F`` and ``F``. Of any other it is
+    known that it was not, and ``F`` is that of those that are not: beside a
+    share that is dead, what few fail later would lose their digits."""
+    live, dead = dead_apart(model)
+    if dead and not np.any(new):
+        model = live
+    elif dead and not np.all(new):
+        if_new, if_not = (
+            from_age(model, age, later, *args, new=each, **kwargs)
+            for each in (True, False)
+        )
+        works, fails = (np.where(new, a, b) for a, b in zip(if_new, if_not))
+        return works, fails
     age, later = np.asarray(age, dtype=float), np.asarray(later, dtype=float)
     # (Both at once: a life may take long to work out.)
     x = np.concatenate([age.ravel(), later.ravel()])

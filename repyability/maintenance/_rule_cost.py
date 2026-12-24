@@ -39,7 +39,7 @@ and each rule is priced here.
 
 import itertools
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -640,6 +640,20 @@ class _Equations:
         charged = self._charged((self.rows, often), (now, np.ones(1)))
         return self._put_in_new(charged) if age <= 0.0 else charged
 
+    def of_those_put_in(self, start: float, end: float) -> np.ndarray:
+        """What the parts put in from ``start`` to ``end`` are charged, a unit
+        of the time that they serve (``_charged``), the first of all a new one
+        at 0; and when each of them is put in, and what those then cost."""
+        from scipy.sparse.linalg import spsolve_triangular
+
+        new = np.zeros(self.size)
+        new[self.at[0]] = 1.0
+        often = spsolve_triangular(self._less().T.tocsr(), new, lower=True)
+        inside = self.put_in >= start - self.tiny
+        inside &= self.put_in < end - self.tiny
+        often = np.where(inside, often, 0.0)
+        return self._charged((self.rows, often / (often @ self.rows.lasts)))
+
     def for_ever(self) -> np.ndarray:
         """What a new part at 0 and those after it are charged for ever,
         discounted."""
@@ -769,6 +783,11 @@ class _Equations:
         return np.interp(ages, knots, found)
 
 
+#: The share of the time that a rule is given to settle in that is left for
+#: the last parts to be over in (``over_many_lives``).
+LAST_ONES = 1 / 3
+
+
 def _solved(equations):
     """What solves ``equations`` for a right-hand side, or turned about
     (``transposed``)."""
@@ -891,21 +910,32 @@ def over_many_lives(
     first part was put in, to ``end``, and that cost's standard error: none
     where that is a ``whole`` cycle of its opportunities, else by the means of
     ``BATCHES`` equal parts of it, which say how much depends on how the
-    opportunities happen to fall there."""
-    found, time = over_a_window(part, rule, failure, start, end), end - start
-    average = replace(
-        found,
-        cost=found.cost / time,
-        rates={kind: rate / time for kind, rate in found.rates.items()},
-        costs={kind: cost / time for kind, cost in found.costs.items()},
+    opportunities happen to fall there.
+
+    It is what the parts put in over as long a time cost, over the time that
+    they serve: a rule may replace parts as regularly as a clock, and a whole
+    number of them need not fill the time from ``start`` to ``end``, nor the
+    one in at either be as likely to fail as another. That time is a little
+    sooner, so that the last of them are over by the end."""
+    sooner = start * LAST_ONES
+    first, last = start - sooner, end - sooner
+    charged, equations = _halved(
+        lambda level: _Equations(
+            part, rule, failure, end, False, level, _undiscounted
+        ),
+        lambda equations: equations.of_those_put_in(first, last),
+    )
+    time = end - start
+    found = _counted(
+        rule, failure, charged, equations.others, equations.spent, time
     )
     if whole:
-        return average, 0.0
+        return found, 0.0
     put_in, costs = found.spent
-    edges = np.linspace(start, end, BATCHES + 1)
+    edges = np.linspace(first, last, BATCHES + 1)
     batches, _ = np.histogram(put_in, edges, weights=costs)
-    spread = float(np.std(batches * BATCHES / time, ddof=1))
-    return average, spread / math.sqrt(BATCHES)
+    spread = float(np.std(batches * BATCHES, ddof=1))
+    return found, spread / math.sqrt(BATCHES)
 
 
 def run_to_failure(part, failure: float, rate: float, ages=None):
