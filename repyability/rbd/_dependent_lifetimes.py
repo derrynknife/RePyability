@@ -491,8 +491,8 @@ class ColdStandbySurvival(TabulatedLife):
             )
             counts = _in_all(counts, here)
         lost = 1.0 - self._served
-        failed = beyond + lost @ counts
-        out = (0.0 * t + failed[0], more + lost @ moved, self._served @ counts)
+        now = np.full(len(t), (beyond + lost @ counts)[0])
+        out = (now, more + lost @ moved, self._served @ counts)
         return np.stack(out)[:, 1:]
 
     @functools.cached_property

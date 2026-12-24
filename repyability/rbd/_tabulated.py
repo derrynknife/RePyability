@@ -34,8 +34,9 @@ does one whose two chances, each a sum of its own, do not add up (part of a
 range was left out), or one worked out from such a table.
 """
 
+import copy
 import weakref
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Tuple
 
 import numpy as np
 from scipy.special import expit
@@ -121,8 +122,8 @@ class Tabulated:
     chances : callable
         For an array of times, the chances that it happens at 0, that it
         happens after that by each (at the instant of a jump, just after
-        it), and that it happens later (:func:`apart`). They add up to
-        ``ever``, and only their ratios are kept.
+        it), and that it happens later. They add up to ``ever``, and only
+        their ratios are kept.
     breaks : array_like
         The times at which its distribution may jump or bend: the first is
         the earliest at which it may happen.
@@ -141,8 +142,8 @@ class Tabulated:
     ----------
     breaks, times : numpy.ndarray
         The breaks, and the ends of the cells (the breaks among them).
-    jumps, where : numpy.ndarray
-        The chances of its happening at each of the instants ``where``.
+    where : numpy.ndarray
+        The instants at which it may happen (``jumps``, the chances).
     now : float
         The chance of its happening at 0.
     settled : bool
@@ -251,11 +252,9 @@ class Tabulated:
         self.breaks = left[opens]
         self.times = np.unique(np.concatenate((start, stop)))
         before = np.concatenate(([-np.inf], odds[:-1, -1]))
-        jumps = (1.0 - self._at_once) * between(before, odds[:, 0])
-        jumps[0] += self._at_once
-        jumps *= self.ever
-        some = opens | (jumps > 1e-14)
-        self.jumps = jumps[some]
+        jumps = between(before, odds[:, 0])
+        some = opens | (self.ever * (1.0 - self._at_once) * jumps > 1e-14)
+        self._jumps = jumps[some]
         self.where = np.where(opens, left, self._starts)[some]
         self._read_from = self._starts[some]
         # The first time in each stretch at which how fast the odds rise is
@@ -270,6 +269,24 @@ class Tabulated:
         np.minimum.at(soon, stretch.ravel(), first.min(axis=1))
         soon = np.where(np.isfinite(soon), soon, breaks)
         self._soon = soon[stretch.ravel()]
+
+    @property
+    def jumps(self) -> np.ndarray:
+        """The chances of its happening at each of the instants ``where``."""
+        out = self.ever * (1.0 - self._at_once) * self._jumps
+        out[0] += self.now
+        return out
+
+    def after_0(self) -> "Tabulated":
+        """The same, given that it does not happen at 0 (unless it always
+        does)."""
+        if self.now in (0.0, 1.0):
+            return self
+        out, share = copy.copy(self), 1.0 - self.now
+        out.now = out._at_once = 0.0
+        out.ever = 1.0 - (1.0 - self.ever) / share
+        out.least = (self.least[0] / share, self.least[1] / share)
+        return out
 
     def cell(self, t) -> np.ndarray:
         """The cell that each of the times ``t`` is in."""
@@ -368,27 +385,6 @@ def _first_cells(breaks, low, high) -> np.ndarray:
     return np.stack([x.ravel() for x in np.broadcast_arrays(*rows)])
 
 
-def apart(
-    chances: Callable, after: Optional[Callable] = None
-) -> Tuple[Callable, float]:
-    """The ``chances`` that something has happened by a time, and that it
-    happens later, as a :class:`Tabulated` takes them, and how far off that
-    of its happening after 0 is: nothing, given what works it out (``after``).
-    As a difference it is known to the last digit of the chance that it
-    happens at 0, times the hazard that this is the exponential of (a Normal
-    life's, of ending before 0)."""
-    now = float(chances(np.zeros(1))[0][0])
-
-    def parts(t):
-        by, later = chances(t)
-        since = by - now if after is None else after(t)
-        return np.stack((np.full_like(by, now), since, later))
-
-    if after is not None:
-        return parts, 0.0
-    return parts, _EPS * now * (1.0 - np.log(max(now, _NOTHING)))
-
-
 def _halved(cells) -> np.ndarray:
     """Each of the ``cells`` as its two halves, side by side."""
     a, b, left, bend, opens = cells
@@ -399,8 +395,10 @@ def _halved(cells) -> np.ndarray:
 
 
 def never_ends(model) -> float:
-    """The chance that a model's life never ends: what its survival
-    function falls to."""
+    """The chance that a model's life (or that of a table) never ends: what
+    its survival function falls to."""
+    if isinstance(model, Tabulated):
+        return 1.0 - model.ever
     never = never_fails(model)
     if never == 0.0:
         with np.errstate(all="ignore"):
@@ -416,7 +414,9 @@ _LIVES = weakref.WeakKeyDictionary()
 
 
 def tabulated_life(model) -> Tabulated:
-    """A model's life as a table."""
+    """A model's life as a table, or the table that it is given as."""
+    if isinstance(model, Tabulated):
+        return model
     try:
         return _LIVES[model]
     except (KeyError, TypeError):  # not kept yet, or it cannot be
@@ -428,32 +428,44 @@ def tabulated_life(model) -> Tabulated:
     return life
 
 
-def _after_0(model) -> Optional[Callable]:
-    """The chance that a surpyval model's life ends by a time but not at 0,
-    to its own digits: its units' that are not dead on arrival. None for a
-    model with none that are, or one that they cannot be told apart in."""
+def dead_apart(model) -> Tuple[Any, float]:
+    """A model of a model's units that are not dead on arrival, and the
+    share that is: the model itself, and 0, where a surpyval model has none,
+    or the two cannot be told apart."""
     if has_none_of(model, ("f0",)) or not has_none_of(model, ("hr",)):
-        return None
-    alive = model.with_params(model.params, f0=0.0)
-    share = 1.0 - float(model.f0) / float(model.lfp_p)
-    return lambda t: share * _values(alive.ff, t)
+        return model, 0.0
+    dead, ever, given = float(model.f0), float(model.lfp_p), {}
+    if ever < 1.0:
+        given["lfp_p"] = (ever - dead) / (1.0 - dead)
+    return model.with_params(model.params, f0=0.0, **given), dead
 
 
 def _life(model) -> Tabulated:
     """See ``tabulated_life``."""
+    model, dead = dead_apart(model)
     never = never_ends(model)
     ff = getattr(model, "ff", None)
     at_once = getattr(model, "_chances", None)
 
     def chances(t):
         if at_once is not None:  # both from one working out
-            fails, works = at_once(t)
-            return fails, works - never
+            return at_once(t)
         works = _values(model.sf, t)
-        fails = _values(ff, t) if callable(ff) else 1.0 - works
-        return fails, works - never
+        return _values(ff, t) if callable(ff) else 1.0 - works, works
 
-    parts, off = apart(chances, _after_0(model))
+    now = float(chances(np.zeros(1))[0][0])
+
+    def parts(t):
+        fails, works = chances(t)
+        out = np.stack((np.full_like(fails, now), fails - now, works - never))
+        out *= 1.0 - dead
+        out[0] += dead
+        return out
+
+    # What has happened since 0 is known to the last digit of the chance at
+    # 0, times the hazard that this is the exponential of (a Normal life's,
+    # of ending before 0).
+    off = _EPS * now * (1.0 - np.log(max(now, _NOTHING)))
     scale = failure_time_scale(model)
     scale = scale if 0.0 < scale < np.inf else 1.0
     return Tabulated(
@@ -461,7 +473,7 @@ def _life(model) -> Tabulated:
         np.append(0.0, model_breaks(model)),
         scale * np.exp(-600.0),
         scale * np.exp(600.0),
-        1.0 - never,
+        1.0 - (1.0 - dead) * never,
         (off if callable(ff) else off + _EPS, _EPS if never > 0.0 else 0.0),
     )
 
