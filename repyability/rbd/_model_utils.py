@@ -81,6 +81,11 @@ def nudging():
         _NUDGING.reset(token)
 
 
+def is_nudging() -> bool:
+    """Whether a slope is being taken."""
+    return _NUDGING.get()
+
+
 def nudged(moved, model):
     """``moved``, which is the ``model`` with a lever moved."""
     if _NUDGING.get():

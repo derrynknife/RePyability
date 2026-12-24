@@ -1055,6 +1055,7 @@ class _Setup:
         node=None,
         rate: Optional[float] = None,
         first: Optional[float] = None,
+        finer: int = 1,
     ):
         self.life, self.dead, self.never = shares(life)
         self.share = 1.0 - self.dead - self.never
@@ -1077,7 +1078,7 @@ class _Setup:
         if self.test.fixed is None and first is not None:
             wanted = math.ceil(_STEPS_TO_FIRST * T / float(first))
             steps = max(steps, min(wanted, _MAX_STEPS))
-        self.steps = steps
+        self.steps = steps = steps * finer
         self.h = h = T / steps
         self.grid = h * np.arange(steps + 1)
         D, R = self.test, self.fix
@@ -2729,6 +2730,9 @@ class TestedCurve:
     ):
         setup = unit.setup
         self.setup = setup
+        #: The same curve, to a time, on a grid of a quarter of the step (see
+        #: ``_near_a_guarantee``); None, where it is not worked out.
+        self.closer: Optional[Callable[[float], "TestedCurve"]] = None
         self.interval = T = setup.interval
         self.base, self.k0 = float(base), int(k0)
         self.first = self.base + self.k0 * T
@@ -3247,9 +3251,12 @@ class TestedUnit:
         node=None,
         rate: Optional[float] = None,
         first: Optional[float] = None,
+        finer: int = 1,
     ):
         self.life = life
-        self.setup = _Setup(life, repair, test, interval, node, rate, first)
+        given = life, repair, test, interval
+        self.setup = _Setup(*given, node, rate, first, finer)
+        self._given = *given, coverage, per, node, rate, first
         self.coverage = float(coverage)
         self.per = max(1, int(per)) if self.coverage < 1.0 else 1
         self.rate = rate
@@ -3368,6 +3375,11 @@ class TestedUnit:
             later = max(1.0 - setup.never - float(fail.sum()), 0.0)
             cycle = cycle._replace(fail=np.append(fail, later))
         return cycle
+
+    @cached_property
+    def _finer(self) -> "TestedUnit":
+        """The same unit on a grid of a quarter of the step."""
+        return TestedUnit(*self._given, finer=4)
 
     @cached_property
     def _settled_chain(self) -> Tuple[_Rows, list]:

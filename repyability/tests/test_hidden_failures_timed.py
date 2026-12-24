@@ -7,6 +7,7 @@ against the chain for an exponential life, the long run against the values
 from new once they settle, and everything against the simulation."""
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -1146,3 +1147,69 @@ def test_a_guaranteed_life_that_ends_after_tests_of_varying_times(
     )
     given = rbd.mission_unavailability(x[-1], state=state) * x[-1]
     np.testing.assert_allclose(given, lost, rtol=1e-4)
+
+
+def _put_in_later(shape, sure, varying=True):
+    """A unit tested every 500 h, of ``sure`` intervals' guaranteed life."""
+    test = (
+        surv.Gamma.from_params([4.0, 20.0])
+        if varying
+        else surv.ExactEventTime.from_params([3.0])
+    )
+    return RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params(
+                    [1000.0, shape], gamma=sure * 500.0
+                ),
+                "repairability": "instant",
+                "inspection": {"interval": 500.0, "duration": test},
+            }
+        },
+    )
+
+
+def test_soon_after_a_later_units_guaranteed_life_may_end_it_warns():
+    # Found failed at the first test, and replaced: the next may fail from
+    # 650 h on. Of the first, as many as fail in an interval are found then.
+    life = stats.weibull_min(0.7, scale=1000.0)
+    test = stats.gamma(4.0, scale=0.05)
+
+    def right(y):
+        again = quad(
+            lambda w: life.pdf(w ** (1 / 0.7))
+            * test.pdf(y - w ** (1 / 0.7))
+            * w ** (1 / 0.7 - 1)
+            / 0.7,
+            0.0,
+            y**0.7,
+            epsabs=0.0,
+            epsrel=1e-10,
+            limit=400,
+        )[0]
+        first = quad(
+            lambda d: life.pdf(500.0 + y - d) * test.pdf(d), 0.0, 5.0
+        )[0]
+        return life.cdf(350.0) * again + first
+
+    system = _put_in_later(0.7, 0.3)
+    with pytest.warns(UserWarning, match="failure frequency at 650.3 .*'a'"):
+        soon = system.failure_frequency(650.3)
+    assert abs(soon / right(0.3) - 1.0) > 1e-3
+    with pytest.warns(UserWarning, match="probability of being down at 650.1"):
+        system.point_unavailability([100.0, 650.1])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # Some hours later it is right, and it says nothing.
+        later = system.failure_frequency(658.0)
+        system.point_unavailability(658.0)
+        # Nor of a life whose failures start slowly, however soon.
+        _put_in_later(2.0, 0.3).failure_frequency([650.1, 650.3])
+    np.testing.assert_allclose(later, right(8.0), rtol=1e-4)
+
+
+def test_it_warns_of_later_units_tested_for_fixed_times_too():
+    # Found at 1500, back at 1503, and through two tests of 3 h more.
+    with pytest.warns(UserWarning, match="failure frequency"):
+        _put_in_later(0.7, 2.2, varying=False).failure_frequency(2609.1)

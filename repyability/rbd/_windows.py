@@ -32,6 +32,7 @@ from repyability.rbd import (
     _curves,
     _in_step,
     _measures,
+    _near_a_guarantee,
     _near_an_age,
     _quadrature,
     _rates,
@@ -274,6 +275,14 @@ def _counted_to(rbd, curves: dict, ends: np.ndarray) -> np.ndarray:
     return outside(ends, np.concatenate(dates))
 
 
+#: What a value asked for at a time is called.
+_ASKED = {
+    "at": "probability of working",
+    "down_at": "probability of being down",
+    "intensity": "failure frequency",
+}
+
+
 def _system_at(
     rbd,
     horizon,
@@ -289,7 +298,8 @@ def _system_at(
     ``"intensity"`` its failures per unit of time, as a curve's methods of
     those names give them, and with ``"at_most"`` the most it may be, see
     ``_up_at_most``; of the times ``asked`` for, it warns where a component
-    is not followed closely, see ``_near_an_age``); the curves whose bends
+    is not followed closely, see ``_near_an_age`` and
+    ``_near_a_guarantee``); the curves whose bends
     its integral's pieces follow; and the crews' curve, where a component can
     wait for a crew (else None)."""
     _shutdowns.require_over_time(rbd)
@@ -328,6 +338,14 @@ def _system_at(
                     x,
                     values,
                     lambda down: of_system(rbd, down, len(x), *held),
+                )
+            if asked and value in _ASKED:
+                _near_a_guarantee.warn(
+                    curves,
+                    x,
+                    values,
+                    lambda of, at: of_nodes[value](rbd, of, at, *held),
+                    _ASKED[value],
                 )
             return values
 
