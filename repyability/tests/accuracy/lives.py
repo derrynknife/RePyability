@@ -107,6 +107,23 @@ class Life:
             },
         )
 
+    def log_lasts(self, t) -> np.ndarray:
+        """The logarithm of ``lasts``: still a number at an age that is too
+        great for that (but a gamma's, some 700 stages on)."""
+        x = np.maximum(np.asarray(t, float) - self.offset, 0.0)
+        logs: Dict[str, Callable] = {
+            "weibull": lambda x, a, b: -((x / a) ** b),
+            "lognormal": lambda x, m, s: special.log_ndtr((m - np.log(x)) / s),
+            "gamma": lambda x, k, r: np.log(special.gammaincc(k, r * x)),
+        }
+        with np.errstate(divide="ignore"):
+            each = [
+                np.log(self.later * share) + logs[kind](x, a, b)
+                for share, kind, a, b in self.modes
+            ]
+            each.append(np.full(x.shape, np.log(self.never)))
+        return special.logsumexp(each, axis=0)
+
     def density(self, t) -> np.ndarray:
         """The rate at which new units fail at age ``t``, above 0."""
         t = np.asarray(t, float)
