@@ -290,10 +290,12 @@ def test_a_small_chance_of_lasting_that_is_one_long_life(
             spec(E([fails]), E([mends])),
         ]
     )
-    # (Long after, there is none.)
-    given = rbd.first_failure_sf([t, 1e3 * t], state={"a": NodeState(age=age)})
+    # (Long after, there is none: only rounding is left of the lives under way
+    # then, less than none at times.)
+    x = t * np.append(1.0, np.geomspace(700.0, 1e4, 8))
+    given = rbd.first_failure_sf(x, state={"a": NodeState(age=age)})
     assert given[0] == pytest.approx(pair.chances(t)[1], rel=RTOL)
-    assert 0.0 <= given[1] < 1e-15
+    assert np.all((given[1:] >= 0.0) & (given[1:] < 1e-15))
 
 
 @pytest.mark.parametrize(

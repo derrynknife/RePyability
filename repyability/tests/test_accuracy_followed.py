@@ -67,5 +67,6 @@ def test_units_put_in_evenly_that_are_guaranteed_for_a_time():
 def test_an_answer_with_a_corner_in_a_step_settles(seed):
     """A month that ends just before a change, and a gamma life of a shape
     under 1 after a guaranteed time: neither came to an answer."""
+    pytest.importorskip("mpmath")  # (accuracy.load() needs it)
     problem = load()["forecasts.how_far_a_month_may_go"]
     assert problem.answers(seed)

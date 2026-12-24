@@ -870,7 +870,7 @@ def upgraded_pump(**more):
 swapped = upgraded_pump()
 held = upgraded_pump(replace_in_service=False)
 swapped.mission_availability(70080.0)            # -> 0.99613
-swapped.expected_cost(70080.0).mean              # -> 204836.6
+swapped.expected_cost(70080.0).mean              # -> 204837
 swapped.compare_npv(held, 70080.0, discount_rate=math.log(1.08) / 8760.0,
                     mc_samples=2000, seed=1)
 # -> mean -1258.3 (standard error 114.2): fitting the new pump when the

@@ -254,8 +254,11 @@ def test_the_reading_has_each_cell_s_own_integral(life, repair, end):
         # The first unit's failures across a cell are the life's own CDF,
         # whose integral the grid takes by four Gauss points. A cell's own
         # is the difference of two of a running sum's values, each rounded
-        # to an ulp of it.
+        # to an ulp of it. And that a unit has failed since the start is
+        # one of two chances, where some were dead then: as many units more or
+        # less, over the cell, as an ulp of those.
         rounding = 2.0 * np.finfo(float).eps * running[-1]
+        rounding += h * np.spacing(float(life.ff(np.zeros(1))[0]))
         np.testing.assert_allclose(
             read[1:], np.diff(running)[1:], rtol=1e-8, atol=rounding
         )

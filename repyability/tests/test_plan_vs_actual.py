@@ -919,12 +919,13 @@ def test_a_review_on_the_day_a_replacement_is_due(policy):
     assert on.states["p"].alive and on.states["p"].age == due - YEAR - 10.0
     # Logged as starting then, it has begun, and is the rest's all the same;
     # an hour later it is in what has happened. Nothing can happen in that
-    # hour, so all of these are one value.
+    # hour, so all of these are one value, as the plan is worth it.
     begun = reviewed(part, due, (due, None))
     later = reviewed(part, due + 1.0, (due, None))
+    within = 1e-9 * abs(on.plan_npv)
     for other in (begun, later):
         assert not other.states["p"].alive and other.states["p"].maintenance
-        assert other.change == pytest.approx(on.change, abs=1e-6)
+        assert other.change == pytest.approx(on.change, abs=within)
     assert begun.rest_npv == pytest.approx(on.rest_npv, rel=1e-9)
     assert later.rest_npv == pytest.approx(on.rest_npv + 1000.0, rel=1e-9)
     assert (begun.actual_so_far, later.actual_so_far) == (-1000.0, -2000.0)

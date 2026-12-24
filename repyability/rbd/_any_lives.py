@@ -1059,7 +1059,8 @@ class AnyLives:
         follow it to a share of all lives, and a tiny chance of lasting may
         be that of a few, far longer than the rest: so what the terms are off
         by at the time is taken as a share of what they leave of the lives
-        under way, by when those may have begun."""
+        under way, by when those may have begun: the part of those lives in
+        which there has been no failure."""
         there = np.flatnonzero(self.over | (x <= self.now))
         lasts, off = np.ones(x.shape), np.zeros(x.shape)
         lasts[there] = self.chances(x[there])[0]
@@ -1084,9 +1085,9 @@ class AnyLives:
                 began = (down * long)[: len(before)]
                 lives = run.lasting(then[j] - before) @ began
                 wrong = left(x[j] - before) - run.lasting(x[j] - before)
-                # (Where they leave none, they tell nothing.)
-                share = np.abs(wrong) @ began / max(lives, _NOTHING)
-                off[j] += abs(many) * share
+                # (All of them at most, as where only rounding is left.)
+                part = min(abs(many) / lives, 1.0) if lives > 0.0 else 1.0
+                off[j] += part * (np.abs(wrong) @ began)
         return lasts, off
 
     def _counts(self, step: _Step, x: np.ndarray) -> np.ndarray:
@@ -1159,8 +1160,9 @@ class AnyLives:
             for move in leave.get(place, [])
             if move.own is None or never(move.own) == 0.0
         ]
-        ways = [(m.source, m.target) for m in going if m.target is not None]
-        source, target = np.reshape(ways, (-1, 2)).astype(int).T
+        # (Each once: scipy 1.13.0 never ends on one given twice.)
+        ways = {(m.source, m.target) for m in going if m.target is not None}
+        source, target = np.reshape(sorted(ways), (-1, 2)).astype(int).T
         size = len(self.places.runs)
         _, among = connected_components(
             sparse.csr_matrix(

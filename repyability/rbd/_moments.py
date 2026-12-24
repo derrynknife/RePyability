@@ -66,6 +66,7 @@ from repyability.rbd._point_availability import (
     _running,
     _Spectra,
     _survival_weights,
+    _time_range,
 )
 from repyability.utils.vectors import convolved
 
@@ -870,9 +871,9 @@ class Moments:
         by = np.zeros(len(x))
         if asked.adds_up and kept.any():
             every = asked._replace(kept=_Asked(asked.what).kept)
-            last = self.at_last(every, own) * kept
-            last = np.bincount(over, last, minlength=len(x) + 1)
-            by = np.cumsum(last)[:-1]
+            ended = np.zeros(len(x) + 1)
+            np.add.at(ended, over, self.at_last(every, own) * kept)
+            by = np.cumsum(ended)[:-1]
         many = (over - first) * (kept & (spans.chances != 0.0))
         for n in np.flatnonzero(np.add.reduceat(many, spans.bounds[:-1])):
             its = slice(*spans.bounds[n : n + 2])
@@ -1207,9 +1208,6 @@ def moments(
     if age is not None:
         cdf, splits = _to_an_age(cdf, splits, age)
     dead = by(cdf, 0.0)
-    repaired = Down.of(repair)
-    if dead > 0.0 and (repaired is not None or age is not None):
-        return None
     if any(at > 0.0 for at, _ in _atoms(cdf, splits, float(t[-1]))):
         return None
     if age is not None and not by(cdf, age) > 0.0:
@@ -1223,6 +1221,13 @@ def moments(
         return Time.past(cdf, splits, _guaranteed(cdf, splits, t))
 
     new = lasts(live if dead else cdf, splits)
+    if age is None and first is None:
+        if not (new.least > 0.0 or _time_range(*repair)[0] > 0.0):
+            # (All starts at 0, just after which the early grids follow it.)
+            return None
+    repaired = Down.of(repair)
+    if dead > 0.0 and (repaired is not None or age is not None):
+        return None
     unit = Unit(
         [],
         new,
@@ -1237,8 +1242,6 @@ def moments(
             past=Time.past(cdf, splits, age),
             reaches=1.0 - by(cdf, age),
         )
-    elif first is None and not (new.least > 0.0 or unit.repaired.least > 0.0):
-        return None
 
     def started(unit: Unit) -> Unit:
         """The ``unit``, and how one is put in from 0 on."""

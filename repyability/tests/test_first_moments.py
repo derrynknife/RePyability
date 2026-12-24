@@ -1,0 +1,141 @@
+"""What units do in their first moments, and as a guaranteed time ends, where
+many may fail at once, or be dead on arrival, and many repairs end almost as
+soon as they start: against closed forms (gamma times of one rate, any number
+of which in a row take a gamma time too)."""
+
+import numpy as np
+import pytest
+import surpyval as surv
+
+from repyability.rbd import _point_availability as grid
+from repyability.rbd._first_cells import first_cells
+from repyability.tests.accuracy.of_one_rate import OfOneRate, Values
+
+
+def right_at(unit: OfOneRate, t: np.ndarray) -> Values:
+    """What the ``unit`` does at each of the times ``t``."""
+    return Values(*np.array([unit.values(float(x)) for x in t]).T)
+
+
+def against_the_closed_form(unit: OfOneRate, t: np.ndarray, within: float):
+    """What the package says of the ``unit`` at the times ``t`` is ``within``
+    so much of what is right (how fast its availability changes, of all that
+    fails and comes back, or for a change in proportion to the time of a
+    hundredth of it)."""
+    right, plant, state = right_at(unit, t), unit.diagram(), unit.state
+    for given, known in (
+        (plant.failure_frequency(t, state=state), right.failing),
+        (plant.point_unavailability(t, state=state), right.down),
+        (
+            plant.expected_events(t, state=state).node_failures["a"],
+            right.failures,
+        ),
+    ):
+        np.testing.assert_allclose(given, known, within, 1e-300)
+    off = plant.availability_rate(t, state=state).rate
+    off = off - (right.mending - right.failing)
+    size = right.mending + right.failing
+    size = np.maximum(size, 0.01 * (1.0 - right.down) / t)
+    assert np.max(np.abs(off) / size) < within
+
+
+@pytest.mark.parametrize(
+    "start, shape, mends, dead, age",
+    [
+        ("new", 2.3, 0.5, 0.26, None),
+        ("new", 0.4, 0.28, 0.0, None),
+        ("new", 1.8, 1.5, 0.09, None),
+        ("new", 0.2, 0.15, 0.5, None),
+        # The corners of the range: the first unit's failures are so soon, or
+        # so late, that a time's chance rounds to nothing.
+        ("new", 0.11, 0.112, 0.5, 80.0),
+        ("new", 3.9, 0.112, 0.5, 80.0),
+        ("failed", 0.44, 0.112, 0.0, None),
+        ("failed", 1.0, 0.5, 0.1, 80.0),
+        ("failed", 3.9, 0.112, 0.5, 80.0),
+        ("known", 1.0, 0.112, 0.1, None),
+        ("known", 1.0, 0.2, 0.5, 80.0),
+    ],
+)
+def test_a_unit_from_its_first_moments_on(start, shape, mends, dead, age):
+    """From a billionth of its scale on: in every part of the cells of the
+    finest grid, in which the rate of failures falls from no bound, or rises
+    from 0, as repairs end. An age it does not come to changes nothing, though
+    its units are then followed another way."""
+    unit = OfOneRate(
+        shape,
+        mends,
+        rate=0.007,
+        dead=dead,
+        start=start,
+        age=None if age is None else age / 0.007,
+    )
+    t = np.geomspace(1e-9, 5.0, 120) / unit.rate
+    against_the_closed_form(unit, t, 3e-4)
+
+
+@pytest.mark.parametrize(
+    "shape, mends, sure, dead",
+    [
+        # The first two: failures so spread that the count of them hardly
+        # rises where the rate is to be told.
+        (0.17, 0.13, 3.2, 0.32),
+        (0.27, 0.18, 4.2, 0.35),
+        (0.33, 0.25, 4.6, 0.16),
+        (0.2, 0.96, 3.4, 0.12),
+        # As many fail in each moment, and many are back in it.
+        (1.0, 0.2, 1.7, 0.5),
+        (1.0, 1.0, 5.0, 0.1),
+        (2.0, 0.5, 6.0, 0.0),
+    ],
+)
+def test_before_and_after_each_guaranteed_time(shape, mends, sure, dead):
+    """The units put in one after another, that no repair has made late, can
+    first fail at each multiple of it: far more do then than just before."""
+    unit = OfOneRate(shape, mends, rate=0.01, sure=100.0 * sure, dead=dead)
+    after = np.geomspace(1e-9, 2.5, 30) / unit.rate
+    since = np.concatenate([-after[after < unit.sure][::-1], after])
+    for multiple in (1, 2):
+        against_the_closed_form(unit, multiple * unit.sure + since, 5e-4)
+
+
+@pytest.mark.parametrize("power", [0.12, 0.5, 1.0, 3.0])
+def test_where_a_time_over_almost_at_once_falls_in_the_first_cell(power):
+    """Over by each part ``u`` of the first cell with a chance as ``u **
+    power``: on average ``power / (power + 1)`` of the way across it."""
+    points = np.linspace(0.0, 1.0, 11)
+    _, mass, position = grid._cells(lambda x: x**power, points, [])
+    assert mass[0] == pytest.approx(0.1**power)
+    assert position[0] == pytest.approx(power / (power + 1.0), rel=1e-7)
+
+
+@pytest.mark.parametrize("step", [1e-7, 1e-5, 1e-4])
+@pytest.mark.parametrize(
+    "shape, mends, dead", [(0.5, 0.3, 0.3), (2.0, 1.5, 0.1), (0.9, 0.4, 0.0)]
+)
+def test_the_first_cells_of_any_fine_grid(shape, mends, dead, step):
+    """What is known of the powers of the time that lives and repairs begin as
+    puts right the first cells of any grid as fine as a curve's finest: how
+    often a unit fails, how many times it has, its chance of being down and
+    its time down."""
+    unit = OfOneRate(shape, mends, rate=1.0, dead=dead)
+    life = surv.Gamma.from_params([shape, 1.0], f0=dead)
+    repair = surv.Gamma.from_params([mends, 1.0])
+    models = life.ff, [], repair.sf, []
+    curve = grid._grid_curve(*models, step, 512, counts=True, up_pdf=life.df)
+    curve.put_right(first_cells(None, life.ff, repair.sf, step))
+    x = step * np.array([0.01, 0.3, 1.0, 1.7, 2.5, 8.2, 20.0, 60.0, 63.9])
+    right = right_at(unit, x)
+    for given, known in (
+        (curve.unit_events.rate(x), right.failing),
+        (curve.unit_events.events(x)["failures"], right.failures),
+        (curve.down_at(x), right.down),
+    ):
+        np.testing.assert_allclose(given, known, 2e-4)
+    # (From the 20th step to the 60th, by Simpson's rule.)
+    since = np.linspace(20.0, 60.0, 41) * step
+    weights = np.tile([2.0, 4.0], 21)[:41]
+    weights[[0, -1]] = 1.0
+    known = float(weights @ right_at(unit, since).down) * step / 3.0
+    down = curve.downtime(since[[0, -1]])
+    assert down[1] - down[0] == pytest.approx(known, rel=2e-4)

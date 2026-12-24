@@ -40,6 +40,10 @@ import numpy as np
 
 #: A unit's life: its CDF, quantiles and density (None: not known).
 Life = Tuple[Callable, Any, Optional[Callable]]
+#: When starts are late by: some times, the chance of a time between each and
+#: the next (or less that, for one below 0), and by how much of itself more
+#: likely the last there is than the middle (see ``_Nested.parts``).
+Law = Tuple[np.ndarray, np.ndarray, np.ndarray]
 
 #: The least steps an age has on a grid of a unit's own curve.
 _STEPS = 64
@@ -48,21 +52,31 @@ _STEPS = 64
 #: of the largest values it is made of, whose last digits it is then.
 _CLOSE = 1e-5
 _LAST_DIGITS = 1e-14
+#: And how close the rate at which they change is to theirs, as a part of it:
+#: a count that hardly rises is close long before its rate is.
+_RATE = 1e-4
 #: The last digits of the chance that a unit has failed, as a part of it: what
 #: is worked out from it is known to no better, however small.
 _LAST_FAILED = 2.0**-50
 #: How much sooner than the least step of its curve what is worked out of a
 #: unit is told apart from none.
 _SOONEST = 1024
+#: The least part of that they start at: the few of a life that starts as a
+#: small power of the time to have failed sooner count for nothing, and a
+#: cubic's terms go as one over the cube of its width, which would have no
+#: bound.
+_FAR_SOONER = 2.0**-256
 #: Where what bends from each of many starts bends, summed over them: how far
 #: from where it does from their mean, in their standard deviations.
 _AROUND = np.array([-2.0, 0.0, 2.0])
 #: Two times are as one if this part of a function's end apart, or less: its
-#: integral has no digits left for its mean between them.
-_AS_ONE = 1e-7
+#: integral has no digits left for its mean between them. And any between two
+#: this part of it apart, or less, is as likely: nor has the integral of that
+#: for how it changes, which is then nothing beside it.
+_AS_ONE, _AS_LIKELY = 1e-7, 1e-4
 #: Starts that are as one some time after them are not sooner: they are told
 #: apart anew for the times up to one so many times shorter, and again.
-_SOONER = 1024.0
+_SOONER = 32.0
 #: The chance of a start so soon after the first that what follows from the
 #: ones put in at 0, or as a down time then is over, is not told from none.
 _FIRST = 1e-12
@@ -177,6 +191,12 @@ class Tables:
             ends,
         )
 
+    @functools.cached_property
+    def begins(self) -> float:
+        """The time up to which there is none of the first."""
+        some = np.flatnonzero(np.any(self._cubic != 0.0, axis=0))
+        return float(self._left[some[0]]) if some.size else 0.0
+
     def read(self, k: Any, y: np.ndarray, times: int) -> np.ndarray:
         """The ``k``-th at each time ``y``, integrated so many ``times`` from
         0 (0 or 1; -1: the rate at which it changes)."""
@@ -216,32 +236,34 @@ class Tables:
         return (self.last, none) if times == 0 else (self.total, self.last)
 
 
-def _with_its_rate(value: Any) -> Any:
-    """``value`` (scipy's ``PPoly``) and the rate at which it changes, as one
-    of two columns: a time's piece is then looked for once."""
+def _with_its_rates(value: Any, many: int = 1) -> Any:
+    """``value`` (scipy's ``PPoly``), the rate at which it changes, and so on
+    (``many`` times), as one with a column for each: a time's piece is then
+    looked for once."""
     from scipy.interpolate import PPoly
 
-    rate = np.append(np.zeros((1, value.c.shape[1])), value.derivative().c, 0)
-    return PPoly(np.stack([value.c, rate], axis=2), value.x)
+    rates = [value.derivative(n).c for n in range(many + 1)]
+    rates = [np.pad(c, ((n, 0), (0, 0))) for n, c in enumerate(rates)]
+    return PPoly(np.stack(rates, axis=2), value.x)
 
 
 class Late:
     """What follows from starts that are late by a time that varies, as
-    ``table``, one function, has it from each. Of each of ``laws``, one after
-    another, the starts are late by a time between each of some times and the
-    next, any there as likely, with a chance for each two (or less those, for
-    chances below 0): ``(late, chances)``, some of them together.
+    ``table``, one function, has it from each. Each of ``laws``, one after
+    another, says how late the starts are: some ``Law`` together.
 
-    Their sum is the mean of the function over the starts between each two
-    times, which its integral gives (but for two all but as one: beside the
-    time since the first start, for which each law is kept at some levels,
-    each for times ``_SOONER`` times shorter than the one before)."""
+    How likely a start is goes on evenly from each of a law's times to the
+    next, so the sum is of the function integrated twice, as it changes how
+    fast it does, and once, as it jumps (but between two times all but as one,
+    beside the time since anything can follow from the first start: for that
+    each law is kept at some levels, each for times ``_SOONER`` times shorter
+    than the one before)."""
 
     def __init__(self, table: Tables, laws: list):
         self.table = table
         value = table.alone()
-        self._of = _with_its_rate(value)
-        self._integral = _with_its_rate(value.antiderivative())
+        self._of = _with_its_rates(value)
+        self._integral = _with_its_rates(value.antiderivative(2), 2)
         each = [self._weighed(law) for law in laws]
         levels = [self._levels(law) for law in laws]
         #: Where each last changes, where it may jump (as the first starts),
@@ -250,22 +272,24 @@ class Late:
         self.jumps, self.bends = (
             self._even([one[k] for one in each]) for k in (1, 2)
         )
-        #: When the first of each starts, its levels, and which its first is.
-        self._start = np.array([min(at[0] for at, _ in law) for law in laws])
+        #: When anything can first follow by each, its levels, and which its
+        #: first is.
+        self._start = np.array([min(one[0][0] for one in law) for law in laws])
+        self._start += table.begins
         self._count = np.array([len(one) for one in levels])
         self._level = np.cumsum(self._count) - self._count
-        self._edges, self._density, self._once, self._chance = (
+        self._edges, self._steps, self._bends, self._once, self._chance = (
             self._even([kept[k] for one in levels for kept in one])
-            for k in range(4)
+            for k in range(5)
         )
 
-    def _weighed(self, law: List[Tuple[np.ndarray, np.ndarray]]) -> tuple:
+    def _weighed(self, law: List[Law]) -> tuple:
         """When what follows by one of the laws last changes, where it may
         jump, and that and where it bends most."""
         table = self.table
-        end = table.end[0] + max(late[-1] for late, _ in law)
+        end = table.end[0] + max(late[-1] for late, _, _ in law)
         starts, around = [[end]], []
-        for late, chances in law:
+        for late, chances, _ in law:
             width = np.diff(late)
             middle = 0.5 * (late[:-1] + late[1:])
             total = float(chances.sum())
@@ -285,51 +309,58 @@ class Late:
         bends = np.clip(np.concatenate([jumps, *around]), 0.0, end)
         return end, jumps, bends
 
-    def _levels(self, law: List[Tuple[np.ndarray, np.ndarray]]) -> list:
+    def _levels(self, law: List[Law]) -> list:
         """What is kept of one of the laws for any time (see ``_kept``), and
-        for those ever sooner after its first start, until none that start by
-        then are as one."""
-        first = min(late[0] for late, _ in law)
+        for those ever sooner after anything can follow from its first start,
+        until none that do by then are as one, or as likely."""
+        first = min(late[0] for late, _, _ in law)
         until = self.table.end[0]
-        levels = [self._kept(law, _AS_ONE * until)]
+        levels = [self._kept(law, until)]
         # (Those at one time are, however soon; and no two are told apart by
         # less than the last digits of the times themselves.)
-        while _AS_ONE * until > np.spacing(first) and any(
-            np.any((width > 0.0) & (width <= _AS_ONE * until))
-            for width in (np.diff(late) for late, _ in law)
+        least = np.spacing(first + self.table.begins)
+        while _AS_ONE * until > least and any(
+            np.any((width > 0.0) & (width <= _AS_LIKELY * until))
+            for width in (np.diff(late) for late, _, _ in law)
         ):
             until /= _SOONER
-            begun = [np.count_nonzero(late < first + until) for late, _ in law]
+            begun = [np.count_nonzero(one[0] < first + until) for one in law]
             law = [
-                (late[: n + 1], chances[:n])
-                for n, (late, chances) in zip(begun, law)
+                (late[: n + 1], chances[:n], tilts[:n])
+                for n, (late, chances, tilts) in zip(begun, law)
                 if n
             ]
-            levels.append(self._kept(law, _AS_ONE * until))
+            levels.append(self._kept(law, until))
         return levels
 
     @staticmethod
-    def _kept(law: List[Tuple[np.ndarray, np.ndarray]], as_one: float):
-        """Of the starts of one of the laws: when their density changes, and
-        by how much, and, of those as one (``as_one`` apart or less), when
-        they are and their chance."""
-        edges, density, once, chance = [], [], [], []
-        for late, chances in law:
+    def _kept(law: List[Law], until: float) -> tuple:
+        """Of the starts of one of the laws, for times up to ``until``: when
+        their density jumps or bends, by how much it does, and how much faster
+        it goes on, and, of those as one, when they are and their chance."""
+        as_one, kept = _AS_ONE * until, []
+        for late, chances, tilts in law:
             width = np.diff(late)
             middle = 0.5 * (late[:-1] + late[1:])
             wide = width > as_one
-            each = np.zeros(len(width) + 2)
-            each[1:-1][wide] = chances[wide] / width[wide]
-            changes = np.diff(each)
-            edges.append(late[changes != 0.0])
-            density.append(changes[changes != 0.0])
+            density, tilt = np.zeros((2, len(width) + 2))
+            density[1:-1][wide] = chances[wide] / width[wide]
+            some = width > _AS_LIKELY * until
+            tilt[1:-1][some] = tilts[some] * density[1:-1][some]
+            jumps = np.diff(density) - (tilt[1:] + tilt[:-1])
+            tilt[1:-1][some] *= 2.0 / width[some]
+            bends = np.diff(tilt)
+            changes = (jumps != 0.0) | (bends != 0.0)
             # (Of the others, those that are as one together are taken so.)
             narrow = ~wide & (chances != 0.0)
             middle, share = middle[narrow], chances[narrow]
             _, one = np.unique(np.floor(middle / as_one), return_inverse=True)
-            chance.append(np.bincount(one, share))
-            once.append(np.bincount(one, share * middle) / chance[-1])
-        return tuple(map(np.concatenate, (edges, density, once, chance)))
+            chance = np.bincount(one, share)
+            once = np.bincount(one, share * middle) / chance
+            kept.append(
+                (late[changes], jumps[changes], bends[changes], once, chance)
+            )
+        return tuple(map(np.concatenate, zip(*kept)))
 
     @staticmethod
     def _even(rows: List[np.ndarray]) -> np.ndarray:
@@ -350,12 +381,13 @@ class Late:
         for start in range(0, len(y), _AT_ONCE):
             at = slice(start, start + _AT_ONCE)
             row = level[at]
-            for late, weights, of in (
-                (self._edges, self._density, self._integral),
-                (self._once, self._chance, self._of),
-            ):
-                since, weight = y[at, None] - late[row], weights[row]
-                value, rate = weight * np.moveaxis(of(since), 2, 0)
+            since = y[at, None] - self._edges[row]
+            twice, once, of = np.moveaxis(self._integral(since), 2, 0)
+            jumps, bends = self._steps[row], self._bends[row]
+            sums = [(jumps * once, jumps * of), (bends * twice, bends * once)]
+            since, chance = y[at, None] - self._once[row], self._chance[row]
+            sums.append(tuple(chance * np.moveaxis(self._of(since), 2, 0)))
+            for value, rate in sums:
                 out[0, at] += value.sum(axis=1)
                 out[1, at] += rate.sum(axis=1)
                 out[2, at] += np.abs(value).sum(axis=1)
@@ -365,8 +397,8 @@ class Late:
         """It, read: on cells from each time it may jump at to the next, ever
         smaller towards them, and then halved until the cubic by a cell's ends
         (their values and slopes) is what it is halfway, to this part of it
-        (``within``), and rises as fast there, or it is as short as ``least``
-        (of each)."""
+        (``within``), and rises as fast there, and all along it to ``_RATE``
+        of how fast it does, or it is as short as ``least`` (of each)."""
         end = self.end
         # The cells' ends, by the gap (of ``k``, from ``low`` to ``high``)
         # they are in: read a hair within it.
@@ -415,6 +447,13 @@ class Late:
                 np.abs(read - v), 0.125 * width * np.abs(slope - s)
             )
             more = off > close
+            # (A cubic so far off halfway rises by up to three times that over
+            # its cell too fast or too slowly elsewhere, and its halves by an
+            # eighth of it.)
+            fast = np.max(np.abs([s0, s, s1]), axis=0)
+            even = 8.0 / 3.0 * _RATE * width * fast
+            even += _LAST_DIGITS * (size + self.table.size[0])
+            more |= np.abs(read - v) > even
             # (Nor may what a half's slopes are held to, where it turns.)
             half = 0.5 * width
             for v_0, s_0, v_1, s_1 in ((v0, s0, v, s), (v, s, v1, s1)):
@@ -485,7 +524,7 @@ def sampled(
         if (again or start == edges[0]) and first < least:
             count = int(np.ceil(2.0 * np.log2(least / first)))
             sooner = least * 0.5 ** (0.5 * np.arange(1, count + 1))
-            times = np.append(times, start + sooner)
+            times = np.append(times, start + sooner[sooner < width])
         times = np.unique(times)
         values = function(np.minimum(times, before))
         cut = wide(times)
@@ -634,7 +673,7 @@ def resolved(chain: Any, step: float) -> int:
     spread the times of those after them so far that a grid of ``step``
     follows what starts then (see ``_RESOLVED``): all it has, if none do."""
     for n in range(1, chain.count + 1):
-        exact, late, chances = chain.maintained(n).begins.parts()
+        exact, late, chances, _ = chain.maintained(n).begins.parts()
         by = np.append(0.0, np.cumsum(chances))
         within = np.max(np.interp(late + _RESOLVED * step, late, by) - by)
         if max(exact / _CLOSE, _RESOLVED * within) <= 1.0:
@@ -736,13 +775,16 @@ def own(
     while finest.early is not None:
         finest = finest.early
     # (What has failed is known within a step too, however soon: the tables
-    # begin where next to none has, or as many have by half the time as half,
-    # or a time is no longer told from ``begin``.)
+    # begin where next to none has, or as many have by half the time as half
+    # and next to none of their repairs is over, or a time is no longer told
+    # from ``begin``, or from 0.)
     soonest = least = float(finest.times[1]) / _SOONEST
-    while soonest > 1e-13 * begin:
+    while soonest > max(1e-13 * begin, _FAR_SOONER * least):
         none, by_half, by = failed(soonest * np.array([0.0, 0.5, 1.0]))
-        evenly = abs(2.0 * (by_half - none) - (by - none))
-        if by - none <= _EARLY_CHANCE or evenly <= _CLOSE * (by - none):
+        uneven = abs(2.0 * (by_half - none) - (by - none))
+        lasting, left = np.asarray(sf(np.array([0.0, soonest])), dtype=float)
+        uneven += (lasting - left) * (by - none)
+        if by - none <= _EARLY_CHANCE or uneven <= _CLOSE * (by - none):
             break
         soonest /= _SOONEST
 
@@ -857,11 +899,11 @@ def summed(
         known, laws = [], []
         soonest = np.inf
         for times, sign in sums:
-            atom, late, chances = times.parts()
+            atom, late, chances, tilts = times.parts()
             if atom:
                 known.append((times.least, sign * atom))
             if len(chances):
-                laws.append((times.least + late, sign * chances))
+                laws.append((times.least + late, sign * chances, tilts))
                 # (Later on there is more, beside which it is not.)
                 width = np.diff(late)
                 after = float(np.median(width))
@@ -873,7 +915,7 @@ def summed(
             # (What one sum leaves of another is a function of its own,
             # so that a small one keeps its digits.)
             for least, atom in known:
-                laws.append((np.full(2, least), np.array([atom])))
+                laws.append((np.full(2, least), np.array([atom]), np.zeros(1)))
             known = []
         for least, atom in known:
             each = exact.setdefault(id(table), (table, []))[1]

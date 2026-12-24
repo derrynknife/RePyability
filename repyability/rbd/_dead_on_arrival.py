@@ -113,7 +113,7 @@ class UntilLive:
 
         def waiting(y: np.ndarray) -> np.ndarray:
             y = np.asarray(y, dtype=float)
-            down = curve.down_at(np.minimum(y, length).ravel())
+            down = curve.down_at(np.minimum(y.ravel(), length))
             return np.where(y <= length, down.reshape(y.shape), 0.0)
 
         return waiting
