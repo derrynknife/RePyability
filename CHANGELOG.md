@@ -457,6 +457,16 @@ release between minors that only adds (0.19.1).
   the simulation takes any lives, in Python. The new guide page
   [Components that need others](https://derrynknife.github.io/RePyability/guide/dependencies/)
   says when to take it and when to draw the supply.
+- **`Cascade`: components that wear faster while another is down** (one pump
+  left with the whole flow, a drive without its fan), given to a
+  `RepairableRBD` among its `dependencies`. While the trigger is out, the
+  lives of the components named run `factor` times as fast, and what is used
+  stays used; several multiply, `k=` counts triggers that share a load, and
+  the trigger need not be drawn. Exact for exponential lives and exponential
+  or instant repairs, with or without limited repair crews; the first failure
+  is numerical for any lives, and so gives the reliability of units that
+  share a load and are not repaired; the simulation takes any lives, in
+  Python. The factors are levers.
 - **Components that wear before they fail, in a fault tree (UC-164,
   UC-166).** A `FaultTree` takes a component that can be at several levels, a
   pump that gives all of its flow, 60% of it or none, and a new gate,
