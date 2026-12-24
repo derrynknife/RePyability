@@ -1505,7 +1505,12 @@ waits for the first one's delay and repair, and then for its own.
   equal exponential stages, one after another), is exact in everything the
   chain gives, the first failure too. The more stages, the nearer to a fixed
   time: a Gamma of shape `k` and rate `k / mean`. Any other delay, a fixed
-  time included, is simulated.
+  time included, is simulated; but where the crews have only a
+  [standby](#standby-groups) pair to work on, a delay before every repair, of
+  any kind, is a part of the repair, and the pair's values are numerical as
+  they are without it. (With `"per": "call"` that holds with a crew for each
+  unit; one crew goes on to a repair that waited with no delay, and is
+  simulated.)
 
 ```python
 pumps(crew_delay={"time": a_day, "per": "call"}).mean_unavailability()     # -> 0.001841
@@ -1699,16 +1704,19 @@ the pair is up 0.9910.)
   cannot). The pair above, with a sure switch, is then up 0.99434 of its
   first 2,500 h and has failed 0.1261 times by then (100,000 runs: 0.99441,
   +1.1 standard errors, and 0.1263, +0.2).
-  A warm pair is followed over time with one repair at a time and a sure
-  switch: from one unit's run to the next, by how long it lasts (within 0.1%
+  A warm pair is followed over time with a sure switch. With one repair at a
+  time it is from one unit's run to the next, by how long it lasts (within 0.1%
   too, or it warns). Its spare ageing at half the rate, the pair above is up
   0.96242 of its first 2,500 h and has failed 0.5222 times by then (60,000
-  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life that
+  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). With a crew each it
+  is followed by how long a repair has left as well: the same pair is then up
+  0.97351 and has failed 0.5217 times (400,000 runs: 0.97356, +0.8 standard
+  errors, and 0.5222, +0.4). A life that
   cannot end before some time (a `gamma`) usually warns: the pair's first
   failures then come all at once. A life or a repair of a fixed length is not
   taken over time.
-  More units, and over time a warm pair with both units repaired at once or
-  a switch that can fail, are simulated, for now.
+  More units, and over time a warm pair with a switch that can fail, are
+  simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 

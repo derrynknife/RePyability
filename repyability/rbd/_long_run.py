@@ -28,6 +28,7 @@ from repyability.non_repairable import NonRepairable
 from repyability.rbd import (
     _ccf_groups,
     _crews,
+    _repair_delay,
     _requirements,
     _shutdowns,
     _standby_chain,
@@ -1317,6 +1318,19 @@ def _long_run_probabilities(
     return probabilities, weights
 
 
+def _group_repair(rbd, node):
+    """How long a unit of a standby group is down once a crew takes it: its
+    repair, and the crews' delay before it where that is a part of each."""
+    repair = rbd.components[node].time_to_replace
+    delay = _crews._delay_in_repair(rbd, node)
+    if delay is None:
+        return repair
+    # Kept with the diagram, as what is worked out for a model is with it.
+    return rbd._delayed_repairs.setdefault(
+        node, _repair_delay.time_down(delay, repair)
+    )
+
+
 def _standby_rates(rbd, node) -> Tuple[float, float]:
     """A standby group's units' failure and repair rates, for its exact
     long-run values; raise if their lives and repair times are not
@@ -1326,7 +1340,7 @@ def _standby_rates(rbd, node) -> Tuple[float, float]:
         # Its chain is its own, at the rates given (see _group_chain).
         return math.nan, math.nan
     life = _constant_rate(component.reliability)
-    repair = _constant_rate(component.time_to_replace)
+    repair = _constant_rate(_group_repair(rbd, node))
     delays = _crews._delays_crews(rbd, node)
     if life is None or repair is None or delays:
         raise NotImplementedError(
@@ -1396,31 +1410,23 @@ def _standby_cycle_blocker(
             "ask for one of the limited repair crews"
         )
     warm = reason is None and arrangement.dormancy_factor != 0.0
-    if (
-        warm
-        and over_time
-        and (
-            _standby_crews(rbd) != 1
-            or arrangement.switching_probability != 1.0
-        )
-    ):
+    if warm and over_time and arrangement.switching_probability != 1.0:
         reason = (
             "its spare ages while it waits (a warm spare), which is followed "
-            "over time with one repair at a time (repair_crews=1) and a sure "
-            "switch"
+            "over time with a sure switch"
         )
     if reason is None and any(
         isinstance(m, ClockLife)
         or not callable(getattr(m, "df", None))
         or (warm and not callable(getattr(m, "qf", None)))
-        for m in (component.reliability, component.time_to_replace)
+        for m in (component.reliability, _group_repair(rbd, node))
     ):
         reason = "its life or repair is not a distribution of times"
     if reason is None and (over_time or warm or _standby_crews(rbd) == 1):
         # The long run of a cold pair both repaired at once needs none.
         if not has_density(component.reliability):
             reason = "its life is a fixed time (it has no density)"
-        elif over_time and not has_density(component.time_to_replace):
+        elif over_time and not has_density(_group_repair(rbd, node)):
             reason = "its repair takes a fixed time (it has no density)"
     if reason is None:
         return None
@@ -1429,8 +1435,7 @@ def _standby_cycle_blocker(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "values over time come from a Markov chain of its units, "
             "which needs their lives and repair times exponential, or (a "
-            "standby pair, one needed: cold, or warm with a sure switch and "
-            "one repair at a time) from "
+            "standby pair, one needed: cold, or warm with a sure switch) from "
             f"its cycle's renewal equation; {reason}: "
             "simulate it with availability() or cost()."
         )
@@ -1498,6 +1503,7 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
     except NotImplementedError:
         _require_standby_long_run(rbd, node)
         component = rbd.components[node]
+        repair = _group_repair(rbd, node)
         if never_fails(component.reliability) > 0.0:
             # Sooner or later a unit that never fails operates, for good.
             return _standby_chain.StandbyLongRun(1.0, 0.0, 0.0, 0.0)
@@ -1505,20 +1511,20 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
             if _standby_crews(rbd) != 1:
                 return _standby_warm_both.long_run(
                     component.reliability,
-                    component.time_to_replace,
+                    repair,
                     rbd._standby[node].dormancy_factor,
                     rbd._standby[node].switching_probability,
                 )
             return _standby_warm.long_run(
                 component.reliability,
-                component.time_to_replace,
+                repair,
                 rbd._standby[node].dormancy_factor,
                 rbd._standby[node].switching_probability,
             )
         pair = _standby_cycle if _standby_crews(rbd) == 1 else _standby_both
         return pair.long_run(
             component.reliability,
-            component.time_to_replace,
+            repair,
             rbd._standby[node].switching_probability,
         )
     arrangement = rbd._standby[node]

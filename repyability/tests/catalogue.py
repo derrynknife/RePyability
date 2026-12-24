@@ -1994,6 +1994,22 @@ def repairable_kinds():
                 repair_crews=1,
                 downtime_cost_rate=5.0,
             ),
+            "cold standby pair, Weibull, one crew that takes time to come": (
+                RepairableRBD(
+                    [("s", "a"), ("a", "t")],
+                    {
+                        "a": {
+                            "reliability": W([1000.0, 2.5]),
+                            "repairability": W([300.0, 1.5]),
+                            "standby": {"units": 2, "k": 1},
+                            "repair_cost": 3.0,
+                        }
+                    },
+                    repair_crews=1,
+                    crew_delay=24.0,
+                    downtime_cost_rate=5.0,
+                )
+            ),
             "warm standby pair, Weibull, one crew": RepairableRBD(
                 [("s", "a"), ("a", "t")],
                 {
@@ -2027,6 +2043,22 @@ def repairable_kinds():
                     }
                 },
                 repair_crews=1,
+                downtime_cost_rate=5.0,
+            ),
+            "warm standby pair, Weibull, a crew each": RepairableRBD(
+                [("s", "a"), ("a", "t")],
+                {
+                    "a": {
+                        "reliability": W([1000.0, 2.5]),
+                        "repairability": W([300.0, 1.5]),
+                        "standby": {
+                            "units": 2,
+                            "k": 1,
+                            "dormancy_factor": 0.5,
+                        },
+                        "repair_cost": 3.0,
+                    }
+                },
                 downtime_cost_rate=5.0,
             ),
             "warm standby pair, Weibull, failing switch, a crew each": (
