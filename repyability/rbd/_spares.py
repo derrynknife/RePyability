@@ -1,6 +1,10 @@
 """How many spares a component uses (#95): its replacements, counted over a
 horizon from new, and in a replenishment lead time in the long run.
 
+From new, those of a component whose repairs and planned replacements take no
+time are its part's failures and replacements in a window, which
+``maintenance._window_cost`` counts (``used_by``). The others are counted here.
+
 A component is replaced at each failure and each preventive replacement:
 at the end of each up time ``U``, the smaller of its life ``L`` and its
 replacement age ``T`` (``inf`` for none). It is then down for ``X``: a
@@ -165,6 +169,7 @@ from typing import (
     NamedTuple,
     Optional,
     Tuple,
+    Union,
 )
 
 import numpy as np
@@ -222,25 +227,28 @@ Cdf = Callable[[np.ndarray], np.ndarray]
 class Replacements(NamedTuple):
     """What a component's replacements follow: the CDFs of its life, its
     repair time and its maintenance time (None for maintenance in no time),
-    its replacement age (``inf`` for none), and the mean length of its
-    cycle, ``E[V]`` (for the counts in the long run)."""
+    its replacement age (``inf`` for none), the mean length of its cycle,
+    ``E[V]`` (for the counts in the long run), and the ``component``
+    itself."""
 
     life: Cdf
     repair: Cdf
     maintenance: Optional[Cdf]
     age: float
     mean_cycle: float
+    component: Any
 
 
 class Block(NamedTuple):
     """What a component under block replacement replaces on: the CDFs of
     its life, its repair time and its block replacement's duration (None
-    for one in no time), and its block interval."""
+    for one in no time), its block interval, and the ``component`` itself."""
 
     life: Cdf
     repair: Cdf
     maintenance: Optional[Cdf]
     interval: float
+    component: Any
 
 
 class Tested(NamedTuple):
@@ -1095,9 +1103,9 @@ def _assembled(
     return np.array(out)
 
 
-def carries_over(model: Block) -> bool:
-    """Whether a block-replaced unit's repairs or block replacements take
-    time, so that an interval need not start with a new unit."""
+def takes_time(model: Union[Replacements, Block]) -> bool:
+    """Whether a unit's repairs or planned replacements take time (under
+    block replacement, an interval then need not start with a new unit)."""
     zero = np.zeros(1)
     if float(np.ravel(model.repair(zero))[0]) < 1.0:
         return True
@@ -1759,7 +1767,7 @@ def rate(model) -> float:
         tests = float(_shares(cycles) @ (cycles @ np.arange(cycles.shape[1])))
         return 1.0 / (model.interval * tests)
     if isinstance(model, Block):
-        if carries_over(model):
+        if takes_time(model):
             return _palm_rate(model)
         counts = count(model, model.interval, "new")
         failures = float(np.arange(len(counts)) @ counts)
@@ -1793,7 +1801,8 @@ def count(model, end: float, kind: str) -> np.ndarray:
     ...``, from grids refined until they agree to ``TOLERANCE`` (a
     ``Block`` in a lead time with repairs or block replacements that take
     time, see ``_palm_tails``; a ``Tested`` exactly, with no grid, and so a
-    ``Chain``).
+    ``Chain``; and from new, with none that takes time, as a part's in a
+    window).
 
     Raises
     ------
@@ -1815,7 +1824,19 @@ def count(model, end: float, kind: str) -> np.ndarray:
         )
         return -np.diff(np.concatenate(([1.0], tails, [0.0])))
 
-    if isinstance(model, Block) and kind != "new" and carries_over(model):
+    if kind == "new" and not takes_time(model):
+        from repyability.maintenance._window_cost import used_by
+
+        age = isinstance(model, Replacements)
+        if age and end > MAX_COUNT * model.mean_cycle:
+            raise NotImplementedError(_TOO_MANY)
+        constant = _constant_rates([model])
+        if constant is not None:
+            return _poisson(constant[0] * end)
+        every = model.age if age else model.interval
+        return used_by(model.component, every, age, end)
+
+    if isinstance(model, Block) and kind != "new" and takes_time(model):
         tails = _palm_tails(model, end, kind)
         tails = np.minimum.accumulate(np.clip(tails, 0.0, 1.0))
         return -np.diff(np.concatenate(([1.0], tails, [0.0])))
@@ -2141,6 +2162,7 @@ def _replacements(rbd, node, long_run: bool = False):
             _cdf(component.time_to_replace),
             None if duration is None else _cdf(duration),
             float(schedule.interval),
+            component,
         )
     if schedule is not None and schedule.policy == "condition":
         raise NotImplementedError(
@@ -2187,6 +2209,7 @@ def _replacements(rbd, node, long_run: bool = False):
         None if maintenance is None else _cdf(maintenance),
         age,
         mean_cycle,
+        component,
     )
 
 
@@ -2381,6 +2404,8 @@ def _constant_rates(models: Iterable) -> Optional[List[float]]:
         if float(np.ravel(model.repair(np.zeros(1)))[0]) < 1.0:
             return None
         mean = model.mean_cycle
+        if not math.isfinite(mean):
+            return None
         ages = mean * np.array([0.0, 0.01, 0.1, 0.5, 1.0, 2.0, 5.0])
         life = np.ravel(model.life(ages))
         if np.max(np.abs(life - (1.0 - np.exp(-ages / mean)))) > 1e-12:

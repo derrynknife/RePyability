@@ -356,7 +356,7 @@ def test_renewals_in_no_time_through_a_typical_replacement(kind):
     model = _spares._replacements(
         single(block(W([100.0, 2.0]), 60.0)), "c", True
     )
-    assert not _spares.carries_over(model)
+    assert not _spares.takes_time(model)
     tails = np.minimum.accumulate(
         np.clip(_spares._palm_tails(model, 45.0, kind), 0.0, 1.0)
     )

@@ -5125,7 +5125,7 @@ class SparesDemand(_ResultMapping):
     fleet : int
         How many systems use them, each from new.
     method : str
-        ``"exact"``, worked out to about 1e-6, or ``"simulate"``, the
+        ``"exact"``, worked out to about 1e-6 or better, or ``"simulate"``, the
         fractions of simulations.
     members : tuple or None
         The components whose spares a part pools (see ``spares_demand``'s

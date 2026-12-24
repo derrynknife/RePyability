@@ -2051,7 +2051,8 @@ class RepairableRBD(RBD):
         the probability of ``n`` or more by the horizon is that of their
         sum falling before it (a replacement at the horizon itself falls
         after it, as in the simulation). ``method="exact"`` works that out
-        on a grid, to about 1e-6, for components with corrective repair
+        on a grid, to about 1e-6 (each probability to about 1e-4 of itself
+        where nothing takes time), for components with corrective repair
         alone or under age replacement. Under block replacement, a unit's
         next replacement is at its failure or at the next block time,
         whichever comes first (a unit down then skips it), counted block

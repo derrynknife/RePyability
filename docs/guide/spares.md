@@ -969,10 +969,13 @@ then repaired or maintained, and starts again as new: its replacements are
 a renewal process. Its `n`-th replacement comes after `n − 1` whole cycles
 (an up time, the smaller of its life and its replacement age, then a repair
 or maintenance time) and one more up time, so the probability of `n` or more
-by the horizon is that of their sum falling within it. `spares_demand`
-works that out on a grid, refined until the probabilities agree to about
-`1e-6`. The atoms (a replacement age, work in no time) are kept exact, and
-the count is over `[0, horizon)`, as the simulation counts: a replacement at
+by the horizon is that of their sum falling within it. Where its repairs
+and replacements take no time, they are the replacements of a [single
+part](maintenance.md) in a window, and `spares_demand` counts them as that
+does, each probability to about 0.01% of itself (in closed form at a
+constant failure rate). Otherwise it works them out on a grid, refined until
+the probabilities agree to about `1e-6`. The atoms (a replacement age, work
+in no time) are kept exact, and the count is over `[0, horizon)`, as the simulation counts: a replacement at
 the horizon itself falls after it, so that horizons one after another add
 up.
 
