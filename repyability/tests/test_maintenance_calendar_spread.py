@@ -112,7 +112,9 @@ def test_the_uc8_figures_for_the_best_policy(best):
     # UC-8's answer by hand (20,000 simulations of the policy "at a shut if
     # at least 138 days old"): the means and the 10th, 50th and 90th
     # percentiles over each window.
-    assert best.schedule()[0][1:3] == ("shut", 138.0)
+    # (To the day: 137.8967 by value iteration on grids of 1 and 0.5 days.)
+    _, kind, age, _ = best.schedule()[0]
+    assert kind == "shut" and age == pytest.approx(137.8967, abs=2e-3)
     by_hand = {
         82.0: (133, [100, 100, 100]),
         447.0: (487, [300, 300, 900]),

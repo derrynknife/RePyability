@@ -2149,7 +2149,7 @@ def stops_by_use(rng):
         if share and low % 256 == 0:
             # (Just past a whole number of gaps, no part put in at a stop is
             # old enough at one that the ages just short of it replace.)
-            low, share = low + 1, 0.0
+            low, share = low + 1, share - 1.0
         return float((1 - share) * of(low) + share * of(low + 1))
 
     at = from_age()

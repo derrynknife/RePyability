@@ -66,7 +66,7 @@ MOST_TERMS = 4_000_000
 #: And about how many of them are worked out at once.
 AT_ONCE = 1_000_000
 #: Two ages this share of a mean life (or of themselves) apart are one.
-SAME = 1.001e-3
+SAME = 1e-5
 #: The most rules tried in turn for the best.
 MOST_RULES = 50
 #: Ages a mean life, and past it a doubling or so of the age, at which the

@@ -251,4 +251,6 @@ def test_dp_on_a_long_cycle_differences_a_long_horizon():
     )
     assert abs(policy.cost_rate - sampled.cost_rate) < 4 * sampled.cost_rate_se
     times = np.array([10.0, 200.0, 450.0])
-    assert np.array_equal(policy._threshold(times), sampled._threshold(times))
+    np.testing.assert_allclose(
+        policy._threshold(times), sampled._threshold(times), rtol=1e-9
+    )
