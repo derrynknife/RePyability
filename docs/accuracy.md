@@ -36,15 +36,18 @@ that comes from drawing uncertain models (from the methods whose names end in
 `_uncertainty`) is an estimate in the same way: what each draw gives is worked
 out to 0.1%, and the number of draws says how sure the ends of the range are.
 
-Three things say what 0.1% is measured against:
+Four things say what 0.1% is measured against:
 
 - **The value itself, however small.** A probability of being down of
-  0.000002 is right to within 0.000000002. (One smaller than 1e-12, a
-  millionth of a millionth, is right to within 1e-15. A time or an amount of
-  money goes by the chance in it: one smaller than 1e-12 of the window, or of
-  the price, is right to within 1e-15 of that.) So a reliability of 0.999998
-  is held to the standard through its unreliability, which has a method of its
+  0.000002 is right to within 0.000000002. So a reliability of 0.999998 is
+  held to the standard through its unreliability, which has a method of its
   own.
+- **A floor, for what is next to nothing.** A probability or a number of
+  events smaller than 1e-12, a millionth of a millionth, is right to within
+  1e-15. A time or an amount of money goes by the chance in it: one smaller
+  than 1e-12 of the window, or of the price, is right to within 1e-15 of
+  that. A chance of being up is one less that of being down, so its floor is
+  higher: one smaller than 1e-9 is right to within 1e-12.
 - **The parts, for an amount that is a difference.** A net present value or
   a saving can be close to zero while the costs and incomes in it are large:
   it is right to within 0.1% of those. A slope is measured for a change in

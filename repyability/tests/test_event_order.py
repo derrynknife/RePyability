@@ -1295,6 +1295,40 @@ def test_what_comes_back_at_an_instant_is_back_in_any_unit(unit):
 
 
 @pytest.mark.parametrize("unit", UNITS)
+def test_a_value_at_a_date_is_the_one_at_it_in_any_unit(unit):
+    # A unit is taken down on its date to be replaced, in a time that may be
+    # as short as you like: at that instant it is not up, whichever side of
+    # it the time asked for rounds to, though a rounding later it may be. One
+    # tested then, and mended in no time, is not down, though it may fail as
+    # soon after.
+    hour = 1.0 / UNITS[unit]
+    every = 163.5 * hour
+    dates = every * np.arange(1, 8)
+    takes = surv.Exponential.from_params([2.0 / hour])
+    lasts = {"reliability": W([1e9 * hour, 8.0]), "repairability": "instant"}
+    block = {"policy": "block", "interval": every, "duration": takes}
+    given = {"replace_at": list(dates), "duration": takes}
+    by_age = {"interval": every, "duration": takes}
+    tested = {
+        "reliability": W([5e3 * hour, 0.5]),
+        "repairability": "instant",
+        "inspection": {"interval": every},
+    }
+    for part, asked, on in (
+        ({**lasts, "preventive": block}, "point_availability", dates),
+        ({**lasts, "preventive": given}, "point_availability", dates),
+        # (The next falls due as long after this one is over, whenever.)
+        ({**lasts, "preventive": by_age}, "point_availability", dates[:1]),
+        (tested, "point_unavailability", dates),
+    ):
+        values = getattr(arrange("in series", part), asked)
+        for side in (0.0, on, np.inf):
+            at = np.nextafter(on, side)
+            # (To the rounding of 1: read just after, it was some 1e-12.)
+            np.testing.assert_allclose(values(at), 0.0, atol=1e-14)
+
+
+@pytest.mark.parametrize("unit", UNITS)
 def test_replacements_due_together_share_a_set_up_in_any_unit(unit):
     # Two parts that all but never fail, replaced every 163.5 h and every
     # 109: by 681.25 h they are due at 4 and 6 times, 2 of them the same.

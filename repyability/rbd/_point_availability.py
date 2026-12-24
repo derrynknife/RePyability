@@ -158,7 +158,7 @@ from typing import (
 import numpy as np
 
 from repyability.utils.roots import last_within
-from repyability.utils.vectors import ROUNDED
+from repyability.utils.vectors import ROUNDED, just_after, just_before
 
 from ._kept_in_service import PutIn, Successors
 from ._model_utils import MODEL_ERRORS, never_fails
@@ -273,6 +273,11 @@ _KNOT_PROBABILITIES = np.concatenate(
 )
 
 
+#: By how much a survival function falls within a rounding of a time that
+#: many end at together, at least (see ``ending_together``): one that falls
+#: over as little as a hundredth of the time falls by less.
+_TOGETHER = 1e-12
+
 #: Each model's ``knots``, kept while the model lives: a search over ages
 #: asks for them at every age, and a Bayesian fit's take a second or more.
 _KNOTS: "weakref.WeakKeyDictionary[Any, np.ndarray]" = (
@@ -294,6 +299,18 @@ def knots(model) -> np.ndarray:
     except TypeError:  # not weakly referenced
         pass
     return found
+
+
+def ending_together(sf: Callable, splits) -> np.ndarray:
+    """Those of ``splits``, quantiles of the time that ``sf`` is the survival
+    function of, at which many units' times end at once: it is always as long
+    (a fixed time), or is with a chance of its own. At any other it only
+    falls fast, as just after 0, and a value there is not one to be read just
+    after it (see ``curve_jumps``)."""
+    splits = np.asarray(splits, dtype=float)
+    before, after = just_before(splits), just_after(splits)
+    falls = np.asarray(sf(before)) - np.asarray(sf(after))
+    return splits[falls > _TOGETHER]
 
 
 def _quantiles(model) -> np.ndarray:
@@ -4327,8 +4344,9 @@ class GridCurve:
     def _jumps(self) -> np.ndarray:
         """Those times, but for its early grids'."""
         parts = [np.empty(0)]
-        for _, begin, _, splits in self.dips:
-            parts.append(begin + np.append(0.0, splits))
+        for _, begin, sf, splits in self.dips:
+            together = ending_together(sf, splits)
+            parts.append(begin + np.append(0.0, together))
         parts += [part.may_jump(0.0, np.inf) for part in self.followed]
         return np.concatenate(parts)
 
@@ -4993,13 +5011,17 @@ class BlockCurve:
     def may_jump(self, start: float, stop: float) -> np.ndarray:
         """The times in ``[start, stop]`` at which it may jump (see
         ``curve_jumps``): where units replaced together are taken down, if
-        that takes time, and are likely to be back; where those put in at an
-        exact time may; and where what it was in at the start is likely to
-        end."""
+        that takes time, and where many of them are back at once; where those
+        put in at an exact time may; and where what it was in at the start
+        may end for many at once."""
+
+        def back(time) -> np.ndarray:
+            return ending_together(time.sf, knots(time.model))
+
         first = max(0, int(start // self.interval) - self.past)
         k = np.arange(first, stop // self.interval + 1.0)
         row = np.minimum(k, len(self.replaced) - 1).astype(int)
-        taken = knots(self.replace.model)
+        taken = back(self.replace)
         if self.replace.model is not None:
             taken = np.append(0.0, taken)
         after = [
@@ -5007,7 +5029,7 @@ class BlockCurve:
             *(own.may_jump(self.interval) for own in self.bends.own),
         ]
         chances = np.column_stack([self.replaced, self.weights])[row]
-        parts = [knots(one.time.model) - one.since for one in self.begun]
+        parts = [back(one.time) - one.since for one in self.begun]
         for times, chance in zip(after, chances.T):
             blocks = self.interval * k[chance > 0.0]
             parts.append(np.add.outer(blocks, times).ravel())

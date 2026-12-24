@@ -146,7 +146,6 @@ def compared(rng, rbd, t, down, counts, state=None):
         SAID + "point_availability",
         lambda: rbd.point_availability(t[one], state=state),
         1 - np.asarray(down)[one],
-        size=1.0,
     )
     events = functools.cache(lambda: rbd.expected_events(t, state=state))
     yield Answer(
