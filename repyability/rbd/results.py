@@ -7941,9 +7941,9 @@ class ProgrammeStock(_ResultMapping):
     spend : float
         Their price: the number of spares, where no prices were given.
     cheapest : bool
-        Whether every stock that costs less was tried or ruled out, so that
-        none meets the target on these programmes. False if the ``tries``
-        ran out first: a cheaper one may.
+        Whether every stock that costs less was tried, or ruled out by one
+        that holds as many of each part and misses the target. False if the
+        ``tries`` ran out first: a cheaper one may meet it.
     target : dict
         What was asked for: ``{"flown": 0.95}``, say.
     share : float
@@ -7954,8 +7954,7 @@ class ProgrammeStock(_ResultMapping):
     result : ProgrammeResult
         The programme with the stock.
     at_hand : ProgrammeResult
-        The programme with every part always at hand: what no stock can
-        better.
+        The programme with every part always at hand, to compare with.
     tried : list of dict
         The stocks played with every part's number set, in turn, each with
         its ``"stock"``, ``"spend"`` and ``"share"``.

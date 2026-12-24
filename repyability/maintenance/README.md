@@ -7071,15 +7071,15 @@ coarsest grid's refusal.
   the target: the share of the missions flown, or completed, or of the time
   the fleet is to be fit.
 - **What they want back:** how many of each part to hold for the least
-  money, what that gives, and what no stock can better.
-- **How it is solved** (simulated, every stock on the same draws): with
-  every part at hand, is the target within reach? What is the fewest of
-  each part with the others at hand? No stock that meets the target has
-  fewer. From there the spare that the fleet waits for most for its price
-  is added, until the target is met. Then every stock that costs less, and
-  has no more of everything than one that has failed, is tried, nearest
-  first: with none left, the stock is the cheapest on these draws, and the
-  result says so.
+  money, what that gives, and what every part at hand would.
+- **How it is solved** (simulated, every stock on the same draws): do no
+  spares at all meet the target? With every part at hand, is it within
+  reach? What is the fewest of each part with the others at hand? No stock
+  that meets the target has fewer. From there the spare that the fleet waits
+  for most for its price is added, until the target is met. Then every stock
+  that costs less, and has no more of everything than one that has failed,
+  is tried, nearest first: with none left, the stock is the cheapest on
+  these draws, and the result says so.
 - **Today** (by hand): one aircraft that flies an hour every hour it can,
   its one part failing once in 100 hours and 300 hours to come. In the long
   run it is `RepairableRBD.spares_stock`'s shelf, a loss system of offered
@@ -7091,7 +7091,8 @@ coarsest grid's refusal.
 - **Checks:** that shelf in the simulation; one aircraft and a lead time of
   12 missions, followed over which of the last 12 failed; three parts with
   every stock up to 5 of each tried, at several prices and targets; the
-  search on made-up shares of up to four parts, against every stock.
+  search on made-up shares of up to four parts, against every stock; and a
+  part that fails in every flight, by hand.
 - **Learned / open questions:**
   - *The stock of each part is not found on its own.* With an engine at ten
     times the price of a pump, the cheapest stock can be more pumps and no
@@ -7101,6 +7102,14 @@ coarsest grid's refusal.
     more or fewer.
   - *Each stock is a simulation*, so a long programme with many parts takes
     a while.
+  - *One more spare can do harm*, though the search takes it to do none. A
+    part that fails in every flight, 10 hours to fit and one to come, leaves
+    an aircraft with flights due at 0 and 12 fit for 13 of 24 hours with no
+    spares, and for 4 with any: it then flies twice. And a spare may go to
+    an aircraft that stays down for another part, where the next could have
+    flown with it. Against the exact shares of small programmes, 7 targets
+    in 661 for the time fit are missed so, and none for the missions flown
+    (382) or completed (167).
 
 ### UC-160: "The duty pump has a standby, and we repair whichever is down. How much of the time is there no flow?"
 

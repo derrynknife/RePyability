@@ -72,7 +72,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _campaign_runs, _mission_runs
+from repyability.rbd import _mission_runs
 from repyability.rbd._sampling import RowSampler, replayed_sampler
 from repyability.rbd._streams import (
     DURATION,
@@ -599,9 +599,8 @@ class Programmes:
                 self.missions[c, :, number] = programme._flown_by(node, age)
                 if node not in programme._chances:
                     u = self._stream((member, node), FAILURE).at(0 * i, i)
-                    life = self.mission._lives[node].at(0)
-                    left = _campaign_runs.life_left(life, age, 1.0 - u)
-                    self.end[c, :, number] = age + left
+                    life = self.mission._lives[node]
+                    self.end[c, :, number] = life.fails_at(age, u)
             for k, task in enumerate(self.tasks):
                 self.since[k, :, number] = programme._gone_by(task, member)
             for visit in self.plan.visits:

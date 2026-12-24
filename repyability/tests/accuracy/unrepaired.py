@@ -258,9 +258,14 @@ class Life:
         elif self.kind == "gamma":
             shape, rate = self.numbers
             plain = mpmath.gammainc(shape, rate * since, regularized=True)
-        else:
+        elif self.kind == "lognormal":
             middle, spread = self.numbers
             plain = mpmath.ncdf((middle - mpmath.log(since)) / spread)
+        else:
+            plain = mpmath.fsum(
+                mpmath.exp(-((since / scale) ** shape)) * share
+                for share, scale, shape in self.numbers
+            )
         at_once, never = mpmath.mpf(self.at_once), mpmath.mpf(self.never)
         return never + (1 - at_once - never) * plain
 
@@ -288,13 +293,32 @@ class Aged:
     life: Life
     age: float
 
+    @property
+    def _rare(self) -> bool:
+        """Whether so few get to the age that a float hardly holds how
+        few."""
+        return bool(self.life.lasts(self.age) < 1e-290)
+
+    def _left(self, t):
+        """The chances of lasting ``t`` more and of not, in 50-digit
+        arithmetic: one of an age that none reaches has failed."""
+        with mpmath.workdps(50):
+            alive = self.life.precisely(self.age) or mpmath.inf
+            share = [
+                self.life.precisely(mpmath.mpf(self.age) + float(s)) / alive
+                for s in np.ravel(t)
+            ]
+            both = [[float(p) for p in share], [float(1 - p) for p in share]]
+        return tuple(np.reshape(each, np.shape(t)) for each in both)
+
     def lasts(self, t):
-        # (One of an age that none reaches has failed.)
-        return self.life.lasts(self.age + t) / (
-            self.life.lasts(self.age) or math.inf
-        )
+        if self._rare:
+            return self._left(t)[0]
+        return self.life.lasts(self.age + t) / self.life.lasts(self.age)
 
     def fails(self, t):
+        if self._rare:
+            return self._left(t)[1]
         # By whichever changes the more for its size.
         t = np.asarray(t, float)
         _, left, gone, _ = self.life._at(self.age)
