@@ -198,8 +198,9 @@ def spares_of_states(rng):
     often = float((steady @ failing).sum())
     time = 10 ** rng.uniform(-1.5, 0.6) / often
     fleet = int(rng.choice([1, 2, 5]))
-    chances = numbered(node, node.start, time, most)
-    if chances[-1] < 1e-9:
+    # (To far past what is asked for, as a fleet's are sums of these.)
+    chances = numbered(node, node.start, time, 2 * most)
+    if chances[most:].sum() < 1e-9:
         yield from used(
             "of states ",
             lambda: diagram.spares_demand(time, fleet=fleet)["node"],

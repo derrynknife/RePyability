@@ -57,7 +57,16 @@ distribution. Between the grid's points only the rest is read on a parabola
 
 import math
 from itertools import repeat
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -74,6 +83,7 @@ from ._point_availability import (
     Bends,
     BlockCurve,
     First,
+    Lasting,
     Own,
     Remaining,
     _cell_integrals,
@@ -328,13 +338,16 @@ class _Down(NamedTuple):
     length begun at an exact time before the last; and ``held``, the integral
     of the two. ``rate`` is the rate of its failures just before the block
     time and the slope of it there (see ``Bends``), and ``begun`` what else
-    began at an exact time: at the last, or of a length known."""
+    began at an exact time: at the last, or of a length known. ``lasting`` is
+    the part of ``wait`` that ends faster than the grid may follow, where the
+    interval before had a finer one."""
 
     wait: np.ndarray
     going: np.ndarray
     held: np.ndarray
     rate: np.ndarray
     begun: Tuple[Begun, ...] = ()
+    lasting: Optional[Lasting] = None
 
     @classmethod
     def none(cls, g: "_Grid") -> "_Down":
@@ -398,17 +411,25 @@ class _Down(NamedTuple):
     def onto(self, g: "_Grid", other: "_Grid") -> "_Down":
         """The same on the points of the grid ``other``, from those of ``g``:
         between them linear, but for what bends there (see ``Bends``), and
-        past the last none left."""
+        past the last none left. On a coarser one it may end faster than
+        the points tell, so what is on the finer goes with it
+        (``Lasting``)."""
         if other is g:
             return self
         bent, its_time = g.ending(self.rate)
-        wait = np.interp(other.rho, g.rho, self.wait - bent, right=0.0)
-        held = np.interp(other.rho, g.rho, self.held - its_time)
+        rest, its_rest = self.wait - bent, self.held - its_time
+        wait = np.interp(other.rho, g.rho, rest, right=0.0)
+        held = np.interp(other.rho, g.rho, its_rest)
+        lasting = None
+        still = self.wait + self.going
+        if other.h > g.h and still[0] > 0.0:
+            lasting = Lasting(g.rho, rest, still)
         bent, its_time = other.ending(self.rate)
         return self._replace(
             wait=wait + bent,
             going=np.interp(other.rho, g.rho, self.going, right=0.0),
             held=held + its_time,
+            lasting=lasting,
         )
 
 
@@ -425,7 +446,7 @@ class _Passed(NamedTuple):
 
     failed: np.ndarray
     fails: np.ndarray
-    starts: Dict[Own, float]
+    starts: Dict[Union[Own, Lasting], float]
     rate: np.ndarray
     put_in: np.ndarray
 
@@ -537,7 +558,7 @@ class _Grid:
                 after = time.fixed - since
                 curve = self.new
                 if self.switch is not None:
-                    curve = self._unit(self.interval - after, after)
+                    curve = self._unit(self.interval, after)
                 own = Own(after, curve)
             else:
                 if since > 0.0:
@@ -627,16 +648,28 @@ class _Grid:
         steps, h = self.steps, self.h
         failed = down.wait[: steps + 1]
         still = failed + down.going[: steps + 1]
-        total, held = still[0], down.held[: steps + 1]
         fails, rate = np.zeros((2, steps)), down.rate
+        put_in = _masses(still[0], still, down.held[: steps + 1], steps, h)
+        starts: Dict[Union[Own, Lasting], float] = {}
+        # Those in what ends faster than the grid may follow, on their own.
+        spread = put_in
+        if down.lasting is not None:
+            spread = np.zeros(steps + 1)
+            chance = float(down.lasting.still[0])
+            own = Own(
+                0.0, self._unit(self.interval, first=down.lasting.first())
+            )
+            starts = {down.lasting: 1.0, own: chance}
+            failed = failed + chance * own.failed(self.grid)
+            fails = fails + chance * _failing(own.failures(self.grid))
         if kept is not None and kept.any():
             mending = self.repairing(kept)[: steps + 1]
             back = np.append(0.0, np.cumsum(kept[0])) - mending
-            failed, still = failed + mending, still - back
-            held = held - _running(back, h)
+            failed = failed + mending
+            after = _masses(0.0, -back, -_running(back, h), steps, h)
+            put_in, spread = put_in + after, spread + after
             # The failures of those kept go on past the start.
             fails, rate = fails + kept, rate - _rate(kept, 0, h)
-        put_in = _masses(total, still, held, steps, h)
 
         def add(masses: np.ndarray, D: np.ndarray, each: np.ndarray) -> None:
             nonlocal failed, fails
@@ -645,12 +678,11 @@ class _Grid:
                 theirs = fftconvolve(masses[None, :-1], each, axes=1)
                 fails = fails + theirs[:, :steps]
 
-        add(put_in, self.D, self.fails)
+        add(spread, self.D, self.fails)
         if self.switch is not None:
             at, other = self.switch
-            later = _switched_starts(put_in, self, at)
+            later = _switched_starts(spread, self, at)
             add(later, other.D - self.D, other.fails - self.fails)
-        starts: Dict[Own, float] = {}
         for one in down.begun:
             fixed = one.time.fixed
             if fixed is not None and fixed - one.since >= self.interval:
@@ -764,7 +796,7 @@ class _Interval(NamedTuple):
     failed: np.ndarray
     replaced: float
     failures: np.ndarray
-    starts: Dict[Own, float]
+    starts: Dict[Union[Own, Lasting], float]
     rate: np.ndarray
     inspected: Optional[float] = None
     going: float = 1.0
@@ -914,7 +946,7 @@ def _over_a_cycle(following, repeats: Callable, why: str) -> BlockCycle:
     is carried into each): so do all after it, each as likely to be followed
     by another, and the rest is a geometric series."""
     total: Any = 0.0
-    starts: Dict[Own, float] = {}
+    starts: Dict[Union[Own, Lasting], float] = {}
     rate = np.zeros(2)
     last = None
     for count, (each, carried) in enumerate(following):

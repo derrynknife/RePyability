@@ -1174,13 +1174,16 @@ def ended(chain, on=lambda state: state is not None) -> float:
 
 
 def simulated(result, ask, right) -> Answer:
-    """What ``ask()`` estimates, held to its own standard error."""
+    """What ``ask()`` estimates, held to its own standard error (a mean that
+    is infinite has none, and is to be given as it is)."""
     found = functools.cache(ask)
     return Answer(
         result,
         lambda: found().estimate,
         right,
-        standard_error=lambda given: found().standard_error,
+        standard_error=lambda given: (
+            found().standard_error if math.isfinite(right) else 0.0
+        ),
     )
 
 
