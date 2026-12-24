@@ -743,9 +743,16 @@ class Early(Tasked):
         self.age = mean * float(rng.choice([0.0, rng.uniform(0.01, 1.5)]))
 
 
-def by_fields(asked: Callable, name: str, rows, words: str = ""):
+#: The fields of a forecast that are amounts of money.
+MONEY = ("expected_cost", "expected_npv", "npv", "eac")
+
+
+def by_fields(
+    asked: Callable, name: str, rows, words: str = "", price: float = 1.0
+):
     """An answer for each of ``rows``, ``(field, right, size)``, of what
-    ``asked`` gives; a field of its ``total`` after a point."""
+    ``asked`` gives; a field of its ``total`` after a point. An amount of
+    money is a chance of ``price``."""
 
     def of(field: str):
         whole, _, key = field.partition(".")
@@ -758,6 +765,7 @@ def by_fields(asked: Callable, name: str, rows, words: str = ""):
             functools.partial(of, field),
             right,
             size,
+            whole=price if field.split(".")[-1] in MONEY else 1.0,
         )
 
 
@@ -803,7 +811,10 @@ def failures_in_each_month(rng):
     ]
     if part.policy or part.kind in ("replaced", "inspected"):
         rows.append(("expected_planned", planned, None))
-    yield from by_fields(asked, "failures_by_period", rows, f", {part.named}")
+    # (Of its two prices, the lesser.)
+    price = min(part.failure, part.change)
+    words = f", {part.named}"
+    yield from by_fields(asked, "failures_by_period", rows, words, price)
 
 
 TRANSFORM = "the renewal equation's transform, inverted (mpmath)"
