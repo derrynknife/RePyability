@@ -2076,6 +2076,10 @@ release between minors that only adds (0.19.1).
 - The chances of the rarest numbers of spares keep their digits: eleven parts
   of a gamma life of shape 2 and mean 200 h used in 400 h had a chance of
   3.3690e-10, for 3.3652e-10.
+- `system_probability`, `system_capacity`, `importance` and
+  `is_system_working` of a diagram that were given no entry for one of its
+  nodes said its name alone (`KeyError: 'v'`). They say which are missing and
+  what to give, a junction included.
 
 ## [0.22] - 2026-12-23
 
