@@ -2,10 +2,13 @@
 problems of ``accuracy/failing_soon.py`` held to a simulation, and
 RePyability to them."""
 
+import warnings
+
 import numpy as np
 import pytest
 import surpyval as surv
 
+from repyability import RepairableRBD
 from repyability.rbd._point_availability import repair_scale, soon_step
 from repyability.tests.accuracy.failing_soon import FailingSoon
 
@@ -70,3 +73,50 @@ def test_units_dead_on_arrival_need_no_finer_grid():
         assert soon_step(life.ff, lasting, 2.0, 1000.0) == 2.0
         often = surv.Weibull.from_params([1000.0, 0.4], f0=dead)
         assert soon_step(often.ff, lasting, 2.0, 1000.0) < 0.1
+
+
+def replaced(life, repair, age):
+    """A unit replaced at ``age``, in no time."""
+    kept = {"interval": age, "duration": "instant"}
+    spec = {"reliability": life, "repairability": repair, "preventive": kept}
+    return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+
+
+def test_it_says_where_it_is_not_followed_closely():
+    """Sharp wear, just after the second age: 2.17e-7 for 1.50e-7, off a grid
+    of a 32nd of the step. It warns there once, and nowhere else."""
+    fixed = surv.ExactEventTime.from_params([0.5])
+    rbd = replaced(surv.Weibull.from_params([1000.0, 12.0]), fixed, 1000.0)
+    with pytest.warns(UserWarning, match="may be off by") as said:
+        rbd.point_unavailability([500.0, 2001.0, 2500.0])
+    assert len(said) == 1
+    assert "at 2001 " in str(said[0].message)
+    assert "(1 of the times" in str(said[0].message)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rbd.point_unavailability([500.0, 1001.0, 1999.0, 2010.0, 2500.0])
+        rbd.point_availability([2001.0])
+        rbd.mission_unavailability(2001.0)
+        rbd.expected_events(2001.0)
+
+
+@pytest.mark.parametrize("shape", [1.0, 1.5, 2.5, 4.0])
+def test_it_says_nothing_of_ordinary_lives(shape):
+    life = surv.Weibull.from_params([1000.0, shape])
+    repair = surv.LogNormal.from_params([2.0, 0.8])
+    rbd = replaced(life, repair, 800.0)
+    times = np.append(np.linspace(0.0, 4000.0, 401), 1600.0 + np.arange(24.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rbd.point_unavailability(times)
+
+
+def test_it_says_nothing_of_units_that_are_never_down():
+    """Dead on arrival or not, a unit repaired in no time is never down."""
+    life = surv.Weibull.from_params([1000.0, 1.2], f0=0.4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        given = replaced(life, "instant", 1000.0).point_unavailability(
+            [999.9, 1000.0, 1000.1, 2000.0]
+        )
+    assert not np.any(given)

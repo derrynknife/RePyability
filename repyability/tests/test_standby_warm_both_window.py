@@ -47,6 +47,22 @@ def test_a_hot_pair_is_its_two_units_on_their_own(life, repair):
     )
 
 
+@pytest.mark.parametrize("shape", [1.5, 3.0, 5.0])
+@pytest.mark.parametrize("crews", [1, None])
+def test_the_first_failures_rise_as_the_lives_have_them(shape, crews):
+    # Hardly a unit fails again, or is back, so soon: each one's first failure
+    # is all there is, the spare's of a life used at the pace 0.4. They rise
+    # as a power of the time, before the first point of any grid as between
+    # two of them.
+    t = np.geomspace(0.01, 10.0, 100)
+    t = t[(t / 1000.0) ** shape > 1e-13]
+    found = pair(W([1000.0, shape]), E([0.05]), 0.4, crews=crews)
+    each = (t / 1000.0) ** shape
+    right = -np.expm1(-each) - np.expm1(-each * 0.4**shape)
+    counts = found.expected_events(t).node_corrective["p"]
+    assert counts == pytest.approx(right, rel=1e-3, abs=0.0)
+
+
 @pytest.mark.parametrize(
     "life, repair, dormancy, dead",
     [

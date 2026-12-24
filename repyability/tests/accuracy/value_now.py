@@ -43,6 +43,9 @@ from repyability.tests.accuracy.systems import Unit
 
 #: What a unit's work is called in a chain, by what happened to it.
 WORK = {"failed": "repair", "replaced": "task"}
+#: The least chance of a unit's having been down for so long: beyond it a
+#: float cannot tell what is left of a repair.
+POSSIBLE = 1e-290
 
 
 class Story:
@@ -153,6 +156,22 @@ class Plan:
                 more["paid"] = price
             self.happens(stories, t, name, what, more)
             found.append((t, name, what, more))
+        return found
+
+    def downs(self, events: list, now: int) -> List[Tuple[str, str, float]]:
+        """Each time that a unit was off line, or still is ``now``: which,
+        for what, and how long."""
+        stories, found = copy.deepcopy(self.stories), []
+        for t, name, what, more in [
+            *events,
+            *((now, name, "", {}) for name in self.stories),
+        ]:
+            story = stories[name]
+            if story.down:
+                lasted = (t - story.since) * self.step
+                found.append((name, story.down, lasted))
+            if what:
+                self.happens(stories, t, name, what, more)
         return found
 
     def history(self, events: list) -> List[PlanEvent]:
@@ -438,7 +457,16 @@ def a_system_on_a_plan(rng):
         passed,
         priced.bought,
     )
-    rbd, events = priced.rbd(), plan.drawn(rng, now, now)
+    events = plan.drawn(rng, now, now)
+    while any(
+        (unit.repair if what == "failed" else unit.replaced[1]).outlasts(lasts)
+        < POSSIBLE
+        for name, what, lasts in plan.downs(events, now)
+        for unit in [system.units[name]]
+    ):
+        # No repair takes so long: such a history is refused.
+        events = plan.drawn(rng, now, now)
+    rbd = priced.rbd()
 
     def ask(method, *asked, **options):
         return getattr(rbd, method)(

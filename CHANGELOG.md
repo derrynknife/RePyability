@@ -833,17 +833,17 @@ release between minors that only adds (0.19.1).
   and a `"salvage"` that goes by the unit's age.
 - `UnitPlan.analysis_routes()` gives `events_by_period` and
   `failures_by_period` the route they take: numerical, or, where the exact
-  methods refuse (a unit that may be dead on arrival under block replacement,
-  say), simulated, their events counted in the runs' histories. It said
-  "refused" there.
+  methods refuse (a unit that may be dead on arrival under block replacement
+  with repairs that take time, say), simulated, their events counted in the
+  runs' histories. It said "refused" there.
 - **Parts that may be dead on arrival** (a life with `f0`) are counted by the
   windows (`counts_by_window`, `cost_by_window`, `cost_distribution`), the
   forecasts (`failures_by_period`), what a task is worth (`task_value`) and a
   part's `renewal_forecast` on fixed dates, which refused them. Each part put
   in, at the start, at a failure or by the plan, comes after those that do
   not work, `f0 / (1 - f0)` of them on average.
-- **Units that may be dead on arrival, replaced on dates.** The values of a
-  diagram's component under block replacement, replaced on condition by its age
+- **Units that may be dead on arrival, replaced on dates** (a life with `f0`,
+  or one that could end before 0). The values of a diagram's component under block replacement, replaced on condition by its age
   or at given times are worked out where its repairs take no time, however long
   a replacement takes (over time, in the long run, from a state, and kept in
   service at an upgrade); they were refused. Where a repair takes time they
@@ -927,6 +927,18 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A part already past its replacement age**, in `failures_by_period` with
+  `every=`: it is replaced as the forecast starts, and its next replacement,
+  due just as a run stops, is counted in that period. A part 44 h old, replaced
+  every 40 h on weekday shifts of 8 h, is replaced twice in the first week and
+  once in each after it; 0.22 gave once in the first too.
+
+- **`point_unavailability` close to a replacement age** warns where the few
+  units that have failed twice by then are not followed closely enough: for
+  units that wear sharply, after their second and later ages, and for those
+  that often fail at once. With a Weibull life of 1,000 h and shape 12,
+  replaced every 1,000 h, and repairs of half an hour, it gives 2.17e-7 at
+  2,001 h for 1.50e-7.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.
@@ -952,7 +964,12 @@ release between minors that only adds (0.19.1).
   the upgrade is no longer replaced again, as in the simulation. Replaced at
   the age of 783 hours for 24, and upgraded at 807 hours as the first
   replacement ends, a part was given 52.7 hours of planned downtime in 2,000
-  where 43.3 is right.
+  where 43.3 is right. In the hours about those times the chances were off too:
+  an exponential life of 3,000 hours, replaced at the age of 1,000 for exactly
+  40 and upgraded at 1,500 hours to one of 5,000, was given as down 0.336 of the
+  time just before its new unit comes to its age, where 0.008 is right. And
+  where an upgrade fell just as a replacement ended, every value after it was
+  `nan` for a unit guaranteed for longer than the age.
 - **A part guaranteed for a time whose units often fail just after it** has its
   expected failures right: in 2,000 h, guaranteed for 1,000, a gamma life of
   shape 0.111 gave 0.8749 for 0.8184 (and in 2,000.1 h 0.8822 for 0.9055: some
@@ -962,6 +979,14 @@ release between minors that only adds (0.19.1).
   and period is held to its own size (`expected_npv` gave 4.7610e-7 for
   4.7737e-7 beside costs of thousands), and the failures by period of a part
   just changed are counted from it (9.983e-13 for 1.0000e-12).
+- **`failure_finding_window` leaves a test on the window's end to the next
+  window**, in any unit of time: tested every month over seven it paid for
+  seven tests, where six fall inside, and refused the times if their sum
+  rounded past the end (0.22). One given there is left out of `test_times`.
+- **A device tested on several dates while the plant stands** has those as one
+  test in `task_value`'s `unavailability_with`: tested every midnight on a
+  plant that runs Monday to Friday, it was given Friday's 1.6% all weekend
+  though Saturday's test had found what failed (0.22).
 - **What falls as a window ends is outside it in any unit of time**, in the
   exact methods as in the simulation: `expected_events`, `expected_cost`,
   `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
@@ -1781,6 +1806,12 @@ release between minors that only adds (0.19.1).
   fell due, where 0.56% is right. Each unit put in at a time that is known, or
   nearly, is now followed by its own curve, and every value checked, at the
   replacement's instant and after it, is within 0.1%.
+- **The rate at which the availability changes at 0** (`availability_rate`) is
+  its limit just after 0, or `nan`, with a warning that names the components,
+  where there is none: a life of shape under 1 starts to fail at a rate without
+  end. It was differenced over a step that went by the other times asked for:
+  for a lognormal life whose logarithm spreads by 4 it was -0.13 or -0.49 an
+  hour, where 0 is right.
 - **The rate at which the availability changes, at the instant of a planned
   replacement at an age**, was that of neither side of it: 0.00062 per hour
   for 0.00162 (`availability_rate(100)`; a Weibull life of 300 hours and shape
@@ -1791,7 +1822,10 @@ release between minors that only adds (0.19.1).
   `point_availability` gave 0.52 at 205 hours, when the replacement starts,
   where 0.04 is right, and 0.52 at 207 hours, when it is over, for 0.998. The
   events and the costs of a window that ends at such an instant are counted
-  at that instant too.
+  at that instant too. Where the repair varies, the first replacement was spread
+  over the hours before it: with 10 hours of repair to go on average, and a
+  replacement at the age of 5,000 hours, a unit that cannot have come to its age
+  had been replaced by 4,999 hours with a chance of 0.015.
 - **Units that may be dead on arrival, replaced at an age.** Those put in at a
   replacement in no time, or of a fixed time, are dead at that instant, and
   the solver spread them over the hours either side: with 1 in 10 dead, lives
@@ -1814,7 +1848,7 @@ release between minors that only adds (0.19.1).
   hour after its second replacement since the upgrade. From its long run
   (`state="stationary"`) such a unit, unless it is tested, is refused, saying
   what to give instead: it was given its long run after the upgrade, from the
-  start on.
+  start on. These values take longer than they did, up to a few seconds a call.
 - **Replacements at given times close together, long after the start.** The
   repairs under way at one of them were carried on a grid made for the long
   time before, whose steps may be longer than they last: 0.3 hours after the
@@ -1973,9 +2007,10 @@ release between minors that only adds (0.19.1).
   mean repair of 10, the long-run unavailability was 0.01677 for 0.01653. Nor
   did the hidden failures of such a unit: tested every 200 hours, it was given
   as down 6.8% of the time at 100 hours, where 14.8% is right, and as failing
-  1.153 times in 1,000 hours for 1.239. The exact values of block replacement
-  and of replacement on condition, and those of a tested unit that is upgraded,
-  refuse such a life, unless hardly any of its units would fail before 0.
+  1.153 times in 1,000 hours for 1.239. The exact values of a tested unit that
+  is upgraded refuse such a life, as do those of block replacement and of
+  replacement on condition where a repair takes time, unless hardly any of its
+  units would fail before 0.
 - **A block task in no time done twice on one date.** A planned replacement
   every 247.47301339000353 hours that takes no time was simulated, and paid
   for, seven times by 6.5 intervals: at one of its dates the next came to the
@@ -2068,7 +2103,10 @@ release between minors that only adds (0.19.1).
   lives** is priced over all of that cycle, or 1,000 mean lives of it. It was
   priced over a part too short to tell: a `Weibull(1000, 4)` part at 20 a
   failure, with stops every 414, 448 and 1,728 at 3, 2 and 1, was given as
-  costing 0.0057696 a unit of time, and costs 0.0058616. A cost over part of a
+  costing 0.0057696 a unit of time, and costs 0.0058616. Nor does the end of a
+  whole cycle cut a part's service short: one replaced every 148 days like
+  clockwork, at stops every 5, 17, 29 and 37 days, was given as costing
+  0.046741 a day, and costs 0.046642. A cost over part of a
   cycle has its standard error (`cost_rate_se`), and says so where that leaves
   it more than 0.1% uncertain.
 - The ages to replace from at stops on given dates, followed by a long run
@@ -2131,6 +2169,12 @@ release between minors that only adds (0.19.1).
   were off where units often fail early: for a gamma life of shape 0.111 and
   mean 700 h, replaced at 700 h, the chance that one is used by then was 0.137
   for 0.159, and the mean 3.730 for 3.696.
+- **How many spares are used where they do take time**, from new and in a lead
+  time (`spares_demand`, `spares_stock`): each chance is worked out as itself,
+  a small one as close as a large one. For swaps far shorter than the time
+  between them the chances were wrong outright: of a part swapped every 7 hours
+  of running, in 3 minutes on average, the chance that just 212 are used in
+  1,500 hours was given as 0.593, for 0.989.
 - **Units far older than their kind get to be.** What is left of a unit at an
   age was worked out over its chance of getting there, which a float cannot
   tell once the unit has spent some 710 of its cumulative hazard: the values

@@ -40,9 +40,11 @@ Three things say what 0.1% is measured against:
 
 - **The value itself, however small.** A probability of being down of
   0.000002 is right to within 0.000000002. (One smaller than 1e-12, a
-  millionth of a millionth, is right to within 1e-15.) So a reliability of
-  0.999998 is held to the standard through its unreliability, which has a
-  method of its own.
+  millionth of a millionth, is right to within 1e-15. A time or an amount of
+  money goes by the chance in it: one smaller than 1e-12 of the window, or of
+  the price, is right to within 1e-15 of that.) So a reliability of 0.999998
+  is held to the standard through its unreliability, which has a method of its
+  own.
 - **The parts, for an amount that is a difference.** A net present value or
   a saving can be close to zero while the costs and incomes in it are large:
   it is right to within 0.1% of those. A slope is measured for a change in
@@ -170,6 +172,10 @@ too long to work out there:
   most problems of whole repaired systems the spread of a life is 0.45 to 1, or
   it is a mixture of such lives, of a spread up to 3. Single units, and systems
   of two or three, are drawn over the whole range.
+- **Just by a replacement age.** Units that have failed twice by an age are not
+  followed as closely as the rest within a few steps of it (a step is a
+  thousandth of a typical life, or less) and of a repair or two after it. Where
+  they may matter, `point_unavailability()` warns.
 - **Work that takes long beside the time between tasks.** For units replaced on
   set dates or on condition, and for tested ones, tasks are drawn up to one
   interval long, repairs up to three, and tests up to a thirtieth of one.

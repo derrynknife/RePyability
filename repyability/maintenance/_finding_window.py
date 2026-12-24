@@ -68,7 +68,7 @@ from repyability.rbd._point_availability import _guaranteed
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 from repyability.utils.roots import last_within
-from repyability.utils.vectors import dot
+from repyability.utils.vectors import dot, just_after, just_before
 
 from ._decisions import (
     _check_protective,
@@ -239,6 +239,7 @@ class _Solved:
     tests: np.ndarray
     fine: Optional[_Pass]
     coarse: Optional[_Pass]
+    dead: float = 0.0  # the chance that a new one is dead on arrival
 
     def _both(self, of: Callable[[_Pass], np.ndarray]) -> np.ndarray:
         assert self.fine is not None and self.coarse is not None
@@ -295,6 +296,11 @@ class _Solved:
         start, middle, end = (chance[k] for chance in self._down)
         down = (1.0 - s) * (1.0 - 2.0 * s) * start
         down += 4.0 * s * (1.0 - s) * middle + s * (2.0 * s - 1.0) * end
+        if side == "right" and self.window in self.tests[-1:]:
+            # (No step follows a test at the end: it leaves what it misses
+            # and those put in dead on arrival.)
+            repaired = (1.0 - self.dead) * self.found[-1]
+            down = np.where(times == self.window, down - repaired, down)
         return np.clip(down, 0.0, 1.0)
 
     def failed_time(self, times) -> np.ndarray:
@@ -449,7 +455,7 @@ def _hidden(
         return nodes * tests.size + (0.5 * nodes**2 if reveal > 0.0 else 0.0)
 
     def close(fine: _Pass, coarse: _Pass) -> bool:
-        solved = _Solved(float(window), tests, fine, coarse)
+        solved = _Solved(float(window), tests, fine, coarse, dead)
         total = float(solved.failed_time(np.array([window]))[0])
         return (
             solved.time_error <= tolerance * total
@@ -473,7 +479,7 @@ def _hidden(
         close,
         work,
     )
-    return _Solved(float(window), tests, fine, coarse)
+    return _Solved(float(window), tests, fine, coarse, dead)
 
 
 class _OffLine:
@@ -638,7 +644,7 @@ class FailureFindingWindow(_ResultMapping):
     age : float
         The device's age at the window's start (working then).
     test_times : numpy.ndarray
-        The times of the tests, from the window's start.
+        The times of the tests in the window, from its start.
     demands_reveal : bool
         Whether a demand that meets the device failed shows the failure,
         which is then repaired as new.
@@ -727,6 +733,8 @@ class FailureFindingWindow(_ResultMapping):
 
 
 def _test_times(test_times, window: float) -> np.ndarray:
+    """The tests' times, checked: those before the window's end, on which one
+    falls outside it, whichever side of it its time rounds to."""
     try:
         times = np.atleast_1d(np.asarray(test_times, dtype=float))
     except (TypeError, ValueError):
@@ -737,7 +745,7 @@ def _test_times(test_times, window: float) -> np.ndarray:
         times.ndim == 1
         and np.all(np.isfinite(times))
         and np.all(times >= 0.0)
-        and np.all(times <= window)
+        and np.all(times < just_after(window))
         and np.all(np.diff(times) > 0.0)
     )
     if not ok:
@@ -746,7 +754,7 @@ def _test_times(test_times, window: float) -> np.ndarray:
             f"start, increasing, each from 0 to window={window:g} (leave "
             f"out the tests after it); got {test_times!r}."
         )
-    return times
+    return times[times < just_before(window)]
 
 
 def failure_finding_window(
@@ -799,8 +807,9 @@ def failure_finding_window(
         The device: its life (a failure is hidden) as a part. Its own
         costs are not used.
     test_times : array_like
-        The tests' times from now, increasing, within the window; empty
-        for a device never tested.
+        The tests' times from now, increasing, within the window (one on
+        its end is the next window's: neither made nor paid for); empty for a
+        device never tested.
     window : float
         How far ahead, more than 0.
     age : float, optional
@@ -911,10 +920,11 @@ def failure_finding_window(
         at = np.linspace(0.0, window, 101)
     else:
         at = checks.real_array(times, "times")
-        if np.any(at < 0.0) or np.any(at > window):
+        if np.any(at < 0.0) or np.any(at > just_after(window)):
             raise ValueError(
                 f"times must be from 0 to window={window:g}; got {times!r}."
             )
+        at = np.minimum(at, window)
     reveal = demand if demands_reveal and demand is not None else 0.0
     tested = _tested(
         protective.reliability,

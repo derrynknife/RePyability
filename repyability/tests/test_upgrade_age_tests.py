@@ -657,6 +657,27 @@ def test_kept_in_service_its_own_life_is_the_component_with_its_task(
         )
 
 
+def test_kept_with_tests_whose_dates_are_not_round_numbers():
+    # Tested every 0.7 or every half of a unit of time, the same unit: units
+    # that go into service just as a test's interval ends are of the next.
+    def down(T, times):
+        unit = one(
+            W([8.0 * T, 3.0]),
+            repair=E([1.4 / T]),
+            inspection={"interval": T},
+            upgrade=upgrade(
+                3 * T, W([4.0 * T, 2.0]), replace_in_service=False
+            ),
+        )
+        return np.append(
+            unit.point_unavailability(times * T),
+            unit.expected_failures(times[-1] * T),
+        )
+
+    times = np.array([3.5, 4.0, 4.5, 5.0, 6.0, 12.0, 24.0, 24.5])
+    np.testing.assert_allclose(down(0.7, times), down(0.5, times), rtol=1e-9)
+
+
 def test_a_memoryless_unit_kept_with_its_tests_against_its_closed_form():
     # Tests every 50 in no time: up with probability exp(-lambda s), s
     # since the last test, lambda the life of the unit in service, which
