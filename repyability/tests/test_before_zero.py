@@ -190,7 +190,7 @@ def test_the_test_interval_of_a_normal_life(spread, right):
     assert 1.0 - mean / (tau * (1.0 + passed)) == pytest.approx(0.01)
 
 
-def tested(life, repair, **tests):
+def inspected(life, repair, **tests):
     """A unit with hidden failures, tested every 100."""
     return RepairableRBD(
         ONE,
@@ -237,7 +237,7 @@ def test_a_unit_with_hidden_failures(life, sf):
     # From the test that finds one unit failed to the one that finds the
     # next: the repair takes 30, the new unit fails at its life (at once if
     # it is dead on arrival), and the next test finds it.
-    unit = tested(life, surv.ExactEventTime.from_params([30.0]))
+    unit = inspected(life, surv.ExactEventTime.from_params([30.0]))
     mean = quad(sf, 0.0, 5000.0, points=[100.0, 300.0, 1000.0, 2000.0])[0]
     passed = sf(100.0 * np.arange(1, 60) - 30.0).sum()
     cycle = 100.0 * (1.0 + passed)
@@ -252,7 +252,7 @@ def test_a_unit_with_hidden_failures(life, sf):
 
 
 def test_hidden_failures_against_the_simulation():
-    unit = tested(
+    unit = inspected(
         surv.Weibull.from_params([400.0, 1.7], gamma=-120.0),
         surv.LogNormal.from_params([2.0, 0.5]),
         coverage=0.8,

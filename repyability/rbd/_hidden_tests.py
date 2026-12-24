@@ -104,7 +104,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from, _cdf_values
-from ._from_zero import _FromZero, Working, from_zero, some_before_zero
+from ._from_zero import Working, _FromZero, from_zero, some_before_zero
 from ._measures import density, life_edges
 from ._model_utils import (
     before_nudge,
