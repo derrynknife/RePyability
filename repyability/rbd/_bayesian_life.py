@@ -35,6 +35,8 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
+from repyability.utils.wrappers import conditional_survival
+
 from ._from_zero import from_zero, mean_from_zero
 from ._life_routes import LifeRoutes
 from ._model_utils import is_bayesian_fit
@@ -297,7 +299,8 @@ class PosteriorPredictive(LifeRoutes):
 
     def cs(self, x: ArrayLike, given: ArrayLike) -> Any:
         """The probability that a unit that has survived to ``given``
-        survives a further ``x``: ``sf(given + x) / sf(given)``.
+        survives a further ``x``: ``sf(given + x) / sf(given)``, from
+        ``Hf``, which tells at an age that next to no unit gets to.
 
         Parameters
         ----------
@@ -306,11 +309,7 @@ class PosteriorPredictive(LifeRoutes):
         given : array_like
             The age(s) survived to.
         """
-        x = np.asarray(x, dtype=float)
-        given = np.asarray(given, dtype=float)
-        with np.errstate(all="ignore"):
-            out = np.asarray(self.sf(given + x)) / np.asarray(self.sf(given))
-        return np.asarray(out, dtype=float)[()]
+        return conditional_survival(self, x, given)
 
     def qf(self, p: ArrayLike) -> Any:
         """The age by which a fraction ``p`` of new units have failed: the

@@ -21,6 +21,7 @@ import numpy as np
 
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    from_age,
     model_mean,
 )
 from repyability.utils.checks import (
@@ -439,25 +440,10 @@ def _cdf_values(life, x: np.ndarray) -> np.ndarray:
 
 
 def _cdf_from(life, age: float) -> Callable:
-    """The CDF of what is left of a life at ``age``, ``(F(age + s) -
-    F(age)) / R(age)`` as a function of arrays ``s``, worked out as
-    itself (#237): from ``F`` where it is under a half (a small chance
-    keeps its digits), from ``R`` above (a large age keeps its)."""
-    survive = float(_sf_values(life.sf, np.array([age]))[0])
-    failed = float(_cdf_values(life, np.array([age]))[0])
-
-    def cdf(s):
-        ends = age + np.asarray(s, dtype=float)
-        later = _cdf_values(life, ends)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(
-                later <= 0.5,
-                (later - failed) / survive,
-                1.0 - _sf_values(life.sf, ends) / survive,
-            )
-        return np.clip(values, 0.0, 1.0)
-
-    return cdf
+    """The CDF of what is left of a life at ``age``, as a function of
+    arrays ``s`` of the time since, worked out as itself (#237; see
+    ``_model_utils.from_age``)."""
+    return lambda s: from_age(life, age, age + np.asarray(s, dtype=float))[1]
 
 
 def _matched(times: np.ndarray, at: np.ndarray, values: np.ndarray):

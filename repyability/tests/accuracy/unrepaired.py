@@ -333,8 +333,16 @@ class Aged:
         return np.where(near, close, lost) / here if here else np.ones(t.shape)
 
     def density(self, t):
-        here = self.life.lasts(self.age)
-        return self.life.density(self.age + t) / (here or math.inf)
+        if self._rare:
+            with mpmath.workdps(50):
+                alive = self.life.precisely(self.age) or mpmath.inf
+                falls = [
+                    mpmath.diff(self.life.precisely, self.age + float(s))
+                    for s in np.ravel(t)
+                ]
+                found = [-float(fall / alive) for fall in falls]
+            return np.reshape(found, np.shape(t))
+        return self.life.density(self.age + t) / self.life.lasts(self.age)
 
     @property
     def never(self) -> float:

@@ -54,7 +54,6 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
-    Union,
 )
 
 import numpy as np
@@ -74,7 +73,7 @@ from repyability.rbd import bdd, modular, routes
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
 from repyability.rbd._importances import with_importances
-from repyability.rbd._measures import Level, Stretch, SystemValues, gained
+from repyability.rbd._measures import Level, Stretch, SystemValues
 from repyability.rbd._mission_results import (
     MissionDrivers,
     MissionPhaseSummary,
@@ -139,10 +138,6 @@ _REPLAYED = 1_000_000
 
 if TYPE_CHECKING:
     from repyability.rbd.results import Lever, TornadoResult
-
-# A value at the end of each phase: numbers, the last of a list an array
-# where it is for several times within its phase (``_system_values``).
-_AtEnds = Union[np.ndarray, List[Any]]
 
 # The settings a member of a common-cause group may have in a phase.
 _PLAIN = (BlockSetting(), BlockSetting(state="not_needed"))
@@ -545,6 +540,12 @@ class PhasedMission:
             node: life_of(node, model, settings, self._starts())
             for node, model in lives.items()
         }
+        for node, life in self._lives.items():
+            life.require_told(
+                f"Block {node!r}",
+                self._guaranteed(node),
+                [*self._starts(), end],
+            )
         instant = instant_demands(settings) if self._chained() else None
         if instant is not None:
             raise ValueError(
@@ -959,64 +960,33 @@ class PhasedMission:
             self._chain_kept = _mission_chain.run(self)
         return self._chain_kept
 
-    def _raw_ends(self) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
-        """Each component's life's probabilities of working and of having
-        failed at the phases' ends, from its model on its running clock
-        (see ``Life.outcomes``)."""
-        phases = np.arange(len(self.phases))
-        ends = np.array([phase.end for phase in self.phases])
-        return {
-            node: self._lives[node].outcomes(phases, ends)
-            for node in self.components
-        }
-
-    @staticmethod
-    def _chain(
-        sf: _AtEnds, ff: _AtEnds, guaranteed: Sequence[bool]
-    ) -> Tuple[List[Any], List[Any]]:
-        """A component's segments' survival probabilities and their
-        complements, from its life's at the phases' ends (the last may be
-        an array, of times within its phase, ``_system_values``): the ``k``-th
-        survived with ``R(T_k) / R(T_{k-1})``, the first from the mission's
-        start (so a unit dead on arrival fails in it), and surely in a
+    def _through(
+        self, node: Hashable, phase, start, end, times
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The probabilities that component ``node``, working as ``phase``
+        begins, still works at ``times`` in it, and that it has failed by
+        then (see ``Life.during``, which takes the arguments): 1 and 0 in a
         phase in which it is guaranteed (where it ages but cannot fail) or
         not called on."""
-        p: List[Any] = []
-        q: List[Any] = []
-        before_sf, before_ff = 1.0, 0.0
-        for k in range(len(sf)):
-            if guaranteed[k]:
-                p.append(1.0)
-                q.append(0.0)
-            elif before_sf > 0.0:
-                p.append(np.minimum(sf[k] / before_sf, 1.0))
-                # (By whichever is the smaller: one guaranteed for long is
-                # of an age that next to none of its life's units reach.)
-                lost = gained((before_sf, before_ff), (sf[k], ff[k]))
-                lost = np.maximum(lost, 0.0)
-                q.append(np.minimum(lost / before_sf, 1.0))
-            else:
-                p.append(0.0)
-                q.append(1.0)
-            before_sf, before_ff = sf[k], ff[k]
-        return p, q
+        works, fails = self._lives[node].during(phase, start, end, times)
+        sure = np.array(self._guaranteed(node))[phase]
+        return np.where(sure, 1.0, works), np.where(sure, 0.0, fails)
+
+    def _through_each(self, node: Hashable) -> Tuple[np.ndarray, np.ndarray]:
+        """``_through`` each phase, to its end."""
+        ends = np.array([phase.end for phase in self.phases])
+        starts = np.array(self._starts())
+        return self._through(node, np.arange(len(ends)), starts, ends, ends)
 
     def _at_ends(self) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
         """Each component's probabilities of working and of having failed
-        at the phases' ends: its life's, or where it is guaranteed in some
-        phase, through its segments (``F_j = F_{j-1} + R_{j-1} q_j``, so a
-        small one keeps its precision)."""
-        out = self._raw_ends()
-        for node, (sf, ff) in out.items():
-            guaranteed = self._guaranteed(node)
-            if any(guaranteed):
-                p, q = self._chain(sf, ff, guaranteed)
-                works, failed = np.empty(len(p)), np.empty(len(p))
-                before = 1.0
-                for k in range(len(p)):
-                    failed[k] = (failed[k - 1] if k else 0.0) + before * q[k]
-                    works[k] = before = before * p[k]
-                out[node] = (works, failed)
+        at the phases' ends (``F_j = F_{j-1} + R_{j-1} q_j``, so a small
+        one keeps its precision)."""
+        out = {}
+        for node in self.components:
+            p, q = self._through_each(node)
+            works = np.cumprod(p)
+            out[node] = works, np.cumsum(np.append(1.0, works[:-1]) * q)
         return out
 
     def _segments(
@@ -1024,28 +994,20 @@ class PhasedMission:
     ) -> Tuple[Dict[int, float], Dict[int, float]]:
         """Each component's segments' survival probabilities, and their
         complements, by element number (``component * phases + k``; see
-        ``_chain``). A component in ``held`` has every segment survived
+        ``_through``). A component in ``held`` has every segment survived
         with that probability (1: working throughout; an importance's hold
         of a failed component is ``_held_segments``')."""
-        return self._segments_of(self._raw_ends(), held)
-
-    def _segments_of(
-        self,
-        ends: Mapping[Hashable, Tuple[np.ndarray, np.ndarray]],
-        held: Optional[Dict[Hashable, float]] = None,
-    ) -> Tuple[Dict[int, float], Dict[int, float]]:
-        """``_segments`` from the components' ``_raw_ends``."""
         count = len(self.phases)
         p: Dict[int, float] = {}
         q: Dict[int, float] = {}
         held = held or {}
-        for index, (node, (sf, ff)) in enumerate(ends.items()):
-            chain = (
-                ([held[node]] * len(sf), [1.0 - held[node]] * len(sf))
+        for index, node in enumerate(self.components):
+            each = (
+                ([held[node]] * count, [1.0 - held[node]] * count)
                 if node in held
-                else self._chain(sf, ff, self._guaranteed(node))
+                else self._through_each(node)
             )
-            for k, (works, fails) in enumerate(zip(*chain)):
+            for k, (works, fails) in enumerate(zip(*each)):
                 p[index * count + k] = works
                 q[index * count + k] = fails
         return p, q
@@ -2298,10 +2260,9 @@ class PhasedMission:
         ``NonRepairableRBD._system_values``), phase by phase: the system
         works while the mission has not failed, and a component if it gets
         so far through the phase, given that it got to its start."""
-        ends = self._raw_ends()
-        whole = self._segments_of(ends)
+        whole = self._segments()
         return [
-            Stretch(start, phase.end, self._system_values(j, ends, *whole))
+            Stretch(start, phase.end, self._system_values(j, start, *whole))
             for j, (start, phase) in enumerate(
                 zip(self._starts(), self.phases)
             )
@@ -2310,30 +2271,25 @@ class PhasedMission:
     def _system_values(
         self,
         j: int,
-        ends: Mapping[Hashable, Tuple[np.ndarray, np.ndarray]],
+        start: float,
         whole_p: Dict[int, float],
         whole_q: Dict[int, float],
     ) -> SystemValues:
-        """``_stretches``' values in phase number ``j``, which is cut short
-        at each time, the segments of the phases before it whole."""
-        count = len(self.phases)
+        """``_stretches``' values in phase number ``j``, from ``start``,
+        which is cut short at each time, the segments of the phases before
+        it whole."""
+        count, end = len(self.phases), self.phases[j].end
         number = {
             node: i * count + j for i, node in enumerate(self.components)
         }
 
         def elements(t: np.ndarray) -> Tuple[dict, dict]:
-            phases, ended = np.full(t.shape, j), t == self.phases[j].end
             p, q = {}, {}
-            for node, at_ends in ends.items():
-                at = self._lives[node].outcomes(phases, t)
+            for node, name in number.items():
+                works, fails = self._through(node, j, start, end, t)
                 # At its end, the phase is whole.
-                sf, ff = (
-                    [*at_end[:j], np.where(ended, at_end[j], now)]
-                    for at_end, now in zip(at_ends, at)
-                )
-                works, fails = self._chain(sf, ff, self._guaranteed(node))
-                p[node] = works[j] + np.zeros(t.shape)
-                q[node] = fails[j] + np.zeros(t.shape)
+                p[node] = np.where(t == end, whole_p[name], works)
+                q[node] = np.where(t == end, whole_q[name], fails)
             return p, q
 
         def some(p: dict, q: dict) -> Iterator[Tuple[slice, dict, dict]]:
@@ -2388,25 +2344,20 @@ class PhasedMission:
         """Each component's part of the rate of change of the mission's
         reliability, ``dR/dt``, at the times ``t``, each in the phase under
         way then (see ``barlow_proschan_importance``): how fast the chance
-        that it gets through the phase so far falls, its life's density over
-        its reliability at the phase's start, times its importance then."""
+        that it gets through the phase so far falls (``Life.density``),
+        times its importance then."""
         t = np.ravel(np.asarray(t, dtype=float))
-        phases, ends = self._phase_of(t), self._raw_ends()
+        phases = self._phase_of(t)
         out = {node: np.zeros(t.shape) for node in self.components}
-        for j, (_, _, values) in enumerate(self._stretches()):
+        for j, (start, end, values) in enumerate(self._stretches()):
             inside = phases == j
             if not np.any(inside):
                 continue
-            begun = {
-                node: 0.0 if self._guaranteed(node)[j] else [1.0, *sf][j]
-                for node, (sf, _) in ends.items()
-            }
 
-            def density(node, at, j=j, begun=begun) -> np.ndarray:
-                if not begun[node] > 0.0:
+            def density(node, at, j=j, start=start, end=end) -> np.ndarray:
+                if self._guaranteed(node)[j]:
                     return np.zeros(at.shape)
-                life = self._lives[node]
-                return life.density(np.full(at.shape, j), at) / begun[node]
+                return self._lives[node].density(j, start, end, at)
 
             parts = _measures.rate_parts(values, density, t[inside])
             for node, part in parts.items():
@@ -4922,9 +4873,7 @@ class PhasedMission:
         # Whether every model has a density of its own (else ``df``
         # differences that model's probability of failing).
         dense = not any(
-            _measures.differenced(
-                dict(enumerate([life.model, *life.models()]))
-            )
+            _measures.differenced(dict(enumerate(life.models())))
             for life in self._lives.values()
         )
 

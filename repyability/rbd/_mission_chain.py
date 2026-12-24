@@ -59,8 +59,12 @@ from scipy import sparse
 from scipy.sparse.linalg import expm_multiply
 
 from repyability.rbd._common import _constant_rate
-from repyability.rbd._mission_settings import PhasedLife, _hazard, behaviour
-from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
+from repyability.rbd._mission_settings import PhasedLife, behaviour
+from repyability.rbd._model_utils import (
+    MODEL_ERRORS,
+    is_fixed_probability,
+    model_hazard,
+)
 
 #: The most states the chain may reach in one phase before the exact
 #: values refuse, pointing to the simulation.
@@ -178,7 +182,7 @@ def _rate(model) -> Optional[float]:
 
         scale = float(_inverse(model, np.array([1.0]))[0])
         t = scale * np.array([0.01, 0.5, 1.0, 2.0, 5.0])
-        hazard = np.asarray(_hazard(model, t), dtype=float)
+        hazard = model_hazard(model, t)
     except MODEL_ERRORS:
         return None
     if not (np.isfinite(scale) and scale > 0 and np.isfinite(hazard).all()):

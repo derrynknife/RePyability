@@ -9,9 +9,9 @@ units fitted (in the order ``play`` serves the places), and at each
 repair window the lives of the units repaired (by member, the job under
 way first, then the campaign's order). A life is drawn
 through the model's inverse survival function: a unit ``a`` old fails at
-the age its survival falls to ``u R(a)``, ``isf(u R(a))``. The same
-seed and campaign give the same campaigns, so nothing is kept between
-calls.
+the age its survival falls to ``u R(a)``, ``isf(u R(a))`` (see
+``life_left``). The same seed and campaign give the same campaigns, so
+nothing is kept between calls.
 """
 
 import math
@@ -23,7 +23,8 @@ from repyability.rbd import _campaign_play
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd._campaign_play import Place
 from repyability.rbd._mission_results import wilson_band
-from repyability.rbd._model_utils import MODEL_ERRORS
+from repyability.rbd._mission_settings import _inverse, fails_from
+from repyability.rbd._model_utils import MODEL_ERRORS, TOLD_TO
 
 #: An estimate with its interval's ends.
 Estimate = Tuple[np.ndarray, np.ndarray, np.ndarray]
@@ -58,12 +59,17 @@ class Runs(NamedTuple):
 
 def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
     """The age at which ``model``'s survival falls to ``survival``: its
-    inverse survival function, which keeps the far tail's digits, or its
-    quantile function at one less where the model has no ``isf`` (a
-    mixture)."""
+    inverse survival function, which keeps the far tail's digits; or, where
+    the model has no ``isf`` (a mixture), its quantile function at one less,
+    and past the median, where that would lose them, the age at which its
+    cumulative hazard comes to as much."""
     if hasattr(model, "isf"):
         return np.ravel(model.isf(survival)).astype(float)
-    return np.ravel(model.qf(1.0 - survival)).astype(float)
+    ages = np.ravel(model.qf(1.0 - survival)).astype(float)
+    late = np.ravel(survival) < 0.5
+    if late.any():
+        ages[late] = _inverse(model, -np.log(np.ravel(survival)[late]))
+    return ages
 
 
 def drawable(campaign) -> None:
@@ -88,10 +94,11 @@ def drawable(campaign) -> None:
 def life_left(model: Any, age: float, u: np.ndarray) -> np.ndarray:
     """The life left to units ``age`` old and working, from uniforms
     ``u`` in (0, 1]: each fails at the age its survival falls to ``u
-    R(age)``."""
+    R(age)``, which past what a float tells of that is where it has spent
+    ``-log(u)`` more of its cumulative hazard."""
     alive = float(np.ravel(model.sf(age))[0]) if age > 0.0 else 1.0
-    if not alive > 0.0:
-        return np.zeros(u.shape)
+    if alive < math.exp(-TOLD_TO):
+        return fails_from(model, age, -np.log(u)) - age
     with np.errstate(all="ignore"):
         fails_at = _age_at(model, u * alive)
     return np.maximum(fails_at - age, 0.0)

@@ -9,12 +9,15 @@ small helpers keeps that coupling in one place (easy to audit and to cover
 with a compatibility test) and gives the call sites intention-revealing names.
 """
 
+import math
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     List,
     NamedTuple,
@@ -46,6 +49,11 @@ MODEL_ERRORS = (
 #: What saving a model that cannot be saved raises (``serialise_model``,
 #: a model's ``to_dict`` and ``json.dumps``).
 SAVE_ERRORS = (AttributeError, NotImplementedError, TypeError, ValueError)
+
+#: The cumulative hazard up to which a float tells a survival, ``exp(-H)``,
+#: to all of its digits: past it they go one by one, and from some 745 the
+#: survival is 0.
+TOLD_TO = -math.log(np.finfo(float).tiny)
 
 
 # surpyval distribution names whose event probability does not vary with time,
@@ -402,13 +410,98 @@ def model_mean(model) -> float:
     return float(np.ravel(model.mean())[0])
 
 
-def model_ff(model, x) -> Any:
+def model_ff(model, x, *args, **kwargs) -> Any:
     """A model's probability of failing by ``x``: its own ``ff``, which
     keeps a small one's precision where one less its reliability would
     not; that, for a model without one."""
     if hasattr(model, "ff"):
-        return model.ff(x)
-    return 1.0 - np.asarray(model.sf(x))
+        return model.ff(x, *args, **kwargs)
+    return 1.0 - np.asarray(model.sf(x, *args, **kwargs))
+
+
+def _at(function, x, *args, **kwargs) -> np.ndarray:
+    """A life's ``function`` at the ages ``x``, as floats in their shape."""
+    x = np.asarray(x, dtype=float)
+    with np.errstate(all="ignore"):
+        out = np.asarray(function(x.ravel(), *args, **kwargs), dtype=float)
+    return np.broadcast_to(out.ravel(), x.size).reshape(x.shape)
+
+
+def own_hazard(model) -> Optional[Callable]:
+    """The cumulative hazard function of a life that has one of its own:
+    surpyval's, a regression block's (its fitted model's), and what is made
+    of them. It goes on past the age by which the life's survival rounds to
+    0. None for a life that is known by its survival function alone (a
+    diagram, a Markov chain, a standby arrangement, ...)."""
+    if is_diagram_life(model) or is_markov_life(model):
+        return None
+    return getattr(model, "_Hf_at", getattr(model, "Hf", None))
+
+
+def model_hazard(model, x, *args, **kwargs) -> np.ndarray:
+    """The cumulative hazard of a life at the ages ``x``, as floats in their
+    shape: its own (``own_hazard``), or minus the log of its survival.
+    ``args`` and ``kwargs`` are its functions'."""
+    hazard = own_hazard(model)
+    if hazard is not None:
+        return _at(hazard, x, *args, **kwargs)
+    with np.errstate(divide="ignore"):
+        return -np.log(np.clip(_at(model.sf, x, *args, **kwargs), 0.0, 1.0))
+
+
+def from_age(
+    model, age, later, *args, new: Any = False, **kwargs
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The chances that a unit of the life ``model`` that works at ``age``
+    still works at the age ``later``, and that it has failed by then
+    (arrays that broadcast together), each worked out as itself.
+
+    They are ``exp(-(H(later) - H(age)))`` and one less it, from the life's
+    cumulative hazard, which tells at any age, however few units get to it
+    (the survival there does not: ``TOLD_TO``). While no more than half of
+    all units have failed by ``later``, the second is ``(F(later) - F(age))
+    / (1 - F(age))``, so that a small one keeps its digits. A unit past the
+    end of every life fails at once: 0 and 1. One that is ``new`` at its age
+    may be dead on arrival: its are ``1 - F`` and ``F``."""
+    age, later = np.asarray(age, dtype=float), np.asarray(later, dtype=float)
+    # (Both at once: a life may take long to work out.)
+    x = np.concatenate([age.ravel(), later.ravel()])
+
+    def split(values: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        first, second = values[: age.size], values[age.size :]
+        first = np.where(new, 0.0, first.reshape(age.shape))
+        return first, second.reshape(later.shape)
+
+    gone, gone_by = split(_at(partial(model_ff, model), x, *args, **kwargs))
+    spent, spent_by = split(model_hazard(model, x, *args, **kwargs))
+    with np.errstate(all="ignore"):
+        works = np.minimum(np.exp(spent - spent_by), 1.0)
+        fails = np.where(
+            gone_by <= 0.5,
+            np.maximum(gone_by - gone, 0.0) / (1.0 - gone),
+            -np.expm1(np.minimum(spent - spent_by, 0.0)),
+        )
+    ended = np.isposinf(spent)
+    return np.where(ended, 0.0, works), np.where(ended, 1.0, fails)
+
+
+def require_told(model, first: float, age: float, who: str) -> None:
+    """Refuse to take a unit of the life ``model`` (``who`` names it) from
+    the age ``first`` to ``age`` working, if what is left of it there cannot
+    be told: where the life is known by its survival alone (``own_hazard``),
+    and next to no unit gets through to there (``TOLD_TO``)."""
+    if own_hazard(model) is not None:
+        return
+    before, by = model_hazard(model, [first, age])
+    if before <= TOLD_TO < by:
+        raise ValueError(
+            f"{who} is taken to work at the age {age:g}, which next to no "
+            "unit of its life gets to (its reliability there is under "
+            "1e-307): what is left there of a life worked out from others "
+            f"(a {type(model).__name__}) cannot be told. Check that its life "
+            "and the times are in one unit, or draw what its life is made of "
+            "as components of the diagram."
+        )
 
 
 def failure_time_scale(model) -> float:
