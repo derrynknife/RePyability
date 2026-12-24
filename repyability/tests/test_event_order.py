@@ -491,6 +491,84 @@ def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
         assert rbd.point_unavailability(date) == pytest.approx(right, rel=1e-9)
 
 
+def worked_on(kind: str, every: float):
+    """A diagram of one unit worked on at multiples of ``every``, for a time
+    known exactly, its state at 0, and when the work ends."""
+    k, takes = np.arange(1.0, 25.0), 0.05 * every
+    if kind == "longer than its interval":
+        # (The next one due falls in it, and is not done.)
+        k, takes = k[::2], 1.3 * every
+    ends = every * k + takes
+    life: object = surv.Weibull.from_params([8.0 * every, 3.0])
+    repair: object = surv.Exponential.from_params([3.0 / every])
+    how = {"interval": every, "duration": FIXED(takes)}
+    plan: dict = {"preventive": {"policy": "block", **how}}
+    more, state = {}, None
+    if kind == "from an age":
+        state = NodeState(age=2 * every, since_scheduled=0.3 * every)
+        ends = (every - 0.3 * every) + every * k + takes
+    elif kind == "in a replacement":
+        done = 0.5 * takes
+        state = NodeState(
+            alive=False, maintenance=True, down_for=done, since_scheduled=done
+        )
+        ends = (every - done) + every * k + takes
+    elif kind == "at given times":
+        given = {"replace_at": list(every * k), "duration": FIXED(takes)}
+        plan = {"preventive": given}
+    elif kind == "at an age":
+        plan = {"preventive": {"policy": "age", **how}}
+        ends = every * k + takes * k
+    elif kind == "on condition":
+        plan = {
+            "preventive": {"policy": "condition", "threshold": 0.001, **how}
+        }
+        repair = "instant"
+    elif kind == "by level":
+        plan = {"preventive": {"policy": "condition", "level": 25.0, **how}}
+        life = GammaProcessModel(alpha=20.0 / every, beta=1.0, threshold=70.0)
+        repair = "instant"
+    elif kind == "at a shutdown":
+        plan = {"preventive": {"shutdown": "stop"}}
+        more = {"shutdowns": {"stop": {"period": every, "duration": takes}}}
+    elif kind == "tested":
+        plan = {"inspection": how}
+    elif kind == "repaired after its test":
+        plan, repair = {"inspection": {"interval": every}}, FIXED(takes)
+    spec = {"reliability": life, "repairability": repair, **plan}
+    rbd = RepairableRBD([("s", "c"), ("c", "t")], {"c": spec}, **more)
+    return rbd, None if state is None else {"c": state}, ends
+
+
+@pytest.mark.parametrize("every", [*EVERY, 0.5])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "on a period",
+        "longer than its interval",
+        "from an age",
+        "in a replacement",
+        "at given times",
+        "at an age",
+        "on condition",
+        "by level",
+        "at a shutdown",
+        "tested",
+        "repaired after its test",
+    ],
+)
+def test_a_unit_is_back_as_work_of_a_fixed_time_ends(kind, every):
+    # At ``k * every + takes`` it is as it is just after, whatever that comes
+    # to less its date, which may be a rounding less than ``takes``.
+    rbd, state, ends = worked_on(kind, every)
+    before, at, after = (
+        rbd.point_unavailability(x, state=state)
+        for x in (ends * (1.0 - 1e-12), ends, ends * (1.0 + 1e-12))
+    )
+    assert np.all(before - after > 1e-3)
+    np.testing.assert_allclose(at, after, rtol=1e-9, atol=1e-12)
+
+
 def test_a_unit_due_at_the_last_date_asked_for_is_replaced_there():
     # Inspected every 0.7, and replaced once its chance of failing by the next
     # inspection is 5%: from an age that its cumulative hazard, (t / 6)^3,

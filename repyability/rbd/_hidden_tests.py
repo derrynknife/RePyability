@@ -115,12 +115,14 @@ from ._model_utils import (
 from ._point_availability import (
     _KNOT_PROBABILITIES,
     Atoms,
+    _beside,
     _cell_integrals,
     _density,
     _events,
     _inverted,
     _sf_moments,
     knots,
+    since_start,
 )
 from ._two_times import two_times
 
@@ -2328,6 +2330,7 @@ class TestedCurve:
         first_restart: Optional[_Restart] = None,
         stationary: bool = False,
         *,
+        back: Optional[float] = None,
         head_rate: Callable,
         head_returning: Callable,
         head_dead: float = 0.0,
@@ -2341,6 +2344,8 @@ class TestedCurve:
         self.head, self.head_failures = head, head_failures
         self.head_rate, self.head_returning = head_rate, head_returning
         self.first_restart = first_restart
+        #: When the unit in a repair at 0 is back, if that is known.
+        self.back = back
         self.stationary = stationary
         #: The chance that the unit in at 0, new, is dead on arrival.
         self.head_dead = head_dead
@@ -2389,9 +2394,17 @@ class TestedCurve:
 
     def _place(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """For times from the first test on: the interval each falls in,
-        from 1, and the time since its test."""
+        from 1, and the time since its test: before, at or after the ends of
+        a test and of a repair that take times that are known, as ``x``
+        is."""
         k = np.maximum(self._count(x, False), 1)
-        s = x - self._test_time(k)
+        takes, restart = self.setup.test.fixed, self.setup.restart
+        s = since_start(x, self._test_time(k), [takes] if takes else [])
+        if restart.atom is not None:
+            s = _beside(s, restart.atom[1], x, self._put_in(k))
+        if self.back is not None:
+            lag, at = self._first_atom
+            s = np.where(k == lag, _beside(s, at, x, self.back), s)
         return k, np.clip(s, 0.0, self.interval)
 
     def _tests_before(self, x: np.ndarray) -> np.ndarray:
@@ -2526,12 +2539,21 @@ class TestedCurve:
             inspections=self._whole(self.rows.inspected, tests).reshape(shape),
         )
 
-    def _put_in(self, restart: _Restart, k) -> Optional[np.ndarray]:
-        """When ``restart`` puts units in at an exact time, that time in the
-        ``k``-th interval."""
-        if restart.atom is None:
-            return None
-        return self._test_time(k) + restart.atom[1]
+    def _put_in(self, k) -> np.ndarray:
+        """When a unit is put in in the ``k``-th interval, after a test that
+        found a failure and its repair, if both take times that are known."""
+        setup = self.setup
+        assert setup.restart.atom is not None
+        tested = self._test_time(k - setup.restart.atom[0])
+        return tested + (setup.test.fixed or 0.0) + (setup.fix.fixed or 0.0)
+
+    @property
+    def _first_atom(self) -> Tuple[int, float]:
+        """The interval in which the unit in a repair at 0 is back, if when
+        is known (``back``), and how far into it."""
+        assert self.first_restart is not None
+        assert self.first_restart.atom is not None
+        return self.first_restart.atom
 
     def _dead_within(self, x, k, s, index) -> np.ndarray:
         """The units dead on arrival put in before each ``x``, ``s`` into the
@@ -2540,22 +2562,20 @@ class TestedCurve:
         setup, out = self.setup, np.zeros(len(x))
         if not setup.dead:
             return out
-        if self.first_restart is not None:
-            pending = self.first_restart.pending
-            out += pending(1) - pending(k)
-        for restart, coef in (
-            (setup.restart, self.rows.coef[index].T),
-            (self.first_restart, None),
-        ):
-            if restart is None:
-                continue
-            atom, at = restart.atom, self._put_in(restart, k)
-            for lag in range(restart.lags):
-                chance = (k == lag) if coef is None else coef[lag]
-                if atom is None:
-                    out += chance * restart.cdf(lag, s)
-                elif atom[0] == lag:
-                    out += chance * (at < x)
+        first, own = self.first_restart, setup.restart
+        if first is not None:
+            out += first.pending(1) - first.pending(k)
+            if self.back is not None:
+                out += (k == self._first_atom[0]) * (self.back < x)
+            else:
+                for lag in range(first.lags):
+                    out += (k == lag) * first.cdf(lag, s)
+        coef = self.rows.coef[index].T
+        if own.atom is not None:
+            out += coef[own.atom[0]] * (self._put_in(k) < x)
+        else:
+            for lag in range(own.lags):
+                out += coef[lag] * own.cdf(lag, s)
         return setup.dead * out
 
     def under_way(self, at: float) -> List[Tuple[Any, float, bool]]:
@@ -2578,11 +2598,8 @@ class TestedCurve:
         D = self.setup.test.fixed or 0.0
         R = self.setup.fix.fixed or 0.0
         out: List[Tuple[Any, float, bool]] = []
-        if self.first_restart is not None and self.first_restart.atom:
-            lag, offset = self.first_restart.atom
-            back = lag * self.interval + offset - (self.interval - self.first)
-            if back > at:
-                out.append((back - at, 1.0, False))
+        if self.back is not None and self.back > at:
+            out.append((self.back - at, 1.0, False))
         count = int(self._tests_before(np.array([float(at)]))[0])
         if count < 1:
             return out
@@ -2605,17 +2622,14 @@ class TestedCurve:
         out: List[Tuple[object, float, bool]] = []
         first = self.first_restart
         if first is not None:
-            # On the frame from the test before 0.
-            frame = T - self.first
-            if first.atom:
-                lag, offset = first.atom
-                back = lag * T + offset - frame
-                if back > at:
-                    out.append((back - at, 1.0, False))
-            else:
+            if self.back is None:
+                # On the frame from the test before 0.
+                frame = T - self.first
                 spread = _Spread.of(first.duration)
                 chance, left = spread.past(at + frame - first.shift)
                 out.append((left, chance, False))
+            elif self.back > at:
+                out.append((self.back - at, 1.0, False))
         count = int(self._tests_before(np.array([float(at)]))[0])
         test = _Spread.of(setup.test)
         total = _Spread.total(setup.test, setup.fix)
@@ -2677,11 +2691,9 @@ class TestedCurve:
             # (Row 0 of the long run's: the test before 0 is a full one.)
             row = np.where(k > 0, self._index(k), self.computed + 1)
             chance = self.rows.coef[row, atom[0]]
-            out.append((self._put_in(self.setup.restart, k), dead * chance))
-        first = self.first_restart
-        if first is not None and first.atom is not None:
-            times = self._put_in(first, np.array([first.atom[0]]))
-            out.append((times, np.array([dead])))
+            out.append((self._put_in(k), dead * chance))
+        if self.back is not None:
+            out.append((np.array([self.back]), np.array([dead])))
         # (In its long-run state, what falls at 0 has happened.)
         since = np.greater if self.stationary else np.greater_equal
         inside = [since(times, 0.0) & (times < stop) for times, _ in out]
@@ -3016,7 +3028,7 @@ class TestedUnit:
         needed = count
         count = min(count, cap)
         life = self.life
-        first_restart = None
+        first_restart = back_at = None
         alive = None
         if start is None:
             alive = (float(first), 1.0, 0.0, 0.0)
@@ -3037,16 +3049,15 @@ class TestedUnit:
             elif isinstance(left, _Spread) and left.fixed is None:
                 first_restart = _Restart.after(setup, frame, left)
             else:
-                fixed = left.fixed if isinstance(left, _Spread) else left
-                assert fixed is not None
-                first_restart = _Restart.at(setup, frame + float(fixed))
+                back_at = left.fixed if isinstance(left, _Spread) else left
+                assert back_at is not None
+                first_restart = _Restart.at(setup, frame + float(back_at))
         else:
             frame = T - float(first)
             repair = setup.fix
             if repair.fixed is not None:
-                first_restart = _Restart.at(
-                    setup, frame + max(repair.fixed - float(start[1]), 0.0)
-                )
+                back_at = max(repair.fixed - float(start[1]), 0.0)
+                first_restart = _Restart.at(setup, frame + back_at)
             else:
                 first_restart = _Restart.after(
                     setup, frame, _Left(repair.model, float(start[1]))
@@ -3187,6 +3198,7 @@ class TestedUnit:
             head_failures,
             settle is not None,
             first_restart,
+            back=back_at,
             head_rate=head_rate,
             head_returning=head_returning,
             head_dead=head_dead,
