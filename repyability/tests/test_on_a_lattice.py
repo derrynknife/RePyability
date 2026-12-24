@@ -237,6 +237,14 @@ STAYS = {
     "guaranteed, some dead": replace(
         KEPT, life=weibull(1000.0, 4.0, offset=180.0, dead=0.4)
     ),
+    # None is put in between those that follow the dead ones and those due.
+    # (This raised a TypeError.)
+    "guaranteed past its age, some dead": replace(
+        KEPT,
+        life=weibull(1000.0, 3.0, offset=350.0, dead=0.4),
+        repair=Time(life=weibull(4.0, 1.5)),
+        takes=Time(),
+    ),
 }
 
 

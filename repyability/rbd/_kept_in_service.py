@@ -141,6 +141,8 @@ def _together(some: _Some) -> List[PutIn]:
         edges = edges[np.concatenate([[True], bent, [True]])]
         for start, stop in zip(edges[:-1].tolist(), edges[1:].tolist()):
             here = [one for one in late if one.time < stop and one.end > start]
+            if not here:
+                continue
 
             def waiting(y, start=start, here=here):
                 return np.sum([one.left(start + y) for one in here], axis=0)
