@@ -169,7 +169,8 @@ def _settled(table: Tabulated) -> Tabulated:
 class TabulatedLife:
     """A lifetime worked out as a table (``life``) the first time it is
     asked for: ``sf`` and ``ff`` read it, each to its own digits, and
-    ``mean`` is the area under it.
+    ``mean`` is the area under it. If the table did not settle, whatever is
+    read from it warns, each time.
 
     A subclass gives ``never_fails``, the chance that the life never ends,
     and ``_ends``, the table of when it does.
@@ -183,9 +184,14 @@ class TabulatedLife:
         raise NotImplementedError
 
     @functools.cached_property
+    def _worked_out(self) -> Tabulated:
+        """The table, worked out once."""
+        return self._ends()
+
+    @property
     def life(self) -> Tabulated:
         """When it ends, if it ever does."""
-        return _settled(self._ends())
+        return _settled(self._worked_out)
 
     def sf(self, x, *args, **kwargs):
         return (self.never_fails + self.life.later(x))[()]
@@ -194,8 +200,9 @@ class TabulatedLife:
         return self.life.by(x)[()]
 
     def df(self, x):
-        _check_density(self.life.jumps[self.life.where > 0.0])
-        if not np.all(self.life.told(x)):
+        life = self.life
+        _check_density(life.jumps[life.where > 0.0])
+        if not np.all(life.told(x)):
             warnings.warn(
                 "At some of the times asked next to nothing fails, beside how "
                 "much has failed by then, and how fast is not told there (for "
@@ -206,12 +213,13 @@ class TabulatedLife:
                 RuntimeWarning,
                 stacklevel=outside_level(),
             )
-        return self.life.density(x)[()]
+        return life.density(x)[()]
 
     def mean(self, *args, **kwargs) -> float:
         if self.never_fails > 0.0:
             return float("inf")
-        return mean_lifetime(self.sf, (), self.life.times)
+        life = self.life
+        return mean_lifetime(life.later, (), life.times)
 
 
 class InTurnSurvival(TabulatedLife):
@@ -404,8 +412,7 @@ class InTurnSurvival(TabulatedLife):
                 call.times[-1],
             )
             off = call.least[0] / call.by(low) if call.least[0] else 0.0
-            table = self._table(chances, m, [call], 1.0, low, off)
-            tables.append(_settled(table))
+            tables.append(self._table(chances, m, [call], 1.0, low, off))
         return tables
 
     def running(self, m: int, t) -> np.ndarray:
@@ -413,7 +420,8 @@ class InTurnSurvival(TabulatedLife):
         ``t`` (cold, with every switch and start sure)."""
         if m == 0:
             return _sf(self.models[0], t)
-        return self.calls[m - 1].by(t) * self._stays[m - 1].later(t)
+        stays = _settled(self._stays[m - 1])
+        return self.calls[m - 1].by(t) * stays.later(t)
 
 
 def served_probabilities(

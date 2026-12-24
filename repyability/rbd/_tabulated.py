@@ -207,7 +207,8 @@ class Tabulated:
             digit = 4.0 * _DEGREE * steepest / np.maximum(b - a, _EPS)
             digit = digit[[0, *range(len(logs))]] * _EPS / per
             allowed = (_CLOSE + digit) * _kept(logs) + _LEFT_OUT
-            allowed[:2] += 4.0 * np.reshape(least, (2, 1, 1))
+            # (The odds are of what ever happens after 0, however little.)
+            allowed[:2] += 4.0 * np.reshape(least, (2, 1, 1)) / (by + later)
             idle = over[:, 0] | (by[:, -1] <= told[0])
             idle |= t[:, -1] - t[:, 0] <= INSTANT * t[:, -1]
             return logs, allowed, idle
