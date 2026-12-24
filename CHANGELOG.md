@@ -927,6 +927,10 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- The probability of being down of a unit replaced at an age soon after its
+  guaranteed life (an offset) is followed on steps that resolve the ages it
+  can fail at: a very small one, that takes several failures in turn, was up
+  to 0.3% off.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.

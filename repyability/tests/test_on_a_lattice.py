@@ -527,3 +527,18 @@ def test_dead_on_arrival_long_before_the_last_time_asked_for():
     for last in (400.0, 1705.677, 5000.0):
         given = rbd.point_unavailability(np.append(times, last))[:2]
         np.testing.assert_allclose(given, right, rtol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # Few are put in soon after an upgrade: by then as few are down.
+        ("kept_through_an_upgrade", 13),
+        # All that fail do so from 345 h to 366 h, at which they are replaced.
+        ("with_a_replacement_moved", 150003),
+    ],
+)
+def test_as_few_as_are_down(name, seed):
+    for answer in load()[f"on_a_lattice.{name}"].answers(seed):
+        check = answer.check()
+        assert not check.missed, check

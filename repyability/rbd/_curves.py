@@ -175,6 +175,11 @@ _GROUPS_OVER_TIME = (
 #: availability (see ``_point_availability``): the error falls as the
 #: square of the step, to about 4e-8 here in a mission average.
 _POINT_STEPS = 1000
+#: And over the ages at which it may fail, of one replaced at an age soon after
+#: a guaranteed life: but no more than so many times as fine, as one that may
+#: fail for so short a time has hardly ever failed more than once.
+_FAILING_STEPS = 256
+_FAILING_FINER = 8
 #: And of a cold standby pair with both units repaired at once, whose cycle
 #: is worked out less closely than those steps follow it.
 _BOTH_STEPS = 500
@@ -2676,11 +2681,12 @@ def _followed_curve(
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
     ``repair`` over ``[0, horizon]``: on a grid of ``_POINT_STEPS`` steps over
-    ``scale``, its typical up time, until it has settled at ``long_run``, its
-    long-run probability of being down (None: to the horizon), some
-    ``cycle``s of its up and down times on (past any ``switch``, or the time
-    ``kept_at``), after which its events go on at ``rates``. The rest as
-    ``_unit_curve`` has them."""
+    ``scale``, its typical up time (and ``_FAILING_STEPS`` over the ages it
+    may fail at before it is replaced), until it has settled at
+    ``long_run``, its long-run probability of being down (None: to the
+    horizon), some ``cycle``s of its up and down times on (past any
+    ``switch``, or the time ``kept_at``), after which its events go on at
+    ``rates``. The rest as ``_unit_curve`` has them."""
     up_sf = life.sf
     up_splits = point_knots(life)
 
@@ -2699,6 +2705,10 @@ def _followed_curve(
         step = min(step, scale / _POINT_STEPS)
     if not np.isfinite(step):
         step = 1.0
+    if age is not None:
+        failing = (age - guaranteed(before_nudge(life))) / _FAILING_STEPS
+        if 0.0 < failing < step:
+            step = max(failing, step / _FAILING_FINER)
     # The curve bends at the replacement age, at a fixed repair time and at
     # each multiple of a life's guaranteed time, by which no more units than
     # that can have failed: on the grid, the first two of these that there
