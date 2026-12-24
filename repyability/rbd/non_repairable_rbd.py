@@ -318,6 +318,17 @@ def _stateable(model) -> bool:
     )
 
 
+def _brings_levels(model) -> bool:
+    """Whether a ``model`` has a capacity distribution of its own: a
+    ``DegradingNode``, a ``MarkovComponent`` with a capacity in each state,
+    or a ``NonRepairableRBD`` with capacities."""
+    return (
+        isinstance(model, DegradingNode)
+        or (isinstance(model, MarkovComponent) and model.capacity is not None)
+        or (isinstance(model, NonRepairableRBD) and model._has_capacity())
+    )
+
+
 def _check_model(node, model) -> None:
     """Raise if a node's model is not one (it has no ``sf``, or it is a
     surpyval distribution itself, whose ``sf`` needs parameters, #233),
@@ -1001,7 +1012,9 @@ class NonRepairableRBD(RBD):
             system,
             group,
             self.reliabilities[group.members[0]],
-            lambda model: _sensitivity._outcomes(group.members, model, x),
+            lambda model, which=...: _sensitivity._outcomes(
+                group.members, model, x[which]
+            ),
             first,
         )
 
@@ -1148,25 +1161,13 @@ class NonRepairableRBD(RBD):
 
     def _capacity_models(self) -> dict:
         """``{node: model}`` for the nodes with no capacity entry whose model
-        has a capacity distribution of its own: a ``DegradingNode``, a
-        ``MarkovComponent`` with a capacity in each state, or a nested
-        ``NonRepairableRBD`` with capacities."""
+        has a capacity distribution of its own (see ``_brings_levels``)."""
         return {
             node: model
             for node, model in self.reliabilities.items()
             if node not in self.capacity
             and node not in self.in_or_out
-            and (
-                isinstance(model, DegradingNode)
-                or (
-                    isinstance(model, MarkovComponent)
-                    and model.capacity is not None
-                )
-                or (
-                    isinstance(model, NonRepairableRBD)
-                    and model._has_capacity()
-                )
-            )
+            and _brings_levels(model)
         }
 
     def _ccf_system_probability(
@@ -8651,8 +8652,8 @@ class NonRepairableRBD(RBD):
                 # Held whatever its parameters: they move nothing.
                 worth = 0.0
 
-            def alone(model, node_name=node_name):
-                return _sensitivity._outcomes(node_name, model, x_arr)
+            def alone(model, which=..., node_name=node_name):
+                return _sensitivity._outcomes(node_name, model, x_arr[which])
 
             found[node_name] = _sensitivity._element_slopes(
                 worth, model, alone, first

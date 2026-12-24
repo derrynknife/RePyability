@@ -830,7 +830,7 @@ class UnitPlan:
     A plan is valued alone through the diagram of its one node
     (``diagram()``, the node named ``UnitPlan.NODE``): ``expected_npv``,
     ``cash_flows``, ``npv_distribution``, ``plan_vs_actual``,
-    ``value_now``, ``expected_cost``,
+    ``value_now``, ``next_actions``, ``expected_cost``,
     ``expected_cost_rate``, ``events_by_period``, ``failures_by_period``
     and the optimisers are that diagram's, so a plan alone and a diagram
     holding it give the same values by the same code.
@@ -1351,6 +1351,49 @@ class UnitPlan:
             history, now, horizon, **self._own_states(kwargs)
         )
 
+    def next_actions(self, history, now, horizon, *, calendar=None, **kwargs):
+        """What the unit's next planned replacement is worth now: done at
+        once, when it is due, later or not at all.
+        ``RepairableRBD.next_actions`` of its one-node diagram (the unit's
+        choices are ``actions["unit"]``).
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened to the unit since the plan's start. An event
+            need not name its component.
+        now : float
+            The time now, on the plan's clock (its start is 0).
+        horizon : float
+            The length of time valued from 0, in the plan's unit of time.
+        calendar : CalendarContext, optional
+            The calendar the plan's diagram runs on (its ``duty`` names
+            the node ``"unit"``); by default none.
+        **kwargs
+            As for ``RepairableRBD.next_actions`` (``defer_by``, and the
+            terms it is valued on); a ``start_state`` is the unit's own
+            ``NodeState``.
+
+        Examples
+        --------
+        A part that lasts any time up to 1,000 h, 600 h old:
+
+        >>> import surpyval as surv
+        >>> from repyability.maintenance import AgePolicy, Prices, UnitPlan
+        >>> part = UnitPlan(
+        ...     surv.Uniform.from_params([0, 1000]),
+        ...     "instant",
+        ...     tasks=AgePolicy(interval=800.0, cost=100.0),
+        ...     prices=Prices(replace=1000.0),
+        ... )
+        >>> best = part.next_actions([], 600, 1000).best["unit"]
+        >>> best.kind, round(best.saving)
+        ('now', 245)
+        """
+        return self.diagram(calendar).next_actions(
+            history, now, horizon, **self._own_states(kwargs)
+        )
+
     def expected_cost(self, t, *, calendar=None, **kwargs):
         """The plan's expected cost to ``t``:
         ``RepairableRBD.expected_cost`` of its one-node diagram.
@@ -1481,6 +1524,7 @@ _PLAN_ROUTES = {
     "npv_distribution": "npv_distribution",
     "plan_vs_actual": "plan_vs_actual",
     "value_now": "value_now",
+    "next_actions": "next_actions",
     "expected_cost": "expected_cost",
     "expected_cost_rate": "expected_cost_rate",
     "optimal_replacement_interval": "optimal_replacement_intervals",

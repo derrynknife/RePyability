@@ -122,7 +122,7 @@ def _cheapest(
                 "base_repair_time, depot_repair_time and lead_time each open "
                 "one), or analyse parts that share no equipment apart."
             )
-        left = ~needs[:, out].any(axis=1)
+        left = np.logical_not(needs[:, out].any(axis=1))
         if not np.logical_or.reduceat(left, starts).all():
             continue
         users = np.logical_or.reduceat(needs & left[:, None], starts).sum(0)

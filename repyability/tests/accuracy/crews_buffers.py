@@ -949,14 +949,23 @@ def a_line(rng) -> Line:
     "its own standard error"
 )
 def a_tank_between_two_stages(rng):
-    """Two stages of units that fail and are mended at constant rates, with a
-    tank between them that holds from a fraction of what is asked for in a
-    repair to several times that: simulated over a long window, against the
-    long run."""
+    """Two stages of units that fail and are mended at constant rates, some
+    of them now and then dead on arrival, with a tank between them that holds
+    from a fraction of what is asked for in a repair to several times that:
+    simulated over a long window, against the long run."""
     line = a_line(rng)
-    rates = {
-        name: (1 / rng.uniform(50, 150), 1 / rng.uniform(2, 40))
+    units = {
+        name: (
+            1 / rng.uniform(50, 150),
+            1 / rng.uniform(2, 40),
+            float(rng.choice([0.0, 0.1, 0.4])),
+        )
         for name in line.units
+    }
+    # (A repair that puts a dead unit in goes on, so that fewer end.)
+    rates = {
+        name: (fails, mends * (1 - dead))
+        for name, (fails, mends, dead) in units.items()
     }
     ask = int(rng.integers(2, 16)) * 10
     size = float(ask * rng.uniform(1, 100))
@@ -966,8 +975,11 @@ def a_tank_between_two_stages(rng):
     given = through_a_tank(
         line.rbd(
             {
-                name: tuple(surv.Exponential.from_params([r]) for r in both)
-                for name, both in rates.items()
+                name: (
+                    surv.Exponential.from_params([fails], f0=dead),
+                    surv.Exponential.from_params([mends]),
+                )
+                for name, (fails, mends, dead) in units.items()
             }
         ),
         ask,

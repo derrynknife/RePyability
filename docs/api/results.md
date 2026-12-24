@@ -110,6 +110,10 @@
 
 ::: repyability.ValueChange
 
+::: repyability.NextActions
+
+::: repyability.ActionValue
+
 ::: repyability.ConfidenceInterval
 
 ::: repyability.ControlVariate

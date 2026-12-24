@@ -111,6 +111,7 @@ Not yet single:
 | UC-130 | The availability on the maker's sheet, on the engineer's and on the plant's own report: inherent, achieved and operational, for each component and the system, with the up and down times each is made of | **Built**: `RepairableRBD.availability_kinds`; exact or numerical, as the long run is |
 | UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
 | UC-132 | A plan part way through: what it is worth now, given what has happened, and what each failure, repair and planned replacement did to it, line by line, with the time in which nothing happened | **Built**: `RepairableRBD.value_now`, a history of `PlanEvent`s; exact or numerical, as `expected_npv` is |
+| UC-133 | What the next planned replacement is worth now, done at once, when due, later or not at all, in the plan's value from the state the history gives | **Built**: `RepairableRBD.next_actions(defer_by=)`; `NodeState(due_in=)`, a planned replacement moved, for every method that takes a state |
 | UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
 | UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
 | UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
@@ -128,6 +129,7 @@ Not yet single:
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-164 | A pump that wears before it fails, in a fault tree: at 60% it is enough on most days, and no hazard until the day is hot | **Built**: a `FaultTree`'s `level` gate, over a component given by its levels, a `DegradingNode` or a `MarkovComponent` |
+| UC-165 | A road that is down to one lane one day in ten, and a ferry with one boat out: how much gets through between two places, and which loss costs the demand most | **Built**: a `Network`'s links and nodes at several levels, and `Network.capacity_importance` |
 | UC-166 | What matters more, that the pump wears or that it then fails? | **Built**: a tree's importance measures, by level |
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
@@ -6306,6 +6308,9 @@ coarsest grid's refusal.
     delay is over, by the event a job that waited for its spare already
     had. The crews' chain has no place for it, so such a diagram is
     simulated.
+  - *Down at the start*, just failed or as it did not start, the component
+    has its whole delay ahead of it and holds no crew yet, so more may be
+    down than there are crews: each asks for one as its delay ends.
 - **Decisions (defaults):**
   - *An input of the component's*, not of the crew's: it is what this
     component's repairs wait for, whoever does them.
@@ -6313,8 +6318,10 @@ coarsest grid's refusal.
     there; time it does lose is part of its `"duration"`.
   - *The spare first, then the delay, then the crew*, for a component with
     a shelf of spares too.
-  - *Refused:* a delay that may never end or that is a probability, and one
-    with no density that is not a fixed time (a non-parametric estimate).
+  - *Refused:* down for a while at the start before a limited crew, which
+    does not say whether it waits, asks or is being mended; a delay that may
+    never end or that is a probability; and one with no density that is not
+    a fixed time (a non-parametric estimate).
 - **Checks** (`test_repair_delay.py`, and
   `tests/accuracy/availability_kinds.py`): the sum's distribution against
   closed forms (two exponentials to 1 in 10^9, two gammas, shares with no
@@ -6406,6 +6413,73 @@ coarsest grid's refusal.
 - **Learned / open questions:**
   - *Two valuations an event.* A year of a plant's work orders is some
     hundreds, each as long as one `expected_npv`.
+
+### UC-133: "The pump's planned replacement is due in 200 hours. Do it now, do it then, put it off, or leave it out: what is each worth?"
+
+- **Status:** built: `RepairableRBD.next_actions(history, now, horizon,
+  defer_by=, ...)` (and `UnitPlan.next_actions`); on a component's state,
+  `NodeState(due_in=)`: when its next planned replacement is due, where that
+  is not when its policy has it.
+- **Who asks, and why:** the planner, each week, about the work that comes
+  next. `compare_replacement_options` answers it for a part alone, mended in
+  no time, to the following planned replacement. A component of a plant is
+  repaired in a time that costs money, may be backed up by another, and is
+  valued to the plan's horizon.
+- **What they know:** what UC-132 takes, and by how long the work could be
+  put off.
+- **What they want back:** for each component with a planned replacement
+  ahead, the plan's value if it is done now, when it is due, later, or not at
+  all, and what each is worth against doing it when due.
+- **The answer, by hand:** a part lasts anything from 0 to 1,000 hours, each
+  as likely; it is 600 hours old and is to be replaced at 800 for 100. A
+  failure costs 1,000, and there are 400 hours left to value. A new part
+  fails `exp(t / 1000) - 1` times on average in its first `t` hours (up to
+  1,000), so from now, failing at a rate of 1 / 400 an hour while it lasts:
+
+  | The replacement | Expected cost of the 400 hours | Worth |
+  |---|---|---|
+  | now | 100 + 1000 (e^0.4 - 1) = 591.82 | **+244.93** |
+  | when due, in 200 hours | 2500 (e^0.4 - e^0.2) + (1/2) (100 + 1000 (e^0.2 - 1)) = 836.76 | 0 |
+  | 100 hours late | 2500 (e^0.4 - e^0.1) + (1/4) (100 + 1000 (e^0.1 - 1)) = 1,017.93 | **-181.17** |
+  | not at all | 2500 (e^0.4 - 1) = 1,229.56 | **-392.81** |
+
+- **Today:** the diagram valued from a state in which the part is new (for
+  "now"); nothing for the other two, as a state had no place for a
+  replacement moved.
+- **How it is solved:** each choice is an event of UC-132 that has not
+  happened yet: its worth is the effect it would have if it were recorded
+  now, so what this says beforehand and what `value_now` says afterwards
+  agree. A replacement moved is a component's state with `due_in`, which
+  every method that takes a state takes: under age replacement the first
+  unit's replacement is due then; on a calendar the dates before it are left
+  out and those after it stay.
+- **Decisions (defaults):**
+  - *Moved once.* After it the policy goes on: an age from each new unit, a
+    calendar's dates where they were. So a date moved to before the
+    calendar's next one is two times in `due_in`: it, and the one that would
+    have come after the date it was moved from.
+  - *Due now and still to be done is a state*, apart from one just done: on a
+    calendar `since_scheduled` is the whole interval (0: just done), and one
+    moved to now has `due_in=0`. It is done at 0, where the component is up
+    then. So a plan reviewed on the day of a replacement
+    (`plan_vs_actual`) still has it to come, or, where its log has an outage
+    that starts that day, has it in the rest all the same: what falls at a
+    window's end is the next window's.
+  - *Left out* means the next one after it is done: a calendar's next date,
+    or for an age another interval on (as `skip_next_replacement` has it).
+  - *One component at a time*, the others as planned.
+  - *Each at the plan's price.* A price for doing it at a given time is
+    added by hand: it comes off the worth.
+- **Checks** (`test_next_actions.py`, `test_moved_replacement.py`,
+  `test_due_now.py`, and `tests/accuracy/value_now.py`): the part above; a
+  calendar's choices against `compare_replacement_options`, and leaving one
+  out, the next at another interval on, against `skip_next_replacement`;
+  `due_in` in the exact methods against closed forms, the diagram given every
+  date and the simulation; what is due now against a moment before; and each
+  choice's worth against `value_now` with that event recorded.
+- **Learned / open questions:**
+  - *Which set of moves is best for the whole plant* (work done together in
+    one stop) is a search over these, and no one has asked for it here.
 
 ### UC-140: "A pump takes three months to come, or three days if we pay for it. How often will we pay, what does that cost a year, and how many should we still hold?"
 
@@ -7178,6 +7252,53 @@ coarsest grid's refusal.
     tree has none, nor an Open-PSA form.
   - Two levels of one part in a cut set are one: the worse. The cut sets are
     those of the steps with the ones that are implied left out.
+
+### UC-165: "With one lane shut the road still takes half. How often do we get our 90 a minute through?"
+
+- **Status:** built: a link or a node of a `Network` given as `{level:
+  probability}`, as a model that has levels (a `DegradingNode`, its own or
+  repaired; a `MarkovComponent` with a `capacity` for each state; a diagram
+  with capacities), or with its levels while it works in `capacity=`; and
+  `Network.capacity_importance(demand)`.
+- **Who asks, and why:** whoever moves something between two places over
+  roads, pipes or lines that lose part of what they carry before they lose it
+  all, and has a demand to meet.
+- **What they know:** how the links join; what each carries at each level,
+  and the chance of it, or how long it stays there and how it is put right;
+  the demand.
+- **What they want back:** how likely each amount is to get through, at a
+  time, over a window and in the long run; the share of the demand
+  delivered; and which loss to put right first.
+- **How it is solved:** the maximum flow, as for links that work or have
+  failed, but over ranges of levels: a branch says of a link that it is at a
+  level or better, or worse, and ends once the flow is the same with every
+  link at the bottom of its range as with all at the top. A node with levels
+  is two places joined by an arc. Each end's chance is a product over the
+  links of the chance of their ranges, so the distribution is exact. A
+  level's importance is the chance of meeting the demand with the link one
+  level better, less that with it there, the others as they are (Griffith,
+  1980).
+- **Today** (by hand): a main road of 100 a minute, down to 50 with chance
+  0.10 and shut with 0.02, beside an old one of 40 that is shut with chance
+  0.05. Ninety get through with `0.88 + 0.10 x 0.95` = 0.975; the mean is
+  `0.88 x 100 + 0.10 x 50 + 0.95 x 40` = 131. From shut to one lane, the main
+  road meets the demand if the old one is open (0.95), and from one lane to
+  both if it is shut (0.05).
+- **Checks:** random networks of two to four nodes, their links and nodes at
+  up to four levels, every state counted in fractions with the least of its
+  cuts; a published bridge (Zhang, Huang, Bai and Tao, 2023, with its
+  distribution from George-Williams, Patelli and Lee, 2016); repaired links
+  against the chain of every state, and against the block diagram of a
+  network that can be drawn; every state followed for drawn stages, rates and
+  repairs (`tests/accuracy/levels.py`).
+- **Learned / open questions:**
+  - A link given no capacity had no limit, whatever its model; one whose
+    model has levels now carries them, as a diagram's node does.
+  - *Whether the terminals are joined* does not turn on the levels: a link at
+    half joins its nodes.
+  - *Refused, with the way round:* the capacity of a network with a tested
+    link that wears, or a repaired link whose life is a diagram with
+    capacities, unless it is given one; and more than two terminals.
 
 ### UC-166: "Is it the wear that costs us, or the failures?"
 

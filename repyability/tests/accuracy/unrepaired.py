@@ -289,7 +289,10 @@ class Aged:
     age: float
 
     def lasts(self, t):
-        return self.life.lasts(self.age + t) / self.life.lasts(self.age)
+        # (One of an age that none reaches has failed.)
+        return self.life.lasts(self.age + t) / (
+            self.life.lasts(self.age) or math.inf
+        )
 
     def fails(self, t):
         # By whichever changes the more for its size.
@@ -302,7 +305,8 @@ class Aged:
         soon = self.age + t[..., None] / 2 * (1 + NODES)
         close = self.life.density(soon) @ HEIGHTS * t / 2
         near = (t < 0.1 * (self.age - self.life.offset)) & (still > left / 3)
-        return np.where(near, close, lost) / self.life.lasts(self.age)
+        here = self.life.lasts(self.age)
+        return np.where(near, close, lost) / here if here else np.ones(t.shape)
 
     def density(self, t):
         return self.life.density(self.age + t) / self.life.lasts(self.age)

@@ -31,7 +31,15 @@ states then (``grouped_at``).
 """
 
 from functools import partial
-from typing import Any, Dict, Hashable, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Hashable,
+    Mapping,
+    Optional,
+    Tuple,
+)
 
 import numpy as np
 
@@ -150,7 +158,10 @@ class Structured(RepairableRBD):
     structure's other inputs are the events that are not repaired:
     ``fixed``, each a probability of being down at every time, and
     ``lives``, each a life that is not repaired (a ``LifeCurve``). With
-    ``ccf_groups``, over the repaired events, as a diagram takes them."""
+    ``ccf_groups``, over the repaired events, as a diagram takes them. The
+    owner follows the levels of the events in ``levels`` through their
+    stages or states (see ``_capacity_models``), and of the others only
+    whether they are down."""
 
     def __init__(
         self,
@@ -159,8 +170,10 @@ class Structured(RepairableRBD):
         fixed: Optional[Mapping[Hashable, float]] = None,
         lives: Optional[Mapping[Hashable, Any]] = None,
         ccf_groups: Optional[list] = None,
+        levels: Collection[Hashable] = (),
     ):
         self._fixed = dict(fixed or {})
+        self._levels = frozenset(levels)
         self._lives = {name: LifeCurve(m) for name, m in (lives or {}).items()}
         names = list(specs)
         taken = set(names)
@@ -180,29 +193,36 @@ class Structured(RepairableRBD):
             ccf_groups=ccf_groups,
         )
         # Built as a series diagram (every event relevant, each checked
-        # as a component), and evaluated over the structure from now on.
+        # as a component), and evaluated over the structure from now on,
+        # with what the structure says is carried in each state, if it is
+        # a network's with capacities.
         self._structure = structure
+        self.capacity = dict(getattr(structure, "capacity", {}))
 
     def _decomposition(self):
         structure = self.__dict__.get("_structure")
         return super()._decomposition() if structure is None else structure
 
-    def _has_capacity(self) -> bool:
-        """Whether the structure says what is carried in each state, as a
-        network with capacities does."""
-        return bool(getattr(self.__dict__.get("_structure"), "capacity", None))
+    def _capacity_models(self) -> dict:
+        """``RepairableRBD._capacity_models``, of the events whose levels
+        the owner follows."""
+        return {
+            node: model
+            for node, model in super()._capacity_models().items()
+            if node in self._levels
+        }
 
     def _capacity_arrays(
         self, arrays: Dict, size: int, own: Optional[Dict] = None
     ) -> Tuple[np.ndarray, np.ndarray]:
         """``RBD._capacity_arrays``, by the structure."""
-        return self._structure.capacity_distribution(arrays, size)
+        return self._structure.capacity_distribution(arrays, own)
 
     def _capacity_in_states(
         self, arrays: Dict, size: int, own: Optional[Dict] = None
     ) -> Tuple[np.ndarray, np.ndarray]:
         """``RBD._capacity_in_states``, by the structure."""
-        return self._structure.capacity_in_states(arrays, size)
+        return self._structure.capacity_in_states(arrays, size, own)
 
     def _evaluated_nodes(self) -> list:
         """The components, and the lives that are not repaired, whose
@@ -238,11 +258,12 @@ def _horizon(times: np.ndarray) -> float:
     return float(times.max()) if times.size else 0.0
 
 
-def _curves_to(rbd: Structured, times: np.ndarray):
-    """Each event's curve to the last of the ``times``, from new."""
+def _curves_to(rbd: Structured, times: np.ndarray, stages: bool = False):
+    """Each event's curve to the last of the ``times``, from new; with
+    ``stages``, through the stages of those whose levels are followed."""
     states = _curves._states(rbd, None, frozenset())
     return _curves._availability_curves(
-        rbd, _horizon(times), frozenset(), state=states
+        rbd, _horizon(times), frozenset(), state=states, stages=stages
     )
 
 

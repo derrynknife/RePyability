@@ -31,7 +31,9 @@ taking already-fitted lifetime models (from
   diagram that keeps meshed networks fast; with repaired links, the
   connection's availability over time and in the long run, and how often
   it is lost; with link capacities, the distribution of the maximum flow
-  between two terminals (at a time, in the long run and over a window).
+  between two terminals (at a time, in the long run and over a window),
+  links and nodes that lose part of their capacity before all of it, and
+  which loss costs a demand most.
 - **Phased missions**: missions through phases (take-off, cruise,
   landing), each with its own diagram over the same components: the exact
   mission reliability and the chance of failing in each phase, with
@@ -251,6 +253,7 @@ Which analyses each model type has (the method; — where it has none):
 | Expected net present value | — | `expected_npv` | — | — | — | — | — |
 | A plan against what happened | — | `plan_vs_actual` | — | — | — | — | — |
 | What a plan is worth now, and what each event did to it | — | `value_now` | — | — | — | — | — |
+| What each next planned replacement is worth now | — | `next_actions` | — | — | — | — | — |
 | Simulated net present value (distribution) | — | `npv_distribution` | — | — | — | — | — |
 | Best time to switch blocks' running (simulated NPV) | — | `best_switch_time` | — | — | — | — | — |
 | Two plans' net present values compared | — | `compare_npv` | — | — | — | — | — |
@@ -276,6 +279,7 @@ Which analyses each model type has (the method; — where it has none):
 | Convert to and from an RBD | — | — | `to_rbd` | `to_rbd` | `from_diagram` | — | — |
 | Capacity distribution | `capacity_distribution` | `capacity_distribution` | — | `capacity_distribution` | — | — | `capacity_distribution` |
 | Capacity over time | — | `point_capacity` | — | `point_capacity` | — | — | `point_capacity` |
+| What each loss of capacity does to a demand | — | — | — | `capacity_importance` | — | — | — |
 | Delivered against a demand that varies over time | — | `delivery` | — | — | — | — | — |
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
 | Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — | — |

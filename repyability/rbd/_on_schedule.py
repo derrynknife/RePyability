@@ -349,7 +349,7 @@ def own(
     )
 
     sf, sf_splits = repair
-    begin = _guaranteed(cdf, splits, np.linspace(0.0, due, 1025))
+    begin = _guaranteed(cdf, splits, np.linspace(0.0, due, 1025), due)
     life = First(cdf, splits).after(begin)
     assert life.cdf is not None
     due = due - begin

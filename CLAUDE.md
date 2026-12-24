@@ -1104,14 +1104,25 @@ and tested against: an offset fit's draws are its case bootstrap's).
   dividing by the interval**: `floor(t / T)` puts `3 * 0.7` before the
   third date of every 0.7. The dates are worked out as they are scheduled
   (`offset + k * interval`), and `_point_availability.since_block`,
-  `block_place`, `last_test` and `chain_due`, and `_hidden_tests._tests_by`,
-  say where a time falls among them. A new solver on dates takes these.
+  `block_place`, `last_test` and `chain_due`, `_hidden_tests._tests_by`, and
+  for a common-cause group's tests and the ends of those of a fixed length
+  `_ccf_chain._Calendar`, say where a time falls among them. A new solver on
+  dates takes these.
   `test_event_order.py` asks for the dates of each kind themselves.
-- **The long run of tested units is summed on points that close in on each
+- **The long run of tested units is summed over cells that close in on each
   test**, and on where a new unit's life then starts or ends
-  (`_long_run._closing_in`, `_measures.life_edges`): a density may have no
-  bound just after one. A new kind of date in the long run closes in on its
-  own.
+  (`_long_run._long_run_cells`, `_closing_in`, `_measures.life_edges`), and a
+  tested unit's failures are integrated as themselves, never as a rate: a
+  density may have no bound just after a test, so the importance's polynomial
+  over each cell is integrated against the unit's failures in it
+  (`_tested_failures`, in groups with shared causes too). A new kind of date
+  in the long run closes in on its own.
+- **Parts dead on arrival come before each that works**
+  (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
+  in is worked out for those that work (`survival_in`, `hazard_in`), and the
+  dead ones, a geometric number of them, are added wherever a part is put in
+  (`with_dead`, a simulation's `put_in`). A new policy or count goes through
+  it.
 - **A life made of other lives is a table of when it ends**
   (`_tabulated.Tabulated`: a standby arrangement's, a degrading part's,
   units' that share a load, a delay and then a repair's). A table keeps the
