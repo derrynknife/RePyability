@@ -136,10 +136,10 @@ def replaced_at_an_age(rng):
         lambda: given(before).node_failures["a"],
         np.array([unit.failed(x) for x in before]),
     )
-    before = np.append(t[t > 1.5 * age], (t + each)[t > 1.5 * age])
-    before = before[before < 2.98 * age]
+    later = np.append(t[t > 1.5 * age], (t + each)[t > 1.5 * age])
+    later = later[later < 2.98 * age]
     yield Answer(
         "RepairableRBD.expected_events node_preventive",
-        lambda: given(before).node_preventive["a"],
-        np.array([unit.replaced(x) for x in before]),
+        lambda: given(later).node_preventive["a"],
+        np.array([unit.replaced(x) for x in later]),
     )
