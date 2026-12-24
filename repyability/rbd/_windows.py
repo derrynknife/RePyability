@@ -1185,7 +1185,8 @@ def _atom_groups(
     order, and one dead on arrival (``arriving``) fails before the next is
     in: it fails the system with that probability times its importance,
     the nodes before it as they are after the time, and those after it as
-    they are once the stops are made.
+    they are once the stops are made and the shutdowns that end there have
+    let go of them (``_shutdowns.let_go``).
 
     With limited repair crews (``crew``, see
     ``_chain_transient.CrewSystem``), the nodes are the nested RBDs, and
@@ -1276,17 +1277,21 @@ def _atom_groups(
     # The units put into service, one at a time.
     arriving = np.zeros(len(times))
     place = {node: k for k, node in enumerate(rbd.components)}
-    for node, a in atoms.items():
-        dead = _matched(times, a.times, a.arriving)
-        if not dead.any():
-            continue
+    dead = {
+        node: _matched(times, a.times, a.arriving)
+        for node, a in atoms.items()
+        if a.arriving.any()
+    }
+    if dead:
+        free = _shutdowns.let_go(curves, atoms, planned, times, just, over)
+    for node, chance in dead.items():
         state = {
-            other: at[other] if place[other] < place[node] else planned[other]
+            other: at[other] if place[other] < place[node] else free[other]
             for other in curves
         }
         served = crew.served if crew is not None else ()
         chains = once(*(m for m in served if place[m] < place[node]))
-        fails = dead * importances(state, times, chains)[node]
+        fails = chance * importances(state, times, chains)[node]
         arriving = arriving + fails
         if caused is not None:
             caused[node] = caused[node] + fails
