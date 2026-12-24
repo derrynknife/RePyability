@@ -48,6 +48,7 @@ from repyability.tests.accuracy.single_parts import (
 )
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = (
     "every state followed (chain.Chain), each cost charged where the guide "
@@ -845,10 +846,12 @@ def a_pump_over_five_years():
         )
         if not more:
             # The slope of the closed form, by a step off the real line.
+            slope = (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20
             yield Answer(
                 said + "rate_sensitivity",
-                lambda ask=ask: ask().rate_sensitivity,
-                (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20,
+                lambda ask=ask: rate * ask().rate_sensitivity,
+                rate * slope,
+                size=slopes_beside(rate * slope, earned(rate) - spent(rate)),
             )
     ever = (500 + 100 * 10) / 1010
     yield Answer(

@@ -580,7 +580,7 @@ def moved(system: System, times=None, network=None):
         return np.where(np.isnan(right) & np.isnan(rows), 0.0, rows)
 
     right_ = np.where(np.isnan(right), 0.0, right)
-    size = slopes_beside(right_, values(system), 1e-2)
+    size = slopes_beside(right_, values(system))
     parts = {when: 0, when + " cost_rate": 1} if priced else {when: 0}
     if np.ndim(times):
         parts = {when: slice(None)}
@@ -692,12 +692,16 @@ def many_tests_on():
     rbd = RepairableRBD(SHAPES["one"][1], {"a": unit})
     slopes = functools.cache(lambda: rbd.parameter_sensitivity(x=t)["a"])
     said = "RepairableRBD.parameter_sensitivity many tests on"
-    yield Answer(
-        said, lambda: slopes()["inspection.interval"], tests * rate * lasts
-    )
-    yield Answer(
-        said, lambda: slopes()["reliability.failure_rate"], -since * lasts
-    )
+    for name, by, right in (
+        ("inspection.interval", every, tests * rate * lasts),
+        ("reliability.failure_rate", rate, -since * lasts),
+    ):
+        yield Answer(
+            said,
+            lambda name=name, by=by: by * slopes()[name],
+            by * right,
+            size=slopes_beside(by * right, -np.expm1(-rate * since)),
+        )
 
 
 @problem("closed forms, worked by hand and differentiated by mpmath")
@@ -748,7 +752,8 @@ def of_fixed_lengths():
     )
     said = "RepairableRBD.parameter_sensitivity of fixed lengths"
     for q, quantity in enumerate(of):
-        for i, name in enumerate(names):
+        value = float(answers(*names.values())[q])
+        for i, (name, by) in enumerate(names.items()):
             with mpmath.workdps(30):
                 turn = [int(i == j) for j in range(len(names))]
                 slope = mpmath.diff(
@@ -756,10 +761,12 @@ def of_fixed_lengths():
                     tuple(map(mpmath.mpf, names.values())),
                     turn,
                 )
+            right = by * float(slope) * (1 if q else -1)
             yield Answer(
                 f"{said} {quantity}",
-                lambda q=quantity, n=name: given()[q]["a"][n],
-                float(slope) * (1 if q else -1),
+                lambda q=quantity, n=name, by=by: by * given()[q]["a"][n],
+                right,
+                size=slopes_beside(right, value),
             )
 
 
@@ -886,7 +893,7 @@ def condition_moved(rng):
         f"RepairableRBD.parameter_sensitivity on condition {when}",
         given,
         right,
-        size=slopes_beside(right, value, 1e-2),
+        size=slopes_beside(right, value),
     )
 
 

@@ -236,7 +236,7 @@ def one_unit_moved(rng):
                     -1, some.sum()
                 ),
                 slopes,
-                size=slopes_beside(slopes, now[i, some], 1e-2),
+                size=slopes_beside(slopes, now[i, some]),
             )
 
 

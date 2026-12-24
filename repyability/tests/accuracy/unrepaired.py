@@ -493,11 +493,12 @@ def drawn_times(rng, longest, count=6, first=0.0, last=100.0) -> np.ndarray:
     return longest * few
 
 
-def slopes_beside(slopes, value, share=1e-9) -> np.ndarray:
-    """What ``slopes`` are measured by: each by itself, or by a ``share`` of
-    the ``value`` it is a slope of where that is more, as it comes of the
-    difference of two such values."""
-    return np.maximum(np.abs(slopes), share * np.abs(value))
+def slopes_beside(slopes, value) -> np.ndarray:
+    """What ``slopes`` are measured by, each for a change in proportion to
+    its number: by itself, or by a hundredth of the ``value`` it is a slope
+    of where that is more (the smaller of working and failed, for a chance),
+    as the page on accuracy says."""
+    return np.maximum(np.abs(slopes), 0.01 * np.abs(value))
 
 
 @dataclass

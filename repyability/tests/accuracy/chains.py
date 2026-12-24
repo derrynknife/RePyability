@@ -22,6 +22,7 @@ from repyability.tests.accuracy import diagrams, tied, unrepaired
 from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import estimated
 from repyability.tests.accuracy.standard import Answer, drawn, often, problem
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = "the matrix exponential, and linear equations solved, in 150 digits"
 SAID = "MarkovModel."
@@ -321,9 +322,11 @@ def every_result(system: States, times, window, killed, move: Move):
     step = mpmath.mpf(rate) / 10**30
     either = system.moved(move, step), system.moved(move, -step)
 
-    def slope(value) -> float:
+    def slope(value) -> tuple:
+        """And what it is measured by."""
         above, below = map(value, either)
-        return float((above - below) / (2 * step) * rate)
+        right = float((above - below) / (2 * step) * rate)
+        return right, slopes_beside(right, float(value(system)))
 
     asked = {
         "availability": lambda s, time: s.working(time),
@@ -345,7 +348,7 @@ def every_result(system: States, times, window, killed, move: Move):
                 SAID + "parameter_sensitivity",
                 lambda of=of, options=options: rate
                 * model.parameter_sensitivity(of=of, **options)[move]["rate"],
-                slope(lambda s: value(s, spent_by(s))),
+                *slope(lambda s: value(s, spent_by(s))),
             )
     if sure_to_fail(system):
         yield Answer(
@@ -354,7 +357,7 @@ def every_result(system: States, times, window, killed, move: Move):
             * model.parameter_sensitivity(of="mean_time_to_first_failure")[
                 move
             ]["rate"],
-            slope(lambda s: sum(s.before_failure())),
+            *slope(lambda s: sum(s.before_failure())),
         )
     ends = replace(
         system, rates={**system.rates, move: 0.9 * system.rates[move]}

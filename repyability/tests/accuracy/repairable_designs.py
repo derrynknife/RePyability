@@ -66,6 +66,7 @@ from repyability.tests.accuracy.system_results import (
     of_independent_units,
 )
 from repyability.tests.accuracy.systems import System, Unit
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 SAID = "RepairableRBD."
 
@@ -382,11 +383,18 @@ def slopes_of_a_pump_and_its_spare():
             lost * q * by_mended - paid * fails * by_mended,
         ],
     }
+    spent = lost * q**2 + 2 * paid * fails * (1 - q)
+    values = {"availability": q**2, "cost_rate": spent}
     for of, slopes in right.items():
+        slopes = np.array(slopes) * [fails, mended]  # in proportion
         yield Answer(
             f"{SAID}parameter_sensitivity {of}",
-            lambda of=of: list(rbd.parameter_sensitivity(of=of)["a"].values()),
+            lambda of=of: np.array(
+                list(rbd.parameter_sensitivity(of=of)["a"].values())
+            )
+            * [fails, mended],
             slopes,
+            size=slopes_beside(slopes, values[of]),
         )
 
     def worth_at(fails, mended):
@@ -429,7 +437,7 @@ def slopes_of_any_lives(rng):
     asked = functools.cache(
         lambda: rbd.parameter_sensitivity(of=("availability", "cost_rate"))
     )
-    up, cost, ups, costs = [], [], [], []
+    up, cost = [], []
     for (name, own), value in levers.items():
         one, scale = plant.units[name], scale_of((name, own), value)
         matters = plant.down(without=name)
@@ -447,16 +455,12 @@ def slopes_of_any_lives(rng):
 
         change = matters * of("down")
         up.append(-change)
-        # One near nothing is what is left of two that cancel.
-        ups.append(max(abs(change), 0.01 * matters * one.rates["down"]))
         cost.append(of("cost") + plant.lost * change)
-        costs.append(
-            max(abs(cost[-1]), 0.01 * (one.cost + plant.lost * ups[-1]))
-        )
-    for of, right, size in (
-        ("availability", up, ups),
-        ("cost_rate", cost, costs),
+    for of, right, value_ in (
+        ("availability", up, plant.down()),
+        ("cost_rate", cost, plant.cost),
     ):
+        size = slopes_beside(right, value_)
         for lever, value, right_, size_ in zip(
             levers, levers.values(), right, size
         ):
@@ -714,7 +718,7 @@ def slopes_from_state_to_state(rng):
                 f"{SAID}parameter_sensitivity {of} {when or ''}".rstrip(),
                 asked_slopes(asked, {lever: value}),
                 [right],
-                [max(abs(right), 0.01 * base)],
+                slopes_beside([right], base),
             )
 
 
@@ -832,7 +836,7 @@ def slopes_of_units_together(rng):
                     for by in (-h, h)
                 )
                 right = (low - high) / (2 * h)
-                size = max(abs(right), 0.01 * base)
+                size = slopes_beside(right, base)
             said = f"{SAID}parameter_sensitivity {lever[1]}"
             yield Answer(
                 f"{said} {when}" if when else said,
