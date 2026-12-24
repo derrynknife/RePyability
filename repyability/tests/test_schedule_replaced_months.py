@@ -601,3 +601,47 @@ def test_refused_times():
         )
     with pytest.raises(ValueError, match="planned_cost"):
         seal(planned_cost=None).cost_by_window([100.0], replace_at=[10.0])
+
+
+def test_the_first_months_of_a_new_part_after_an_old_one_s_failures():
+    """A steep life: the old part fails often, and one just put in with a
+    chance far below what rounding leaves of all those before it. In its
+    first months it fails once at most: at ``F``, worth ``F``'s own integral
+    of the discount."""
+    scale, shape = 6_000.0, 12.0
+    part = seal(surv.Weibull.from_params([scale, shape]))
+    rule = Recurrence.every(6, "months", "2027-01-01")
+    task = Task("change", every=rule, cost=NEW)
+    usage = UsageForecast.calendar("2026-07-01", "2028-07-01")
+    asked = {"task": task, "discount": 0.07, "age": 5_000.0}
+    months = failures_by_period(Replaces(part), usage, period="month", **asked)
+    del asked["task"]
+    worth = task_value(task, Replaces(part), usage, period="month", **asked)
+    assert months.expected_failures[:6].sum() > 0.5
+    x, w = np.polynomial.legendre.leggauss(40)
+    rate = math.log(1.07) / (24.0 * 365.25)
+    # Each change's first two months.
+    first = date(2026, 7, 1)
+    changes = [date(2027, 1, 1), date(2027, 7, 1), date(2028, 1, 1)]
+    months_long = [(31, 28), (31, 31), (31, 29)]
+    for k, change, days in zip((6, 12, 18), changes, months_long):
+        start = 24.0 * (change - first).days
+        a = 0.0
+        for month, day in enumerate(days, k):
+            b = a + 24.0 * day
+            fails = (np.array([a, b]) / scale) ** shape
+            right = -math.expm1(fails[0] - fails[1]) * math.exp(-fails[0])
+            assert 1e-14 < right < 1e-6
+            for found in (months.expected_failures, worth.failures_with):
+                assert found[month] == pytest.approx(right, rel=1e-6)
+            t = 0.5 * (a + b) + 0.5 * (b - a) * x
+            density = shape / scale * (t / scale) ** (shape - 1)
+            density = density * np.exp(-((t / scale) ** shape))
+            present = (
+                0.5 * (b - a) * w @ (density * np.exp(-rate * (start + t)))
+            )
+            price = NEW * math.exp(-rate * start) * (month == k)
+            assert months.expected_npv[month] == pytest.approx(
+                price + FAILED * present, rel=1e-5
+            )
+            a = b

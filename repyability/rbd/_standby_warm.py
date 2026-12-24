@@ -134,17 +134,16 @@ repair down follow each time on average.
 """
 
 import operator
-import warnings
 import weakref
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 
 from repyability.rbd import _point_availability as _grid
 from repyability.rbd import _standby_both, _standby_cycle
+from repyability.rbd._lagged import kept
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.utils.vectors import dot
-from repyability.utils.wrappers import outside_level
 
 #: The relative agreement of two solutions that ends the halving.
 RTOL = 1e-9
@@ -321,26 +320,25 @@ class _Waiting:
 
 
 def _measure(
-    k_step, survival: np.ndarray, mass=operator.matmul
+    k_step: Callable[[np.ndarray], np.ndarray],
+    size: int,
+    put_back: Callable[[np.ndarray], np.ndarray],
 ) -> Optional[np.ndarray]:
-    """The measure of the points visited between regenerations, to a
-    common factor (of mass 1): stepped with ``k_step`` (its mass
-    ``survival`` at each point, what is lost at a step put back at 0)
-    until what is left of its changes to come (the last, as the first
-    term of a geometric series at the slowest of the last ``_RATIOS``
-    steps' rates) is within ``STEP_ATOL``, or its changes have reached
-    their rounding (no smaller for ``STALLED`` steps, and within
-    ``ROUNDING``); None if it does not settle. ``mass`` is the product
-    that gives a measure's mass."""
-    measure = np.zeros(len(survival))
+    """The long-run measure of the ``size`` points that a pair visits, to a
+    common factor (of mass 1): stepped with ``k_step``, and what a step loses
+    ``put_back``, until what is left of its changes to come (the last, as
+    the first term of a geometric series at the slowest of the last
+    ``_RATIOS`` steps' rates) is within ``STEP_ATOL``, or its changes have
+    reached their rounding (no smaller for ``STALLED`` steps, and within
+    ``ROUNDING``); None if it does not settle."""
+    measure = np.zeros(size)
     measure[0] = 1.0
     change = least = np.inf
     stalled = 0
     ratios = [np.inf] * _RATIOS
     for _ in range(MAX_STEPS_TAKEN):
         before = measure
-        measure = k_step(before)
-        measure[0] += 1.0 - float(mass(measure, survival))
+        measure = put_back(k_step(before))
         last, change = change, float(np.abs(measure - before).sum())
         if change == 0.0:
             return measure
@@ -627,7 +625,14 @@ class _Grids:
                 waits += convolved(waiting_hat, slow_both_hat)
                 return np.concatenate([out, (1.0 - p) * waits])
 
-        measure = _measure(k_step, every, operator.matmul if p >= 1.0 else dot)
+        mass = operator.matmul if p >= 1.0 else dot
+
+        def regenerated(measure: np.ndarray) -> np.ndarray:
+            """What a step loses, put back at 0."""
+            measure[0] += 1.0 - float(mass(measure, every))
+            return measure
+
+        measure = _measure(k_step, len(every), regenerated)
         if measure is None:
             return None
         waiting, measure = measure[size:], measure[:size]
@@ -680,22 +685,12 @@ def long_run(
     ``sf``, ``qf`` and a density ``df``), whose spare uses its life at
     ``dormancy`` (above 0) while it waits, and whose switch works with
     probability ``switching``."""
-    try:
-        return _KEPT[life][repair][dormancy, switching]
-    except (KeyError, TypeError):  # not kept yet, or not kept at all
-        pass
-    values = _worked_out(life, repair, dormancy, switching)
-    try:
-        kept = _KEPT.setdefault(life, weakref.WeakKeyDictionary())
-        kept.setdefault(repair, {})[dormancy, switching] = values
-    except TypeError:  # a model that is not weakly referenced
-        pass
-    return values
-
-
-def _settled(grids: _Grids) -> Tuple[Optional[np.ndarray], float]:
-    return _standby_both.halved(
-        grids.solution, FIRST_STEPS, MAX_STEPS, RTOL, twice=True
+    return kept(
+        _KEPT,
+        life,
+        repair,
+        (dormancy, switching),
+        lambda: _worked_out(life, repair, dormancy, switching),
     )
 
 
@@ -703,23 +698,28 @@ def _worked_out(
     life, repair, dormancy: float, switching: float = 1.0
 ) -> StandbyLongRun:
     """See ``long_run``."""
-    limit, apart = _settled(_Grids(life, repair, dormancy, switching))
+    grids = _Grids(life, repair, dormancy, switching)
+    limit = _standby_both.halved(
+        grids.solution,
+        FIRST_STEPS,
+        MAX_STEPS,
+        RTOL,
+        "a warm standby pair with one repair at a time",
+        twice=True,
+    )
     if limit is None:
         raise NotImplementedError(
             "The long-run values of the warm standby pair do not settle "
             f"on a grid of {MAX_STEPS} steps of its operating unit's "
             "life: simulate it with availability() or cost()."
         )
-    if apart > _standby_both.CLOSE:
-        warnings.warn(
-            "The long-run values of a warm standby pair with one repair "
-            f"at a time did not settle to {RTOL:g} on a grid of "
-            f"{MAX_STEPS} steps: the last two solutions agree to "
-            f"{apart:.1e} (relative). Check them with a simulation "
-            "(availability()).",
-            stacklevel=outside_level(),
-        )
-    units, down, fails = (float(v) for v in limit)
+    return of_rates(limit)
+
+
+def of_rates(rates: np.ndarray) -> StandbyLongRun:
+    """A pair's long-run values: from its units' failures per unit of time,
+    the share of the time that it is down, and its own failures."""
+    units, down, fails = (float(v) for v in rates)
     return StandbyLongRun(
         availability=1.0 - down,
         failure_frequency=fails,

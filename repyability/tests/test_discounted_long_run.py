@@ -276,7 +276,9 @@ def test_a_standby_arrangement_is_discounted_too():
 
 @pytest.mark.parametrize("rate", [-0.1, math.inf, "0.1", True])
 def test_a_discount_rate_out_of_range_is_refused(rate):
-    with pytest.raises(ValueError, match="discount_rate must be a number"):
+    with pytest.raises(
+        ValueError, match="discount_rate must be a finite number"
+    ):
         bearing().optimal_replacement_policy(discount_rate=rate)
 
 

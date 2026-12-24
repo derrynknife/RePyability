@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy.integrate import quad
-from scipy.linalg import expm
 
 from repyability import (
     BetaFactor,
@@ -22,7 +21,7 @@ from repyability import (
 )
 from repyability.rbd import _hidden_life
 from repyability.rbd import _hidden_tests as ht
-from repyability.rbd import _long_run, _requirements, routes
+from repyability.rbd import _long_run, routes
 from repyability.rbd._point_availability import (
     InspectionCurve,
     PartialTestCurve,
@@ -782,35 +781,55 @@ def test_units_working_at_a_test_are_those_not_failed_before_it():
     assert cycle.fail.sum() == pytest.approx(1.0, rel=1e-12)
 
 
-def test_a_window_follows_its_own_tests_alone():
-    # A life and a repair of two stages each, tested every 50 h: its states
-    # (working in the first stage or the second, failed unseen, in the
-    # repair's first stage or second) followed by a chain. The unit is far
-    # from sure to have failed by 1,000 h, so what a cycle or the long run
-    # comes to after is not worked out.
-    ageing, mending, every = 0.002, 0.005, 50.0
-    rates = np.zeros((5, 5))
-    rates[0, 1] = rates[1, 2] = ageing
-    rates[3, 4] = rates[4, 0] = mending
-    rates -= np.diag(rates.sum(axis=1))
-    test = np.eye(5)
-    test[2] = np.eye(5)[3]
-    t, right = [30.0, 130.0, 480.0, 1010.0], []
-    for time in t:
-        state = np.eye(5)[0]
-        for _ in range(int(time // every)):
-            state = state @ expm(rates * every) @ test
-        right.append((state @ expm(rates * (time % every)))[2:].sum())
-    rbd = RepairableRBD(
-        [("s", "a"), ("a", "t")],
-        {
-            "a": {
-                "reliability": surv.Gamma.from_params([2.0, ageing]),
-                "repairability": surv.Gamma.from_params([2.0, mending]),
-                "inspection": {"interval": every},
-            }
-        },
-    )
-    np.testing.assert_allclose(rbd.point_unavailability(t), right, rtol=1e-5)
-    unit = _requirements._tested_unit(rbd, "a")
-    assert unit._cycle is None and unit._long_run is None
+@pytest.mark.parametrize("test", [None, LN([-1.5, 0.4])])
+@pytest.mark.parametrize("repair", [W([25.0, 1.5]), X([23.7])])
+def test_the_walk_is_every_unit_s_age_carried_from_test_to_test(repair, test):
+    # Repairs that last several test intervals. Here the units in service
+    # are masses on one grid of ages, those put in lately and long ago, and
+    # all of them are moved on from each test to the next together.
+    setup = ht.TestedUnit(W([30.0, 1.8]), repair, test, 10.0).setup
+    restart, steps, g = setup.restart, setup.steps, setup.g
+    lags = 25
+    cycle = ht._walk(setup, restart, keep=lags)
+    at_once = restart.fixed_at is not None  # one age, or spread over many
+    first = setup.interval - (restart.fixed_at if at_once else 0.0)
+    place = int(first / setup.h) if at_once else steps
+    origin = first - place * setup.h
+    size = (lags + 2) * steps
+    lasts = ht._Survival(setup, origin, spread=not at_once)
+    lasts = lasts.window(0, size + steps)
+    ages, new = np.zeros(size), np.zeros(steps + 1)
+    for lag in range(lags):
+        works = np.correlate(lasts, ages, "valid")
+        if not at_once and 0 < lag <= restart.lags:
+            # First tested now: as they went in, and from now on by age.
+            works = works + new.sum() - restart.later(lag - 1)
+            ages[: steps + 1] += new[::-1]
+        failures = setup.failed_after(works[0] - works) + restart.failed(lag)
+        assert cycle.p[lag] == pytest.approx(works[0], rel=1e-10, abs=1e-14)
+        np.testing.assert_allclose(
+            cycle.failures[lag], failures, rtol=1e-10, atol=1e-13
+        )
+        on = steps - (len(g) - 1)
+        ages = np.append(np.zeros(on), np.convolve(ages, g[::-1]))[:size]
+        new = restart.masses[lag] if lag < restart.lags else 0.0 * new
+        if at_once:
+            ages[place] += new.sum()
+    assert cycle.p[1:].max() > 0.1 and cycle.p[lags - 1] < 1e-3
+
+
+def test_one_unit_is_followed_however_many_intervals_repairs_last(monkeypatch):
+    # The ages held at a test are one unit's, not those of all the units put
+    # in at the tests before.
+    held, correlate = [], ht._correlate
+
+    def counted(window, ages):
+        held.append(len(ages))
+        return correlate(window, ages)
+
+    monkeypatch.setattr(ht, "_correlate", counted)
+    unit = ht.TestedUnit(W([1000.0, 1.8]), E([1 / 632]), None, 22.0)
+    cycle = ht._walk(unit.setup, unit.setup.restart)
+    assert unit.setup.restart.lags > 500
+    assert set(held) == {1} and len(held) < len(cycle.p) / 2
+    assert cycle.fail.sum() == pytest.approx(1.0, rel=1e-12)

@@ -45,7 +45,7 @@ from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from . import _barlow_proschan, _ccf_modules
 from . import _montecarlo as montecarlo
-from . import _paired, _sensitivity, _slopes
+from . import _paired, _repairable_uncertainty, _sensitivity, _slopes
 from . import capacity as _capacity
 from . import redundancy_allocation
 from ._bayesian_life import PosteriorPredictive, as_life
@@ -2592,46 +2592,34 @@ class NonRepairableRBD(RBD):
         one_of("method", method, ("delta", "sobol"))
         value = self._uncertain_quantity(of, x)
         sources, ccf_specs = self._uncertainty_sources(uncertainty)
-        keys = [key for key, _, _ in sources] + [
-            ccf_specs[i][0] for i in sorted(ccf_specs)
-        ]
-        if method == "delta":
-            parts = self._delta_parts(
+
+        def drawn():
+            """Two sets of draws, each input's models by its nodes."""
+            models, groups = self._uncertain_draws(
+                uncertainty, n_draws, seed, sampling, paired=True
+            )
+            return [
+                {node: models[node] for node in members}
+                for _, members, _ in sources
+            ], groups
+
+        def quantity(models, groups) -> np.ndarray:
+            by_node = {n: m for by in models for n, m in by.items()}
+            return self._quantity_samples(
+                of, value, by_node, groups, n_draws, upper_bound
+            ).reshape(n_draws, -1)
+
+        return _repairable_uncertainty.shares(
+            x,
+            [key for key, _, _ in sources],
+            {i: key for i, (key, _) in ccf_specs.items()},
+            method,
+            parts=lambda: self._delta_parts(
                 of, value, sources, ccf_specs, rel_step, upper_bound
-            )
-            variance = np.sum(parts, axis=0)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                shares = [
-                    np.where(variance > 0.0, part / variance, np.nan)
-                    for part in parts
-                ]
-            first = total = dict(zip(keys, shares))
-        else:
-            first, total, variance = self._sobol_indices(
-                of,
-                value,
-                uncertainty,
-                sources,
-                ccf_specs,
-                n_draws,
-                seed,
-                upper_bound,
-                keys,
-                sampling,
-            )
-        scalar = of != "sf" or x is None or np.ndim(x) == 0
-
-        def shaped(values):
-            values = np.asarray(values, dtype=float).reshape(-1)
-            if scalar:
-                return float(values[0])
-            return values.reshape(np.shape(np.asarray(x)))
-
-        return UncertaintyImportance(
-            method=method,
-            variance=shaped(variance),
-            first_order={key: shaped(v) for key, v in first.items()},
-            total={key: shaped(v) for key, v in total.items()},
+            ),
+            drawn=drawn,
+            quantity=quantity,
+            n_draws=n_draws,
         )
 
     def _uncertain_quantity(self, of: str, x):
@@ -2779,75 +2767,6 @@ class NonRepairableRBD(RBD):
                 )
             drawn_groups[i] = models
         return drawn, drawn_groups
-
-    def _sobol_indices(
-        self,
-        of,
-        value,
-        uncertainty,
-        sources,
-        ccf_specs,
-        n_draws,
-        seed,
-        upper_bound,
-        keys,
-        sampling="random",
-    ):
-        """The first-order and total Sobol indices of each input (Jansen's
-        estimators, 1999), and the quantity's variance, from two
-        independent sets of ``n_draws`` draws and one more set for each
-        input with it taken from the second (see
-        ``uncertainty_importance``)."""
-        drawn, drawn_groups = self._uncertain_draws(
-            uncertainty, n_draws, seed, sampling, paired=True
-        )
-        n = n_draws
-
-        def half(models, second: bool):
-            return (
-                None
-                if models is None
-                else models[n:] if second else (models[:n])
-            )
-
-        a = {node: half(models, False) for node, models in drawn.items()}
-        b = {node: half(models, True) for node, models in drawn.items()}
-        a_groups = [half(models, False) for models in drawn_groups]
-        b_groups = [half(models, True) for models in drawn_groups]
-
-        def quantity(models, groups):
-            return self._quantity_samples(
-                of, value, models, groups, n, upper_bound
-            ).reshape(n, -1)
-
-        y_a, y_b = quantity(a, a_groups), quantity(b, b_groups)
-        variance = np.var(np.concatenate([y_a, y_b]), axis=0, ddof=1)
-        first, total = {}, {}
-        inputs = [("nodes", members) for _, members, _ in sources] + [
-            ("group", i) for i in sorted(ccf_specs)
-        ]
-        for key, (kind, which) in zip(keys, inputs):
-            mixed, mixed_groups = dict(a), list(a_groups)
-            if kind == "nodes":
-                for node in which:
-                    mixed[node] = b[node]
-            else:
-                mixed_groups[which] = b_groups[which]
-            y_ab = quantity(mixed, mixed_groups)
-            # Jansen's: the second set and the mixed one share only this
-            # input, the first and the mixed one all but it.
-            with np.errstate(divide="ignore", invalid="ignore"):
-                first[key] = np.where(
-                    variance > 0.0,
-                    1.0 - 0.5 * np.mean((y_b - y_ab) ** 2, axis=0) / variance,
-                    np.nan,
-                )
-                total[key] = np.where(
-                    variance > 0.0,
-                    0.5 * np.mean((y_a - y_ab) ** 2, axis=0) / variance,
-                    np.nan,
-                )
-        return first, total, variance
 
     def _uncertain_draws(
         self,

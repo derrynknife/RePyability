@@ -620,7 +620,7 @@ def test_refusals():
         failure_finding_window(valve, [2.0, 1.0], 3.0)
     with pytest.raises(ValueError, match="leave out the tests after it"):
         failure_finding_window(valve, [1.0, 4.0], 3.0)
-    with pytest.raises(ValueError, match="window must be a number"):
+    with pytest.raises(ValueError, match="window must be a finite number"):
         failure_finding_window(valve, [1.0], 0.0)
     with pytest.raises(ValueError, match="needs the demand_rate"):
         failure_finding_window(valve, [1.0], 3.0, consequence_cost=5.0)

@@ -89,6 +89,7 @@ from repyability.rbd._model_utils import (
     is_fixed_probability,
     model_mean,
     never_fails,
+    reached,
 )
 from repyability.rbd._point_availability import (
     BackCurve,
@@ -1362,10 +1363,10 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
             own, at = _overrides.life_now(node, component, state)
             life, age = own, 0.0 if at is None else at
         survive = _sf_values(life.sf, np.array([age]))
-        if not survive[0] > 0.0:
+        if not reached(survive):
             raise ValueError(
                 f"Component {node!r} cannot be up at age {age:g}: its "
-                "reliability there is 0."
+                f"reliability there is {survive[0]:.3g}."
             )
         return
     _crews.check_state(rbd, node, state)
@@ -1375,7 +1376,7 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
         else component.time_to_replace
     )
     left = _sf_values(model.sf, np.array([state.down_for]))
-    if not left[0] > 0.0:
+    if not reached(left):
         raise ValueError(
             f"Component {node!r} cannot have been down for "
             f"{state.down_for:g}: its "

@@ -143,6 +143,20 @@ def positive(value, name: str) -> float:
     return number
 
 
+def finite(value, name: str, strict: bool = False) -> float:
+    """``value`` as a float, if it is a finite number (see ``is_number``) of
+    at least 0, or with ``strict`` more than 0; else a ``ValueError`` that
+    names it."""
+    number = number_or_nan(value)
+    low = number > 0.0 if strict else number >= 0.0
+    if not (math.isfinite(number) and low):
+        bound = "more than 0" if strict else "at least 0"
+        raise ValueError(
+            f"{name} must be a finite number, {bound}; got {value!r}."
+        )
+    return number
+
+
 def real_array(value, name: str) -> np.ndarray:
     """``value`` (a number or an array of them) as a float array, or a
     TypeError naming ``name``: text, which numpy would read as a number

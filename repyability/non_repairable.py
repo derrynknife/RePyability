@@ -6,7 +6,6 @@ import numpy as np
 from surpyval import ExactEventTime, NonParametric, Parametric
 
 from repyability.maintenance import MaintenancePolicy, SkipValue
-from repyability.maintenance._decisions import _number
 from repyability.rbd._bayesian_life import PosteriorPredictive, as_life
 from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._degradation import check_life, is_degradation
@@ -18,6 +17,7 @@ from repyability.rbd._model_utils import (
     life_functions,
     model_mean,
     never_fails,
+    reached,
 )
 from repyability.rbd._usage import first_clock_life
 from repyability.rbd.helper_classes import PerfectReliability, perfect_class
@@ -25,6 +25,7 @@ from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
 from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.rbd.standby_node import StandbyModel
+from repyability.utils import checks
 from repyability.utils.checks import is_number, no_distribution, real_array
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.roots import last_within
@@ -568,8 +569,7 @@ class NonRepairable:
         if not (is_number(age) and 0.0 <= float(age) < np.inf):
             raise ValueError(f"age must be a number, at least 0; got {age!r}.")
         age = float(age)
-        surviving = float(np.ravel(self.reliability_function(age))[0])
-        if not surviving > 0.0:
+        if not reached(self.reliability_function(age)):
             raise ValueError(
                 f"The life gives no chance of a unit working at age {age:g}."
             )
@@ -2701,6 +2701,8 @@ class NonRepairable:
         unit : str, optional
             With a site: the part's unit (``"days"``, ``"hours"``, or a meter
             of the plan such as ``"km"``), by default its model's label.
+            Where neither names one, stops on dates are refused, but with a
+            ``plan`` its ages are taken as hours of running, with a note.
         method : str, optional
             With a site: None (exact where the shuts allow), ``"exact"``,
             ``"sampling"`` or ``"averaged"``. With a calendar: ``"auto"``
@@ -3384,7 +3386,7 @@ def _window_for_probability(part, age: float, probability):
     when the unit stays within the limit however long it runs."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    p = _number(probability, "target_failure_probability", strict=True)
+    p = checks.finite(probability, "target_failure_probability", strict=True)
     if p >= 1.0:
         raise ValueError(
             "target_failure_probability is a probability, less than 1; "
@@ -3445,7 +3447,7 @@ def _window_for_cost(part, age: float, cost):
     the counts resolve (``_COUNT_RESOLUTION``) is refused, naming it."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    limit = _number(cost, "target_expected_cost", strict=True)
+    limit = checks.finite(cost, "target_expected_cost", strict=True)
     if not hasattr(part, "cu"):
         raise ValueError(
             "A target_expected_cost needs the part's unplanned_cost: what "
