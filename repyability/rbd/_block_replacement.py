@@ -30,6 +30,12 @@ follows is given that the cycle goes on. Each of its long-run values over an
 interval is the sum of the cycle's intervals' over their mean number, which
 gives the interval that repeats in the long run too (``BlockCycle.settled``).
 
+A unit put into service may be dead on arrival. Where repairs take no time
+the next is put in at once, until one works, so all of this is of the units
+that work as they are put in, by the life they have (``_from_zero.working``).
+The others are counted as the events are read (``BlockCurve.events``): as
+many for each unit that works, on average, as their odds.
+
 A small probability of being down keeps its digits: it is worked out as
 itself, never as one less the probability of being up. A unit is down if it
 is still to be put into service, or has failed since and is in a repair, and
@@ -70,7 +76,7 @@ from typing import (
 
 import numpy as np
 
-from ._from_zero import some_dead
+from ._from_zero import some_dead, working
 from ._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -90,7 +96,6 @@ from ._point_availability import (
     _cell_means,
     _survival_weights,
     block_place,
-    failed_at,
     knots,
     on_grid,
 )
@@ -217,7 +222,10 @@ class _Duration:
         return np.concatenate([[0.0], np.cumsum(cells)])
 
 
-def _check_life(life, node, interval: float) -> None:
+def live_units(life, repair, node, interval: float) -> Tuple[Any, float]:
+    """The life of a component's units that work as they are put in, and the
+    share of the others, dead on arrival, which the values are worked out
+    from; or raise, if they do not cover its ``life``, with its ``repair``."""
     name = distribution_name(life)
     if name is None or name in (
         "ExactEventTime",
@@ -229,12 +237,16 @@ def _check_life(life, node, interval: float) -> None:
             "surpyval parametric lifetime with a density; its reliability "
             f"model is not one. {_UNSUPPORTED}"
         )
+    if _Duration(repair, "repair", node).fixed == 0.0:
+        return working(life)
     if some_dead(life, interval):
         raise NotImplementedError(
             f"Component {node!r}: some of its units are dead on arrival "
             "(f0 > 0, or lives that would end before 0), which the exact "
-            f"block-replacement values do not cover. {_UNSUPPORTED}"
+            "block-replacement values do not cover where a repair takes "
+            f"time. {_UNSUPPORTED}"
         )
+    return life, 0.0
 
 
 def _steps(
@@ -248,7 +260,7 @@ def _steps(
     (``replace``) ends at one of the grid's points, where the units put into
     service then start, if it and the interval are whole multiples of a time
     that long (``on_grid``)."""
-    life = before_nudge(life)
+    life, _ = working(before_nudge(life))
     p = 1.0 - never_fails(life)
     quartiles = np.ravel(life.qf(np.array([0.25 * p, 0.75 * p])))
     spread = float(quartiles[1] - quartiles[0])
@@ -330,6 +342,11 @@ class Begun(NamedTuple):
         return self.chance * (gone - gone[0])
 
 
+#: A unit put into service as new at the start: as one is that has just been
+#: replaced in no time, which a block time then finds down.
+_NEW = Begun(1.0, 0.0, _Duration(None, "replacement", None), True)
+
+
 class _Down(NamedTuple):
     """What a unit that is down as a block time is taken is in, on which all
     that follows depends. On the points ``rho`` of a ``_Grid``, from the block
@@ -357,10 +374,8 @@ class _Down(NamedTuple):
 
     @classmethod
     def new(cls, g: "_Grid") -> "_Down":
-        """A unit put into service as new at the block time: as one is that
-        has just been replaced in no time, which the stop finds down."""
-        at_once = _Duration(None, "replacement", g.node)
-        return cls.none(g).replaced(1.0, at_once)
+        """A unit put into service as new at the block time."""
+        return cls.none(g)._replace(begun=(_NEW,))
 
     def chance(self) -> float:
         """The probability that it is down as the block time is taken."""
@@ -466,6 +481,9 @@ class _Grid:
     cell, and what a lean across it adds, a row each. ``left`` is what is left
     of a repair from each time on (``Remaining``).
 
+    ``life`` is that of the units that work as they are put in, and ``dead``
+    the share of the others (see ``live_units``).
+
     ``switch``, ``(at, other)``: the units put into service from ``at`` after
     the interval's start have the life of the grid ``other``, on the same
     points. Its step is ``longest`` at most, unless its ``steps`` are
@@ -478,14 +496,12 @@ class _Grid:
         duration,
         interval: float,
         node=None,
+        dead: float = 0.0,
         steps: Optional[int] = None,
         new=None,
-        life_checked: bool = True,
         longest: float = math.inf,
     ):
-        if life_checked:
-            _check_life(life, node, interval)
-        self.life, self.node = life, node
+        self.life, self.node, self.dead = life, node, dead
         self.switch: Optional[Tuple[float, "_Grid"]] = None
         self.fix = fix = _Duration(repair, "repair", node)
         self.replace = replace = _Duration(duration, "replacement", node)
@@ -528,6 +544,17 @@ class _Grid:
         self.renewals = np.diff(failures - self.D)
         self._own: dict = {}
         self._going_on: dict = {}
+
+    @property
+    def odds(self) -> Tuple[Tuple[float, float], ...]:
+        """How many units are dead on arrival for each that works, of those
+        put in from each time after the interval's start: ``(time,
+        odds)``."""
+        own = ((0.0, self.dead / (1.0 - self.dead)),)
+        if self.switch is None:
+            return own
+        at, other = self.switch
+        return own + ((at, other.dead / (1.0 - other.dead)),)
 
     def _unit(self, length: float, after: float = 0.0, first=None):
         """The curve over ``length`` of a unit put into service as new
@@ -760,7 +787,10 @@ class BlockAvailability(NamedTuple):
     probability ``failed[k]``, and ``failures[k]`` is its expected number of
     failures in the interval by then: on ``grid``, and between its points
     linear but for ``weights[k]`` of ``bends``. If ``settled``, every later
-    interval repeats the last one."""
+    interval repeats the last one. The failures are those of the units that
+    work as they are put in, and ``odds`` how many are dead on arrival for
+    each: that ``(time, odds)`` for those put in from each time after an
+    interval's start."""
 
     interval: float
     grid: np.ndarray
@@ -781,6 +811,7 @@ class BlockAvailability(NamedTuple):
     #: interval (an inspection, charged, whether it replaces the unit or
     #: not); None under block replacement, which has no inspections.
     inspected: Optional[np.ndarray] = None
+    odds: Tuple[Tuple[float, float], ...] = ((0.0, 0.0),)
 
 
 class _Interval(NamedTuple):
@@ -844,6 +875,7 @@ def _availability(
         weights,
         begun,
         inspected,
+        g.odds,
     )
 
 
@@ -886,7 +918,9 @@ class BlockCycle(NamedTuple):
 
     @property
     def failure_rate(self) -> np.ndarray:
-        (failures,) = self.settled.failures
+        # (What falls on the next block time is the next interval's.)
+        ends = np.minimum(self.phase, self.settled.interval)
+        failures = BlockCurve(self.settled).events(ends)["failures"]
         return np.maximum(np.diff(failures) / np.diff(self.phase), 0.0)
 
     @property
@@ -921,14 +955,18 @@ def _long_run(
     if row.inspected is not None:
         row = row._replace(inspected=1.0 - down)
     begun = tuple(
-        Begun(row.replaced, back * T, g.replace, True)
-        for back in range(1, past + 1)
+        one
+        for back in range(1, past + 2)
+        if not (one := Begun(row.replaced, back * T, g.replace, True)).over()
     )
     failures = float(row.failures[-1]) * length / T
+    # One that works is put in for each, and for each replacement.
+    ((_, odds),) = g.odds
+    dead = odds * (failures + replaced)
     return BlockCycle(
         length - failures * g.fix.mean() - replaced * g.replace.mean(),
         length,
-        failures,
+        failures + dead,
         replaced,
         _availability([row], True, begun),
         down,
@@ -1054,8 +1092,11 @@ class BlockHead(NamedTuple):
 
 
 def _begun_before(head) -> Tuple[Begun, ...]:
-    """What a unit was in at its start, from the end of its ``head``."""
-    if head is None or head.under_way is None:
+    """What a unit was in at its start, from the end of its ``head`` (None:
+    from new)."""
+    if head is None:
+        return (_NEW,)
+    if head.under_way is None:
         return ()
     return (head.under_way.later(head.length),)
 
@@ -1096,28 +1137,30 @@ def _head_start(head: BlockHead, g: _Grid) -> _Down:
 
 
 def _put_in_since(head: BlockHead, g: _Grid, node) -> np.ndarray:
-    """The units put into service from the start of ``head`` to its end, by
-    how long before the end, on the grid (``0, h, 2h, ...``): one after each
-    failure whose repair is over, and one after what was going on at the
-    start, if that takes a varying time (over at a time known, its unit is
-    ``head.first``). Half of each cell's go to each of its ends."""
+    """The units put into service from the start of ``head`` to its end that
+    work as they are, by how long before the end, on the grid (``0, h, 2h,
+    ...``): of those after each failure whose repair is over, and after what
+    was going on at the start, if that takes a varying time (over at a time
+    known, its unit is ``head.first``). Half of each cell's go to each of its
+    ends."""
     if head.length > g.h * _MAX_GRID:
         raise NotImplementedError(
             f"Component {node!r}: it is inspected so soon after its first "
             "inspection, against the time to the first, that the ages of its "
             f"units there are too many to follow. {_UNSUPPORTED}"
         )
-    back = _late(head, g.h, _MAX_GRID)
-    # Those put in by each time: all that have failed by then but those in a
-    # repair, one for each.
-    put_in = head.failures(back) - failed_at(head.curve, back)
+    # (Those put in at the start are in just after it.)
+    back = np.maximum(_late(head, g.h, _MAX_GRID), np.nextafter(0.0, 1.0))
+    before = np.nextafter(back, 0.0)
+    # Those put in before each time: one for each failure by then, but what
+    # is waited for.
+    put_in = head.failures(back) - head.curve.down_at(before)
+    put_in = (1.0 - g.dead) * put_in
     one = head.under_way
-    if one is not None:
-        lasts = one.time.sf(one.since + back) * one.chance
-        if not one.planned:
-            put_in = put_in + lasts
-        if one.time.fixed is None:
-            put_in = put_in + 1.0 - lasts
+    if one is not None and one.time.fixed is not None:
+        # Its unit is not among them: none are in until that is over, and
+        # the count is then what the dead ones before that unit make it.
+        put_in = np.maximum(put_in, g.dead)
     return _halves(np.maximum(np.diff(put_in), 0.0))[::-1]
 
 
@@ -1216,8 +1259,9 @@ def block_cycle(
     Parameters
     ----------
     life : surpyval model
-        The time to failure: parametric, with a density (no dead-on-arrival
-        units), perhaps with units that never fail.
+        The time to failure: parametric, with a density, perhaps with units
+        that never fail, or (where repairs take no time) that are dead on
+        arrival.
     repair : surpyval model
         The time to repair (an ``ExactEventTime`` for a fixed time, at 0
         for instant repair). Every repair must end.
@@ -1238,7 +1282,8 @@ def block_cycle(
         If a model is not one of those, or the repairs or replacements
         take too long, compared with the interval, for the grid.
     """
-    g = _Grid(life, repair, duration, interval, node)
+    life, dead = live_units(life, repair, node, interval)
+    g = _Grid(life, repair, duration, interval, node, dead)
     return _over_a_cycle(
         _followed(repeat(g), cycle=True),
         _unchanged,
@@ -1312,15 +1357,17 @@ def plan_availability(
         lives = [life] * len(lengths)
     if durations is None:
         durations = [duration] * len(lengths)
-    curves: dict = {}
+    units: dict = {}
 
     def grid(own, taken, length: float, **others) -> _Grid:
         # Units of one life share their curve, over the longest stretch.
-        if id(own) not in curves:
-            _check_life(own, node, length)
-            curves[id(own)] = _new_unit_curve(own, repair, max(lengths), node)
+        if id(own) not in units:
+            alive, dead = live_units(own, repair, node, length)
+            new = _new_unit_curve(alive, repair, max(lengths), node)
+            units[id(own)] = alive, dead, new
+        alive, dead, new = units[id(own)]
         return _Grid(
-            own, repair, taken, length, node, new=curves[id(own)], **others
+            alive, repair, taken, length, node, dead, new=new, **others
         )
 
     made: dict = {}
@@ -1399,7 +1446,8 @@ def block_availability(
         As ``block_cycle`` does, or if the availability has not settled
         into repeating within the intervals the grid can keep.
     """
-    g = _Grid(life, repair, duration, interval, node)
+    life, dead = live_units(life, repair, node, interval)
+    g = _Grid(life, repair, duration, interval, node, dead)
     return _over_time(
         _followed(repeat(g), head),
         _unchanged,

@@ -16,7 +16,7 @@ import copy
 import weakref
 from functools import lru_cache
 from inspect import signature
-from typing import Any
+from typing import Any, Tuple
 
 import numpy as np
 from surpyval import MixtureModel, Parametric
@@ -144,13 +144,17 @@ def _again(cls: type, state: dict) -> Any:
 
 
 class Working:
-    """The life of the units of a ``life`` cut at 0 that work as they are
-    put in: its own, given that it does not end by 0, which leaves out the
-    share ``dead`` on arrival."""
+    """The life of the units of a ``life`` (cut at 0, if it may end before)
+    that work as they are put in: its own, given that it does not end by 0,
+    which leaves out the share ``dead`` on arrival."""
 
     def __init__(self, life: Any):
+        from ._model_utils import never_fails
+
         self.life = life
         self.dead = float(np.ravel(life.ff(np.zeros(1)))[0])
+        #: The share of them that never fail.
+        self.never_fails = float(never_fails(life)) / (1.0 - self.dead)
 
     def sf(self, x):
         return np.asarray(self.life.sf(x), dtype=float) / (1.0 - self.dead)
@@ -160,10 +164,19 @@ class Working:
         return np.maximum(failed, 0.0) / (1.0 - self.dead)
 
     def df(self, x):
-        return np.asarray(self.life.df(x), dtype=float) / (1.0 - self.dead)
+        from ._measures import density
+
+        x = np.asarray(x, dtype=float)
+        # (Its own but for those dead on arrival, which it may give at 0.)
+        own = density(self.life, x.ravel()).reshape(x.shape)
+        return own / (1.0 - self.dead)
 
     def hf(self, x):
         return self.life.hf(x)
+
+    def Hf(self, x):
+        by_0 = float(np.ravel(self.life.Hf(np.zeros(1)))[0])
+        return np.asarray(self.life.Hf(x), dtype=float) - by_0
 
     def qf(self, p):
         p = np.asarray(p, dtype=float)
@@ -171,6 +184,20 @@ class Working:
 
     def mean(self) -> float:
         return float(self.life.mean()) / (1.0 - self.dead)
+
+
+def working(life: Any) -> Tuple[Any, float]:
+    """The life of the units of a surpyval ``life`` that work as they are put
+    in (``Working``), and the share of the others, dead on arrival: the
+    ``life`` and 0, if it has none."""
+    from ._model_utils import before_nudge, nudged
+
+    if not (_given_dead(life) or isinstance(life, _FromZero)):
+        return life, 0.0
+    alive, was = Working(life), before_nudge(life)
+    if was is not life:
+        alive = nudged(alive, working(was)[0])
+    return alive, alive.dead
 
 
 #: The cut model of each model given that needs one, while it lives.
