@@ -225,9 +225,9 @@ prices a rule given as the age from which each kind of replacement replaces):
 - **`"dp"`**: dynamic programming on a grid (its step about the mean life
   over 1,000, put on the opportunities' own times). Over a periodic
   calendar whose cycle (the least common multiple of its periods) has at
-  most 20,000 steps, relative value iteration gives the cost rate exactly for
-  the grid; a failure renews half a step later on average, so the grid's
-  error is second order in the step. With no opportunities and a planned
+  most 20,000 steps, each rule's own values improve it until none is better.
+  The grid finds the ages; what they cost is worked out in continuous time,
+  each shut at its own time. With no opportunities and a planned
   price on any day, it is age replacement: threshold 493 days, 0.0034620 a
   day, against the textbook 493.05 and 0.0034620.
 - **`"integration"`**: between opportunities in continuous time, on
@@ -256,13 +256,11 @@ not a choice of when decisions are made, which the calendar says by its
 opportunities. A periodic calendar keeps its period on the grid whatever
 its offsets: an offset or date off the grid (a shut 0.1234 days, three
 hours, into the day, as dates turned into model time give) is laid at the
-grid time nearest it, within half a step, with a warning, and the policy
-is the aligned calendar's. On the grid the cost rate is exact for decisions at its
-times, and within about the square of the step of deciding at any moment:
-for this plant 2.5272582 a year, against 2.5272583 on a grid four times as
-fine. With no replacement on any day, `method="integration"` works between
-the shuts in continuous time, exact but for its quadrature (2.5272576 a
-year here). A plan of given dates is extended past its
+grid time nearest it, within half a step, with a warning, to find the ages.
+What the ages cost is then worked out with every shut at its own time, so the
+cost is the policy's own to about a part in a million: for this plant
+2.5272586 a year. With no replacement on any day, `method="integration"`
+finds the ages between the shuts in continuous time (2.5272583 a year here). A plan of given dates is extended past its
 last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
 replacement on any day). Both are solved, and `policy.determined_until` is the
 first time at which the two differ: the policy before it does not depend on
@@ -331,10 +329,11 @@ And
 route, which solver (`"closed form"`, `"grid"`, `"quadrature"` or
 `"sampling"`) and about how long. Routes 1-3 give a cost a year, the horizon
 a net present cost (`measure`), so the two are never compared by accident.
-`failure_timing="half_step"` (the default) works on a grid, a failure's
-replacement counted half a step old; `"exact"` integrates between the shuts
-in continuous time (a `SlowSolverWarning` where that takes over about 5 s;
-it does not price a replacement on any other day). The averaged route's
+`failure_timing="half_step"` (the default) finds the best ages on a grid,
+`"exact"` by integrating between the shuts in continuous time (a
+`SlowSolverWarning` where that takes over about 5 s; it does not take a
+replacement on any other day). Either way what they cost, and what a given
+rule costs, is worked out at the shuts' own times. The averaged route's
 formula is opportunity-based age replacement in the sense of Dekker &
 Dijkstra (1992, *Naval Research Logistics* 39(2):175-190) and Dekker &
 Smeitink (1991, *European Journal of Operational Research* 53(1):46-63).

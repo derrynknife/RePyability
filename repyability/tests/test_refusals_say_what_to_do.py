@@ -198,11 +198,13 @@ def test_a_part_some_of_whose_units_never_fail_and_its_opportunities():
 
     part = catalogue.part_kinds()["some never fail"]
     stops = Opportunities([Opportunity("stop", period=80.0)], any_day=False)
-    with pytest.raises(ValueError, match="method='integration'"):
-        part.optimal_opportunity_policy(stops, max_age=160.0)
-    policy = part.optimal_opportunity_policy(
-        stops, max_age=800.0, method="integration"
-    )
-    # In the long run a unit that never fails is in place for good.
-    assert policy.cost_rate == pytest.approx(0.0, abs=1e-9)
+    # In the long run a unit that never fails is in place for good, and is
+    # never worth replacing, however old the ages looked at.
+    for method in ("auto", "integration"):
+        for oldest in (None, 160.0, 800.0):
+            policy = part.optimal_opportunity_policy(
+                stops, max_age=oldest, method=method
+            )
+            assert policy.cost_rate == 0.0
+            assert policy.next_replacement(200.0).time == float("inf")
     assert part.find_optimal_replacement() == float("inf")

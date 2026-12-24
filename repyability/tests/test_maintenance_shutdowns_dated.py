@@ -137,7 +137,9 @@ def test_turnarounds_before_sep_2028_and_annual_shuts_after(plant_policy):
     later = [k for d, k, _ in kinds if d > "2028-09-09"]
     assert "turnaround" in before
     assert later and set(later) == {"annual shut"}
-    assert best.dated_cost == pytest.approx(3.3073, abs=1e-3)
+    # (Followed back by when each part is put in, on 2,000 steps to the
+    # window's end, each shut at its own hour: 3.30922.)
+    assert best.dated_cost == pytest.approx(3.3092, abs=1e-4)
     data = json.loads(json.dumps(best.to_dict()))
     assert data["route"] == "dated_then_long_run"
 
@@ -248,10 +250,8 @@ def test_the_window_is_the_horizon_route_far_out_at_no_discount():
         # age that replaces: within a step of the quadrature's.
         assert abs(a[2] - b[2]) <= step
     assert by_quadrature.cost == pytest.approx(on_grid.cost, rel=1e-4)
-    # The grid's window ends on the step its end is laid on, up to half a
-    # step later: about a failure's chance in half a day more.
     assert by_quadrature.dated_cost == pytest.approx(
-        on_grid.dated_cost, rel=5e-3
+        on_grid.dated_cost, rel=1e-5
     )
 
 
