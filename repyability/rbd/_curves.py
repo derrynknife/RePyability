@@ -81,6 +81,7 @@ from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
 from repyability.rbd._measures import density, gained, guaranteed
+from repyability.rbd._minimal_repair import TimedMinimalRepair
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     before_nudge,
@@ -2429,11 +2430,11 @@ _MINIMAL_POINTS = 2**16
 
 def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
     """A minimally repaired component's point availability and expected
-    failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``):
-    exact, as its life's cumulative hazard, with repairs in no time; with
-    repairs that take time, on a grid of ``_POINT_STEPS`` steps over its
-    typical up time (no coarser than 1024 steps over the window) to the
-    horizon, as the curve never settles."""
+    failures from new over ``[0, horizon]``: exact, as its life's cumulative
+    hazard, with repairs in no time (see ``MinimalRepairCurve``); with
+    repairs that take time (see ``TimedMinimalRepair``), on a grid of
+    ``_POINT_STEPS`` steps over its typical up time (no coarser than 1024
+    steps over the window) to the horizon, as the curve never settles."""
     _requirements._require_minimal_repair(rbd, node)
     component = rbd.components[node]
     life = component.reliability
@@ -2463,16 +2464,7 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
         n = _MINIMAL_POINTS
     try:
         with np.errstate(divide="ignore", invalid="ignore"):
-            return MinimalRepairCurve(
-                life,
-                scale,
-                _POINT_STEPS,
-                counts,
-                repair_sf=lambda s: _sf_values(repair.sf, s),
-                repair_splits=point_knots(repair),
-                step=step,
-                n=max(n, 1),
-            )
+            return TimedMinimalRepair(life, repair, step, max(n, 1))
     except NotImplementedError as error:
         raise NotImplementedError(
             f"Component {node!r}: {error}. Estimate its availability "
