@@ -1092,9 +1092,12 @@ def _atom_groups(
     # Just before each time: past what happened at the one before it, which
     # may be a few roundings away.
     just = np.maximum(times - hair, np.r_[0.0, times[:-1]])
+    # At each time, as what happens there leaves it: a time shared to 12
+    # digits may fall short of a node's own.
+    there = times if lattice is None else times + 1e-2 * hair
     at, before, failed, planned = {}, {}, {}, {}
     for node, curve in curves.items():
-        value = np.asarray(curve.down_at(times.copy()), dtype=float)
+        value = np.asarray(curve.down_at(there.copy()), dtype=float)
         a = atoms[node]
         drop = _matched(times, a.times, a.drop)
         failing = _matched(times, a.times, a.failure)
