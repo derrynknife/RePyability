@@ -951,3 +951,24 @@ def test_a_units_failures_however_soon_after_a_test(shape):
     tests = 1.0 + life.sf(500.0 * np.arange(1, 5000)).sum()
     right = 1.0 / (500.0 * tests)
     assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-9)
+
+
+@pytest.mark.parametrize("interval", [300.0, 2000.0])
+def test_a_window_does_not_wait_for_the_long_run(interval):
+    # The renewals of a lognormal life that spreads to three times its mean
+    # take more than 200,000 tests to settle, and with the shorter interval
+    # its life takes more than that to end: a window needs only the tests
+    # in it.
+    model = LogNormal.from_params([5.75, 1.517])
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    tests = interval * np.arange(1, 301)
+    unit = _FollowedByTests(model, tests)
+    ends = np.array([0.4, 3.5, 299.5]) * interval
+    np.testing.assert_allclose(
+        rbd.point_unavailability(ends), [unit.down(t) for t in ends], 1e-9
+    )
+    # One failure for each unit put in, and that of the last, if it has.
+    last = np.searchsorted(unit.times, ends, side="right")
+    right = [unit.put[1:k].sum() + unit.down(t) for k, t in zip(last, ends)]
+    events = rbd.expected_events(ends)
+    np.testing.assert_allclose(events.system_failures, right, 1e-9)

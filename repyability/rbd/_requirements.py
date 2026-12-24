@@ -1047,20 +1047,23 @@ def _inspected_rate(rbd, node) -> Tuple[float, float]:
     return rate, rbd._inspection[node].interval
 
 
-def _tested_life(rbd, node) -> Optional[TestedLife]:
+def _tested_life(rbd, node, horizon=math.inf) -> Optional[TestedLife]:
     """For a component with hidden failures, a life other than
     exponential, and tests and repair in no time that find every
     failure, its long run under its tests (see ``_hidden_life``),
-    worked out once; None for any other (see ``_tested_kind``)."""
+    worked out once; None for any other (see ``_tested_kind``). Over a
+    window to a ``horizon``, no further than its tests by then."""
     _require_tested_exact(rbd, node)
     if _tested_kind(rbd, node) != "life":
         return None
     component = rbd.components[node]
     interval = float(rbd._inspection[node].interval)
     cache = rbd._cache.kept("tested_lives")
-    key = (node, id(component.reliability), interval)
+    # (By powers of two, for windows of about a length to share.)
+    tests = float(np.exp2(np.ceil(np.log2(horizon / interval + 2.0))))
+    key = (node, id(component.reliability), interval, tests)
     if key not in cache:
-        cache[key] = TestedLife(component.reliability, interval)
+        cache[key] = TestedLife(component.reliability, interval, tests)
     return cache[key]
 
 

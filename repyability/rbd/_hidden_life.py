@@ -160,6 +160,11 @@ class TestedLife:
     and renewed at the test that finds it failed (see the module
     docstring).
 
+    With ``tests``, it is for a window of so many: the life is summed no
+    further than they reach, and if it goes on past them (it is not
+    ``whole``) there is no long run here, but all that a
+    ``TestedLifeCurve`` takes over the window.
+
     Raises
     ------
     NotImplementedError
@@ -168,13 +173,13 @@ class TestedLife:
         the lives that no sum takes).
     """
 
-    def __init__(self, model, interval: float):
+    def __init__(self, model, interval: float, tests: float = math.inf):
         self.model = model
         self.interval = float(interval)
         # The first interval is always part of a cycle: its "survival" is 1.
         survive, failed = [np.ones(1)], [np.zeros(1)]
         start, size = 1, 64
-        while survive[-1][-1] >= NEGLIGIBLE:
+        while survive[-1][-1] >= NEGLIGIBLE and start <= tests:
             if start >= MAX_INTERVALS:
                 raise _too_long(
                     "The life lasts too long against the test interval for "
@@ -185,6 +190,8 @@ class TestedLife:
             failed.append(np.clip(_values(model.ff, m), 0.0, 1.0))
             start, size = start + size, 2 * size
         up = np.concatenate(survive)
+        #: Whether the life is summed to its end.
+        self.whole = bool(up[-1] < NEGLIGIBLE)
         keep = int(np.argmax(up < NEGLIGIBLE)) or len(up)
         #: The chance that a cycle lasts beyond ``m`` intervals (``R(m T)``,
         #: 1 for ``m = 0``), and its complement, for the intervals the life
@@ -448,12 +455,15 @@ class TestedLifeCurve:
     R(x - t_j)``, over the tests ``t_j <= x``. The renewals settle to ``1 /
     S`` a test, and the curve to the long-run profile: they are followed
     until the curve is within ``SETTLED`` of it, and from then on
-    (``settle``) it repeats the profile every interval.
+    (``settle``) it repeats the profile every interval; or only past the
+    ``horizon``, the last time it is asked for, if that comes first
+    (``settle`` is then inf).
 
     Raises
     ------
     NotImplementedError
-        If the renewals take more than ``MAX_INTERVALS`` tests to settle.
+        If the renewals take more than ``MAX_INTERVALS`` tests to settle or
+        to pass the horizon.
     """
 
     def __init__(
@@ -463,9 +473,11 @@ class TestedLifeCurve:
         initial: Optional[Callable] = None,
         initial_down: Optional[Callable] = None,
         initial_rate: Optional[Callable] = None,
+        horizon: float = math.inf,
     ):
         model = life.model
         self.life = life
+        self.horizon = horizon
         self.interval = life.interval
         self.period = life.interval
         self.first = float(first)
@@ -540,6 +552,9 @@ class TestedLifeCurve:
                 )
             renewals[n] = value
             if i == block - 1:
+                if self.first + (n - 1) * T > self.horizon:
+                    settle = math.inf
+                    break
                 # How far the curve is from the long run in the interval
                 # after this test, at most.
                 m = min(n, K)
@@ -554,13 +569,14 @@ class TestedLifeCurve:
                     bound <= SETTLED
                     and deviation[:block].max() <= SETTLED * steady
                 ):
+                    settle = self.first + (n - 1) * T
                     break
         #: The tests followed, and the chance of a renewal at each (``r_0 =
         #: 0``: none at the start).
         self.tests = n
         self.renewals = renewals[: n + 1].copy()
         #: From here the curve repeats the long-run profile.
-        self.settle = self.first + (n - 1) * T
+        self.settle = settle
 
     def _tables(self) -> None:
         """For each test ``n`` (a row), what the units renewed at the tests

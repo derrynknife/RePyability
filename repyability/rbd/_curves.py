@@ -911,9 +911,10 @@ def _node_curve(
     unit = _requirements._tested_unit(rbd, node)
     if unit is not None:
         return _tested_unit_curve(rbd, node, unit, horizon, start)
-    life = _requirements._tested_life(rbd, node)
+    steady = start is not None and start.stationary
+    life = _requirements._tested_life(rbd, node, np.inf if steady else horizon)
     if life is not None:
-        return _tested_life_curve(rbd, node, life, start)
+        return _tested_life_curve(rbd, node, life, start, horizon)
     rate, interval = _requirements._inspected_rate(rbd, node)
     inspection = rbd._inspection[node]
     if inspection.partial:
@@ -1034,23 +1035,26 @@ def _tested_unit_curve(rbd, node, unit: TestedUnit, horizon: float, start):
     return unit.curve(horizon, -phase, 1, ("alive", start.age, since))
 
 
-def _tested_life_curve(rbd, node, life: TestedLife, start):
+def _tested_life_curve(
+    rbd, node, life: TestedLife, start, horizon: float = np.inf
+):
     """A tested component's point availability and events from 0, for
     a life other than exponential (see ``_hidden_life``): new at 0
     (first tested at its offset, or after an interval), in its long-run
     state, or at the age its state gives, known up at its last test unless
-    it was put into service since."""
+    it was put into service since. Followed to the ``horizon`` at most."""
     inspection = rbd._inspection[node]
     interval = inspection.interval
+    to = partial(TestedLifeCurve, life, horizon=horizon)
     if start is None:
-        return TestedLifeCurve(life, inspection.offset or interval)
+        return to(inspection.offset or interval)
     # Up: its repairs take no time (see _check_state).
     phase = _test_phase(inspection, start)
     if start.stationary:
         return TestedLifeSteady(life, phase)
     first = interval - phase if phase else interval
     if not start.age:
-        return TestedLifeCurve(life, first)
+        return to(first)
     model = life.model
     # Last known up at its last test (at 0 with no since_scheduled), at age
     # ``known_age``. Put into service since, it has never been known up.
@@ -1076,7 +1080,7 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
     def initial_rate(x):
         return density(model, start.age + np.asarray(x, float)) / known_up
 
-    return TestedLifeCurve(life, first, initial, initial_down, initial_rate)
+    return to(first, initial, initial_down, initial_rate)
 
 
 def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
