@@ -347,9 +347,9 @@ class _ModuleRun:
             )
             + self.nested_crews
         )
-        self.x = _conditional.grid(
-            T, [curve_breaks(curve, 0.0, T) for curve in curves.values()]
-        )
+        breaks = [curve_breaks(curve, 0.0, T) for curve in curves.values()]
+        self.x = _conditional.grid(T, breaks)
+        self.breaks = np.unique(np.concatenate([np.empty(0), *breaks]))
 
     def _given(self, paths: "_conditional.Paths") -> None:
         """The system given each joint state ``paths`` meet, not worked
@@ -433,7 +433,7 @@ class _ModuleRun:
                     self.own_components[node] = self.own_components.get(
                         node, 0.0
                     ) + float(spent)
-        paths = _conditional.paths(histories, count, T)
+        paths = _conditional.paths(histories, count, T, self.breaks)
         self._given(paths)
         self.parts.append(
             (count, _conditional.values(paths, self.given, self.curve_x))
@@ -461,7 +461,7 @@ class _ModuleRun:
                 common=self.twin_sub is not None,
             )
             twin_paths = _conditional.paths(
-                [data[node] for node in modules], count, T
+                [data[node] for node in modules], count, T, self.breaks
             )
             self._given(twin_paths)
             twin_uptime = _conditional.values(

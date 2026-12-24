@@ -35,6 +35,7 @@ from repyability.rbd._point_availability import (
     chain_due,
     since_block,
 )
+from repyability.utils.vectors import WITHIN
 
 FIXED = surv.ExactEventTime.from_params
 
@@ -99,6 +100,46 @@ def test_the_queue_takes_ties_in_the_stated_order():
         out = [queue.get() for _ in range(len(events))]
         # (Events compare by time alone: compare them as objects.)
         assert [id(e) for e in out] == [id(e) for e in expected(nodes, events)]
+
+
+#: Shares of itself that a time is moved by: a few last bits, or up to
+#: near ``ROUNDED`` (the instants below are a unit apart).
+SHIFTS = [0.0, 2.0**-52, 3 * 2.0**-52, 2.0**-44, 2.0**-42]
+
+
+def test_the_queue_takes_times_a_rounding_apart_as_one():
+    # Each time moved by a rounding of its own: the order is that of the
+    # times before they were, and each event is taken at the last time of its
+    # instant, so that none is taken before its own.
+    rng = random.Random(20261224)
+    for nodes, _, events in batches(20261224):
+        order = [id(event) for event in expected(nodes, events)]
+        last: dict = {}
+        instant = {id(event): event.time for event in events}
+        own = {}
+        for event in events:
+            event.time *= 1.0 + rng.choice(SHIFTS)
+            own[id(event)] = event.time
+            at = instant[id(event)]
+            last[at] = max(last.get(at, 0.0), event.time)
+        queue = _events._EventQueue(nodes)
+        for event in events:
+            queue.put(event)
+        out = drain(queue)
+        assert [id(event) for event in out] == order
+        for event in out:
+            assert event.time == last[instant[id(event)]] >= own[id(event)]
+
+
+def test_times_further_apart_than_a_rounding_are_two():
+    queue = _events._EventQueue(["a", "b"])
+    # b's failure would come first at one instant.
+    queue.put(Event(1.0, "a", True))
+    queue.put(Event(1.0 + 2.0**-40, "b", False))
+    assert [(e.component, e.time) for e in drain(queue)] == [
+        ("a", 1.0),
+        ("b", 1.0 + 2.0**-40),
+    ]
 
 
 def test_the_class_of_each_kind():
@@ -201,9 +242,14 @@ def test_the_compiled_heap_takes_ties_in_the_stated_order():
         KERNEL_KINDS[k] for k in kinds
     ]
     rng = np.random.default_rng(20261125)
-    for _ in range(40):
+    for case in range(80):
         size = 80
-        times = rng.integers(0, 4, size).astype(float)
+        instants = rng.integers(0, 4, size).astype(float)
+        times = instants
+        if case % 2:
+            # Times a rounding apart are one, the last of theirs.
+            times = instants * (1.0 + rng.choice(SHIFTS, size))
+        last = {t: times[instants == t].max() for t in set(instants)}
         nodes = rng.integers(0, 9, size)
         states = rng.choice(kinds, size)
         heap = (
@@ -216,11 +262,18 @@ def test_the_compiled_heap_takes_ties_in_the_stated_order():
         for k in range(size):
             n = _kernel._push(heap, n, times[k], nodes[k], states[k], k)
         out = []
+        instant = -1.0
         while n > 0:
             t, c, state, tag, n = _kernel._pop(heap, n)
+            if t != instant and n > 0 and heap[0][0] <= t * WITHIN:
+                t, c, state, tag, n = _kernel._at_one_time(
+                    heap, n, t, c, state, tag
+                )
+            instant = t
             out.append((t, KERNEL_KINDS[state], c))
         assert out == sorted(
-            (times[k], KERNEL_KINDS[states[k]], nodes[k]) for k in range(size)
+            (last[instants[k]], KERNEL_KINDS[states[k]], nodes[k])
+            for k in range(size)
         )
 
 
@@ -1103,6 +1156,7 @@ def test_a_group_goes_off_line_before_a_test_renews_another_part():
 UNITS = {
     "hours": 1.0,
     "days": 24.0,
+    "weeks": 168.0,
     "months": 730.5,
     "years": 8766.0,
 }
@@ -1358,3 +1412,206 @@ def test_the_long_run_is_the_same_in_any_unit(arranged, unit):
     assert rbd.mean_down_time() == pytest.approx(
         down * hour / (failures + stops), rel=1e-6
     )
+
+
+# -- the simulation, in any unit of time ------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["python", "numba"])
+@pytest.mark.parametrize("unit", UNITS)
+def test_a_simulation_takes_work_due_together_at_one_instant(unit, engine):
+    # Either of two is enough: one off line for 24 h every 3,000 h, the other
+    # tested every 1,000 h. The first goes off line just before the test that
+    # would renew the second, so the system goes down if that has failed since
+    # its last test: at each of the 9 dates before 30,000 h, the tenth being
+    # at the end and so outside.
+    if engine == "numba":
+        pytest.importorskip("numba")
+    hour, n = 1.0 / UNITS[unit], 4_000
+    a = {
+        "reliability": NEVER,
+        "repairability": "instant",
+        "inspection": {
+            "interval": 3000 * hour,
+            "duration": FIXED([24 * hour]),
+        },
+    }
+    b = {
+        "reliability": surv.Exponential.from_params([1e-4 / hour]),
+        "repairability": "instant",
+        "inspection": {"interval": 1000 * hour},
+    }
+    run = arrange("in parallel", a, b).availability(
+        30_000 * hour, mc_samples=n, seed=1, engine=engine
+    )
+    failed = 1.0 - np.exp(-0.1)
+    error = np.sqrt(9 * failed * (1.0 - failed) / n)
+    assert abs(run.system_planned_outages / n - 9 * failed) < 3 * error
+
+
+def fixed_works(hour):
+    """Diagrams of work of fixed lengths and dates, in units of 1 / ``hour``
+    hours, much of which falls at one time by sums of its own."""
+
+    def tested(life, every, offset=0, **more):
+        return {
+            "reliability": life,
+            "repairability": more.pop("repair", "instant"),
+            "inspection": {
+                "interval": every * hour,
+                "offset": offset * hour,
+                **{key: FIXED([x * hour]) for key, x in more.items()},
+            },
+        }
+
+    def replaced(life, every, policy="block", **more):
+        return {
+            "reliability": life,
+            "repairability": FIXED([100 * hour]),
+            "preventive": {
+                "interval": every * hour,
+                "policy": policy,
+                **{key: FIXED([x * hour]) for key, x in more.items()},
+            },
+        }
+
+    def wears(x):
+        return W([x * hour, 2.0])
+
+    def lasts(x):
+        return FIXED([x * hour])
+
+    plain = {
+        "reliability": FIXED([700 * hour]),
+        "repairability": FIXED([100 * hour]),
+    }
+    # (Of the kinds tried, one whose failures do turn on the order.)
+    spare = {
+        "reliability": FIXED([700 * hour]),
+        "repairability": FIXED([200 * hour]),
+        "standby": {"units": 3, "k": 2, "dormancy_factor": 0.0},
+    }
+    tests = arrange(
+        "in parallel",
+        tested(wears(1600), 300, duration=2),
+        tested(wears(1600), 100),
+        tested(FIXED([500 * hour]), 100, duration=100),
+    )
+    tasks = arrange(
+        "in series",
+        replaced(wears(2000), 700, duration=100),
+        replaced(wears(2000), 200, policy="age"),
+        plain,
+    )
+    return {
+        "tests": tests,
+        "tasks": tasks,
+        "a crew": arrange(
+            "in parallel",
+            replaced(FIXED([900 * hour]), 700, duration=100),
+            plain,
+            plain,
+            tested(wears(500), 100, repair=FIXED([200 * hour])),
+            repair_crews=1,
+        ),
+        "a group": arrange("in series", spare, tested(wears(900), 100)),
+        "nested": arrange("in parallel", tests, tasks, plain),
+        # On its own: back as its next task falls due, which it misses, or
+        # failing as it does, which comes first.
+        "back on a date": arrange(
+            "in series", replaced(lasts(600), 700, duration=20)
+        ),
+        "back at a test": arrange(
+            "in series", tested(lasts(450), 100, duration=100)
+        ),
+        "fails on a date": arrange("in series", replaced(lasts(600), 1300)),
+        # At 300 h and every 600 after, the first of the nested pair goes
+        # off line and the second is back: down, then up.
+        "nested, twice at once": arrange(
+            "in parallel",
+            tested(NEVER, 100, duration=10),
+            arrange(
+                "in parallel",
+                tested(NEVER, 600, offset=300, duration=100),
+                tested(NEVER, 600, offset=200, duration=100),
+            ),
+        ),
+        # The same of a cold pair, one unit failing as the other is back.
+        "a group, twice at once": arrange(
+            "in parallel",
+            {"reliability": lasts(300), "repairability": lasts(100)},
+            {
+                "reliability": lasts(300),
+                "repairability": lasts(300),
+                "standby": {"units": 2, "k": 1, "dormancy_factor": 0.0},
+            },
+        ),
+        "nested in nested": arrange(
+            "in series", arrange("in parallel", tasks, plain), tests
+        ),
+    }
+
+
+@pytest.mark.parametrize("engine", ["python", "numba"])
+@pytest.mark.parametrize("unit", [unit for unit in UNITS if unit != "hours"])
+@pytest.mark.parametrize("name", fixed_works(1.0))
+def test_a_simulation_is_the_same_in_any_unit(name, unit, engine):
+    # Counted in whole hours every time above is exact; in any other unit
+    # they are roundings apart, and the same simulations have the same
+    # events.
+    if engine == "numba":
+        pytest.importorskip("numba")
+    hour = 1.0 / UNITS[unit]
+    runs = [
+        fixed_works(h)[name].availability(
+            20_000 * h,
+            mc_samples=200,
+            seed=5,
+            engine=how,
+            control_variate=False,
+        )
+        for h, how in ((1.0, "python"), (hour, engine))
+    ]
+    whole, other = runs
+    if engine == "numba":
+        # To the last bit the Python loop's, in this unit too.
+        python = fixed_works(hour)[name].availability(
+            20_000 * hour,
+            mc_samples=200,
+            seed=5,
+            engine="python",
+            control_variate=False,
+        )
+        np.testing.assert_array_equal(other.uptimes, python.uptimes)
+        np.testing.assert_array_equal(other.timeline, python.timeline)
+        assert other.node_uptime == python.node_uptime
+    for key in (
+        "system_failures",
+        "system_planned_outages",
+        "system_restorations",
+        "system_planned_downtime",
+    ):
+        assert getattr(other, key) == pytest.approx(
+            getattr(whole, key) * (hour if key.endswith("time") else 1),
+            rel=1e-9,
+            abs=1e-6 * hour,
+        ), key
+    assert whole.system_failures + whole.system_planned_outages > 200
+    np.testing.assert_allclose(other.uptimes, whole.uptimes * hour, rtol=1e-9)
+    for node, uptime in whole.node_uptime.items():
+        assert other.node_uptime[node] == pytest.approx(uptime * hour)
+
+
+@pytest.mark.parametrize("unit", UNITS)
+@pytest.mark.parametrize("name", [n for n in fixed_works(1.0) if "twice" in n])
+def test_no_event_is_taken_before_the_last(name, unit):
+    # What is left of a nested diagram's, or a group's, own instant is not
+    # before the event of another's, a rounding later, that it has met.
+    end = 20_000 / UNITS[unit]
+    rbd = fixed_works(1.0 / UNITS[unit])[name]
+    rbd.initialize_event_queue(end)
+    times = [rbd.next_event()[0]]
+    while times[-1] < end:
+        times.append(rbd.next_event()[0])
+    assert len(times) > 60
+    assert np.diff(times).min() == 0.0
