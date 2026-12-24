@@ -130,8 +130,9 @@ python -m repyability.tests.accuracy --drawn 100 --seed 5000 --jobs 4
 It prints a table like the one below, every result that misses the standard
 with the problem and the seed that show it, and every refusal and warning with
 how often it came up. (What numpy and SciPy say of their own arithmetic does
-not count as a warning.) The same problems are part of the test suite, which runs
-in full before each release.
+not count as a warning.) Before each release every fixed problem is run, and
+twenty seeds of each drawn one: the table below is what they found. The same
+problems, with a seed each, are part of the test suite.
 
 The check is a sample, and no proof. It cannot try every system in the range,
 so there may still be a miss that no problem has met. The promise covers those
