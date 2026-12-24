@@ -399,6 +399,16 @@ def _refine(objective, edges: np.ndarray, i: int) -> Tuple[float, float]:
     return float(res.x), float(res.fun)
 
 
+def _lowest(objective, edges: np.ndarray, values) -> Tuple[float, float]:
+    """The minimum of ``objective`` (see ``_refine``) short of the last edge,
+    from its ``values`` at the edges: each of their dips is refined, as the
+    lowest may lie between two edges beside one that is not the lowest."""
+    before = np.append(np.inf, values[:-2])
+    dips = np.flatnonzero((values[:-1] <= before) & (values[:-1] < values[1:]))
+    found = [_refine(objective, edges, int(i)) for i in dips]
+    return min(found, key=lambda each: each[1], default=(math.inf, math.inf))
+
+
 @dataclass(frozen=True)
 class RepairOrReplacePolicy(_ResultMapping):
     """The best rule for a new unit in the fleet: keep repairing it, or
@@ -803,17 +813,15 @@ class RepairOrReplace:
         cost, time = cycle.ages()
         with np.errstate(divide="ignore", invalid="ignore"):
             ages = np.where(np.isfinite(cost / time), cost / time, np.inf)
-        i = int(np.argmin(ages))
         best_age, age_rate = math.inf, keep
-        if i < len(ages) - 1:
 
-            def rate(s, j):
-                c, t = cycle.age(s, j)
-                return c / t
+        def rate(s, j):
+            c, t = cycle.age(s, j)
+            return c / t
 
-            T, value = _refine(rate, cycle.edges, i)
-            if math.isnan(keep) or value < keep * (1 - _TIE):
-                best_age, age_rate = T, value
+        T, value = _lowest(rate, cycle.edges, ages)
+        if math.isnan(keep) or value < keep * (1 - _TIE):
+            best_age, age_rate = T, value
         counts = engine.count_rates(max_failures, cycle)
         finite = np.isfinite(counts)
         k = int(np.nanargmin(counts)) + 1 if finite.any() else 1
@@ -1102,26 +1110,17 @@ class RepairOrReplace:
         keep = cycle.keep()
         cost, time = cycle.ages()
         values = value(cost, time)
-        i = int(np.argmin(values))
-        age = (math.inf, keep)
-        if 0 < i < len(values) - 1:
+        age, least = (a, (math.nan, math.nan)), 0.0  # (Replaced now.)
+        if values[-1] < least:
+            age, least = (math.inf, keep), values[-1]
 
-            def at(s, j):
-                return value(*cycle.age(s, j))
+        def at(s, j):
+            return value(*cycle.age(s, j))
 
-            s, _ = _refine(at, cycle.edges, i)
-            age = (
-                a + s,
-                cycle.age(
-                    s,
-                    max(
-                        int(np.searchsorted(cycle.edges, s, side="right")) - 1,
-                        0,
-                    ),
-                ),
-            )
-        elif i == 0:
-            age = (a, (math.nan, math.nan))
+        s, found = _lowest(at, cycle.edges, values)
+        if found < least:
+            j = int(np.searchsorted(cycle.edges, s, side="right")) - 1
+            age = a + s, cycle.age(s, max(j, 0))
         cost, time = cycle.counts(kmax)
         counts = value(cost, time)
         k = int(np.argmin(counts)) + 1
