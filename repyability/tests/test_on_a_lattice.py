@@ -7,10 +7,11 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy import stats
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.tests.accuracy.lives import Life, exponential, weibull
-from repyability.tests.accuracy.on_a_lattice import Kept, Time, compared
+from repyability.tests.accuracy.on_a_lattice import Exact, Kept, Time, compared
 
 EIGHT = Time(life=exponential(8.0))
 
@@ -213,3 +214,77 @@ def test_an_upgrade_after_the_repair_a_unit_starts_in():
         rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
         down = rbd.point_unavailability(np.append(t, 1000.0), state=unit.state)
         np.testing.assert_allclose(down[:-1], life.failed(t - 60.0), rtol=1e-3)
+
+
+def in_turn(n: int, x: np.ndarray, mean: float) -> np.ndarray:
+    """The chance that ``n`` repairs of exponential times are over by ``x``."""
+    if n == 0:
+        return np.where(x >= 0.0, 1.0, 0.0)
+    return stats.gamma.cdf(x, n, scale=mean)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_life_that_is_known(late):
+    """A life of 1,000 h exactly, repaired in 8 h on average, new or down at
+    first: the n-th failure comes as long after n lives as the repairs before
+    it took together, however many there were."""
+    spec = {
+        "reliability": Exact(1000.0).model(),
+        "repairability": EIGHT.model(),
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    state = {"a": NodeState(alive=False)} if late else None
+    lives = np.array([1.0, 2, 3, 6])
+    t = np.add.outer(1000.0 * lives, [-1.0, 0, 0.5, 2, 5, 20, 60]).ravel()
+    down = np.exp(-t / 8.0) * late
+    failed = np.zeros(len(t))
+    for n in range(1, 8):
+        since, before = t - 1000.0 * n, n - 1 + late
+        begun = in_turn(before, since, 8.0)
+        down += begun - in_turn(before + 1, since, 8.0)
+        failed += np.where(since > 0.0, begun, 0.0)
+    given = rbd.point_unavailability(t, state=state)
+    np.testing.assert_allclose(given, down, rtol=1e-6, atol=1e-15)
+    events = rbd.expected_events(t, state=state)
+    np.testing.assert_allclose(events.node_failures["a"], failed, rtol=1e-6)
+    assert not np.any(events.node_preventive["a"])
+    unplanned = events.node_unplanned_downtime
+    assert unplanned is not None
+    np.testing.assert_allclose(unplanned["a"], events.node_downtime["a"])
+
+
+@pytest.mark.parametrize(
+    "dead, new", [(0.0, False), (0.3, True), (0.3, False)]
+)
+def test_a_guaranteed_life_put_in_late(dead, new):
+    """1,000 h guaranteed, then a Weibull life: down at first, or a share dead
+    on arrival. A live one is in after an exponential time (each repair is the
+    last with the chance that the next is live), and is down after its first
+    failure for as long again."""
+    rate, known = 0.1 * (1.0 - dead), 1000.0
+    x, w = np.polynomial.legendre.leggauss(60)
+
+    def summed(function, until):
+        at = until * (1.0 + x) / 2.0
+        return sum(until / 2.0 * w * [function(one) for one in at])
+
+    def since(y):
+        def failing(age):
+            dense = 2.0 * age / 1e6 * np.exp(-((age / 1e3) ** 2))
+            return dense * np.exp(-rate * (y - age))
+
+        return summed(failing, y)
+
+    soon = np.array([0.5, 2.0, 5.0, 20.0])
+    right = []
+    for y in soon:
+        later = summed(lambda v: rate * np.exp(-rate * v) * since(y - v), y)
+        waits = dead if new else 1.0
+        still = waits * np.exp(-rate * (known + y))
+        right.append(still + (1.0 - waits) * since(y) + waits * later)
+    life = weibull(1000.0, 2.0, offset=known, dead=dead)
+    repair = Time(life=exponential(10.0))
+    start = None if new else ("repair", 0.0)
+    unit = Kept(life, np.inf, repair, Time(), start)
+    given = unit.diagram().point_unavailability(known + soon, state=unit.state)
+    np.testing.assert_allclose(given, right, rtol=1e-4)

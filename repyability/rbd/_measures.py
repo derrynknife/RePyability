@@ -54,6 +54,10 @@ from repyability.utils.checks import is_number, real_array
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
 LATE = 1e300
+#: How often a time is doubled, looking for one at which a life is down to a
+#: reliability, before it is asked whether it ever is: at a time as late as
+#: ``LATE`` a life may take seconds to say.
+DOUBLINGS = 64
 
 
 class SystemValues(NamedTuple):
@@ -467,18 +471,23 @@ def first_times(
     at_start = past(every, np.zeros(len(works))) >= 0.0
     out[at_start] = 0.0
     i = every[~at_start]
-    if latest is None:  # one never there is not looked for
-        i = i[past(i, np.full(len(i), LATE)) >= 0.0]
     # Each one's bracket: x1, the last point tried, and x2 across the time.
     x1 = np.full(len(i), math.log(latest or 1.0))
     f1 = past(i, np.exp(x1))
     x2, f2 = x1.copy(), f1.copy()
     earlier = f1 >= 0.0
-    end = math.log(latest or LATE)
+    end, doubled = math.log(latest or LATE), 0
     while True:
+        if latest is None and doubled == DOUBLINGS:
+            # One not there yet may never be: if not by the very end, it is
+            # not looked for.
+            yet = np.flatnonzero(~(f1 >= 0.0) & ~earlier)
+            there = past(i[yet], np.full(len(yet), LATE)) >= 0.0
+            x1[yet[~there]] = end
         go = np.where(earlier, f1 >= 0.0, ~(f1 >= 0.0) & (x1 < end))
         if not go.any():
             break
+        doubled += 1
         x2[go], f2[go] = x1[go], f1[go]
         x1[go] += np.where(earlier[go], -math.log(2.0), math.log(2.0))
         f1[go] = past(i[go], np.exp(x1[go]))

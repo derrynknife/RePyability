@@ -1,6 +1,7 @@
 """Every result against the accuracy standard (``docs/accuracy.md``): the
-fixed problems, three seeds of each drawn one, and that no result is left
-out of the check without saying so."""
+fixed problems, one seed of each drawn one, and that no result is left out
+of the check without saying so. (A release is checked with twenty seeds of
+each, which writes the page's table: see CONTRIBUTING.)"""
 
 import numpy as np
 import pytest
@@ -12,7 +13,7 @@ from repyability.tests.accuracy.repairable import SHAPES
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
 PROBLEMS = load()
-SEEDS = 3
+SEEDS = 1
 
 
 CASES = [

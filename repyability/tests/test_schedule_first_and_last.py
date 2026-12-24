@@ -16,6 +16,7 @@ from repyability.schedule import (
     PackageTask,
     Rate,
     Recurrence,
+    Season,
     Strategy,
     Task,
     Usage,
@@ -374,3 +375,21 @@ def test_what_has_none_of_it_is_saved_as_before():
 def test_refusals(make, match):
     with pytest.raises(ValueError, match=match):
         make()
+
+
+def test_a_task_that_is_never_done_costs_nothing_for_ever():
+    # The last of two limits, of which 26 August of a season from September
+    # to February is never due.
+    never = Recurrence.every(
+        12, "months", "2026-08-26", season=Season(months=[9, 10, 11, 12, 1, 2])
+    )
+    task = Task(
+        "clean",
+        every=never,
+        also=Recurrence.every(6, "months", "2026-08-26"),
+        which="last",
+        cost=765.0,
+    )
+    value = task.long_run_value("2026-09-03", 0.06)
+    assert (value.npv, value.eac, value.count) == (0.0, 0.0, 0)
+    assert "never done" in " ".join(value.notes)

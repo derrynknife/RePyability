@@ -149,6 +149,51 @@ class Lag:
         ).T
 
 
+def before(values: np.ndarray, ends: np.ndarray, h: float) -> np.ndarray:
+    """The ``values`` (a row for each cell between ``ends``) before each point
+    of their grid of steps of ``h``: on average over how long before the
+    cell is (``Lag``), and at its middle where it is shorter than a step,
+    followed there between the points."""
+    from scipy.interpolate import CubicSpline
+
+    out = Lag(ends[:-1], ends[1:], h).over(values)
+    short = np.flatnonzero(np.diff(ends) < h)
+    if not short.size:
+        return out
+    n = values.shape[1] - 1
+    cubics = CubicSpline(np.arange(n + 1), values[short], axis=1).c
+    ago = np.arange(n + 1) - 0.5 * (ends[short] + ends[short + 1])[:, None] / h
+    step = np.clip(np.floor(ago), 0, n - 1).astype(int)
+    of = cubics[:, step, np.arange(len(short))[:, None]]
+    out[short] = np.where(ago >= 0.0, np.polyval(of, ago - step), 0.0)
+    return out
+
+
+class While:
+    """What goes on while the ``starts`` of a kind last, at each point of a
+    grid of steps of ``h``: a row of them for each cell, between ``ends``, of
+    how long that is. ``over`` is how many of each have ended by then."""
+
+    def __init__(self, starts: np.ndarray, ends: np.ndarray, h: float):
+        self.over = before(starts, ends, h)
+        # Those that last longer than each cell, or as long; and longer.
+        longer = np.cumsum(starts[::-1], axis=0)[::-1]
+        self._begun, longer = longer[0], np.roll(longer, -1, axis=0)
+        longer[-1] = 0.0
+        self._past = before(longer, ends, h)
+
+    def adds(self, at: np.ndarray, left=0.0) -> np.ndarray:
+        """What a value comes to over all of them that is ``at`` so much at
+        each of the cells' ends, by the time since a start, and what is
+        ``left`` of it once that is over: on average over each cell, or
+        nothing. It changes, as each cell goes by, for those that go on."""
+        return (
+            at[0] * self._begun
+            + np.diff(at) @ self._past
+            + (left - at[:-1]) @ self.over
+        )
+
+
 def follow(
     first: np.ndarray,
     onto: np.ndarray,
