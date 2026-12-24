@@ -235,8 +235,10 @@ The nodes can change a route:
   and the importance measures are then exact from a Markov chain of the
   components' states and the repair queue (up to 15,000 states), and the
   values over time numerical, the chain followed by uniformization, around
-  nested RBDs too (#162); otherwise they refuse. The allocations refuse,
-  and the simulations follow the queue, in Python.
+  nested RBDs too (#162); otherwise they refuse. `allocate_redundancy`
+  takes the queue in, exactly, from each design's chain; the allocations of
+  availability targets refuse; and the simulations follow the queue, in
+  Python.
 - **Components that depend on others.** One that stops or fails with what it
   needs ([`FunctionalDependency`](dependencies.md)), or wears faster while
   another is down ([`Cascade`](dependencies.md#when-a-failure-loads-the-others)),
@@ -325,14 +327,13 @@ StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].ro
   `fussell_vesely(fv_type="p")` list every path set, and
   `get_min_cut_sets()` and `fussell_vesely(method="rare_event")` every cut
   set. They are read off the core's plan, one lookup each, so the 40,000
-  minimal cut sets of a ladder of a hundred bridges take under a second.
+  minimal cut sets of a ladder of a hundred bridges take about a second.
   `get_all_path_sets()` lists every simple path: avoid it on large
   redundant diagrams. The exact `fussell_vesely` lists no cut sets: on
   first use it builds from the core's plan, for each node, the decision
   diagram of some minimal cut set through the node having failed (kept for
   later calls), so a ladder of thirty bridges, with 3,600 minimal cut sets,
-  takes a fifth of a second, and a 4 × 8 grid of nodes about as long as the
-  rare-event sum.
+  takes a fraction of a second.
 - **Meshed diagrams: a decision diagram.** A part that does not reduce
   and may have more than a hundred minimal path sets is decided by a
   binary decision diagram built from its graph instead, without listing
@@ -340,16 +341,16 @@ StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].ro
   mesh's frontier narrow, and each sub-problem is known by how many
   working inputs each node still to come already has. Its size grows with
   how wide the mesh is, not with how many paths it has. Six bridges in
-  series (4,096 minimal path sets) take 1.5 seconds by their path sets and
-  0.003 seconds this way, and seven 25 seconds by path sets, while fifty
-  bridges take 0.02 seconds, a 10 × 10 grid of nodes 0.04, and a random
-  mesh of 60 nodes and 345 links 2. Every result is the same to rounding
-  either way (the whole test suite passes with either forced). To force
+  series (4,096 minimal path sets) take some milliseconds this way and many
+  times that by their path sets, which each bridge more multiplies; fifty
+  bridges, or a 10 × 10 grid of nodes, take well under a second, and a
+  random mesh of 60 nodes and 345 links a few seconds. Every result is the
+  same to rounding either way. To force
   one, set `repyability.rbd.modular.CORE_METHOD` to `"paths"` or `"bdd"`
   (by default `"auto"`) before building the RBD.
 - **Too meshed to work out.** A core whose decision diagram would take
   more than `repyability.rbd.bdd.STEP_LIMIT` steps to build (25 million,
-  about five seconds: a random mesh of 70 nodes and 485 links needs more)
+  some seconds: a random mesh of 70 nodes and 485 links needs more)
   is not worked out. The RBD is still built, with
   `structure_check["is_too_meshed"]` set, and its simulations follow the
   graph itself, a node working while it has not failed and enough of its
@@ -357,14 +358,13 @@ StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].ro
   and `unreliability_interval`, and a `RepairableRBD`'s `availability`,
   `cost` and `simulate_timelines`, on the Python engine. The exact and
   numerical analyses refuse, saying why (`analysis_routes()` lists them).
-  Raise the limit to try harder: the mesh of 70 nodes takes 45 seconds.
+  Raise the limit to try harder: the mesh of 70 nodes takes a minute or so.
   With numba installed (`pip install "repyability[fast]"`), a large
   decision diagram is built, and its probabilities and their gradient
   worked out, compiled, with the same plan and the same values to the
-  last bit: a 12 × 24 grid (288 nodes, 86 566 decisions) is built in 0.19
-  seconds rather than 0.9, its reliability at 200 times takes 0.03
-  seconds rather than 0.17, its Birnbaum importances 0.03 rather than
-  0.65, and its mean time to failure 5.2 seconds rather than 53.
+  last bit: on a 12 × 24 grid (288 nodes, 86,566 decisions) it is some
+  five times as fast to build and to give the reliability at many times,
+  and ten or more for the importances and the mean time to failure.
 - **Simulations** are vectorised where the models allow it: `mean()` of a
   system of parametric components draws 100 000 lifetimes in well under a
   second. Availability simulations step through events, so their cost grows
@@ -389,6 +389,6 @@ StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].ro
     `sys.setrecursionlimit(10_000)` handles paths of several thousand nodes.
     A mesh with more than a hundred minimal path sets is decided by its
     decision diagram (above), which builds without recursion: four hundred
-    bridges in series, 2,000 nodes, take 0.16 seconds. Series chains and
+    bridges in series, 2,000 nodes, take well under a second. Series chains and
     parallel groups are reduced first, so long chains and wide systems are
     not affected.

@@ -297,9 +297,8 @@ working at several levels counts at each in proportion to its
 probability. The capacity of each set of components down that the
 simulations meet is worked out once, and those a simulation meets first
 (a batch of simulations, compiled) together, when every node works at one
-level. A large system can meet many: 62 components in redundant pairs met
-90 000 in 500 simulations of 1 000 hours, which took 16 seconds in Python
-and under 3 compiled. Nodes that take their capacity from their models (a
+level. A large system can meet many: 62 components in redundant pairs can meet
+tens of thousands in 500 simulations, which take some seconds. Nodes that take their capacity from their models (a
 `DegradingNode`'s stages, or a nested RBD's capacities) are not followed:
 give them a capacity, or use the exact `point_capacity` and
 `mission_capacity`, or the long-run `capacity_distribution()`.

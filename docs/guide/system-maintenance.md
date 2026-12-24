@@ -447,12 +447,12 @@ inspected = RepairableRBD([("s", "p"), ("p", "t")],
 inspected.expected_cost_rate()              # -> 13.37   per hour
 run = inspected.cost(200_000.0, mc_samples=20, seed=1)
 run.cost_rate                               # -> 13.36   exact over the window
-run.sample_mean / 200_000.0                 # -> 13.27   the 20 simulations', ± 0.2
+run.sample_mean / 200_000.0                 # -> 13.27   the 20 simulations', standard error 0.19
 ```
 
 | Threshold | 0.05 | 0.1 | 0.15 | 0.2 | 0.25 | 0.3 |
 |---|---|---|---|---|---|---|
-| Cost per hour | 22.10 | 15.98 | 13.47 | 13.37 | 14.02 | 14.34 |
+| Cost per hour | 22.08 | 15.98 | 13.47 | 13.37 | 14.02 | 14.34 |
 
 Judged on its age alone, a unit replaced on condition is replaced much as
 under age replacement (13.14 at the best age), but on the inspection
@@ -580,8 +580,8 @@ liner(6.0).cost(500.0, mc_samples=400, seed=1, state=now).sample_mean  # -> 12.1
   failed by then: for a gamma process, a gamma increment truncated at the
   threshold; for a Wiener process, the path's level killed at the threshold
   (the method of images): surpyval's level given survival
-  (`level_at(..., given_survival=True)`, SurPyval#836), drawn by its
-  quantile function.
+  (`level_at(..., given_survival=True)`), drawn by its quantile
+  function.
 - **Without a level**, a degradation process is a life like any other, its
   first-passage time to the threshold, and every exact method takes it.
 
@@ -639,11 +639,11 @@ run.opportunistic_renewals            # -> {'compressor': 3337, 'motor': 3502}
 
 | Opportunity age (h) | none | 500 | 400 | 300 | 200 | 100 |
 |---|---|---|---|---|---|---|
-| Cost per hour (± 0.15) | 33.00 | 29.99 | 26.82 | 23.48 | 23.20 | 23.18 |
+| Cost per hour (standard error about 0.15) | 33.00 | 29.99 | 26.82 | 23.48 | 23.20 | 23.18 |
 
 Grouping pays twice: the stops, and their set-ups, are fewer (5.64 an hour
-of set-ups against 10.33), and the units' outages overlap, so the train is
-down less (12.0 an hour of lost production against 16.7).
+of set-ups against 10.36), and the units' outages overlap, so the train is
+down less (12.0 an hour of lost production against 16.8).
 
 - **A stop is an instant.** Work started at one instant shares one set-up,
   and a member whose own failure or replacement falls due then keeps it, as
@@ -738,7 +738,7 @@ overhauled(4380.0).expected_cost(years).mean / 10   # -> 10851.0   as new: exact
 
 kijima = {"model": "kijima1", "q": 0.3}
 partly = overhauled(4380.0, kijima).cost(years, mc_samples=2000, seed=1)
-partly.mean / 10                                    # -> 18370.5   never replaced (± 70)
+partly.mean / 10                                    # -> 18370.5   never replaced (standard error 66)
 replaced = overhauled(4380.0, kijima, every=3).cost(years, mc_samples=2000, seed=1)
 replaced.mean / 10                                  # -> 17291.6   every third replaces
 replaced.by_category["repair"] / 20000 / 10         # -> 0.4987    failures a year
@@ -752,7 +752,7 @@ interval is chosen by simulating each, with one seed:
 
 | Overhaul every (months) | 3 | 4 | 6 | 9 | 12 |
 |---|---|---|---|---|---|
-| Cost a year (± about 70) | 21,550 | 18,574 | **17,292** | 18,176 | 18,961 |
+| Cost a year (standard error 50 to 70) | 21,550 | 18,574 | **17,292** | 18,176 | 18,961 |
 | Cost a year, if each renewed (exact) | 11,991 | **10,685** | 10,851 | 13,166 | 15,565 |
 
 - **When the task falls.** Under `"block"` on the calendar, as before.
@@ -766,8 +766,7 @@ interval is chosen by simulating each, with one seed:
   of the task (it does not age while down). A repair renews the unit
   unless it has a `"repair"` of its own, which keeps its virtual age too.
   `q = 0` under Kijima II is as new (as is Kijima I when the repairs
-  renew the unit), and is taken as no restoration, with today's exact
-  answers.
+  renew the unit), and is taken as no restoration, worked out exactly.
 - **Costs and spares.** Each task is charged its `cost`; the `N`-th its
   `replacement_cost`, and only that one uses a spare.
 - **Exact or simulated.** A task that restores partly does not renew the
@@ -799,9 +798,11 @@ fitted to the unit's history (surpyval's `GeneralizedRenewal` can find
 one above 1) or stated as an assumption. Its failures and cost rise with
 `q`, and [`compare_npv`][repyability.RepairableRBD.compare_npv] of the
 plan against the same plan without the task shows whether the task is
-worth stopping: in UC-62 of the maintenance use cases, a 250-hour
-service with Kijima II `q = 1.1` is worth about -919 over a year at 7%
-against no service, where one with `q = 0.5` is worth about +1,529.
+worth stopping. Take a pump of Weibull life (1,000 h, shape 2.5),
+replaced at each failure for 400, and a service every 250 hours of the
+calendar that takes 4 hours and costs 20. With Kijima II and `q = 1.1`
+the service is worth about -920 over a year at 7% against no service;
+with `q = 0.5` it is worth about +1,520.
 
 ## Hidden failures and inspection
 
@@ -1023,8 +1024,7 @@ some.spares_demand(87600.0)["v"].mean      # -> 0.1872
 some.mean_unavailability()                 # -> 0.0
 ```
 
-A common-cause group's members' tests and
-repairs may take time too, of a fixed length or an exponential one (see
+A common-cause group's members' tests and repairs may take time too (see
 [below](#common-cause-staggered-tests-and-test-coverage)).
 
 ### Common cause, staggered tests and test coverage
@@ -1088,7 +1088,7 @@ group's members are a Markov chain of which of them are down, with each
 member found by its own tests, and a shared failure found alike by every
 test (the coverage is the group's), each member it struck restored by its
 own test, as in the simulations (#237). Their tests and repairs may take no
-time, a fixed time or an exponential one (#220): a working member is off
+time, or a time of any length (#220, #106): a working member is off
 line while it is tested, and neither ages nor fails meanwhile, a failure a
 test finds is repaired once the test is over, and a test that falls in a
 member's own test or repair is not done, as in the simulations. IEC
@@ -1102,9 +1102,8 @@ mrt = RepairableRBD(
 mrt.mean_unavailability()           # -> 5.300e-4   IEC 61508-6: 5.316e-4
 ```
 
-A test of an exponential length followed by a repair of a fixed one, or
-fixed lengths that run into the member's next test, are refused, saying
-so: estimate those by simulation.
+A test and repair that can run into the member's next test are refused,
+saying so: estimate those by simulation.
 The importance measures take the groups in, a member's conditioned on its
 state at each time, and so do the allocations, the values over time from
 new (the chain followed through the tests from every member up) and the
@@ -1266,12 +1265,11 @@ each is paid for when it is made, the failure when it is found, and the
 unit's own downtime from the failure to that test, each discounted to when
 it falls. That holds for tests and repairs that take no time and find every
 failure; any other tested unit refuses `"eac"` at a discount rate and names
-`"npv"`. Tests cost now and hidden failures cost later, so a discount rate
-puts the tests a little further apart:
-
-A [Markov component](repairable.md#markov-components) beside the parts
-whose intervals are chosen adds its own discounted costs: those of its time
-in each state for ever from its start, which one linear system gives.
+`"npv"`. A [Markov component](repairable.md#markov-components) beside the
+parts whose intervals are chosen adds its own discounted costs: those of its
+time in each state for ever from its start, which one linear system gives.
+Tests cost now and hidden failures cost later, so a discount rate puts the
+tests a little further apart:
 
 ```python
 plan = pump(100.0).optimal_inspection_intervals(
@@ -1511,7 +1509,7 @@ shut_line(18).expected_cost_rate() * 8760         # -> 51778   every 18 months
 
 The shut is 88% of the downtime and, with its lost production, 71% of
 the cost; shutting every 18 months is cheaper (51,778 a year against
-65,009, and 81,269 every 9 months), though the failures between shuts
+65,009, and 81,270 every 9 months), though the failures between shuts
 rise by a third.
 
 - **Exact or simulated.** Shuts on a period are exact (and numerical
