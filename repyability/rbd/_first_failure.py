@@ -613,7 +613,8 @@ def _own_phases(rbd, nodes: list, states: dict) -> Optional[list]:
             going, gone = (
                 (life, state.age) if state.alive else (repair, state.down_for)
             )
-            if state.own_life or (gone > 0.0 and len(going.rates) > 1):
+            staged = isinstance(going, _phase_type.Phases) and going.rates[1:]
+            if state.own_life or (gone > 0.0 and staged):
                 return None
         out.append((life, repair))
     return out
@@ -772,10 +773,10 @@ def _unit(
         return DelayedRepair(delay, repair)
 
     repairs: List[Time] = []
-    starts = [
+    first_in, next_in, call_in = (
         None if model is None else _kind(repairs, times(model))
         for model in map(lasts, (called, onward, call_out))
-    ]
+    )
     begun = 0
     if state is not None and _starts.up_chance(state) < 1.0:
         # Its repair is under way: a crew came to it as it failed.
@@ -793,7 +794,13 @@ def _unit(
         fastest,
         _any_lives.kinds(len(lives)),
         (
-            crew_chain.Job(_any_lives.kinds(len(repairs)), *starts, begun)
+            crew_chain.Job(
+                _any_lives.kinds(len(repairs)),
+                first_in,
+                next_in,
+                call_in,
+                begun,
+            )
             if repairs
             else crew_chain.as_job(math.inf)
         ),
@@ -1134,6 +1141,7 @@ class _Absorbing:
                 *_starts.joint([named.get(node) for node in nodes])
             )
             starts = [(places, ()) for places in down]
+        assert times is not None  # (``_Factored`` follows the others.)
         tied = rbd._ties is not None
         repairs = [repair for _, repair in times]
         chain = crew_chain.solve(

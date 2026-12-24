@@ -405,7 +405,8 @@ def exponentials(
             f"{len(edges) * count:,} points of ages to follow, more than the "
             f"{MAX_POINTS:,} it is followed on"
         )
-    found = _reduced(*_passing(over, edges, cuts, count), tol)
+    start, matrix, ends = _passing(over, edges, cuts, count)
+    found = _reduced(start, matrix, ends, tol)
     if whole == 1.0:
         return found
     return Exponentials(
