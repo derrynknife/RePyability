@@ -978,6 +978,7 @@ CALLS = {
         name: (lambda name: lambda net: getattr(net, name)(10.0))(name)
         for name in (
             "capacity_distribution",
+            "capacity_importance",
             "point_capacity",
             "mission_capacity",
         )
