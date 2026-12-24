@@ -1958,19 +1958,22 @@ class FirstFailureBounds(_ResultMapping):
 
     With ``F(t)`` the probability of a system failure by ``t`` (or of the
     system down at the start), ``W(t)`` the expected number of system
-    failures in ``[0, t)`` and ``Q(t)`` the probability that the system is
-    down at ``t``: ``max(Q(0), Q(s)) <= F(t) <= Q(0) + W(t)`` for each
-    ``s <= t`` given, so the reliability of the first failure,
-    ``1 - F(t)``, lies in ``[lower, upper]``. Each value is a float for
-    one time, or an array in the shape of the times given.
+    failures in ``[0, t)``, ``Q(t)`` the probability that the system is
+    down at ``t`` and ``D`` that it is down in the state it starts from
+    (none from new: a unit dead on arrival is a failure at 0):
+    ``max(Q(0), Q(s)) <= F(t) <= D + W(t)`` for each ``s <= t`` given, so
+    the reliability of the first failure, ``1 - F(t)``, lies in ``[lower,
+    upper]``. Each value is a float for one time, or an array in the shape
+    of the times given.
 
     Attributes
     ----------
     time : float or numpy.ndarray
         The times, from 0 (or from the state given).
     lower : float or numpy.ndarray
-        The lower bound of the reliability: ``max(0, 1 - Q(0) - W(t))``.
-        Close to the reliability while ``W(t)`` is well under 1.
+        The lower bound of the reliability: ``max(0, 1 - D - W(t))``
+        (at 0 itself, ``W`` counts the failures of that instant). Close to
+        the reliability while ``W(t)`` is well under 1.
     upper : float or numpy.ndarray
         The upper bound: ``1 - Q(s)`` at the largest unavailability at a
         time given up to ``t`` (and at 0). 1 where the system can be
