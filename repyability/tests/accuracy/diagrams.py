@@ -1134,12 +1134,13 @@ def outside_shocks(rng):
     if float(chances(1e9 * system.longest)[0]) > 1e-15:
         yield Answer(SAID + "mean shocks", rbd.mean, math.inf)
     else:
+        # Until both the shocks and the parts' own lives have ended it: parts
+        # that no shock fails may last long after those that one does.
         end = 50 / (rate * fails**size + lethal)
-        pieces = [x for x in system.pieces if x < end]
         yield Answer(
             SAID + "mean shocks",
             rbd.mean,
-            area(lambda x: chances(x)[0], [*pieces, end]),
+            area(lambda x: chances(x)[0], [*system.pieces, end]),
         )
 
 

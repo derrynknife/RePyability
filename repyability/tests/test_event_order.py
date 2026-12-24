@@ -11,6 +11,7 @@ strike's members fail in, is checked against the simulation in
 ``test_crews_ccf``. The exact methods take the same order: a unit back as
 its next planned stop falls due misses it."""
 
+import itertools
 import random
 
 import numpy as np
@@ -1915,3 +1916,54 @@ def test_a_tree_s_and_a_network_s_values_are_read_at_the_date_too(groups):
         assert value(0.3 * (1.0 - 1e-9)) == pytest.approx(
             -np.expm1(-failing * 0.1), rel=1e-6
         )
+
+
+@pytest.mark.parametrize(
+    "kind, start",
+    [
+        *itertools.product(
+            ["exponential", "wears", "timed"], ["new", "aged", "stationary"]
+        ),
+        ("misses", "new"),
+    ],
+)
+def test_a_tested_unit_is_up_at_its_tests_from_any_start(kind, start):
+    # A test k intervals after the last one, before 0, falls at that many
+    # less what has gone by; or at the first and as many intervals after it.
+    # In floats these are two times, a rounding apart: at either, the unit
+    # has been tested.
+    life = surv.Exponential.from_params([1.0 / 790.0])
+    if kind == "wears":
+        life = surv.Weibull.from_params([790.0, 1.8])
+    rng = np.random.default_rng(8)
+    k = np.arange(1, 13)
+    for _ in range(12):
+        every = float(rng.uniform(100.0, 900.0))
+        gone = every * float(rng.uniform(0.05, 0.95))
+        tested = {"interval": every, "duration": "instant"}
+        if kind == "misses":
+            tested.update(coverage=0.7, full_test=3 * every)
+        if kind == "timed":
+            tested["duration"] = FIXED([2.0**-9])
+        state = None
+        if start == "new":
+            tested["offset"] = every - gone
+        elif start == "aged":
+            state = NodeState(age=gone, alive=True, since_scheduled=gone)
+        else:
+            state = NodeState(stationary=True, since_scheduled=gone)
+        rbd = RepairableRBD(
+            [("s", "a"), ("a", "t")],
+            {
+                "a": {
+                    "reliability": life,
+                    "repairability": "instant",
+                    "inspection": tested,
+                }
+            },
+        )
+        given = {} if state is None else {"state": {"a": state}}
+        ways = np.array([k * every - gone, (every - gone) + (k - 1) * every])
+        at = rbd.point_unavailability(ways, **given)
+        after = rbd.point_unavailability(ways * (1 + 1e-12), **given)
+        np.testing.assert_allclose(at, after, rtol=0, atol=1e-9)

@@ -11,6 +11,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NonRepairable, RepairableRBD
+from repyability.rbd import _point_availability
 from repyability.rbd._point_availability import knots, unit_curve
 from repyability.tests import catalogue
 
@@ -443,3 +444,17 @@ def test_a_standby_pair_of_exact_lives_is_up_until_both_can_fail():
     )
     down = curve.down_at(np.array([1.0, 10.0, 40.0, 49.0, 60.0]))
     assert np.all(down == 0.0)
+
+
+def test_a_grid_s_transforms_go_with_their_series():
+    # Of a grid of millions of points, the transforms of what was only on
+    # the way to something else took most of 5 GB.
+    rng = np.random.default_rng(3)
+    a, b, c = rng.random((3, 100))
+    spectra = _point_availability._Spectra(100)
+    for _ in range(5):
+        abc = spectra.convolve(spectra.convolve(a, b), c)
+    np.testing.assert_allclose(
+        abc, np.convolve(np.convolve(a, b), c)[:100], atol=1e-11
+    )
+    assert set(spectra._known) == {id(a), id(b), id(c)}

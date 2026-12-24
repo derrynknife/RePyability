@@ -979,7 +979,7 @@ def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         m = int(left[-1]) + 1
         length = 1 << (2 * m - 1).bit_length()
         weight = np.exp(-t * np.arange(m) / m)
-        spectrum: Any = 1.0
+        spectrum: Any = None
         bound: Any = _fft_error(length)
         back = 1.0 / weight[left]
         for series in (a, b):
@@ -990,8 +990,13 @@ def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
             tilted /= largest
             back *= largest
             bound *= np.linalg.norm(tilted)
-            spectrum = spectrum * fft.fft(tilted, length)
-        product = fft.ifft(spectrum).real[left] * back
+            transform = fft.fft(tilted, length)
+            if spectrum is None:
+                spectrum = transform
+            else:
+                spectrum *= transform
+            del transform
+        product = fft.ifft(spectrum, overwrite_x=True).real[left] * back
         own = _EPS * np.maximum(first + left, 1) * np.abs(product)
         kept = bound * back <= own
         out[first + left[kept]] = product[kept]
@@ -1016,7 +1021,9 @@ def _convolve(a: np.ndarray, b: np.ndarray, n: int) -> np.ndarray:
 class _Spectra:
     """Convolutions of series of at most ``size`` terms, by FFT at one
     length, each series transformed once however many convolutions it is
-    in (a series is not changed once it has been in one)."""
+    in (a series is not changed once it has been in one). A transform is kept
+    while its series is: of a grid of millions of points, those of what is only
+    on the way to something else would be most of its memory."""
 
     def __init__(self, size: int):
         from scipy import fft
@@ -1024,13 +1031,26 @@ class _Spectra:
         self._fft = fft
         self.size = size
         self.length = fft.next_fast_len(2 * size - 1, real=True)
-        self._known: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        self._known: Dict[int, Tuple[weakref.ref, np.ndarray]] = {}
 
     def _of(self, x: np.ndarray) -> np.ndarray:
         known = self._known.get(id(x))
-        if known is None or known[0] is not x:
-            known = self._known[id(x)] = (x, self._fft.rfft(x, self.length))
-        return known[1]
+        if known is not None and known[0]() is x:
+            return known[1]
+        transform = self._fft.rfft(x, self.length)
+        gone = partial(self._forget, id(x))
+        self._known[id(x)] = (weakref.ref(x, gone), transform)
+        return transform
+
+    def clear(self) -> None:
+        """Drop every transform."""
+        self._known.clear()
+
+    def _forget(self, key: int, of: weakref.ref) -> None:
+        """Drop the transform of a series that is gone (another may have come
+        to its place since)."""
+        if key in self._known and self._known[key][0] is of:
+            del self._known[key]
 
     def convolve(
         self, a: np.ndarray, b: np.ndarray, n: Optional[int] = None
@@ -1720,7 +1740,8 @@ def _grid_curve(
     n += 1
     t = _points(step, n + 1, up_splits)
     size = n + 1
-    convolve = _Spectra(size).convolve
+    spectra = _Spectra(size)
+    convolve = spectra.convolve
     # Units still up at ``limit`` are maintained (none within the grid if
     # there is no age replacement, or it comes after the grid's end).
     limit = np.inf if age is None else float(age)
@@ -2228,6 +2249,7 @@ def _grid_curve(
     # against the life's exact CDF there (a unit renewed at the point
     # itself, spread over its hat, is dead on arrival before it half the
     # time; at 0, over the first cell alone, never: see ``_running``).
+    spectra.clear()  # (no more is convolved on this grid)
     later_lived = np.zeros(size)
     for starts, cdf, dead in renewed:
         lived = np.array(cdf(t), dtype=float)
@@ -2364,6 +2386,22 @@ def last_test(
         n, after = np.where(on, n - 1.0, n), np.where(on, interval, after)
     after = np.where(n > 0.0, np.clip(after, 0.0, interval), x + since)
     return n, after
+
+
+def _tested_knots(
+    rate: float, first: float, interval: float, start: float, stop: float
+) -> np.ndarray:
+    """The tests in ``[start, stop]`` as ``last_test`` counts them (the first
+    at ``first`` and one every ``interval`` after it, and that before it),
+    and times between them no more than a quarter of ``1 / rate`` apart."""
+    pieces = max(1, int(np.ceil(4.0 * rate * interval)))
+    # (One more at each end: the divisions are rounded.)
+    lo = max(int(np.floor((start - first) / interval)) - 1, -1)
+    hi = int(np.floor((stop - first) / interval)) + 1
+    tests = chain_due(first, interval, np.arange(lo, hi + 1))
+    between = interval * (np.arange(pieces) / pieces)
+    times = (tests[:, None] + between[None, :]).ravel()
+    return times[(times >= start) & (times <= stop)]
 
 
 class _GridPart:
@@ -5178,19 +5216,7 @@ class InspectionCurve:
         """The tests in ``[start, stop]``, and times between them close
         enough (``rate`` times the gap at most 1/4) for quadrature to be
         exact to rounding."""
-        pieces = max(1, int(np.ceil(4.0 * self.rate * self.interval)))
-        first = int(np.floor((start + self.phase) / self.interval))
-        last = int(np.floor((stop + self.phase) / self.interval))
-        times = (
-            self.interval
-            * (
-                np.arange(first, last + 1)[:, None]
-                + np.arange(pieces)[None, :] / pieces
-            )
-        ).ravel()
-        if self.phase:
-            times = times - self.phase
-        return times[(times >= start) & (times <= stop)]
+        return _tested_knots(self.rate, self.first, self.interval, start, stop)
 
 
 class PartialTestCurve:
@@ -5300,18 +5326,9 @@ class PartialTestCurve:
         """The tests in ``[start, stop]``, and times between them close
         enough (``rate`` times the gap at most 1/4) for quadrature to be
         exact to rounding (before the first test too)."""
-        pieces = max(1, int(np.ceil(4.0 * self.rate * self.interval)))
-        first = int(np.floor((start - self.offset) / self.interval))
-        last = int(np.floor((stop - self.offset) / self.interval))
-        times = (
-            self.offset
-            + self.interval
-            * (
-                np.arange(first, last + 1)[:, None]
-                + np.arange(pieces)[None, :] / pieces
-            )
-        ).ravel()
-        return times[(times >= start) & (times <= stop)]
+        return _tested_knots(
+            self.rate, self.offset, self.interval, start, stop
+        )
 
 
 class SteadyCurve:
