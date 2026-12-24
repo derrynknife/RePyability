@@ -782,7 +782,7 @@ wear = RepairableRBD(
     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": part, "b": part}
 )
 wear.first_failure_sf([300.0, 1000.0, 2000.0])  # array([0.99927, 0.98477, 0.95649])
-wear.mean_time_to_first_failure()               # -> 35541
+wear.mean_time_to_first_failure()               # -> 35542
 ```
 
 Each series factor of the structure is chained on its own (the first failure of independent parts in series is the first of theirs), and components that are alike are counted rather than told apart. So what limits this route is the largest redundant part, and how many of its components that are not exponential differ:

@@ -9,7 +9,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
-from scipy.integrate import dblquad
+from scipy.integrate import dblquad, quad
 
 from repyability import (
     BetaFactor,
@@ -143,6 +143,31 @@ def test_fixed_repairs_near_their_length():
     rbd = beside([spec(W([1000.0, 2.0]), FIXED([8.0]))] * 2)
     right = [2.55995904e-10, 4.09573787e-9, 9.89767604e-9, 1.97944675e-8]
     given = 1.0 - rbd.first_failure_sf([4.0, 8.0, 10.0, 12.0])
+    np.testing.assert_allclose(given, right, rtol=2e-4)
+
+
+def test_a_repair_of_one_of_two_lengths():
+    # 2 h or 8 h, as likely: two failures within it of each other (the
+    # answer jumps twice within a repair, not only at its end).
+    life = W([1000.0, 2.0])
+    lengths = surv.MixtureModel.from_params(
+        surv.ExactEventTime, [[2.0], [8.0]], [0.5, 0.5]
+    )
+
+    def within(long, t):
+        def second(y):
+            first = life.ff(y) - life.ff(max(y - long, 0.0))
+            return 2.0 * life.df(y) * first
+
+        cuts = (0.0, min(long, t), t)
+        return sum(
+            quad(second, a, b, epsabs=0.0)[0]
+            for a, b in zip(cuts[:-1], cuts[1:])
+        )
+
+    times = np.array([4.0, 8.0, 10.0, 12.0])
+    given = 1.0 - beside([spec(life, lengths)] * 2).first_failure_sf(times)
+    right = [0.5 * within(2.0, t) + 0.5 * within(8.0, t) for t in times]
     np.testing.assert_allclose(given, right, rtol=2e-4)
 
 

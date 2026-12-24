@@ -462,9 +462,10 @@ def test_the_routes_print_one_method_a_line():
         for line, (name, route) in zip(lines, report.items()):
             head, rest = line.split(": ", 1)
             assert head == name
-            assert rest.startswith(route.route + " -- ")
+            how = route.route + " (may refuse)" * bool(route.may_refuse)
+            assert rest.startswith(how + " -- ")
             assert "\n" not in rest
-            assert route.reason.startswith(rest[len(route.route) + 4 :])
+            assert route.reason.startswith(rest[len(how) + 4 :])
         plain = report.to_dict()
         assert plain == json.loads(json.dumps(plain))
         first = next(iter(report))
