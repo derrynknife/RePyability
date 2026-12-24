@@ -180,42 +180,51 @@ def test_from_a_state():
     assert rbd.mean_time_to_first_failure_bound(state=both) == 0.0
 
 
-@pytest.mark.parametrize("dead", [0.05, 0.3, 0.6])
-def test_a_unit_dead_on_arrival_fails_once_at_0(dead):
-    # Up it fails at lam; down it is mended at mu, the next one dead with
-    # the same chance: Q' = lam (1 - Q) - mu (1 - dead) Q from Q(0) = dead,
-    # and W' = lam (1 - Q) + mu dead Q from W = dead just after 0.
-    lam, mu = 0.001, 0.05
+def dead_on_arrival(lam, mu, dead):
+    """A unit that fails at lam and is mended at mu, a share ``dead`` of
+    those put in dead on arrival: Q' = lam (1 - Q) - mu (1 - dead) Q from
+    Q(0) = dead, and its failures W' = lam (1 - Q) + mu dead Q from W = dead
+    just after 0. W, and the area under it to a time."""
     s = lam + mu * (1 - dead)
-    ever = lam / s
-    rate = lam + (mu * dead - lam) * ever
-    first = (mu * dead - lam) * (dead - ever) / s
+    rate = lam + (mu * dead - lam) * lam / s
+    first = (mu * dead - lam) * (dead - lam / s) / s
 
     def failures(t):
         return dead + rate * t - first * np.expm1(-s * t)
 
-    rbd = RepairableRBD(ONE, {"a": unit(E([lam], f0=dead), E([mu]))})
+    def area(t):
+        return dead * t + rate * t**2 / 2 + first * (t + np.expm1(-s * t) / s)
+
+    return failures, area
+
+
+@pytest.mark.parametrize("dead", [0.05, 0.3, 0.6])
+def test_a_unit_dead_on_arrival_fails_once_at_0(dead):
+    failures, _ = dead_on_arrival(0.001, 0.05, dead)
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.001], f0=dead), E([0.05]))})
     bounds = rbd.first_failure_bounds(TIMES)
     right = np.maximum(1.0 - failures(TIMES), 0.0)
     np.testing.assert_allclose(bounds.lower, right, atol=1e-7)
-    assert np.all(bounds.lower <= (1 - dead) * np.exp(-lam * TIMES) + 1e-12)
-    end = brentq(lambda t: failures(t) - 1.0, 0.0, 1e6)
-    area = (1 - dead) * end - rate * end**2 / 2
-    area -= first * (end + np.expm1(-s * end) / s)
-    assert rbd.mean_time_to_first_failure_bound() == pytest.approx(
-        area, rel=1e-6
-    )
+    assert np.all(bounds.lower <= (1 - dead) * np.exp(-TIMES / 1000) + 1e-12)
     # In line with another, both start with that chance.
     two = [("s", "a"), ("a", "b"), ("b", "t")]
-    line = RepairableRBD(two, {n: unit(E([lam], f0=dead)) for n in "ab"})
+    line = RepairableRBD(two, {n: unit(E([0.001], f0=dead)) for n in "ab"})
     assert line.first_failure_bounds(0.0).lower == pytest.approx(
         (1 - dead) ** 2, rel=1e-12
     )
-    assert (
-        0.0
-        < line.mean_time_to_first_failure_bound()
-        < line.mean_time_to_first_failure()
-    )
+
+
+def test_the_mean_s_bound_of_a_unit_dead_on_arrival():
+    # (More than half the time, where counting them twice left nothing.)
+    failures, area = dead_on_arrival(0.001, 0.05, 0.6)
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.001], f0=0.6), E([0.05]))})
+    end = brentq(lambda t: failures(t) - 1.0, 0.0, 1e6)
+    bound = rbd.mean_time_to_first_failure_bound()
+    assert bound == pytest.approx(end - area(end), rel=1e-6)
+    # (The exact one: those not dead on arrival, for a mean life.)
+    mean = rbd.mean_time_to_first_failure()
+    assert mean == pytest.approx(0.4 * 1000, rel=1e-12)
+    assert bound < mean
 
 
 def test_a_unit_mended_at_once_may_fail_at_0():
