@@ -959,6 +959,18 @@ was timed from another day.
   they took, and a policy that replaces nothing by the last window's end is
   worked out as run to failure (4.5 s to 0.06 for a gamma life of shape 0.12);
   its windows then name no `kinds` of planned replacement.
+- **`RepairableRBD.barlow_proschan_importance` over a window** takes units that
+  fail at one instant (as two that are dead on arrival do) one at a time, in
+  the diagram's order, as the simulation does: the one whose failure stops the
+  system has the credit, which was split among them.
+- `point_unavailability()`, `point_availability()` and `failure_frequency()`
+  warn where a time asked for is soon after a tested unit that was put in
+  later may first fail, once its guaranteed life is over, and the value may be
+  off by about 0.1% or more.
+- `optimal_inspection_intervals` warns where a shorter interval than the best it
+  found could not be compared with it.
+- The longest grids of times take about a quarter less memory: 3.0 GB for
+  4.0 GB, in one case.
 
 ### Deprecated
 
@@ -2086,8 +2098,9 @@ was timed from another day.
   its last planned replacement in it, and the grid's step was longer than
   that time. A part of a gamma life of shape 0.7 and mean 1,000 h, replaced
   100 h old, had over 1,200.1 h twelve planned replacements and two failures
-  with a chance of 1.94e-5, for 1.26e-5, and four with 2.2e-9 for 1.0e-10. The
-  grid now starts from the shortest such time and is halved until each chance
+  with a chance of 1.94e-5, for 1.26e-5, and four with 2.2e-9 for 1.0e-10 (of
+  shape 0.115, chances of about 0.005 were 32% too large and 87% too small).
+  The grid now starts from the shortest such time and is halved until each chance
   has settled; one that the finest grid leaves unsure by more than 0.1% of
   itself is warned of, with how far off it may be. The expected failures of a
   life of steep infant mortality settle too: a gamma life of shape 0.111 and
@@ -2398,6 +2411,77 @@ was timed from another day.
   2.697e-12. An expected number of failures below 1e-13 is no longer 0: a
   part of a Weibull life of shape 12 and scale 400 days, replaced at a free
   stop every 30 days, fails 3.2e-14 times in 40 days.
+- **A tested unit just after its guaranteed life may first end.** What it does
+  then was read off a grid of steps too long for it: for a unit of 790 h on
+  average and shape 0.7, guaranteed for 100 h and tested every 500 h, the time
+  it is down over a window that ends at 100.04 h was 0, where 2.3e-5 h is
+  right; for one tested every 60 h, 36 seconds after its guaranteed life, the
+  chance of being down was 17% too large. Where its tests take a varying time
+  it was several percent off for the first two hours. What the first unit does
+  is now worked out as itself.
+- **A unit of a guaranteed life, soon after it can first have failed a second
+  time.** An exponential life of mean 100 h after a guaranteed 1,000 h, with
+  repairs of an hour, had a chance of being down at 2,000.1 h of 6.35e-7,
+  where 4.74e-7 is right, and one still 5% too large an hour later; with
+  repairs of six minutes it was six times what is right after 36 seconds.
+- **A unit that is down at the start and replaced at an age**, in its first
+  moments, where a much later time is asked for too: with a Weibull life of
+  1,000 h and shape 0.7, repairs of 10 h on average and replacements at
+  1,000 h, it had five times too many failures by 0.0001 h, and 6% too few by
+  0.001 h.
+- **A component repaired as it was (minimal repair), in repairs that take
+  time.** Its chance of being down, its failures and its time down soon after
+  new were read off a grid sized by its life: over a third off in the first
+  hour in one case, and up to a few percent where the repairs are short.
+- How fast a unit's availability changes soon after it starts
+  (`availability_rate`), where a much later time is asked for too: for a gamma
+  life of shape 4 and mean 1,000 h with repairs of 300 h it rose by 7.7e-11 an
+  hour at 1 h, where it falls by 4.25e-11, and fell by 1.36e-9 at 3.1 h for
+  1.25e-9.
+- The slope of a unit's availability in the interval of its block
+  replacements, many of them on: for one replaced every 3,358 h it was 6.3e-5
+  at 75,490 h, where 1.687e-7 is right.
+- The last of units that are dead on arrival, repaired and dead again: some ten
+  repairs on, up to 0.15% too many were still down (35% dead on arrival,
+  repaired at 30 an hour, at 0.82 h).
+- A tested unit's chance of being down at the time of a test is the one just
+  after the test, however that time is rounded. It could be the one just
+  before.
+- The expected events over a window of a few hundredths of a second, of a unit
+  that is not new, took ten seconds or more, or were refused ("takes 5005259
+  pieces").
+- **A component of which many units fail as soon as they are put in, some of
+  them dead on arrival, was refused over time** ("would need more than 4194304
+  grid points"): it is followed now, a gamma life of shape 0.12 with 30% dead
+  on arrival in about two seconds.
+- `system_failure_frequency` and `mean_down_time` of a system with
+  common-cause groups that is held down for good (`broken_nodes`) are exactly
+  0 and infinite. Rounding could leave 7e-19 and 1e18.
+- **A cold standby pair over time**, with units that have a guaranteed life,
+  between one wave of failures and the next: its chance of being down was up to
+  5% off. In its first moments, where a much later time is asked for too, it
+  could be far too small: 4.8e-14 for 1.0e-10. And with repairs far shorter
+  than the lives, all of nearly the same length, it was 0.1% too large where
+  units fail most often when new (shape 0.5).
+- `StandbyModel.sf` of two units running, with cold spares that differ, was far
+  off where one life is thousands of times shorter than the others: 0.965 at
+  158 h where 0.500 is right, and 0.652 at 9,686 h for 7.65e-5.
+- A time that only rounding puts before the start of a phase is read as the
+  phase's start by a `PhasedMission`: of two engines (0.005 failures an hour),
+  either of which does for 0.1 h + 0.2 h and both of which are needed then, the
+  reliability at 0.3 h was 0.9999978, and is 0.9970045.
+- The chance that a system can carry little or nothing, and its shortfall
+  against a demand, keep their digits however small they are. Those under
+  about 1e-15 were lost.
+- `UsageForecast.due` could leave out the last service of a long forecast, due
+  just as its last run stops: every 0.4 h over 280 h of running there were 699,
+  where 700 are due.
+- A change that falls due at a week's last run is counted in that week, where
+  the next run starts just as the week ends: over 24 weeks of night shifts
+  there were 11, each a week late, where there are 12.
+- A part on a duty plan that does not run in a forecast counts those dead on
+  arrival: with a tenth of them dead, and replaced in no time, it had 0
+  failures for 0.1111.
 
 ## [0.22] - 2026-12-23
 
