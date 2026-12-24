@@ -493,3 +493,21 @@ def test_uc42_with_surpyval_equivalence(pump):
     # T = hours (1 + 10 x 0.0625) = 1.625 hours: Weibull scale 2000 / 1.625
     # = 1,230.8 h, shape 2; mean 1,230.8 x 0.88623 = 1,090.7 h
     assert life.mean() == pytest.approx(1090.7, abs=0.1)
+
+
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+@pytest.mark.parametrize("takes", [None, 10.0])
+def test_a_part_that_is_not_run_does_not_fail(takes, dead):
+    # The plan starts long after the forecast: none fails, but one that is
+    # dead on arrival, and those put in after it as they are.
+    plan = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00", from_="2030-01-07"))
+    usage = plan.forecast("2027-01-01", "2027-04-01")
+    lasts = takes and surv.Exponential.from_params([1.0 / takes])
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, 2.2], f0=dead), lasts
+    )
+    months = failures_by_period(part, usage)
+    # (With a replacement that takes time, no second one is put in.)
+    first = dead if takes else dead / (1.0 - dead)
+    np.testing.assert_allclose(months.expected_failures, [first, 0.0, 0.0])
+    np.testing.assert_allclose(months.probability, dead)

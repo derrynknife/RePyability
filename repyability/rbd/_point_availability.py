@@ -456,8 +456,10 @@ def _fine(repair: RepairScale, cdfs, step: float) -> float:
     failing = max(float(np.asarray(cdf(at))[0]) for cdf in cdfs)
     if not np.isfinite(repair.width) or not failing >= _LEAST:
         return np.inf
-    spread = 8.0 * _EARLY_ERROR * repair.width / (step * failing)
-    return min(spread, (repair.width / (_REPAIR_STEPS * step)) ** 2)
+    # (In turn: over no time at all, the product of two is below any float.)
+    spread = 8.0 * _EARLY_ERROR * repair.width / step / failing
+    steps = repair.width / step / _REPAIR_STEPS
+    return min(spread, steps * steps)
 
 
 def soon_step(

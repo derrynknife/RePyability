@@ -575,3 +575,41 @@ def test_just_after_a_guaranteed_life_with_units_dead_on_arrival():
     live = NonRepairable(lasting).failures(at).expected_failures
     found = NonRepairable(life).failures(at).expected_failures
     assert found == pytest.approx((live + 0.1) / 0.9, rel=2e-5)
+
+
+def test_dead_on_arrival_in_a_repair_that_none_is_back_from_yet():
+    # Of the repairs (e ** 6.8 = 895 h, give or take a tenth), fewer than 1
+    # in 1e12 are over by 390 h: down are those dead on arrival, and those
+    # that have failed since.
+    dead = 0.1
+    life = surv.Gamma.from_params([10.0, 0.0057], f0=dead)
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {"a": {"reliability": life, "repairability": LN([6.8, 0.1])}},
+    )
+    t = np.array([1.0, 200.0, 390.0])
+    right = dead + (1.0 - dead) * gammainc(10.0, 0.0057 * t)
+    down = rbd.point_unavailability(t)
+    np.testing.assert_allclose(down, right, rtol=1e-7)
+
+
+@pytest.mark.parametrize("down_for", [0.0, 0.0163])
+def test_a_unit_starting_in_its_replacement_is_down_as_long_as_it_is(down_for):
+    # Its own time down (the integral of its curve as it is read) and its
+    # system's (summed on pieces) are one: it lost 0.29 h, where the sum of
+    # the replacement and the wait for one that is not dead was split where
+    # the first ends, on several grids.
+    unit = {
+        "reliability": E([0.001], f0=0.2),
+        "repairability": E([0.004]),
+        "preventive": {"interval": 612.0, "duration": E([22.0])},
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    state = {
+        "a": NodeState(age=0, alive=False, down_for=down_for, maintenance=True)
+    }
+    t = np.array([0.1, 1.0, 3.3, 45.0, 101.0, 611.9, 1125.0, 1800.0])
+    events = rbd.expected_events(t, state=state)
+    np.testing.assert_allclose(
+        events.node_downtime["a"], events.system_downtime, rtol=1e-5
+    )
