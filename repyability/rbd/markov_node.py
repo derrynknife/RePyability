@@ -485,24 +485,10 @@ class MarkovComponent(MarkovChain):
         p : float or array_like
             The shares failed, each in [0, 1].
         """
-        from ._measures import invert_life
+        from ._measures import quantiles
 
         self._require_lifetime("qf")
-        given = np.asarray(p, dtype=float)
-        shares = np.atleast_1d(given).ravel()
-        if not np.all((shares >= 0.0) & (shares <= 1.0)):
-            raise ValueError(
-                "qf takes shares failed in [0, 1] (a probability of "
-                f"failing by the time); got {p!r}."
-            )
-        out = np.empty_like(shares)
-        at_start = float(self.ff(0.0))
-        out[shares <= at_start] = 0.0
-        out[shares == 1.0] = np.inf
-        todo = (shares > at_start) & (shares < 1.0)
-        if np.any(todo):
-            out[todo] = invert_life(self.sf, self.ff, shares[todo])
-        return float(out[0]) if given.ndim == 0 else out.reshape(given.shape)
+        return quantiles(self.sf, self.ff, p)
 
     def random(self, size, seed=None) -> np.ndarray:
         """Draw lifetimes: each a walk through the states from the

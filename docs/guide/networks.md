@@ -489,9 +489,9 @@ row = spread.rows[0]                    # the largest swing
 row.key, row.value_low, row.value_high  # -> ("GB", 0.98599, 0.98420)
 ```
 
-`bx_life(x)` and `time_to_reliability(target)` invert `sf`: the time by
-which `x` percent of connections are cut, and at which the reliability
-falls to `target`.
+`bx_life(x)` and `time_to_reliability(target)` invert `sf`: the first time
+by which `x` percent of connections are cut, and by which the reliability
+is down to `target`.
 
 ```python
 grid.bx_life(10)                 # -> 2.6804   years until a tenth of the loads have been cut off

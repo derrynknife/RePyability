@@ -269,15 +269,23 @@ def lives(rng):
     """The mean time to the top event, and the times by which it has
     occurred in given shares of the systems."""
     system, tree = a_system(rng)
-    yield Answer(SAID + "mean", tree.mean, system.mean)
-    shares = drawn_shares(rng, system)
-    times = [system.failed_by(share) for share in shares]
-    yield Answer(SAID + "bx_life", lambda: tree.bx_life(100 * shares), times)
+    yield from diagrams.how_long(SAID, rng, system, tree)
+
+
+@drawn(HOW)
+def lives_off_records(rng):
+    """Events whose times are read off the ages at which some units failed,
+    in steps."""
+    drawn_ = a_tree(rng, 5)
+    system = System(drawn_, networks.records(rng, drawn_.parts))
+    tree = drawn_.given(diagrams.models(system))
+    t = drawn_times(rng, system.longest, last=3)
     yield Answer(
-        SAID + "time_to_reliability",
-        lambda: tree.time_to_reliability(1 - shares),
-        times,
+        SAID + "top_event_probability",
+        lambda: tree.top_event_probability(t),
+        system.fails(t),
     )
+    yield from diagrams.how_long(SAID, rng, system, tree)
 
 
 @drawn(HOW)
