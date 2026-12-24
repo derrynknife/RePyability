@@ -932,6 +932,13 @@ release between minors that only adds (0.19.1).
   due just as a run stops, is counted in that period. A part 44 h old, replaced
   every 40 h on weekday shifts of 8 h, is replaced twice in the first week and
   once in each after it; 0.22 gave once in the first too.
+
+- **`point_unavailability` close to a replacement age** warns where the few
+  units that have failed twice by then are not followed closely enough: for
+  units that wear sharply, after their second and later ages, and for those
+  that often fail at once. With a Weibull life of 1,000 h and shape 12,
+  replaced every 1,000 h, and repairs of half an hour, it gives 2.17e-7 at
+  2,001 h for 1.50e-7.
 - **A warm or cold standby pair's long-run values that do not settle** warn
   each time they are asked for. They are kept for the pair's models, and only
   the first value asked for of them warned.
