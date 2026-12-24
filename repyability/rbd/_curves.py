@@ -110,6 +110,7 @@ from repyability.rbd._point_availability import (
     SwitchedCurve,
     SystemCurve,
     TimeChangedCurve,
+    Until,
     failed_at,
 )
 from repyability.rbd._point_availability import knots as point_knots
@@ -3324,14 +3325,15 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
     of the first unit put in from ``at`` on with the old life, plus the same
     with the new, from each time that unit may be put in (see
     ``_kept_in_service``). Before then it is down in both, which the two
-    cancel."""
+    cancel. And once no unit put in before ``at`` is left, the first two are
+    the same, and the last is all (``Until``)."""
     plain = _unit_curve(
         before, node, horizon, counts=True, start=start, kept_at=at
     )
     if not at < horizon:
         return plain
     starts = plain.first_since(at / WITHIN, horizon)
-    if not starts:
+    if all(one.time > horizon for one in starts):
         return plain
 
     def from_then(rbd) -> MixedCurve:
@@ -3339,10 +3341,13 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
         def new():
             return _unit_curve(rbd, node, horizon - at, counts=True)
 
-        parts = []
+        parts: list = []
         # What follows from a new unit, once a curve has it.
         follows = Later()
         for chance, time, later in starts:
+            if time > horizon:  # none is, by then
+                parts.append((chance, SteadyCurve(1.0)))
+                continue
             if later is None:
                 unit = new()
             else:
@@ -3358,7 +3363,21 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
             parts.append((chance, curve))
         return MixedCurve(parts)
 
-    return SwitchedCurve(plain, from_then(before), from_then(after))
+    # None of those put in before is up once it would have come to its age, nor
+    # in its maintenance once the longest is over.
+    schedule = before._preventive[node]
+    age, takes = float(schedule.interval), schedule.duration
+    due = age if start is None else _first_due(start, age)
+    gone = np.inf if due is None else max(at + age, due)
+    over = gone
+    if takes is not None:
+        ends = never_fails(takes) == 0.0
+        over += float(np.max(point_knots(takes))) if ends else np.inf
+    return SwitchedCurve(
+        Until(plain, gone, over),
+        Until(from_then(before), gone, over),
+        from_then(after),
+    )
 
 
 def _kept_timed_curve(rbd, node, horizon: float, start):

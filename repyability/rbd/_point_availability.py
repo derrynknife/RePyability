@@ -210,11 +210,14 @@ _CHAIN_PARTS = np.concatenate(
         [1.0],
     ]
 )
-#: How much of a part is more in one half of it than in the other, for the two
-#: to be parts of their own (one of a time that is as likely as those near it
-#: has a few hundredths; what one in which few others follow many does, as
-#: between two kinds of repairs, is told by where in it they do).
-_UNEVEN = 0.1
+#: How much of a part may be over by any time in it, or not, against what its
+#: two halves make it, or they are parts of their own (it is less for most of
+#: a time that is as likely as those near it, and far more where few follow
+#: many, as between two kinds of repairs, wherever in the part they do). Not
+#: what rounding may make of it: its halves are told by a difference of two
+#: integrals, each good to about this much of itself.
+_AMISS = 0.01
+_INTEGRAL_DIGITS = 1e-14
 #: A chance that is as good as none: past the digits of the chances, up to 1,
 #: that it is added to.
 _NEVER = 1e-18
@@ -2644,8 +2647,8 @@ class _Nested:
         and when it is else (but past where it is followed to): some times,
         in order, and the chance of a time between each and the next, as if
         any there were as likely. (Of each of ``_CHAIN_PARTS``, or of the
-        pieces of one that is ``_UNEVEN``, two halves: the chances of theirs
-        that keep its mean.)"""
+        pieces of one of which they have too much ``_AMISS``, two halves: the
+        chances of theirs that keep its mean.)"""
         times = self.points()
         chance = np.maximum.accumulate(self.at(times))
         if chance[-1] - chance[0] <= _NEVER:
@@ -2653,31 +2656,31 @@ class _Nested:
         by = chance[0] + (chance[-1] - chance[0]) * _CHAIN_PARTS
         ends = np.interp(by, chance, times)
         while True:
-            middle = 0.5 * (ends[:-1] + ends[1:])
-            halfway = np.interp(middle, times, chance)
-            uneven = np.abs(by[:-1] + by[1:] - 2.0 * halfway)
+            start, stop, width = by[:-1], by[1:], np.diff(ends)
+            halfway = 0.5 * (start + stop)
+            wide = width > 0.0
+            whole = self.integral(ends)
+            mean = np.diff(whole)[wide] / width[wide]
+            halfway[wide] = 2.0 * mean - halfway[wide]
+            halfway = np.clip(halfway, start, stop)
+            middle = ends[:-1] + 0.5 * width
+            late = np.append(np.column_stack([ends[:-1], middle]), ends[-1])
+            made = np.append(np.column_stack([start, halfway]), stop[-1])
+            off = np.abs(np.interp(times, late, made) - chance)
+            each = np.minimum(np.searchsorted(times, ends[:-1]), len(off) - 1)
+            off = np.maximum.reduceat(off, each) - _AMISS * (stop - start)
+            amiss = off * width > _INTEGRAL_DIGITS * whole[1:]
             # (Cut at the grids' point nearest its middle, if it has any: the
             # chance is a line from each to the next.)
             near = np.clip(np.searchsorted(times, middle), 1, len(times) - 1)
             near -= middle - times[near - 1] < times[near] - middle
             inside = (ends[:-1] < times[near]) & (times[near] < ends[1:])
-            more = inside & (uneven > _UNEVEN * np.diff(by))
             # (Of next to nothing, before the first and after the last, not.)
-            cut = 1 + np.flatnonzero(more[1:-1])
+            cut = 1 + np.flatnonzero((amiss & inside)[1:-1])
             if not len(cut):
-                break
+                return chance[0], late, np.diff(made)
             ends = np.insert(ends, cut + 1, times[near[cut]])
             by = np.insert(by, cut + 1, chance[near[cut]])
-        start, stop, width = by[:-1], by[1:], np.diff(ends)
-        halfway = 0.5 * (start + stop)
-        wide = width > 0.0
-        mean = np.diff(self.integral(ends))[wide] / width[wide]
-        halfway[wide] = 2.0 * mean - halfway[wide]
-        halfway = np.clip(halfway, start, stop)
-        middle = ends[:-1] + 0.5 * width
-        late = np.append(np.column_stack([ends[:-1], middle]), ends[-1])
-        by = np.append(np.column_stack([start, halfway]), stop[-1])
-        return chance[0], late, np.diff(by)
 
     def knots(self) -> np.ndarray:
         """Times between which it is smooth, soon after its start: what
@@ -3061,6 +3064,12 @@ class ChainDips:
         if dead and until_live.time is None:
             until_live = None  # one is in at once
         self._until_live = until_live
+        #: The times that it sums, each its survival function and quantiles.
+        self.times = [
+            time
+            for time in (self._time, start, until_live and until_live.time)
+            if time and time[0] is not None
+        ]
         self._repair = 0.0
         if until_live is not None and until_live.fixed is not None:
             self._repair = until_live.fixed
@@ -4402,9 +4411,9 @@ class GridCurve:
         return np.unique(times)
 
     def first_since(self, since: float, end: float) -> list:
-        """When the first unit from the time ``since`` on is put in, if one
-        is by ``end`` (``_kept_in_service.PutIn``, of a curve worked out with
-        its ``successors``)."""
+        """When the first unit from the time ``since`` on is put in, by
+        ``end`` or past it (``_kept_in_service.PutIn``, of a curve worked out
+        with its ``successors``)."""
         return self.successors.first_since(since, end)
 
     def grids(self) -> list:
@@ -5347,6 +5356,14 @@ class SteadyCurve:
             return self.down_at(x)
         return np.full(np.shape(x), float(self.failed))
 
+    def downtime(self, x: np.ndarray) -> np.ndarray:
+        """The integral of ``down_at`` from 0 to each ``x``."""
+        return x * self.down_at(x)
+
+    def failed_time(self, x: np.ndarray) -> np.ndarray:
+        """The integral of ``failed_at`` from 0 to each ``x``."""
+        return x * self.failed_at(x)
+
     def intensity(self, x: np.ndarray) -> np.ndarray:
         """Its failures per unit of time at each time ``x``."""
         return np.full(np.shape(x), self.failure_rate)
@@ -6094,13 +6111,15 @@ class PlanCurve:
 
 def integrated(curve) -> bool:
     """Whether ``curve`` integrates its own downtime (its ``downtime`` and
-    ``failed_time``, #685): one on a grid, one of fixed cycles, a mixture of
-    such, or one of a unit back at a known time."""
+    ``failed_time``, #685): one on a grid, one of fixed cycles, one that stays
+    as it is, a mixture of such, or one of a unit back at a known time."""
     if isinstance(curve, MixedCurve):
         return all(integrated(part) for _, part in curve.parts)
     if isinstance(curve, BackCurve):
         return integrated(curve.tail)
-    return isinstance(curve, (GridCurve, FixedCycleCurve))
+    if isinstance(curve, Until):
+        return integrated(curve.curve)
+    return isinstance(curve, (GridCurve, FixedCycleCurve, SteadyCurve))
 
 
 class MixedCurve:
@@ -6275,6 +6294,94 @@ class OffLine:
             testing = self.until.sf(np.maximum(x, 0.0))
             return np.maximum(failed_at(self.curve, x) - testing, 0.0)
         return np.where(x < self.until, 0.0, failed_at(self.curve, x))
+
+
+class Until:
+    """``curve`` until ``gone``, and nothing from then on: its totals stay as
+    they are then, and it has no more events. What it has in a repair goes on
+    until ``over``.
+
+    So is what differs between a unit's curve and that of those put in from a
+    time on, once each one put in before it is out (at ``gone`` none is up,
+    and at ``over`` none in its maintenance): the two are then the same, but
+    for their own errors, and neither is worth following further (see
+    ``_curves._kept_curve``)."""
+
+    period = None
+
+    def __init__(self, curve, gone: float, over: float):
+        self.curve, self.gone, self.over = curve, gone, over
+        # (Two that are both settled are the same from then on.)
+        self.settle = over if curve.period else min(curve.settle, over)
+
+    def __getattr__(self, name):
+        return getattr(self.curve, name)
+
+    @staticmethod
+    def _before(end: float, value: Callable, x: np.ndarray) -> np.ndarray:
+        """``value`` at each time ``x`` before ``end``, and else 0."""
+        x = np.asarray(x, dtype=float)
+        out, before = np.zeros(x.shape), x < end
+        if before.any():
+            out[before] = value(x[before])
+        return out
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._before(self.gone, self.curve.at, x)
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        return self._before(self.gone, self.curve.down_at, x)
+
+    def failed_at(self, x: np.ndarray) -> np.ndarray:
+        return self._before(self.over, partial(failed_at, self.curve), x)
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        return self._before(self.gone, self.curve.intensity, x)
+
+    def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
+        from repyability.rbd._rates import derivative
+
+        rate = partial(derivative, self.curve, scale=scale)
+        return self._before(self.gone, rate, x)
+
+    def downtime(self, x: np.ndarray) -> np.ndarray:
+        return self.curve.downtime(np.minimum(x, self.gone))
+
+    def failed_time(self, x: np.ndarray) -> np.ndarray:
+        return self.curve.failed_time(np.minimum(x, self.over))
+
+    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+        return self.curve.events(np.minimum(x, self.gone))
+
+    def atoms(self, stop: float) -> Atoms:
+        return self.curve.atoms(min(stop, self.gone))
+
+    def knots(self, start: float, stop: float) -> np.ndarray:
+        return self._times(lambda curve, a, b: curve.knots(a, b), start, stop)
+
+    def breaks(self, start: float, stop: float) -> np.ndarray:
+        return self._times(curve_breaks, start, stop)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The curve's until then. (At ``gone`` it moves by the errors of the
+        two alone.)"""
+        stop = min(stop, self.over)
+        return curve_jumps(self.curve, min(start, stop), stop)
+
+    def _times(self, of: Callable, start: float, stop: float) -> np.ndarray:
+        """The times in ``[start, stop]`` that ``of`` gives of the curve, and
+        when it ends."""
+        ends = np.array([self.gone, self.over])
+        last = min(stop, self.over)
+        own = of(self.curve, start, last) if start < last else np.empty(0)
+        return np.append(own, ends[(ends >= start) & (ends <= stop)])
+
+    def grids(self) -> list:
+        return [
+            grid._replace(until=min(grid.until, self.over))
+            for grid in curve_grids(self.curve)
+            if grid.start < self.over
+        ]
 
 
 class SwitchedCurve(MixedCurve):
@@ -6513,11 +6620,6 @@ class BackCurve(StartedBlockCurve):
         since = np.asarray(x - self.shift, dtype=float)
         own = self.tail.exact_times
         return _among(since, own, x, self._here(own)) if own.size else since
-
-    @property
-    def later(self) -> Later:
-        """The new unit's (see ``GridCurve.later``)."""
-        return self.tail.later
 
     def first_since(self, since: float, end: float) -> list:
         """When the first unit from the time ``since`` on is put in (see

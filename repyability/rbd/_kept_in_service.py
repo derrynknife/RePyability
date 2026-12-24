@@ -34,6 +34,11 @@ Time = Tuple[Callable, Any]
 
 #: So small a chance is none.
 _NONE = 1e-12
+#: How close the times that units are put in at are known, as a part of their
+#: chances: closer than a unit's own curve is (``_on_schedule._CLOSE``), as
+#: that is taken from what follows from them, and a far better life may leave
+#: a hundredth of either.
+_CLOSE = 1e-6
 #: A time that a unit is put in at is as likely as the likeliest if it has this
 #: share of its chance, or more.
 _LIKELY = 0.1
@@ -47,13 +52,20 @@ _SOON = 1e-9
 
 
 class PutIn(NamedTuple):
-    """A unit put into service, with the chance ``chance``: at ``time`` or,
-    where that varies, ``later`` than it by a time of that survival function
-    and those quantiles."""
+    """A unit put into service, with the chance ``chance``: at ``time`` (inf:
+    past the last asked for) or, where that varies, ``later`` than it by a
+    time of that survival function and those quantiles."""
 
     chance: float
     time: float
     later: Optional[Time] = None
+
+
+def _longest(time: Time) -> float:
+    """The longest that ``time`` may be (inf, if it may never be over)."""
+    sf, splits = time
+    last = float(np.max(splits, initial=0.0))
+    return last if float(sf(np.array([last]))[0]) <= _NONE else np.inf
 
 
 class _Late(NamedTuple):
@@ -89,6 +101,7 @@ class _Late(NamedTuple):
             1e-12 * last,
             1.0,
             whole=chance,
+            within=_CLOSE,
         )
         return [PutIn(chance, self.time, tabulated(y, left / left[0]))]
 
@@ -280,6 +293,8 @@ class Successors:
     ):
         self.t, self.plan = t, plan
         self.life, self.first = life, first
+        #: No unit is out of service for longer, before the next is in.
+        self.longest = sum(map(_longest, [repair, *plan[0].times]))
         self.repair, self.odds = repair, 0.0
         self.fixed: Optional[float] = None
         if until_live is not None:
@@ -289,8 +304,8 @@ class Successors:
         self.fails, self.first_fails = fails, first_fails
 
     def first_since(self, since: float, end: float) -> List[PutIn]:
-        """When the first unit from the time ``since`` on is put in, if one is
-        by ``end`` (and by the end of the grid)."""
+        """When the first unit from the time ``since`` on is put in: by ``end``
+        (and by the end of the grid), or past it."""
         from ._point_availability import Span
 
         chain, none = self.plan[0], np.zeros(1)
@@ -306,7 +321,14 @@ class Successors:
         bends = self._bends(before, since)
         starts += self._repaired(before, bends, since, end)
         starts += self._maintained(bends + chain.age, since, end)
-        return _together(starts)
+        starts = _together(starts)
+        # (The one before it is out by its age. If one must be in by the end,
+        # what the chances lack of 1 is their own error.)
+        out = max(since + chain.age, chain.first_due)
+        rest = 1.0 - sum(one.chance for one in starts)
+        if rest > _NONE and end < out + self.longest:
+            starts.append(PutIn(rest, np.inf))
+        return starts
 
     @cached_property
     def _exactly(self) -> np.ndarray:
@@ -417,7 +439,9 @@ class Successors:
                 continue
             back = put_in._replace(due=put_in.due + self.fixed, chance=dead)
             starts += _from_then(back, since, end)
-        fails, repairs = summed(failed, end), summed(repairing, end)
+        fails, repairs = (
+            summed(each, end, within=_CLOSE) for each in (failed, repairing)
+        )
         again = self._again(since)
         return starts + _pieces(
             lambda x: fails.at(x) - repairs.at(x) + again(x),
@@ -483,7 +507,10 @@ class Successors:
         stop = min(since + chain.age, end - least)
         if not begin < stop:
             return []
-        begun, others = schedule.counted().begun, self._counted(self.held)
+        begun, others = (
+            schedule.counted(_CLOSE).begun,
+            self._counted(self.held),
+        )
         starts: _Some = []
         for each in _pieces(
             lambda x: begun.at(x) + others(x), begin, bends, stop
