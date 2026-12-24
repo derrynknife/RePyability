@@ -3457,10 +3457,19 @@ def one_against_another(rng):
     other = tended
     levers = [k for k in tended.levers if not k[1].endswith("interval")]
     for i in rng.choice(len(levers), min(2, len(levers)), replace=False):
+        name, own = levers[i]
         value = tended.levers[levers[i]]
-        most = 1 / value if levers[i][1].endswith(BOUNDED) else 3.0
-        by = float(np.exp(rng.uniform(-1, min(1, math.log(most)))))
-        other = other.moved(levers[i], value * by)
+        most = 1 / value if own.endswith(BOUNDED) else 3.0
+        value *= float(np.exp(rng.uniform(-1, min(1, math.log(most)))))
+        # Those dead on arrival are some of those that ever fail.
+        life = own.rpartition(".")[0]
+        if own.endswith("f0"):
+            fails = other.levers.get((name, life + ".lfp_p"), math.inf)
+            value = value if value < fails else 0.9 * fails
+        elif own.endswith("lfp_p"):
+            dead = other.levers.get((name, life + ".f0"), 0.0)
+            value = value if value > dead else min(1.1 * dead, (1 + dead) / 2)
+        other = other.moved(levers[i], value)
     steps = int(rng.integers(2, 256))
     t = steps * tended.priced.system.step
     one, two = (each.priced.rbd() for each in (tended, other))

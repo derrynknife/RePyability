@@ -66,16 +66,20 @@ class OnAPath:
         place = np.searchsorted(self.times, t, "right") - 1
         return self.values[np.maximum(place, 0)]
 
+    def bends(self, until: float):
+        """When the path turns, or jumps, by ``until``."""
+        bends = self.times
+        if self.period < math.inf:
+            starts = np.arange(0, until, self.period)
+            bends = np.add.outer(starts, bends).ravel()
+        return bends[bends <= until]
+
     def used(self, put_in, age: float, ends):
         """The cumulative hazard that a unit put in at each of ``put_in``
         (a row each), at ``age``, gathers by each of ``ends`` (a column
         each; those before it nothing), summed by Gauss's rule over the
         pieces between the ends and the path's bends."""
-        bends = self.times
-        if self.period < math.inf:
-            starts = np.arange(0, ends[-1], self.period)
-            bends = np.add.outer(starts, bends).ravel()
-        marks = np.unique(np.r_[ends, bends[bends <= ends[-1]]])
+        marks = np.unique(np.r_[ends, self.bends(ends[-1])])
         x, w = np.polynomial.legendre.leggauss(6)
         low = np.maximum(marks[:-1], put_in[:, None])
         wide = np.maximum(marks[1:], put_in[:, None]) - low
@@ -103,17 +107,28 @@ class OnAPath:
     def followed(self, until: float, mended: float, age: float, n: int):
         """The failures expected by ``until`` and the chance of being down
         then, of a unit replaced in an exponential time of the mean
-        ``mended``: in ``n`` steps, those put in within a step at its
-        middle, and evenly through it."""
-        at = np.linspace(0, until, n + 1)
-        h = until / n
+        ``mended``: in ``n`` steps or a few more, none across a bend of the
+        path, those put in within a step at its middle, and evenly through
+        it."""
+        marks = np.unique(np.r_[0.0, self.bends(until), until])
+        each = np.ceil(np.diff(marks) / until * n).astype(int)
+        at = np.concatenate(
+            [
+                np.linspace(a, b, k, endpoint=False)
+                for a, b, k in zip(marks[:-1], marks[1:], each)
+            ]
+        )
+        at = np.r_[at, until]
+        n, steps = len(at) - 1, np.diff(at)
         middle = (at[1:] + at[:-1]) / 2
         first = -np.expm1(-self.used(np.array([0.0]), age, at)[0])
         over = -np.expm1(-self.used(middle, 0.0, at))
-        stay = math.exp(-h / mended)
-        share = (1 - stay) * mended / h  # still down of a step's failures
+        stays = np.exp(-steps / mended)
+        # Still down of a step's failures.
+        shares = -np.expm1(-steps / mended) * mended / steps
         put_in, down, before = np.zeros(n), 0.0, 0.0
         for i in range(1, n + 1):
+            stay, share = stays[i - 1], shares[i - 1]
             known = first[i] + over[: i - 1, i] @ put_in[: i - 1]
             # failed = known + own (down (1 - stay) + (1 - share) fails)
             own = over[i - 1, i]

@@ -135,3 +135,23 @@ def test_a_kink_has_no_slope():
         assert np.isnan(slopes[name, "preventive.interval"])
         assert np.isfinite(slopes[name, "reliability.failure_rate"])
         assert slopes[name, "preventive.duration.failure_rate"] < 0
+
+
+@pytest.mark.parametrize(
+    "name, seed",
+    [
+        # A pair that starts down, for a millionth of the window it is asked
+        # of: over all of it, that is much of the time it is down.
+        ("system_results.importance_of_units", 350009),
+        # Parts that no shock fails, far outlasting those that one does.
+        ("diagrams.outside_shocks", 350017),
+        # A load that jumps at a time that no even step ends at.
+        ("paths_and_levers.under_changing_covariates", 350006),
+        # A share dead on arrival moved past the share that ever fails.
+        ("repairable_designs.one_against_another", 350007),
+    ],
+)
+def test_the_right_answers_that_were_not(name, seed):
+    for answer in PROBLEMS[name].answers(seed):
+        check = answer.check()
+        assert not check.missed, str(check)

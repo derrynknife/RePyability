@@ -691,7 +691,8 @@ def given_states(diagram, weighed, when, times):
 def averaged(chain, start, length, parts) -> dict:
     """``parts`` of the states' probabilities, averaged over a ``length``
     of time from ``start``: by Gauss and Legendre's rule on the later half
-    of it, on the later half of what is before that, and so on."""
+    of it, on the later half of what is before that, and so on; and then on
+    all that is left before them (a system that starts down is down then)."""
     nodes, weights = np.polynomial.legendre.leggauss(8)
     n, halves = len(chain.states), 24
     rates = chain.rates[:n, :n]
@@ -699,12 +700,21 @@ def averaged(chain, start, length, parts) -> dict:
         exponential(rates, length * (3 + node) / 4 / 2**halves)
         for node in nodes
     ]
+    first = [
+        exponential(rates, length * (1 + node) / 4 / 2**halves)
+        for node in nodes
+    ]
     total: dict = {}
-    for k in range(halves, -1, -1):
+
+    def add(each, k):
         found = parts(np.array([start @ passed for passed in each]))
         for key, values in found.items():
             share = weights @ values / 4 / 2**k
             total[key] = total.get(key, 0.0) + share
+
+    add(first, halves)
+    for k in range(halves, -1, -1):
+        add(each, k)
         each = [passed @ passed for passed in each]
     return total
 
