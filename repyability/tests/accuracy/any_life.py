@@ -225,18 +225,18 @@ def one_unit_moved(rng):
     )
 
 
-def integrals(values, edges, rtol=1e-4):
+def integrals(values, edges, rtol=1e-4, most=40):
     """The integral of each row of ``values(t)`` from the first of
     ``edges`` to the last: by Gauss's rule of 8 points on the pieces
     between them, each halved until its values are a polynomial that the
     rule integrates exactly, to ``rtol`` of the whole; not a number where
-    that takes too many of them."""
+    that takes more than ``most`` of them."""
     x, w = np.polynomial.legendre.leggauss(8)
     last = np.polynomial.legendre.legvander(x, 7)[:, 6:] * w[:, None] * 7.5
     pieces, done, taken = np.column_stack([edges[:-1], edges[1:]]), 0.0, 0
     while len(pieces):
         taken += len(pieces)
-        if taken > 40:
+        if taken > most:
             return np.full(np.shape(done), np.nan)
         half = 0.5 * np.diff(pieces, axis=1)
         at = values((pieces[:, :1] + half * (1 + x)).ravel())
@@ -497,7 +497,7 @@ def tested_systems(rng):
     yield Answer(
         said + "system_downtime",
         lambda: events().system_downtime,
-        integrals(values, pieces)[0],
+        integrals(values, pieces, most=4000)[0],
     )
     yield Answer(
         "RepairableRBD.point_unavailability",
