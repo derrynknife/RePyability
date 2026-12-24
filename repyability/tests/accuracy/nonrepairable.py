@@ -66,7 +66,6 @@ def bridge(rng):
             fails = mpmath.mpf(0)
             for up in itertools.product((0, 1), repeat=5):
                 a, b, c, d, e = up
-                works = d and (a or (c and b)) or e and (b or (c and a))
                 works = (a and d) or (b and e) or (c and (a or b) and (d or e))
                 if not works:
                     fails += mpmath.fprod(

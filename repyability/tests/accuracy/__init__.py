@@ -25,6 +25,7 @@ FAMILIES = (
     "forecasts",
     "levels",
     "markov_nodes",
+    "mended",
     "missions",
     "missions_ranges",
     "missions_repairs",
@@ -52,6 +53,7 @@ FAMILIES = (
     "system_results",
     "unit_plans",
     "unrepaired_designs",
+    "upgraded",
     "value_now",
 )
 

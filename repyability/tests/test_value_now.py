@@ -216,6 +216,30 @@ def costs(age, T):
     )
 
 
+def test_a_plan_that_starts_with_the_unit_down():
+    # Down for 5 h already, and back 30 h on, which are paid for by the hour.
+    fails, mends, hour = 1e-3, 0.1, 90.0
+    either = fails + mends
+
+    def down(T, first):
+        """The hours down of the next T, from up (0) or down (1)."""
+        steady = fails / either
+        settling = -math.expm1(-either * T) / either
+        return steady * T + (first - steady) * settling
+
+    unit = one(E([fails]), E([mends]), downtime_cost_rate=hour)
+    start = {"a": NodeState(alive=False, down_for=5.0)}
+    value = adds_up(
+        unit.value_now([restored(30.0)], 100.0, 1000.0, start_state=start)
+    )
+    np.testing.assert_allclose(value.so_far, -hour * 30.0)
+    np.testing.assert_allclose(
+        [value.plan_npv, value.rest_npv],
+        [-hour * down(1000.0, 1), -hour * down(900.0, 0)],
+        rtol=1e-6,
+    )
+
+
 def test_a_unit_that_wears_out_is_worth_more_once_it_has_failed():
     unit = spread()
     history = [failed(300.0), PlanEvent(400.0, "aged", "a", age=250.0)]
@@ -243,6 +267,12 @@ def test_a_used_unit_put_in_is_as_old_as_it_is():
         -1000.0 + costs(300.0, 600.0) - costs(200.0, 600.0),
         rtol=1e-4,
     )
+    # Back from work that took 10 h with a used part in it.
+    ten = surv.ExactEventTime.from_params(10.0)
+    slow = one(W([1000.0, 3.0]), ten, replace_cost=50.0)
+    back = [failed(300.0), restored(310.0, age=200.0)]
+    mended = slow.value_now(back, 350.0, 900.0)
+    assert mended.states["a"] == NodeState(age=240.0)
     # From a state at the start, and a unit with a life of its own.
     used = unit.value_now([], 0.0, 900.0, start_state={"a": NodeState(age=50)})
     np.testing.assert_allclose(used.plan_npv, -costs(50.0, 900.0), rtol=1e-4)
@@ -306,8 +336,9 @@ def skipped(at):
         ([failed(800.0), replaced(800.0)], 900.0, 3, 107.0, None),
         ([replaced(800.0), failed(800.0)], 900.0, 3, 107.0, None),
         ([failed(800.0), skipped(800.0)], 900.0, 3, 7.0, None),
-        # Failed after a date on which nothing was recorded: not done.
+        # Failed after a date on which nothing was recorded, or two: not done.
         ([failed(850.0)], 900.0, 3, 7.0, None),
+        ([failed(1700.0)], 1750.0, 2, 7.0, None),
     ],
 )
 def test_dates_kept_moved_and_left_out(history, now, left, spent, due):
@@ -323,6 +354,36 @@ def test_dates_kept_moved_and_left_out(history, now, left, spent, due):
     else:
         np.testing.assert_allclose(state.due_in, due)
     assert state.since_scheduled == now % 800.0
+
+
+@pytest.mark.parametrize(
+    "on_the_date, left, due",
+    [
+        ([], 3, None),
+        ([skipped(800.0)], 3, None),
+        ([moved(800.0, 1000.0)], 4, (180.0, 780.0)),
+    ],
+    ids=["nothing recorded", "left out", "moved"],
+)
+def test_a_date_on_which_the_unit_is_down(on_the_date, left, due):
+    # Down from 750 h to 850: the replacement of 800 is missed, unless it is
+    # moved that day, and those from 1,600 on stay.
+    unit = one(
+        W([1e9, 3.0]),
+        surv.ExactEventTime.from_params(100.0),
+        replace_cost=7.0,
+        preventive={"interval": 800.0, "policy": "block", "cost": 100.0},
+    )
+    history = [failed(750.0), *on_the_date]
+    value = adds_up(unit.value_now(history, 820.0, 4000.0))
+    np.testing.assert_allclose(value.npv, -100.0 * left - 7.0, atol=1e-6)
+    state = value.states["a"]
+    assert (state.alive, state.down_for) == (False, 70.0)
+    assert state.since_scheduled == 20.0
+    if due is None:
+        assert state.due_in is None
+    else:
+        np.testing.assert_allclose(state.due_in, due)
 
 
 @pytest.mark.parametrize(

@@ -191,7 +191,7 @@ def test_a_spread_and_a_plan_against_what_happened():
     )
 
 
-def test_a_plan_s_value_now():
+def test_a_plan_s_value_now_and_its_next_replacements():
     rbd = line({"preventive": {"policy": "age", "interval": 200, "cost": 4}})
     history = [
         PlanEvent(120.0, "failed", "a"),
@@ -200,9 +200,14 @@ def test_a_plan_s_value_now():
     ]
     terms = {"now": 200.0, "horizon": 400.0, "value_rate": 2.0}
     events = [event.to_dict() for event in history]
-    answer = answered(ask(rbd, "value_now", {"history": events, **terms}))
-    direct = rbd.value_now(history, **terms)
-    assert answer["result"] == _strict(plain(direct))
+    for analysis, more in (
+        ("value_now", {}),
+        ("next_actions", {"defer_by": [30.0]}),
+    ):
+        given = {"history": events, **terms, **more}
+        answer = answered(ask(rbd, analysis, given))
+        direct = getattr(rbd, analysis)(history, **terms, **more)
+        assert answer["result"] == _strict(plain(direct))
     events[0]["component"] = "z"
     with pytest.raises(ValueError, match="'z' is not a component"):
         value_plan(ask(rbd, "value_now", {"history": events, **terms}))
