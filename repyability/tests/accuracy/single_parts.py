@@ -1673,8 +1673,10 @@ def warned_of_failure(rng):
         if rng.random() < 0.7:  # (one of these takes the package 10 s)
             return
     said = "optimal_on_condition_interval "
-    _, found = least(cost, 0.03 * warning.mean, 1e3 * warning.mean, points=150)
+    # (Any shorter, the inspections alone cost more than none being made.)
     never = onsets * harm
+    low = min(0.03 * warning.mean, look / never)
+    _, found = least(cost, low, 1e3 * warning.mean, points=150)
 
     def chosen():
         best = optimal_on_condition_interval(interval, **how).interval

@@ -253,6 +253,18 @@ def test_a_life_that_is_known(late):
     np.testing.assert_allclose(unplanned["a"], events.node_downtime["a"])
 
 
+def test_a_life_that_is_known_from_an_age():
+    """By hand: a unit 150 h old of a life of 400 h fails at 250 h, and each
+    after it 400 h after a repair of 8 h on average: seven in all by 3,000 h,
+    and all but surely repaired, which take 56 h on average."""
+    unit = Kept(
+        Exact(400.0), np.inf, EIGHT, Time(), start=("up", 150.0, np.inf)
+    )
+    events = unit.diagram().expected_events(3000.0, state=unit.state)
+    assert events.node_failures["a"] == pytest.approx(7.0, rel=1e-9)
+    assert events.node_downtime["a"] == pytest.approx(56.0, rel=1e-8)
+
+
 @pytest.mark.parametrize(
     "dead, new", [(0.0, False), (0.3, True), (0.3, False)]
 )
