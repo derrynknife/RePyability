@@ -2499,8 +2499,11 @@ class _Nested:
             middle = 0.5 * (ends[:-1] + ends[1:])
             halfway = np.interp(middle, times, chance)
             more = np.abs(by[:-1] + by[1:] - 2.0 * halfway)
-            # (Of next to nothing, before the first and after the last, not.)
-            cut = 1 + np.flatnonzero((more > _UNEVEN * np.diff(by))[1:-1])
+            # (Of next to nothing, before the first and after the last, not;
+            # nor one between two neighbouring numbers, all but a jump.)
+            apart = (ends[:-1] < middle) & (middle < ends[1:])
+            uneven = apart & (more > _UNEVEN * np.diff(by))
+            cut = 1 + np.flatnonzero(uneven[1:-1])
             if not len(cut):
                 break
             ends = np.insert(ends, cut + 1, middle[cut])
