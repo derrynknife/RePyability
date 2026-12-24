@@ -2754,9 +2754,8 @@ in `test_schedule_forecast.py`.
     s)`, set back at each service), or, since UC-111, a **hazard ratio**
     while the service is overdue. A ramp is surpyval's
     `CovariatePath` (`SinceService.path()`), and each life is drawn
-    by surpyval's `qf_tvc`, where `Hf_tvc` along it reaches
-    `-log(1 - u)`, with no steps. A ramp
-    of slope 0 is the step it stays at.
+    where surpyval's `Hf_tvc` along it reaches `-log(1 - u)`, with no
+    steps. A ramp of slope 0 is the step it stays at.
 - **The answer, by hand:** the services are on 1 April, 1 July and 1
   October, 2,160, 4,344 and 6,552 h from the start (the forecast is
   8,760 h). Their present value is 800 × (1.07^(-90/365.25) +
