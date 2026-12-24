@@ -932,7 +932,6 @@ release between minors that only adds (0.19.1).
   due just as a run stops, is counted in that period. A part 44 h old, replaced
   every 40 h on weekday shifts of 8 h, is replaced twice in the first week and
   once in each after it; 0.22 gave once in the first too.
-
 - **`point_unavailability` close to a replacement age** warns where the few
   units that have failed twice by then are not followed closely enough: for
   units that wear sharply, after their second and later ages, and for those

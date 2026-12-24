@@ -227,3 +227,48 @@ def test_a_long_cycle_of_parts_replaced_like_clockwork():
     serves = integrate.quad(life.sf, 0.0, 148.0, epsrel=1e-12)[0]
     each = 6.9 * (1.0 - fails) + 12.8 * fails
     assert cost == pytest.approx(each / serves, rel=1e-4)
+
+
+@pytest.mark.parametrize("fitted", [surv.KaplanMeier, surv.NelsonAalen])
+@pytest.mark.parametrize("age", [40.0, 63.5, 90.0])
+def test_a_life_that_ends_only_at_the_times_in_its_data(fitted, age):
+    # Ages of whole days and a shut every 30: where in the cycle each part is
+    # put in is a chain of 30 days, by the plan's own words. A part that
+    # reaches its age on the day it would fail has failed.
+    data = np.array([12, 25, 25, 38, 47, 55, 61, 61, 74, 83, 98, 120.0])
+    life = fitted.fit(data)
+    days = np.unique(data)
+    left = np.append(1.0, life.sf(days))
+    chances = left[:-1] - left[1:]
+    moves, cost, lasts = np.zeros((30, 30)), np.zeros(30), np.zeros(30)
+    for day in range(30):
+        planned = 30 * math.ceil((day + age) / 30) - day
+        early = days <= planned
+        for at, chance in zip(days[early], chances[early]):
+            moves[day, int(day + at) % 30] += chance
+        kept = 1.0 - chances[early].sum()
+        moves[day, 0] += kept
+        cost[day] = 6.0 * (1.0 - kept) + 0.8 * kept
+        lasts[day] = days[early] @ chances[early] + planned * kept
+    balance = np.vstack([moves.T - np.eye(30), np.ones(30)])
+    often = np.linalg.lstsq(balance, np.append(np.zeros(30), 1), rcond=None)[0]
+    rule = a_rule([(0.0, age, 0.8)], None)
+    found = long_run_cost(NonRepairable(life), rule, 6.0, 30.0)
+    assert found.cost == pytest.approx(
+        often @ cost / (often @ lasts), rel=1e-4
+    )
+
+
+def test_a_cost_that_does_not_settle_says_so():
+    # Recorded ages and a change on any day, whose steps fall either side of
+    # them: the cost moves by more than the standard as the steps are halved.
+    ages = [31.0, 48, 55, 67, 72, 80, 88, 95, 101, 109, 118, 127, 140, 158]
+    part = NonRepairable(
+        surv.KaplanMeier.fit(ages),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+        opportunity_costs={"shut": 0.5},
+    )
+    shuts = [Opportunity("shut", every=300.0)]
+    with pytest.warns(UserWarning, match="has not settled"):
+        part.optimal_opportunity_policy(shuts)
