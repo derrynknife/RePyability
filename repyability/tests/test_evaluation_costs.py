@@ -13,6 +13,9 @@
   values: an interval search's evaluations are ten times faster.
 - A tested unit's walk convolves directly or by FFT without scipy's
   choosing each time.
+- A slope in a lever of a component outside a common-cause group takes the
+  group's states as the diagram has worked them out, and the curve of a
+  component replaced on a calendar is made once for its cycle.
 - Of interval plans as good, the search keeps the first it tried, and of
   plans that cost the same the most available, whatever the last bits of
   their values: identical members' plans no longer turn on them.
@@ -297,6 +300,60 @@ def test_a_plan_keeps_its_groups_tables_and_its_copies_do_not():
     assert cost == pytest.approx(fresh.expected_cost_rate(), rel=1e-12)
     assert availability == pytest.approx(fresh.mean_availability(), rel=1e-12)
     assert other.mean_availability() != pytest.approx(availability, rel=1e-6)
+
+
+def test_a_lever_of_another_component_leaves_a_group_s_states_as_they_are(
+    monkeypatch,
+):
+    group = two_out_of_three()
+    args = {**group._init_args}
+    args["edges"] = [("s", "d")] + [
+        ("d" if u == "s" else u, v) for u, v in args["edges"]
+    ]
+    pump = {"reliability": E([1e-3]), "repairability": E([0.1])}
+    args["components"] = {**args["components"], "d": pump}
+    rbd = RepairableRBD(**args)
+    worked_out = []
+    states = _ccf_groups._group_states
+    monkeypatch.setattr(
+        _ccf_groups,
+        "_group_states",
+        lambda *a, **k: worked_out.append(1) or states(*a, **k),
+    )
+    slopes = rbd.parameter_sensitivity()
+    assert worked_out
+    worked_out.clear()
+    lever = {("d", "reliability.failure_rate"): 1.0}
+    alone = rbd.parameter_sensitivity(unit_costs=lever)
+    assert not worked_out  # the diagram's own are kept
+    slope = alone["d"]["reliability.failure_rate"]
+    assert slope == slopes["d"]["reliability.failure_rate"]
+    # In series with the group: A (1 / (1 + l / m)), l its rate.
+    works = rbd.mean_availability()
+    assert slope == pytest.approx(-works / (0.1 + 1e-3), rel=1e-6)
+
+
+def test_a_settled_curve_is_made_once_for_its_cycle():
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params([500, 1.5]),
+                "repairability": E([0.5]),
+                "preventive": {
+                    "interval": 300.0,
+                    "policy": "block",
+                    "duration": E([1.0]),
+                },
+            }
+        },
+    )
+    curve = _long_run._settled_curve(rbd, "a")
+    assert _long_run._settled_curve(rbd, "a") is curve
+    times = np.linspace(0.0, 300.0, 50, endpoint=False)
+    up, down = _long_run._states_at(rbd, times)
+    np.testing.assert_array_equal(down["a"], curve.down_at(times))
+    np.testing.assert_array_equal(up["a"], curve.at(times))
 
 
 @pytest.mark.parametrize("n, m", [(3, 9), (64, 500), (65, 500), (400, 900)])

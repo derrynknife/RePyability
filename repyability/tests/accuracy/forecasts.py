@@ -23,6 +23,8 @@ from scipy.interpolate import PchipInterpolator
 from repyability import NonRepairable
 from repyability.maintenance import (
     ImperfectRepair,
+    Opportunities,
+    Opportunity,
     Prices,
     Restoration,
     UnitPlan,
@@ -62,6 +64,7 @@ from repyability.tests.accuracy.lives import (
     drawn_again,
     halved,
     of_spread,
+    on_dates,
 )
 from repyability.tests.accuracy.on_site import (
     BEFORE,
@@ -636,6 +639,13 @@ class Aged(Tasked):
         chance = self.lasting(ran)
         of, worth = self.asked.of(when), clock.worth_at(when)
         until = self.cells_ * self.every / self.steps
+        failed, old = self.life.failed, self.old
+
+        def first(t: np.ndarray) -> np.ndarray:
+            """The chance that the part in now has failed by ``t``: its
+            life's own, however few of its failures are in a cell."""
+            by = failed(np.minimum(old + t, self.every))
+            return (by - failed(old)) / self.life.lasts(old)
 
         def work(times: int) -> np.ndarray:
             cells = self.cells_ * times
@@ -648,8 +658,9 @@ class Aged(Tasked):
             marks = marks[marks <= clock.total * (1 + 1e-12)]
             here = np.searchsorted(ends, marks[:-1] + 1e-9 * clock.total)
             money, rows = clock.worth(marks), []
-            for by in fails, moved:
-                each = np.diff(PchipInterpolator(grid, by)(marks))
+            own = np.diff(first(marks))
+            for by, more in (fails - part.now[0], own), (moved, 0.0):
+                each = np.diff(PchipInterpolator(grid, by)(marks)) + more
                 for x in each, each * money:
                     rows.append(np.bincount(here, x, periods)[:periods])
             return np.array(rows)
@@ -793,6 +804,52 @@ def failures_in_each_month(rng):
 
 
 TRANSFORM = "the renewal equation's transform, inverted (mpmath)"
+
+
+@drawn("each stretch between two stops on its own (lives.on_dates)")
+def changed_at_a_site_s_stops(rng):
+    """The failures in each week of a part changed for nothing at every one
+    of a site's stops, whatever its age, and what they cost."""
+    weeks, gap = int(rng.integers(2, 9)), int(rng.integers(3, 25))
+    mean = 10 ** float(rng.uniform(0.3, 2))
+    life = a_life(rng, mean, wears=True, shares=False)
+    life = Life(((1.0, *life.modes[-1][1:]),), float(round(life.offset)))
+    price = float(10 ** rng.uniform(0, 5))
+    part = NonRepairable(
+        life.model(),
+        planned_cost=0.0,
+        unplanned_cost=price,
+        opportunity_cost=0.0,
+    )
+    start = date(2027, 1, 4)
+    asked = functools.cache(
+        lambda: failures_by_period(
+            part,
+            UsageForecast.calendar(
+                str(start), str(start + timedelta(7 * weeks))
+            ),
+            "week",
+            unit="days",
+            calendar=part.optimal_opportunity_policy(
+                Opportunities(
+                    [Opportunity("stop", period=float(gap))], any_day=False
+                )
+            ),
+        )
+    )
+    stops = [float(k * gap) for k in range(1, 7 * weeks // gap + 1)]
+    fails = []
+    for week in range(weeks):
+        table = on_dates(life, stops, 7.0 * week, 7.0 * week + 7, unit=1.0)
+        fails.append(float(np.arange(len(table)) @ table.sum(axis=1)))
+    fails = np.array(fails)
+    size = np.maximum(fails, 1e-9)
+    rows = [
+        ("expected_failures", fails, size),
+        ("expected_cost", price * fails, price * size),
+        ("total.expected_failures", fails.sum(), size.sum()),
+    ]
+    yield from by_fields(asked, "failures_by_period", rows, ", at stops")
 
 
 def renewed(lives, x: float) -> float:
