@@ -632,7 +632,8 @@ def several_groups(rng):
             functools.partial(each.sf, t),
             chance[~fails].sum(0),
         )
-        if (top > 1e-12).all():
+        # (Given that a part has failed, once one can have.)
+        if (top > 1e-12).all() and (down @ chance > 0).all():
             yield Answer(
                 said + "risk_achievement_worth several groups",
                 rows(one, each.risk_achievement_worth, t),
