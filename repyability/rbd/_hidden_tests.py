@@ -1472,7 +1472,10 @@ def _walk(
     failures_by = np.zeros((per, setup.steps + 1))
     for lag, (all_, lost) in enumerate(_working(setup, restart, alive)):
         p = max(float(all_ - lost[0]), 0.0)
-        failures = setup.failed_after(np.maximum(lost - lost[0], 0.0))
+        # Ever more of them, but for the rounding: where none are in service
+        # yet, that is all there is, and nothing is to be measured by it.
+        by_age = np.maximum.accumulate(np.maximum(lost - lost[0], 0.0))
+        failures = setup.failed_after(by_age)
         if restart is not None and lag < restart.lags:
             failures = failures + restart.failed(lag)
         p_list.append(p)
