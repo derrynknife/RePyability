@@ -3346,7 +3346,9 @@ class FaultTree:
         Parameters
         ----------
         events : Collection[Hashable]
-            The basic events that have occurred; every other has not.
+            The basic events that have occurred; every other has not. A
+            component that level gates ask about is named with the level it
+            is at, or worse than: ``("pump", 60.0)``.
 
         Returns
         -------
