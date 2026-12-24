@@ -59,7 +59,9 @@ _NOTHING = ("nothing",)
 @functools.lru_cache(maxsize=1 << 16)
 def tidy(value: float) -> float:
     """``value`` rounded to 12 significant digits (0 and infinity as
-    they are)."""
+    they are), as a plain float: one of numpy's that is asked first would be
+    given for every equal one after it."""
+    value = float(value)
     if value == 0.0 or not math.isfinite(value):
         return value
     return round(value, 11 - math.floor(math.log10(abs(value))))

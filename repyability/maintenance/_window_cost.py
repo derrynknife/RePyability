@@ -30,10 +30,14 @@ chances to follow that turn on a short time: of a year, a part replaced 364
 days old leaves a day and a quarter, in which all the failures come of those
 that have one planned replacement in it too. The first step goes a few times
 into the shortest such time (``_IN_SHORTEST``, ``Cycles.shortest``), and is
-then halved. The error of a chance falls as the square of the step: each
-chance is taken from two grids by Richardson's step, until two such differ by
-no more than ``CLOSE`` of it (``in_the_limit``). Where the finest grid there
-is (``_MAX_STEPS``) leaves some chance unsure, the call says so (``TOLD``).
+then halved. With as many planned replacements as the window has room for,
+though, its failures all come in what those leave of it, which may be a
+moment: from now on, these chances are worked out on a grid over that time
+alone (``_most_planned``). The error of a chance falls as the square of the
+step: each chance is taken from two grids by Richardson's step, until two such
+differ by no more than ``CLOSE`` of it (``in_the_limit``). Where the
+finest grid there is (``_MAX_STEPS``) leaves some chance unsure, the call says
+so (``TOLD``).
 ``precision`` is the largest difference of a chance between the last two,
 plus what the chances lack of 1 or have too much.
 
@@ -84,7 +88,7 @@ from repyability.maintenance._dead_on_arrival import (
 )
 from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
-from repyability.maintenance._window_cycles import Cut, Cycles
+from repyability.maintenance._window_cycles import Cut, Cycles, orders
 from repyability.rbd._model_utils import reached, require_told
 from repyability.rbd._sampling import lives_left, stream_sampler
 from repyability.rbd.results import _ResultMapping
@@ -99,6 +103,9 @@ from repyability.utils.wrappers import outside_level
 _STEPS_PER_SPREAD = 100
 _MIN_STEPS = 500
 _IN_SHORTEST = 4
+#: The first grid's steps at least over what the most planned replacements that
+#: there is room for leave of a window.
+_STEPS_LEFT = 2**10
 _FIRST_STEPS, _MAX_STEPS = 2**14, 2**18
 #: The grid is halved until the last step changes a chance by no more than
 #: this share of itself, or of ``SMALL``.
@@ -634,6 +641,39 @@ def _block_window(cycles: Cycles, stretches: List[Cut], h: float):
     return P
 
 
+def _most_planned(run: Cycles, new: Cycles, cut: Cut, h: float) -> np.ndarray:
+    """In a window from now, under age replacement: the chance of each number
+    of failures with as many planned replacements as there is room for. The
+    parts that fail then have together what those replacements leave of the
+    window, less the age of the part in now if it is one of them, as if they
+    were ``run`` to failure: whichever of the replacements they come between,
+    on a grid of step ``h`` over that time alone."""
+    left, planned = float(cut.lengths[-1]), len(cut.lengths)
+    life = new.new(new.every)  # (On one cell: its chances are the life's.)
+    # The part in now is replaced: ``planned - 1`` more to place.
+    lasts = float(life.lasts(max(cut.age, new.every)))
+    lasts /= float(life.aged.lasts(cut.age))
+
+    def ways(i):
+        return lasts * orders(i + planned - 1, i, life.p, 0.0)
+
+    fails = run.counts(Cut(0.0, 0.0, left), h, ways=ways)[:, 0]
+    out = ways(np.arange(len(fails))) * fails
+    if left > cut.age:
+        # It fails: they are all after it.
+        def after(i):
+            i = np.maximum(i, 1)
+            return orders(i - 1 + planned, i - 1, life.p, 0.0)
+
+        own = Cut(cut.age, 0.0, left - cut.age)
+        fails = run.counts(own, h, ways=after)[:, 0]
+        fails[0] = 0.0
+        first = after(np.arange(len(fails))) * fails
+        out, first = _padded(out[:, None], first[:, None])
+        out = (out + first)[:, 0]
+    return out
+
+
 def _failures(cycles: Cycles, stretch: Cut, h: float) -> np.ndarray:
     """The chance of each number of failures in a ``stretch`` of a part run
     to failure."""
@@ -1075,6 +1115,24 @@ def _padded(P: np.ndarray, other: np.ndarray) -> np.ndarray:
     return out
 
 
+def _padded_rows(P: np.ndarray, column: np.ndarray, planned: int) -> tuple:
+    """``P`` with its first ``planned`` columns, and the ``column`` after
+    them, of as many rows as the longer has."""
+    rows = max(len(P), len(column))
+    out = np.zeros((rows, planned)), np.zeros((rows, 1))
+    out[0][: P.shape[0], : P.shape[1]] = P
+    out[1][: len(column)] = column
+    return out
+
+
+def _that_add_up(P: np.ndarray) -> Tuple[np.ndarray, float]:
+    """The chances ``P``, worked out on grids of their own, with the likeliest
+    as what the others leave of 1, and by how much they did not add up."""
+    lack = 1.0 - float(P.sum())
+    P.flat[np.argmax(P)] += lack
+    return P, abs(lack)
+
+
 def _found(P: np.ndarray, last: np.ndarray) -> _Counted:
     """The chances ``P``, and those before them, with what is unsure of
     them. One below 0, by no more than the two are apart, is next to none,
@@ -1196,12 +1254,43 @@ class _Counter:
         least = min(cycles.shortest(run) for run in runs)
         while _IN_SHORTEST * h > least and h >= finest:
             h *= 0.5
-        (found,) = in_the_limit(
-            lambda m: [table(0.5**m * h)],
-            lambda m: 2.0 ** (m + 1) * self.length > _MAX_STEPS * h,
-            (2.0, 1.0) if jumps else (2.0,),
+
+        def too_fine(m: int) -> bool:
+            return 2.0 ** (m + 1) * self.length > _MAX_STEPS * h
+
+        (cut, *_), most = cuts(0.0), int(self.due.before[j])
+        if (
+            jumps
+            or self.plan.policy == BLOCK
+            or i > 0
+            or not (most and cut.lengths[-1] > 0.0)
+        ):
+            (found,) = in_the_limit(
+                lambda m: [table(0.5**m * h)],
+                too_fine,
+                (2.0, 1.0) if jumps else (2.0,),
+            )
+            return found
+
+        # The most planned replacements there is room for: a grid of its own.
+        run, left = Cycles(cycles.model, math.inf), float(cut.lengths[-1])
+        run.span = left
+        own = run.step(min(h, left / _STEPS_LEFT))
+
+        def tables(m: int) -> List[np.ndarray]:
+            fewer = table(0.5**m * h)[:, :most]
+            return [
+                fewer,
+                _most_planned(run, cycles, cut, 0.5**m * own)[:, None],
+            ]
+
+        fewer, last = in_the_limit(tables, too_fine)
+        (P, lack), (coarse, _) = (
+            _that_add_up(np.hstack(_padded_rows(a, b, most)))
+            for a, b in ((fewer.P, last.P), (fewer.coarse, last.coarse))
         )
-        return found
+        unsure = max(filter(None, (fewer.unsure, last.unsure)), default=None)
+        return _Counted(P, coarse, dropped=lack, unsure=unsure)
 
     def _at_once(self, i: int, j: int) -> _Counted:
         """The counts from an edge to one at the same instant: what is due

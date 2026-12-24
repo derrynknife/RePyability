@@ -220,10 +220,14 @@ class Structured(RepairableRBD):
         }
 
     def _capacity_arrays(
-        self, arrays: Dict, size: int, own: Optional[Dict] = None
+        self,
+        arrays: Dict,
+        size: int,
+        own: Optional[Dict] = None,
+        failures: Optional[Dict] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """``RBD._capacity_arrays``, by the structure."""
-        return self._structure.capacity_distribution(arrays, own)
+        return self._structure.capacity_distribution(arrays, own, failures)
 
     def _capacity_in_states(
         self, arrays: Dict, size: int, own: Optional[Dict] = None
