@@ -83,25 +83,31 @@ def mean_time_to_failure(chain) -> float:
         return start.sum() / averages(again, fails[:, None])[0]
 
 
+def down_as_given(diagram) -> float:
+    """The chance that the system is down in the state it is given, before
+    anything happens at 0."""
+    return math.fsum(
+        chance
+        for chance, state, counts in diagram.begins()
+        if not diagram.works(diagram.given(state, counts))
+    )
+
+
 def area_over_failures(diagram) -> float:
-    """The area under ``1 - Q(0) - W(t)`` to where it reaches 0, ``Q(0)``
-    the chance that the system is down at 0 and ``W(t)`` the failures
-    expected by ``t``."""
+    """The area under ``1 - D - W(t)`` to where it reaches 0, ``D`` the
+    chance that the system is down as it is given and ``W(t)`` the failures
+    expected by ``t``, those at 0 of units dead on arrival among them."""
     chain = diagram.chain()
     n = len(chain.states)
-    up = math.fsum(
-        share
-        for state, share in zip(chain.states, chain.start)
-        if diagram.working(state)
-    )
+    up = 1 - down_as_given(diagram)
     if up == 0.0:
         return 0.0
     # Beside the states, W and its own sum over time.
+    counted = np.r_[:n, n + chain.names["failures"]]
     rates = np.zeros((n + 2, n + 2))
-    rates[:n, :n] = chain.rates[:n, :n]
-    rates[:n, n] = chain.rates[:n, n + chain.names["failures"]]
+    rates[:n, : n + 1] = chain.rates[np.ix_(range(n), counted)]
     rates[n, n + 1] = 1.0
-    row, passed = np.r_[chain.start[:n], 0.0, 0.0], 0.0
+    row, passed = np.r_[chain.start[counted], 0.0], 0.0
 
     def whole(matrix, time):
         """``matrix`` over ``time`` with its shares adding up to 1, and W
@@ -178,9 +184,13 @@ def bracketed(diagram, rbd, times, lasts):
     """What brackets the first failure: that it does, and that each bound
     is what the guide says it is."""
     t, state = np.asarray(times) * diagram.step, diagram.state
-    at = diagram.chain().follow(times, diagram.step)
+    chain = diagram.chain()
+    at = chain.follow(times, diagram.step)
     down = at.probability(lambda s: not diagram.working(s))
     failures = at.count("failures")
+    # (At 0 itself, none is counted yet: those of that instant are.)
+    begun = chain.start[len(chain.states) + chain.names["failures"]]
+    most = down_as_given(diagram) + np.maximum(failures, begun)
 
     @functools.cache
     def bounds():
@@ -193,7 +203,7 @@ def bracketed(diagram, rbd, times, lasts):
         lasts,
     )
     for field, right in (
-        ("lower", np.maximum(1 - down[0] - failures, 0.0)),
+        ("lower", np.maximum(1 - most, 0.0)),
         ("upper", 1 - np.maximum.accumulate(down)),
         ("expected_failures", failures),
         ("unavailability", down),
