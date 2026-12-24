@@ -247,11 +247,15 @@ class InTurn:
         if not rule:
             return None
         every = self.condition[0]
-        due = every * (math.floor(t / every) + 1)
-        while due < ends:
-            if bisect.bisect_right(rule, due - t) % 2:
-                return due
-            due += every
+        # The first after it: one put in at an inspection waits for the next,
+        # whichever side of it the division rounds to.
+        nth = math.floor(t / every)
+        while every * nth <= t:
+            nth += 1
+        while every * nth < ends:
+            if bisect.bisect_right(rule, every * nth - t) % 2:
+                return every * nth
+            nth += 1
         return None
 
 
