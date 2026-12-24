@@ -13,6 +13,7 @@ from scipy.special import gammainc, gammaincc
 
 from repyability import (
     NonRepairable,
+    NonRepairableRBD,
     Opportunities,
     Opportunity,
     RepairableRBD,
@@ -349,6 +350,27 @@ def test_a_part_put_in_as_the_last_run_stops_runs_from_the_next(dead):
     ends = np.array([0.0, 31.0, 59.0, 90.0]) / 365.25
     assert np.all(worth < 1.1 ** -ends[:-1])
     assert np.all(worth > 1.1 ** -ends[1:])
+
+
+def test_parts_that_fail_as_they_are_due_each_friday():
+    """Of the life ``STEEP``, but failing at 40 hours if they get there, and
+    changed every 40 hours, each Friday at 16:00: the part that gets to one
+    fails then, in that week, and is changed. The next, put in as the week
+    ends, runs from Monday."""
+    diagram = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": surv.ExactEventTime.from_params([40.0]), "b": STEEP},
+    )
+    got = failures_by_period(
+        NonRepairable(diagram, planned_cost=100.0, unplanned_cost=1000.0),
+        DutyPlan(DAYS).forecast("2027-01-04", "2027-02-01"),
+        "week",
+        every=40.0,
+        resets=False,
+    )
+    each = renewals(40.0) + float(gammaincc(SHAPE, 40.0 * SHAPE / MEAN))
+    assert got.expected_failures == pytest.approx([each] * 4, rel=1e-5)
+    assert got.expected_planned == pytest.approx([1.0] * 4, abs=1e-9)
 
 
 @pytest.mark.parametrize("resets", [True, False])

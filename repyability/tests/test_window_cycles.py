@@ -111,6 +111,50 @@ def or_at(time: float, life) -> NonRepairable:
     return NonRepairable(diagram)
 
 
+@pytest.mark.parametrize("stages", [0.2, 0.5, 2.0])
+def test_lives_that_end_as_they_are_due_or_soon_after_they_begin(stages):
+    """Parts of a gamma life that fail at 100 hours if they get there,
+    replaced every 100 hours whatever fails. The lives that end between two
+    replacements are so many in a row, and as the second falls due the part
+    fails if none did, with its replacement: in the window that starts there.
+    (A part put in a moment after the first does not get to 100 hours by the
+    second, and many fail in such a moment.) Once up to 17% off, warned of as
+    0.5%."""
+    inside = in_a_row(stages, stages / 10.0)
+    at_its_end = np.array([1.0 - inside[0], inside[0]])
+    whole = np.append([0.0, inside[0] + inside[1]], inside[2:])
+    part = or_at(100.0, surv.Gamma.from_params([stages, stages / 1000.0]))
+    got = part.counts_by_window([200.0, 431.7], 100.0, resets=False)
+
+    def one_and_all(*some):
+        out = np.ones(1)
+        for each in some:
+            out = np.convolve(out, each)[: inside.size]
+        return out
+
+    first = one_and_all(whole, inside)
+    cut_short = in_a_row(stages, 0.0317 * stages)
+    second = one_and_all(at_its_end, whole, whole, cut_short)
+    for window, right in zip(got.windows, (first, second)):
+        assert close(table(window).sum(axis=1), right)
+        assert window.expected_planned == pytest.approx(
+            1.0 + (window.start > 0.0) * 2.0
+        )
+
+
+def test_a_part_of_some_age_keeps_its_first_moments():
+    """A part put in some seconds ago, of a life of which many end in them,
+    is known to have got through them."""
+    life = surv.Gamma.from_params([0.2, 0.0002])
+    got = or_at(100.0, life).counts_by_window(
+        [50.0], 100.0, resets=True, age=0.001
+    )
+    none = float(life.sf(50.001)) / float(life.sf(0.001))
+    chances = got.total.failure_probabilities
+    assert chances[0] == pytest.approx(none, rel=1e-9)
+    assert chances.sum() == pytest.approx(1.0, abs=1e-9)
+
+
 def test_a_part_put_in_a_moment_after_a_replacement_simulated():
     """Half of the parts fail in some 1e-14 hours, and the others 100 hours
     old; they are replaced every 100 hours whatever fails. Only one put in at
