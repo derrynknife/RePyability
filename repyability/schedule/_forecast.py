@@ -194,21 +194,22 @@ def _accrued_npv(
     cost_error: float = 0.0,
     counted: Callable = lambda times, stood: times,
     jumps: np.ndarray = np.array([]),
+    bends: np.ndarray = np.array([]),
 ):
     """The present value, in each period and in all, of a part's expected
     cost, which accrues as it runs: ``(by period, total, precision)``.
 
-    ``costs(ends)`` is the expected cost in each of the consecutive
-    windows of operating time ending at ``ends`` (increasing, from 0),
-    so ``C(s)``, the expected cost by the calendar time ``s``, is their
-    sum to the operating time the duty plan has run by ``s`` (as
-    ``counted`` gives it, from that and whether the meter has stood there
-    since before ``s``: see ``_window_cost.past_due``); it may jump at the
-    operating times ``jumps``. Its present value is the diagram's
-    (``_common._discounted_accrual``), each cost discounted from when it is
-    expected to fall, each period's to within ``tolerance`` of itself. The
-    precision is how far that may be out in all, plus what ``cost_error`` (a
-    bound on how far ``C`` itself may be from the true expected cost,
+    ``costs(ends)`` is the expected cost in each of the consecutive windows of
+    operating time ending at ``ends`` (increasing, from 0), so ``C(s)``, the
+    expected cost by the calendar time ``s``, is their sum to the operating
+    time the duty plan has run by ``s`` (as ``counted`` gives it, from that and
+    whether the meter has stood there since before ``s``: see
+    ``_window_cost.past_due``); it may jump at the operating times ``jumps``,
+    and the rate it rises at change at ``bends``. Its present value is the
+    diagram's (``_common._discounted_accrual``), each cost discounted from when
+    it is expected to fall, each period's to within ``tolerance`` of itself.
+    The precision is how far that may be out in all, plus what ``cost_error``
+    (a bound on how far ``C`` itself may be from the true expected cost,
     anywhere in the forecast) can move the value (``_worth_error``).
     """
     from repyability.rbd._common import _DISCOUNT_ROUNDS, _discounted_accrual
@@ -241,10 +242,14 @@ def _accrued_npv(
 
     knots, values = usage._map(meter)
     base = float(usage._at_s(meter, usage._start_s, left=True))
-    at = crossings(knots, values[0], base + jumps * scale) - usage._start_s
-    at = np.unique(at[np.isfinite(at)]) / _YEAR_SECONDS
+
+    def when(ran: np.ndarray) -> np.ndarray:
+        """The years from the start by which it has first run so long."""
+        at = crossings(knots, values[0], base + ran * scale) - usage._start_s
+        return np.unique(at[np.isfinite(at)]) / _YEAR_SECONDS
+
     present, precision = _discounted_accrual(
-        accrued, ends, rate, tolerance, at
+        accrued, ends, rate, tolerance, when(jumps), when(bends)
     )
     # A period with nothing run, or run while none can fail, accrues nothing:
     # exactly 0, not what its ends' values leave over in rounding.

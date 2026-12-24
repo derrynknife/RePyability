@@ -301,6 +301,9 @@ class _Plan:
     dead_at_start: float = 0.0
     dead_seconds: np.ndarray = field(default_factory=lambda: np.array([]))
     dead_then: np.ndarray = field(default_factory=lambda: np.array([]))
+    # When the rate its events come at changes, on the part's clock: with the
+    # task, and without it.
+    bends: Tuple[np.ndarray, np.ndarray] = (np.array([]), np.array([]))
 
     def dead_on_arrival(
         self, seconds: np.ndarray, discount: Optional[float]
@@ -326,6 +329,7 @@ def _replacing(part, price, failure_cost, age, unit, times, done_s) -> _Plan:
         dead_at_start=0.0 if age else renewed.dead,
         dead_seconds=done_s,
         dead_then=np.full(count, renewed.dead),
+        bends=(times, np.array([])),
         with_words=(
             f"With the task: the part replaced with a new one each time "
             f"the task is done ({count} times in the forecast), at "
@@ -399,6 +403,7 @@ def _testing(
         # nothing.
         with_off=lambda ends: demand * tested.off.testing(ends),
         off_cost=consequence,
+        bends=(np.append(times, times + does.duration), np.array([])),
         error=(
             each * demand * (tested.time_error + never.time_error)
             + repair * tested.found_error
@@ -481,6 +486,7 @@ def _inspecting(
         dead_at_start=0.0 if age else dead_first(part),
         dead_seconds=done_s[first],
         dead_then=dead_first(part) * inspected.found,
+        bends=(np.append(times, times + pf), np.array([])),
         without_rate=failure_cost / _mean_life(part.reliability),
         with_words=(
             f"With the task: the part inspected each time the task is "
@@ -527,11 +533,12 @@ def _serviced_or_not(
         )
     a_failure = float(found.part.cu)
     each = found.does(task, usage, unit, age, notes)
+    sides = [ServicesAt(at, **each) for at in (tuple(times), ())]
     kept, left = (
-        expected_serviced(found.part, age, ServicesAt(at, **each), window)
-        for at in (tuple(times), ())
+        expected_serviced(found.part, age, side, window) for side in sides
     )
     errors = [side.cost_errors(a_failure, 0.0) for side in (kept, left)]
+    bends = [np.append(side.times, side._overdue()) for side in sides]
     dead = 0.0
     if age == 0.0:  # (Repaired in place, it is not dead again.)
         dead = (
@@ -549,6 +556,7 @@ def _serviced_or_not(
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
         dead_at_start=dead,
+        bends=(bends[0], bends[1]),
         error=sum(error for error, _ in errors),
         period_error=sum(error for _, error in errors),
         without_rate=without_rate,
@@ -608,11 +616,17 @@ def _accrued(
     each period ending at ``seconds``, as present values with a
     ``discount``, and how far the two integrals can be out."""
     found, halves = [], 0.0
-    for costs in _costs(plan):
-
+    for costs, bends in zip(_costs(plan), plan.bends):
         if discount:
             money, _, half = _accrued_npv(
-                usage, seconds, unit, discount, tolerance, costs, notes
+                usage,
+                seconds,
+                unit,
+                discount,
+                tolerance,
+                costs,
+                notes,
+                bends=bends,
             )
             halves += half
         else:
