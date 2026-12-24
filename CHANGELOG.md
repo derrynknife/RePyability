@@ -972,6 +972,14 @@ release between minors that only adds (0.19.1).
   and period is held to its own size (`expected_npv` gave 4.7610e-7 for
   4.7737e-7 beside costs of thousands), and the failures by period of a part
   just changed are counted from it (9.983e-13 for 1.0000e-12).
+- **`failure_finding_window` leaves a test on the window's end to the next
+  window**, in any unit of time: tested every month over seven it paid for
+  seven tests, where six fall inside, and refused the times if their sum
+  rounded past the end (0.22). One given there is left out of `test_times`.
+- **A device tested on several dates while the plant stands** has those as one
+  test in `task_value`'s `unavailability_with`: tested every midnight on a
+  plant that runs Monday to Friday, it was given Friday's 1.6% all weekend
+  though Saturday's test had found what failed (0.22).
 - **What falls as a window ends is outside it in any unit of time**, in the
   exact methods as in the simulation: `expected_events`, `expected_cost`,
   `expected_npv` by period, `plan_vs_actual` and what is made of them. A date
