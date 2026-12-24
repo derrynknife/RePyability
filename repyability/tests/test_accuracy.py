@@ -195,6 +195,8 @@ def test_no_part_is_lost_in_a_long_run_over_many_stops():
         ("paths_and_levers.under_changing_covariates", 350006),
         # A share dead on arrival moved past the share that ever fails.
         ("repairable_designs.one_against_another", 350007),
+        # The cost of waiting leaps at an age, within a rounding of it.
+        ("single_parts.replaced_next", 370017),
     ],
 )
 def test_the_right_answers_that_were_not(name, seed):
