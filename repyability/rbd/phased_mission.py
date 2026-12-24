@@ -2733,6 +2733,8 @@ class PhasedMission:
             # Those that get through it run it all.
             works = self._exact(len(self.phases))[0]
             return self.duration * works + self._failing_later()
+        if not self._over_time(np.array([self.duration]))[1][0]:
+            return float(self.duration)  # it cannot fail
         return float(self._integrals(lambda works, _: [works])[0])
 
     def _failing_later(self) -> float:
