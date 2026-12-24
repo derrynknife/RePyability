@@ -2,9 +2,9 @@
 component's replacements counted block interval by block interval, and a
 tested one's on the lattice of its tests (whatever its tests and repairs
 take, and over the places in the full tests' period when its tests can miss
-a failure, #159); checked against counts built from the plain renewal
-count, binomial closed forms for a constant failure rate, a Monte Carlo of
-the replacements, and the RBD's own simulation."""
+a failure, #159), a fleet's units all on the same dates; checked against
+counts built from the plain renewal count, closed forms for a constant failure
+rate, a Monte Carlo of the replacements, and the RBD's own simulation."""
 
 import numpy as np
 import pytest
@@ -12,7 +12,7 @@ import surpyval as surv
 from scipy.stats import binom, nbinom, poisson
 
 from repyability import RepairableRBD
-from repyability.rbd import _spares
+from repyability.rbd import _durations, _on_dates, _spares
 from repyability.rbd import routes as r
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
@@ -310,11 +310,24 @@ def test_a_stock_whose_work_takes_time_against_long_histories(
         np.testing.assert_allclose(got, want, atol=0.006)
 
 
-def test_a_lead_time_on_block_times_is_read_at_its_jump():
-    # From a typical failure, the block times fall a whole number of
-    # intervals on less its phase, so their distribution jumps at each
-    # interval: read on its own, each rounding takes it exactly, where
-    # their mean blurred it over a step (an error of the step's order).
+def test_a_grid_is_refined_to_a_step_of_none():
+    # An error in proportion to the square of the step is gone from the
+    # second grid on, and the third shows it.
+    asked = []
+
+    def on(steps):
+        asked.append(steps)
+        return np.array([0.7, 0.3 - 1e-9, 1e-9]) * (1.0 + 5.0 / steps**2)
+
+    found = _durations.refined(on, 10, 1000)
+    np.testing.assert_allclose(found, [0.7, 0.3 - 1e-9, 1e-9], rtol=1e-14)
+    assert asked == [10, 20, 40]
+
+
+@pytest.mark.parametrize("lead", [100.0, 120.0])
+def test_the_grid_s_error_falls_as_the_square_of_its_step(lead):
+    # At a lead time of whole intervals too, where what a demand finds jumps:
+    # the swaps a lead time before have come in.
     model = _spares._replacements(
         single(
             block(
@@ -324,11 +337,15 @@ def test_a_lead_time_on_block_times_is_read_at_its_jump():
         "c",
         True,
     )
-    coarse, fine = (
-        np.array(_spares._palm(model, 120.0, steps)[1]) for steps in (256, 512)
-    )
-    coarse, fine = padded(coarse, fine)
-    assert np.abs(fine - coarse).max() < 2e-6
+    grids = [
+        _on_dates._added_up(_on_dates._block_windows([model], lead, m), 1)
+        for m in (60, 120, 240)
+    ]
+    size = min(grid.shape[1] for grid in grids)
+    coarse, fine, finer = (grid[:, :size] for grid in grids)
+    first, second = np.abs(fine - coarse).max(), np.abs(finer - fine).max()
+    assert first < 1e-3
+    assert 3.6 < first / second < 4.4
 
 
 def test_the_long_run_is_an_interval_settled_from_new():
@@ -349,20 +366,44 @@ def test_the_long_run_is_an_interval_settled_from_new():
     assert mean == pytest.approx(_spares.rate(model) * 45.0, rel=3e-6)
 
 
-@pytest.mark.parametrize("kind", ["random", "arrival"])
-def test_renewals_in_no_time_through_a_typical_replacement(kind):
-    # The typical replacement's counts take renewals in no time too, where
-    # each interval starts new: they are the averages over the phase.
+@pytest.mark.parametrize("dead", [0.0, 0.2])
+def test_work_in_no_time_followed_as_work_that_takes_some(dead):
+    # Followed one after another through the dates, renewals in no time are
+    # those of intervals that each start with a new unit.
     model = _spares._replacements(
-        single(block(W([100.0, 2.0]), 60.0)), "c", True
+        single(block(W([100.0, 1.5], f0=dead), 60.0)), "c", True
     )
-    assert not _spares.takes_time(model)
-    tails = np.minimum.accumulate(
-        np.clip(_spares._palm_tails(model, 45.0, kind), 0.0, 1.0)
-    )
-    got = -np.diff(np.concatenate(([1.0], tails, [0.0])))
-    got, want = padded(got, _spares.count(model, 45.0, kind))
-    np.testing.assert_allclose(got, want, atol=2e-6)
+    assert not _on_dates.takes_time(model)
+    m, steps = 60, 80
+    ways = [
+        way(model, m, steps - 1, steps + 1)
+        for way in (_on_dates._in_no_time, _on_dates._with_work)
+    ]
+    for alone, followed in zip(ways[0][:2], ways[1][:2]):
+        np.testing.assert_allclose(*padded_rows(alone, followed), atol=1e-14)
+    for start, length, after, dates in (
+        (0, 80, True, 1),
+        (30, 79, False, 1),
+        (30, 81, True, 1),
+        (45, 80, True, 2),
+        (60, 80, False, 2),
+        (40, 80, False, 1),
+        (40, 80, True, 2),
+    ):
+        got, want = (
+            windows(np.array([start]), length, after, dates)
+            for _, _, windows in ways
+        )
+        np.testing.assert_allclose(*padded_rows(got, want), atol=1e-14)
+
+
+def padded_rows(*arrays):
+    """Arrays of rows (or one) as long as the longest, and as many."""
+    arrays = [np.atleast_2d(a) for a in arrays]
+    size = np.max([a.shape for a in arrays], axis=0)
+    return [
+        np.pad(a, [(0, n - k) for n, k in zip(size, a.shape)]) for a in arrays
+    ]
 
 
 def test_a_part_with_a_member_whose_work_takes_time():
@@ -538,6 +579,270 @@ def test_a_unit_dead_on_arrival_at_a_block_time_is_not_replaced_there_twice():
     np.testing.assert_allclose(
         got, want, atol=4.0 * np.sqrt(0.25 / mc_samples)
     )
+
+
+# -- a fleet's units, on the same dates ---------------------------------------
+
+
+def swapped_together(rates, interval, lead):
+    """Units with constant failure ``rates``, one to each, swapped on the same
+    dates in no time: the spares on order from a random time, and as a demand
+    finds them. The failures in a lead time are Poisson, whatever the dates,
+    of which it has ``m`` or one more, by how far into the interval it
+    starts: so a random time finds it, and a failure too. Of a date's demands
+    the first finds the swaps of the dates within the lead time before it (one
+    just a lead time before has come in), and each next one more."""
+    n, total = len(rates), sum(rates)
+    m, rest = divmod(lead, interval)
+    m = int(m)
+    failures = poisson.pmf(np.arange(400), total * lead)
+
+    def swaps(number):
+        return np.concatenate([np.zeros(number), failures])[:400]
+
+    share = rest / interval
+    random = (1 - share) * swaps(n * m) + share * swaps(n * (m + 1))
+    before = m if rest else m - 1
+    dates = sum(swaps(n * before + served) for served in range(n))
+    demands = total * interval + n
+    return random, (total * interval * random + dates) / demands
+
+
+@pytest.mark.parametrize("units", [2, 20])
+@pytest.mark.parametrize("lead", [30.0, 47.3, 60.0, 60.001, 120.0])
+def test_a_fleet_swapped_on_the_same_dates_in_closed_form(units, lead):
+    rate, interval = 0.004, 60.0
+    stock = single(block(E([rate]), interval)).spares_stock(
+        lead, fill_rate=0.95, fleet=units
+    )["c"]
+    want = swapped_together([rate] * units, interval, lead)
+    for got, right in zip((stock.on_order, stock.on_order_at_demand), want):
+        got, right = padded(got, right)
+        np.testing.assert_allclose(got, right, rtol=1e-4, atol=1e-13)
+    # The demand is taken as going on while a repair waits.
+    met = np.cumsum(want[1])
+    assert stock.fill_rate_for(units) == pytest.approx(met[units - 1])
+    assert stock.stock == np.argmax(met >= 0.95) + 1
+    assert (stock.sources, stock.method) == (None, "approximate")
+    assert "replaced on the same dates" in stock.reason
+
+
+def test_two_units_swapped_on_the_same_dates_by_hand():
+    # Two pumps that fail every 100 h on average, both swapped every 100 h, a
+    # spare taking 30 h: 0.6 failures in it on average, P(0, 1, 2) = 0.548812,
+    # 0.329287, 0.098786. A random time has the date in the 30 h before it
+    # three times in ten, with two swaps on order. An interval has two
+    # failures, which find what a random time does, and the two swaps, the
+    # second of which finds the first on order: (2 x random + P(k) +
+    # P(k - 1)) / 4.
+    stock = single(block(E([0.01]), 100.0)).spares_stock(
+        30.0, fill_rate=0.8, fleet=2
+    )["c"]
+    np.testing.assert_allclose(
+        stock.on_order[:3],
+        [0.7 * 0.548812, 0.7 * 0.329287, 0.7 * 0.098786 + 0.3 * 0.548812],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        stock.on_order_at_demand[:3], [0.329287, 0.334775, 0.223915], atol=1e-6
+    )
+    assert stock.stock == 3
+    assert stock.fill_rate == pytest.approx(0.887977, abs=1e-6)
+
+
+def on_order_together(rows, lead, lo, hi, rng):
+    """What a random time finds on order, and a demand, from histories of
+    units that share a shelf (each row's replacements, all of them, sorted):
+    of those at one instant, one served after another."""
+    random, arrival = [], []
+    for row in rows:
+        starts = rng.uniform(lo, hi, 600)
+        random.append(
+            np.searchsorted(row, starts + lead) - np.searchsorted(row, starts)
+        )
+        inner = np.flatnonzero((row > lo + lead) & (row < hi))
+        arrival.append(
+            inner - np.searchsorted(row, row[inner] - lead, side="right")
+        )
+    return [
+        np.bincount(sample) / len(sample)
+        for sample in map(np.concatenate, (random, arrival))
+    ]
+
+
+@pytest.mark.parametrize("lead", [45.0, 120.0])
+def test_a_fleet_whose_work_takes_time_against_long_histories(lead):
+    # Three units: one that is down on a date is not swapped with the others.
+    life, repair, duration = W([100.0, 2.0]), W([20.0, 1.5]), W([5.0, 2.0])
+    interval, chains = 60.0, 500
+    stock = single(
+        block(life, interval, repair=repair, duration=duration)
+    ).spares_stock(lead, fill_rate=0.95, fleet=3)["c"]
+    rng = np.random.default_rng(17)
+    times = block_history_with_work(
+        life, repair, duration, interval, 3 * chains, rng
+    )
+    end = times[:, -1].min()
+    rows = np.sort(times.reshape(chains, -1), axis=1)
+    # (Drawn times on a date are the date but for rounding.)
+    dates = interval * np.round(rows / interval)
+    rows = np.where(np.abs(rows - dates) < 1e-6, dates, rows)
+    want = on_order_together(
+        rows, lead, 20 * interval, end - lead - 20 * interval, rng
+    )
+    for got, sample in zip((stock.on_order, stock.on_order_at_demand), want):
+        np.testing.assert_allclose(*padded(got, sample), atol=0.006)
+
+
+def test_a_fleet_s_shelf_simulated():
+    # Four pumps swapped together, a spare in less than two intervals: with
+    # enough on the shelf that few wait, what it meets is what was counted.
+    rbd = single(block(W([150.0, 2.0]), 100.0, repair=E([0.5])))
+    stock = rbd.spares_stock(130.0, fill_rate=0.95, fleet=4)["c"]
+    shelf = rbd.spares_stock(
+        130.0,
+        method="simulate",
+        horizon=20_000.0,
+        fill_rate=0.95,
+        fleet=4,
+        mc_samples=100,
+        seed=4,
+    )["c"]
+    assert stock.stock == shelf.stock
+    assert stock.fill_rate == pytest.approx(shelf.fill_rate, abs=0.005)
+    assert stock.stockout_probability == pytest.approx(
+        shelf.stockout_probability, abs=0.01
+    )
+
+
+def test_a_part_s_components_on_the_same_dates():
+    # Two alike are a fleet of two; and two of their own failure rates are in
+    # closed form as they are. (On other intervals they are refused.)
+    lead, names = 45.0, ["a", "b"]
+
+    def part(first, second, fleet=1):
+        rbd = RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")], {"a": first, "b": second}
+        )
+        return rbd.spares_stock(
+            lead, fill_rate=0.9, fleet=fleet, parts={"p": names}
+        )["p"]
+
+    pump = block(W([100.0, 2.0]), 60.0, repair=E([0.2]))
+    alone = single(pump).spares_stock(lead, fill_rate=0.9, fleet=6)["c"]
+    pooled = part(pump, pump, fleet=3)
+    assert pooled.stock == alone.stock
+    np.testing.assert_allclose(
+        *padded(pooled.on_order_at_demand, alone.on_order_at_demand),
+        atol=1e-9,
+    )
+    mixed = part(block(E([0.02]), 60.0), block(E([0.005]), 60.0))
+    want = swapped_together([0.02, 0.005], 60.0, lead)
+    for got, right in zip((mixed.on_order, mixed.on_order_at_demand), want):
+        np.testing.assert_allclose(*padded(got, right), rtol=1e-4, atol=1e-13)
+
+
+@pytest.mark.parametrize("lead", [15.0, 40.0, 45.0])
+def test_a_fleet_tested_on_the_same_dates_in_closed_form(lead):
+    # At a constant rate each test finds each valve failed with chance p. The
+    # lead time has m tests or one more; a test's demands find those of the
+    # tests within the lead time before it and their own test's served first.
+    rate, interval, units = 0.01, 20.0, 5
+    stock = single(inspected(E([rate]), interval)).spares_stock(
+        lead, fill_rate=0.95, fleet=units
+    )["c"]
+    p = -np.expm1(-rate * interval)
+    m, rest = divmod(lead, interval)
+    m, share, k = int(m), rest / interval, np.arange(60)
+    random = (1 - share) * binom.pmf(k, m * units, p)
+    random += share * binom.pmf(k, (m + 1) * units, p)
+    before = m if rest else m - 1
+    # The demands that find up to k on order, of units * p expected.
+    found = binom.sf(k, (before + 1) * units, p) - binom.sf(
+        k, before * units, p
+    )
+    np.testing.assert_allclose(*padded(stock.on_order, random), atol=1e-14)
+    np.testing.assert_allclose(
+        *padded(stock.on_order_at_demand, found / (units * p)), atol=1e-14
+    )
+    assert stock.sources is None
+
+
+@pytest.mark.parametrize("lead", [30.0, 40.0])
+def test_a_fleet_tested_by_tests_that_miss_against_its_chain(lead):
+    # At a constant rate a valve that is up fails before the next test with
+    # one chance, whatever came before. Three failures in five are found by
+    # the next test, and the others wait for every third, which finds all.
+    rate, interval, coverage, units = 0.01, 20.0, 0.6, 3
+    stock = single(
+        inspected(E([rate]), interval, coverage=coverage, full_test=60.0)
+    ).spares_stock(lead, fill_rate=0.95, fleet=units)["c"]
+    fails = -np.expm1(-rate * interval)
+    between = np.eye(3)
+    between[0] = 1.0 - fails, fails * coverage, fails * (1.0 - coverage)
+
+    def tested(finds):
+        # A test leaves a unit as it is, or finds it failed and has it new.
+        left, found = np.diag(1.0 - np.array(finds)), np.zeros((3, 3))
+        found[:, 0] = finds
+        return between @ left, between @ found
+
+    tests = [tested((0, 1, 0)), tested((0, 1, 0)), tested((0, 1, 1))]
+    turn = np.linalg.multi_dot([left + found for left, found in tests])
+    begins = np.linalg.matrix_power(turn, 200)[0]
+
+    def used(place, number):
+        # By one valve at so many tests from one on; and by the fleet.
+        now = np.zeros((number + 1, 3))
+        now[0] = begins
+        for i in range(place):
+            now[0] = now[0] @ (tests[i][0] + tests[i][1])
+        for i in range(place, place + number):
+            left, found = tests[i % 3]
+            now = now @ left + np.vstack([np.zeros(3), now[:-1] @ found])
+        one = now.sum(axis=1)
+        fleet = np.convolve(np.convolve(one, one), one)
+        return np.pad(fleet, (0, 20 - len(fleet)))
+
+    # The lead time has one test or two, or two but for the demand's own.
+    fewer, share = 1, lead / interval - 1
+    random, found = np.zeros(20), np.zeros(20)
+    for place in range(3):
+        few, more = used(place, fewer), used(place, fewer + 1)
+        random += ((1 - share) * few + share * more) / 3
+        found += np.cumsum(few) - np.cumsum(more)
+    np.testing.assert_allclose(*padded(stock.on_order, random), atol=1e-14)
+    np.testing.assert_allclose(
+        *padded(stock.on_order_at_demand, found / found.sum()), atol=1e-14
+    )
+
+
+def test_a_fleet_tested_together_against_long_histories():
+    # Three valves that wear out, tested by tests that miss failures but for
+    # every third.
+    life, interval, coverage, full = W([100.0, 2.0]), 20.0, 0.5, 3
+    lead, chains, size = 45.0, 300, 800
+    stock = single(
+        inspected(life, interval, coverage=coverage, full_test=60.0)
+    ).spares_stock(lead, fill_rate=0.95, fleet=3)["c"]
+    rng = np.random.default_rng(23)
+    rows = [
+        [
+            missing(life, interval, interval, full, coverage, size, rng, 1)
+            for _ in range(3)
+        ]
+        for _ in range(chains)
+    ]
+    end = min(times[-1] for row in rows for times in row)
+    want = on_order_together(
+        [np.sort(np.concatenate(row)) for row in rows],
+        lead,
+        400.0,
+        end - 100.0,
+        rng,
+    )
+    for got, sample in zip((stock.on_order, stock.on_order_at_demand), want):
+        np.testing.assert_allclose(*padded(got, sample), atol=0.006)
 
 
 # -- hidden failures found by tests -------------------------------------------

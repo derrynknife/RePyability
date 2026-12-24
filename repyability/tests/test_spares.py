@@ -73,6 +73,10 @@ def test_a_stock_no_demand_ever_finds_enough_is_not_enough():
     # Each of 20 pumps, swapped every 1,000 h, needs two or more in a lead
     # time of 2,016 h: 40 or more are always on order. What a shelf of fewer
     # meets is then a share of chances that are none, not of their rounding.
+    # And they are swapped on the same dates: the last of the 20 to ask on one
+    # finds the 40 of the two dates before it, the 19 before it and what
+    # failed, some 5 (taken as if each asked alone, it was 52 that met this
+    # target, of which the shelf in the runs meets 0.39).
     pump = {
         "reliability": W([2000.0, 2.5]),
         "repairability": "instant",
@@ -81,7 +85,8 @@ def test_a_stock_no_demand_ever_finds_enough_is_not_enough():
     stock = single(pump).spares_stock(2016.0, fill_rate=0.95, fleet=20)["c"]
     assert not stock.on_order[:40].any()
     assert not stock.on_order_at_demand[:40].any()
-    assert (stock.stock, stock.method) == (52, "approximate")
+    assert (stock.stock, stock.method) == (67, "approximate")
+    assert stock.fill_rate == pytest.approx(0.9647, abs=1e-4)
 
 
 def machine_repairman(rate, lead, units, stock):

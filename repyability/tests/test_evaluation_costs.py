@@ -53,7 +53,9 @@ from repyability.rbd import (
     _intervals,
     _long_run,
     _ordered_bdd,
+    _point_availability,
     _windows,
+    repairable_rbd,
 )
 from repyability.rbd._mean_lifetime import (
     mean_lifetime,
@@ -485,6 +487,49 @@ def test_a_unit_left_as_it_is_has_its_curve_built_once(name, monkeypatch):
     apart = plain(call(three_units()))
     assert len(built) > curves
     assert kept == apart
+
+
+def test_a_repair_s_time_is_worked_out_once_for_every_lever_of_the_life(
+    monkeypatch,
+):
+    # The life's levers moved leave the repair the model it was: its chances
+    # at the grids' points and over their cells are worked out for the first
+    # curve (and for the repair's own levers), and kept for the call alone.
+    repair = surv.Gamma.from_params([2.5, 0.4])
+    asked = []
+    lasting = _curves._lasting
+
+    def counted(model, x):
+        if model is repair:
+            asked.append(np.size(x))
+        return lasting(model, x)
+
+    def moved():
+        asked.clear()
+        rbd = RepairableRBD(
+            [("s", "pump"), ("pump", "t")],
+            {
+                "pump": {
+                    "reliability": surv.Weibull.from_params([90.0, 1.8]),
+                    "repairability": repair,
+                }
+            },
+        )
+        before = sum(asked)
+        slopes = rbd.parameter_sensitivity(x=40.0)
+        return plain(slopes), sum(asked) - before
+
+    monkeypatch.setattr(_curves, "_lasting", counted)
+    kept, points = moved()
+    # Nothing is kept from one call to the next, or once it is over.
+    assert _point_availability._TIMES.get() is None
+    assert moved() == (kept, points)
+    monkeypatch.setattr(
+        repairable_rbd, "keeping_times", contextlib.nullcontext
+    )
+    apart, every = moved()
+    assert kept == apart
+    assert points < 0.35 * every
 
 
 def _as_json(call, rbd) -> str:

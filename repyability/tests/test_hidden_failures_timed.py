@@ -939,3 +939,23 @@ def test_few_units_failed_after_many_tests():
     off = np.floor(x / 10.0) * float(LN([-1.0, 0.3]).mean())
     most, least = life.ff(x), life.ff(0.98 * (x - off))
     assert (count <= most * (1 + 1e-9)).all() and (count >= least).all()
+
+
+def test_the_few_units_that_last_an_interval_keep_their_digits():
+    # Of the units put in after a test, 8 in 1e15 still work at the next:
+    # against the rounding of all of them, they were 0.3% out.
+    life = surv.Gamma.from_params([26.0, 0.026])
+    test = surv.Gamma.from_params([2.0, 1.0 / 63.0])
+    setup = ht.TestedUnit(life, X([1.0]), test, 3780.0).setup
+    lasting = quad(
+        lambda y: float(test.df(y)) * float(life.sf(3779.0 - y)),
+        0.0,
+        3000.0,
+        epsabs=0.0,
+        epsrel=1e-10,
+        limit=400,
+    )[0]
+    assert lasting == pytest.approx(8.0e-15, rel=1e-3)
+    assert setup.restart.lasting(0)[0] == pytest.approx(
+        lasting, rel=1e-4, abs=0.0
+    )

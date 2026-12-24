@@ -97,6 +97,8 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from repyability.utils.vectors import convolved
+
 from ._block_replacement import (
     _MAX_GRID,
     _MAX_STEPS,
@@ -1170,9 +1172,12 @@ class _Setup:
         cells = self.steps if cells is None else int(cells)
         flat, slope, curve = self.aged(step, cells, lasting)
         whole = left + right
-        out = _convolve(whole, flat)[:cells]
-        out += 6.0 * _convolve(right - left, slope)[:cells]
-        out += 5.0 * _convolve(whole + 12.0 * bend, curve)[:cells]
+        # Those still working fall from near 1 to next to nothing, and an
+        # FFT's rounding is of the largest: each is the sum of its own terms.
+        convolve = convolved if lasting else _convolve
+        out = convolve(whole, flat)[:cells]
+        out += 6.0 * convolve(right - left, slope)[:cells]
+        out += 5.0 * convolve(whole + 12.0 * bend, curve)[:cells]
         return np.maximum(out, 0.0)
 
     def cells(self, reach: float) -> int:
