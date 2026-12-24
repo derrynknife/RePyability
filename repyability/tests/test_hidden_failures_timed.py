@@ -373,6 +373,26 @@ def test_tests_at_once_take_the_function_off_line():
     assert _long_run._outage_frequencies(apart)[1] * 8760.0 < 0.02
 
 
+@pytest.mark.parametrize("scale", [1.0, 0.7, 24.0])
+def test_a_unit_is_not_up_at_all_as_its_test_starts(scale):
+    # However the date comes to be written: at it, whatever worked is off line.
+    wears = surv.Gamma.from_params([3.0, 1 / (300.0 * scale)])
+    spec = {
+        "reliability": wears,
+        "repairability": E([1 / (30.0 * scale)]),
+        "inspection": {
+            "interval": 500.0 * scale,
+            "duration": E([1 / (6.0 * scale)]),
+        },
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    dates = 500.0 * scale * np.arange(1, 9)
+    np.testing.assert_array_equal(rbd.point_availability(dates[:1]), 0.0)
+    # Later, but for units in a repair that has gone on past the next test.
+    before = rbd.point_availability(dates[1:] * (1 - 1e-9))
+    assert np.all(rbd.point_availability(dates[1:]) < 1e-6 * before)
+
+
 def test_a_system_s_long_run_is_its_settled_values():
     rbd = RepairableRBD(
         [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],

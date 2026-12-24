@@ -1876,19 +1876,23 @@ class TestedLongRun:
         )
 
 
-def _bends(setup: _Setup, restart: Optional[_Restart] = None) -> list:
+def _bends(
+    setup: _Setup, restart: Optional[_Restart] = None, near: bool = True
+) -> list:
     """Where across an interval a row bends other than at its grid's
     points: the test's and the restarts' knots (``restart``, by default
     the setup's), and, for a life that is not exponential, times closing
     in on where new units start going into service, where their rate of
     failing may rise as a power of their age (or fall as one, without
     bound, from a fixed time), and on where their lives' offsets then end
-    (``life_edges``)."""
+    (``life_edges``): or, without those ``near`` it, just where that is."""
     restart = setup.restart if restart is None else restart
-    parts = [setup.test_knots]
-    parts += [restart.knots(lag) for lag in range(restart.lags)]
+    parts = [setup.test_knots if near else np.array([setup.test.fixed or 0.0])]
+    within = restart.knots if near else restart.starts
+    parts += [within(lag) for lag in range(restart.lags)]
     if setup.rate is None:
         closing = setup.h * 2.0 ** -np.arange(40.0, -1.0, -1.0)
+        closing = closing if near else np.empty(0)
         ends = life_edges(setup.life)
         edges = [] if ends is None else ends.tolist()
         for lag in range(restart.lags):
@@ -2805,15 +2809,18 @@ class TestedCurve:
         times = (tests[:, None] + within[None, :]).ravel()
         return times[(times >= start) & (times <= stop)]
 
-    def _head_breaks(self, start: float, stop: float) -> np.ndarray:
+    def _head_breaks(
+        self, start: float, stop: float, near: bool = True
+    ) -> np.ndarray:
         parts = [np.array([0.0, self.first])]
-        # Closing in on 0, where a new unit's life may not be smooth.
-        parts.append(self.first * 2.0 ** -np.arange(40.0, 0.0, -1.0))
+        if near:
+            # Closing in on 0, where a new unit's life may not be smooth.
+            parts.append(self.first * 2.0 ** -np.arange(40.0, 0.0, -1.0))
         if self.first_restart is not None:
             frame = self.interval - self.first
             parts += [
                 bend - frame
-                for bend in _bends(self.setup, self.first_restart)[1:]
+                for bend in _bends(self.setup, self.first_restart, near)[1:]
             ]
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop) & (times >= 0.0)]
@@ -2838,13 +2845,25 @@ class TestedCurve:
         """The times in ``[start, stop]`` at which the curve bends other
         than at its grid's points (see ``curve_breaks``): the tests, and
         where the test's and the restarts' CDFs bend after each."""
-        parts: List[np.ndarray] = [np.zeros(1)] + _bends(self.setup)
+        return self._breaks(start, stop)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """Those of its breaks that do not only close in on another (see
+        ``curve_jumps``): a value at a test is the one at its start, and not
+        a rounding after it."""
+        return self._breaks(start, stop, near=False)
+
+    def _breaks(
+        self, start: float, stop: float, near: bool = True
+    ) -> np.ndarray:
+        parts: List[np.ndarray] = [np.zeros(1)]
+        parts += _bends(self.setup, near=near)
         within = np.unique(np.concatenate(parts))
         within = within[(within >= 0.0) & (within < self.interval)]
         return np.unique(
             np.concatenate(
                 [
-                    self._head_breaks(start, stop),
+                    self._head_breaks(start, stop, near),
                     self._offsets(within, start, stop),
                 ]
             )
