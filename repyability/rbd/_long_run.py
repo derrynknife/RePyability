@@ -743,6 +743,11 @@ def _unit_nodes(rbd) -> list:
     ]
 
 
+#: The share of a time within which two times on the long run's calendar are
+#: one.
+APART = 1e-12
+
+
 class _Cells(NamedTuple):
     """Cells over one ``period`` of what is done on a calendar, between
     ``edges``, on each of which everything is smooth, taken at as many
@@ -751,6 +756,15 @@ class _Cells(NamedTuple):
     edges: np.ndarray
     order: int
     period: float
+
+    @classmethod
+    def between(cls, edges: np.ndarray, order: int, period: float) -> "_Cells":
+        """The cells between ``edges``, in any order: those within ``APART``
+        of themselves are one, or a time between them could be one of them,
+        where a density may have no bound."""
+        edges = np.unique(edges)
+        apart = np.diff(edges, prepend=-1.0) > APART * edges
+        return cls(edges[apart], order, period)
 
     @property
     def middles(self) -> Tuple[np.ndarray, np.ndarray]:
@@ -856,17 +870,13 @@ def _calendar_cells(rbd, blocks: list, units: Optional[list] = None) -> _Cells:
     edges = np.concatenate(pieces)
     if len(edges) > 4_000_000:
         too_long()
-    # Edges closer than rounding are one.
-    edges = np.unique(np.round(edges / period, 12)) * period
-    if not units and not blocks:
-        return _Cells(edges, 1, period)
     # Between its grid's points a profile bends with the repairs and the
     # replacements begun at exact times, as their distributions do (a test
     # of hours, say): three Gauss-Legendre points a cell, exact for the
     # profiles' linear grid values, and to the cell's sixth power for the
     # rest (two points, to its fourth, left a product of two units' repairs
     # 1e-8 off).
-    return _Cells(edges, 3, period)
+    return _Cells.between(edges, 3 if units or blocks else 1, period)
 
 
 def _block_profile(
@@ -1141,12 +1151,7 @@ def _long_run_cells(rbd) -> Optional[_Cells]:
         cells.append(
             np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
         )
-    all_edges = np.unique(np.concatenate(cells))
-    # Edges closer than rounding are one, or a time between them could be
-    # one of them, where a density may have no bound.
-    apart = np.diff(all_edges, prepend=-1.0) > 1e-12 * all_edges
-    all_edges = all_edges[apart]
-    return _Cells(all_edges, 16, period)
+    return _Cells.between(np.concatenate(cells), 16, period)
 
 
 def _tested_profile(

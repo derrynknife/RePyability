@@ -1726,13 +1726,13 @@ class TestedLongRun:
         position, s = self._place(phase)
         return _values_at(self.setup, self.rows, position, s)[1]
 
-    def failed(self, phase, apart) -> np.ndarray:
-        """The failures from a test by each of the times ``apart`` (a row
-        for each) from a ``phase`` in the interval after it, units dead on
-        arrival included (but for those put in at an exact time: see
+    def failed(self, phase, since: np.ndarray) -> np.ndarray:
+        """The failures from a test to each time ``since`` it (a row for
+        each ``phase`` in the interval after it), units dead on arrival
+        included (but for those put in at an exact time: see
         ``arrivals``)."""
-        position, s = self._place(phase)
-        s = np.clip(s[:, None] + apart, 0.0, self.interval)
+        position, _ = self._place(phase)
+        s = np.clip(since, 0.0, self.interval)
         index = np.broadcast_to(position[:, None], s.shape)
         entered, _ = _entered(self.setup, self.rows, index, s)
         failed = _failed_at(self.setup, self.rows, index, s, entered)

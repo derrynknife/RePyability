@@ -1148,13 +1148,23 @@ def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
 def _tested_failed(
     rbd, node, middle: np.ndarray, apart: np.ndarray
 ) -> np.ndarray:
-    """A tested component's long-run failures since the last test before
-    each time of ``middle``, by each of the times ``apart`` from it (a row
-    each, none past the next test), for a life that is not exponential."""
+    """A tested component's long-run failures since the last test before the
+    ``middle`` of each cell of the long run's calendar, by each of the times
+    ``apart`` from it (a row each, from the cell's start to its end), for a
+    life that is not exponential."""
+    interval = rbd._inspection[node].interval
+    since = _tested_phase(rbd, node, middle)[:, None] + apart
+    # A cell that starts or ends within a rounding of a test does so at it:
+    # a unit may fail as it is put in at a rate with no bound, so that enough
+    # do within a rounding to show.
+    near = 0.5 * _long_run.APART * middle
+    since[:, 0] = np.where(since[:, 0] < near, 0.0, since[:, 0])
+    since[:, -1] = np.where(
+        since[:, -1] > interval - near, interval, since[:, -1]
+    )
     unit = _tested_unit(rbd, node)
     if unit is not None:
-        phase = _unit_phase(rbd, node, middle)
-        return unit.long_run.failed(phase, apart)
+        return unit.long_run.failed(_unit_phase(rbd, node, middle), since)
     life = _tested_life(rbd, node)
     assert life is not None  # an exponential life has its rate
-    return life.failed(_tested_phase(rbd, node, middle), apart)
+    return life.failed(since)
