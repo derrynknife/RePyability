@@ -16,12 +16,15 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy.integrate import quad
+from scipy.stats import norm
 
 from repyability import (
+    NonRepairable,
     NonRepairableRBD,
     PosteriorPredictive,
     RepairableRBD,
 )
+from repyability.maintenance import optimal_failure_finding_interval
 from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import model_mean
 from repyability.tests import catalogue
@@ -154,6 +157,24 @@ def test_a_solver_that_takes_no_dead_units_refuses_these():
         < blocks(surv.Normal.from_params([100.0, 10.0])).mean_availability()
         < 1.0
     )
+
+
+@pytest.mark.parametrize(
+    "spread, right", [(300.0, 20.193686), (700.0, 19.2057)]
+)
+def test_the_test_interval_of_a_normal_life(spread, right):
+    # A trip found failed at a test is new again: a unit is in service until
+    # the first test after its life, those dead on arrival until the first.
+    part = NonRepairable(surv.Normal.from_params([1000.0, spread]))
+    tau = optimal_failure_finding_interval(
+        part, target_unavailability=0.01
+    ).interval
+    assert tau == pytest.approx(right, rel=1e-5)
+    mean = quad(
+        lambda t: norm.sf(t, 1000.0, spread), 0.0, 1e4, points=[1e3, 3e3]
+    )[0]
+    passed = norm.sf(tau * np.arange(1, 1000), 1000.0, spread).sum()
+    assert 1.0 - mean / (tau * (1.0 + passed)) == pytest.approx(0.01)
 
 
 def test_a_sharded_run_is_the_whole_run():
