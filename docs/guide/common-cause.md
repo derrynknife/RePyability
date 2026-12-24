@@ -483,7 +483,7 @@ changes with the time since the member's test, so the chain follows it on
 short pieces of that time, each at constant rates chosen so that the
 member's chance of still being in its test, or its repair, is exact at the
 pieces' ends; the pieces are halved until a constant rate follows it within
-each to 1e-5. The test and repair must be over by the member's next test
+each. The test and repair must be over by the member's next test
 (but for a chance below 1e-12): one that can run longer is refused, and the
 simulation takes it.
 `mean_availability`, `mean_unavailability`, `system_failure_frequency`,

@@ -93,8 +93,8 @@ FAILURE_TIMINGS = ("half_step", "exact")
 class SlowSolverWarning(UserWarning):
     """A policy worked out by quadrature (``failure_timing="exact"``) will
     take a while: the warning says about how long, and that
-    ``failure_timing="half_step"``, whose ages cost the same to about
-    1e-6, takes far less."""
+    ``failure_timing="half_step"``, whose ages cost all but the
+    same, takes far less."""
 
 
 # ---------------------------------------------------------------- words
@@ -1934,7 +1934,7 @@ def _decide(
                     f"failure_timing='exact' is refused beyond "
                     f"{MAX_OPPORTUNITIES:,} shuts, and the horizon to {words} "
                     f"has {shuts:,}: use failure_timing='half_step' (the "
-                    "default), whose ages cost the same to about 1e-6."
+                    "default), whose ages cost all but the same."
                 )
             text = (
                 f"Lowest net present cost on the real dates to {words} at "
@@ -1944,7 +1944,7 @@ def _decide(
                 "(failure_timing='exact'). "
                 f"{_seconds_text(seconds).capitalize()}. "
                 "The default, failure_timing='half_step', finds ages that "
-                "cost the same to about 1e-6, faster."
+                "cost all but the same, faster."
             )
             solver = "quadrature"
         else:
@@ -2114,8 +2114,8 @@ def _decide(
             f"failure_timing='exact' is refused beyond {MAX_OPPORTUNITIES:,} "
             f"shuts a cycle, and this cycle ({repeat}) has {int(total):,}: "
             "use "
-            "failure_timing='half_step' (the default), whose ages cost the "
-            "same to about 1e-6."
+            "failure_timing='half_step' (the default), whose ages cost all "
+            "but the same."
         )
     how = how_words(failure_timing)
     lead = "Exact long-run average"

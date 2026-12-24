@@ -16,9 +16,9 @@ numbers of it:
 [`SafetyFunction`][repyability.SafetyFunction] gives all four from the
 channels' failure rates, repairs and proof tests. It draws two
 [`RepairableRBD`][repyability.RepairableRBD]s and takes each number from a
-method they already have, so the values are exact (or numerical to a
-stated accuracy), not the standards' first-order formulas. Those formulas
-are there too, to set beside them.
+method they already have, so the values are exact (or numerical, to the
+[accuracy standard](../accuracy.md)), not the standards' first-order formulas.
+Those formulas are there too, to set beside them.
 
 ## A channel
 

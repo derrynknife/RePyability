@@ -1900,7 +1900,7 @@ class FaultTree:
         unreliability of the system the tree describes. With NOT gates it
         is exact too, from the tree's decision diagram; with dynamic gates
         (PAND, SPARE, SEQ) each is integrated over its inputs'
-        distributions, to about ``1e-9`` (see the guide's
+        distributions (see the guide's
         [dynamic gates](../guide/fault-trees.md#dynamic-gates)). With
         repaired (or tested) events it is the probability that the top
         event is in effect at ``t``, ``point_unavailability``, dynamic
@@ -2431,7 +2431,7 @@ class FaultTree:
         """The mean time to the top event: the MTTF of the system the tree
         describes.
 
-        Exact to about ``1e-10``, relative: the area under the probability
+        The area under the probability
         that the top event has not occurred, ``integral from 0 to infinity
         of R(t) dt`` with ``R`` the exact [`sf`][repyability.FaultTree.sf],
         integrated by adaptive quadrature on pieces that start at the
@@ -5479,8 +5479,8 @@ class FaultTree:
             else built(
                 r.NUMERICAL,
                 "The exact probability that the top event has not occurred, "
-                "integrated over time by adaptive quadrature (to about "
-                "1e-10, relative); method='simulate' takes the mean of the "
+                "integrated over time by adaptive quadrature; "
+                "method='simulate' takes the mean of the "
                 "diagram's simulated lifetimes.",
             )
         )
@@ -5655,7 +5655,7 @@ class FaultTree:
                 "expected_failures",
                 "Each event's expected failures weighed by its Birnbaum "
                 "importance over time, integrated on pieces between the "
-                "events' curves' bends (to about 1e-7), and extended "
+                "events' curves' bends, and extended "
                 "exactly once they have settled.",
             ),
             (
@@ -5696,7 +5696,7 @@ class FaultTree:
             "The tree's decision diagram at its events' values at each "
             "time, each common-cause group conditioned on within the "
             "smallest module holding its members; the other events' "
-            "curves solved on grids (to about 1e-7) where they have no "
+            "curves solved on grids where they have no "
             "closed form.",
         )
         for name in ("point_unavailability", "expected_failures"):
@@ -5788,7 +5788,7 @@ class FaultTree:
                     "Each dynamic gate integrated over its inputs' "
                     "distributions (a PAND by Stieltjes sums, a SPARE or "
                     "SEQ by carrying the measure of each unit's failure "
-                    "to the next), to about 1e-8, and the static gates "
+                    "to the next), and the static gates "
                     "exactly; method='simulate' simulates the dynamic "
                     "gates instead.",
                 )

@@ -368,8 +368,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             if rbd._crews_couple()
             else _curves._over_time(
                 rbd,
-                "Each component's renewal equation solved on a grid (to "
-                "about 1e-7) and differentiated on it, times its Birnbaum "
+                "Each component's renewal equation solved on a grid "
+                "and differentiated on it, times its Birnbaum "
                 "importance at the components' availabilities; the jumps "
                 "at scheduled events split along the path between the "
                 "values either side."
@@ -393,8 +393,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             if over_time_capacity
             else _curves._over_time(
                 rbd,
-                "Each component's renewal equation solved on a grid (to "
-                "about 1e-7), a degrading component's stages through its "
+                "Each component's renewal equation solved on a "
+                "grid, a degrading component's stages through its "
                 "renewals too, and the system's capacity distribution "
                 "exactly at its components' at each time.",
                 kind="capacity",
@@ -404,7 +404,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     window = _curves._over_time(
         rbd,
         "Each component's expected events from its renewal equation, "
-        "solved on a grid (to about 1e-7), and the system's failures by "
+        "solved on a grid, and the system's failures by "
         "the time-dependent Birnbaum/Vesely formula.",
         kind="window",
     )
@@ -413,8 +413,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         rbd,
         "Each component's failures per unit of time (at its failure rate "
         "while it works, or by its life's density and its later units' "
-        "failures from its renewal equation, on a grid, to about 1 part in "
-        "10,000), times its Birnbaum importance at the components' "
+        "failures from its renewal equation, on a grid), "
+        "times its Birnbaum importance at the components' "
         "availabilities at each time.",
         kind="frequency",
     )
@@ -660,7 +660,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             else r.AnalysisRoute(
                 r.NUMERICAL,
                 "Each component's replacements, a renewal process, "
-                "counted on a grid (to about 1e-6): under block "
+                "counted on a grid: under block "
                 + (
                     "replacement, averaged over where the lead time "
                     "falls in the block interval (with repairs or "
@@ -676,7 +676,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "that find failures, followed test by test (#159)."
                 + (
                     " A Markov component's are counted along its own chain, "
-                    "beside its state (to about 1e-13)."
+                    "beside its state."
                     if any(_crews._markov(rbd, n) for n in rbd._standby)
                     else ""
                 )
