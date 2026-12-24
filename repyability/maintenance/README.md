@@ -1562,8 +1562,8 @@ answers back into dates is Reliafy's too.)
     (the quarterly shut falls 84 to 98 days apart, the annual 364 or 371).
     Averaged long run: **$1.90 a year** after the window (the recurring
     shuts' own figure); in the window replace at the turnaround of 3
-    March 2027 if older than 1,533 h and at that of 9 September 2028 if
-    older than 794.4 h; after it at the annual shut if older than 1,949
+    March 2027 if older than 1,534 h and at that of 9 September 2028 if
+    older than 796.6 h; after it at the annual shut if older than 1,949
     h; the part in service next at the turnaround of 3 March 2027, 4,332
     h old; $3.31 expected to 9 September 2028. To 16 November 2036 at 7%:
     $12.30, the turnaround of 3 March 2027 next, then the annual shuts,

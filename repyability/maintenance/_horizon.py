@@ -57,6 +57,18 @@ from repyability.value._rates import equivalent as _equivalent
 LATER_YEARS = 5.0
 
 
+def site_step(layout: _Layout, mean: float) -> float:
+    """The step of a grid over a site's real dates, for a part of a ``mean``
+    life: one that every stop falls on over the span its repeating is judged
+    by, where that need not be far finer than the life asks for. (The same
+    wherever a horizon ends, so that two can be compared.)"""
+    from repyability.maintenance._replacement import _step_on
+
+    span = layout.span_model()
+    times = [t for kind in layout.kinds for t in kind.times(span).tolist()]
+    return _step_on([], times, mean)
+
+
 def _grid_setup(layout: _Layout, end: float):
     from repyability.maintenance import _replacement as R
     from repyability.maintenance._site_policy import _dated_calendar
@@ -64,7 +76,7 @@ def _grid_setup(layout: _Layout, end: float):
     part = layout.part
     sf = R._survival(part)
     mean = R._mean(part, sf)
-    step = mean / R.STEPS_PER_LIFE
+    step = site_step(layout, mean)
     calendar = _dated_calendar(layout, end)
     failure, anytime = calendar._prices(part)
     with warnings.catch_warnings():
