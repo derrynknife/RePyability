@@ -948,6 +948,56 @@ def test_a_yearly_review_of_a_yearly_replacement():
     assert on.change == pytest.approx(221.78, abs=0.01)
 
 
+@pytest.mark.parametrize("policy", ["block", "age"])
+@pytest.mark.parametrize(
+    "every, horizon, dates",
+    [(1 / 12, 1.0, 11), (0.7, 2.1, 3)],
+    ids=["at the end", "just before it"],
+)
+def test_a_replacement_at_the_end_of_a_plan(policy, every, horizon, dates):
+    # It cannot fail, so whenever the plan is reviewed what is left of it is
+    # what it had to come: 100 on each of its dates. The twelfth month ends
+    # with the year, outside it; three times 0.7 is just before 2.1 to a
+    # computer, inside.
+    preventive = {"interval": every, "policy": policy, "cost": 100.0}
+    part = RepairableRBD(
+        LINE,
+        {
+            "p": {
+                "reliability": W([1e9, 3.0]),
+                "repairability": "instant",
+                "preventive": preventive,
+            }
+        },
+    )
+    for now in (0.05, 0.15, 0.25 + every / 3, 0.35, 0.45, 0.55, 0.65):
+        gone = int(now / every)
+        since = now - gone * every
+        state = NodeState(
+            age=since, since_scheduled=since if policy == "block" else None
+        )
+        got = part.plan_vs_actual(
+            {"p": Timeline.from_outages([], end=now)},
+            now,
+            horizon,
+            periods=round(horizon / every),
+            state={"p": state},
+        )
+        assert got.plan_npv == part.expected_npv(horizon).npv
+        assert got.plan_npv == pytest.approx(-100.0 * dates)
+        # In the periods that the plan has them in, too: each ends on a date,
+        # which is then in the next.
+        left, planned = (
+            [
+                (r["period"], pytest.approx(r["present_value"]))
+                for r in rows
+                if r["period"] > gone + 1
+            ]
+            for rows in (got.rest_cash_flows, got.plan.cash_flows)
+        )
+        assert left == planned and len(left) == dates - gone
+
+
 def test_a_failure_logged_as_it_happens():
     # On the day of a replacement: the failure comes first, so the part is
     # down then, and that replacement is not done.

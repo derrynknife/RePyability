@@ -6413,6 +6413,11 @@ coarsest grid's refusal.
 - **Learned / open questions:**
   - *Two valuations an event.* A year of a plant's work orders is some
     hundreds, each as long as one `expected_npv`.
+  - *A date at the plan's very end* (monthly replacements over a year) is
+    outside the plan, but reckoned from a day in between it is another number
+    by its last digits, and could come to just before the end: one
+    replacement too many in the rest, here and in `plan_vs_actual`. The rest
+    now has it on the side of the end that the plan has it on.
 
 ### UC-133: "The pump's planned replacement is due in 200 hours. Do it now, do it then, put it off, or leave it out: what is each worth?"
 
