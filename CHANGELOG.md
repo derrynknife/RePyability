@@ -872,6 +872,24 @@ release between minors that only adds (0.19.1).
   several percent off where stock-outs are common, and only the result's
   `method` said so.
 
+### Deprecated
+
+- **Stops on dates for a life that names no unit.** Given `now=`,
+  `optimal_opportunity_policy`, `opportunity_policy_cost` and
+  `optimal_next_replacement` take the times of a life with no unit as hours, as
+  they did, and now say so with a `FutureWarning`: 0.24 will refuse. Give
+  `unit=` (the unit the life was fitted in, such as `"days"`), or a model that
+  carries it (surpyval's `unit=`). It is the same for a life in a unit that is
+  no time, such as km, with no `plan=` to turn it into dates. With `horizon=`,
+  and at stops on given dates, 0.22 ended in an `AssertionError`: these answer
+  too, in hours, with the warning.
+- **A forecast given a policy timed from another day.** `failures_by_period`
+  takes the stops of a site's policy (`calendar=`) as if they were timed from
+  the forecast's start, on its plan. Where the policy was worked out from
+  another day, or on another plan, that puts them off their dates: it warns
+  now, and 0.24 will refuse. Work the policy out with `now=` the forecast's
+  start, and `plan=` its plan.
+
 ### Fixed
 
 - **An upgrade under age replacement** gives the right values at the very

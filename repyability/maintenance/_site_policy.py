@@ -54,6 +54,7 @@ from repyability.maintenance._shutdowns import (
 )
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.deprecation import REMOVED_IN_0_24, refuses_from
 from repyability.utils.wrappers import outside_level
 
 #: How a planned replacement on any other day is named in results.
@@ -2038,13 +2039,16 @@ def on_a_forecast(calendar, usage, seconds, ends, age: float):
         ]
         apart = np.abs(layout.model_at(moments) - np.append(0.0, ends))
         if apart.max() > 1e-6 * max(1.0, float(ends[-1])):
-            raise ValueError(
+            refuses_from(
                 f"The policy's stops are timed from {layout.now}, on "
                 + ("its plan" if layout.plan is not None else "calendar time")
                 + f", and the forecast's from {usage.start:%Y-%m-%d} on its "
-                "own: work the policy out with now= the forecast's start and "
+                "own, so they are taken as if timed as it is, off their "
+                "dates.",
+                "work the policy out with now= the forecast's start and "
                 "plan= its duty plan (optimal_opportunity_policy), or "
-                "forecast from the policy's day on its plan."
+                "forecast from the policy's day on its plan.",
+                REMOVED_IN_0_24,
             )
     grid, _, age = on_dates(
         calendar,
