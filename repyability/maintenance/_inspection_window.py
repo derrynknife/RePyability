@@ -62,13 +62,14 @@ inspections, would pass ``WORK`` of ``_two_grids``.
 """
 
 from dataclasses import dataclass
-from functools import partial
+from functools import cached_property, partial
 from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy as np
 
 from repyability.rbd._model_utils import reached
 from repyability.rbd._point_availability import _guaranteed
+from repyability.utils.roots import last_within
 
 from ._dead_on_arrival import dead_share, working
 from ._decisions import _failed_at, _survival_at
@@ -146,15 +147,27 @@ class _Chances:
     """What becomes of a part put in at ``s`` that meets the inspections
     from ``after`` on: the chance it fails in a cell, and the chance an
     inspection finds its warning. (Its life is taken from new: a part in
-    at the start, ``age`` old, takes ``1 / R(age)`` of either.)"""
+    at the start, ``age`` old, takes ``1 / R(age)`` of either.) No part
+    gets older than ``longest``."""
 
-    def __init__(self, model, rounds: np.ndarray, pf: float, p: float):
+    def __init__(
+        self,
+        model,
+        rounds: np.ndarray,
+        pf: float,
+        p: float,
+        longest: float,
+    ):
         self.model, self.rounds = model, rounds
         self.pf, self.p, self.q = pf, p, 1.0 - p
         # Each inspection plus ``pf``, the very numbers the cells are cut
         # at, so that which inspections a cell's failures met is decided
         # without rounding (``b - pf`` may miss an inspection by a bit).
         self.ends_of = rounds + pf
+        # The age by which half have failed (or one that none here gets to).
+        self.half = last_within(
+            lambda x: _failed_at(model, x) <= 0.5, 0.0, 2.0 * longest
+        )
 
     def lasts(self, ages: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The chances that a new part has failed by each of ``ages`` and
@@ -162,24 +175,44 @@ class _Chances:
         ages = np.maximum(ages, 0.0)
         return _failed_at(self.model, ages), _survival_at(self.model, ages)
 
+    def by(self, at, s: np.ndarray) -> np.ndarray:
+        """The chance that each part has failed ``at`` a time, from new, or
+        for one older than ``half`` minus the chance that it has not: of any
+        part, what it rises by is the chance that it fails meanwhile
+        (``fails``), with a small one's digits."""
+        ages = np.maximum(at - s, 0.0)
+        told = np.empty(ages.shape)
+        old = ages > self.half
+        told[~old] = _failed_at(self.model, ages[~old])
+        told[old] = -_survival_at(self.model, ages[old])
+        return told
+
     def fails(
-        self, met: int, a: float, b, s: np.ndarray, after: np.ndarray
+        self,
+        met: int,
+        a: float,
+        b,
+        s: np.ndarray,
+        after: np.ndarray,
+        begun: np.ndarray,
+        ended: np.ndarray,
     ) -> np.ndarray:
         """The chance each part fails in the cell ``(a, b]``, ``met``
-        inspections at or before ``a``."""
+        inspections at or before ``a``, from what it is told ``by`` the
+        cell's start and its end."""
         # Those at or after b - pf, that each part met (after it was put
         # in), each missed.
         low = np.maximum(np.searchsorted(self.ends_of, b, side="left"), after)
         missed = np.maximum(met - low, 0)
-        before, by = np.maximum(a - s, 0.0), np.maximum(b - s, 0.0)
-        failed = _failed_at(self.model, by)
-        # (As ``_between``, what is left asked for only where it is used.)
-        ends = failed - _failed_at(self.model, before)
-        late = failed > 0.5
-        if late.any():
-            before = np.broadcast_to(before, late.shape)
-            ends[late] = _survival_at(self.model, before[late])
-            ends[late] -= _survival_at(self.model, by[late])
+        ends = ended - begun
+        # (Those that get to ``half`` in the cell; what is told of one as
+        # old is minus 0 at the least.)
+        passed = np.signbit(ended) & ~np.signbit(begun)
+        if passed.any():
+            ages = np.broadcast_to(np.maximum(a - s, 0.0), passed.shape)
+            ends[passed] = ended[passed] + _survival_at(
+                self.model, ages[passed]
+            )
         return self.q**missed * ends
 
     def fails_at_once(self, length) -> np.ndarray:
@@ -252,7 +285,7 @@ def _solve(
     ``dead`` that one does not. With ``once``, the first failure ends it: no
     part is put in after one, and ``failed`` is the chance that one that
     worked is the first to fail."""
-    chances = _Chances(model, rounds, pf, p)
+    chances = _Chances(model, rounds, pf, p, window + age)
     reached = float(_survival_at(model, age))
     cells = edges.size - 1
     mids = 0.5 * (edges[:-1] + edges[1:])
@@ -281,19 +314,24 @@ def _solve(
         starts[count], first[count], weight[count] = at, after, mass
         count += 1
 
-    def fail(j: int, times: np.ndarray) -> np.ndarray:
+    def fail(
+        j: int, times: np.ndarray, begun: np.ndarray, ended: np.ndarray
+    ) -> np.ndarray:
         """The expected failures from the start of cell ``j`` to each of
-        ``times`` in it: of the parts put in before it, and of its own, put
-        in at the middle of what has passed of it."""
+        ``times`` in it: of the parts put in before it, by what is told of
+        them at its start and at those times (``_Chances.by``), and of its
+        own, put in at the middle of what has passed of it."""
         a, n = edges[j], sources[j]
         chance = chances.fails(
-            met_by[j], a, times[:, None], starts[:n], first[:n]
+            met_by[j], a, times[:, None], starts[:n], first[:n], begun, ended
         )
         each = np.einsum("ij,j->i", chance, weight[:n] * scale[:n])
         if once:
             return each
         return each / (1.0 - chances.fails_at_once(times - 0.5 * (a + times)))
 
+    # What is told of the parts at the last cell's end, the next one's start.
+    told = np.empty((1, 0))
     for met, j in _in_order(rounds, edges):
         if j is None:
             shows = chances.shows(met, starts[:count], first[:count])
@@ -302,15 +340,20 @@ def _solve(
             add(rounds[met], met + 1, found[met] * works)
             continue
         sources[j], met_by[j] = count, met
-        failed[j] = fail(j, edges[j + 1 : j + 2])[0]
+        since = chances.by(edges[j], starts[None, told.size : count])
+        begun = np.concatenate([told, since], axis=1)
+        told = chances.by(edges[j + 1], starts[None, :count])
+        failed[j] = fail(j, edges[j + 1 : j + 2], begun, told)[0]
         if not once:
             add(mids[j], met, failed[j])
 
     def within(cells: np.ndarray, times: np.ndarray) -> np.ndarray:
         each = np.empty(times.size)
         for j in np.unique(cells):
-            here = np.flatnonzero(cells == j)
-            each[here] = fail(j, times[here])
+            here, put_in = np.flatnonzero(cells == j), starts[: sources[j]]
+            at = times[here]
+            begun = chances.by(edges[j], put_in)
+            each[here] = fail(j, at, begun, chances.by(at[:, None], put_in))
         return each
 
     run = _Pass(
@@ -360,7 +403,7 @@ class _Solved:
         """How far the failures over the window can be out."""
         return float(abs(self.fine.failed[-1] - self.coarse.failed[-1]))
 
-    @property
+    @cached_property
     def period_error(self) -> float:
         """How far the failures in any period of the window can be out, from
         the two grids at every fine edge."""
@@ -431,14 +474,16 @@ def _edges(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
 
 def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
     """The ages a pass on the cells between ``edges`` takes the life's
-    chances at: each cell's two ends for the parts put in before it (the one
-    at the start, one at each inspection and each cell before it), one for
-    its own, and each inspection's for those parts and each piece of its
+    chances at: at each cell's end for the parts put in before it (the one
+    at the start, one at each inspection and each cell before it), once more
+    at the start of the first of them that it is in for, one for the cell's
+    own, and each inspection's for those parts and each piece of its
     failure time (one more than the inspections within ``pf`` before it)."""
     cells = edges.size - 1
     met = np.searchsorted(rounds, edges[:-1], side="right")
-    # Each part's age at the cell's two ends, and the cell's own.
-    work = float(np.sum(3.0 + 2.0 * (np.arange(cells) + met)))
+    # Each part's age at the cell's end, and the cell's own; and at the first
+    # start it is in for (the last cell's end is the next one's start).
+    work = float(np.sum(2.0 + np.arange(cells) + met)) + cells + met[-1]
     k = np.arange(rounds.size)
     before = np.searchsorted(edges, rounds, side="right") - 1
     near = k - np.searchsorted(rounds + pf, rounds, side="right")
@@ -566,7 +611,10 @@ def solved(
     and the failures in any period of it within ``PERIOD`` of them all (or
     the next grid's ``work`` is too much: ``refined``)."""
 
+    found = None
+
     def close(fine: _Pass, coarse: _Pass) -> bool:
+        nonlocal found
         found = _Solved(float(window), fine, coarse)
         failures = float(found.failures(np.array([window]))[0])
         return (
@@ -575,5 +623,6 @@ def solved(
             and found.period_error <= max(tolerance, PERIOD) * failures
         )
 
-    fine, coarse = refined(solve, counts, close, work)
-    return _Solved(float(window), fine, coarse)
+    refined(solve, counts, close, work)
+    assert found is not None  # (the last two grids', with their errors)
+    return found

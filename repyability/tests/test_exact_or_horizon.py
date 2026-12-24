@@ -512,3 +512,23 @@ def test_auto_refuses_a_cycle_too_long_with_a_ready_horizon():
             COPRIME, method="sampling", mc_samples=2, seed=1
         )
     assert sampled.method == "sampling"
+
+
+def test_a_horizon_takes_given_dates_on_their_own_grid():
+    """Stops on given days, to a horizon: nothing is taken again after the
+    last, so the grid is one that the dates fall on. (It was of thirds of a
+    day, for a plan of four dates that would repeat every 4/3 of its span.)
+    No rule of one age for all of them is cheaper."""
+    days = [102.0, 311.0, 620.0, 931.0]
+    stops = Opportunities([Opportunity("stop", dates=days)], any_day=False)
+    found = PART.optimal_opportunity_policy(
+        stops, horizon=1500.0, discount_rate=A_DAY
+    )
+    assert found.step == 0.5  # (a thousandth of a mean life, or less)
+    best = min(
+        PART.opportunity_policy_cost(
+            stops, {"stop": age}, horizon=1500.0, discount_rate=A_DAY
+        )
+        for age in (0.0, 150.0, 250.0, 350.0, 500.0, math.inf)
+    )
+    assert found.npv <= best * (1.0 + 1e-9)

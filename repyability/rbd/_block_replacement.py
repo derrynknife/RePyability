@@ -131,10 +131,10 @@ def _values(function, x) -> np.ndarray:
     return np.asarray(values, dtype=float).reshape(x.shape)
 
 
-def _running(values: np.ndarray, h: float) -> np.ndarray:
-    """The integral of ``values``, on points ``h`` apart, from the first to
-    each, read between them as a ``BlockCurve`` reads them."""
-    return np.append(0.0, np.cumsum(h * _cell_means(values)))
+def _over_cells(values: np.ndarray, h: float) -> np.ndarray:
+    """The integral of ``values``, on points ``h`` apart, over each cell
+    between them, read there as a ``BlockCurve`` reads them."""
+    return h * _cell_means(values)
 
 
 def _cumulative(function, edges: np.ndarray) -> np.ndarray:
@@ -211,15 +211,12 @@ class _Duration:
         return self.sf(x)
 
     def in_progress(self, edges: np.ndarray) -> np.ndarray:
-        """The integral of ``P(duration > v)`` from the first of the grid
-        ``edges`` to each (from 0, the expected time it has run, of the
-        first ``x``; up to a constant, for one of a fixed length): each
-        cell split at the duration's quantiles, as it may be far shorter
-        than a cell."""
+        """The integral of ``P(duration > v)``, the time it is expected to
+        run, over each cell of the grid ``edges``: each split at the
+        duration's quantiles, as it may be far shorter than a cell."""
         if self.fixed is not None:
-            return np.minimum(edges, self.fixed)
-        cells = _cell_integrals(self.sf, edges, knots(self.model))
-        return np.concatenate([[0.0], np.cumsum(cells)])
+            return np.diff(np.minimum(edges, self.fixed))
+        return _cell_integrals(self.sf, edges, knots(self.model))
 
 
 def live_units(life, repair, node, interval: float) -> Tuple[Any, float]:
@@ -278,16 +275,16 @@ def _steps(
 def _masses(
     total: float, still: np.ndarray, held: np.ndarray, steps: int, h: float
 ) -> np.ndarray:
-    """Where a unit is put into service in a block interval, as masses on
-    the interval's grid points: ``total`` is the probability that it is to be,
+    """Where a unit is put into service in a block interval, as masses on the
+    interval's grid points: ``total`` is the probability that it is to be,
     ``still`` that on the grid that it still is, and ``held`` the integral of
-    ``still``. Each part of the distribution goes to the two nearest grid
-    points, so its mean is kept; at the interval's end only the part before
-    it counts (the rest belongs to the next interval)."""
+    ``still`` over each cell. Each part of the distribution goes to the two
+    nearest grid points, so its mean is kept; at the interval's end only the
+    part before it counts (the rest belongs to the next interval)."""
     w = np.empty(steps + 1)
-    w[0] = total - held[1] / h
-    w[1:steps] = -np.diff(held[: steps + 1], 2) / h
-    w[steps] = (held[steps] - held[steps - 1]) / h - still[steps]
+    w[0] = total - held[0] / h
+    w[1:steps] = -np.diff(held[:steps]) / h
+    w[steps] = held[steps - 1] / h - still[steps]
     return w
 
 
@@ -336,10 +333,9 @@ class Begun(NamedTuple):
         return self.left() <= 1e-12 * min(self.chance, 1.0)
 
     def in_progress(self, s: np.ndarray) -> np.ndarray:
-        """How long it is expected to go on by each time of ``s``, a grid
+        """How long it is expected to go on in each cell of ``s``, a grid
         from the start."""
-        gone = self.time.in_progress(self.since + s)
-        return self.chance * (gone - gone[0])
+        return self.chance * self.time.in_progress(self.since + s)
 
 
 #: A unit put into service as new at the start: as one is that has just been
@@ -353,11 +349,14 @@ class _Down(NamedTuple):
     time: ``wait``, the probability that it is still in a repair after a
     failure before it; ``going``, in a repair or a replacement of a varying
     length begun at an exact time before the last; and ``held``, the integral
-    of the two. ``rate`` is the rate of its failures just before the block
-    time and the slope of it there (see ``Bends``), and ``begun`` what else
-    began at an exact time: at the last, or of a length known. ``lasting`` is
-    the part of ``wait`` that ends faster than the grid may follow, where the
-    interval before had a finer one."""
+    of the two over each cell between the points (not from the first to each:
+    where a unit is put into service is told by the cells' differences, which
+    the rounding of a long repair's running total would drown). ``rate`` is the
+    rate of its failures just before the block time and the slope of it there
+    (see ``Bends``), and ``begun`` what else began at an exact time: at the
+    last, or of a length known. ``lasting`` is the part of ``wait`` that ends
+    faster than the grid may follow, where the interval before had a finer
+    one."""
 
     wait: np.ndarray
     going: np.ndarray
@@ -370,7 +369,7 @@ class _Down(NamedTuple):
     def none(cls, g: "_Grid") -> "_Down":
         """A unit that is not down."""
         nothing = np.zeros(g.length + 1)
-        return cls(nothing, nothing, nothing, np.zeros(2))
+        return cls(nothing, nothing, nothing[1:], np.zeros(2))
 
     @classmethod
     def new(cls, g: "_Grid") -> "_Down":
@@ -407,10 +406,8 @@ class _Down(NamedTuple):
         after its start: with the repairs of the failures in each of its
         cells, ``fails`` (see ``_failing``)."""
         wait, held, rate = g.under_repair(fails)
-        steps = g.steps
-        rest = self.held[steps:] - self.held[steps]
         wait = wait + _later(self.wait, g)
-        held = held + np.append(rest, np.full(steps, rest[-1]))
+        held = held + _later(self.held, g)
         going, begun = _later(self.going, g), []
         for one in self.begun:
             one = one.later(g.interval)
@@ -432,9 +429,10 @@ class _Down(NamedTuple):
         if other is g:
             return self
         bent, its_time = g.ending(self.rate)
-        rest, its_rest = self.wait - bent, self.held - its_time
+        rest = self.wait - bent
+        its_rest = np.append(0.0, np.cumsum(self.held - its_time))
         wait = np.interp(other.rho, g.rho, rest, right=0.0)
-        held = np.interp(other.rho, g.rho, its_rest)
+        held = np.diff(np.interp(other.rho, g.rho, its_rest))
         lasting = None
         still = self.wait + self.going
         if other.h > g.h and still[0] > 0.0:
@@ -609,7 +607,7 @@ class _Grid:
     def going_on(self, one: Begun) -> Tuple[np.ndarray, np.ndarray]:
         """The probability that ``one`` is still going on at each of ``rho``
         after the interval's start, as what is due then finds it, and its
-        integral."""
+        integral over each cell between them."""
         key = one.time, one.since
         if key not in self._going_on:
             whole = one._replace(chance=1.0)
@@ -636,25 +634,28 @@ class _Grid:
     def ending(self, rate: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Of failures at a ``rate`` (and its slope) before a block time: the
         probability that the repair of one is under way at each of ``rho``
-        after it, and its integral (see ``Bends``)."""
+        after it, and its integral over each cell between them (see
+        ``Bends``)."""
         first, second, third = self._left_at_rho
         return (
             rate[0] * first - rate[1] * second,
-            rate[0] * (second[0] - second) - rate[1] * (third[0] - third),
+            rate[1] * np.diff(third) - rate[0] * np.diff(second),
         )
 
     def under_repair(self, fails: np.ndarray):
         """Of the failures ``fails`` in each cell of a step up to a block time
         (see ``_failing``): the probability that the repair of one is under
-        way at each of ``rho`` after it, its integral, and the rate of the
-        failures just before the block time, with its slope there."""
-        (wait, held), rate = np.zeros((2, self.length + 1)), np.zeros(2)
+        way at each of ``rho`` after it, its integral over each cell between
+        them, and the rate of the failures just before the block time, with
+        its slope there."""
+        wait, held = np.zeros(self.length + 1), np.zeros(self.length)
+        rate = np.zeros(2)
         cells = fails.shape[1]
         if self.fix.fixed != 0.0 and cells:
             wait = self.repairing(fails)[cells:]
             rate = _rate(fails, -1, self.h)
             bent, bent_time = self.ending(rate)
-            held = bent_time + _running(wait - bent, self.h)
+            held = bent_time + _over_cells(wait - bent, self.h)
         return wait, held, rate
 
     def follow(
@@ -676,7 +677,7 @@ class _Grid:
         failed = down.wait[: steps + 1]
         still = failed + down.going[: steps + 1]
         fails, rate = np.zeros((2, steps)), down.rate
-        put_in = _masses(still[0], still, down.held[: steps + 1], steps, h)
+        put_in = _masses(still[0], still, down.held, steps, h)
         starts: Dict[Union[Own, Lasting], float] = {}
         # Those in what ends faster than the grid may follow, on their own.
         spread = put_in
@@ -693,7 +694,7 @@ class _Grid:
             mending = self.repairing(kept)[: steps + 1]
             back = np.append(0.0, np.cumsum(kept[0])) - mending
             failed = failed + mending
-            after = _masses(0.0, -back, -_running(back, h), steps, h)
+            after = _masses(0.0, -back, -_over_cells(back, h), steps, h)
             put_in, spread = put_in + after, spread + after
             # The failures of those kept go on past the start.
             fails, rate = fails + kept, rate - _rate(kept, 0, h)
@@ -769,8 +770,8 @@ def _rate(fails: np.ndarray, cell: int, h: float) -> np.ndarray:
 
 
 def _later(values: np.ndarray, g: _Grid) -> np.ndarray:
-    """``values`` on ``g.rho`` from an interval's start, on ``g.rho`` from
-    its end (none past the last of them)."""
+    """``values`` on ``g.rho`` (or its cells) from an interval's start, on
+    those from its end (none past the last of them)."""
     steps = g.steps
     return np.concatenate([values[steps:], np.zeros(steps)])
 
@@ -909,7 +910,7 @@ class BlockCycle(NamedTuple):
     def availability(self) -> np.ndarray:
         settled, T = self.settled, self.settled.interval
         replacing = sum(
-            np.diff(settled.replace.in_progress(self.phase + back * T))
+            settled.replace.in_progress(self.phase + back * T)
             for back in range(settled.replace.past(T) + 1)
         )
         down = BlockCurve(settled).failed_cells()
@@ -1129,7 +1130,7 @@ def _head_start(head: BlockHead, g: _Grid) -> _Down:
         )
         under_way, its_time = near - far, near_time - far_time
         wait = wait + alone * under_way
-        held = held + alone * (its_time[0] - its_time)
+        held = held - alone * np.diff(its_time)
         if len(back) == 2:
             rate = np.array([alone, 0.0])
     begun = tuple(one for one in _begun_before(head) if not one.over())
