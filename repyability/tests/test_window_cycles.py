@@ -29,6 +29,9 @@ def close(given, right):
     return bool(np.all(off <= NEAR * np.maximum(both[1], 1e-12)))
 
 
+#: What is asked for histories of which each is the same.
+SIMULATED = {"method": "simulate", "mc_samples": 2, "seed": 1}
+
 #: The hours in a unit of time.
 HOURS = {
     "hours": 1.0,
@@ -59,7 +62,8 @@ def test_what_falls_on_a_window_s_end_is_in_the_next(
     lives do, 3 and 7: whichever side of the ends the sums and multiples of
     the times round to. (At one instant a failure comes first: nothing is
     then left to replace at an age, and on fixed times the new part is
-    replaced as well.) Once 2.5 and 4, or 3 and 4, in hours."""
+    replaced as well.) Once 2.5 and 4, or 3 and 4, in hours; and simulated,
+    replaced and never failed."""
     part = NonRepairable(
         surv.ExactEventTime.from_params([life / hours]),
         planned_cost=1.0,
@@ -69,9 +73,102 @@ def test_what_falls_on_a_window_s_end_is_in_the_next(
     if every is not None:
         policy = {"every": every / hours, "resets": resets}
     ends = np.array([3, 7]) * (life / hours)
-    got = part.counts_by_window(ends, **policy)
-    assert got.expected_failures == pytest.approx(failures, abs=1e-9)
-    assert got.expected_planned == pytest.approx(planned, abs=1e-9)
+    for route in ({}, SIMULATED):
+        got = part.counts_by_window(ends, **policy, **route)
+        assert got.expected_failures == pytest.approx(failures, abs=1e-9)
+        assert got.expected_planned == pytest.approx(planned, abs=1e-9)
+
+
+@pytest.mark.parametrize("hours", HOURS.values(), ids=HOURS)
+@pytest.mark.parametrize("resets", [True, False])
+@pytest.mark.parametrize("age, failures", [(30, [2, 2]), (99.9999, [3, 2])])
+def test_a_part_that_fails_as_it_is_due_fails_first(
+    age, failures, resets, hours
+):
+    """Parts that last 100 hours each, the one in now ``age`` old, replaced
+    100 hours old, or every 100 hours since that one was put in: up to 250
+    hours, and from there to 450."""
+    part = NonRepairable(surv.ExactEventTime.from_params([100.0 / hours]))
+    planned = [0, 0] if resets else failures
+    for route in ({}, SIMULATED):
+        got = part.counts_by_window(
+            np.array([250.0, 450.0]) / hours,
+            100.0 / hours,
+            resets=resets,
+            age=age / hours,
+            **route,
+        )
+        assert got.expected_failures == pytest.approx(failures, abs=1e-9)
+        assert got.expected_planned == pytest.approx(planned, abs=1e-9)
+
+
+def or_at(time: float, life) -> NonRepairable:
+    """A part that fails as ``life`` does, or at ``time`` if it gets there."""
+    diagram = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": surv.ExactEventTime.from_params([time]), "b": life},
+    )
+    return NonRepairable(diagram)
+
+
+@pytest.mark.parametrize("stages", [0.2, 0.5, 2.0])
+def test_lives_that_end_as_they_are_due_or_soon_after_they_begin(stages):
+    """Parts of a gamma life that fail at 100 hours if they get there,
+    replaced every 100 hours whatever fails. The lives that end between two
+    replacements are so many in a row, and as the second falls due the part
+    fails if none did, with its replacement: in the window that starts there.
+    (A part put in a moment after the first does not get to 100 hours by the
+    second, and many fail in such a moment.) Once up to 17% off, warned of as
+    0.5%."""
+    inside = in_a_row(stages, stages / 10.0)
+    at_its_end = np.array([1.0 - inside[0], inside[0]])
+    whole = np.append([0.0, inside[0] + inside[1]], inside[2:])
+    part = or_at(100.0, surv.Gamma.from_params([stages, stages / 1000.0]))
+    got = part.counts_by_window([200.0, 431.7], 100.0, resets=False)
+
+    def one_and_all(*some):
+        out = np.ones(1)
+        for each in some:
+            out = np.convolve(out, each)[: inside.size]
+        return out
+
+    first = one_and_all(whole, inside)
+    cut_short = in_a_row(stages, 0.0317 * stages)
+    second = one_and_all(at_its_end, whole, whole, cut_short)
+    for window, right in zip(got.windows, (first, second)):
+        assert close(table(window).sum(axis=1), right)
+        assert window.expected_planned == pytest.approx(
+            1.0 + (window.start > 0.0) * 2.0
+        )
+
+
+def test_a_part_of_some_age_keeps_its_first_moments():
+    """A part put in some seconds ago, of a life of which many end in them,
+    is known to have got through them."""
+    life = surv.Gamma.from_params([0.2, 0.0002])
+    got = or_at(100.0, life).counts_by_window(
+        [50.0], 100.0, resets=True, age=0.001
+    )
+    none = float(life.sf(50.001)) / float(life.sf(0.001))
+    chances = got.total.failure_probabilities
+    assert chances[0] == pytest.approx(none, rel=1e-9)
+    assert chances.sum() == pytest.approx(1.0, abs=1e-9)
+
+
+def test_a_part_put_in_a_moment_after_a_replacement_simulated():
+    """Half of the parts fail in some 1e-14 hours, and the others 100 hours
+    old; they are replaced every 100 hours whatever fails. Only one put in at
+    the replacement itself is 100 hours old at the next, and fails as it is
+    due: half the time. So up to 200 hours one of each part's kind before each
+    of the two that last, and half a one between them."""
+    dead_soon = surv.Exponential.from_params([1e14], lfp_p=0.5)
+    n = 4000
+    got = or_at(100.0, dead_soon).counts_by_window(
+        [200.0], 100.0, resets=False, method="simulate", mc_samples=n, seed=1
+    )
+    # (The failures before one that lasts have a variance of 2.)
+    error = math.sqrt((2.0 + 2.0 + 0.25) / n)
+    assert abs(got.expected_failures[0] - 2.5) < 5.0 * error
 
 
 def test_some_that_last_the_same_time_and_some_that_do_not():
