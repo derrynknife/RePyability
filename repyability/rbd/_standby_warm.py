@@ -135,7 +135,7 @@ repair down follow each time on average.
 
 import operator
 import weakref
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 
@@ -320,26 +320,25 @@ class _Waiting:
 
 
 def _measure(
-    k_step, survival: np.ndarray, mass=operator.matmul
+    k_step: Callable[[np.ndarray], np.ndarray],
+    size: int,
+    put_back: Callable[[np.ndarray], np.ndarray],
 ) -> Optional[np.ndarray]:
-    """The measure of the points visited between regenerations, to a
-    common factor (of mass 1): stepped with ``k_step`` (its mass
-    ``survival`` at each point, what is lost at a step put back at 0)
-    until what is left of its changes to come (the last, as the first
-    term of a geometric series at the slowest of the last ``_RATIOS``
-    steps' rates) is within ``STEP_ATOL``, or its changes have reached
-    their rounding (no smaller for ``STALLED`` steps, and within
-    ``ROUNDING``); None if it does not settle. ``mass`` is the product
-    that gives a measure's mass."""
-    measure = np.zeros(len(survival))
+    """The long-run measure of the ``size`` points that a pair visits, to a
+    common factor (of mass 1): stepped with ``k_step``, and what a step loses
+    ``put_back``, until what is left of its changes to come (the last, as
+    the first term of a geometric series at the slowest of the last
+    ``_RATIOS`` steps' rates) is within ``STEP_ATOL``, or its changes have
+    reached their rounding (no smaller for ``STALLED`` steps, and within
+    ``ROUNDING``); None if it does not settle."""
+    measure = np.zeros(size)
     measure[0] = 1.0
     change = least = np.inf
     stalled = 0
     ratios = [np.inf] * _RATIOS
     for _ in range(MAX_STEPS_TAKEN):
         before = measure
-        measure = k_step(before)
-        measure[0] += 1.0 - float(mass(measure, survival))
+        measure = put_back(k_step(before))
         last, change = change, float(np.abs(measure - before).sum())
         if change == 0.0:
             return measure
@@ -626,7 +625,14 @@ class _Grids:
                 waits += convolved(waiting_hat, slow_both_hat)
                 return np.concatenate([out, (1.0 - p) * waits])
 
-        measure = _measure(k_step, every, operator.matmul if p >= 1.0 else dot)
+        mass = operator.matmul if p >= 1.0 else dot
+
+        def regenerated(measure: np.ndarray) -> np.ndarray:
+            """What a step loses, put back at 0."""
+            measure[0] += 1.0 - float(mass(measure, every))
+            return measure
+
+        measure = _measure(k_step, len(every), regenerated)
         if measure is None:
             return None
         waiting, measure = measure[size:], measure[:size]

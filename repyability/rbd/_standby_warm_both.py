@@ -123,39 +123,6 @@ FINE_MOST = 2**22
 _KEPT: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _stationary(k_step, weights: np.ndarray) -> Optional[np.ndarray]:
-    """The long-run measure of the embedded chain, of mass 1 (``weights``
-    give a measure's mass): ``k_step`` taken, and the measure scaled
-    back, until what is left of its changes to come is within
-    ``_standby_warm.STEP_ATOL`` (see ``_standby_warm._measure``, whose
-    rule this is, for a chain put back at one point); None if it does
-    not settle."""
-    warm = _standby_warm
-    measure = np.zeros(len(weights))
-    measure[0] = 1.0
-    change = least = np.inf
-    stalled = 0
-    ratios = [np.inf] * warm._RATIOS
-    for _ in range(warm.MAX_STEPS_TAKEN):
-        before = measure
-        measure = k_step(before)
-        measure /= dot(measure, weights)
-        last, change = change, float(np.abs(measure - before).sum())
-        if change == 0.0:
-            return measure
-        ratios = ratios[1:] + [change / last]
-        slowest = max(ratios)
-        if slowest < 1.0 and change * slowest / (1.0 - slowest) <= (
-            warm.STEP_ATOL
-        ):
-            return measure
-        stalled = 0 if change < least else stalled + 1
-        least = min(least, change)
-        if stalled >= warm.STALLED and least <= warm.ROUNDING:
-            return measure
-    return None
-
-
 class _Stuck:
     """The ``quadrature`` over a repair's time ``s`` of what a spare that
     waits for it, stuck, makes of it: having used ``y`` of its life, and
@@ -446,7 +413,13 @@ class _Grids:
             slow = d * place
             within = slow <= steps
             read_slow = (within, *_standby_warm._cubic(slow[within], size))
-        measure = _stationary(lambda now: onward(now)[0], weights)
+        # The pair has no state that it starts again from: what a step loses
+        # is put back all over.
+        measure = _standby_warm._measure(
+            lambda now: onward(now)[0],
+            len(weights),
+            lambda measure: measure / dot(measure, weights),
+        )
         if measure is None:
             return None
         on, left = measure[:size], measure[size : size + m + 1]
