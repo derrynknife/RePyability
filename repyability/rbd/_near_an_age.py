@@ -106,7 +106,9 @@ def ages(
     from ._point_availability import repair_scale
 
     takes: Optional[float] = 0.0
-    if maintenance[0] is not None:
+    lasting = maintenance[0]
+    # (One that is said to take 0 takes no time either.)
+    if lasting is not None and np.any(lasting(np.zeros(1)) > 0.0):
         takes = repair_scale(*maintenance).fixed
     if takes is None:
         return None
