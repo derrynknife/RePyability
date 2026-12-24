@@ -462,7 +462,7 @@ def test_refusals(three_years):
         )
     with pytest.raises(TypeError, match="demand_rate"):
         Finds(trip(), consequence_cost=1.0)
-    with pytest.raises(ValueError, match="demand_rate must be a number"):
+    with pytest.raises(ValueError, match="demand_rate must be a finite number"):
         Finds(trip(), demand_rate=-1.0, consequence_cost=1.0)
     with pytest.raises(ValueError, match="demands_reveal"):
         Finds(trip(), demand_rate=1.0, consequence_cost=1.0, demands_reveal=1)

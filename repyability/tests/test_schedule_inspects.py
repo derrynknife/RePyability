@@ -558,13 +558,13 @@ def test_refusals(pump):
         Inspects(surv.Exponential.from_params([LAM]), pf_interval=PF)
     with pytest.raises(TypeError, match="pf_interval"):
         Inspects(bearing())
-    with pytest.raises(ValueError, match="pf_interval must be a number"):
+    with pytest.raises(ValueError, match="pf_interval must be a finite number"):
         Inspects(bearing(), pf_interval=0.0)
     with pytest.raises(ValueError, match="detection_probability"):
         Inspects(bearing(), pf_interval=PF, detection_probability=0.0)
     with pytest.raises(ValueError, match="detection_probability"):
         Inspects(bearing(), pf_interval=PF, detection_probability=1.5)
-    with pytest.raises(ValueError, match="found_cost must be a number"):
+    with pytest.raises(ValueError, match="found_cost must be a finite number"):
         Inspects(bearing(), pf_interval=PF, found_cost=-1.0)
     with pytest.raises(NotImplementedError, match="at most 2000"):
         _inspected(
