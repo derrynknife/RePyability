@@ -146,7 +146,7 @@ a detected failure has it voting to trip, which is conservative: each
 channel's chance of being dangerous is high by the factor `1 + λDD
 MTTR`, the PFDavg of a vote one or two failures from the function's
 (1oo1, 1oo2) by exactly `(1 + λDD MTTR)^(N - M + 1)` without common
-cause, here `1.00024` and `1.00048`.
+cause, here `1.000024` and `1.000048`.
 
 ### Votes in series
 
@@ -429,9 +429,9 @@ hour, `T1 = 8760 h`, `MTTR = MRT = 8 h`), without common cause and with
 | 2oo2 | 0 | 1.740e-02 | 1.760e-02 | +1.2% | 9.826e-06 | 3.930e-06 | 4.000e-06 | +1.8% |
 | 2oo3 | 0 | 3.019e-04 | 3.105e-04 | +2.8% | 2.564e-07 | 1.026e-07 | 1.056e-07 | +3.0% |
 | 1oo3 | 0 | 1.325e-06 | 1.372e-06 | +3.5% | 1.503e-09 | 6.012e-10 | 6.209e-10 | +3.3% |
-| 1oo2 | 10% | 9.591e-04 | 9.683e-04 | +1.0% | 4.221e-07 | 2.279e-07 | 2.295e-07 | +0.7% |
+| 1oo2 | 10% | 9.591e-04 | 9.683e-04 | +1.0% | 4.221e-07 | 2.278e-07 | 2.295e-07 | +0.7% |
 | 2oo2 | 10% | 1.654e-02 | 1.760e-02 | +6.4% | 9.490e-06 | 3.737e-06 | 4.000e-06 | +7.0% |
-| 2oo3 | 10% | 1.123e-03 | 1.147e-03 | +2.2% | 5.647e-07 | 2.830e-07 | 2.884e-07 | +1.9% |
+| 2oo3 | 10% | 1.123e-03 | 1.147e-03 | +2.2% | 5.646e-07 | 2.830e-07 | 2.884e-07 | +1.9% |
 | 1oo3 | 10% | 8.773e-04 | 8.799e-04 | +0.3% | 3.508e-07 | 2.003e-07 | 2.005e-07 | +0.1% |
 
 At these rates (`λDU T1 = 0.0175`) the formulas are a few percent high,
@@ -544,7 +544,7 @@ state, and T2 as 10 years for slide 21, which reproduces all five):
 | Output modules, 1oo2 | 6.68e-07 | 6.6846e-07 | 6.3313e-07 | 7.76e-07 | 7.7642e-07 | 7.4092e-07 |
 | Valve assemblies, 1oo2 | 1.05e-03 | 1.0488e-03 | 1.0261e-03 | 2.71e-03 | 2.7138e-03 | 2.5979e-03 |
 
-The exact values are 0.2% to 11% below the formulas. The processors' gap
+The exact values are 0.2% to 10% below the formulas. The processors' gap
 is the third way above: their detected failures' common cause is a fifth
 of the value, and the formula counts a whole MTTR where the vote is back
 at the first of two repairs. The slides give no PFH; the PFH formulas
@@ -567,12 +567,14 @@ the exact values it holds as far as the substitution does:
 - **Two other channels down at once** (the PFDavg of 1oo2, the PFH of
   1oo3), the formula takes the square of the average wait where the
   exact value averages the square of the wait, which is longer after a
-  missed failure: the formulas are high by `T_eff² / (3 E[w²])` however
-  small the rate, 10.1% for PTC = 90% and T2 = 5 T1.
+  missed failure. However small the rate, the formulas are
+  `T_eff² / (3 E[w²])` times the exact values, with `T_eff` the time that
+  takes the place of `T1` and `w` the wait: 10.1% high for PTC = 90% and
+  T2 = 5 T1.
 
 The spurious-trip rate's rare-event form (`N λS` for 1ooN, `2 λS² MTTR`
 for 2oo2, `6 λS² MTTR` for 2oo3, plus `βS λS` where two failures are
-needed) is within 0.01% of the exact rate here without common cause. With
+needed) is within 0.02% of the exact rate here without common cause. With
 it, a 1ooN vote's exact rate is lower, as a shared cause trips once where
 `N λS` counts it N times: 9.50e-06 against 1.00e-05 for 1oo2.
 
