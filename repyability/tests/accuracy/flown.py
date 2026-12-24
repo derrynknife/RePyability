@@ -456,6 +456,11 @@ class Followed:
     held: never failing (nor failing to start), and failed from the first
     phase that each can fail in.
 
+    A guaranteed block ages and does not fail, so at the end of the phase it
+    is one that has lasted to its age. Where its life is of several stages
+    that age must be known: it has not waited, ageing at another pace, nor
+    been repaired.
+
     A state is the phase and each block's ``(what it is doing, stages
     left)``: running (``"runs"``), waiting (``"idle"``, or ``"ready"`` once
     it has started in the phase and been stood down), under repair
@@ -496,7 +501,40 @@ class Followed:
         """The start of a phase, by the state before."""
         if state[0] == "failed":
             return [(1.0, state, {})]
-        return self.begins(phase, state[1:])
+        ahead = [(1.0, state[1:])]
+        for i, name in enumerate(self.names):
+            if self.legs[phase - 1].sets[name].state != "guaranteed":
+                continue
+            if self.stages[name] == 1:
+                continue
+            lasting = self.lasting(name, phase)
+            ahead = [
+                (chance * share, (*now[:i], (doing, left), *now[i + 1 :]))
+                for chance, now in ahead
+                for doing in [now[i][0]]
+                for share, left in (
+                    lasting if doing == "runs" else [(1.0, now[i][1])]
+                )
+            ]
+        return [
+            (chance * share, *after)
+            for chance, now in ahead
+            for share, *after in self.begins(phase, now)
+        ]
+
+    def lasting(self, name, phase):
+        """The chance of each number of stages left to a block that has
+        lasted to the start of a phase."""
+        aged = 0.0
+        for leg in self.legs[:phase]:
+            how = leg.sets[name]
+            if how.state == "standby" and how.idle != 1 or self.repairs:
+                raise ValueError(f"The age of {name!r} is not known.")
+            aged += how.rate * leg.steps * self.step
+        done = np.arange(self.stages[name])
+        chances = np.array([aged**k / math.factorial(k) for k in done])
+        chances /= chances.sum()
+        return [(float(c), len(done) - int(k)) for k, c in zip(done, chances)]
 
     def begins(self, phase, blocks):
         """Each live block as the phase sets it, the ones it needs called

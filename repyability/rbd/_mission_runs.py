@@ -504,7 +504,8 @@ def play_from(
             mission, j, state, (start, stop), switches or {}, held
         )
         now = PhasePlay(j, phase.rbd, start, stop, times, order)
-        fail = _take_over(now, np.flatnonzero(phase_of == count), repairs)
+        going = np.flatnonzero(phase_of == count)
+        fail = _take_over(now, going, size, repairs)
         failed = ~np.isposinf(fail)
         phase_of[failed] = j
         time_of[failed] = fail[failed]
@@ -558,10 +559,12 @@ def _after_standby(
 def _take_over(
     now: PhasePlay,
     going: np.ndarray,
+    size: int,
     repairs: Optional["_mission_repairs.Repairs"] = None,
 ) -> np.ndarray:
-    """Play the missions ``going`` through a phase, all at once, and say
-    when each fails in it (``inf`` if it gets through).
+    """Play the missions ``going`` of the ``size`` there are through a phase,
+    all at once, and say when each fails in it (``inf`` if it gets
+    through).
 
     The structure works at ``t`` when its lifetime, from each block's
     failure (``-inf`` idle), is past ``t``, and nothing changes until it
@@ -569,7 +572,6 @@ def _take_over(
     first of these. When it stops working, at the phase's start or at a
     failure, the idle blocks are called on (``_call_on``); if it cannot be
     made to work, the mission fails then."""
-    size = len(next(iter(now.times.values())))
     fail = np.full(size, np.inf)
     t = np.full(size, now.start)
     while going.size:

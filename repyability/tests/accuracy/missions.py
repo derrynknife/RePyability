@@ -983,9 +983,13 @@ def with_spares(rng, most=1):
             states = ["working", "standby", "guaranteed", "not_needed"]
             state = str(rng.choice(states, p=(0.4, 0.35, 0.1, 0.15)))
             if state == "guaranteed" and stages[name] > 1:
-                # It ages all the same, which its stages cannot tell of one
-                # that is known not to fail.
-                state = "working"
+                # (A chain of stages has to know the age it is guaranteed at.)
+                if any(
+                    leg.sets[name].idle != 1
+                    and leg.sets[name].state == "standby"
+                    for leg in legs
+                ):
+                    state = "working"
             rate, more = rates[name], {}
             if most == 1 and rng.random() < 0.2:
                 rate *= 10 ** rng.uniform(-1, 1)

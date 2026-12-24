@@ -35,6 +35,7 @@ from repyability.rbd._hidden_life import check as check_life
 from repyability.rbd._hidden_tests import TestedUnit
 from repyability.rbd._hidden_tests import check as check_tested
 from repyability.rbd._hidden_tests import shares
+from repyability.rbd._measures import life_edges
 from repyability.rbd._model_utils import (
     failure_time_scale,
     is_fixed_probability,
@@ -1157,14 +1158,18 @@ def _tested_failed(
     life that is not exponential."""
     interval = rbd._inspection[node].interval
     since = _tested_phase(rbd, node, middle)[:, None] + apart
-    # A cell that starts or ends within a rounding of a test does so at it:
-    # a unit may fail as it is put in at a rate with no bound, so that enough
-    # do within a rounding to show.
-    near = 0.5 * _long_run.APART * middle
-    since[:, 0] = np.where(since[:, 0] < near, 0.0, since[:, 0])
-    since[:, -1] = np.where(
-        since[:, -1] > interval - near, interval, since[:, -1]
-    )
+    # A cell that starts or ends within a rounding of a test, or of when a
+    # unit renewed at one starts to fail, does so at it: units may fail from
+    # then at a rate with no bound, so that enough do within a rounding to
+    # show.
+    rounded = 4.0 * np.finfo(float).eps * interval
+    near = np.maximum(0.5 * _long_run.APART * middle, rounded)
+    starts = life_edges(rbd.components[node].reliability)
+    within = np.mod([] if starts is None else starts, interval)
+    for end in 0, -1:
+        for at in 0.0, interval, *within:
+            close = np.abs(since[:, end] - at) < near
+            since[:, end] = np.where(close, at, since[:, end])
     unit = _tested_unit(rbd, node)
     if unit is not None:
         return unit.long_run.failed(_unit_phase(rbd, node, middle), since)

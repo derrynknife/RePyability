@@ -20,7 +20,7 @@ kept. With ``v_j[e]`` the chance that its ``n``-th renewal is at ``e`` with
 ``j`` of the ``n`` planned, the window ends there, with ``n - j`` failures
 and ``j`` planned renewals, with chance ``sum of v_j[e] (1 - sum of links[e,
 e'])``, ``e'`` the events of the window; and the rest, ``v_j links``, is the
-``(n + 1)``-th renewal. It stops when the chance of more is below ``_TAIL``.
+``(n + 1)``-th renewal. It stops when the chance of more is below ``LEAST``.
 The whole span is a window of every event. A window's own first renewal
 carries all that came before it, so its counts are worked out through every
 earlier window, not from a part started afresh.
@@ -50,11 +50,14 @@ from repyability.maintenance._two_grids import (
     extrapolated,
     refined,
 )
-from repyability.maintenance._window_cost import _TAIL, _Counted, windows
+from repyability.maintenance._window_cost import _Counted, windows
 
 #: The most multiplications the counts may take on the last grid, some
 #: half a minute's.
 MOST_WORK = 1.0e11
+#: The numbers of renewals stop when the chance of more is below this: a part
+#: that hardly ever fails is expected to fail so seldom, to its own digits.
+LEAST = 1e-20
 
 
 class Chain:
@@ -86,7 +89,7 @@ class Chain:
         rows = [(0, 0, np.array([1.0 - at.sum()]))]
         n, first, v = 1, 0, np.stack([at * failed, at * ~failed])
         while True:
-            likely = np.flatnonzero(v.sum(axis=1) >= _TAIL)
+            likely = np.flatnonzero(v.sum(axis=1) >= LEAST)
             if likely.size == 0:
                 break
             v = v[likely[0] : likely[-1] + 1]

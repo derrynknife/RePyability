@@ -825,6 +825,18 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "Components that run on without what they need",
             "dependents that run on",
         ),
+        (
+            "Components that wear faster while others are down",
+            "failures that load others",
+        ),
+        (
+            "Those, limited repair crews",
+            "failures that load others, one repair crew",
+        ),
+        (
+            "Those, not exponential",
+            "failures that load others, Weibull",
+        ),
         ("A Markov component (states and rates)", "Markov component"),
         (
             "A Markov component with a capacity in each state",

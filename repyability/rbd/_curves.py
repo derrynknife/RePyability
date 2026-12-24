@@ -94,6 +94,7 @@ from repyability.rbd._point_availability import (
     BlockCurve,
     ExponentialCurve,
     First,
+    FixedCycleCurve,
     InspectionCurve,
     MinimalRepairCurve,
     MixedCurve,
@@ -1632,7 +1633,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
 
     _long_run._require_standby_over_time(rbd, node)
     component = rbd.components[node]
-    life, repair = component.reliability, component.time_to_replace
+    life = component.reliability
+    repair = _long_run._group_repair(rbd, node)
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
     if rbd._standby[node].dormancy_factor != 0.0:
@@ -1697,26 +1699,38 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
 
 
 def _warm_pair_curve(rbd, node, horizon: float):
-    """A warm standby pair, one repair at a time, over ``[0, horizon]`` from
-    new (see ``_standby_warm_window``)."""
+    """A warm standby pair over ``[0, horizon]`` from new, one repair at a
+    time (see ``_standby_warm_window``) or both units repaired at once (see
+    ``_standby_warm_both_window``)."""
+    from repyability.rbd import _standby_warm_both_window as _both
     from repyability.rbd import _standby_warm_window as _window
 
     component = rbd.components[node]
-    life, repair = component.reliability, component.time_to_replace
+    life = component.reliability
+    repair = _long_run._group_repair(rbd, node)
     dormancy = rbd._standby[node].dormancy_factor
     scale = _up_scale(life, None)
     # The same for horizons near each other.
     reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
-    other = _new_unit_curve(
-        _window.Slower(life, dormancy),
-        repair,
-        reach,
-        first=First(
-            down_sf=lambda x: _sf_values(repair.sf, x),
-            down_splits=point_knots(repair),
-        ),
+    failed = First(
+        down_sf=lambda x: _sf_values(repair.sf, x),
+        down_splits=point_knots(repair),
     )
-    pair = _window.WarmPair(life, repair, dormancy, other)
+
+    def alone(lives, first=None):
+        return _new_unit_curve(lives, repair, reach, first=first)
+
+    slower = _window.Slower(life, dormancy)
+    pair: _window.WarmPair
+    if _long_run._standby_crews(rbd) == 1:
+        pair = _window.WarmPair(life, repair, dormancy, alone(slower, failed))
+    else:
+        others = [
+            alone(lives, first)
+            for lives in (slower, life)
+            for first in (failed, None)
+        ]
+        pair = _both.WarmBothPair(life, repair, dormancy, others)
     return pair.curve(reach)
 
 
@@ -2403,6 +2417,10 @@ def _unit_curve(
                 switch=switch,
             )
             return BackCurve(new, back, planned=start.maintenance)
+    if not (stages or unscheduled or first or switch):
+        fixed = _fixed_cycle_curve(life, repair, age, horizon, start)
+        if fixed is not None:
+            return fixed
     # Whether every unit put into service has the component's own life.
     alike = (
         first is None
@@ -2481,6 +2499,25 @@ def _unit_curve(
     if alike:
         curve.constant = _constant_rate(life)
     return curve
+
+
+def _fixed_cycle_curve(
+    life, repair, age: Optional[float], horizon: float, start
+) -> Optional[FixedCycleCurve]:
+    """The curve of a unit whose life and repair always last the same, its
+    replacement ``age`` (if any) one it never lives past; up at 0, new or at
+    an age. None for any other."""
+    lasts = _fixed_length(life)
+    instant = _repair_rate(repair) == np.inf
+    takes = 0.0 if instant else _fixed_length(repair)
+    if lasts is None or takes is None or (age is not None and age < lasts):
+        return None
+    if start is not None and (
+        not start.alive or start.own_life or start.due_in is not None
+    ):
+        return None
+    used = 0.0 if start is None else float(start.age)
+    return FixedCycleCurve(lasts, takes, lasts - used, horizon)
 
 
 def _followed_curve(

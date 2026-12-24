@@ -479,10 +479,12 @@ def sensitivity(said, asked, system, named, t) -> Answer:
     ``named``: for a change in proportion, so the same in any unit."""
     sizes = sizes_of(system, named)
     given = rows(named, by_name(asked.parameter_sensitivity), t)
+    right, fails = sizes * slopes_of(system, named, t), system.fails(t)
     return Answer(
         said + "parameter_sensitivity",
         lambda: sizes * given(),
-        sizes * slopes_of(system, named, t),
+        right,
+        size=slopes_beside(right, np.minimum(fails, 1 - fails)),
     )
 
 

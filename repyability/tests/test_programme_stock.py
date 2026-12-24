@@ -196,6 +196,14 @@ def search(share, prices, target, most=8):
 
     class Search(_programme_stock.Search):
         def play(self, stock):
+            # (Each stock once, and the same again after, as the programme's
+            # own is: the search tells by it that it starts from none.)
+            key = frozenset(stock.items())
+            if key not in self._played:
+                self._played[key] = self.made(stock)
+            return self._played[key]
+
+        def made(self, stock):
             asked.append(dict(stock))
             # No programme uses more than ``most``, half of them planned.
             full = {p: min(stock.get(p, most), most) for p in parts}

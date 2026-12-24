@@ -1132,7 +1132,7 @@ class _Table:
     def __init__(self, states):
         probabilities = np.asarray(states.probabilities, dtype=float)
         down = np.asarray(states.down, dtype=bool)
-        kept = np.flatnonzero(np.any(probabilities > 0.0, axis=0))
+        self.kept = kept = np.flatnonzero(np.any(probabilities > 0.0, axis=0))
         self.members = tuple(states.members)
         self.fails = down[kept].astype(float)
         self.works = 1.0 - self.fails
@@ -1309,6 +1309,32 @@ class Tabled(Evaluation):
             np.array(np.broadcast_to(up, frame)),
             np.array(np.broadcast_to(fails, frame)),
         )
+
+    def failures(self, g: int, failing: np.ndarray) -> np.ndarray:
+        """The rate of the system's failures at each point (rows) by each
+        member of group ``g`` (columns), which fails on its own at the rate
+        ``failing`` has for it (a column) in each combination of the group's
+        states (a row): that rate by the rise in the system's probability of
+        failing as the member goes down there."""
+        table = self.tables[g]
+        rates = np.asarray(failing, dtype=float)[table.kept]
+        out = np.zeros((self.shape, len(table.members)))
+        step = max(1, CHUNK // max(self.shape, 1))
+        for start in range(0, len(rates), step):
+            some = slice(start, start + step)
+            down, chance = (
+                table.fails[some] > 0.0,
+                table.probabilities[:, some],
+            )
+            fails = self.combinations(g, down)[1]
+            for k, rate in enumerate(rates[some].T):
+                at = np.flatnonzero(rate)
+                if at.size:
+                    hit = down[at]
+                    hit[:, k] = True
+                    rise = self.combinations(g, hit)[1] - fails[:, at]
+                    out[:, k] += (chance[:, at] * rise) @ rate[at]
+        return out
 
     def outcomes_of_tables(self) -> List[List[Outcome]]:
         """Each group's combinations as outcomes (see

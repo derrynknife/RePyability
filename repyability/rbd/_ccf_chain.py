@@ -1472,6 +1472,10 @@ class OverTime:
         #: of the members up or down of each of its states (#199).
         self.moves: List[Move] = []
         self.combination = np.arange(len(combinations))
+        #: The rate at which each member (columns) fails in each
+        #: combination, where the others' states set it (see
+        #: ``_tied_chain``) and no causes strike.
+        self.failing: Optional[np.ndarray] = None
 
     @classmethod
     def revealed(
@@ -1912,7 +1916,9 @@ class GroupsSystem:
     (``causes``, by group, see ``causes``) and fails the members it names
     that are up: the system's failures by the groups' members are each
     cause's rate times the rise in its unavailability that the cause makes
-    then."""
+    then. Components that dependencies tie together fail each at the rate
+    it has in each combination (``OverTime.failing``), by the rise it makes
+    there."""
 
     def __init__(self, rbd, groups, causes, working, broken, method: str):
         self.rbd = rbd
@@ -1925,13 +1931,13 @@ class GroupsSystem:
         #: under (see ``caused``).
         self.cause_keys = list(
             dict.fromkeys(
-                (
-                    group.members[struck[0]]
-                    if len(struck) == 1
-                    else tuple(group.members)
-                )
+                key
                 for group, by in zip(self.groups, self.causes)
-                for struck, _ in by
+                for key in (
+                    [self._key(group, struck) for struck, _ in by]
+                    if group.failing is None
+                    else group.members
+                )
             )
         )
         #: For the pieces of the integrals: the groups' knots and settling.
@@ -2091,19 +2097,25 @@ class GroupsSystem:
         evaluation = self._evaluation(values, x)
         return evaluation.combinations(number, self.groups[number].down)[1]
 
+    @staticmethod
+    def _key(group, struck: Sequence[int]):
+        """What a cause that strikes the members at ``struck`` is counted
+        under."""
+        members = tuple(group.members)
+        return members[struck[0]] if len(struck) == 1 else members
+
     def _causes(self, evaluation, down) -> dict:
         """The rate of the system's failures by each cause (see
         ``caused``), not clipped at 0."""
         out: dict = {}
-        for group, causes in zip(self.groups, self.causes):
-            for struck, cause in causes:
+        for number, group in enumerate(self.groups):
+            if group.failing is not None:
+                rates = evaluation.failures(number, group.failing)
+                out.update(zip(group.members, rates.T))
+            for struck, cause in self.causes[number]:
                 hit = {group.members[position]: False for position in struck}
                 rise = evaluation.system(hold=hit)[1] - down
-                key = (
-                    group.members[struck[0]]
-                    if len(struck) == 1
-                    else tuple(group.members)
-                )
+                key = self._key(group, struck)
                 out[key] = out.get(key, 0.0) + cause * rise
         return out
 

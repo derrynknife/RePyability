@@ -92,7 +92,8 @@ class Lag:
     one, the function at the middle."""
 
     def __init__(self, low: np.ndarray, high: np.ndarray, h: float):
-        self.h, self.width = h, high - low
+        self.h, self.low, self.high = h, low, high
+        self.width = high - low
         wide = self.width >= h
         self.wide, self.short = np.flatnonzero(wide), np.flatnonzero(~wide)
         self.middle = self._place(0.5 * (low + high)[self.short])
@@ -157,6 +158,12 @@ def follow(
     """The expected starts of each kind (a row) by each point of a grid of
     steps ``lag.h`` from 0 (see the module's notes): until ``done(starts,
     i)``, if given, says at the point ``i`` that no more are to come."""
+    ending = np.flatnonzero(lag.low < lag.h * (first.shape[1] - 1))
+    if done is None and len(ending) < len(onto):
+        # Those that last longer than the grid lead to nothing on it.
+        within = Lag(lag.low[ending], lag.high[ending], lag.h)
+        among = follow(first[ending], onto[np.ix_(ending, ending)], within)
+        return first + onto[:, ending] @ within.over(among)
     solve = np.linalg.inv(np.eye(len(onto)) - onto * lag.now)
     first, onto = solve @ first, solve @ onto
     starts, integral = np.zeros((2, *first.shape))

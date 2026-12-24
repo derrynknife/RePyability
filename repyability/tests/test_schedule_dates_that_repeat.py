@@ -154,6 +154,44 @@ def test_first_mondays_for_ever():
     assert got == pytest.approx(right, abs=precision)
 
 
+@pytest.mark.parametrize(
+    "weekday, nth, every, discount",
+    [("Tue", 5, 12, 0.03), ("Sat", -5, 24, 0.04)],
+)
+def test_dates_years_apart_for_ever(weekday, nth, every, discount):
+    # A January's fifth Tuesday is 5, 6 or 11 years after the last, and not
+    # as it was 28 years before once 2100 has had no 29 February.
+    rule = Recurrence.monthly(
+        weekday=weekday, nth=nth, every=every, anchor=START
+    )
+    number = "Mon Tue Wed Thu Fri Sat Sun".split().index(weekday)
+    dates = [
+        date(year, 1, day)
+        for year in range(2027, 2700, every // 12)
+        for day in (range(29, 32) if nth == 5 else range(1, 4))
+        if date(year, 1, day).weekday() == number
+    ]
+    value = task_value(
+        Task("trip test", every=rule, cost=5.0),
+        Finds(
+            NonRepairable(E([10.0])),
+            demand_rate=0.03,
+            consequence_cost=0.2,
+            repair_cost=4.7,
+        ),
+        _calendar("2030-02-23"),
+        unit="years",
+        discount=discount,
+        for_ever=True,
+    )
+    days = [START.toordinal(), *(day.toordinal() for day in dates)]
+    rho = math.log1p(discount)
+    right = _hidden(10.0, 0.03, 4.9, 4.7, 5.0, np.diff(days) / 365.25, rho)
+    got, precision = _ends(value)
+    assert precision < 1e-3 * right
+    assert got == pytest.approx(right, abs=precision)
+
+
 def test_a_test_that_misses_failures_for_ever():
     # Every 100 days a test that sees 8 failures in 10; a demand shows any.
     # Up a time s after a test with chance W(s) = d/a + (W0 - d/a)
