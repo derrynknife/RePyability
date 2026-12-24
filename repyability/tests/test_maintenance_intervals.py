@@ -601,6 +601,48 @@ def test_a_cost_cap_on_the_tests():
             assert design.mean_availability() <= plan.availability + 1e-15
 
 
+@pytest.mark.parametrize(
+    "guaranteed, downtime, price",
+    [
+        (500.0, 50.0, 10.0),
+        (500.0, 1.0, 10.0),
+        (2493.0, 119.0, 1.6),
+        # (A search that strays to tests too often for so long a life to be
+        # followed through them has no need to.)
+        (2711.4, 0.128, 25.938),
+    ],
+)
+def test_the_best_of_many_dips_is_found(guaranteed, downtime, price):
+    # A unit is sure to work for its first hours, and then fails at a steady
+    # rate, so its failure waits for more or less of an interval by how many
+    # intervals fill those hours, and the cost dips once for each number.
+    # Replaced at the test that finds it, a unit has a test at each multiple
+    # of the interval up to that one.
+    mean = 1000.0
+
+    def rate(interval):
+        sure = np.floor(guaranteed / interval) + 1.0  # up to then
+        late = np.exp((guaranteed - sure * interval) / mean)
+        tests = sure + late / -np.expm1(-interval / mean)
+        cycle = tests * interval
+        off = cycle - guaranteed - mean
+        return (price * tests + 1000.0 + downtime * off) / cycle
+
+    life = surv.Exponential.from_params([1.0 / mean], gamma=guaranteed)
+    spec = {
+        "reliability": life,
+        "repairability": "instant",
+        "inspection": {"interval": 100.0, "cost": price},
+        "repair_cost": 1000.0,
+        "downtime_cost": downtime,
+    }
+    rbd = RepairableRBD([("s", "v"), ("v", "t")], {"v": spec})
+    plan = rbd.optimal_inspection_intervals()
+    # (Never tested, it is failed for good.)
+    least = min(rate(np.geomspace(5.0, 20000.0, 200_001)).min(), downtime)
+    np.testing.assert_allclose(plan.cost_rate, least, rtol=1e-6)
+
+
 def test_what_the_inspection_choice_refuses():
     with pytest.raises(ValueError, match="More than one component"):
         two_valves().optimal_inspection_intervals()
