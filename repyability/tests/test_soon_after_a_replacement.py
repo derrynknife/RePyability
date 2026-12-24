@@ -521,3 +521,48 @@ def test_a_value_is_the_same_whatever_is_asked_for_after_it(tenths, ages):
     assert last == pytest.approx(
         rbd.point_unavailability([t, 1.3 * t])[0], rel=1e-9
     )
+
+
+@pytest.mark.parametrize(
+    "repair, down_for, t",
+    [
+        (surv.Exponential.from_params([0.05]), 10.0, [1e-6, 1e-5, 1e-4, 1e-3]),
+        (surv.Gamma.from_params([3.0, 0.15]), 10.0, [1e-6, 1e-5, 1e-4, 1e-3]),
+        (surv.LogNormal.from_params([2.7, 0.8]), 0.0, [0.1, 0.2, 0.3]),
+    ],
+)
+def test_the_first_failures_of_a_unit_down_at_0(repair, down_for, t):
+    """Replaced at an age: it is back at some time ``u`` of its repair, and
+    has failed by ``t`` with its life's chance of failing in ``t - u``. Those
+    back within a ten-millionth of its age were taken as one, and there were
+    no failures at 1e-5 h, and 13% too many at 1e-4 h; after a repair that has
+    just begun, 3.6% too few at 0.1 h."""
+    life = W([500.0, 0.5])
+    rbd = alone(
+        {
+            "reliability": life,
+            "repairability": repair,
+            "preventive": {"interval": 500.0},
+        }
+    )
+    state = {"c": NodeState(alive=False, down_for=down_for)}
+    left = float(np.ravel(repair.sf(np.array([down_for])))[0])
+    # (On pieces that halve towards both ends, each by Gauss's rule.)
+    x, weight = np.polynomial.legendre.leggauss(16)
+    near = 0.5 ** np.arange(60, 0, -1.0)
+    ends = np.concatenate([[0.0], near, 1.0 - near[-2:20:-1], [1.0]])
+    half = 0.5 * np.diff(ends)
+    u = (ends[:-1] + half + np.multiply.outer(x, half)).ravel()
+    weight = np.multiply.outer(weight, half).ravel()
+    right = [
+        end
+        * np.sum(
+            weight
+            * repair.df(down_for + end * u)
+            * life.ff(end * (1.0 - u))
+            / left
+        )
+        for end in t
+    ]
+    ours = rbd.expected_events([*t, 5000.0], state=state).node_failures["c"]
+    assert ours[:-1] == pytest.approx(right, rel=5e-4, abs=0.0)
