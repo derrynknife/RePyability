@@ -24,7 +24,7 @@ from repyability import (
     NodeState,
     RepairableRBD,
 )
-from repyability.rbd import _first_failure, routes
+from repyability.rbd import _curves, _first_failure, routes
 from repyability.rbd._phase_type import NotSettled
 from repyability.tests.catalogue import repairable_kinds
 
@@ -419,3 +419,22 @@ def test_a_standby_pair_s_mean_bound_where_some_units_never_fail():
     with pytest.raises(NotImplementedError, match="levelled off at 0.017"):
         pair.mean_time_to_first_failure_bound()
     assert pair.first_failure_bounds(1e5).lower > 0.98
+
+
+def test_the_mean_s_bound_works_each_curve_out_once(monkeypatch):
+    # The time at which the bound reaches 0 and the area under it are both
+    # read from the curves to the last time that it was looked for at.
+    built, node_curve = [], _curves._node_curve
+
+    def counted(rbd, node, component, horizon, *args):
+        built.append((node, horizon))
+        return node_curve(rbd, node, component, horizon, *args)
+
+    monkeypatch.setattr(_curves, "_node_curve", counted)
+    a, b = (unit(W([m, 1.7]), W([5.0, 1.5])) for m in (1000.0, 1300.0))
+    rbd = RepairableRBD(PAIR, {"a": a, "b": b})
+    mean = rbd.mean_time_to_first_failure_bound()
+    assert len(built) == len(set(built)) < 40
+    times = np.linspace(0.0, 2.0 * mean, 4001)
+    left = np.maximum(rbd.first_failure_bounds(times).lower, 0.0)
+    assert mean == pytest.approx(trapezoid(left, times), rel=1e-3)
