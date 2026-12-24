@@ -175,6 +175,10 @@ _GROUPS_OVER_TIME = (
 #: availability (see ``_point_availability``): the error falls as the
 #: square of the step, to about 4e-8 here in a mission average.
 _POINT_STEPS = 1000
+#: And of one put in between two replacements on dates: a value many dates on
+#: moves with how often they are by many times what this curve does, and so
+#: does its error.
+_BETWEEN_DATES_STEPS = 4000
 #: And over the ages at which it may fail, of one replaced at an age soon after
 #: a guaranteed life: but no more than so many times as fine, as one that may
 #: fail for so short a time has hardly ever failed more than once.
@@ -2680,9 +2684,10 @@ def _followed_curve(
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
     kept_at: Optional[float] = None,
+    steps: int = _POINT_STEPS,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
-    ``repair`` over ``[0, horizon]``: on a grid of ``_POINT_STEPS`` steps over
+    ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps over
     ``scale``, its typical up time (and ``_FAILING_STEPS`` over the ages it
     may fail at before it is replaced), until it has settled at
     ``long_run``, its long-run probability of being down (None: to the
@@ -2706,7 +2711,7 @@ def _followed_curve(
         horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
-        step = min(step, scale / _POINT_STEPS)
+        step = min(step, scale / steps)
     if not np.isfinite(step):
         step = 1.0
     if age is not None:
@@ -2865,6 +2870,7 @@ def _new_unit_curve(
         counts=True,
         first=first,
         switch=switched,
+        steps=_BETWEEN_DATES_STEPS,
     )
     if curve.failed_curve is not None:
         curve.failed_curve.long_run_down = long_run
