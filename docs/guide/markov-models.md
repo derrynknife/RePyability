@@ -221,11 +221,9 @@ is no one mean time between failures, up or down, and those are refused.
 The long run and the mean times come from eliminating the states one at a
 time, and the values over time from the matrix exponential, by doubling the
 time. Neither subtracts one number from another near it, so a probability of
-1e-15 is as good as one of a half, however far apart the rates: on random
-models of up to five states with rates up to 1e5 apart, every value was
-within 1e-9 of itself of the same worked out in 150 digits. (A derivative is
-a difference by nature: its error is that small beside the parts it is made
-of.)
+1e-15 is as good as one of a half, however far apart the rates
+([Accuracy](../accuracy.md) says how good). A derivative is a difference by
+nature: its error is that small beside the parts it is made of.
 
 `to_dict`, `to_json` and `from_json` save a model, and `analysis_routes()`
 says how each analysis is worked out and why any is refused.

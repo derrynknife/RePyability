@@ -56,7 +56,7 @@ from typing import List, Mapping, Optional
 
 import numpy as np
 
-from repyability.rbd._model_utils import reached
+from repyability.rbd._model_utils import from_age, reached
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
@@ -102,22 +102,14 @@ def _survival(part, age: float):
     """``S(u)``, the chance that a unit ``age`` old and working is still
     working ``u`` later, ``R(age + u) / R(age)``, as a function of arrays
     of times; a new one's is ``R(u)``, as it may be dead on arrival."""
-    from repyability.non_repairable import _from
+    from repyability.non_repairable import _life_of
 
-    sf = part.reliability_function
-    if not reached(sf(age)):
+    if not reached(part.reliability_function(age)):
         raise ValueError(
             f"The life gives no chance of a unit working at age {age:g}."
         )
-    surviving, _ = _from(part, age)
-
-    def lasting(u):
-        u = np.asarray(u, dtype=float)
-        return np.asarray(sf(age + u), dtype=float).reshape(u.shape) / (
-            surviving
-        )
-
-    return lasting
+    life = _life_of(part)
+    return lambda u: from_age(life, age, age + u, new=age == 0.0)[0]
 
 
 def _discounted_length(part, age: float, until: float, rate: float) -> float:

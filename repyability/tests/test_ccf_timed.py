@@ -444,7 +444,7 @@ def test_the_ends_of_tests_and_repairs_are_jumps_over_time():
     # Tests at 0, 5, 10, ..., their ends 1 later and the repairs' 3 later.
     for end in (1.0, 3.0, 6.0, 8.0, 11.0, 13.0):
         assert end in rate.jump_times
-    before = rbd.point_availability(np.nextafter(rate.jump_times, -np.inf))
+    before = rbd.point_availability(rate.jump_times * (1.0 - 1e-11))
     after = rbd.point_availability(rate.jump_times)
     np.testing.assert_allclose(rate.jumps, after - before, atol=1e-9)
     end = 12.0
@@ -454,7 +454,7 @@ def test_the_ends_of_tests_and_repairs_are_jumps_over_time():
     for lo, hi in zip(edges[:-1], edges[1:]):
         x = np.linspace(lo, hi, 801)
         if hi < end:
-            x[-1] = np.nextafter(hi, -np.inf)
+            x[-1] = hi * (1.0 - 1e-11)
         values = rbd.availability_rate(x).rate
         integral += np.sum(0.5 * (values[1:] + values[:-1]) * np.diff(x))
     jumps = rate.jumps[rate.jump_times < end].sum()
@@ -534,7 +534,7 @@ def trapezoid_between_tests(rbd, stop: float, points: int) -> float:
                 ]
             )
         )
-        x[-1] = np.nextafter(hi, -np.inf)
+        x[-1] = hi * (1.0 - 1e-11)
         total += np.trapezoid(rbd.point_unavailability(x), x)
     return total
 

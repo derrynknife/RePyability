@@ -970,20 +970,19 @@ find failures (#159).
 
 ## How it is computed
 
-A component is replaced at each failure and each preventive replacement,
-then repaired or maintained, and starts again as new: its replacements are
-a renewal process. Its `n`-th replacement comes after `n − 1` whole cycles
-(an up time, the smaller of its life and its replacement age, then a repair
-or maintenance time) and one more up time, so the probability of `n` or more
-by the horizon is that of their sum falling within it. Where its repairs
-and replacements take no time, they are the replacements of a [single
-part](maintenance.md) in a window, and `spares_demand` counts them as that
-does, each probability to about 0.01% of itself (in closed form at a
-constant failure rate). Otherwise it works them out on a grid, refined until
-the probabilities agree to about `1e-6`. The atoms (a replacement age, work
-in no time) are kept exact, and the count is over `[0, horizon)`, as the simulation counts: a replacement at
-the horizon itself falls after it, so that horizons one after another add
-up.
+A component is replaced at each failure and each preventive replacement, then
+repaired or maintained, and starts again as new: its replacements are a renewal
+process. Its `n`-th replacement comes after `n − 1` whole cycles (an up time,
+the smaller of its life and its replacement age, then a repair or maintenance
+time) and one more up time, so the probability of `n` or more by the horizon is
+that of their sum falling within it. Where its repairs and replacements take no
+time, they are the replacements of a [single part](maintenance.md) in a window,
+and `spares_demand` counts them as that does (in closed form at a constant
+failure rate). Otherwise it works them out on a grid, refined until the
+probabilities agree (see [Accuracy](../accuracy.md)). The atoms (a replacement
+age, work in no time) are kept exact, and the count is over `[0, horizon)`, as
+the simulation counts: a replacement at the horizon itself falls after it, so
+that horizons one after another add up.
 
 `spares_stock` counts the same way in a lead time in the long run. From a
 random time, the first replacement ends what is left of an up time, or
@@ -1010,23 +1009,21 @@ replacement the count is that after one, as the times between replacements
 are stationary from one: after a failure, at the renewal density, or after
 a block replacement.
 
-With repairs or block replacements that take time, an interval need not
-start with a new unit, and the count is taken from a typical replacement in
-the long run (its Palm distribution): a failure at each point of the
-interval, weighted by the long-run failures there, or a block replacement,
-weighted by its chance an interval, the weights coming from intervals
-followed one after another until they settle. Each is followed block
-interval by block interval, all of them at once on one grid, which gives
-the chance that the `s`-th replacement after it falls within the lead time,
-`G_s(τ)`: the count before a replacement. From a random time, the chance of
-`s` or more is the long-run rate `λ` times the integral of `G_{s−1} − G_s`
-over the lead time (Campbell's formula). Only the life is rounded: the
-repairs and block replacements, often far shorter than an interval, are
-shared between the grid points either side of each value, keeping their
-mean. The grids are refined by halving the step and extrapolated, their
-error falling as its square, until two extrapolations agree to `1e-5`,
-which leaves about `1e-6`. The `calendar` pumps' stock takes about
-3 seconds.
+With repairs or block replacements that take time, an interval need not start
+with a new unit, and the count is taken from a typical replacement in the long
+run (its Palm distribution): a failure at each point of the interval, weighted
+by the long-run failures there, or a block replacement, weighted by its chance
+an interval, the weights coming from intervals followed one after another until
+they settle. Each is followed block interval by block interval, all of them at
+once on one grid, which gives the chance that the `s`-th replacement after it
+falls within the lead time, `G_s(τ)`: the count before a replacement. From a
+random time, the chance of `s` or more is the long-run rate `λ` times the
+integral of `G_{s−1} − G_s` over the lead time (Campbell's formula). Only the
+life is rounded: the repairs and block replacements, often far shorter than an
+interval, are shared between the grid points either side of each value, keeping
+their mean. The grids are refined by halving the step and extrapolated, their
+error falling as its square, until two extrapolations agree. The `calendar`
+pumps' stock takes about 3 seconds.
 
 With proof tests, every replacement falls on a test, and the count is that
 of a discrete renewal process on the tests. Tested and repaired in no time,
@@ -1050,7 +1047,7 @@ place in proportion to its share of the replacements.
 A [Markov component](repairable.md#markov-components)'s replacements are its
 chain's moves from a working state to a failed one. The chance of each number
 of them is followed along the chain, beside the state it is in, over a span
-twice as long at each step, with no grid (to about 1e-13): from its start for
+twice as long at each step, with no grid: from its start for
 the demand, from its long-run distribution for a random time, and from the
 states that a failure leaves it in for a demand. Its rates take in any wait
 for a part, so it draws on no simulated shelf: write the wait as a state.

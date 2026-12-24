@@ -27,8 +27,8 @@ _STEPS = 2**14
 
 class UntilLive:
     """How long after a unit is put in, dead on arrival with the chance
-    ``dead``, a live one is: no time, or its repair, of survival function
-    ``repair`` (quantiles ``splits``), and as long again. ``sf`` is the
+    ``dead``, a live one is: no time, or its ``repair``, of that survival
+    function (quantiles ``splits``), and as long again. ``sf`` is the
     chance that it is longer than each time, up to ``end`` and past it (to
     twice it, where it is over: at a jump, which is out of the way there),
     and ``splits`` are its quantiles where it is not none.
@@ -57,7 +57,7 @@ class UntilLive:
         self.odds = dead / (1.0 - dead)
         splits = np.asarray(splits, dtype=float)
         splits = splits[np.isfinite(splits) & (splits > 0.0)]
-        self._repair, self._end = (repair, splits), 2.0 * end
+        self.repair, self.end = (repair, splits), end
         #: What a repair's end is spread over (or when most end at once).
         scale = repair_scale(repair, splits)
         self.width = scale.fixed or scale.width
@@ -89,22 +89,22 @@ class UntilLive:
         from ._point_availability import _NEVER, _moments, unit_curve
 
         # To about where it is all but sure: after as many repairs.
-        sf, splits = self._repair
+        sf, splits = self.repair
         top = float(splits.max(initial=0.0))
         mean, _ = _moments(sf, np.linspace(0.0, top, 4097), splits)
         reach = top + mean * np.log(_NEVER) / np.log(self.dead)
         while True:
-            length = min(reach, self._end)
+            length = min(reach, 2.0 * self.end)
             curve = unit_curve(
                 lambda x: np.full(np.shape(x), self.dead),
                 (),
-                *self._repair,
+                *self.repair,
                 length / _STEPS,
                 _STEPS,
                 as_given=True,
             )
             last = float(curve.down_at(np.array([length]))[0])
-            if length >= self._end or last <= _NEVER:
+            if length >= 2.0 * self.end or last <= _NEVER:
                 break
             reach *= 2.0
 
@@ -158,22 +158,27 @@ def live_alone(
     age: Optional[float],
     end: float,
     late: bool = False,
+    known: Optional[UntilLive] = None,
 ) -> Optional[Tuple[Unit, dict]]:
     """The unit whose life has the CDF ``up_cdf`` (quantiles ``up_splits``)
     and whose repair the survival function ``repair_sf`` (``repair_splits``),
     as that of its live ones alone, for ``_point_availability._grid_curve``:
     those four, and what else is not as the unit has it. ``stages`` and
     ``age`` are as ``unit_curve`` has them, and ``end`` the last time asked
-    for. (None, if it is never dead on arrival, or always; or if those put in
-    after 0 are at times that vary, which the grid follows, but for those that
-    first fail as ``late``: see ``_point_availability._starts_late``.)"""
+    for. How long it is until a live one is in may be ``known`` already, if
+    that goes as far. (None, if it is never dead on arrival, or always; or if
+    those put in after 0 are at times that vary, which the grid follows, but
+    for those that first fail as ``late``: see
+    ``_point_availability._starts_late``.)"""
     dead = float(np.asarray(up_cdf(np.zeros(1)))[0])
     if not 0.0 < dead < 1.0:
         return None
     fixed = fixed_time(repair_sf, repair_splits)
     if age is None and not fixed and not late:
         return None
-    until_live = UntilLive(dead, repair_sf, repair_splits, fixed, end)
+    until_live = known
+    if until_live is None or until_live.end < end:
+        until_live = UntilLive(dead, repair_sf, repair_splits, fixed, end)
     repair = repair_sf, repair_splits
     if until_live.time is not None:
         # A failure's repair, and until a live one is in.

@@ -1975,7 +1975,10 @@ def follows_upgrades(method):
             given = signature.bind(self, *args, **kwargs).arguments
             if all(given.get(name) is None for name in timed):
                 twin = after_upgrades(self)
-                return getattr(twin, method.__name__)(*args, **kwargs)
+                answer = getattr(twin, method.__name__)(*args, **kwargs)
+                if hasattr(twin, "res"):  # an allocation's solver's result
+                    self.res = twin.res
+                return answer
         return method(self, *args, **kwargs)
 
     return wrapper

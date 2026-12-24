@@ -243,16 +243,16 @@ def test_a_plan_that_starts_with_the_unit_down():
 @pytest.mark.parametrize("policy", ["block", "age"])
 @pytest.mark.parametrize(
     "every, horizon, dates, done",
-    [(1 / 12, 1.0, 11, 7), (0.7, 2.1, 3, 1)],
-    ids=["at the end", "just before it"],
+    [(1 / 12, 1.0, 11, 7), (0.7, 2.1, 2, 1)],
+    ids=["at the end", "a rounding before it"],
 )
 def test_a_plan_kept_to_the_day_is_worth_what_it_was(
     policy, every, horizon, dates, done
 ):
     # A unit that cannot fail, replaced on dates, one of them at the very end
-    # of the plan (or, by its last digits, just before it): it is outside it,
-    # or in it, whatever day the plan is valued on. It earns all the time, at
-    # one rate and then at another.
+    # of the plan (by its last digits, just before it): it is outside it,
+    # whatever day the plan is valued on. It earns all the time, at one rate
+    # and then at another.
     unit = one(
         W([1e9, 3.0]),
         preventive={"interval": every, "policy": policy, "cost": 100.0},

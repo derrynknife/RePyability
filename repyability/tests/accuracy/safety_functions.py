@@ -12,7 +12,6 @@ import math
 from dataclasses import dataclass, replace
 from typing import Dict, Optional
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import stats
@@ -28,6 +27,7 @@ from repyability import (
 )
 from repyability.tests.accuracy import any_life
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import Answer, drawn, problem, within
 from repyability.tests.accuracy.unrepaired import a_life, area, pieces, when
 
@@ -1356,7 +1356,9 @@ def a_channel_repaired_after_its_test(rng):
     tests, first, count = 1.0, 1, 100
     while not life.never:
         since = every * np.arange(first, first + count)[:, None] - takes
-        fine = np.where(since < 0, 1.0, life.lasts(np.maximum(since, 0.0)))
+        # (One back just as a test falls due comes after it, by the page.)
+        away = since < 1e-9 * every
+        fine = np.where(away, 1.0, life.lasts(np.maximum(since, 0.0)))
         each = fine @ chance
         tests, first = tests + each.sum(), first + count
         if first * each[-1] < 1e-9:

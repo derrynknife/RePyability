@@ -8,7 +8,6 @@ import math
 from dataclasses import dataclass, replace
 from typing import Dict, List
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy.special import ndtri
@@ -36,7 +35,9 @@ from repyability.tests.accuracy.diagrams import (
     simulated,
     times_for,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.standard import (
+    SMALLEST,
     Answer,
     drawn,
     problem,
@@ -660,10 +661,13 @@ def how_often(said, asked, system, t, chain, at, ever, **given):
         lambda: t * asked.failure_frequency(t, **given),
         t * fails,
     )
+    # (The rate while it is up means nothing where it hardly ever is.)
+    working = at.probability(system.working)
+    some = working > SMALLEST
     yield Answer(
         said + "vesely_rate",
-        lambda: t * asked.vesely_rate(t, **given),
-        t * fails / at.probability(system.working),
+        lambda: t[some] * asked.vesely_rate(t[some], **given),
+        (t * fails)[some] / working[some],
     )
     if ever is not None:
         up = math.fsum(ever[s] for s in chain.states if system.working(s))

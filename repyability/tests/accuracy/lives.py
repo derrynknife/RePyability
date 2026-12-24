@@ -20,7 +20,7 @@ import numpy as np
 import surpyval as surv
 from scipy import signal, special
 
-from repyability.tests.accuracy.standard import RANGE
+from repyability.tests.accuracy.standard import RANGE, within
 
 GAUSS = np.polynomial.legendre.leggauss(20)
 
@@ -234,6 +234,10 @@ def of_spread(kind: str, mean: float, spread: float) -> tuple:
     return mean / math.gamma(1 + 1 / shape), shape
 
 
+#: The share dead on arrival and that which never fails, as ``RANGE`` says.
+ENDS = {"dead": "share dead on arrival", "never": "share that never fails"}
+
+
 def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
     """A life of the mean given, its kind and its spread drawn from the
     range; one in four of two modes, one in four with an offset, and with
@@ -264,7 +268,9 @@ def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
             for name in (("dead",), ("never",), ("dead", "never"))[
                 int(rng.integers(3))
             ]:
-                more[name] = float(rng.uniform(0.001, 0.5))
+                more[name] = within(rng, ENDS[name])
+            if sum(more.get(name, 0.0) for name in ENDS) > 0.99:
+                return a_life(rng, mean, wears, shares)
     drawn = Life(modes, **more)
     # Two modes may spread further than either, and an offset narrows it.
     low, high = RANGE["spread of a life"]
@@ -359,7 +365,7 @@ def drawn_again(problem: Callable) -> Callable:
         while True:
             try:
                 answers = list(problem(rng))
-            except ArithmeticError:
+            except (ArithmeticError, np.linalg.LinAlgError):
                 continue
             yield from answers
             return

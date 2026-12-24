@@ -113,7 +113,7 @@ from repyability.utils.checks import (
     one_of,
     simulation_options,
 )
-from repyability.utils.vectors import dot
+from repyability.utils.vectors import dot, just_after
 
 #: The most steps uniformization takes, and the most work (steps times the
 #: chain's transitions) it does before the chain is given up on.
@@ -1498,7 +1498,8 @@ def first_failure_bounds(rbd, t, state=None) -> FirstFailureBounds:
     """See ``RepairableRBD.first_failure_bounds``."""
     times = nonnegative_times(t).ravel()
     scalar = np.ndim(t) == 0
-    failures = _expected_failures(rbd, times, state)
+    # (Those at ``t`` too, as its unavailability there has them.)
+    failures = _expected_failures(rbd, just_after(just_after(times)), state)
     down = np.asarray(
         rbd.point_unavailability(np.concatenate(([0.0], times)), state=state),
         dtype=float,
@@ -1612,14 +1613,13 @@ def _all_failures(rbd, state) -> Optional[Dict[Hashable, float]]:
 
 
 def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
-    """``(low, high)``, within ``_END_RTOL`` of each other, with ``W(low) <
-    up <= W(high)``: where the lower bound ``up - W(t)``, above 0 at the
+    """``(low, high)``, the second at most twice the first, with ``W(low)
+    < up <= W(high)``: where the lower bound ``up - W(t)``, above 0 at the
     start, reaches 0; ``(inf, inf)`` if it never does, as where the system
     has had all the failures it will (``_all_failures``). Searched for from 1
     (whatever the unit of time): down by powers of 2, ``_BATCH`` at a time;
     up by doubling one at a time, as the expected events are worked out to
-    the furthest time asked; then on a geometric grid between the two
-    found."""
+    the furthest time asked."""
     low = high = 1.0
     if _expected_failures(rbd, np.array([1.0]), state)[0] < up:
         ends, before = _stops_failing(rbd), math.inf
@@ -1664,12 +1664,6 @@ def _bound_ends(rbd, state, up: float) -> Tuple[float, float]:
             k = int(np.sum(short))
             low = times[k - 1]
             high = times[k] if k < times.size else high
-    while high - low > _END_RTOL * high:
-        times = np.geomspace(low, high, _BATCH + 2)[1:-1]
-        short = _expected_failures(rbd, times, state) < up
-        k = int(np.sum(short))
-        low = times[k - 1] if k else low
-        high = times[k] if k < times.size else high
     return low, high
 
 
@@ -1680,18 +1674,29 @@ def mean_time_to_first_failure_bound(rbd, state=None) -> float:
     up = 1.0 - given
     if up <= begun:
         return 0.0
-    low, high = _bound_ends(rbd, state, up)
-    if not math.isfinite(high):
-        return math.inf
+    # (The curves to the last time asked for are worked out once.)
+    with rbd._sharing_curves():
+        low, high = _bound_ends(rbd, state, up)
+        if not math.isfinite(high):
+            return math.inf
+        last = high
 
-    def bound(x: np.ndarray) -> np.ndarray:
-        # Always with ``high`` among the windows, so that every call sums
-        # on the same pieces and the curve is one function of time.
-        counted = _expected_failures(rbd, np.append(x, high), state)[:-1]
-        return np.maximum(up - counted, 0.0)
+        def failures(x: np.ndarray) -> np.ndarray:
+            # Always with ``last`` among the windows, so that every call
+            # sums on the same pieces and they are one function of time.
+            return _expected_failures(rbd, np.append(x, last), state)[:-1]
 
-    # Pieces an octave long up to ``low``; the rest, to ``high``, is a
-    # triangle at most ``_END_RTOL`` of the whole.
-    edges = np.concatenate(([0.0], low * 2.0 ** -np.arange(30.0, -1.0, -1.0)))
-    mean = _integrate(bound, edges, _MEAN_RTOL)
-    return mean + 0.5 * float(bound(np.array([low]))[0]) * (high - low)
+        def bound(x: np.ndarray) -> np.ndarray:
+            return np.maximum(up - failures(x), 0.0)
+
+        # Where it reaches 0, to ``_END_RTOL``, on geometric grids.
+        while high - low > _END_RTOL * high:
+            times = np.geomspace(low, high, _BATCH + 2)[1:-1]
+            k = int(np.sum(failures(times) < up))
+            low = times[k - 1] if k else low
+            high = times[k] if k < times.size else high
+        # Pieces an octave long up to ``low``; the rest, to ``high``, is a
+        # triangle at most ``_END_RTOL`` of the whole.
+        octaves = low * 2.0 ** -np.arange(30.0, -1.0, -1.0)
+        mean = _integrate(bound, np.append(0.0, octaves), _MEAN_RTOL)
+        return mean + 0.5 * float(bound(np.array([low]))[0]) * (high - low)

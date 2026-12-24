@@ -36,6 +36,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
+from repyability.utils.vectors import just_after
 from repyability.utils.wrappers import outside_level
 
 from . import _discount
@@ -201,6 +202,94 @@ def warn_rough(
         )
 
 
+def _policy_costs(
+    part, plan, age: float, planned: np.ndarray, ends: np.ndarray
+) -> Tuple[Callable[[np.ndarray], np.ndarray], float]:
+    """What a part of ``age``, on a policy's ``plan``, is expected to cost in
+    each stretch of its time that ends at given times, but for those dead on
+    arrival at the start; and how far that by one of ``ends`` may be out.
+    ``planned`` are the plan's ``planned_times``. The costs' means alone, and
+    not their distributions (``cost_by_window``), as a present value asks for
+    them over hundreds of stretches at once."""
+    from repyability import NodeState
+    from repyability.maintenance import AgePolicy, UnitPlan
+    from repyability.maintenance._window_cost import AGE, BLOCK
+    from repyability.maintenance._window_cycles import planned_before
+
+    if plan.policy == AGE:
+        # (Its diagram's curve, at all the times at once.)
+        unit = UnitPlan(
+            part.reliability,
+            "instant",
+            (AgePolicy(plan.every, cost=part.cp),),
+        ).diagram()
+        state = {"unit": NodeState(age=age)} if age else None
+
+        def of_unit(times: np.ndarray) -> np.ndarray:
+            by = unit.expected_events(times, state=state)
+            failed, due = by.node_failures["unit"], by.node_preventive["unit"]
+            return np.diff(part.cu * failed + part.cp * due, prepend=0.0)
+
+        return of_unit, 0.0
+    if plan.policy == BLOCK:
+        renewed = Renewed(part, age, planned)
+        first = plan.every - float(plan.since or 0.0)
+        # (Each brings those put in dead before one that works.)
+        each = part.cp + part.cu * renewed.dead
+
+        def costs(times: np.ndarray) -> np.ndarray:
+            by = [planned_before(t, first, plan.every) for t in times]
+            due = np.diff(by, prepend=0)
+            return part.cu * renewed.in_each(times) + each * due
+
+        return costs, part.cu * renewed.error(float(ends[-1]))
+
+    def by_rule(times: np.ndarray) -> np.ndarray:
+        return part.cost_by_window(
+            times, age=age, calendar=plan.calendar, levels=RANGE_LEVELS
+        ).mean
+
+    return by_rule, 0.0
+
+
+def _failed_by(part, plan, age: float, ends: np.ndarray) -> np.ndarray:
+    """The chance that a part replaced at an age, or on fixed times, fails at
+    least once by each of ``ends``: until it does, its replacements fall on
+    dates known from the start, whichever it is."""
+    from repyability.maintenance._window_cost import planned_times
+    from repyability.maintenance._window_cycles import _ONE, planned_before
+
+    since = min(age, plan.every) if plan.since is None else plan.since
+    first, every = plan.every - since, plan.every
+    # A replacement that only rounding tells from an end is at it.
+    k = np.maximum(np.rint((ends - first) / every), 0.0)
+    date = first + every * k
+    at = np.where(np.abs(ends - date) <= _ONE * every, date, ends)
+    done = [planned_before(end, first, every) for end in ends]
+    renewed = Renewed(part, age, planned_times(plan, float(ends[-1])))
+    return renewed.failed_by(at, done)
+
+
+def _as_they_cost(
+    own: np.ndarray,
+    accrued: np.ndarray,
+    present: np.ndarray,
+    seconds: np.ndarray,
+    discount: float,
+) -> np.ndarray:
+    """Each period's present value, of what it costs of its ``own``: what has
+    ``accrued`` in it by a curve of the running total, and what that is worth
+    at ``present``, say no more than when in the period it falls. A period
+    that costs next to nothing after dear ones keeps its digits so."""
+    ends = np.append(0.0, seconds) / _YEAR_SECONDS
+    then = _discount.factor(discount, ends)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        worth = present / accrued
+    worth = np.where(np.isfinite(worth), worth, 0.5 * (then[:-1] + then[1:]))
+    least, most = np.sort([then[:-1], then[1:]], axis=0)
+    return own * np.clip(worth, least, most)
+
+
 def _accrued_npv(
     usage: UsageForecast,
     seconds: np.ndarray,
@@ -263,9 +352,11 @@ def _accrued_npv(
         out = np.zeros(at.size)
         for k in np.unique(period):
             its = period == k
-            first, last = begins[k], begins[k + 1]
+            # (What is due just as the forecast starts is the first's.)
+            first, last = begins[k] if k else -1, begins[k + 1]
             since = np.append(0.0, np.cumsum(cost[first + 1 : last + 1]))
-            out[its] = since[at[its] - first]
+            # (A time as good as an edge's may read past it on the meter.)
+            out[its] = since[np.clip(at[its], first, last) - first]
         return out[None, :]
 
     knots, values = usage._map(meter)
@@ -975,7 +1066,10 @@ def failures_by_period(
         # The chance of a failure by each period's end, under the policy:
         # cost_distribution over each span from the start.
         probability = np.full(n, dead / (1.0 + dead))
-        for i in range(n):
+        dates = timed is not None and math.isfinite(timed.every)
+        if dates:
+            probability = _failed_by(part, timed, age, edges)
+        for i in range(0 if dates else n):
             if ends[i] > 0.0:
                 # (With what falls due as the clock stops in the period.)
                 spread = part.cost_distribution(
@@ -1017,35 +1111,27 @@ def failures_by_period(
             # Run to failure, a window's expected cost is its expected
             # failures' (failures' exact counts, which cost_by_window's
             # distributions only repeat, at many times the work).
-            cost_error = 0.0
-            jumps = np.array([])
+            cost_error, jumps = 0.0, np.array([])
+            costs: Callable[[np.ndarray], np.ndarray]
             if dated is not None:
                 # The failures accrue as the part runs; the task's
                 # replacements are at its dates, added below.
                 with_task = dated.expected(part, age, total_end)
 
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * with_task.in_each(model_ends)
+                def costs(ends: np.ndarray) -> np.ndarray:
+                    return part.cu * with_task.in_each(ends)
 
             elif timed is not None:
                 jumps = planned_times(timed, total_end)
-
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cost_by_window(
-                        model_ends,
-                        every,
-                        resets=resets,
-                        age=working,
-                        since_renewal=since_renewal,
-                        calendar=calendar,
-                        levels=RANGE_LEVELS,
-                    ).mean
+                costs, cost_error = _policy_costs(
+                    part, timed, working, jumps, edges[asked]
+                )
 
             else:
                 alone = Renewed(part, age, np.array([]))
 
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return part.cu * alone.in_each(model_ends)
+                def costs(ends: np.ndarray) -> np.ndarray:
+                    return part.cu * alone.in_each(ends)
 
                 # The counts are linear between their grid's points: how
                 # far that can be from the true count is in the precision.
@@ -1067,6 +1153,15 @@ def failures_by_period(
             at_start = (
                 dead if dated is None else dated.dead_at_start(part, age)
             )
+            if timed is not None:
+                own = np.array(cost, float)
+                own[0] -= part.cu * at_start
+                moves, accrues = np.diff(edges, prepend=0.0) > 0.0, np.zeros(n)
+                accrues[moves] = costs(edges[moves])
+                expected_npv = _as_they_cost(
+                    own, accrues, expected_npv, seconds, discount
+                )
+                npv = float(expected_npv.sum())
             expected_npv[0] += part.cu * at_start
             npv += part.cu * at_start
             if dated is not None:
@@ -1764,7 +1859,7 @@ def _history_events(rbd, ends, state, mc_samples, seed):
     starts = np.concatenate(([0.0], ends[:-1]))
 
     def binned(times) -> np.ndarray:
-        window = np.searchsorted(ends, times, side="right")
+        window = np.searchsorted(ends, just_after(times), side="right")
         return np.bincount(window[window < ends.size], minlength=ends.size)
 
     def tally(lines):

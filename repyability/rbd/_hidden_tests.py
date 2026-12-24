@@ -67,12 +67,12 @@ failures for each unit of the time they have been back from it, which
 changes little, times that time, which is exact (``_Setup.back_by``).
 
 New units' failures on the grid are the life's CDF against when they go
-into service (``_Restart.failed``): a density linear across each cell
-that keeps the cell's probability and mean, against the CDF integrated
+into service (``_Restart.failed``): a density quadratic across each cell
+that keeps the cell's probability, mean and spread, against the CDF integrated
 over each cell of ages, so that a CDF far from linear across the first
 cells of ages (a Weibull's of shape below 1 rises as that power of the
 age) is taken as it is. The same density takes them through the test
-after and the interval after it (``_Restart.later``), where the last
+after and the interval after it (``_Restart.lasting``), where the last
 cells' units are still new; from the test after that they are masses on
 the age grid, which stand for the same units (``_Survival``). A unit put
 into service at a fixed time is followed on an age grid through its exact
@@ -113,6 +113,7 @@ from ._measures import density, life_edges
 from ._model_utils import (
     before_nudge,
     distribution_name,
+    from_age,
     is_mixture,
     never_fails,
 )
@@ -269,13 +270,10 @@ class _Left:
         )
 
     def sf(self, x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        return np.clip(
-            _values(self.model.sf, self.down_for + x) / self.known, 0.0, 1.0
-        )
+        return from_age(self.model, self.down_for, self.down_for + x)[0]
 
     def cdf(self, x) -> np.ndarray:
-        return 1.0 - self.sf(x)
+        return from_age(self.model, self.down_for, self.down_for + x)[1]
 
     def in_progress(self, edges: np.ndarray) -> np.ndarray:
         return _cumulative(self.sf, edges)
@@ -413,10 +411,10 @@ def _shares(duration, cells: int, h: float, shift: float = 0.0, origin=0.0):
     of S over the cell)`` and ``right = (mean of S) - S(x_{c + 1})``, ``S``
     the time's survival function; and how much less it is spread than those
     masses, ``bend = integral_0^1 (z - 1/2) S(x_c + z h) dz`` (see
-    ``_Setup.failed_after``). Each is a difference of values near each
-    other, to rounding (where one from a running integral would lose ``h``
-    against the grid's length); a cell is split where the time starts and at
-    its quantiles, as it may be far shorter than one."""
+    ``_Setup.failed_after`` and ``_Setup.put_in``). Each is a difference of
+    values near each other, to rounding (where one from a running integral
+    would lose ``h`` against the grid's length); a cell is split where the time
+    starts and at its quantiles, as it may be far shorter than one."""
     x = origin + h * np.arange(cells + 1)
 
     def survival(t):
@@ -589,18 +587,20 @@ class _Restart:
     interval after it, whose test is then not done), or a duration from
     ``shift`` on."""
 
-    def __init__(self, setup: "_Setup", left, right):
+    def __init__(self, setup: "_Setup", left, right, bend=None):
         self.T, self.steps, self.h = setup.interval, setup.steps, setup.h
         steps = self.steps
         cells = len(left)
         # Every repair ends: what lies past the grid (at most its 1e-12
         # tail) is put back, so that no cycle loses its unit.
         total = float(np.sum(left) + np.sum(right))
-        left, right = left / total, right / total
+        bend = np.zeros(cells) if bend is None else bend
+        left, right, bend = left / total, right / total, bend / total
         lags = max(1, -(-cells // steps))
         pad = lags * steps - cells
         left = np.concatenate([left, np.zeros(pad)]).reshape(lags, steps)
         right = np.concatenate([right, np.zeros(pad)]).reshape(lags, steps)
+        bend = np.concatenate([bend, np.zeros(pad)]).reshape(lags, steps)
         masses = np.zeros((lags, steps + 1))
         masses[:, :-1] += left
         masses[:, 1:] += right
@@ -610,12 +610,12 @@ class _Restart:
         count = int(last[-1]) + 1 if last.size else 1
         self.masses = masses[:count]
         self.setup = setup
-        #: Each cell's two shares, by interval, and what they were
+        #: Each cell's two shares and bend, by interval, and what they were
         #: divided by to add up to 1.
-        self._shares = left[:count], right[:count]
+        self._shares = np.stack([left, right, bend], axis=1)[:count]
         self._total = total
         self._failed: Dict[int, np.ndarray] = {}
-        self._later: Dict[int, np.ndarray] = {}
+        self._lasting: Dict[int, np.ndarray] = {}
         self._near: Dict[int, Optional[_Near]] = {}
         self._by_row: Dict[int, Tuple[Any, _ByRow]] = {}
         share = in_each[:count]
@@ -648,7 +648,7 @@ class _Restart:
         if duration.fixed is not None:
             return cls.at(setup, shift + duration.fixed)
         cells = setup.cells(shift + duration.tail())
-        out = cls(setup, *_shares(duration, cells, setup.h, shift)[:2])
+        out = cls(setup, *_shares(duration, cells, setup.h, shift))
         out.duration, out.shift = duration, float(shift)
         out._knots = shift + _bends_of(duration)
         return out
@@ -672,17 +672,16 @@ class _Restart:
     def failed(self, lag: int) -> np.ndarray:
         """Of the units it puts into service in the ``lag``-th interval,
         those that have failed by each point of the grid: the life's CDF
-        against when they go in, taken in each cell as a density linear
-        across it that keeps the cell's two shares (its probability and
-        its mean), and the CDF integrated over each cell of ages
-        (``_Setup.aged``). So the error follows how the entry bends, not
-        the life: a life's CDF that rises as a power of the age below 1 is
-        nowhere near linear across the first cells of ages, and masses at
-        the grid's points against it were 6% of ``F(h)`` off for the units
-        in their first cell (a Weibull life of shape 0.8). A fixed time
-        takes the CDF at the exact age; and over the first cells from
-        where they start going in, the same is worked out on a finer grid
-        (``_fine``), whose values the grid's points there take."""
+        against when they go in, taken in each cell as a density quadratic
+        across it that keeps the cell's probability, mean and spread, and
+        the CDF integrated over each cell of ages (``_Setup.put_in``). So the
+        error follows how the entry bends, not the life: a life's CDF that
+        rises as a power of the age below 1 is nowhere near linear across the
+        first cells of ages, and masses at the grid's points against it were 6%
+        of ``F(h)`` off for the units in their first cell (a Weibull life of
+        shape 0.8). A fixed time takes the CDF at the exact age; and over the
+        first cells from where they start going in, the same is worked out on a
+        finer grid (``_fine``), whose values the grid's points there take."""
         if lag not in self._failed:
             self._failed[lag] = self._failed_in(lag)
         return self._failed[lag]
@@ -697,14 +696,16 @@ class _Restart:
             if self.atom[0] == lag:
                 out = setup.failed_by(setup.grid - self.atom[1])
             return out
-        left, right = self._shares[0][lag], self._shares[1][lag]
-        # Over this interval and the next (``later``).
-        flat, slope = setup.aged(cells=2 * steps)
-        both = np.zeros(2 * steps + 1)
-        both[1:] = _convolve(left + right, flat)[: 2 * steps]
-        both[1:] += 6.0 * _convolve(right - left, slope)[: 2 * steps]
-        both = np.clip(both, 0.0, None)
-        out, self._later[lag] = both[: steps + 1].copy(), both[steps:]
+        left, right, bend = self._shares[lag]
+        out[1:] = setup.put_in(left, right, bend)
+        # Those that still work, over this interval and the next.
+        works = setup.put_in(left, right, bend, None, 2 * steps, lasting=True)
+        self._lasting[lag] = works[steps - 1 :]
+        # Of the two, the more are the rest of all those in service: one of
+        # the sums alone is out by the rounding, and the quadrature, of 1.
+        put_in = setup.share * self.cdf(lag, setup.grid[1:])
+        most = out[1:] > 0.5 * put_in
+        out[1:][most] = np.maximum(put_in - works[:steps], 0.0)[most]
         near = self._fine(lag)
         if near is not None:
             # On the finer grid's values, made to meet the grid's where
@@ -718,14 +719,15 @@ class _Restart:
         self._near[lag] = near
         return out
 
-    def later(self, lag: int) -> np.ndarray:
-        """``failed`` through the interval after the ``lag``-th: by each
-        point of its grid, from the same density across each cell, so
-        that those working at the test between are those not failed by
-        the interval's end, and the last cells' units, new at that test,
-        fail after it as new units do."""
+    def lasting(self, lag: int) -> np.ndarray:
+        """Of the units it puts into service over a time in the ``lag``-th
+        interval, those working by each point of the interval after it: from
+        the same density across each cell as ``failed`` takes, against the
+        life's survival function. So those working at the test between are
+        those not failed by the interval's end, however few, and the last
+        cells' units, new at that test, fail after it as new units do."""
         self.failed(lag)
-        return self._later[lag]
+        return self._lasting[lag]
 
     def by_row(self, coef: np.ndarray) -> "_ByRow":
         """Its new units' failures added up for intervals whose tests
@@ -787,15 +789,12 @@ class _Restart:
         reach = last * h - origin
         cells = _FINER * max(int(round(reach / h)), 1)
         step = reach / cells
-        left, right, _ = _shares(
+        shares = _shares(
             self.duration, cells, step, self.shift, begin + origin
         )
-        left, right = left / self._total, right / self._total
-        flat, slope = setup.aged(step, cells)
-        values = np.zeros(cells + 1)
-        values[1:] = _convolve(left + right, flat)[:cells]
-        values[1:] += 6.0 * _convolve(right - left, slope)[:cells]
-        values = np.clip(values, 0.0, None)
+        left, right, bend = (share / self._total for share in shares)
+        values = setup.put_in(left, right, bend, step, cells)
+        values = np.append(0.0, values)
         return _Near(origin, step, values, first, last)
 
     def _frame_cdf(self, x: np.ndarray) -> np.ndarray:
@@ -918,7 +917,6 @@ class _Starts(_Restart):
         self.T, self.steps, self.h = setup.interval, setup.steps, setup.h
         self.setup = setup
         self._failed = {}
-        self._later = {}
         self._near = {}
         #: The parts by how long after a test their units all go into
         #: service (to a billionth of a step), None for those whose units
@@ -967,14 +965,14 @@ class _Starts(_Restart):
 
     def _failed_in(self, lag: int) -> np.ndarray:
         out = np.zeros(self.steps + 1)
-        later = np.zeros(self.steps + 1)
         if 0 <= lag < self.lags:
             for w, r, own in self._by_lag[lag]:
                 out = out + w * r.failed(own)
-                if r.fixed_at is None:
-                    later = later + w * r.later(own)
-        self._later[lag] = later
         return out
+
+    def lasting(self, lag: int) -> np.ndarray:
+        parts = [w * r.lasting(own) for w, r, own in self._by_lag[lag]]
+        return sum(parts, np.zeros(self.steps + 1))
 
     def entry(self, lag: int):
         if lag not in self._mixed:
@@ -1079,7 +1077,7 @@ class _Setup:
         else:
             self.restart = _Restart.after(self, 0.0, _Spread.total(D, R))
         self._entry: Optional[_Entry] = None
-        self._aged: Dict[tuple, Tuple[np.ndarray, np.ndarray]] = {}
+        self._aged: Dict[tuple, Tuple[np.ndarray, ...]] = {}
         #: Where in an interval the test's CDF bends.
         self.test_knots = np.empty(0)
         if D.fixed is not None and D.fixed > 0.0:
@@ -1101,41 +1099,73 @@ class _Setup:
         F = np.clip(_values(self.life.ff, np.maximum(age, 0.0)), 0.0, 1.0)
         return self.share * np.where(age > 0.0, F, 0.0)
 
+    def lasts_by(self, age) -> np.ndarray:
+        """The chance that a unit worked as it was put in and still does at
+        each ``age``, from 0 on."""
+        return self.share * np.clip(_values(self.life.sf, age), 0.0, 1.0)
+
     def fails_at(self, age: np.ndarray) -> np.ndarray:
         """The density of ``failed_by`` at each ``age``."""
         dense = density(self.life, np.maximum(age, 0.0))
         return self.share * np.where(age > 0.0, dense, 0.0)
 
     def aged(
-        self, step: Optional[float] = None, cells: Optional[int] = None
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """The life's CDF over each of the first ``cells`` cells of ages
-        of ``step`` (by default the grid's, to the interval's end), for
-        units that reach those ages together: its mean there (``flat``),
-        and its mean times how far before the cell's middle, as a share
-        of the step (``slope``). Units going into service over a step
-        with a density linear across it, their probability ``m`` and the
-        shares of it ``left`` and ``right`` at its two ends keeping their
-        mean, have failed with ``m flat[i] + 6 (right - left) slope[i]``
-        by ``i`` steps after they are all in. The integrals are split at
-        the life's quantiles, and the first cell halved towards 0 again
-        and again, where a CDF may rise as a power of the age."""
-        step = self.h if step is None else float(step)
-        cells = self.steps if cells is None else int(cells)
-        if (step, cells) not in self._aged:
+        self, step: float, cells: int, lasting: bool
+    ) -> Tuple[np.ndarray, ...]:
+        """The life's CDF (or, ``lasting``, its survival function) over each
+        of the first ``cells`` cells of ages of ``step``, for units that
+        reach those ages together: its means there against Legendre's
+        polynomials of the place in the cell, 1, ``1/2 - since`` (half the
+        first) and the second. The integrals are split at the life's
+        quantiles, and the first cell halved towards 0 again and again, where
+        a CDF may rise as a power of the age."""
+        if (step, cells, lasting) not in self._aged:
+            by = self.lasts_by if lasting else self.failed_by
             edges = step * np.arange(cells + 1)
             splits = np.concatenate(
                 [knots(self.life), step * 0.5 ** np.arange(1.0, 41.0)]
             )
 
-            def before_middle(a):
-                since = a / step - np.clip(np.floor(a / step), 0, cells - 1)
-                return self.failed_by(a) * (0.5 - since)
+            def over(place: Callable) -> np.ndarray:
+                def weighed(a):
+                    cell = np.clip(np.floor(a / step), 0, cells - 1)
+                    return by(a) * place(a / step - cell)
 
-            whole = _cell_integrals(self.failed_by, edges, splits)
-            weighted = _cell_integrals(before_middle, edges, splits)
-            self._aged[(step, cells)] = whole / step, weighted / step
-        return self._aged[(step, cells)]
+                return _cell_integrals(weighed, edges, splits) / step
+
+            self._aged[(step, cells, lasting)] = (
+                over(lambda since: 1.0),
+                over(lambda since: 0.5 - since),
+                over(lambda since: 1.0 - 6.0 * since * (1.0 - since)),
+            )
+        return self._aged[(step, cells, lasting)]
+
+    def put_in(
+        self,
+        left: np.ndarray,
+        right: np.ndarray,
+        bend: np.ndarray,
+        step: Optional[float] = None,
+        cells: Optional[int] = None,
+        lasting: bool = False,
+    ) -> np.ndarray:
+        """Of units put into service in cells of ``step`` (by default the
+        grid's), by the shares and the bend of each (``_shares``), those that
+        have failed (or, ``lasting``, still work) by the end of each of the
+        first ``cells`` cells (by default the interval's).
+
+        Each cell's units go in at a quadratic density across it that keeps
+        their probability, their mean and how far they spread: a repair many
+        times shorter than a step puts all of them in at its start, and a
+        life that rises steeply tells."""
+        step = self.h if step is None else float(step)
+        cells = self.steps if cells is None else int(cells)
+        flat, slope, curve = self.aged(step, cells, lasting)
+        whole = left + right
+        out = _convolve(whole, flat)[:cells]
+        out += 6.0 * _convolve(right - left, slope)[:cells]
+        out += 5.0 * _convolve(whole + 12.0 * bend, curve)[:cells]
+        return np.maximum(out, 0.0)
 
     def cells(self, reach: float) -> int:
         """The grid's cells from 0 past ``reach``, and an interval more."""
@@ -1215,10 +1245,10 @@ class _Setup:
 
 
 class _Survival:
-    """A life's survival function on the age grid ``origin + i h``, times
-    the share of the units whose life it is (see ``_Setup``), worked out a
-    block at a time as the ages a walk reaches grow. With
-    ``spread``, for units put into service over a time, whose masses on
+    """A life's survival function and its CDF on the age grid ``origin + i
+    h``, times the share of the units whose life it is (see ``_Setup``), each
+    as itself, worked out a block at a time as the ages a walk reaches grow.
+    With ``spread``, for units put into service over a time, whose masses on
     the grid's ages keep each cell's probability and mean: a mass at an
     age stands for units of the ages a cell either side, so their
     survival is the life's less a twelfth of its second difference there
@@ -1228,31 +1258,32 @@ class _Survival:
     then those not failed before it, to rounding, where the survival at
     the grid's ages alone left a cycle's failures 1e-9 off. (The masses
     join the walk at their units' second test, of an interval's age or
-    more: see ``_Restart.later``.)"""
+    more: see ``_Restart.lasting``.)"""
 
     def __init__(self, setup: _Setup, origin: float, spread=False):
         self.life, self.share = setup.life, setup.share
         self.origin, self.h, self.node = origin, setup.h, setup.node
         self.spread = spread
         self.lo = 0
-        self.values = np.empty(0)
+        self.values = np.empty((2, 0))
         self.count = 0
 
     def window(self, lo: int, hi: int) -> np.ndarray:
-        if lo < self.lo or hi > self.lo + len(self.values):
+        """The chances of lasting to the ages from ``lo`` to ``hi`` on the
+        grid, and of not (a row each)."""
+        if lo < self.lo or hi > self.lo + self.values.shape[1]:
             # As far again as it has come, up to a few windows more.
             stop = hi + min(self.count, 16 * (hi - lo))
-            x = self.origin + self.h * np.arange(lo, stop)
-            values = np.clip(_values(self.life.sf, x), 0.0, 1.0)
+            # (Odd about age 0, so that a life linear from 0 has no second
+            # difference there.)
+            x = self.origin + self.h * np.arange(lo - 1, stop + 1)
+            failed = np.clip(_values(self.life.ff, np.abs(x)), 0.0, 1.0)
+            failed = np.where(x < 0.0, -failed, failed)
+            both = np.array([_values(self.life.sf, x[1:-1]), failed[1:-1]])
             if self.spread:
-                # (Odd about age 0, so that a life linear from 0 has no
-                # second difference there.)
-                x = self.origin + self.h * np.arange(lo - 1, stop + 1)
-                failed = np.clip(_values(self.life.ff, np.abs(x)), 0.0, 1.0)
-                failed = np.where(x < 0.0, -failed, failed)
                 bend = failed[2:] - 2.0 * failed[1:-1] + failed[:-2]
-                values = np.clip(values + bend / 12.0, 0.0, 1.0)
-            self.values = self.share * values
+                both += np.array([[1.0], [-1.0]]) * bend / 12.0
+            self.values = self.share * np.clip(both, 0.0, 1.0)
             self.lo = lo
             self.count += stop - lo
             if self.count > _MAX_EVALUATIONS:
@@ -1261,7 +1292,7 @@ class _Survival:
                     "its life lasts so long against its test interval that "
                     "a renewal cycle runs over too many tests",
                 )
-        return self.values[lo - self.lo : hi - self.lo]  # noqa: E203
+        return self.values[:, lo - self.lo : hi - self.lo]  # noqa: E203
 
 
 class _Cycle(NamedTuple):
@@ -1326,23 +1357,29 @@ def _trimmed(lo: int, ages: np.ndarray):
 
 def _one_unit(setup: _Setup, start: float, spread: int, masses: bool):
     """A unit working at a test at the age ``start``, followed through that
-    test and those after it: at each, the chance that it (and, for a unit
-    ``i`` steps younger, up to ``spread`` of them, that it) is working by
-    each point of the interval that follows, the test not counted, from
-    ``spread`` steps before the test on. Its ages may stand for ``masses``
-    on them (see ``_Survival``). It ends with the first test at which it has
-    surely failed."""
+    test and those after it: at each, ``(all_, lost)``, the chance that it
+    (and, for a unit ``i`` steps younger, up to ``spread`` of them, that it)
+    is not working any more by each point of the interval that follows, the
+    test not counted, from ``spread`` steps before the test on, out of
+    ``all_``. While it probably works that is the chance that it has failed,
+    out of its share; and after that less the chance that it works, out of 0:
+    of the two, the smaller keeps its digits, and so do its changes. Its ages
+    may stand for ``masses`` on them (see ``_Survival``). It ends with the
+    first test at which it has surely failed."""
     steps, g = setup.steps, setup.g
     reach = len(g) - 1
     lo = int(np.floor(start / setup.h))
     survival = _Survival(setup, start - lo * setup.h, spread=masses)
     ages = np.ones(1)
     while True:
-        window = survival.window(lo - spread, lo + len(ages) + steps)
-        works = _correlate(window, ages)
-        yield works
-        if works[0] < NEGLIGIBLE:
-            return
+        lasts, failed = survival.window(lo - spread, lo + len(ages) + steps)
+        if lasts[-1] > 0.5 * setup.share:
+            yield setup.share, _correlate(failed, ages)
+        else:
+            works = _correlate(lasts, ages)
+            yield 0.0, -works
+            if works[0] < NEGLIGIBLE:
+                return
         lo, ages = _trimmed(
             lo - reach + steps, np.maximum(_convolve(ages, g[::-1]), 0.0)
         )
@@ -1355,8 +1392,10 @@ def _working(
     restart: Optional[_Restart] = None,
     alive: Optional[Tuple[float, float]] = None,
 ):
-    """For each test of a cycle (see ``_walk``), the units working at it that
-    are by each point of the interval after it, the test not counted.
+    """For each test of a cycle (see ``_walk``), ``(all_, lost)``: how many
+    of the units in service are not working any more by each point of the
+    interval after it, the test not counted, out of how many (see
+    ``_one_unit``).
 
     A unit put into service in one interval goes through its tests as one put
     in as far into any other: what one unit does, from each point of an
@@ -1373,35 +1412,39 @@ def _working(
     else:
         assert restart is not None
         # At their first test they are as they went in, over a time
-        # (``_Restart.later``), and masses on the ages from then on.
+        # (``_Restart.lasting``), and masses on the ages from then on.
         spread = int(np.flatnonzero(restart.masses.any(axis=0))[-1])
         put_in, start = restart.masses[:, : spread + 1], setup.interval
-        later = np.array([restart.later(lag) for lag in range(restart.lags)])
-        in_service = setup.share * put_in.sum(axis=1, keepdims=True)
-        first.append(np.maximum(in_service - later, 0.0))
+        lags = range(restart.lags)
+        first.append(-np.array([restart.lasting(lag) for lag in lags]))
     unit = _one_unit(setup, start, spread, masses=len(first) > 1)
     if len(first) > 1:
         next(unit)
     # In turn, by as many of the unit's tests as intervals it may go in in;
     # each adds to the tests after them too.
-    ahead = np.concatenate(first)
+    lost = np.concatenate(first)
+    all_ = np.zeros(len(lost))
     done = len(first)
-    yield ahead[:done]
-    ahead = ahead[done:]
+    yield from zip(all_[:done], lost[:done])
+    all_, lost = all_[done:], lost[done:]
     size = max(len(put_in), 64)
     from scipy.signal import fftconvolve
 
     while True:
-        block = np.array(list(islice(unit, size)))
-        if not len(block):
+        block = list(islice(unit, size))
+        if not block:
             break
-        found = fftconvolve(put_in, block, axes=(0, 1))
-        found = np.maximum(found[:, spread : spread + steps + 1], 0.0)
-        count = max(len(found), len(ahead))
-        ahead = _padded(ahead, count) + _padded(found, count)
-        yield ahead[: len(block)]
-        ahead = ahead[len(block) :]
-    yield ahead
+        out_of, by_unit = (np.array(part) for part in zip(*block))
+        more = np.convolve(put_in.sum(axis=1), out_of)
+        found = fftconvolve(put_in, by_unit, axes=(0, 1))
+        found = found[:, spread : spread + steps + 1]  # noqa: E203
+        count = max(len(found), len(lost))
+        lost = _padded(lost, count) + _padded(found, count)
+        all_ = _padded(all_, count) + _padded(more, count)
+        done = len(block)
+        yield from zip(all_[:done], lost[:done])
+        all_, lost = all_[done:], lost[done:]
+    yield from zip(all_, lost)
 
 
 def _walk(
@@ -1410,25 +1453,26 @@ def _walk(
     alive: Optional[Tuple[float, float]] = None,
     keep: int = 0,
     per: int = 1,
+    most: float = np.inf,
 ) -> _Cycle:
     """A cycle of a tested unit, lag by lag from the test that starts it
     (see the module docstring): of the units ``restart`` puts into
     service, or ``alive``, ``(age, weight)``, a unit working at the first
     test with probability ``weight`` times its survival to that age (from
     a state: on an age grid through it). It is followed until the unit has
-    surely failed; ``failures`` keeps the first ``keep`` lags'."""
+    surely failed, or for the ``most`` lags; ``failures`` keeps the first
+    ``keep`` lags'."""
     if isinstance(restart, _Starts) and len(restart.kinds) > 1:
-        return _walk_each(setup, restart, keep, per)
+        return _walk_each(setup, restart, keep, per, most)
     lags = 2 if restart is None else restart.lags
     p_list: List[float] = []
     fail_list: List[float] = []
     kept: List[np.ndarray] = []
     p_by = np.zeros(per)
     failures_by = np.zeros((per, setup.steps + 1))
-    rows = (row for rows in _working(setup, restart, alive) for row in rows)
-    for lag, works in enumerate(rows):
-        p = float(works[0])
-        failures = setup.failed_after(p - works)
+    for lag, (all_, lost) in enumerate(_working(setup, restart, alive)):
+        p = max(float(all_ - lost[0]), 0.0)
+        failures = setup.failed_after(np.maximum(lost - lost[0], 0.0))
         if restart is not None and lag < restart.lags:
             failures = failures + restart.failed(lag)
         p_list.append(p)
@@ -1437,7 +1481,7 @@ def _walk(
             kept.append(failures)
         p_by[lag % per] += p
         failures_by[lag % per] += failures
-        if lag >= lags and p < NEGLIGIBLE:
+        if lag >= lags and p < NEGLIGIBLE or lag + 1 >= most:
             break
     failures_kept = np.zeros((keep, setup.steps + 1))
     if kept:
@@ -1451,7 +1495,9 @@ def _walk(
     )
 
 
-def _walk_each(setup: _Setup, starts: _Starts, keep: int, per: int) -> _Cycle:
+def _walk_each(
+    setup: _Setup, starts: _Starts, keep: int, per: int, most: float
+) -> _Cycle:
     """``_walk`` for units put into service in more than one way (over a
     time, or at one or another fixed time after a test): each kind's
     cycle, weighted and added (a cycle is linear in its start), so that
@@ -1460,7 +1506,9 @@ def _walk_each(setup: _Setup, starts: _Starts, keep: int, per: int) -> _Cycle:
     for parts in starts.kinds.values():
         kind = _Starts(setup, parts)
         share = kind.weight / starts.weight
-        cycle = [share * part for part in _walk(setup, kind, None, keep, per)]
+        cycle = [
+            share * part for part in _walk(setup, kind, None, keep, per, most)
+        ]
         if total is None:
             total = cycle
             continue
@@ -2158,16 +2206,22 @@ def _through(
     # cubic goes through.
     at = np.clip(cell - first + extra, 0, count - 1)
     lowest = np.clip(at - 1, 0, count - size)
-    nodes, values = [], []
+    # Times are from one of the nodes: the distances between them are then
+    # exact beside each other, and a function near 1 keeps the digits of
+    # what it is less than 1 by.
+    base = first + lowest
+    s = s - base * h
+    nodes: List[Any] = []
+    values: List[np.ndarray] = []
     for i in range(size):
-        k = first + lowest + i - extra
+        k = base + i - extra
         if root is None:
-            nodes.append(k * h)
+            nodes.append(i * h)
             values.append(on_grid(k))
             continue
         inside = lowest + i >= 1
         k = np.maximum(k, first)
-        nodes.append(np.where(inside, k * h, root))
+        nodes.append(np.where(inside, (k - base) * h, root - first * h))
         values.append(np.where(inside, on_grid(k), 0.0))
     # Lagrange's form: each value times the product of the time's
     # distances from the other nodes over its own node's from them
@@ -2378,9 +2432,8 @@ class TestedCurve:
         #: The chance that the unit in at 0, new, is dead on arrival.
         self.head_dead = head_dead
         self.timed = setup.timed
-        long_run = unit.long_run.rows
         #: Row 0 stands for the head (unused); rows 1 to ``computed``, then
-        #: the long run's by position.
+        #: the long run's by position, if it gets there.
         self.computed = len(rows.tested)
         empty = _Rows(
             np.zeros(1),
@@ -2390,7 +2443,8 @@ class TestedCurve:
             np.zeros(1),
             np.zeros(1),
         )
-        self.rows = _stacked(empty, rows, long_run)
+        then = [unit.long_run.rows] if settled else []
+        self.rows = _stacked(empty, rows, *then)
         self.settled = settled
         if settled:
             self.settle = self.first + self.computed * T
@@ -2943,17 +2997,22 @@ class TestedUnit:
         start = np.concatenate([[1.0 - working], geometric(working)])
         return start, regular
 
-    def _regular(self, keep: int = 0) -> _Cycle:
+    def _regular(self, keep: int = 0, most: float = np.inf) -> _Cycle:
         """The cycle from a test that finds a failure, with its first
         ``keep`` lags' failures; its ``fail`` counts the units dead on
-        arrival too."""
-        if self._cycle is None or len(self._cycle.failures) < keep:
+        arrival too. No more of it than its first ``most`` lags is worked
+        out: ``fail`` then ends with all that fail later."""
+        cycle = self._cycle
+        if cycle is None or len(cycle.failures) < keep:
             setup = self.setup
-            cycle = _walk(setup, setup.restart, keep=keep, per=self.per)
-            self._cycle = cycle._replace(
-                fail=_with_dead(setup, cycle.fail, setup.restart)
-            )
-        return self._cycle
+            cycle = _walk(setup, setup.restart, None, keep, self.per, most)
+            fail = _with_dead(setup, cycle.fail, setup.restart)
+            if len(cycle.p) < most:
+                self._cycle = cycle._replace(fail=fail)
+                return self._cycle
+            later = max(1.0 - setup.never - float(fail.sum()), 0.0)
+            cycle = cycle._replace(fail=np.append(fail, later))
+        return cycle
 
     @cached_property
     def _settled_chain(self) -> Tuple[_Rows, list]:
@@ -2997,13 +3056,12 @@ class TestedUnit:
         """
         setup = self.setup
         T = setup.interval
-        long_run = self.long_run
         first = float(base) + int(k0) * T
         k1 = int(k0) % self.per
         if start is not None and start[0] == "stationary":
             # Its last test was T - first before 0.
             phase = T - first
-            rows = long_run.rows
+            rows = self.long_run.rows
 
             def head(x):
                 s = phase + np.asarray(x, dtype=float)
@@ -3151,28 +3209,22 @@ class TestedUnit:
                 x, positions, first_lag=1, settled=self._settled_chain[1]
             )
         else:
+            # As far as the rows go: no more of a cycle is read.
+            n = count + 1
             if alive is not None:
                 first_cycle = _walk(
-                    setup, None, alive=(at_first, weight), keep=count + 1
+                    setup, None, (at_first, weight), keep=n, most=n
                 )
             else:
                 assert first_restart is not None
-                first_cycle = _walk(setup, first_restart, keep=count + 1)
+                first_cycle = _walk(setup, first_restart, keep=n, most=n)
                 first_cycle = first_cycle._replace(
                     fail=_with_dead(setup, first_cycle.fail, first_restart)
                 )
             head_rows = first_cycle.failures[0]
-            rows, bound = self._walk_rows(
+            rows, settle = self._walk_rows(
                 first_cycle, count, k1, pre, first_restart, never
             )
-            # From the first row whose bound, and the next ``per`` rows',
-            # is within ``SETTLED`` (once the first unit's repair is over).
-            after = 0 if first_restart is None else first_restart.lags
-            close = bound <= SETTLED
-            run = np.convolve(close, np.ones(self.per), "valid")
-            ready = np.flatnonzero(run >= self.per)
-            ready = ready[ready >= after]
-            settle = int(ready[0]) if ready.size else None
         if alive is None:
             assert head_rows is not None
             assert first_restart is not None
@@ -3245,17 +3297,25 @@ class TestedUnit:
         pre: float,
         first_restart: Optional[_Restart],
         never: np.ndarray,
-    ) -> Tuple[_Rows, np.ndarray]:
+    ) -> Tuple[_Rows, Optional[int]]:
         """The rows of the intervals after the first ``count`` tests, from
         the first unit's cycle (on the frame from the test before 0) and the
         cycles the tests that find failures start: those tests are a
-        renewal process on the tests (see the module docstring); and for
-        each row, a bound on how far it is from the long run's. ``never``
-        is the chance at each test that the first unit is in service and
-        one that never fails."""
+        renewal process on the tests (see the module docstring); and the
+        index of the row from which they are the long run's, if they get
+        there. ``never`` is the chance at each test that the first unit is in
+        service and one that never fails.
+
+        They have not got there while the first unit may still be working, or
+        in its repair: then no more of a later unit's cycle is needed than of
+        the first's, nor the long run."""
         setup, per, coverage = self.setup, self.per, self.coverage
         restart = setup.restart
-        cycle = self._regular(keep=count)
+        left_on = float(_padded(first_cycle.p, count + 1)[-1])
+        if first_restart is not None:
+            left_on += float(first_restart.pending(count))
+        going = left_on > SETTLED
+        cycle = self._regular(count, count + 1 if going else np.inf)
         n = count + 1
         fail0 = _padded(first_cycle.fail, n)
         fail0[0] += pre
@@ -3298,6 +3358,8 @@ class TestedUnit:
             inspected[1:],
             r[1:],
         )
+        if going:
+            return rows, None
         # How far each row can be from the long run's: what is left of the
         # first unit's cycle, the tests that found failures as far from
         # their long-run chance, each times what is left of its cycle that
@@ -3320,7 +3382,13 @@ class TestedUnit:
             + _lagged(gap, left, count)
             + settled.max() * tail[np.minimum(np.arange(n), whole)]
         )
-        return rows, bound[1:]
+        # From the first row whose bound, and the next ``per`` rows',
+        # is within ``SETTLED`` (once the first unit's repair is over).
+        after = 0 if first_restart is None else first_restart.lags
+        run = np.convolve(bound[1:] <= SETTLED, np.ones(per), "valid")
+        ready = np.flatnonzero(run >= per)
+        ready = ready[ready >= after]
+        return rows, int(ready[0]) if ready.size else None
 
 
 def kept_starts(unit: TestedUnit, plain: TestedCurve, at: float, stop: float):

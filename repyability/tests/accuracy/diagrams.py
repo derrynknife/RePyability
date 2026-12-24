@@ -1174,13 +1174,16 @@ def ended(chain, on=lambda state: state is not None) -> float:
 
 
 def simulated(result, ask, right) -> Answer:
-    """What ``ask()`` estimates, held to its own standard error."""
+    """What ``ask()`` estimates, held to its own standard error (a mean that
+    is infinite has none, and is to be given as it is)."""
     found = functools.cache(ask)
     return Answer(
         result,
         lambda: found().estimate,
         right,
-        standard_error=lambda given: found().standard_error,
+        standard_error=lambda given: (
+            found().standard_error if math.isfinite(right) else 0.0
+        ),
     )
 
 
@@ -1335,7 +1338,7 @@ def a_loaded_pair(rng):
         both = life.lasts(shared * t) ** 2
         return area(after, [0, shared * t], ends=True) + [both, 0, 0]
 
-    t = life.mean / shared * 10 ** rng.uniform(-3, 1, 4)
+    t = life.mean / shared * 10 ** rng.uniform(-3, 2, 4)
     works, fails, density = np.array([chances(x) for x in t]).T
     first = area(lambda x: life.lasts(x) ** 2, pieces(life))
     # The second life to end: both, less the first.
@@ -1495,7 +1498,7 @@ def three_in_turn(rng):
             return chances(t, each / 2)
         return out + [first.lasts(t), 0]
 
-    t = drawn_times(rng, sum(life.mean for life in lives), 4, 1e-6, 10.0)
+    t = drawn_times(rng, sum(life.mean for life in lives), 4, 1e-6)
     works, fails = np.array([chances(x) for x in t]).T
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)
@@ -1556,7 +1559,7 @@ def two_running(rng):
             return chances(t, each / 2)
         return works, fails
 
-    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6, 4.0)
+    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6)
     works, fails = np.array([chances(x) for x in t]).T
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)

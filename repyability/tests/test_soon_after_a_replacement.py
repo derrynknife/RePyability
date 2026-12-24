@@ -368,7 +368,7 @@ def test_the_costs_of_units_dead_on_arrival_at_the_ages():
         "replace_cost": 1000.0,
         "preventive": {"interval": 1000.0, "cost": 100.0},
     }
-    windows = np.array([4999.0, 5000.0, np.nextafter(5000.0, 6000.0), 5001.0])
+    windows = np.array([4999.0, 5000.0, 5000.0 * (1.0 + 1e-11), 5001.0])
     put_in = np.array([5, 5, 6, 6])
     cost = alone(spec).expected_cost(windows).mean
     right = 1000.0 * put_in * 0.05 / 0.95 + 100.0 * (put_in - 1)
@@ -489,9 +489,7 @@ def test_a_unit_back_from_its_repair_at_five_hours_replaced_at_205():
     # (Two failures and a third within 200 h: 5e-5 of what is down.)
     assert ours == pytest.approx(down, rel=1e-4)
 
-    ends = np.array(
-        [np.nextafter(205.0, 0.0), 205.0, np.nextafter(205.0, 210.0)]
-    )
+    ends = 205.0 * np.array([1.0 - 1e-11, 1.0, 1.0 + 1e-11])
     planned = (1.0 - F(200.0)) * np.array([0.0, 0.0, 1.0])
     events = rbd.expected_events(ends, state=state)
     assert events.node_preventive["c"] == pytest.approx(planned, rel=1e-12)

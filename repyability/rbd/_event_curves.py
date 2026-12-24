@@ -297,7 +297,7 @@ def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
 
 
 #: How a Markov component is followed.
-_CHAIN = "its Markov chain, followed over time (to about 1e-13)"
+_CHAIN = "its Markov chain, followed over time"
 
 
 def down_routes(rbd: Structured) -> Dict[Hashable, Tuple[str, str]]:

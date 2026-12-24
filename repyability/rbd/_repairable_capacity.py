@@ -452,6 +452,7 @@ def point_capacity(
         curves, system = _groups_capacity(
             rbd, horizon, working_nodes, broken_nodes, state
         )
+        ends = _windows.at_instants(curves.values(), ends)
         levels, rows = _groups_capacity_rows(
             rbd, curves, system, ends, working_nodes, broken_nodes
         )
@@ -459,6 +460,7 @@ def point_capacity(
         curves = _capacity_curves(
             rbd, horizon, working_nodes, broken_nodes, state
         )
+        ends = _windows.at_instants(curves.values(), ends)
         levels, rows = _capacity_rows(
             rbd, curves, ends, working_nodes, broken_nodes
         )

@@ -233,13 +233,13 @@ up: it is replaced there, and a replacement due while it is down is skipped.
 Between two of them it fails and is repaired as usual, and a repair can run
 over a block time. `expected_cost_rate` and the other long-run methods compute
 its mean up time, failures and length between renewals numerically, from the
-renewal equations of its lives and repairs within an interval, to about one
-part in a million. With instant repair and replacement the cost rate is
-`(c_p + c_u · M(T)) / T`, `M` the renewal function of the lives. Components
-replaced at the same block times go down together, so the system's long-run
-values average over the block interval (over the time the schedules take to
-repeat together, for different intervals), rather than combining each
-component's own average:
+renewal equations of its lives and repairs within an interval
+([Accuracy](../accuracy.md) says how closely). With instant repair and
+replacement the cost rate is `(c_p + c_u · M(T)) / T`, `M` the renewal function
+of the lives. Components replaced at the same block times go down together, so
+the system's long-run values average over the block interval (over the time the
+schedules take to repeat together, for different intervals), rather than
+combining each component's own average:
 
 ```python
 alone(580, "block").expected_cost_rate()          # -> 14.06   against 13.14 for age
@@ -465,7 +465,7 @@ calendar. A low threshold replaces it too young; a high one lets it fail.
   units an inspection keeps on into the next interval by their ages. So the
   long-run values, the cost rate (the inspections charged at the unit's
   availability just before them) and the importance measures are
-  numerical, to about `1e-7`. A cycle in which the unit fails many times
+  numerical. A cycle in which the unit fails many times
   before an inspection replaces it is summed to its end as a geometric
   series once it falls at a steady rate.
 - **Numerical over time** (#161). The same recursion, followed from new
@@ -525,29 +525,26 @@ Run to failure, the liner costs about 402 over the 5000 hours. Replaced at
 a level of 7.5, 7, 6 or 5 it costs about 249, 134, 95 and 104: a lower
 level means fewer failures but more replacements.
 
-- **Numerical, from new and in the long run.** All a working unit's past
-  says about its future is its level now: between inspections the level
-  is a Markov process. So the unit is followed from one inspection to the
-  next by the *distribution* of its level, on a grid of levels below the
-  replacement level, as replacement on condition by age follows its ages.
-  Over an interval, a unit kept at level `y` fails with the process's
-  first-passage probability from `y` (and is repaired, and a new unit
-  starts at `y0`); units put into service in the interval run as an
-  alternating renewal process of lives and repairs, as under block
-  replacement; and at the inspection each unit still up is at a level
-  given that it has not failed, the law the simulation draws from. Those
-  at or past the level are replaced; the rest carry on. From new, this
-  gives the availability, failures, replacements and inspections over
-  time (`point_availability`, `expected_events`, `expected_cost`, the
-  NPV); once it repeats from one interval to the next, that interval is
-  the long run (`mean_availability`, `expected_cost_rate`, the importance
-  measures and sensitivities). The grid is sized from the process: 32
-  cells per standard deviation of the level's change over an interval
-  (at most 2,048 cells), the error falling as the square of the cells'
-  width: about 1e-8 in the availability and 1e-5 (relative) in the
-  rates of failure and replacement. `availability()` and `cost()` take
-  these values as their means by default, and their simulations (in
-  Python) give the spread.
+- **Numerical, from new and in the long run.** All a working unit's past says
+  about its future is its level now: between inspections the level is a Markov
+  process. So the unit is followed from one inspection to the next by the
+  *distribution* of its level, on a grid of levels below the replacement level,
+  as replacement on condition by age follows its ages. Over an interval, a unit
+  kept at level `y` fails with the process's first-passage probability from `y`
+  (and is repaired, and a new unit starts at `y0`); units put into service in
+  the interval run as an alternating renewal process of lives and repairs, as
+  under block replacement; and at the inspection each unit still up is at a
+  level given that it has not failed, the law the simulation draws from. Those
+  at or past the level are replaced; the rest carry on. From new, this gives
+  the availability, failures, replacements and inspections over time
+  (`point_availability`, `expected_events`, `expected_cost`, the NPV); once it
+  repeats from one interval to the next, that interval is the long run
+  (`mean_availability`, `expected_cost_rate`, the importance measures and
+  sensitivities). The grid is sized from the process: 32 cells per standard
+  deviation of the level's change over an interval (at most 2,048 cells), the
+  error falling as the square of the cells' width. `availability()` and
+  `cost()` take these values as their means by default, and their simulations
+  (in Python) give the spread.
 - **From a state.** Give the level measured now (`NodeState(level=...)`)
   and the time since the last inspection (`since_scheduled`): the unit goes
   on from that level, and its next inspection, the rest of an interval
@@ -968,8 +965,8 @@ over that cycle (over the cycles from each place in the full tests'
 period, with tests that miss), and from new, or from a state, the tests
 that find failures are a renewal process on the tests. When a test is
 over, and when a unit is back in service, are kept out of the grid, exact
-at any time; the rest is exact to the square of the grid's step, about
-1e-8. An exponential life needs no ages: its chain of states from test to
+at any time; the rest has an error that falls as the square of the grid's
+step. An exponential life needs no ages: its chain of states from test to
 test (working, failed, missed, in a repair) is followed instead.
 
 ```python

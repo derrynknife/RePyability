@@ -238,7 +238,7 @@ supply.vesely_rate(1.0)              # -> 0.00035790   the same of the time it i
 
 - **How.** Each element's probability of being down at a time is a
   diagram's component's (in closed form for an exponential life and
-  repair, else from its renewal curve, to about `1e-7`), and the elements
+  repair, else from its renewal curve), and the elements
   fail and are repaired independently, so the connection's follows from
   the same decision diagram at those probabilities, exactly. The
   unavailability is worked out as itself, a sum of products, so a small

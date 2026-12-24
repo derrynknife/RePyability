@@ -3,7 +3,6 @@ exponential and linear equations in 150 digits (``chains.States``)."""
 
 import math
 
-import mpmath
 import numpy as np
 import surpyval as surv
 from scipy.linalg import expm
@@ -16,6 +15,7 @@ from repyability.tests.accuracy.chains import (
     floats,
     shares_at,
 )
+from repyability.tests.accuracy.digits import mpmath
 from repyability.tests.accuracy.shared import on_order_of
 from repyability.tests.accuracy.spares import a_fleet_of, used
 from repyability.tests.accuracy.standard import Answer, drawn
@@ -198,8 +198,9 @@ def spares_of_states(rng):
     often = float((steady @ failing).sum())
     time = 10 ** rng.uniform(-1.5, 0.6) / often
     fleet = int(rng.choice([1, 2, 5]))
-    chances = numbered(node, node.start, time, most)
-    if chances[-1] < 1e-9:
+    # (To far past what is asked for, as a fleet's are sums of these.)
+    chances = numbered(node, node.start, time, 2 * most)
+    if chances[most:].sum() < 1e-9:
         yield from used(
             "of states ",
             lambda: diagram.spares_demand(time, fleet=fleet)["node"],
