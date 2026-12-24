@@ -509,6 +509,23 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
     return rates
 
 
+def _delays(rbd) -> Tuple[Any, Any, Any]:
+    """How long a crew takes to come to a job: one called to it, one that
+    goes on to it from the job before, and the call-out crew. Each a model
+    of the time, or None for no time at all."""
+    own = None if rbd._call_out is None else rbd._call_out.delay
+
+    def model(time) -> Any:
+        model = _spec._time_model(time)
+        return None if _repair_rate(model) == math.inf else model
+
+    called = onward = None
+    if rbd._crew_delay is not None:
+        called = model(rbd._crew_delay.time)
+        onward = called if rbd._crew_delay.per == "job" else None
+    return called, onward, called if own is None else model(own)
+
+
 def _with_delays(
     rbd, repairs: list, refuse: Optional[Callable[[str], Any]] = None
 ) -> Optional[tuple]:
@@ -516,13 +533,13 @@ def _with_delays(
     them with the crews' delays (each a ``_crew_chain.Job``), or None with
     no delay. If the chain has no place for a delay (neither exponential,
     nor an Erlang's), ``refuse`` it, by default as the crews' chain."""
-    own = None if rbd._call_out is None else rbd._call_out.delay
-    if rbd._crew_delay is None and own is None:
+    if rbd._crew_delay is None and (
+        rbd._call_out is None or rbd._call_out.delay is None
+    ):
         return None
 
-    def phases(time, name: str) -> Optional[Phases]:
-        model = _spec._time_model(time)
-        if _repair_rate(model) == math.inf:
+    def phases(model, name: str) -> Optional[Phases]:
+        if model is None:
             return None  # no delay
         found = _phase_type.exact(model)
         if found is None:
@@ -533,15 +550,18 @@ def _with_delays(
             )
         return found
 
-    called = onward = None
-    if rbd._crew_delay is not None:
-        called = phases(rbd._crew_delay.time, "crew_delay")
-        onward = called if rbd._crew_delay.per == "job" else None
-    call_out = called if own is None else phases(own, "call_out's 'delay'")
-    return tuple(
-        crew_chain.delayed(repair, called, onward, call_out)
-        for repair in repairs
+    called, onward, call_out = _delays(rbd)
+    first = phases(called, "crew_delay")
+    delays = (
+        first,
+        first if onward is called else None,
+        (
+            first
+            if call_out is called
+            else phases(call_out, "call_out's 'delay'")
+        ),
     )
+    return tuple(crew_chain.delayed(repair, *delays) for repair in repairs)
 
 
 def _chain_repairs(rbd, nodes, rates: Dict[Any, Tuple[float, float]]) -> list:

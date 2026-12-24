@@ -60,12 +60,26 @@ be down without having failed, and its upper bound is 1. The mean's lower
 bound is the integral of ``max(0, 1 - D - W(t))``.
 """
 
+import copy
 import math
 import warnings
-from typing import Any, Dict, List, NoReturn, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    NoReturn,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
+from repyability.rbd import (
+    _any_lives,
+)
 from repyability.rbd import _crew_chain as crew_chain
 from repyability.rbd import (
     _crews,
@@ -89,11 +103,13 @@ from repyability.rbd._common import (
     _constant_rate,
     _repair_rate,
 )
+from repyability.rbd._exponentials import Time, at_rate, time_of
 from repyability.rbd._mean_lifetime import (
     _integrate,
     mean_lifetime,
     model_knots,
 )
+from repyability.rbd._repair_delay import DelayedRepair
 from repyability.rbd.dependencies import (
     Cascade,
     Ties,
@@ -122,15 +138,11 @@ MAX_WORK = 1e10
 #: chain's transitions, counted in them.
 MAX_DOUBLED = 512
 _A_STEP = 10_000
-#: The most states of a chain whose lives or repairs are followed as
-#: phases.
+#: The most states of a chain whose lives and repairs have phases of their
+#: own (an Erlang's).
 MAX_PHASE_STATES = 400_000
-#: The least probability that a value's accuracy is sized by: about what
-#: uniformization itself keeps.
+#: The least probability that a value's accuracy is sized by.
 _FLOOR = 1e-12
-#: The share of the largest probability of failing asked for below which
-#: one's accuracy is sized by that share, not by itself.
-_SMALL = 1e-3
 #: How the exact values are worked out (``_require_exact``).
 AS_SERIES, AS_CHAIN, AS_PHASES = "series", "chain", "phases"
 #: A step's survival probability below this has ended: the rest of the
@@ -569,82 +581,336 @@ def _factors(rbd) -> Tuple[list, list]:
     return alone, modules
 
 
-def _node_times(
-    rbd, node, states, grid: _phase_type.Grid, own: Optional[dict] = None
-) -> tuple:
-    """The phases of the life and of the repair of ``node`` (the repair
-    a rate of ``inf`` if instant), from its state. A common-cause
-    group's member fails on its own at its own cause's rate (``own``)."""
+def _own_phases(rbd, nodes: list, states: dict) -> Optional[list]:
+    """The phases of the life and of the repair of each of ``nodes`` (the
+    repair a rate of ``inf`` if instant), from its state, where every one of
+    them has phases of its own (an exponential time, or an Erlang's: see
+    ``_phase_type.exact``), and so has every crew's delay; None otherwise.
+    A common-cause group's member fails on its own at its own cause's
+    rate."""
+    own = _causes(rbd, nodes)[0]
+    if any(
+        delay is not None and _phase_type.exact(delay) is None
+        for delay in _crews._delays(rbd)
+    ):
+        return None
+    out = []
+    for node in nodes:
+        component, state = rbd.components[node], states.get(node)
+        life = (
+            _phase_type.exponential(own[node])
+            if node in own
+            else _phase_type.exact(component.reliability)
+        )
+        repair = (
+            math.inf
+            if _repair_rate(component.time_to_replace) == math.inf
+            else _phase_type.exact(component.time_to_replace)
+        )
+        if life is None or repair is None:
+            return None
+        if state is not None:
+            # What is left of an exponential time is one like it.
+            going, gone = (
+                (life, state.age) if state.alive else (repair, state.down_for)
+            )
+            if state.own_life or (gone > 0.0 and len(going.rates) > 1):
+                return None
+        out.append((life, repair))
+    return out
+
+
+class _Runs(NamedTuple):
+    """A series factor with a life or a repair that has no phases of its
+    own, as ``_any_lives`` follows it: its ``units``, the ``places`` that
+    they come to, and up to which time the lives that others change are all
+    but over (``longest``; 0 with none: the chances by any time are then
+    those of one chain)."""
+
+    units: List[_any_lives.Unit]
+    places: _any_lives.Places
+    longest: float
+
+
+def _runs(rbd, states: dict, every: list) -> _Runs:
+    """The components of a series factor, those of ``every``, from their
+    ``states``. Raise ``Unaffordable`` if they come to too many places."""
+    groups = [node for node in every if node in rbd._standby]
+    nodes = [node for node in every if node not in rbd._standby]
+    own, shared = _causes(rbd, nodes)
+    starts = _starts.joint([states.get(node) for node in nodes])
+    ties = None
+    if rbd._ties is not None:
+        ties = Ties(nodes, rbd.dependencies)
+    times = _times()
+    units = [
+        _unit(
+            rbd,
+            node,
+            states.get(node),
+            own.get(node),
+            (
+                0.0
+                if ties is None or _steady(ties, i, starts)
+                else speed_range(node, rbd.dependencies)[1]
+            ),
+            times,
+        )
+        for i, node in enumerate(nodes)
+    ]
+    told = _any_lives.told_apart(
+        units,
+        [rbd._priority.get(node, 0.0) for node in nodes],
+        _crew_count(rbd),
+        _crews._call_when(rbd),
+        shared,
+        starts,
+        ties,
+    )
+    for node in groups:
+        chain, first = _group(rbd, node, states.get(node))
+        told, unit = _any_lives.beside(told, chain, first)
+        units.append(unit)
+    order = {node: k for k, node in enumerate(nodes + groups)}
+    structure = rbd._decomposition()
+
+    def works(up: np.ndarray) -> np.ndarray:
+        # The other components are taken as up.
+        each = {
+            node: (
+                up[:, order[node]].astype(float)
+                if node in order
+                else np.ones(len(up))
+            )
+            for node in structure.nodes
+        }
+        return structure.probabilities(each, shape=(len(up),))[0] > 0.5
+
+    return _Runs(
+        units,
+        _any_lives.places(told, _alike(rbd, list(order), states), works),
+        max(
+            (
+                time.typical / unit.fastest
+                for unit in units
+                if unit.fastest
+                for time in unit.times[: unit.lives]
+                if not time.rate and time.typical < math.inf
+            ),
+            default=0.0,
+        ),
+    )
+
+
+def _times() -> Callable[..., Time]:
+    """The time of a model, or what is left of it at an age (``time_of``):
+    one for all the models that are the same."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
+    same = NonRepairableRBD._same_model
+    known: List[Tuple[Any, float, Time]] = []
+
+    def time(model, age: float = 0.0) -> Time:
+        for other, at, found in known:
+            if at == age and same(other, model):
+                return found
+        known.append((model, age, time_of(model, age)))
+        return known[-1][2]
+
+    return time
+
+
+def _steady(ties: Ties, i: int, starts: list) -> bool:
+    """Whether the first life of the component at ``i`` runs by the clock
+    until it is over, from each of the ``starts``: nothing makes it run
+    faster or slower, or stand still, or it fails when something would."""
+    needs = ties.needs.get(i, ())
+    outs = [
+        ties.out([k in down for k in range(len(ties.nodes))])
+        for _, down in starts
+    ]
+    return all(
+        need.speed == 1.0
+        or (need.fails and not any(need.lost(out) for out in outs))
+        for need in needs
+    )
+
+
+def _unit(
+    rbd, node, state, own: Optional[float], fastest: float, times: Callable
+) -> _any_lives.Unit:
+    """Component ``node``, from its ``state`` (None: new), as its lives and
+    repairs are followed: a common-cause group's member fails on its own at
+    its ``own`` cause's rate; and ``fastest``, if not 0, is how much faster
+    than the clock others may make its lives run."""
     component = rbd.components[node]
-    state = states.get(node)
-    up = state is None or state.alive
-    age = 0.0 if state is None or not up else float(state.age)
-    if own and node in own:
-        life = _phase_type.exponential(own[node])
+    later = at_rate(own) if own is not None else times(component.reliability)
+    first, gone = later, 0.0
+    if state is not None and state.alive:
+        life, age = component.reliability, float(state.age)
+        if state.own_life:
+            life, at = _overrides.life_now(node, component, state)
+            age = 0.0 if at is None else at
+        if own is None and (age > 0.0 or state.own_life):
+            first = times(life, age)
+    elif state is not None:
+        gone = float(state.down_for)
+    lives: List[Time] = []
+    known: Tuple[int, ...] = ()
+    if fastest or first.rate:
+        _kind(lives, first)
+        _kind(lives, later)
     else:
-        at_speeds = grid._replace(speeds=speed_range(node, rbd.dependencies))
-        life = _phase_type.phases(component.reliability, at_speeds, age, True)
-    if _repair_rate(component.time_to_replace) == math.inf:
-        return life, math.inf
-    gone = 0.0 if up else float(state.down_for)
-    return life, _phase_type.phases(component.time_to_replace, grid, gone)
+        lives, known = [first, later], (0,)
+    repair = component.time_to_replace
+    instant = _repair_rate(repair) == math.inf
+    called, onward, call_out = _crews._delays(rbd)
+
+    def lasts(delay) -> Any:
+        """How long a repair takes after a crew's ``delay`` (None: none)."""
+        if instant or delay is None:
+            return delay if instant else repair
+        return DelayedRepair(delay, repair)
+
+    repairs: List[Time] = []
+    starts = [
+        None if model is None else _kind(repairs, times(model))
+        for model in map(lasts, (called, onward, call_out))
+    ]
+    begun = 0
+    if state is not None and _starts.up_chance(state) < 1.0:
+        # Its repair is under way: a crew came to it as it failed.
+        time = times(repair if gone > 0.0 else lasts(called), gone)
+        if time.rate:
+            begun = _kind(repairs, time)
+        else:
+            begun = len(repairs)
+            repairs.append(time)
+            known += (len(lives) + begun,)
+    return _any_lives.Unit(
+        lives + repairs,
+        len(lives),
+        known,
+        fastest,
+        _any_lives.kinds(len(lives)),
+        (
+            crew_chain.Job(_any_lives.kinds(len(repairs)), *starts, begun)
+            if repairs
+            else crew_chain.as_job(math.inf)
+        ),
+    )
 
 
-def _phases_fit(rbd) -> None:
-    """Raise if the diagram's lives and repairs cannot be followed as
-    phases: a time with no distribution function or scale, a life that may
-    be over at 0, or a module whose chain has too many states at the least
-    level a value may settle at."""
-    grid = _phase_type.Grid(_phase_type.LEAST)
+def _kind(each: List[Time], time: Time) -> int:
+    """The place of ``time`` among those of ``each`` kind of run, put last
+    if it is not there."""
+    for k, other in enumerate(each):
+        if time is other or (time.rate and time.rate == other.rate):
+            return k
+    each.append(time)
+    return len(each) - 1
+
+
+def _alike(rbd, nodes: list, states: dict) -> List[int]:
+    """For each of ``nodes``, the first that it could change places with:
+    of the same life, repair, priority and state, beside it in the structure,
+    and in no common-cause group and no dependency."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
+    same = NonRepairableRBD._same_model
+    apart = {name for d in rbd.dependencies for name in d.names()}
+    apart |= {member for group in rbd.ccf_groups for member in group.members}
+    apart |= rbd._standby.keys()
+    terms = rbd._decomposition().terms
+    under = {
+        terms[child][1]: parent
+        for parent, term in enumerate(terms)
+        if term[0] != NODE
+        for child in term[1]
+        if terms[child][0] == NODE
+    }
+
+    def alike(a, b) -> bool:
+        one, other = rbd.components[a], rbd.components[b]
+        return (
+            not apart & {a, b}
+            and a in under
+            and under.get(b) == under[a]
+            and rbd._priority.get(a, 0.0) == rbd._priority.get(b, 0.0)
+            and states.get(a) == states.get(b)
+            and same(one.reliability, other.reliability)
+            and same(one.time_to_replace, other.time_to_replace)
+        )
+
+    out: List[int] = []
+    for i, node in enumerate(nodes):
+        out.append(next((j for j in out if alike(nodes[j], node)), i))
+    return out
+
+
+def _followed(rbd, states: dict, nodes: list) -> Union["_Absorbing", _Runs]:
+    """How the first failure of a series factor, the components ``nodes``,
+    is worked out: by the chain of its phases where every life and repair
+    has its own, and it is not too large; as runs otherwise."""
+    plain = [node for node in nodes if node not in rbd._standby]
+    phases = _own_phases(rbd, plain, states)
+    if phases is not None:
+        count = math.prod(
+            len(_group(rbd, node)[0].states)
+            for node in nodes
+            if node in rbd._standby
+        ) * math.prod(
+            len(life.rates) + (0 if repair == math.inf else len(repair.rates))
+            for life, repair in phases
+        )
+        if count <= MAX_PHASE_STATES:
+            return _Absorbing(rbd, states, nodes)
+    return _runs(rbd, states, nodes)
+
+
+def _runs_fit(rbd) -> None:
+    """Raise if the diagram's lives and repairs cannot be followed: a time
+    with no distribution function, a redundant component's life that may be
+    over at 0, or a series factor with too many states at the first level
+    that they are followed at."""
     for module in _modules(rbd)[1]:
-        count = 1
         for node in module:
             if node in rbd._standby:
-                count *= len(_group(rbd, node)[0].states)
                 continue
             component = rbd.components[node]
-            if float(np.ravel(component.reliability.ff(np.zeros(1)))[0]) > 0.0:
-                _refuse(
-                    "A structure that is not a series follows its lives as "
-                    "phases, which do not cover a life with a share of units "
-                    f"dead on arrival, as component {node!r} has"
-                )
             for what, model in (
                 ("life", component.reliability),
                 ("repair times", component.time_to_replace),
             ):
                 if not callable(getattr(model, "ff", None)):
                     _refuse(
-                        "A structure that is not a series follows its "
-                        f"lives and repairs as phases, and the {what} of "
-                        f"component {node!r} have no distribution "
-                        "function (ff) to take them from"
+                        "A structure that is not a series follows its lives "
+                        f"and repairs over time, and the {what} of component "
+                        f"{node!r} have no distribution function (ff) to "
+                        "take them from"
                     )
-            try:
-                life, repair = _node_times(rbd, node, {}, grid)
-            except NotImplementedError as error:
-                _refuse(f"Component {node!r}: {error}".rstrip("."))
-            delayed = _with_delays(rbd, [repair])
-            if delayed is not None:
-                repair = delayed[0].phases
-            count *= len(life.rates) + (
-                1 if repair == math.inf else len(repair.rates)
-            )
-        if count > MAX_PHASE_STATES:
-            _refuse(
-                "A structure that is not a series follows the lives and "
-                "repairs that are not exponential as phases, and the "
-                f"chain of components {module} would have more than the "
-                f"{MAX_PHASE_STATES:,} states it is followed over (about "
-                f"{count:,})"
-            )
+            if float(np.ravel(component.reliability.ff(np.zeros(1)))[0]) > 0.0:
+                _refuse(
+                    "A structure that is not a series does not follow a life "
+                    "with a share of units dead on arrival, as component "
+                    f"{node!r} has"
+                )
+        try:
+            factor = _followed(rbd, {}, module)
+            if isinstance(factor, _Runs):
+                _any_lives.AnyLives(
+                    factor.units, factor.places, _any_lives.LEVELS[0]
+                )
+        except _phase_type.Unaffordable as error:
+            _refuse(f"The first failure of components {module}: {error}")
 
 
 def _require_exact(rbd) -> str:
     """Raise if the first failure's exact values do not cover the diagram;
     otherwise how it is worked out: ``AS_SERIES``, ``AS_CHAIN`` (the
     Markov chain of exponential components) or ``AS_PHASES`` (chains
-    with phases). A sub-system is drawn in (``_flat``)."""
+    of other lives and repairs, each as its own phases or followed over
+    time). A sub-system is drawn in (``_flat``)."""
     rbd = _flat(rbd)
     structure = rbd._decomposition()
     if isinstance(structure, GraphStructure):
@@ -665,10 +931,10 @@ def _require_exact(rbd) -> str:
             "(crew_hours)"
         )
     rates = _rates(rbd)
-    if rates is not None:
+    if rates is not None and _own_phases(rbd, list(rates), {}) is not None:
         _chain_fits(rbd, rates)
         return AS_CHAIN
-    _phases_fit(rbd)
+    _runs_fit(rbd)
     return AS_PHASES
 
 
@@ -824,19 +1090,12 @@ _FAR_APART = (
 class _Absorbing:
     """The crews' chain of ``nodes`` (every component, by default) with
     the system-down states made absorbing, from the start distribution
-    ``start`` over its states; each life and repair as its phases on
-    ``grid`` (see ``_phase_type``). The other components are taken as up:
-    ``nodes`` are a series factor of the structure. Raise
-    ``_phase_type.Unaffordable`` if the chain is too large, or too long to
-    follow."""
+    ``start`` over its states; each life and repair as its own phases
+    (``_own_phases``). The other components are taken as up: ``nodes`` are a
+    series factor of the structure. Raise ``_phase_type.Unaffordable`` if
+    the chain is too large, or too long to follow."""
 
-    def __init__(
-        self,
-        rbd,
-        states: dict,
-        nodes=None,
-        grid: _phase_type.Grid = _phase_type.Grid(_phase_type.LEVELS[0]),
-    ):
+    def __init__(self, rbd, states: dict, nodes=None):
         from scipy import sparse
 
         every = list(rbd.components) if nodes is None else list(nodes)
@@ -844,11 +1103,8 @@ class _Absorbing:
         nodes = [node for node in every if node not in rbd._standby]
         named = {node: states[node] for node in every if node in states}
         _overrides.refuse_in_chain(named)
-        own, shared = _causes(rbd, nodes)
-        times = [_node_times(rbd, node, named, grid, own) for node in nodes]
-        self.exact = all(
-            time == math.inf or time.exact for pair in times for time in pair
-        )
+        shared = _causes(rbd, nodes)[1]
+        times = _own_phases(rbd, nodes, named)
         stationary = [node for node, s in named.items() if s.stationary]
         if stationary:
             if len(stationary) < len(every):
@@ -858,7 +1114,7 @@ class _Absorbing:
                     "long-run state (state='stationary'), or give each its "
                     "state."
                 )
-            if any(
+            if times is None or any(
                 time != math.inf and len(time.rates) > 1
                 for pair in times
                 for time in pair
@@ -1050,7 +1306,7 @@ class _Absorbing:
         )
         return np.stack([left, gone]).reshape(2, *x.shape)
 
-    def _ends(self) -> bool:
+    def ends(self) -> bool:
         """Whether the system is sure to fail: whether it can from every
         state it may come to before it does. Where it may come to one that
         it cannot fail from (its units never do, or every repair is
@@ -1086,7 +1342,7 @@ class _Absorbing:
 
         if self.at_start == 0.0:
             return 0.0
-        if not self._ends():
+        if not self.ends():
             return math.inf
         leaving = sparse.csc_matrix(-self.generator.T)
         # (A little more than leaves each state, so never quite singular.)
@@ -1131,9 +1387,10 @@ class _Factored:
     its structure's series factors: the components that fail the system
     alone, by their survival (and the chance ``at_start`` that they are
     all up at 0), and the other factors, independent of each other, each
-    by its chain (``_Absorbing``) on ``grid``."""
+    by its chain: ``at`` a level, those whose lives and repairs are followed
+    over time (``_followed``)."""
 
-    def __init__(self, rbd, states: dict, grid: _phase_type.Grid):
+    def __init__(self, rbd, states: dict):
         alone, modules = _modules(rbd)
         self.at_start = _all_up(rbd, states, alone)
         self.parts = _series_parts(rbd, states, alone)
@@ -1143,10 +1400,23 @@ class _Factored:
             for node in module
             if node not in rbd._standby
         ]
-        self.chains = [
-            _Absorbing(rbd, states, module, grid) for module in modules
+        self.factors = [_followed(rbd, states, module) for module in modules]
+        self.runs = [f for f in self.factors if isinstance(f, _Runs)]
+        self.chains: list = [
+            f for f in self.factors if isinstance(f, _Absorbing)
         ]
-        self.exact = all(chain.exact for chain in self.chains)
+
+    def at(
+        self, level: _any_lives.Level, last: float = math.inf
+    ) -> "_Factored":
+        """This, each factor followed at a ``level``, up to the ``last`` of
+        the times."""
+        out = copy.copy(self)
+        out.chains = [
+            _any_lives.AnyLives(f.units, f.places, level, last)
+            for f in self.runs
+        ] + self.chains
+        return out
 
     def chances(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         """The chance of no failure by each time, and that of one, each
@@ -1184,7 +1454,7 @@ class _Factored:
             return self.chains[0].mean()
         if self.at_start == 0.0:
             return 0.0
-        if not self.parts and not any(c._ends() for c in self.chains):
+        if not self.parts and not any(chain.ends() for chain in self.chains):
             return math.inf
         knots = [np.array([1.0])]
         for model, age in self.parts:
@@ -1194,21 +1464,27 @@ class _Factored:
             np.asarray(model_knots(model), dtype=float)
             for model in self.models
         ]
+
+        def lasts(t: np.ndarray) -> np.ndarray:
+            return self.chances(np.asarray(t, dtype=float), True)[0]
+
+        lasts(np.array([math.inf]))
+        # A chain followed over time bends, a little, as each step begins.
+        bends = [
+            chain.edges()
+            for chain in self.chains
+            if isinstance(chain, _any_lives.AnyLives)
+        ]
         return mean_lifetime(
-            lambda t: self.chances(np.asarray(t, dtype=float), True)[0],
-            np.concatenate(knots),
+            lasts, np.concatenate(knots), np.concatenate([*bends, []])
         )
 
 
-def _lesser(failing: np.ndarray, most: float) -> np.ndarray:
+def _lesser(failing: np.ndarray) -> np.ndarray:
     """What the accuracy of each probability of ``failing`` is a share of:
-    itself or the probability of not failing, whichever is less, the former
-    taken as at least ``_SMALL`` of the largest, ``most`` or one of these
-    (and never less than ``_FLOOR``)."""
-    small = _SMALL * max(most, float(np.max(failing)))
-    return np.maximum(
-        np.minimum(np.maximum(failing, small), 1.0 - failing), _FLOOR
-    )
+    itself or the probability of not failing, whichever is less (and never
+    less than ``_FLOOR``)."""
+    return np.maximum(np.minimum(failing, 1.0 - failing), _FLOOR)
 
 
 def _check_rtol(rtol) -> float:
@@ -1219,71 +1495,59 @@ def _check_rtol(rtol) -> float:
     return float(rtol)
 
 
-def _by_phases(
-    rbd, states: dict, value, grid: _phase_type.Grid, count: int, size
+def _settled(
+    factored: _Factored,
+    value: Callable[[_Factored], np.ndarray],
+    rtol: float,
+    size: Callable[[np.ndarray], np.ndarray],
+    last: float = math.inf,
 ) -> np.ndarray:
-    """``value(_Factored, which)``, the ``count`` values ``which`` of a
-    level's chains, at the levels of phases (from the first, ``grid``'s),
-    each extrapolated until it agrees to ``grid.rtol * size(values)``
-    (``_phase_type.converged``)."""
-
-    def at(level: int) -> _Factored:
-        return _Factored(rbd, states, grid._replace(level=level))
-
-    first = at(grid.level)
-    return _phase_type.converged(
-        lambda level, which: value(
-            first if level == grid.level else at(level), which
-        ),
-        grid.rtol,
-        size,
-        first.exact,
-        _SIMULATE,
-        count,
+    """The values that ``value`` takes from the factors: as they are, where
+    each is a chain of phases, and otherwise at one level after another
+    until they agree to ``rtol * size(values)`` (``_any_lives.settled``)."""
+    if not factored.runs:
+        try:
+            return value(factored)
+        except _phase_type.Unaffordable as error:
+            _refuse(str(error))
+    return _any_lives.settled(
+        lambda level: value(factored.at(level, last)), rtol, size, _SIMULATE
     )
 
 
-def _sf_by_phases(
-    rbd, states: dict, x: np.ndarray, grid: _phase_type.Grid, most: float
-) -> np.ndarray:
-    """``first_failure_sf`` at the times ``x``, ``most`` the largest
-    probability of failing by any other. The levels' chance of no failure by
-    a time is extrapolated, or their chance of one: the lesser, whose
-    digits the other would lose."""
-    fails: Any = None
+def _sf_by_phases(rbd, states: dict, x: np.ndarray, rtol: float) -> np.ndarray:
+    """``first_failure_sf`` at the times ``x``: of the chance of no failure
+    by a time and that of one, the levels agree on the lesser, whose digits
+    the other would lose."""
+    factored = _Factored(rbd, states)
+    out = np.empty(x.shape)
+    # Where others change how fast lives run, a time's chances are those of a
+    # chain that is followed to it, or to at most twice as long; up to the
+    # longest of those lives.
+    longest = max((runs.longest for runs in factored.runs), default=0.0)
+    with np.errstate(divide="ignore"):
+        halvings = np.ceil(np.log2(longest / x)) if longest else 0.0 * x
+    halvings = np.where(x > 0.0, np.maximum(halvings, 0.0), 0.0)
+    for by in np.unique(halvings):
+        on = np.flatnonzero(halvings == by)
+        fails: Any = None
 
-    def lesser(factored: _Factored, which: np.ndarray) -> np.ndarray:
-        nonlocal fails
-        lasts, gone = factored.chances(x[which])
-        if fails is None:  # at the first level, of every time
-            fails = gone < lasts
-        return np.where(fails[which], gone, lasts)
+        def lesser(at: _Factored) -> np.ndarray:
+            nonlocal fails
+            lasts, gone = at.chances(x[on])
+            if fails is None:  # at the first level
+                fails = gone < lasts
+            return np.where(fails, gone, lasts)
 
-    values = _by_phases(
-        rbd,
-        states,
-        lesser,
-        grid,
-        x.size,
-        lambda best: _lesser(np.where(fails, best, 1.0 - best), most),
-    )
-    return np.where(fails, 1.0 - values, values)
-
-
-def _longest(rbd) -> float:
-    """The longest typical time of the redundant components' lives and
-    repairs."""
-    return max(
-        _phase_type.scale(model)
-        for module in _modules(rbd)[1]
-        for node in module
-        if node not in rbd._standby
-        for model in (
-            rbd.components[node].reliability,
-            rbd.components[node].time_to_replace,
+        values = _settled(
+            factored,
+            lesser,
+            rtol,
+            lambda best: _lesser(np.where(fails, best, 1.0 - best)),
+            longest * 2.0 ** (1.0 - by) if by else math.inf,
         )
-        if _repair_rate(model) != math.inf
-    )
+        out[on] = np.where(fails, 1.0 - values, values)
+    return out
 
 
 # -- the methods -------------------------------------------------------------
@@ -1296,39 +1560,24 @@ def _chain(rbd, states: dict) -> _Absorbing:
         _refuse(str(error))
 
 
+def _own_lives(states: dict) -> bool:
+    """Whether a component starts with a life of its own."""
+    return any(state.alive and state.own_life for state in states.values())
+
+
 def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
     how = _require_exact(rbd)
-    stationary = any(s.stationary for s in states.values())
-    if how == AS_SERIES and not stationary:
+    if any(s.stationary for s in states.values()):
+        how = AS_CHAIN
+    elif how == AS_SERIES:
         up = _all_up(rbd, states)
         if up == 0.0:
             return np.zeros(x.shape)
         return up * _series_sf(_series_parts(rbd, states), x)
-    if how == AS_PHASES and not stationary:
-        flat = x.ravel()
-        out = np.ones(flat.shape)
-        # The times within a factor of ``BAND`` share their chains, whose
-        # grids are sized by where the band starts: so times near each
-        # other cost one chain, and each value is the one asked alone.
-        longest, step = _longest(rbd), _phase_type.BAND
-        least = np.where(flat > 0.0, flat, longest)
-        bands = np.ceil(np.log(longest / least) / math.log(step))
-        for band in np.unique(bands):
-            on = np.flatnonzero(bands == band)
-            out[on] = _sf_by_phases(
-                rbd,
-                states,
-                flat[on],
-                _phase_type.Grid(
-                    _phase_type.LEVELS[0],
-                    longest * step ** -max(band, 0.0),
-                    float(least[on].max()),
-                    rtol,
-                ),
-                1.0 - float(np.min(out)),
-            )
+    elif how == AS_PHASES or _own_lives(states):
+        out = _sf_by_phases(rbd, states, x.ravel(), rtol)
         return np.clip(out, 0.0, 1.0).reshape(x.shape)
     try:
         return _chain(rbd, states).chances(x)[0]
@@ -1340,21 +1589,20 @@ def _exact_mean(rbd, state, rtol: float) -> float:
     rbd = _flat(rbd, state)
     states = _curves._states(rbd, state)
     how = _require_exact(rbd)
-    stationary = any(s.stationary for s in states.values())
-    if how == AS_SERIES and not stationary:
+    if any(s.stationary for s in states.values()):
+        how = AS_CHAIN
+    elif how == AS_SERIES:
         up = _all_up(rbd, states)
         if up == 0.0:
             return 0.0
         return up * _series_mean(_series_parts(rbd, states))
-    if how == AS_PHASES and not stationary:
+    elif how == AS_PHASES or _own_lives(states):
         return float(
-            _by_phases(
-                rbd,
-                states,
-                lambda factored, which: np.array([factored.mean()]),
-                _phase_type.Grid(_phase_type.LEVELS[0], rtol=rtol),
-                1,
-                lambda value: np.maximum(np.abs(value), _FLOOR),
+            _settled(
+                _Factored(rbd, states),
+                lambda factored: np.array([factored.mean()]),
+                rtol,
+                lambda value: np.maximum(np.abs(value), 1e-300),
             )[0]
         )
     return _chain(rbd, states).mean()

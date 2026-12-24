@@ -1,0 +1,356 @@
+"""A time (a life, or a repair) as a sum of exponentials.
+
+A Markov chain's states hold no clock, so a time that is not exponential is
+made of times that are:
+
+    ``R(x) = sum_j share_j exp(-rate_j x)``
+
+is its survival function, a mixture of exponential times. In a chain it is
+in one of its terms, begun in each with its share, and ends at that term's
+rate. The rates and shares are complex numbers, in conjugate pairs, and a
+share may be negative or above 1: a term is no chance of its own, and only
+what is summed over a time's terms is. That is what makes them few. A
+Weibull life takes some five to ten where a true mixture (of Erlangs, on a
+grid of ages) takes hundreds, and one whose spread is a tenth of its mean
+some twenty.
+
+They are found in three steps (``exponentials``).
+
+- **Its ages, in pieces.** What has begun passes the ages one after
+  another, and at each ends with the chance that the model gives. On each
+  piece of ages what is there is a polynomial (a discontinuous Galerkin
+  method with Radau's points), which makes a matrix ``S`` of passing on,
+  a vector of beginning and one of ending: ``start exp(S x) ends`` is the
+  density of the time's end. The pieces are halved until the model's
+  distribution function is a polynomial on each, to within the tolerance;
+  one starts where the model says that function may jump or bend, so a
+  fixed time is one piece. As what begins at 0 passes them all, no piece
+  is longer than one after it: a sharp end must arrive sharp. The model's
+  distribution function is all that is asked of it, never its density.
+- **The few directions that matter.** Of the matrix's space, the directions
+  are kept that what has begun comes to and that its end, or what is left
+  of it, depends on (balanced truncation; B. C. Moore, *Principal component
+  analysis in linear systems*, IEEE Transactions on Automatic Control
+  26(1), 1981, 17-32). As transforms, at every frequency, the ends and what
+  is left (as a share of the mean) are then within the tolerance of the
+  whole's: by twice the sum of the singular values left out (K. Glover, *All
+  optimal Hankel-norm approximations of linear multivariable systems*,
+  International Journal of Control 39(6), 1984, 1115-1193).
+- **Their eigenvalues** are the rates, and what begins and what is left
+  along each make its share. Those of a time that passes through alike
+  stages, as a Gamma time does, would all but coincide, and shares without
+  bound would cancel. So what ends begins again with a chance of a small
+  share of the tolerance (in a time as much shorter that the mean is the
+  same), which sets them apart.
+
+What a chain works out are integrals of these against what else happens,
+which come out far closer than the tolerance: a polynomial of degree ``p``
+on each piece gives them to the order ``2 p + 1`` in its length.
+
+Where only the ages up to a ``last`` matter, the terms are those of a time
+that is the model's own up to it and passes on slower and slower after,
+to end soon past it, or never: so the tolerance is a share of what ends by
+then, however little that is (``_slowed``).
+"""
+
+import functools
+import math
+from functools import partial
+from typing import Callable, List, NamedTuple, Tuple
+
+import numpy as np
+
+from repyability.rbd._common import (
+    _cdf_from,
+    _cdf_values,
+    _constant_rate,
+    _sf_values,
+)
+from repyability.rbd._mean_lifetime import model_breaks
+from repyability.rbd._model_utils import never_fails
+from repyability.rbd._phase_type import Unaffordable
+from repyability.rbd._point_availability import knots
+
+#: The points of Gauss's rule that integrals over a piece are taken at.
+_GAUSS = 16
+#: The most points the ages are written on: beyond, no fit is tried.
+MAX_POINTS = 1500
+#: The chance that what ends begins again, as a share of the tolerance.
+_AGAIN = 0.1
+#: How many times as much may end soon past a ``last`` age as by it.
+_PAST = 10.0
+
+
+class Exponentials(NamedTuple):
+    """A time's terms (see the module's notes): what each ends at, and what
+    share of the times begins in it. The shares add up to 1."""
+
+    rates: np.ndarray
+    shares: np.ndarray
+
+
+class Time(NamedTuple):
+    """A life or a repair, or what is left of one at an age: the chances
+    ``over(x)`` that it has ended within ``x`` and ``left(x)`` that it has
+    not, each worked out as itself; the times at which they may jump or
+    bend; the share that never ends; its ``rate`` if it is exponential; and
+    a ``typical`` length."""
+
+    over: Callable[[np.ndarray], np.ndarray]
+    left: Callable[[np.ndarray], np.ndarray]
+    breaks: np.ndarray
+    never: float
+    rate: float
+    typical: float
+
+
+def at_rate(rate: float) -> Time:
+    """An exponential time: one that ends at a constant ``rate``."""
+    return Time(
+        lambda x: -np.expm1(-rate * x),
+        lambda x: np.exp(-rate * x),
+        np.empty(0),
+        float(rate == 0.0),
+        float(rate),
+        1.0 / rate if rate else math.inf,
+    )
+
+
+def time_of(model, age: float = 0.0) -> Time:
+    """The time of a ``model``, or what is left of it at an ``age``."""
+    rate = _constant_rate(model) or 0.0
+    reached = 1.0
+    if age > 0.0:
+        reached = float(_sf_values(model.sf, np.array([age]))[0])
+    ends = np.asarray(knots(model), dtype=float) - age
+    ends = ends[ends > 0.0]
+    never = min(never_fails(model) / reached, 1.0)
+    breaks = np.asarray(model_breaks(model), dtype=float) - age
+    return Time(
+        _cdf_from(model, age) if age > 0.0 else partial(_cdf_values, model),
+        lambda x: _sf_values(model.sf, age + x) / reached,
+        breaks[(breaks > 0.0) & np.isfinite(breaks)],
+        never,
+        rate,
+        float(np.median(ends)) if ends.size else math.inf,
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def radau(count: int) -> Tuple[np.ndarray, ...]:
+    """Radau's ``count`` points in ``(0, 1]``, the last of them 1; their
+    weights; the slope at each point (rows) of the polynomial that is 1 at
+    another (columns) and 0 at the rest; and each polynomial's value at 0."""
+    legendre = np.polynomial.legendre
+    one = np.zeros(count + 1)
+    one[[count, count - 1]] = 1.0, -1.0
+    x = np.sort(np.real(legendre.legroots(one)))
+    x[-1] = 1.0
+    last = legendre.legval(x, np.eye(count)[count - 1])
+    weights = (1.0 + x) / (count * last) ** 2 / 2.0
+    points = (1.0 + x) / 2.0
+    apart = points[:, None] - points
+    np.fill_diagonal(apart, 1.0)
+    scale = 1.0 / apart.prod(axis=1)
+    slopes = scale / scale[:, None] / apart
+    np.fill_diagonal(slopes, 0.0)
+    np.fill_diagonal(slopes, -slopes.sum(axis=1))
+    return points, weights, slopes, lagrange(points, np.zeros(1))[:, 0]
+
+
+def lagrange(points: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """The value at each of ``x`` (columns) of the polynomials that are 1
+    at one of the ``points`` (rows) and 0 at the others."""
+    out = np.ones((len(points), len(x)))
+    for i, a in enumerate(points):
+        for b in np.delete(points, i):
+            out[i] *= (x - b) / (a - b)
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def gauss() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Gauss's points in ``(0, 1)`` and their weights, and the matrix that
+    takes a distribution function's values at 0, at the points and at 1 to
+    the weights, at the points, of an integral against it: exact for a
+    polynomial of a degree below their number, whatever its density."""
+    legendre = np.polynomial.legendre
+    x, weights = legendre.leggauss(_GAUSS)
+    degrees = np.arange(_GAUSS)
+    values = legendre.legvander(x, _GAUSS - 1)
+    slopes = 2.0 * np.array(
+        [
+            legendre.legval(x, legendre.legder(np.eye(_GAUSS)[k]))
+            for k in degrees
+        ]
+    )
+    weights = weights / 2.0
+    # By parts: the ends of the piece, less the slope's integral.
+    moments = np.column_stack(
+        [-((-1.0) ** degrees), -slopes * weights, np.ones(_GAUSS)]
+    )
+    against = (weights[:, None] * values * (2 * degrees + 1)) @ moments
+    return (1.0 + x) / 2.0, weights, against
+
+
+def _pieces(
+    over: Callable, breaks, end: float, tol: float, least: float, count: int
+) -> np.ndarray:
+    """The edges of the pieces of ages up to ``end`` on each of which the
+    chance ``over`` of having ended is a polynomial of degree ``count``, to
+    within ``tol``, none (but by a break) shorter than ``least``."""
+    points = np.append(0.0, radau(count)[0])
+    between = (np.arange(2 * count) + 0.5) / (2 * count)
+    through = lagrange(points, between)
+    cuts = np.unique([0.0, *(b for b in breaks if 0.0 < b < end), end])
+    todo, done = list(zip(cuts[:-1], cuts[1:])), []
+    while todo:
+        a, b = todo.pop()
+        at = a + (b - a) * points
+        at[-1] = np.nextafter(b, a)
+        off = over(at) @ through - over(a + (b - a) * between)
+        if b - a > 2.0 * least and np.abs(off).max() > tol:
+            middle = 0.5 * (a + b)
+            todo += [(a, middle), (middle, b)]
+        else:
+            done.append((a, b))
+    # From the last: none is longer than one after it.
+    edges, shortest = [end], math.inf
+    for a, b in sorted(done, reverse=True):
+        shortest = min(shortest, b - a)
+        parts = max(math.ceil((b - a) / shortest * (1.0 - 1e-9)), 1)
+        edges += np.linspace(b, a, parts + 1)[1:].tolist()
+    return np.array(edges[::-1])
+
+
+def _passing(over: Callable, edges: np.ndarray, count: int) -> tuple:
+    """``(start, S, ends)`` of a time on pieces of ages: what has begun
+    passes them by ``S``, whatever ends, and ``ends`` says how fast what is
+    at each point would end; none is left past the last edge."""
+    points, weights, slopes, begins = radau(count)
+    x, _, against = gauss()
+    size = (len(edges) - 1) * count
+    matrix, ends = np.zeros((size, size)), np.zeros(size)
+    for k, (a, b) in enumerate(zip(edges[:-1], edges[1:])):
+        long = b - a
+        first, last = k * count, (k + 1) * count - 1
+        own = slice(first, last + 1)
+        matrix[own, own] = slopes / long
+        out = 1.0 / (weights[-1] * long)
+        matrix[last, last] -= out
+        if last + 1 < size:
+            matrix[last, last + 1 : last + 1 + count] = begins * out
+        before = np.nextafter(b, a)
+        gone = over(np.concatenate([[a], a + long * x, [before, b]]))
+        by = against @ gone[:-1]
+        ends[own] = lagrange(points, x) @ by / (weights * long)
+        # What ends at the edge itself: a fixed time's end, or what is left.
+        there = gone[-1] if last + 1 < size else 1.0
+        ends[last] += (there - gone[-2]) * out
+    start = np.zeros(size)
+    start[:count] = begins
+    return start, matrix, ends
+
+
+def _reduced(start, matrix, ends, tol: float) -> Exponentials:
+    """The exponentials of the directions of ``matrix`` that matter (see the
+    module's notes)."""
+    from scipy import linalg
+
+    fast = np.abs(matrix).max(axis=1)
+    slowness = -linalg.inv(matrix / fast[:, None]) / fast
+    left = slowness @ ends
+    mean = start @ slowness @ left
+    seen = np.column_stack([ends, left / mean])
+    come_to = linalg.solve_continuous_lyapunov(
+        matrix.T, -np.outer(start, start)
+    )
+    looked_at = linalg.solve_continuous_lyapunov(matrix, -seen @ seen.T)
+
+    def root(gramian):
+        values, vectors = linalg.eigh(0.5 * (gramian + gramian.T))
+        return vectors * np.sqrt(np.maximum(values, 0.0))
+
+    one, other = root(come_to), root(looked_at)
+    u, singular, vt = linalg.svd(other.T @ one)
+    without = 2.0 * (singular.sum() - np.cumsum(singular))
+    kept = int(np.argmax(without <= tol)) + 1
+    scale = np.sqrt(singular[:kept])
+    into, out = (u[:, :kept] / scale).T @ other.T, one @ vt[:kept].T / scale
+    begun, over, going = into @ start, out.T @ ends, out.T @ left
+    # What ends begins again with a small chance, in as much less time.
+    again = _AGAIN * tol
+    passing = into @ matrix.T @ out + again * np.outer(begun, over)
+    values, vectors = linalg.eig(passing.T / (1.0 - again))
+    shares = (begun @ vectors) * linalg.solve(vectors, going)
+    return Exponentials(-values, shares / shares.sum())
+
+
+def _slowed(time: Time, last: float) -> Tuple[Callable, List[float], float]:
+    """``time``, its own up to the age ``last`` and slower and slower
+    after, so that no more than so many times as much ends as by then: the
+    chance that it has ended by an age, that may bend at some, and the share
+    that ever ends."""
+    by = float(time.over(np.array([last]))[0])
+    after = last
+    for _ in range(8):
+        whole = float(time.over(np.array([last + after]))[0])
+        if whole <= _PAST * by:
+            break
+        after *= 0.5
+
+    def own(x):
+        x = np.asarray(x, dtype=float)
+        return np.where(
+            x <= last, x, last + after * np.tanh((x - last) / after)
+        )
+
+    breaks = [b for b in time.breaks if b <= last] + [last]
+    breaks += [
+        last + after * math.atanh((b - last) / after)
+        for b in time.breaks
+        if last < b < last + after
+    ]
+    return lambda x: time.over(own(x)) / whole, breaks, whole
+
+
+def exponentials(
+    time: Time, tol: float, least: float, count: int, last: float = math.inf
+) -> Exponentials:
+    """The exponentials of a ``time``, as close as ``tol`` (see the module's
+    notes), told apart down to an age of ``least``, on pieces of ``count``
+    points each; those of its ages up to ``last`` where only these matter."""
+    if time.rate:
+        return Exponentials(np.array([time.rate + 0j]), np.ones(1, complex))
+    whole, over, breaks = 1.0 - time.never, time.over, list(time.breaks)
+    typical = time.typical
+    if last < typical:
+        over, breaks, whole = _slowed(time, last)
+        typical = last
+    elif whole < 1.0:
+        ever = whole
+
+        def over(x):
+            return np.minimum(time.over(x) / ever, 1.0)
+
+    if whole <= 1e-300:
+        return Exponentials(np.zeros(1, complex), np.ones(1, complex))
+    end = typical
+    while (1.0 - over(np.array([end]))[0]) * end > 1e-2 * tol * typical:
+        end *= 1.25
+    if breaks and over(np.array([max(breaks)]))[0] >= 1.0 - 1e-2 * tol:
+        end = min(end, max(breaks))
+    edges = _pieces(over, breaks, end, 0.1 * tol, least, count)
+    if len(edges) * count > MAX_POINTS:
+        raise Unaffordable(
+            "A life or a repair of its components takes "
+            f"{len(edges) * count:,} points of ages to follow, more than the "
+            f"{MAX_POINTS:,} it is followed on"
+        )
+    found = _reduced(*_passing(over, edges, count), tol)
+    if whole == 1.0:
+        return found
+    return Exponentials(
+        np.append(found.rates, 0.0),
+        np.append(found.shares * whole, 1.0 - whole),
+    )
