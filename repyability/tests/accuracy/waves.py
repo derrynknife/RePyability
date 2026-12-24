@@ -89,7 +89,7 @@ class _Pair:
 
         # The time past a wait, close to 0 and to where a time starts.
         edges = np.r_[
-            0.0, np.geomspace(1e-60, 1e-9, 30), np.geomspace(2e-9, 1, 160)
+            0.0, np.geomspace(1e-60, 1e-9, 170), np.geomspace(2e-9, 1, 160)
         ]
         edges = edges * inversion.until
         wide = np.diff(edges) > inversion.follows
@@ -243,7 +243,7 @@ def both_down(life: Shape, repair: Shape, since: float) -> float:
 
     # Closer near both ends of a piece, where a density may have no bound
     # and a repair may be far shorter than the time since.
-    near = np.r_[np.geomspace(1e-60, 1e-12, 24), np.geomspace(1e-11, 0.5, 28)]
+    near = np.r_[np.geomspace(1e-60, 1e-12, 80), np.geomspace(1e-11, 0.5, 28)]
     x, w = _steps(np.r_[0.0, near])
     law, out = life.law, 0.0
     kink = min(repair.offset, since)

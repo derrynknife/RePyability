@@ -1156,6 +1156,18 @@ def replacement_chances(P: np.ndarray) -> np.ndarray:
     return np.bincount(in_all.ravel(), weights=P.ravel())
 
 
+def used_by(part, every: float, resets: bool, time: float) -> np.ndarray:
+    """The chance of each number of replacements of a new part by ``time``,
+    each in no time: at its failures, and planned at an age of ``every`` (inf
+    for none) or, if a failure does not start that again (``resets``), on the
+    fixed times a multiple of ``every``."""
+    plan = _Plan(RUN_TO_FAILURE, every, 0.0, None)
+    if math.isfinite(every):
+        plan = plan._replace(policy=AGE if resets else BLOCK)
+    ((found,),) = counted(part, [plan], np.array([0.0, time]), False)
+    return replacement_chances(found.P)
+
+
 def _simulated(part, plan: _Plan, edges, n: int, seed, whole: bool) -> list:
     """Each window's share of the simulations with each count, each
     simulation's cost in it and, for a calendar policy, the shares by

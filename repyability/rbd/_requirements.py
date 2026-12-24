@@ -1014,10 +1014,11 @@ def _tested_kind(rbd, node) -> str:
     return "unit"
 
 
-def _require_tested_exact(rbd, node) -> None:
+def _require_tested_exact(rbd, node, window: bool = False) -> None:
     """Raise unless a component with hidden failures has exact or
-    numerical values (long-run, or over time): with tests and repair in
-    no time, any life that ends (#144) but a fixed time; with tests or
+    numerical values (long-run, or over a ``window``): with tests and
+    repair in no time, any life that ends (#144; over a window, or does
+    not) but a fixed time; with tests or
     repairs that take time, tests that can miss a failure, or units that
     never fail, a surpyval parametric life with a density or a mixture of
     them, and repair and test times that end, the tests within the interval
@@ -1025,7 +1026,7 @@ def _require_tested_exact(rbd, node) -> None:
     kind = _tested_kind(rbd, node)
     component = rbd.components[node]
     if kind == "life":
-        check_life(component.reliability, node)
+        check_life(component.reliability, node, window)
     if kind != "unit":
         return
     inspection = rbd._inspection[node]
@@ -1036,6 +1037,13 @@ def _require_tested_exact(rbd, node) -> None:
         inspection.interval,
         node,
     )
+
+
+def _require_tested_settle(rbd) -> None:
+    """Raise unless every tested component has a long run (see
+    ``_require_tested_exact``), for what looks ahead with no end."""
+    for node in rbd._inspection:
+        _require_tested_exact(rbd, node)
 
 
 def _inspected_rate(rbd, node) -> Tuple[float, float]:
@@ -1062,7 +1070,7 @@ def _tested_life(rbd, node, horizon=math.inf) -> Optional[TestedLife]:
     failure, its long run under its tests (see ``_hidden_life``),
     worked out once; None for any other (see ``_tested_kind``). Over a
     window to a ``horizon``, no further than its tests by then."""
-    _require_tested_exact(rbd, node)
+    _require_tested_exact(rbd, node, window=math.isfinite(horizon))
     if _tested_kind(rbd, node) != "life":
         return None
     component = rbd.components[node]
@@ -1084,9 +1092,9 @@ def _tested_unit(rbd, node, any_kind: bool = False) -> Optional[TestedUnit]:
     with ``any_kind``, for its spares (whose tests the caller has
     checked)."""
     if not any_kind:
-        _require_tested_exact(rbd, node)
         if _tested_kind(rbd, node) != "unit":
             return None
+        _require_tested_exact(rbd, node)
     component = rbd.components[node]
     inspection = rbd._inspection[node]
     cache = rbd._cache.kept("tested_units")

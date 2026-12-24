@@ -98,7 +98,8 @@ def test_a_tree_s_routes_with_a_common_cause(kind):
 
 
 def test_an_event_tree_s_routes_are_its_trees():
-    system = EventTree(0.1, [("relief", tree(EVENTS["some dead"]))])
+    refused = tree(EVENTS["a ratio and a share"])
+    system = EventTree(0.1, [("relief", refused)])
     for name in ("sequence_probabilities", "outcome_frequencies"):
         assert ask(system, name, (T,))
 

@@ -555,7 +555,7 @@ def _serviced_or_not(
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
         dead_at_start=dead,
-        bends=(sides[0].bends(), sides[1].bends()),
+        bends=(sides[0]._bends(), sides[1]._bends()),
         error=sum(error for error, _ in errors),
         period_error=sum(error for _, error in errors),
         without_rate=without_rate,
