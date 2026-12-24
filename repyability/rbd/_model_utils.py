@@ -432,11 +432,17 @@ def failure_time_scale(model) -> float:
         if np.isfinite(mean):
             return mean
     share = never_fails(model)
-    if 0.0 < share < 1.0 and callable(getattr(model, "qf", None)):
+    if 0.0 < share < 1.0:
         # The median life of the units that fail.
+        failed = 0.5 * (1.0 - share)
         try:
             with np.errstate(all="ignore"):
-                median = float(np.ravel(model.qf(0.5 * (1.0 - share)))[0])
+                if callable(getattr(model, "qf", None)):
+                    median = float(np.ravel(model.qf(failed))[0])
+                else:
+                    from ._measures import quantiles
+
+                    median = float(quantiles(model.sf, model.ff, failed))
         except MODEL_ERRORS:
             median = float("nan")
         if np.isfinite(median) and median > 0.0:
