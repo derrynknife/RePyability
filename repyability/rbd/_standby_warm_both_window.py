@@ -130,8 +130,8 @@ class WarmBothPair(_window.WarmPair):
     lives (``Slower``), down at first and new, and of its lives, likewise."""
 
     #: So many that two halvings are mostly enough: a third takes most of the
-    #: time.
-    closer = 1.5
+    #: time, and a fourth would take minutes.
+    closer, solutions = 1.5, 4
     what = "a warm standby pair with both units repaired at once"
 
     def __init__(self, life, repair, dormancy: float, others):

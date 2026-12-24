@@ -17,10 +17,11 @@ import pytest
 import scipy.stats as st
 import surpyval as surv
 from scipy.integrate import quad
+from scipy.linalg import expm
 from scipy.special import gamma as gamma_function
 
 import repyability.rbd._point_availability as point_availability
-from repyability import NodeState, RepairableRBD
+from repyability import DegradingNode, NodeState, RepairableRBD, StandbyModel
 from repyability.rbd import _curves
 from repyability.tests.test_performance_equivalence import (
     instrument_air,
@@ -972,3 +973,31 @@ def test_a_curve_is_followed_about_as_far_as_it_takes_to_settle():
     tail = curve.times[len(curve.times) - len(curve.times) // 4 :]
     assert np.all(np.abs(curve.down_at(tail) - curve.long_run_down) < 1e-10)
     assert curve.times[-1] < 2.0 * settled
+
+
+@pytest.mark.parametrize("kind", ["degrading", "standby"])
+def test_a_life_of_several_that_may_never_end_a_hundred_lives_on(kind):
+    # Two exponential lives in turn, of which three in twenty of the second
+    # never end: the unit fails ever less often as those that will not come
+    # in, by a chain of four states (the last for good).
+    first, second, mended = 0.01, 0.005, 0.05
+    lives = [
+        surv.Exponential.from_params([first]),
+        surv.Exponential.from_params([second], lfp_p=0.85),
+    ]
+    rates = np.zeros((4, 4))
+    rates[0, 1], rates[0, 3] = 0.85 * first, 0.15 * first
+    rates[1, 2], rates[2, 0] = second, mended
+    rates -= np.diag(rates.sum(axis=1))
+    if kind == "degrading":
+        life = DegradingNode([(2.0, lives[0]), (1.0, lives[1])])
+    else:
+        life = StandbyModel(lives, k=1)
+    spec = {
+        "reliability": life,
+        "repairability": surv.Exponential.from_params([mended]),
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    t = 300.0 * np.array([1.0, 20.0, 60.0, 100.0])
+    right = [expm(rates * x)[0, 2] for x in t]
+    np.testing.assert_allclose(rbd.point_unavailability(t), right, rtol=1e-5)
