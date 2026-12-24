@@ -805,6 +805,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A life along a covariate that changes continuously** (a surpyval
+  `CovariatePath`, or a condition of the time since the last service) is
+  drawn faster: under additive hazards about 0.01 s a life where it was 0.1
+  to 0.2 s, and along a path through points 4 to 6 times as fast under the
+  others (a function of time under those is as fast as it was). The path's
+  points and breakpoints now reach surpyval's quadrature, so a life near a
+  sharp change is right to 1e-10 of its cumulative hazard, where it
+  could be 1.5e-4 out; seeded results on such a path may move by as much.
 - A unit already in service (a state's age) whose covariates change
   continuously on the diagram's clock (a surpyval `CovariatePath` as its
   `"covariates"`) can be simulated: it stopped with "The path starts at 0: it
