@@ -35,6 +35,7 @@ say) is summed directly instead. So a curve costs little more to evaluate
 at many times than at one.
 """
 
+import functools
 import math
 from typing import Callable, Dict, Optional, Tuple
 
@@ -331,6 +332,13 @@ class TestedLife:
             np.clip(down / self.cycle, 0.0, 1.0),
         )
 
+    def failed(self, phase, apart) -> np.ndarray:
+        """The failures in the long run from a test by each of the times
+        ``apart`` (a row for each) from a ``phase`` after it, and those
+        dead on arrival at it."""
+        since = np.asarray(phase, dtype=float)[:, None] + apart
+        return self.profile(np.clip(since, 0.0, self.interval))[1]
+
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``, in the long run:
         ``sum_m f(m T + u) / S``."""
@@ -390,6 +398,16 @@ class TestedLife:
             self._means = self._integrals()
         return min(1.0, self._means[1] / (self.cycle * self.interval))
 
+    @functools.cached_property
+    def closing(self) -> np.ndarray:
+        """Shares of a piece of an interval that close in geometrically on
+        its start, where a new unit may fail at a rate with no bound: further
+        for one that likely fails nearer still (two such, started together,
+        take their system down there)."""
+        nearest = 2.0**-24 * self.interval / self.pieces
+        dead, by = _values(self.model.ff, np.array([0.0, nearest]))
+        return 2.0 ** -np.arange(48.0 if by - dead > 1e-6 else 24.0, 0.0, -1.0)
+
     def knots(self, start: float, stop: float, offset: float) -> np.ndarray:
         """Test instants (at ``offset`` and every interval from it) in
         ``[start, stop]``, with points between them close enough for
@@ -400,15 +418,12 @@ class TestedLife:
         last = int(np.floor((stop - offset) / self.interval))
         within = np.arange(self.pieces) / self.pieces
         if len(self.down) < 2 or self.down[1] > 1e-9:
-            within = np.concatenate(
-                [within, 2.0 ** -np.arange(24.0, 0.0, -1.0) / self.pieces]
-            )
+            within = np.concatenate([within, self.closing / self.pieces])
         within = np.concatenate([within, self.bends / self.interval])
-        times = (
-            offset
-            + self.interval
-            * (np.arange(first, last + 1)[:, None] + within[None, :])
-        ).ravel()
+        # (The tests at the times the curves have them at: one a rounding
+        # late would have a new unit's first failures before it.)
+        tests = chain_due(offset, self.interval, np.arange(first, last + 1))
+        times = (tests[:, None] + self.interval * within).ravel()
         return times[(times >= start) & (times <= stop)]
 
 
@@ -770,10 +785,7 @@ class TestedLifeCurve:
             # 0, where a new one may not age smoothly.
             pieces = self.life.pieces
             head = np.concatenate(
-                [
-                    np.arange(pieces) / pieces,
-                    2.0 ** -np.arange(24.0, 0.0, -1.0) / pieces,
-                ]
+                [np.arange(pieces) / pieces, self.life.closing / pieces]
             )
             head = self.first * head
             times = np.concatenate([head[head >= start], times])

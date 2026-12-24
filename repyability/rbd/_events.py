@@ -1463,19 +1463,15 @@ class _Preventive(NamedTuple):
             return min(shut.due(renewed) for shut, _ in self.shuts)
         if self.times is not None:
             return _next_time(self.times, renewed)
-        if self.offset or self.shutdown is not None:
-            # From a shutdown's first time on (as _Inspection.due, with or
-            # without an offset: its times are offset + k * interval).
-            k = np.floor((renewed - self.offset) / self.interval) + 1.0
-            due = float(self.offset + k * self.interval)
-            if due > renewed:
-                return due
-            return float(self.offset + (k + 1.0) * self.interval)
-        # Block, or inspections: the next multiple of the interval after
-        # ``renewed`` (a unit renewed on the schedule is not renewed again
-        # there).
-        due = float(np.floor(renewed / self.interval) + 1.0) * self.interval
-        return due if due > renewed else due + self.interval
+        # Block, or inspections, and a shutdown's times: the next multiple of
+        # the interval, from the offset, after ``renewed`` (as
+        # ``_Inspection.due``; a unit renewed on the schedule is not renewed
+        # again there, so a date is one number however it is come to).
+        k = np.floor((renewed - self.offset) / self.interval) + 1.0
+        due = float(self.offset + k * self.interval)
+        if due > renewed:
+            return due
+        return float(self.offset + (k + 1.0) * self.interval)
 
     def duration_at(self, t: float):
         """The model of the time the preventive action due at ``t`` takes

@@ -195,6 +195,17 @@ def is_markov_life(model) -> bool:
     return isinstance(model, MarkovComponent) and not model.repairable
 
 
+def is_repaired(model) -> bool:
+    """Whether the ``model`` of a tree's event or a network's element is of
+    one that is repaired (or tested): a component's spec, or a
+    ``MarkovComponent`` with a way back from its failed states."""
+    from .markov_node import MarkovComponent
+
+    return isinstance(model, dict) or (
+        isinstance(model, MarkovComponent) and model.repairable
+    )
+
+
 def by_functions(model) -> bool:
     """Whether ``model`` is a life taken by what it can do (#93): a
     surpyval model none of the kinds RePyability takes by its class (a

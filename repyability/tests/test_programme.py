@@ -416,7 +416,7 @@ def test_a_chance_of_failing_is_taken_afresh_in_each_mission():
     near(result, "completed_share", 1.0 + 0.3 * math.expm1(-0.5))
 
 
-def spared(*phases, spare):
+def spared(*phases, spare, **given):
     """The programme of a mission of ``phases`` a day, flown on a pump that
     fails once in 10 hours and a ``spare`` for it."""
     rbd = NonRepairableRBD(
@@ -424,15 +424,19 @@ def spared(*phases, spare):
         {"a": E([0.1]), "b": spare},
     )
     mission = PhasedMission.from_diagram(rbd, list(phases))
-    return MissionProgramme(mission, 1, 1, per=24.0)
+    return MissionProgramme(mission, 1, 1, per=24.0, **given)
 
 
-def test_a_spare_s_chance_of_failing_is_as_it_is_called_on():
-    # One that nothing calls on has not failed, whatever its chance: in each
-    # flight the pump fails with q, and then the spare with 0.3.
+@pytest.mark.parametrize("checks", [[], ["b"]])
+def test_a_spare_s_chance_of_failing_is_as_it_is_called_on(checks):
+    # One that nothing calls on has not failed, whatever its chance, and a
+    # check on the ground finds nothing: in each flight the pump fails with
+    # q, and then the spare with 0.3.
     chance = surv.FixedEventProbability.from_params(0.3)
     flight = MissionPhase("flight", 2.0, blocks={"b": "standby"})
-    result = spared(flight, spare=chance).simulate(960.0, seed=4)
+    look = ProgrammeTask("look", 1, "missions", checks=checks)
+    programme = spared(flight, spare=chance, tasks=[look])
+    result = programme.simulate(960.0, seed=4)
     expected = 40 * -math.expm1(-0.2) * 0.3
     near(result, "aborted", expected)
     error = result.spares.standard_errors["used"]["b"]

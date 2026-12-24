@@ -117,6 +117,7 @@ from repyability.rbd._mission_settings import BlockSetting, MissionPhase
 from repyability.rbd._model_utils import model_parameters
 from repyability.rbd._processes import process_spec
 from repyability.rbd._streams import seed_entropy
+from repyability.rbd._value_now import PlanEvent
 from repyability.rbd.campaign import Campaign, Leg
 from repyability.rbd.ccf import (
     MGL,
@@ -128,6 +129,7 @@ from repyability.rbd.ccf import (
 from repyability.rbd.chunks import SimulationChunk
 from repyability.rbd.contracts import AvailabilityContract
 from repyability.rbd.degrading_node import DegradingNode
+from repyability.rbd.demand import DemandSchedule
 from repyability.rbd.dependencies import FunctionalDependency
 from repyability.rbd.engines import warm_up
 from repyability.rbd.helper_classes import (
@@ -148,6 +150,7 @@ from repyability.rbd.repairable_rbd import RepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
+    ActionValue,
     ArchitecturalConstraints,
     AvailabilityAllocation,
     AvailabilityKinds,
@@ -168,6 +171,7 @@ from repyability.rbd.results import (
     CrewJob,
     CrewStates,
     Criticalities,
+    Delivery,
     DowntimeDesign,
     DowntimeRiskResult,
     EventsByWindow,
@@ -187,6 +191,7 @@ from repyability.rbd.results import (
     MaintenancePlan,
     MarkovCost,
     ModelParameters,
+    NextActions,
     NodeActionRates,
     NPVComparison,
     NPVDistribution,
@@ -204,6 +209,7 @@ from repyability.rbd.results import (
     RedundancyAllocation,
     ReliabilityAllocation,
     ReliabilityRedundancyAllocation,
+    RepairLevels,
     ReplacementCycle,
     RestorationCriticalityIndex,
     SafetyFunctionResult,
@@ -228,6 +234,8 @@ from repyability.rbd.results import (
     UncertaintyResult,
     UpAndDownTimes,
     UpDownImportance,
+    ValueChange,
+    ValueNow,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.rbd.safety_function import (
@@ -325,6 +333,8 @@ __all__ = [
     "AnalysisRoutes",
     "AvailabilityResult",
     "CapacityDistribution",
+    "Delivery",
+    "DemandSchedule",
     "ConditionalRun",
     "ConfidenceInterval",
     "ControlVariate",
@@ -346,6 +356,11 @@ __all__ = [
     "ItemAvailability",
     "UpAndDownTimes",
     "PlanVsActual",
+    "PlanEvent",
+    "ValueNow",
+    "ValueChange",
+    "NextActions",
+    "ActionValue",
     "EventsByWindow",
     "CostByWindow",
     "StructureSummary",
@@ -462,6 +477,7 @@ __all__ = [
     "SparesDemand",
     "SimulatedSparesStock",
     "SparesAllocation",
+    "RepairLevels",
     "SparesStock",
     "TimelineSimulation",
     "SimulationChunk",

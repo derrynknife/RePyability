@@ -22,6 +22,7 @@ from scipy import special, stats
 
 from repyability import NodeState, Timeline, ValueSchedule, value_plan
 from repyability.maintenance import (
+    AgePolicy,
     BlockPolicy,
     Inspection,
     OnRule,
@@ -40,8 +41,12 @@ from repyability.tests.accuracy.calendar import (
 )
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.forecasts import SINCE, Asked
-from repyability.tests.accuracy.kept import Kept
-from repyability.tests.accuracy.lives import few_digits
+from repyability.tests.accuracy.kept import Kept, lasted
+from repyability.tests.accuracy.lives import (
+    a_life,
+    few_digits,
+    replacements,
+)
 from repyability.tests.accuracy.money import an_amount
 from repyability.tests.accuracy.on_site import DAY, said
 from repyability.tests.accuracy.repairable import a_life as staged_life
@@ -54,6 +59,16 @@ from repyability.tests.accuracy.systems import Stages, Unit
 FOLLOWED = "its states followed through each run and stop (kept.Kept)"
 #: How many runs a simulated value is given (each takes milliseconds).
 RUNS = 150
+#: And how many of our own its spread is judged by.
+PLAYED = 200
+
+
+def as_ours(given, own, least: float):
+    """The standard error to hold a mean to: the one ``given`` with it, but
+    not far from our ``own``, as one too large would excuse any mean, and
+    runs that all missed what seldom happens give one too small; and with it
+    the ``least`` that one run more or less may bring."""
+    return np.hypot(np.clip(given, own / 1.5, 1.5 * own), least)
 
 
 class OnACalendar:
@@ -83,7 +98,7 @@ class OnACalendar:
         # (A mixture on a duty, or replaced on dates, is refused.)
         one = self.shifts or self.kind not in ("mended", "tested")
         life = staged_life(rng, mean, most=4, one=one)
-        short = mean * float(10 ** rng.uniform(-4, -0.5))
+        short = mean * float(10 ** rng.uniform(-5, 0))
         repair = off = None
         if rng.random() < 0.6:
             repair = a_time(rng, short, most=2, one=True)
@@ -262,13 +277,31 @@ def a_unit_s_plan_by_month(rng):
         )
     cost, npv = bill(seen), bill(now)
 
-    def off_by(whole, _):
-        money = asked(**priced).present or asked(**priced).cost
+    @functools.cache
+    def spreads(whole, now):
+        """The standard error of the mean of so many runs of our own."""
+        work = "work"
+        paid = {"corrective": prices["repair"] + prices["replace"]}
+        paid[work], fall = unit.price, rate if now else 0.0
+
+        def added(t):
+            per = prices["downtime"] * unit.step
+            return per * (-np.expm1(-fall * t) / fall if fall else t)
+
+        runs = kept.played(np.random.default_rng(1), PLAYED)
+        found = runs.paid(ends, paid, lambda t: np.exp(-fall * t))
+        found = found + runs.lost(ends, added)
+        found = found.sum(axis=0) if whole else found
+        return np.std(found, axis=-1) / math.sqrt(RUNS)
+
+    def off_by(whole, now, _):
+        money = asked(**priced).present if now else None
+        money = money or asked(**priced).cost
         found = money.standard_error
         if whole:
             found = np.std(money.samples.sum(axis=0)) / math.sqrt(RUNS)
         # (One more of the dearest thing in one run is a cost no run met.)
-        return np.hypot(found, unit.dearest / RUNS)
+        return as_ours(found, spreads(whole, now), unit.dearest / RUNS)
 
     years = float(ends[-1]) / (DAY * YEAR)
     for field, right in (
@@ -278,10 +311,10 @@ def a_unit_s_plan_by_month(rng):
         ("eac", a_year(npv.sum(), net, years)),
     ):
         whole = np.ndim(right) == 0
-        error = functools.partial(off_by, whole)
+        error = functools.partial(off_by, whole, field != "cost")
         if field == "eac":
             error = functools.partial(
-                lambda _: off_by(True, _) * a_year(1.0, net, years)
+                lambda _: off_by(True, True, _) * a_year(1.0, net, years)
             )
         yield Answer(
             said + field,
@@ -307,7 +340,7 @@ class Owned:
     def __init__(self, rng, recorded: bool = False, logged: bool = False):
         self.steps = steps = 12 * int(rng.integers(6, 85))
         mean = float(1000 * 10 ** rng.uniform(-1, 2))
-        lives = float(10 ** rng.uniform(-1, 1.3))
+        lives = float(10 ** rng.uniform(-1, 2))
         self.step = step = few_digits(mean * lives / steps)
         self.horizon = steps * step
         # (A run's record shows no test, and no replacement in no time.)
@@ -505,6 +538,134 @@ class Owned:
             found[category] = by_period(price * spent.get(count, none))
         return found
 
+    def runs(self, discounted: bool = True) -> Dict[str, np.ndarray]:
+        """What some runs of our own come to: their ``value``, ``cost`` and
+        ``npv``, but for what all of them have alike."""
+        rate = self.rate if discounted else 0.0
+        grown, ends = rate - self.growth, [self.end]
+        played = self.kept.played(np.random.default_rng(1), PLAYED)
+        step, prices = self.step, self.prices
+
+        def added(rate, t):
+            return -np.expm1(-rate * t) / rate if rate else t
+
+        def earned(t):
+            """What it has earned by a time, were it never down."""
+            turns = np.r_[self.turns, self.steps]
+            at = np.minimum(np.asarray(t)[:, None], turns) * step
+            spans = np.diff(added(rate, at), axis=1)
+            return spans @ self.earns
+
+        value = -played.lost(ends, earned)[0]
+        paid = {
+            "corrective": prices["repair"] + prices["replace"],
+            "work": self.price,
+        }
+        cost = played.paid(ends, paid, lambda t: np.exp(-grown * step * t))
+        cost = cost + played.lost(
+            ends, lambda t: prices["downtime"] * added(grown, t * step)
+        )
+        return {"value": value, "cost": cost[0], "npv": value - cost[0]}
+
+    def repairs(self) -> np.ndarray:
+        """What those runs pay for repairs, in today's money."""
+        fall = (self.rate - self.growth) * self.step
+        played = self.kept.played(np.random.default_rng(1), PLAYED)
+        price = {"corrective": self.prices["repair"]}
+        return played.paid([self.end], price, lambda t: np.exp(-fall * t))[0]
+
+
+@drawn("its renewals, a small step at a time (lives.replacements)")
+def a_plan_for_any_life(rng):
+    """The cash flows by period, up to 100 lives on, of a unit of any life
+    replaced in no time: as it fails, and at an age or on dates."""
+    life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
+    step = few_digits(life.mean / 8)
+    # (The widest lives take the smallest steps: those are not as far.)
+    far = 2 if life.spread < 1.5 else 1.2
+    ends = np.unique((8 * 10 ** rng.uniform(-0.9, far, 3)).astype(int) + 1)
+    kind = str(rng.choice(["as it fails", "at an age", "on dates"]))
+    every, tasks = None, ()
+    failure, planned, bought = (an_amount(rng) for _ in range(3))
+    if kind != "as it fails":
+        every = max(1, int(8 * 10 ** rng.uniform(-1, 1)))
+        policy = AgePolicy if kind == "at an age" else BlockPolicy
+        tasks = (policy(interval=every * step, cost=planned),)
+    earns, scrap = an_amount(rng) / life.mean, an_amount(rng)
+    growth = math.log1p(float(rng.uniform(-0.02, 0.1))) / 8760
+    growth *= rng.random() < 0.5
+    rate = a_rate(rng)
+    plan = UnitPlan(
+        life.model(),
+        "instant",
+        tasks=tasks,
+        prices=Prices(replace=failure, acquisition=bought),
+        salvage=scrap,
+        escalation=growth or None,
+    )
+
+    def by(end: int, fall: float) -> tuple:
+        """The failures and planned replacements up to a time."""
+        if kind == "at an age":
+            return replacements(
+                life, end * step, 0.0, fall, every * step, step
+            )
+        whole, left = divmod(end, every) if every else (0, end)
+        whole, left = (
+            (whole, left)
+            if left or not whole
+            else (
+                whole - 1,
+                every,
+            )
+        )
+        fails = np.array([0.0, 0.0])
+        for k in range(whole):
+            fails[0] += math.exp(-fall * k * every * step)
+        fails[1] = math.exp(-fall * whole * (every or 0) * step)
+        each = [0.0, replacements(life, left * step, 0.0, fall)[0]]
+        if whole:
+            each[0] = replacements(life, every * step, 0.0, fall)[0]
+        dates = np.arange(1, whole + 1) * (every or 0) * step
+        return float(fails @ each), float(np.exp(-fall * dates).sum())
+
+    ask = functools.cache(
+        lambda: plan.cash_flows(
+            float(ends[-1] * step),
+            periods=ends * step,
+            discount_rate=rate,
+            value_rate=earns,
+        )
+    )
+
+    def column(category, name):
+        found = np.zeros(ends.size)
+        for row in ask():
+            if row["category"] == category:
+                found[row["period"] - 1] += abs(row[name])
+        return found
+
+    said = f"UnitPlan.cash_flows of any life {kind}, "
+    for name, fall in (("present_value", rate), ("undiscounted", 0.0)):
+        done = np.array([by(int(end), fall - growth) for end in ends]).T
+        times = np.r_[0, ends] * step
+        up = -np.expm1(-fall * times) / fall if fall else times
+        last = scrap * math.exp(-fall * times[-1])
+        for category, right in (
+            ("replace", failure * np.diff(done[0], prepend=0.0)),
+            ("preventive", planned * np.diff(done[1], prepend=0.0)),
+            ("value", earns * np.diff(up)),
+            ("salvage", last * (ends == ends[-1])),
+            ("acquisition", bought * (ends == ends[0])),
+        ):
+            yield Answer(
+                said + f"{category}, {name}",
+                functools.partial(column, category, name),
+                right,
+                # (Each is a difference of sums right to a millionth.)
+                size=np.maximum(right, 1e-4 * right.sum()),
+            )
+
 
 def measured(right: np.ndarray) -> np.ndarray:
     """What the amounts of the periods are measured by: themselves, but one
@@ -573,11 +734,14 @@ def what_a_unit_s_runs_are_worth(rng):
     )
     dearest = max(unit.prices["repair"] + unit.prices["replace"], unit.price)
 
-    def off_by(samples, _):
+    own = functools.cache(unit.runs)
+
+    def off_by(samples, field, discounted, _):
         """The standard error of a mean (one more of the dearest thing in
         one run may be a cost that no run met)."""
         spread = np.std(getattr(ask(), samples)) / math.sqrt(runs)
-        return math.hypot(spread, dearest / runs)
+        ours = np.std(own(discounted)[field]) / math.sqrt(runs)
+        return as_ours(spread, ours, dearest / runs)
 
     said = "UnitPlan.npv_distribution "
     for discounted, before in ((True, ""), (False, "undiscounted_")):
@@ -592,12 +756,13 @@ def what_a_unit_s_runs_are_worth(rng):
             ("cost", cost, "cost_samples"),
             ("npv", value - cost + left, "samples"),
         ):
+            of = functools.partial(off_by, samples, field, discounted)
             field = "mean" if field == "npv" and discounted else before + field
             yield Answer(
                 said + field,
                 functools.partial(lambda field: getattr(ask(), field), field),
                 right,
-                standard_error=functools.partial(off_by, samples),
+                standard_error=of,
             )
 
 
@@ -646,7 +811,7 @@ def how_far_a_unit_s_worth_may_go(rng):
     percentiles, the chance that it is below a hurdle, and the mean of its
     worst cases; for a unit mended in some time, or in none and discounted."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
-    until = mean * float(10 ** rng.uniform(-0.3, 1.3))
+    until = mean * float(10 ** rng.uniform(-0.3, 2))
     price, bought = an_amount(rng), an_amount(rng)
     runs, tail = 1000, float(rng.choice([0.01, 0.05, 0.1, 0.25]))
     share = float(rng.uniform(0, 1))
@@ -755,12 +920,7 @@ def spread_over(ends, start, end, rate) -> np.ndarray:
 
 def a_length(rng, time: Stages, past: float = 0.0) -> float:
     """A time drawn, of some length, that has lasted ``past`` already."""
-    while True:
-        i = rng.choice(len(time.routes), p=[s for s, *_ in time.routes])
-        _, k, rate = time.routes[i]
-        found = float(rng.gamma(k, 1 / rate))
-        if found > past:
-            return found - past
+    return lasted(rng, replace(time, at_once=0.0, never=0.0), past)
 
 
 class Logged:
@@ -984,6 +1144,12 @@ def spread(kept: Kept, ends, count: str) -> np.ndarray:
     if count == "planned downtime":
         count = "downtime"  # (no less than what is planned of it)
     varies = kept.squares(ends, count) - kept.by_period(ends)[count] ** 2
+    if count in ("failures", "corrective") and kept.unit.life.at_once:
+        # (How many dead ones come first varies, where that takes them as
+        # their average: some runs of our own.)
+        runs = kept.played(np.random.default_rng(1), PLAYED)
+        seen = runs.paid(ends, {"corrective": 1.0}, np.ones_like)
+        varies = np.maximum(varies, np.var(seen, axis=1))
     least = 1 / RUNS if "downtime" not in count else 0.0
     return np.sqrt(np.maximum(varies, 0.0) / RUNS + least**2)
 
@@ -1098,18 +1264,28 @@ def a_plan_asked_for_in_writing(rng):
     def of_runs(_) -> float:
         """The standard error of their mean (one more of the dearest thing
         in them all counted in)."""
-        return math.hypot(np.std(told(run)) / math.sqrt(runs), dearest / runs)
+        if asked == "compare_npv":
+            own = unit.repairs() * (dearer - 1)
+        else:
+            own = unit.runs()["npv"]
+        given = np.std(told(run)) / math.sqrt(runs)
+        return as_ours(given, np.std(own) / math.sqrt(runs), dearest / runs)
+
+    @functools.cache
+    def again():
+        """The answer to the question as the answer gives it back."""
+        told()
+        return sent(ask()["request"])["result"]
 
     for field, value in right.items():
-        yield Answer(
-            said + field,
-            functools.partial(told, field),
-            value,
-            size=None if run else size,
-            standard_error=of_runs if run else None,
-        )
-    yield Answer(
-        said + "asked again",
-        lambda: float(bool(told()) and sent(ask()["request"]) == ask()),
-        1.0,
-    )
+        for words, answered in (
+            ("", functools.partial(told, field)),
+            (", asked again", lambda field=field: again()[field]),
+        ):
+            yield Answer(
+                said + field + words,
+                answered,
+                value,
+                size=None if run else size,
+                standard_error=of_runs if run else None,
+            )

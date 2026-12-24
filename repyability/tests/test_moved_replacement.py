@@ -102,6 +102,23 @@ def test_a_new_unit_s_replacement_moved():
     np.testing.assert_allclose(planned, 2.0, rtol=1e-4)  # at 100 and 900
 
 
+def test_moved_to_the_end_of_the_guaranteed_life():
+    # Its age now and the time to its replacement come to the 999.9 h it is
+    # sure to last, but for their last digits, which put it just past them:
+    # it is replaced before it can fail, and the rest is a new unit's.
+    spec = pump(life=W([2000.0, 2.0], gamma=999.9), interval=1500.0)
+    rbd = RepairableRBD(ONE, {"a": spec})
+    for age, due in ((333.3, 666.6), (666.6, 333.3)):
+        assert age + due > 999.9
+        failures, planned, down = counts(spec, 4000.0, age=age, due_in=due)
+        new = rbd.expected_events(4000.0 - due)
+        np.testing.assert_allclose(failures, new.node_failures["a"], rtol=1e-6)
+        np.testing.assert_allclose(
+            planned, 1.0 + new.node_preventive["a"], rtol=1e-6
+        )
+        assert down == 0.0
+
+
 def test_a_new_unit_that_may_be_dead_on_arrival():
     # One unit in five is dead when it is put in, and a repair outlasts the
     # window: the others reach the replacement if they last, and so again

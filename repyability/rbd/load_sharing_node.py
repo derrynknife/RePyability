@@ -25,9 +25,10 @@ Engine (per Monte-Carlo replicate) -- a cumulative-exposure event loop::
         drop the failing unit
     group lifetime = t
 
-For identical units with an Exponential baseline the group lifetime has an
-exact closed form (a hypoexponential distribution); for other identical
-units it is numerical (``_two_way_tables.LoadSharingSurvival``); for
+For identical units with an Exponential baseline the group lifetime is
+exact (hypoexponential: exponential stages one after another, a Markov
+chain); for other identical units it is numerical
+(``_two_way_tables.LoadSharingSurvival``); for
 different units only the simulations take it (like some ``StandbyModel``
 arrangements).
 """
@@ -35,13 +36,13 @@ arrangements).
 from typing import Any
 
 import numpy as np
-from surpyval import Hypoexponential
 
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import node_density
 from ._life_routes import LifeRoutes
+from ._markov_standby import MAX_STATES, MarkovStandbySurvival
 from ._model_utils import is_exponential
 from ._sampling import RowSampler, column, inverse_sampler
 from ._two_way_tables import LoadSharingSurvival
@@ -246,16 +247,13 @@ class LoadSharingModel(LifeRoutes):
         rates = _identical_exponential_stage_rates(
             models, self.load, self.k, self._baselines, self._phi_table
         )
-        # The hypoexponential closed form needs distinct stage rates. If a
-        # load effect collides two of them, surpyval rejects the rates; fall
-        # back to the simulation path rather than fail.
         self._sf_model: Any = None
-        if rates is not None and _all_distinct(rates):
-            try:
-                self._sf_model = Hypoexponential.from_params(rates)
-            except ValueError:
-                self._sf_model = None
-        if self._sf_model is None and self._identical():
+        if rates is not None and len(rates) <= MAX_STATES:
+            # The group's stages, one after another as units in cold standby
+            # are, each surely.
+            sure = [1.0] * (len(rates) - 1)
+            self._sf_model = MarkovStandbySurvival(rates, 1, 0.0, sure, sure)
+        elif self._identical():
             # Identical units age alike, so they fail in the order of their
             # exposures to failure (see LoadSharingSurvival).
             self._sf_model = LoadSharingSurvival(
@@ -569,12 +567,3 @@ class LoadSharingModel(LifeRoutes):
             "random, mean(method='simulate') and unreliability_interval of a "
             "NonRepairableRBD, or availability and cost of a RepairableRBD."
         )
-
-
-def _all_distinct(rates, rtol=1e-6):
-    r = np.sort(np.asarray(rates, dtype=float))
-    if len(r) < 2:
-        return True
-    gaps = np.diff(r)
-    scale = np.maximum(np.abs(r[:-1]), np.abs(r[1:]))
-    return bool(np.all(gaps > rtol * np.maximum(scale, 1e-12)))
