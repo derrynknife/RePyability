@@ -1315,3 +1315,48 @@ def channels_of_any_lives(rng):
         function.pfh,
         float(down(every)) * (1 + twice) / every,
     )
+
+
+@drawn("closed form: a cycle is a test more for each that finds it up")
+def a_channel_repaired_after_its_test(rng):
+    """One channel of any life, a part of which may come after an offset,
+    whose failure a test finds and whose repair then takes a set time, or
+    any between two, of up to the whole time between tests."""
+    life = a_life(rng)
+    while life.at_once or life.never:  # which are refused
+        life = a_life(rng)
+    every = life.mean * within(rng, "planned interval, in mean lives")
+    # (A long tail against a short interval is refused, after a while.)
+    if life.lasts(100 * every) > 0.05:
+        every *= 10
+    low, high = np.sort(rng.uniform(0, every, 2) * 10 ** rng.uniform(-3, 0))
+    if rng.random() < 0.5:
+        low, repair = high, surv.ExactEventTime.from_params(float(high))
+    else:
+        repair = surv.Uniform.from_params([float(low), float(high)])
+    function = SafetyFunction(
+        {
+            "c": SafetyChannel(
+                life.model(),
+                repair=0.0,
+                undetected_repair=repair,
+                proof_test_interval=every,
+            )
+        },
+        1,
+    )
+    # Back a repair after a test, it is that much younger at those after.
+    x, weight = np.polynomial.legendre.leggauss(32)
+    late = low + (high - low) * (1 + x) / 2
+    tests, first, count = 1.0, 1, 1000
+    while True:
+        ages = every * np.arange(first, first + count)[:, None] - late
+        up = life.lasts(ages) @ weight / 2
+        tests, first, count = tests + up.sum(), first + count, 2 * count
+        if first * up[-1] < 1e-9:
+            break
+    cycle = float(tests) * every
+    yield Answer(
+        "SafetyFunction.pfd_avg", function.pfd_avg, 1 - life.mean / cycle
+    )
+    yield Answer("SafetyFunction.pfh", function.pfh, 1 / cycle)

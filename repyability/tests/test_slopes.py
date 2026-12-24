@@ -412,3 +412,22 @@ def test_a_slope_is_that_of_the_system_with_its_levers_set(kind, name):
                 rel=1e-4 if getattr(system, "is_repairable", False) else 1e-6,
                 abs=1e-15 / steps[1],
             ), lever
+
+
+@pytest.mark.parametrize("ever", [0.998, 0.9995, 1 - 1e-6])
+def test_a_share_near_its_end_is_stepped_one_way(ever):
+    """A share that ever fails so near 1 that the first step would take it
+    past: its slope is taken from below, and is as good as that of a share
+    further off, the probability of being down going as the share does."""
+
+    def slope(ever):
+        life = surv.Weibull.from_params([1000.0, 2.0], lfp_p=ever)
+        repair = surv.LogNormal.from_params([3.0, 0.8])
+        rbd = RepairableRBD(
+            [("s", "a"), ("a", "t")],
+            {"a": {"reliability": life, "repairability": repair}},
+        )
+        found = rbd.parameter_sensitivity(x=50.0)["a"]
+        return found["reliability.lfp_p"]
+
+    assert slope(ever) == pytest.approx(slope(0.9), rel=1e-4)

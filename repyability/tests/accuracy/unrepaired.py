@@ -309,7 +309,8 @@ class Aged:
         return np.where(near, close, lost) / here if here else np.ones(t.shape)
 
     def density(self, t):
-        return self.life.density(self.age + t) / self.life.lasts(self.age)
+        here = self.life.lasts(self.age)
+        return self.life.density(self.age + t) / (here or math.inf)
 
     @property
     def never(self) -> float:
