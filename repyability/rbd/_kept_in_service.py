@@ -6,8 +6,8 @@ until the first of them is put in, the component is as if it were never
 upgraded, and from there it is one of the new life put in then: its curve is
 its own, with the old life throughout, less that of those first units with
 the old life, plus theirs with the new (``_curves._kept_curve``,
-``_point_availability.SwitchedCurve``). To the same life the two are the
-same, and its own is left.
+``_point_availability.SwitchedCurve``); and once no unit put in before is
+left, theirs with the new alone.
 
 Each of the three is followed as any unit under age replacement is, those on
 schedule by themselves (``_on_schedule``). What is worked out here is when the

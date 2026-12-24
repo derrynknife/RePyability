@@ -3333,11 +3333,13 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
     with the new, from each time that unit may be put in (see
     ``_kept_in_service``). Before then it is down in both, which the two
     cancel. And once no unit put in before ``at`` is left, the first two are
-    the same, and the last is all (``Until``)."""
+    the same, and the last is all (``Until``). An upgrade to the life that it
+    has changes nothing."""
     plain = _unit_curve(
         before, node, horizon, counts=True, start=start, kept_at=at
     )
-    if not at < horizon:
+    lives = [rbd.components[node].reliability for rbd in (before, after)]
+    if lives[0] is lives[1] or not at < horizon:
         return plain
     starts = plain.first_since(at / WITHIN, horizon)
     if all(one.time > horizon for one in starts):
