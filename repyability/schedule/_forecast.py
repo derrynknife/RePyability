@@ -252,6 +252,8 @@ def _accrued_npv(
         each is in began, as one row: the sum of its own stretches' costs.
         (Every period's edges are among the times each time, so that what is
         worked out on a grid up to the last of them is on one grid.)"""
+        # (One that rounding puts past an end of its period is at that end.)
+        years = np.clip(years, edges[period], edges[period + 1])
         knots, where = np.unique(
             run(np.append(edges, years)), return_inverse=True
         )
