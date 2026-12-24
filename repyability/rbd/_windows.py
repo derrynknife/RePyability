@@ -29,6 +29,7 @@ import numpy as np
 from repyability.rbd import (
     _ccf_groups,
     _curves,
+    _in_step,
     _measures,
     _quadrature,
     _rates,
@@ -574,6 +575,7 @@ def expected_failures(
     windows, _, _, counts, _, _ = _window(
         rbd, t, working_nodes, broken_nodes, method, state=state
     )
+    _in_step.warn_counts(rbd)
     return _shaped(counts["failures"], t, windows)
 
 
@@ -589,6 +591,7 @@ def expected_events(
     windows, ends, curves, counts, working, broken = _window(
         rbd, t, working_nodes, broken_nodes, method, nodes=True, state=state
     )
+    _in_step.warn_counts(rbd)
     node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
     zero = np.zeros(len(ends))
 
