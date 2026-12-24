@@ -174,8 +174,12 @@ class Repaired:
         t = np.asarray(times, dtype=float) - self._idle
         out = np.zeros((4, len(t)))
         failed = self._failed(t)
+        # (An old one may be followed by new ones that fail far sooner.)
+        new = Repaired(self.life)._failed(np.asarray(times, dtype=float))
         for i in np.flatnonzero((t > 0) & (failed <= SOON)):
-            out[:, i] = self._early(t[i], failed[i])
+            out[:, i] = np.nan
+            if not self.age or new[i] <= SOON:
+                out[:, i] = self._early(t[i], failed[i])
         # A value that still rises steeply needs the larger a, and one that
         # has fallen the smaller; one far on needs more terms, for the
         # waves of the lives before it.
