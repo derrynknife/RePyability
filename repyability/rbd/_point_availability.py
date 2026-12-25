@@ -5642,11 +5642,11 @@ class BlockCurve:
         self.replace = result.replace
         self.failures = result.failures
         self.begun = result.begun
-        #: When those of them end that take a time that is known.
+        #: When those of them can first be over, if not at once.
         self.ends = sorted(
-            one.time.fixed - one.since
+            one.time.least - one.since
             for one in self.begun
-            if one.time.fixed is not None
+            if one.time.fixed is not None or one.time.least > one.since
         )
         self.inspected = result.inspected
         self.odds = result.odds
@@ -5830,20 +5830,19 @@ class BlockCurve:
         the ``k``-th block time) and may still be going on: for each, the
         chance that it was begun, how long ago (see ``since_start``), the
         time it takes, and whether it is planned."""
-        last, fixed = len(self.replaced) - 1, self.replace.fixed
+        last, least = len(self.replaced) - 1, self.replace.least
         for back in range(self.past + 1):
             row = np.minimum(k - back, last).astype(int)
             chance = np.where(row < 0, 0.0, self.replaced[np.maximum(row, 0)])
             since = s + back * self.interval
-            if fixed:
+            if least:
                 # (What ends as a block time falls is over at it.)
                 began = (k - back) * self.interval
-                placed = since_start(x, began, [fixed])
+                placed = since_start(x, began, [least])
                 since = np.where(s > 0.0, placed, since)
             yield chance, since, self.replace, True
         for one in self.begun:
-            known = [] if one.time.fixed is None else [one.time.fixed]
-            since = since_start(x, -one.since, known)
+            since = since_start(x, -one.since, [one.time.least])
             yield one.chance, since, one.time, one.planned
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -5894,7 +5893,7 @@ class BlockCurve:
         out = out - np.sum(bent, axis=0)
         for chance, since, time, _ in self._begun(x, k, s):
             if time.model is not None:
-                back = _density(time.sf, since, knots(time.model))
+                back = _density(time.law, since, knots(time.model))
                 out = out + chance * back
         return out
 
@@ -6643,7 +6642,7 @@ class PlanCurve:
         k = np.clip(np.searchsorted(self.starts, x, side="right") - 1, 0, last)
         for index in np.unique(k):
             inside, stretch = k == index, self.stretches[index]
-            ends = [stretch.replace.fixed or 0.0, *stretch.ends]
+            ends = [stretch.replace.least, *stretch.ends]
             s = since_start(x[inside], self.starts[index], sorted(ends))
             yield index, inside, np.clip(s, 0.0, self.lengths[index])
 
@@ -6971,7 +6970,7 @@ class StartedBlockCurve:
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long after the tail's start each time ``x`` is: before, at or
         after each time at which its units go down together (its block
-        times), or are back if what began then takes a time that is known,
+        times), or can first be back if what began then takes a time,
         or at which it may jump, as ``x`` is before, at or after that time
         here, as ``atoms`` and ``may_jump`` give it (the difference, rounded,
         may not be)."""
@@ -6979,9 +6978,9 @@ class StartedBlockCurve:
             return since_start(x, self.shift, self._own_jumps(x))
         since = since_start(x, self.shift, self.tail.ends)
         blocks, takes = (self.length, self.tail.interval), self.tail.replace
-        if takes.fixed:
-            own, at = _nearest_block(since - takes.fixed, *blocks)
-            own, at = own + takes.fixed, at + takes.fixed
+        if takes.least:
+            own, at = _nearest_block(since - takes.least, *blocks)
+            own, at = own + takes.least, at + takes.least
             since = _beside(since, own, x, at)
         own, at = _nearest_block(since, *blocks)
         return _beside(since, own, x, at)
@@ -7004,8 +7003,9 @@ class StartedBlockCurve:
         this curve's clock."""
         times = self.shift + own
         if isinstance(self.tail, BlockCurve):
-            # Those of its block times, and those a known time after them.
-            for after in (self.tail.replace.fixed or 0.0, 0.0):
+            # Those of its block times, and those the least that what begins
+            # then takes after them.
+            for after in (self.tail.replace.least, 0.0):
                 block, here = _nearest_block(
                     own - after, self.length, self.tail.interval
                 )
@@ -7119,13 +7119,13 @@ class StartedBlockCurve:
 
     def _dated(self, later: np.ndarray) -> np.ndarray:
         """When the times ``later`` on the tail's clock are: a block time, or
-        one by which what begins then is over (if that takes a time that is
-        known), on the date that ``_since`` has it at."""
+        one at which what begins then can first be over, on the date that
+        ``_since`` has it at."""
         times = later + self.shift
         if not isinstance(self.tail, BlockCurve):
             return times
         blocks = self.length, self.tail.interval
-        for takes in (0.0, self.tail.replace.fixed or 0.0):
+        for takes in (0.0, self.tail.replace.least):
             own, at = _nearest_block(later - takes, *blocks)
             due = np.isclose(later, own + takes, rtol=ROUNDED, atol=0.0)
             times = np.where(due, at + takes, times)

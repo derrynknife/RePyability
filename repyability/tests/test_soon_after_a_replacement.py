@@ -482,6 +482,35 @@ def test_a_replacement_that_is_never_shorter_than(least):
         np.testing.assert_allclose(each(varies, end), each(near, end), 1e-5)
 
 
+@pytest.mark.parametrize("shape", [0.5, 1.0, 1.5, 3.0])
+def test_as_later_replacements_of_a_least_length_begin(shape):
+    """The second begins as long past its earliest as the first took more than
+    its least, and the third as the two did together: from the first seconds,
+    when next to none has begun."""
+    age, least = 100.0, 2.0
+    past = surv.Gamma.from_params([shape, 1.0], gamma=least)
+    plant = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Exponential.from_params([1e-15]),
+                "repairability": "instant",
+                "preventive": {"interval": age, "duration": past},
+            }
+        },
+    )
+    since = np.array([1e-4, 1e-3, 1e-2, 0.1, 0.5, 1.0, 1.9])
+    for before in (1, 2):
+        begins = before * (age + least) + age
+        t = begins + since
+        # (As far as each time is asked for, and one failed soon enough to be
+        # replaced later is among a unit's 1e-15 an hour.)
+        begun = stats.gamma(before * shape).cdf(t - begins)
+        np.testing.assert_allclose(
+            plant.point_unavailability(t), begun, 2e-5, 1e-14
+        )
+
+
 def test_a_unit_back_from_its_repair_at_five_hours_replaced_at_205():
     """In a repair of exactly 8 h, 3 h in; replaced at the age of 200 h for
     exactly 2 h: down where a first or a second failure is in its repair, or

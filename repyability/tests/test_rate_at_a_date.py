@@ -305,3 +305,57 @@ def test_the_replacement_after_an_upgrade_on_any_date(fails):
     up = plant.point_availability(at * (1 - 2.0**-40))
     due = (ends * up + mends * (1 - up)) * np.exp(-fails * age)
     np.testing.assert_allclose(rate[0] - rate[1], due, 1e-5)
+
+
+#: What each kind of work done at every 100 h is given as, and the share of
+#: the units that are off line for it: at an age, those that have come to it;
+#: of those repaired once a test finds them failed, those that have.
+AT_100 = {
+    "at an age": (
+        lambda takes: {"preventive": {"interval": 100.0, "duration": takes}},
+        lambda life: life.sf(100.0),
+    ),
+    "on dates": (
+        lambda takes: {
+            "preventive": {
+                "policy": "block",
+                "interval": 100.0,
+                "duration": takes,
+            }
+        },
+        lambda life: 1.0,
+    ),
+    "a test": (
+        lambda takes: {"inspection": {"interval": 100.0, "duration": takes}},
+        lambda life: 1.0,
+    ),
+    "a repair": (
+        lambda takes: {
+            "inspection": {"interval": 100.0},
+            "repairability": takes,
+        },
+        lambda life: life.ff(100.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("sure", [2.0, 2.3])
+@pytest.mark.parametrize("work", AT_100)
+def test_as_work_of_a_least_length_can_first_be_over(work, sure):
+    """The units are back at the rate at which it ends, from the very instant
+    at which it can: also where 100 h from it is a rounding less than the
+    least it takes, as at 102.3 h."""
+    life, ends = W([300.0, 1.5]), 0.5
+    given, share = AT_100[work]
+    spec = {"reliability": life, "repairability": "instant"}
+    spec.update(given(E([ends], gamma=sure)))
+    plant = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    since = np.array([-(2.0**-32), 0.0, 2.0**-32])
+    rate = plant.availability_rate(100.0 + sure + since).rate
+    back = ends * float(np.ravel(share(life))[0])
+    np.testing.assert_allclose(
+        rate - rate[0], [0.0, back, back], 1e-5, 1e-6 * back
+    )
+    # (Whatever other times are asked for.)
+    alone = plant.availability_rate(100.0 + sure).rate
+    assert alone == pytest.approx(rate[1], 1e-9)
