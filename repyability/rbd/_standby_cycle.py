@@ -305,12 +305,15 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
     cycle = _integral(lambda t: S(t) + F(t) * Gbar(t), life, repair)
     down = _integral(lambda t: F(t) * Gbar(t), life, repair)
     # Up to the first knot after the first can fail, nearly no repair ends.
+    # A unit dead on arrival fails before the other's repair is over, even
+    # one that takes no time.
     wait = guaranteed(life)
+    dead = float(F([0.0])[0])
     fails = _integral(
         lambda t: f(t) * Gbar(t),
         life,
         repair,
-        first=lambda t: F(t) * Gbar(wait),
+        first=lambda t: dead + (F(t) - dead) * Gbar(wait),
         begins=wait,
     )
     units = 1.0
@@ -322,7 +325,7 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
             lambda t: f(t) * G(t),
             life,
             repair,
-            first=lambda t: F(t) * G(t),
+            first=lambda t: (F(t) - dead) * G(t),
             begins=wait,
         )
         more_units, more_down, more_fails = (
@@ -460,14 +463,29 @@ class Pair(AtZero):
     """A cold standby pair new at 0, one repair at a time, and what it does
     then by its units dead on arrival: its expected ``failures`` and its
     ``units``'. It goes down if both its units are dead, or if the first is
-    and the switch onto the other fails."""
+    and the switch onto the other fails; and again and again then, if its
+    repairs take no time, a share ``no_time`` of them."""
 
     def __init__(self, life, repair, switching: float = 1.0):
         self.life, self.repair, self.switching = life, repair, switching
         self.splits = np.union1d(pieces(life), pieces(repair))
         self.dead = float(_values(life, np.zeros(1), "ff")[0])
-        self.units = self.dead * (1.0 + switching * self.dead)
-        self.failures = self.dead * (1.0 - switching * (1.0 - self.dead))
+        self.no_time = float(_values(repair, np.zeros(1), "ff")[0])
+        # How often, on average, a unit is put to work at 0 with the other
+        # ready and is dead, by whether the switch then fails; and how often
+        # the pair fails in the cycle that begins if it does not.
+        again, fails = self.begins()
+        lone = self.dead / (1.0 - self.dead * (1 - switching) * self.no_time)
+        self.unswitched = lone * (1.0 - switching)
+        self.switched = lone * switching / (1.0 - again)
+        self.units = lone + self.switched * fails
+        self.failures = self.unswitched + self.switched * fails
+
+    def begins(self) -> Tuple[float, float]:
+        """What a cycle does as it begins, at 0, by units dead on arrival:
+        the chance that it begins again, a repair being of no time, and the
+        pair's failures (each a unit's)."""
+        return self.dead * self.no_time, self.dead
 
     def read(
         self, x: np.ndarray, step: float, values: np.ndarray, wait=0.0
@@ -513,10 +531,9 @@ class Pair(AtZero):
         it has failed since."""
         if not self.dead > 0.0:
             return np.zeros(len(x))
-        repaired = _values(self.repair, x, "sf")
-        return self.dead * (
-            (1.0 - self.switching) * repaired
-            + self.switching * self.down_in_cycle(x)
+        repairing = _values(self.repair, x, "sf")
+        return self.unswitched * repairing + self.switched * (
+            self.down_in_cycle(x)
         )
 
     def down_in_cycle(self, x: np.ndarray) -> np.ndarray:
@@ -533,6 +550,18 @@ class Pair(AtZero):
                 on.key(1, 0),
                 self.splits,
                 self.dead,
+            ),
+        )
+
+    def repairs(self, on: Waits) -> Terms:
+        """A repair on a grid: those that take no time, and the others."""
+        return total(
+            on.at_once(self.no_time),
+            on.measure(
+                lambda x: _values(self.repair, x, "ff"),
+                on.key(0, 1),
+                self.splits,
+                self.no_time,
             ),
         )
 
@@ -561,8 +590,10 @@ class Pair(AtZero):
         def lived(x):
             return _values(self.life, x, "ff") - dead
 
+        no_time = self.no_time
+
         def repaired(x):
-            return _values(repair, x, "ff")
+            return _values(repair, x, "ff") - no_time
 
         def repairing(x):
             return _values(repair, x, "sf")
@@ -571,7 +602,8 @@ class Pair(AtZero):
         alive, mended = on.key(1, 0), on.key(0, 1)
         both = max(alive, mended, key=on.after)
         again = total(
-            scaled(dead, on.measure(repaired, mended, splits)),
+            scaled(dead, self.repairs(on)),
+            scaled(no_time, on.measure(lived, alive, splits)),
             on.measure(lambda x: lived(x) * repaired(x), both, splits),
         )
         if both != alive and self.split(on):
@@ -590,7 +622,7 @@ class Pair(AtZero):
                 ),
             )
         failing = total(
-            on.at_once(dead * float(repairing(np.zeros(1))[0])),
+            on.at_once(dead),  # whatever the repair
             {alive: in_repair(lived, repair, on.t, splits, on.after(alive))},
         )
         return Cycle(
@@ -981,11 +1013,7 @@ def _on_grid(pair: Pair, on: Waits) -> List[Terms]:
         first = pair.lives(on)
         cycle = pair.cycle(on, first)
         if unswitched > 0.0:
-            repaired = on.measure(
-                lambda x: _values(pair.repair, x, "ff"),
-                on.key(0, 1),
-                pair.splits,
-            )
+            repaired = pair.repairs(on)
             repairing = pair.under_repair(on)
     # From each state to each: a switch that fails ends in S a repair later.
     in_s, in_a = _states(
@@ -998,12 +1026,11 @@ def _on_grid(pair: Pair, on: Waits) -> List[Terms]:
     failed_switches = scaled(
         unswitched, total(times(in_s, first), times(in_a, cycle.ready))
     )
-    dead = pair.dead
     down = total(
         times(failed_switches, repairing),
         times(in_a, cycle.hat),
-        scaled(-dead * switching, cycle.hat),
-        scaled(-dead * unswitched, repairing),
+        scaled(-pair.switched, cycle.hat),
+        scaled(-pair.unswitched, repairing),
     )
     failures = total(
         failed_switches,

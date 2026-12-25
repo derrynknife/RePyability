@@ -32,6 +32,8 @@ they are: as with one repair at a time, a run begins then. Of units dead on
 arrival at 0, one alone leaves the other's run, and both their two repairs.
 """
 
+from typing import Tuple
+
 import numpy as np
 
 from repyability.rbd import _lagged
@@ -108,14 +110,39 @@ class WarmBothPair(_window.WarmPair):
     def __init__(self, life, repair, dormancy: float, others):
         super().__init__(life, repair, dormancy, others[0])
         self.new_spare, self.failed, self.new = (
-            _window.Alone(curve, pace, new, self.dead)
+            _window.Alone(
+                curve, pace, new, (1.0 if new else self.no_time) * self.at_once
+            )
             for curve, pace, new in zip(
                 others[1:], (dormancy, 1.0, 1.0), (True, False, True)
             )
         )
 
+    @property
+    def _goes_on(self) -> float:
+        """The chance that a unit that has failed is in repair once those of
+        no time are over: it may have been put in, dead again."""
+        return (1.0 - self.no_time) / (1.0 - self.dead * self.no_time)
+
+    def _at_zero(self) -> Tuple[float, float]:
+        # Of two dead, one may be back at once: put in as the other's repair
+        # goes on, or to wait. The one beside a unit that works has a repair
+        # of its own, as in every run.
+        dead, no_time, fails = self.dead, self.no_time, self.at_once
+        put_in = no_time * self._goes_on
+        waits = no_time * (1.0 - self._goes_on)
+        pair = 1.0 + no_time * fails + put_in * fails
+        one = 2.0 * dead * (1.0 - dead) * no_time * fails
+        return (
+            dead**2 * pair,
+            2.0 * dead + one + dead**2 * (pair - 1.0 + waits * fails),
+        )
+
     def down(self, x: np.ndarray) -> np.ndarray:
-        return (self.dead * _values(self.repair, x, "sf")) ** 2
+        both = self._goes_on * (1.0 - self.no_time)
+        both *= 1.0 + self.no_time * self.at_once
+        lasts = _values(self.repair, x, "sf") / (1.0 - self.no_time)
+        return self.dead**2 * both * lasts**2
 
     def _kinds(self, horizon: float, k: int) -> _Kinds:
         return _Kinds(self, horizon, k)
@@ -126,13 +153,24 @@ class WarmBothPair(_window.WarmPair):
         runs, repairs = slice(0, first[1]), slice(first[2], first[3])
         starts = np.zeros((first[-1], n + 1))
         starts[runs], until = self._from_new(kinds, t)
+        at_once = 0.0
         if dead > 0.0:
             # One of the two at 0, or both.
             one = 2.0 * dead * (1.0 - dead)
             starts[runs] += one * kinds.ending[:, :1]
             over = _values(self.repair, kinds.downs, "ff")
             over[-1] = 1.0
-            starts[repairs] += dead**2 * np.diff(over)[:, None]
+            begins = dead**2 * np.diff(over)[:, None]
+            starts[repairs] += begins
+            if self.no_time > 0.0:
+                # One's repair takes none: the other goes on alone until then,
+                # and is in its own or works, the first waiting.
+                at_once = dead**2 * self.no_time
+                share = self.no_time * self._goes_on / (1.0 - self.no_time)
+                starts[first[3] :] += share * begins
+                starts[first[1] : first[2]] += (
+                    at_once * (1.0 - self._goes_on) * kinds.ending[:, :1]
+                )
         lag = _lagged.Lag(
             np.concatenate([part.ends[:-1] for part in parts]),
             np.concatenate([part.ends[1:] for part in parts]),
@@ -144,10 +182,12 @@ class WarmBothPair(_window.WarmPair):
             for part, a, b in zip(parts, first, first[1:])
         )
         fails = repair[1] + new_repair[1]
+        fails += at_once * (1.0 + self.no_time * self.at_once)
         # The first repair of each run, and each repair, just begun is of a
         # failure counted already: as one of the first two units', or as the
         # end of the run before.
         begun = starts[runs].sum(axis=0) + starts[repairs].sum(axis=0)
+        begun += at_once + self.units - 2.0 * dead
         units = run[1] + new_run[1] + fails - begun + run[2] + new_run[2]
         return np.array(
             [
