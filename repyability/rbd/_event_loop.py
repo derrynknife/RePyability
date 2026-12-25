@@ -3120,6 +3120,9 @@ def _inspected_follow_up(
     if not event.inspection:
         if event.status:
             # Repaired, or replaced at the upgrade: as new, from t.
+            if event.preventive:
+                # (No repair of the old unit's was drawn, nor is one.)
+                source.reset()
             return _inspected_renewal(rbd, node, t, source, inspection)
         # Failed, unseen: found by the first inspection at or after t (of
         # a unit put into service at t and dead on arrival, after t),
