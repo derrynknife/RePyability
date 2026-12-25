@@ -51,6 +51,11 @@ one. Each value adds up amounts that are not negative. As for
 ``_standby_cycle``'s curve there are finer grids near 0, each of a quarter
 of the step of the one before.
 
+**Repairs that take no time** (a share ``z = G(0)``) are over as soon as
+what fails at the same instant has failed. The old unit's is then over at 0,
+and that matters only if ``B`` is dead on arrival and its own repair goes on:
+a later start at 0, the time left that of a whole repair.
+
 The error falls as the square of the ratio and of the step. Both are halved
 together, and each two solutions extrapolated, until two such limits agree
 to ``_lagged.RTOL`` of the pair's own values, or closer (``DWINDLES``).
@@ -125,7 +130,7 @@ def _edges(life, repair, top: float, k: int, rest: float = LATE) -> np.ndarray:
     repairs are and, for as long as the units' failures come in waves, as
     the lives are spread; every cell halved ``k`` times. Where a ``rest``
     of the repairs under ``LATE`` matters, their last are followed too."""
-    low, middle = _values(repair, [SOON, 0.5], "qf")
+    low, middle = _by(repair, SOON), _by(repair, 0.5)
     low = min(max(low, 1e-15 * middle), START * middle, START * top)
     times = np.union1d(
         np.geomspace(low, top, _lagged.TABLE), _grid.knots(repair)
@@ -145,12 +150,26 @@ def _edges(life, repair, top: float, k: int, rest: float = LATE) -> np.ndarray:
     return np.concatenate([[0.0], ends, [2.0 * top]])
 
 
+def _by(repair, share: float) -> float:
+    """The time by which a ``share`` is over of the repairs that take any."""
+    no_time = float(_values(repair, [0.0], "ff")[0])
+    return float(_values(repair, [no_time + (1 - no_time) * share], "qf")[0])
+
+
 class _Unit(NamedTuple):
     """The unit that operates while the other is repaired, on its own from
-    new: its ``curve``, and the share of units ``dead`` on arrival."""
+    new: its ``curve``, the share of units ``dead`` on arrival, and that of
+    the repairs that take ``no_time``."""
 
     curve: "_grid.GridCurve"
     dead: float
+    no_time: float
+
+    @property
+    def at_once(self) -> float:
+        """Its expected failures at 0: after a repair of no time it may be
+        dead again."""
+        return self.dead / (1.0 - self.dead * self.no_time)
 
     @property
     def rest(self) -> float:
@@ -161,7 +180,7 @@ class _Unit(NamedTuple):
         """Its expected failures by each time ``x``, those at 0 too."""
         x = np.asarray(x, dtype=float)
         counts = self.curve.events(x.ravel())["failures"].reshape(x.shape)
-        return np.where(x > 0.0, counts, self.dead)
+        return np.where(x > 0.0, counts, self.at_once)
 
     def down(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=float)
@@ -192,6 +211,9 @@ class _Cells:
         left = self._left(unit, points.ravel())
         onto = -np.diff(left, axis=1).reshape(cells, len(w), cells)
         self.over = _values(repair, ends, "ff")
+        # The starts at 0: the unit's own repair, which goes on.
+        whole = np.append(self.over[:-1], 1.0)
+        self.at_once = unit.no_time * unit.at_once * np.diff(whole)
         density = _values(repair, points.ravel(), "df").reshape(points.shape)
         weights = np.nan_to_num(density) * w
         total = weights.sum(axis=1, keepdims=True)
@@ -232,7 +254,8 @@ def _follow(cells: _Cells, h: float, n: int) -> np.ndarray:
         return total - starts[:, i - LOOK].sum() <= cells.rest * total
 
     return _lagged.follow(
-        cells.first @ (repaired - cells.over[:-1, None]),
+        cells.first @ (repaired - cells.over[:-1, None])
+        + cells.at_once[:, None],
         cells.onto,
         _lagged.Lag(cells.ends[:-1], cells.ends[1:], h),
         done,
@@ -276,7 +299,7 @@ def _grids(
     (_, width), (typical, narrow) = _lagged.spread(life), _lagged.spread(
         repair
     )
-    soon = float(_values(repair, [FIRST_ALONE], "qf")[0])
+    soon = _by(repair, FIRST_ALONE)
     grids: List[Tuple[float, int]] = []
     end = horizon
     while not grids or (end > soon and len(grids) < EARLY_GRIDS):
@@ -357,7 +380,7 @@ def _sizes(unit: _Unit, life, repair, times: np.ndarray) -> np.ndarray:
     lasts = _values(repair, times, "sf")
     down = lasts * unit.down(times)
     if unit.dead:
-        half = _values(repair, [0.5], "qf")
+        half = _by(repair, 0.5)
         called = _values(life, times, "ff") - _values(
             life, np.maximum(times - half, 0.0), "ff"
         )
@@ -378,8 +401,11 @@ class BothPair(Pair):
     close = 1e-4
 
     def __init__(self, life, repair, switching: float, curve, horizon: float):
+        dead, no_time = (
+            float(_values(model, [0.0], "ff")[0]) for model in (life, repair)
+        )
+        self.unit = _Unit(curve, dead, no_time)
         super().__init__(life, repair, switching)
-        self.unit = _Unit(curve, self.dead)
         self.horizon = horizon
         self.later = _lagged.kept(
             _KEPT,
@@ -388,6 +414,13 @@ class BothPair(Pair):
             horizon,
             lambda: _later_starts(life, repair, self.unit, horizon),
         )
+
+    def begins(self) -> Tuple[float, float]:
+        # The unit that operates fails at 0, and so does the old one if it is
+        # back at once as the other's repair goes on.
+        unit = self.unit
+        later = unit.no_time * (1.0 - unit.no_time) * unit.at_once**2
+        return 0.0, unit.at_once + later
 
     def down_in_cycle(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=float)
@@ -402,7 +435,8 @@ class BothPair(Pair):
             return StandbyLongRun(1.0, 0.0, 0.0, 0.0)
         if self.switching <= 0.0:
             return unswitched(self.life, self.repair)
-        late, soon = _values(self.repair, [1.0 - self.unit.rest, SOON], "qf")
+        late = float(_values(self.repair, [1.0 - self.unit.rest], "qf")[0])
+        soon = _by(self.repair, SOON)
         if late > self.horizon or not self.later.over:
             return None
         t = np.geomspace(max(soon, 1e-15 * late), late, _lagged.TABLE)
@@ -418,6 +452,7 @@ class BothPair(Pair):
             _grid._cell_integrals(f, t, self.splits) for f in (fails, down)
         ]
         failures = float(each[0].sum()) + self.later.last
+        failures += self.unit.no_time * self.unit.at_once
         hours = float(each[1].sum()) + self.later.downtime
         # A failure of the pair is a start more; and the cycle ends as a
         # switch is called on, which may fail.
@@ -458,6 +493,8 @@ class BothPair(Pair):
         )
         later = on.measure(lambda x: self.later.at(x)[1], alive, splits)
         failing += later[alive]
+        # (Those as the old unit's repair is over at once are the pair's too.)
+        failing[0] += self.unit.no_time * self.unit.at_once
         # The pair comes back once for each failure but for what it is down:
         # that, on average over each cell, less what it was over the last.
         cells = _grid._cell_integrals(

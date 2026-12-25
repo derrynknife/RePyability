@@ -42,6 +42,12 @@ The pair is down for as many times down as have begun and not ended; it
 fails as each begins; and its units' failures are the ends of runs, the
 spares' within runs, by how many repairs have started since each began, and
 those of the units dead on arrival as they are put in.
+
+**Repairs that take no time** (a share ``z``) are over as soon as what fails
+at the same instant has failed. So a spare may wait from the very start of a
+run; and a unit put in as the pair is down, dead with the chance ``d``, is
+put in once more, dead again, for each such repair: it fails the pair ``a = d
+/ (1 - d z)`` times on average, and leaves it down ``(1 - z) a`` of the time.
 """
 
 import math
@@ -180,20 +186,20 @@ def _summed(steps: np.ndarray) -> np.ndarray:
 
 class Alone(NamedTuple):
     """A unit on its own that uses its life at a ``pace``, failing and
-    repaired in turn, by its ``curve``: from new, or down at first."""
+    repaired in turn, by its ``curve``: from new, or down at first. At 0
+    ``at_once`` repairs have started, but for the one it is down in."""
 
     curve: "_grid.GridCurve"
     pace: float
     new: bool
-    dead: float
+    at_once: float
 
     def repairs(self, x: np.ndarray) -> np.ndarray:
         """Its repairs started by each time, one at 0 too."""
         x = np.asarray(x, dtype=float)
         counts = self.curve.events(x.ravel())["failures"].reshape(x.shape)
-        if self.new:
-            return np.where(x > 0.0, counts, self.dead)
-        return 1.0 + counts
+        counts = np.where(x > 0.0, counts, self.at_once)
+        return counts if self.new else 1.0 + counts
 
     def down(self, x: np.ndarray) -> np.ndarray:
         """The probability that it is in repair then."""
@@ -257,13 +263,17 @@ class Cells:
             begun, ago_or_all = np.diff(started, prepend=0.0), np.append(
                 s, ago
             )
+            # (Those over at the start, of no time, wait from then.)
+            unused = np.append(_values(life, [unit.pace * s], "sf"), unused)
             some = begun > NONE  # soon in a run, hardly a spare has failed
             left = begun[some] @ np.interp(
                 np.add.outer(ago_or_all[some], downs[:-1]), *self.lasting
             )
             repaired[:, *at] = -np.diff(left, append=0.0)
-            ended = np.maximum(np.diff(started - fixing), 0.0)
-            works[:, *at] = _nodes(used, unit.pace * ago, ended * unused)[:, 0]
+            ended = np.maximum(np.diff(started - fixing, prepend=0.0), 0.0)
+            works[:, *at] = _nodes(
+                used, unit.pace * ago_or_all, ended * unused
+            )[:, 0]
         if unit.new:
             # Or it has not failed yet.
             s = points[:-1].ravel()
@@ -335,17 +345,21 @@ class _Kinds(Cells):
         begins, falls, points = self.met(pair.spare, runs)
         self.over = _values(pair.repair, downs, "ff")
         self.over[-1] = 1.0
-        dead, new = pair.dead, ending[:, :1]
+        new, fails = ending[:, :1], pair.at_once
         self.onto = np.block(
             [
                 [
                     ending @ (begins @ _GL_W),
-                    np.repeat((1.0 - dead) * new, len(falls), 1),
+                    np.repeat(
+                        (1.0 - (1.0 - pair.no_time) * fails) * new,
+                        len(falls),
+                        1,
+                    ),
                 ],
                 [
                     falls @ _GL_W,
                     np.repeat(
-                        dead * np.diff(self.over)[:, None], len(falls), 1
+                        fails * np.diff(self.over)[:, None], len(falls), 1
                     ),
                 ],
             ]
@@ -389,9 +403,28 @@ class WarmPair(AtZero):
 
     def __init__(self, life, repair, dormancy: float, other):
         self.life, self.repair, self.dormancy = life, repair, dormancy
-        self.dead = float(_values(life, [0.0], "ff")[0])
-        self.spare = Alone(other, dormancy, False, self.dead)
-        self.failures, self.units = self.dead**2, 2.0 * self.dead
+        self.dead, self.no_time = (
+            float(_values(model, [0.0], "ff")[0]) for model in (life, repair)
+        )
+        # The failures at once of a unit put in beside a repair that goes on.
+        self.at_once = self.dead / (1.0 - self.dead * self.no_time)
+        self.spare = Alone(
+            other, dormancy, False, self.no_time * self.at_once
+        )
+        self.failures, self.units = self._at_zero()
+
+    def _at_zero(self) -> Tuple[float, float]:
+        """The expected failures at 0 of the pair, and of its units: of both,
+        and then of each put in as a repair of no time is over; and of the
+        spare in a run that begins then."""
+        dead, no_time = self.dead, self.no_time
+        again = dead * no_time * self.at_once  # of those, both dead at first
+        runs = 1.0 - dead**2 * (1.0 - no_time) / (1.0 - dead * no_time)
+        runs -= (1.0 - dead) ** 2  # begun with a repair at 0
+        return (
+            dead * (dead + again),
+            2.0 * dead + dead * again + runs * no_time * self.at_once,
+        )
 
     @cached_property
     def longest(self) -> float:
@@ -402,7 +435,7 @@ class WarmPair(AtZero):
         return _by(self.life, 1.0 - LATE)
 
     def down(self, x: np.ndarray) -> np.ndarray:
-        return self.dead**2 * _values(self.repair, x, "sf")
+        return self.dead * self.at_once * _values(self.repair, x, "sf")
 
     def _from_new(self, kinds: Cells, t: np.ndarray):
         """Until one of two new units fails, the first or the spare: the runs
@@ -447,10 +480,12 @@ class WarmPair(AtZero):
         units = (
             run.over.sum(axis=0)
             + failed
-            + self.dead * back.sum(axis=0)
+            + self.at_once * back.sum(axis=0)
             + run.adds(kinds.spares, kinds.within)
         )
-        out = [(down - back).sum(axis=0), down.sum(axis=0), units]
+        # (Of the units dead as they are put in, the first is down.)
+        again = self.no_time * self.at_once * back.sum(axis=0)
+        out = [(down - back).sum(axis=0), down.sum(axis=0) + again, units]
         return np.array(out) + (0.0 if known is None else known.values)
 
     def _known(self, kinds: _Kinds, t: np.ndarray) -> "_Known":
@@ -476,6 +511,10 @@ class WarmPair(AtZero):
         again = -dead * repaired
         again[0] += 1.0
         back = dead**2 * convolve(repaired, _grid._series_inverse(again, size))
+        # What starts at 0 itself is apart (see ``_at_zero`` and ``down``).
+        later = back.copy()
+        later[0] -= dead * self.no_time * self.at_once
+        spares_at_once = self.no_time * self.at_once * (1.0 - dead)
         runs = (1.0 - dead) * back
         runs[0] += 2.0 * dead * (1.0 - dead)
         # One such run: what it ends in, and the spare's failures in it.
@@ -488,14 +527,16 @@ class WarmPair(AtZero):
             kinds.points, middle[:, None], ends[:, None]
         )
         after, units = _summed(after)[:, at], _summed(ends + spares)[at]
-        returned = dead * _grid._running(back)
+        returned = dead * _grid._running(later)
         return _Known(
             np.array([convolve(runs, each) for each in after]),
             np.array(
                 [
-                    dead * convolve(back, under),
+                    dead * convolve(later, under),
                     returned,
-                    returned + convolve(runs, units),
+                    returned
+                    + convolve(runs, units)
+                    + spares_at_once * _grid._running(later),
                 ]
             ),
         )
