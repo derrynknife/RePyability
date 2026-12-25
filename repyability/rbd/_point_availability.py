@@ -4951,6 +4951,14 @@ class GridCurve:
                 turns.append((late, -chance))
         return turns
 
+    @cached_property
+    def _soonest(self) -> List[float]:
+        """The least that a repair of its first unit's failure takes, if what
+        is down turns there (see ``_suddenly_from``)."""
+        first = self.terms[0]
+        least = _suddenly_from(first.sf, first.splits)
+        return [least] if least and first.cdf is not None else []
+
     def _kinks(self) -> np.ndarray:
         """The times just after which it may go as any power of the time since:
         when its first unit can first fail, and be back (see ``_turns``); when
@@ -4959,10 +4967,8 @@ class GridCurve:
         starts = [self.start]
         if self.bent is not None:
             starts.append(self.bent.since)
-        first = self.terms[0]
         turns = [self.times[late] for late, _ in self._turns] or [0.0]
-        least = _suddenly_from(first.sf, first.splits)
-        turns += [least] if least and first.cdf is not None else []
+        turns += self._soonest
         dips = [
             start + _time_range(sf, splits)[0]
             for _, start, sf, splits in [*self.dips, *self.left_out]
