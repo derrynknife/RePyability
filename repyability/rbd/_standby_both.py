@@ -44,6 +44,14 @@ for a repair and then one unit with a waiting spare until a switch works
 (``_standby_cycle.switched``), which ``b`` gains; the lives in it add to
 the units' failures, and so to the time.
 
+**Repairs that take no time** (a share ``z = G(0)``) are over as soon as
+what fails at the same instant has failed. So the pair is at ``a = 0`` with
+the repair not over yet: ``W(0)`` is worked out apart from the ``W`` just
+after 0, ``1 - z`` of whose repairs go on, which the starts from any other
+``a`` lead to. From 0 a unit dead on arrival (a share ``d`` of them) fails
+the pair whatever the repair, and if its own takes no time either
+(``d z``) the pair is at 0 again.
+
 **On a grid.** The equation is solved on a uniform grid of ``a``, out to
 where a repair is all but surely over (``TAIL``), with ``X`` and ``R``
 each rounded to the grid's nearest point (its probability from the
@@ -134,6 +142,9 @@ def _solution(
     f = _rounded(life, steps, h)
     g = _rounded(repair, steps, h)
     survival = _still_on(repair, np.arange(size) * h)
+    # Just after 0, those that take no time are over.
+    dead, at_once = (float(np.ravel(m.ff([0.0]))[0]) for m in (life, repair))
+    survival[0] = 1.0 - at_once
     length = fft.next_fast_len(2 * size, real=True)
 
     def transform(x: np.ndarray) -> np.ndarray:
@@ -150,6 +161,10 @@ def _solution(
     )
     difference = np.maximum(correlated(f_hat, transform(g)), 0.0)
     difference_hat = transform(difference)
+    # Those counted twice: half the ties, and at 0 a repair of no time, which
+    # is over before the life is.
+    twice = 0.5 * difference
+    twice[0] += 0.5 * at_once * f[0]
     # m(u): the trapezoid rule on the grid.
     weighted = survival * h
     weighted[0] *= 0.5
@@ -167,7 +182,7 @@ def _solution(
             length,
             axis=-1,
         )[..., :size]
-        step -= 0.5 * term[:, :1] * difference
+        step -= term[:, :1] * twice
         np.maximum(step, 0.0, out=step)
         solution += step
         # Once a step only scales the terms, by ``ratio``, the rest of
@@ -178,7 +193,10 @@ def _solution(
         if ratio > 1.0 - SLOWEST:
             break
         if np.all(off <= SUM_RTOL * (1.0 - ratio) * solution[:, 0]):
-            return solution[:, 0] + step[:, 0] * ratio / (1.0 - ratio)
+            after = solution[:, 0] + step[:, 0] * ratio / (1.0 - ratio)
+            # At 0 itself (see the module's notes).
+            more = np.array([1.0, 0.0, dead]) + (1.0 - dead) * unswitched
+            return (after + at_once * more) / (1.0 - dead * at_once)
     return None
 
 

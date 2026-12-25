@@ -305,12 +305,15 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
     cycle = _integral(lambda t: S(t) + F(t) * Gbar(t), life, repair)
     down = _integral(lambda t: F(t) * Gbar(t), life, repair)
     # Up to the first knot after the first can fail, nearly no repair ends.
+    # A unit dead on arrival fails before the other's repair is over, even
+    # one that takes no time.
     wait = guaranteed(life)
+    dead = float(F([0.0])[0])
     fails = _integral(
         lambda t: f(t) * Gbar(t),
         life,
         repair,
-        first=lambda t: F(t) * Gbar(wait),
+        first=lambda t: dead + (F(t) - dead) * Gbar(wait),
         begins=wait,
     )
     units = 1.0
@@ -322,7 +325,7 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
             lambda t: f(t) * G(t),
             life,
             repair,
-            first=lambda t: F(t) * G(t),
+            first=lambda t: (F(t) - dead) * G(t),
             begins=wait,
         )
         more_units, more_down, more_fails = (
