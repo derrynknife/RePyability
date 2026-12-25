@@ -142,11 +142,14 @@ def _solution(
     f = _rounded(life, steps, h)
     g = _rounded(repair, steps, h)
     survival = _still_on(repair, np.arange(size) * h)
-    # Just after 0, those that take no time are over: with them the few
-    # shorter than half a step of the finest grid, which none tells from it.
+    # Just after 0, those that take no time are over: with them any too short
+    # for the finest grid to tell from none, which are those of its first half
+    # step less as many as come in the next (a law with no such lump at 0 has
+    # as many in each).
     least = 0.5 * end / MAX_STEPS
     dead = float(np.ravel(life.ff([0.0]))[0])
-    at_once = float(np.ravel(repair.ff([least]))[0])
+    none, short, longer = np.ravel(repair.ff([0.0, least, 2.0 * least]))
+    at_once = float(max(none, short - (longer - short)))
     survival[0] = 1.0 - at_once
     length = fft.next_fast_len(2 * size, real=True)
 
