@@ -210,6 +210,18 @@ If any of the three is not true, it is not a fault by this standard. It may
 still be worth doing better, and that is a request for a better standard, not a
 fault in the package.
 
+**Known and not yet fixed.** Two results, `availability_rate()` and
+`failure_frequency()`, can be further off than the standard allows for a moment
+after a date: within about a millionth of a unit's mean life, which is some four
+seconds for a part that lasts a thousand hours. What they are the rates of, the
+availability and the failures so far, is right there. The moments are:
+
+- for units that may be dead on arrival, just as a repair that always takes at
+  least so long can first be over (up to about 7% off), and just after a planned
+  replacement (up to about 13%, and only in the first thousandth of a second),
+- for a unit kept in service through an upgrade, one replacement age after the
+  upgrade (about 0.4%).
+
 ## How the standard changes
 
 This is version 1, of December 2026. The numbers on this page change only

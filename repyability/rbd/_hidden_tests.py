@@ -139,6 +139,7 @@ from ._point_availability import (
     _cell_integrals,
     _density,
     _events,
+    _from,
     _inverted,
     _sf_moments,
     _time_range,
@@ -480,7 +481,8 @@ class _Entry:
     its values at the grid's points (``on_grid``), and how fast they do
     then (``rate``); ``atom``, the time they all do, if it is one, and else
     ``start``, before which none does; and ``bends``, the times across the
-    interval it may bend at."""
+    interval it may bend at. ``first``, for new units, is how fast they fail
+    in the first moments after it (``_Restart.failing``)."""
 
     def __init__(
         self,
@@ -493,8 +495,10 @@ class _Entry:
         failures: Optional[np.ndarray] = None,
         near: Optional["_Near"] = None,
         bends=(),
+        first: Optional[Callable] = None,
     ):
         self.cdf, self.rate = cdf, rate
+        self._first = first
         self.grid = grid
         self.on_grid = np.asarray(cdf(grid), dtype=float)
         self.atom = None if atom is None else float(atom)
@@ -510,6 +514,11 @@ class _Entry:
     def parts(self) -> list:
         """Its units by how they go in, weighted (see ``_MixedEntry``)."""
         return [(1.0, self)]
+
+    @cached_property
+    def first(self) -> np.ndarray:
+        assert self._first is not None
+        return self._first()
 
     @property
     def exact(self) -> Optional["_Entry"]:
@@ -593,6 +602,26 @@ _GAUSS3 = np.polynomial.legendre.leggauss(3)
 #: from where they start going into service, on a grid ``_FINER`` times
 #: finer (see ``_Restart._fine``).
 _NEAR, _FINER = 32, 64
+#: How fast they fail over the first 16 of those finer steps is worked out as
+#: itself (``_Restart.failing``), so many steps after they start going in: four
+#: times to each doubling.
+_FIRST = 2.0 ** (0.25 * np.arange(-160, 17))
+#: How close to a line, on logarithmic scales, a rate is to start at a rate.
+_AT_A_RATE = 1e-3
+
+
+def _between_ends() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where to take what is integrated over a span, as shares of it from its
+    start and from its end, and the weights of each: the tanh-sinh rule, for
+    what may rise without bound towards either."""
+    t = 0.1 * np.arange(-53, 54)
+    start, end = (
+        1.0 / (1.0 + np.exp(by * np.pi * np.sinh(t))) for by in (-1.0, 1.0)
+    )
+    return start, end, 0.1 * np.pi * np.cosh(t) * start * end
+
+
+_SPAN = _between_ends()
 
 
 class _Near(NamedTuple):
@@ -620,7 +649,7 @@ class _Near(NamedTuple):
         )
 
 
-class _ByRow(NamedTuple):
+class _ByRow:
     """A restart's new units' failures for intervals each with its
     chances that the tests before found a failure (``_Restart.by_row``):
     by each point of the grid (``on_grid``, a row an interval), but
@@ -628,8 +657,35 @@ class _ByRow(NamedTuple):
     what each lag's are read on between the grid's points
     (``_Entry.frame``): on the grid, and on the finer grid, if any."""
 
-    on_grid: np.ndarray
-    frames: Dict[tuple, Tuple[np.ndarray, Optional[np.ndarray]]]
+    def __init__(self, on_grid: np.ndarray, members: Dict[tuple, list]):
+        #: Each frame's, with their weights: a row an entry.
+        self.members = {
+            frame: (np.array([w for w, _ in some]).T, [e for _, e in some])
+            for frame, some in members.items()
+        }
+        self.frames = {
+            frame: (
+                self._sum(frame, lambda entry: entry.failures),
+                (
+                    self._sum(frame, lambda entry: entry.near.values)
+                    if len(frame) > 1
+                    else None
+                ),
+            )
+            for frame in members
+        }
+        self.on_grid = on_grid + sum(each for each, _ in self.frames.values())
+        self._first: Dict[tuple, np.ndarray] = {}
+
+    def _sum(self, frame: tuple, of: Callable) -> np.ndarray:
+        weights, entries = self.members[frame]
+        return weights @ np.array([of(entry) for entry in entries])
+
+    def first(self, frame: tuple) -> np.ndarray:
+        """How fast they fail in their first moments (``_Entry.first``)."""
+        if frame not in self._first:
+            self._first[frame] = self._sum(frame, lambda entry: entry.first)
+        return self._first[frame]
 
 
 class _Restart:
@@ -835,23 +891,9 @@ class _Restart:
                     if entry.atom is None:
                         those = (share * coef[:, lag], entry)
                         frames.setdefault(entry.frame, []).append(those)
-            rows = len(coef)
-            on_grid = np.zeros((rows, self.steps + 1))
-            tables = {}
-            for frame, together in frames.items():
-                weights = np.array([weight for weight, _ in together]).T
-                coarse = weights @ np.array(
-                    [entry.failures for _, entry in together]
-                )
-                fine = None
-                if len(frame) > 1:
-                    fine = weights @ np.array(
-                        [entry.near.values for _, entry in together]
-                    )
-                on_grid += coarse
-                tables[frame] = (coarse, fine)
+            on_grid = np.zeros((len(coef), self.steps + 1))
             # Kept while the rows are (a curve's, or the long run's).
-            known = (weakref.ref(coef), _ByRow(on_grid, tables))
+            known = (weakref.ref(coef), _ByRow(on_grid, frames))
             self._by_row[id(coef)] = known
             weakref.finalize(coef, self._by_row.pop, id(coef), None)
         return known[1]
@@ -866,7 +908,8 @@ class _Restart:
         """``failed`` on a grid ``_FINER`` times finer over the first
         ``_NEAR`` cells from where units start going into service in the
         ``lag``-th interval (its start, or when the time before the
-        duration is over), to a point of the grid: a life's CDF that
+        duration and the least of that are over), to a point of the grid: a
+        life's CDF that
         rises as a power of the age makes their failures bend there as
         no cubic through the grid's points follows (as the age to that
         power and one more), and a duration of a few cells is itself
@@ -876,7 +919,7 @@ class _Restart:
         setup = self.setup
         h, steps = setup.h, setup.steps
         begin = lag * self.T
-        origin = max(self.shift - begin, 0.0)
+        origin = self._begins(lag)
         if origin / h >= steps - 1e-9:  # (At its end, but for rounding.)
             return None
         first = int(np.ceil(origin / h - 1e-9))
@@ -891,6 +934,47 @@ class _Restart:
         values = setup.put_in(left, right, bend, step, cells)
         values = np.append(0.0, values)
         return _Near(origin, step, values, first, last)
+
+    def _begins(self, lag: int) -> float:
+        """From when in the ``lag``-th interval units go into service over a
+        time."""
+        return max(self.shift + self._least - lag * self.T, 0.0)
+
+    def failing(self, lag: int) -> np.ndarray:
+        """How fast the units it puts into service in the ``lag``-th interval
+        fail soon after they start going in there, at ``_FIRST`` of the finer
+        steps (``_near``) after that: the integral of how fast they go in
+        times how fast they fail by then. Either may start without bound (as
+        those of a life of which many fail early do), which no cubic through
+        the failures by the points of a grid follows: the rate was up to 48
+        times too high as the first of them went in."""
+        near = self.near(lag)
+        assert near is not None
+        start, end, weights = _SPAN
+        span = near.step * _FIRST
+        into = lag * self.T + near.origin - self.shift
+        go_in = self._from(into, np.outer(span, start).ravel())
+        fail = self.setup.fails_at(np.outer(span, end).ravel())
+        return span * ((go_in * fail).reshape(len(span), -1) @ weights)
+
+    def _from(self, into: float, since: np.ndarray) -> np.ndarray:
+        """How fast its duration ends so long ``since`` it has taken ``into``.
+        A time so soon after that that it is mostly the rounding of ``into`` is
+        told by the chance that it ends within one that is not, which goes as
+        some power of the time."""
+        ends = _from(_survival(self.duration), into)
+        bends = self._knots - self.shift - into
+        told = 2.0**20 * np.spacing(into)
+        out = _density(ends, np.maximum(since, told), bends[bends > 0.0])
+        soon = since < told
+        if soon.any():
+            now, by, later = ends.ended(told * np.array([0.0, 1.0, 4.0]))
+            if by <= now:
+                return np.where(soon, 0.0, out)
+            power = np.log((later - now) / (by - now)) / np.log(4.0)
+            since = since[soon] / told
+            out[soon] = power * (by - now) / told * since ** (power - 1.0)
+        return out
 
     def _frame_cdf(self, x: np.ndarray) -> np.ndarray:
         """``P(put into service by x)``, ``x`` from the frame's start."""
@@ -941,11 +1025,12 @@ class _Restart:
                 lambda s: self.rate(lag, s),
                 self.h * np.arange(self.steps + 1),
                 atom,
-                self.shift - lag * self.T,
+                0.0 if self.duration is None else self._begins(lag),
                 self.setup,
                 self.failed(lag),
                 self.near(lag),
                 np.concatenate([self.knots(lag), self.starts(lag)]),
+                lambda: self.failing(lag),
             )
         return self._entries[lag]
 
@@ -2444,6 +2529,8 @@ def _failing(setup: _Setup, rows, index, s, entered, known=None) -> np.ndarray:
     ``index``, those going into service dead on arrival included (but for
     those that do at an exact time)."""
     rate = _failed_at(setup, rows, index, s, entered, True, known)
+    if setup.dead == 0.0:  # (They may go in at a rate without end.)
+        return rate
     # (The first of ``entered`` are the units working at the test.)
     return rate + setup.dead * _returning(entered[1:], s)
 
@@ -2568,7 +2655,7 @@ def _new_failed(
     where it has units, a mixed entry's parts together (``_read``)."""
     out = np.zeros(s.shape)
     if by_row is not None:
-        out = _read(setup, [], s, rate, by_row.frames, index)
+        out = _read(setup, [], s, rate, by_row, index)
     for weight, entry in new:
         on = weight != 0.0
         parts = [(1.0, entry)]
@@ -2584,7 +2671,7 @@ def _read(
     members: list,
     s: np.ndarray,
     rate: bool,
-    by_row=None,
+    by_row: Optional[_ByRow] = None,
     index=None,
 ):
     """New units' failures by each ``s`` (or with ``rate``, their rate of
@@ -2594,12 +2681,14 @@ def _read(
     time, the life's CDF (or density) at their exact age; else from
     their values on the grid (``_from_start``), and over the first cells
     after they start from those on the finer grid there
-    (``_Entry.near``). Those read on the same points (``_Entry.frame``)
-    are added there first: a cubic through their sum is the sum of
-    theirs."""
+    (``_Entry.near``), the rate over the first of its steps being known
+    itself (``_Entry.first``). Those read on the same points
+    (``_Entry.frame``) are added there first: a cubic through their sum is
+    the sum of theirs."""
     h, steps = setup.h, setup.steps
     out = np.zeros(s.shape)
-    frames: Dict[tuple, list] = {frame: [] for frame in by_row or ()}
+    rows_of = {} if by_row is None else by_row.frames
+    frames: Dict[tuple, list] = {frame: [] for frame in rows_of}
     for weight, entry in members:
         if entry.atom is None:
             frames.setdefault(entry.frame, []).append((weight, entry))
@@ -2611,12 +2700,22 @@ def _read(
             failed = setup.failed_by(age)
         out += weight * failed
     for frame, together in frames.items():
-        on_grid, finer = (by_row or {}).get(frame, (None, None))
+        on_grid, finer = rows_of.get(frame, (None, None))
         coarse = np.ones(s.shape, dtype=bool)
         if len(frame) > 1:
             start, origin, step, cells, last = frame
             fine = (s >= origin) & (s <= last * h)
             coarse = ~fine
+            if rate:
+                first = fine & (s - origin <= _FIRST[-1] * step)
+                fine &= ~first
+                tables = [(w[first], entry.first) for w, entry in together]
+                rows = None
+                if by_row is not None and frame in rows_of:
+                    rows = (by_row.first(frame), index[first])
+                out[first] += _at_first(
+                    _together(tables, rows), (s[first] - origin) / step
+                )
             tables = [(w[fine], entry.near.values) for w, entry in together]
             rows = None if finer is None else (finer, index[fine])
             out[fine] += _from_start(
@@ -2633,6 +2732,32 @@ def _read(
             _together(tables, rows), s[coarse], h, steps, frame[0], rate
         )
     return out
+
+
+def _at_first(rates: Callable, since: np.ndarray) -> np.ndarray:
+    """How fast new units fail, ``since`` they start going into service (in
+    steps, up to the last of ``_FIRST``), from what it is at those
+    (``rates(k)``, see ``_together``): a cubic through the four nearest on
+    logarithmic scales, on which a power is a line. Before the first of them
+    it goes on as the power it starts as, to its limit at the very start:
+    none, or without end, or if that is no power but a rate, that."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        place = np.log2(since / _FIRST[0]) / np.log2(_FIRST[1] / _FIRST[0])
+        lowest = np.clip(np.floor(place), 1, len(_FIRST) - 3).astype(int) - 1
+        near = [np.log(rates(lowest + i)) for i in range(4)]
+        t = place - lowest
+        level = (
+            -near[0] * (t - 1.0) * (t - 2.0) * (t - 3.0) / 6.0
+            + near[1] * t * (t - 2.0) * (t - 3.0) / 2.0
+            - near[2] * t * (t - 1.0) * (t - 3.0) / 2.0
+            + near[3] * t * (t - 1.0) * (t - 2.0) / 6.0
+        )
+        slope = near[1] - near[0]
+        slope = np.where(np.abs(slope) <= _AT_A_RATE, 0.0, slope)
+        before = near[0] + np.where(slope == 0.0, 0.0, slope * place)
+        level = np.where(place < 0.0, before, level)
+        some = np.isfinite(near[0])
+    return np.where(some, np.exp(np.where(some, level, 0.0)), 0.0)
 
 
 def _together(tables: list, by_row=None) -> Callable:
@@ -3866,7 +3991,10 @@ class TestedUnit:
 
             def head_rate(x):
                 s = frame + x
-                return restarted(s, rate=True)[1] + setup.dead * entry.rate(s)
+                failing = restarted(s, rate=True)[1]
+                if setup.dead > 0.0:
+                    failing = failing + setup.dead * entry.rate(s)
+                return failing
 
             def head_returning(x):
                 return entry.rate(frame + x)

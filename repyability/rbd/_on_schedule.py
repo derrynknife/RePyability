@@ -393,10 +393,13 @@ class Late:
             tilt[1:-1][some] *= 2.0 / width[some]
             bends = np.diff(tilt)
             changes = (jumps != 0.0) | (bends != 0.0)
-            # (Of the others, those that are as one together are taken so.)
+            # (Of the others, those that are as one together are taken so: but
+            # those less likely than none apart, as with the rest they may
+            # come to none at all, which has no mean time.)
             narrow = ~wide & (chances != 0.0)
             middle, share = middle[narrow], chances[narrow]
-            _, one = np.unique(np.floor(middle / as_one), return_inverse=True)
+            which = np.floor(middle / as_one) + 1j * (share < 0.0)
+            _, one = np.unique(which, return_inverse=True)
             chance = np.bincount(one, share)
             once = np.bincount(one, share * middle) / chance
             kept.append(
