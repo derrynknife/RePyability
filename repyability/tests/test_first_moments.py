@@ -10,6 +10,7 @@ import surpyval as surv
 from repyability import NodeState, RepairableRBD
 from repyability.rbd import _point_availability as grid
 from repyability.rbd._first_cells import first_cells
+from repyability.rbd._on_schedule import Late, Tables
 from repyability.tests.accuracy.of_one_rate import OfOneRate, Values
 
 
@@ -216,3 +217,17 @@ def test_as_the_guaranteed_life_of_units_put_in_late_ends(shape, dead, new):
     for s, known in zip(since, right):
         alone = plant.point_unavailability(sure + s, state=state)
         np.testing.assert_allclose(alone, known, 3e-4, 1e-15)
+
+
+def test_starts_that_are_as_one_and_come_to_none():
+    """As many less likely as more, too close together to be told apart: they
+    come to none, and what follows is as if they were not there."""
+    table = Tables.of([(np.array([0.0, 1.0, 2.0]), np.array([0.0, 0.4, 1.0]))])
+    rest = (np.array([2e-9, 3.0]), np.array([1.0]), np.zeros(1))
+    late = np.array([0.0, 1e-9, 2e-9, 3.0])
+    law = (late, np.array([0.25, -0.25, 1.0]), np.zeros(3))
+    which, times = np.zeros(4, dtype=int), np.array([0.1, 0.5, 1.5, 4.0])
+    given = Late(table, [[law]]).read(which, times)[:2]
+    alone = Late(table, [[rest]]).read(which, times)[:2]
+    # (But for the 1e-9 between the ones and the others.)
+    np.testing.assert_allclose(given, alone, rtol=1e-6)

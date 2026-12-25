@@ -295,6 +295,76 @@ def test_a_unit_kept_in_service_at_an_upgrade(unit):
         assert not answer.check().missed, answer.check()
 
 
+VARIES = Time(life=weibull(3.0, 2.0))
+#: An ordinary unit kept in service through an upgrade to a life 20 times
+#: better, whose replacements take no time, or one that varies.
+FAR_BETTER = {
+    takes: replace(
+        KEPT,
+        life=weibull(1500.0, 2.4),
+        at=399.0,
+        repair=Time(life=weibull(4.0, 1.3)),
+        takes=time,
+        upgrade=(499.0, weibull(30000.0, 2.4)),
+    )
+    for takes, time in (("no time", Time()), ("varies", VARIES))
+}
+
+
+@pytest.mark.parametrize("unit", FAR_BETTER.values(), ids=FAR_BETTER)
+def test_a_unit_kept_in_service_until_a_far_better_one_is_put_in(unit):
+    """As the last of the old kind come to their age, and once they are out,
+    few are down: what the old kind alone would do, and does not, is no part
+    of it."""
+    t = [600.0, 797.0, 799.0, 803.0, 812.0, 897.0, 899.0, 901.0, 904.0, 1000.0]
+    for answer in compared(unit, np.array(t), 0.5):
+        assert not answer.check().missed, answer.check()
+
+
+def just_after(unit, times, what: str, first: int):
+    """How fast a value on the lattice changes just after each time: the slope
+    there of a polynomial through seven, an eighth of an hour apart, from the
+    ``first`` (0, or 1 where what happens at that very time is not in it)."""
+    step = 0.125
+    k = np.arange(first, first + 7.0)
+    slope = np.linalg.solve(np.vander(k, increasing=True).T, np.eye(7)[1])
+    t = np.add.outer(times, step * k)
+    coarse, fine = (
+        unit.values(t.ravel(), h)[what][0] for h in (0.125, 0.0625)
+    )
+    value = fine + (fine - coarse) / 3
+    return value.reshape(t.shape) @ slope / step
+
+
+TURNS = {
+    "in 3 h": (Time(3.0), [499.0, 801.0, 805.0, 901.0, 902.0, 905.0]),
+    "varies": (VARIES, [499.0, 802.0, 806.0, 898.0, 902.0]),
+}
+
+
+@pytest.mark.parametrize("takes, times", TURNS.values(), ids=TURNS)
+def test_how_fast_a_unit_kept_in_service_changes_at_its_dates(takes, times):
+    """At the very instants at which some come to their age, are back, or are
+    repaired who were dead on arrival; whatever other times are asked for."""
+    unit = replace(
+        KEPT,
+        life=weibull(1500.0, 2.0, dead=0.02),
+        at=399.0,
+        repair=Time(4.0),
+        takes=takes,
+        upgrade=(499.0, weibull(3000.0, 2.0, dead=0.02)),
+    )
+    rbd = unit.diagram()
+    fails = just_after(unit, times, "failures", 1)
+    np.testing.assert_allclose(rbd.failure_frequency(times), fails, 1e-4)
+    back_less_down = -just_after(unit, times, "down", 0)
+    rate = rbd.availability_rate(times).rate
+    turnover = 2 * fails + np.abs(back_less_down)
+    np.testing.assert_array_less(np.abs(rate - back_less_down), turnover / 5e3)
+    alone = rbd.availability_rate(times[2]).rate
+    assert alone == pytest.approx(rate[2], rel=1e-6)
+
+
 def test_an_upgrade_once_no_unit_put_in_before_it_is_left():
     """Units of which four in ten are dead on arrival, upgraded at 807 h to a
     far better life. The last of the old life is out by 1,506 h, so few are

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 from scipy import stats
-from scipy.integrate import solve_ivp
+from scipy.integrate import quad, solve_ivp
 
 from repyability import (
     BetaFactor,
@@ -19,7 +19,9 @@ from repyability import (
     RepairableRBD,
     Shocks,
 )
+from repyability.tests.accuracy.by_age import ByAge
 from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.systems import Stages
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -866,3 +868,69 @@ def test_at_a_constant_rate_while_up_about_a_replacement(takes, repair, since):
     often = unit.failure_frequency(times, state=state)
     up = unit.point_availability(times, state=state)
     np.testing.assert_allclose(often, lam * up, rtol=1e-4)
+
+
+def stages(k: int, mean: float, dead: float = 0.0) -> Stages:
+    """A time of ``k`` stages, or none with the chance ``dead``."""
+    return Stages(((1.0, k, k / mean),), dead)
+
+
+def against_its_equations(unit: ByAge, times):
+    state = {"a": unit.state} if unit.state else None
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit.spec()})
+    often = rbd.failure_frequency(times, state=state)
+    np.testing.assert_allclose(often, unit.rates(times)[2], rtol=1e-4)
+
+
+@pytest.mark.parametrize("down", [None, ("repair", 1.0)], ids=["new", "down"])
+def test_minutes_before_the_first_of_those_dead_on_arrival_is_replaced(down):
+    """A unit that is now and then dead on arrival, and wears: right up to
+    the first replacement, before which it fails ever more often."""
+    unit = ByAge(stages(3, 1000.0, 0.14), stages(2, 2.0), 555.0, down=down)
+    before = np.array([60.0, 15.0, 5.0, 0.75, 0.05]) / 60
+    against_its_equations(unit, 555.0 - before)
+
+
+@pytest.mark.parametrize("takes", [0.05, 0.2])
+def test_the_minutes_that_a_replacement_takes(takes):
+    """New units, which fail more often than the old ones here, come in as
+    the replacements are over: at the very age, and minutes after it."""
+    life = Stages(((0.75, 1, 1 / 700.0), (0.25, 1, 1 / 1800.0)))
+    unit = ByAge(life, stages(1, 140.0), 632.0, stages(1, takes))
+    after = np.array([0.0, 0.01, 0.05, 0.1, 0.5, 2.0])
+    against_its_equations(unit, np.r_[632.0 + after, 1264.0 + after])
+
+
+@pytest.mark.parametrize("least", [0.0, 0.3, 24.0])
+@pytest.mark.parametrize("shape", [0.5, 1.0, 2.0])
+def test_new_units_that_fail_early_after_a_test(shape, least):
+    """A test finds the failed ones, whose repairs take at least so long, and
+    many of the units put in then fail early: from the instant that the first
+    of them can be back, how fast they go in against how fast they fail."""
+    life, takes = (
+        stats.weibull_min(0.7, scale=1000.0),
+        stats.weibull_min(shape, scale=0.5),
+    )
+    repair = W([0.5, shape], gamma=least) if least else W([0.5, shape])
+    tested = one(W([1000.0, 0.7]), repair, inspection={"interval": 1000.0})
+
+    def failing(since: float) -> float:
+        """Of the units put in ``since`` the first of them could be."""
+
+        def from_an_end(one, other):
+            # (By the fourth root of the time from where it has no bound.)
+            def there(z):
+                return one(z**4) * other(since - z**4) * 4.0 * z**3
+
+            return quad(there, 0.0, (since / 2.0) ** 0.25, epsrel=1e-11)[0]
+
+        put_in = from_an_end(takes.pdf, life.pdf)
+        return life.cdf(1000.0) * (put_in + from_an_end(life.pdf, takes.pdf))
+
+    since = np.array([0.0, 1e-6, 1e-3, 0.01, 0.03, 0.1, 1.0])
+    times = 1000.0 + least + since
+    right = [
+        life.pdf(t) + failing(t - 1000.0 - least if after else 0.0)
+        for t, after in zip(times, since)
+    ]
+    np.testing.assert_allclose(tested.failure_frequency(times), right, 2e-5)

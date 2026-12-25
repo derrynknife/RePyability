@@ -249,15 +249,15 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 36 | 59 | 2124 | 829 | 641 | 269 | 199 | 186 |
-| `RepairableRBD` | 153 | 93 | 14229 | 1996 | 4226 | 2319 | 3501 | 2187 |
+| `NonRepairableRBD` | 36 | 59 | 2124 | 832 | 638 | 269 | 199 | 186 |
+| `RepairableRBD` | 153 | 93 | 14229 | 1996 | 4197 | 2319 | 3530 | 2187 |
 | `FaultTree` | 30 | 39 | 1170 | 272 | 254 | 71 | 409 | 164 |
 | `Network` | 20 | 51 | 1020 | 297 | 241 | 82 | 134 | 266 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 284 | 328 | 19580 | 3942 | 5521 | 2875 | 4402 | 2840 |
+| **All** | 284 | 328 | 19580 | 3945 | 5489 | 2875 | 4431 | 2840 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -276,7 +276,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3501 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3530 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -297,6 +297,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 55 | Component … is a standby group, whose units' failures depend on each other |
 | 55 | Component … is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
 | 51 | Component … is repaired imperfectly, and its repairs take away some of its age |
+| 50 | Component … is upgraded at a time, from which its units have another life, which its replacements are not counted across yet |
 | 49 | Component … is renewed early at the stops of its maintenance group …, which depend on the other members, so its long-run values and its availability over time have no exact value here |
 | 45 | Component … |
 | 45 | Component … is repaired imperfectly, so its replacements are not a renewal process of lives as new |
@@ -316,7 +317,6 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 27 | Node … is a sub-system, whose parts are not weighed over echelons yet |
 | 26 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
 | 25 | Component … is restored only partly by its preventive maintenance, so its replacements are not a renewal process of lives as new |
-| 25 | Component … is upgraded at a time, from which its units have another life, which its replacements are not counted across yet |
 | 25 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
 | 24 | This StandbyModel has no exact or numerical reliability |
 | 22 | The preventive cost of component … is charged at events the simulated histories do not record |
@@ -350,6 +350,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 8 | A maintenance group's set-up cost is charged at events the simulated histories do not record |
 | 8 | Component … is restored only partly by its maintenance |
 | 8 | The inspection cost of component … is charged at events the simulated histories do not record |
+| 8 | The life of component … may never end, or has no mean, so its demand has no long run |
 | 8 | … takes each part waited for as a system down, at the diagram's downtime_cost_rate, and this diagram can do without some of its parts |
 | 7 | Component … is a standby pair whose lives or repairs are not exponential |
 | 6 | Component … has tests that take time, and its achieved availability, with those tests but each failure found as it happens, is not worked out |
@@ -361,7 +362,6 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 4 | A shard carries the system as JSON, and this one cannot be saved |
 | 4 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
 | 4 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
-| 4 | The life of component … may never end, or has no mean, so its demand has no long run |
 | 4 | The runs of this plan cannot be matched with the other plan's |
 | 3 | Component … is a MarkovComponent |
 | 3 | Component … is a block of identical units |
