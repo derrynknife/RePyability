@@ -145,9 +145,7 @@ class Standby:
                 )
                 for units, p in chances.items()
                 if p > LEAST
-                for q, after, more in self.back(
-                    units[1 - units.index(MENDED)]
-                )
+                for q, after, more in self.back(units[1 - units.index(MENDED)])
             ]
         return over
 

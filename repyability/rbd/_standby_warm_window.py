@@ -408,9 +408,7 @@ class WarmPair(AtZero):
         )
         # The failures at once of a unit put in beside a repair that goes on.
         self.at_once = self.dead / (1.0 - self.dead * self.no_time)
-        self.spare = Alone(
-            other, dormancy, False, self.no_time * self.at_once
-        )
+        self.spare = Alone(other, dormancy, False, self.no_time * self.at_once)
         self.failures, self.units = self._at_zero()
 
     def _at_zero(self) -> Tuple[float, float]:
