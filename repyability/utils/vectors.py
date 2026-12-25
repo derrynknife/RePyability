@@ -82,6 +82,13 @@ def on_dates(times: np.ndarray, dates: np.ndarray) -> np.ndarray:
     return np.where(after <= times * (1.0 + _SHORT), dates[again], times)
 
 
+def since_dates(times: np.ndarray, dates: np.ndarray) -> np.ndarray:
+    """How long after each of ``dates`` each of ``times`` is: no time, for one
+    a rounding either side of it."""
+    since = times - dates
+    return np.where(np.abs(since) <= _SHORT * np.abs(times), 0.0, since)
+
+
 def running(steps: np.ndarray) -> np.ndarray:
     """The running totals of ``steps`` (along their last axis), each to about
     its own rounding: a plain running sum drifts with the steps in it, so what

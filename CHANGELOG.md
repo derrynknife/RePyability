@@ -1944,6 +1944,13 @@ was timed from another day.
   at once go in, or repairs that often end at once begin, it is `nan`, with a
   warning that names the times and the components: for a Weibull life of
   500 hours and shape 0.7, replaced at 200 hours in no time, it was -0.005.
+- **The rate at which the availability changes, as the first repairs of a
+  fixed length end**, was likewise that of neither side of it, there and up to
+  a minute either side: -0.00060 an hour for 0.0000316
+  (`availability_rate(20)`; units that fail at a constant rate of 1 in 790
+  hours, and take 20 hours to repair). It is the rate just after it, or `nan`
+  with the same warning, where the units that failed almost at once are back
+  almost at once: for a Weibull life of 790 hours and shape 0.7 it was 0.013.
 - **A unit that starts in a repair or a replacement comes to its age as long
   after it is back.** With a repair of exactly 8 hours, 3 hours in, and a
   replacement at the age of 200 hours for exactly 2 hours,
@@ -2524,6 +2531,31 @@ was timed from another day.
 - A part on a duty plan that does not run in a forecast counts those dead on
   arrival: with a tenth of them dead, and replaced in no time, it had 0
   failures for 0.1111.
+- **A unit replaced at an age many times over, each replacement taking a time
+  that varies.** The later a replacement, the more such times it is late by,
+  and the grid of their sum grew too coarse for how each of them begins. For a
+  Weibull life of 1,000 h and shape 2.5, repaired in lognormal times and
+  replaced every 100 h in lognormal times of 1.9 h on average, 0.22's chance
+  of being down was 1.6% too large at 10,000 h and 7.5% at 20,000 h (0.00770
+  for 0.00716); it is now within 0.02%. Of a unit that never fails before it
+  is replaced, every 100 h in gamma times of shape 0.4 and 2 h on average, it
+  was up to 2% off about the twentieth replacement.
+- **Tested units, of whose repairs or tests a share takes no time** (surpyval's
+  `f0`: a reset, say, where the others wait for a part). Where either all the
+  tests or all the repairs took no time, the units back at that very instant
+  were followed as if they came back over a stretch of time. Of a mean life of
+  2,000 h, tested every 256 h in no time and repaired half of the time at once
+  and otherwise in 40 h on average, the chance of being down an hour after the
+  first test was given as 0.119 where 0.059 is right, and the long-run
+  unavailability as 0.129 for 0.070; with 13% of the repairs at once and the
+  others 640 h, 0.120 for 0.105, and 0.268 for 0.255.
+- **`mean_up_time` and `mean_down_time` of a system with units whose tests
+  take no time now and then.** A test that takes a working unit off line is a
+  planned outage, however short, and was counted as one over a window but not
+  in the long run. Of a mean life of 2,000 h, repaired in 20 h and tested every
+  200 h, a fifth of the tests in no time and the others in 4 h on average, the
+  mean up time was 226.9 h where 185.7 h is right, and the mean down time
+  17.4 h for 14.3 h.
 
 ## [0.22] - 2026-12-23
 

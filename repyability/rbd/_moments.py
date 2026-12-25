@@ -53,6 +53,7 @@ import numpy as np
 from scipy.special import comb
 from scipy.stats import nbinom
 
+from repyability.rbd._first_cells import _AT_A_RATE, _starts
 from repyability.rbd._point_availability import (
     _atoms,
     _bends,
@@ -68,7 +69,7 @@ from repyability.rbd._point_availability import (
     _survival_weights,
     _time_range,
 )
-from repyability.utils.vectors import convolved
+from repyability.utils.vectors import convolved, since_dates
 
 #: The finer grids: so many, each of a step so many times smaller, and of so
 #: many steps.
@@ -569,9 +570,9 @@ class _Moments(NamedTuple):
 
 class _Spans(NamedTuple):
     """The times over which the ways are followed, one after each number of
-    ``ages`` that any of them has come to: each from its ``start`` on, but
-    read from as soon as ``since`` ``until`` then; those of a way together,
-    from ``bounds`` of its number on."""
+    ``ages`` that any of them has come to, which it does at its ``start``:
+    each is read from as soon as ``since`` ``until`` then; those of a way
+    together, from ``bounds`` of its number on."""
 
     ages: np.ndarray
     start: np.ndarray
@@ -587,12 +588,13 @@ class _Spans(NamedTuple):
         rows, sizes = [np.empty((5, 0))], [0]
         for each in ways:
             ages = np.arange(len(each.chances))
-            start = each.first + each.later + ages * each.every
+            start = each.first + ages * each.every
+            begun = start + each.later
             # (Only rounding may tell a time from the start, or the end.)
-            since = start * (1.0 - 1e-12)
+            since = begun * (1.0 - 1e-12)
             if before and not each.later:
-                since = start - before - each.early(ages[-1])
-            until = (start + each.lasts) * (1.0 - 1e-12)
+                since = begun - before - each.early(ages[-1])
+            until = (begun + each.lasts) * (1.0 - 1e-12)
             rows.append(np.array([ages, start, since, until, each.chances]))
             sizes.append(len(ages))
         ages, start, since, until, chances = np.concatenate(rows, axis=1)
@@ -853,8 +855,8 @@ class Moments:
         for n, each in enumerate(self.ways):
             its = slice(*spans.bounds[n : n + 2])
             ages = spans.ages[its]
-            lasts = np.full(len(ages), each.lasts)
-            out[its] = read(each, asked, lasts, ages, lasts)
+            last = np.full(len(ages), each.later + each.lasts)
+            out[its] = read(each, asked, last, ages, last)
         return out * spans.chances
 
     def _sum(self, x: np.ndarray, asked: _Asked, own: bool) -> np.ndarray:
@@ -881,7 +883,7 @@ class Moments:
             before = np.cumsum(many[its]) - many[its]
             span = np.repeat(np.arange(len(before)), many[its])
             on = np.arange(len(span)) + (first[its] - before)[span]
-            since = x[on] - spans.start[its][span]
+            since = since_dates(x[on], spans.start[its][span])
             has = read(self.ways[n], asked, x[on], span, since)
             np.add.at(by, on, spans.chances[its][span] * has)
         out = np.empty(len(x))
@@ -890,7 +892,7 @@ class Moments:
 
     def _own(self, each: _Moments, asked: _Asked, x, ages, since):
         """What the unit's own grid has of one way at each ``x``, after so
-        many ``ages`` and so long after it is first followed."""
+        many ``ages`` and so long after its start."""
         out = np.zeros(len(x))
         spreads = self._grid_to(None, self.reach).spreads
         for these, one in _alike(ages, spreads):
@@ -898,20 +900,20 @@ class Moments:
             values = grid.read(each.way, one, asked.what)
             if values is None:
                 continue
-            start = each.later + each.early(ages[these])
-            y = start + since[these]
+            early = each.early(ages[these])
+            y = early + since[these]
             if asked.line is not None:
                 points = _points(values, x[these] - y)
                 out[these] = asked.line(x[these], points)
                 continue
             out[these] = getattr(values, asked.how)(y)
             if asked.adds_up and each.later:
-                out[these] -= getattr(values, asked.how)(start)
+                out[these] -= getattr(values, asked.how)(early + each.later)
         return out
 
     def _finer(self, each: _Moments, asked: _Asked, x, ages, since):
         """What the finer grids have of it there."""
-        out = self._from_start(each, asked, ages, each.later + since)
+        out = self._from_start(each, asked, ages, since)
         if asked.adds_up and each.later:
             start = np.full(len(ages), each.later)
             out -= self._from_start(each, asked, ages, start)
@@ -934,8 +936,8 @@ class Moments:
             near = these[y[these] < until]
             for way, later, chances, what in parts if near.size else []:
                 after = later + self.repeated.time * np.arange(len(chances))
-                since = np.subtract.outer(y[near], after)
-                k, dead = np.nonzero((since > 0.0) & (chances != 0.0))
+                since = since_dates(y[near, None], after)
+                k, dead = np.nonzero((since >= 0.0) & (chances != 0.0))
                 part = each._replace(way=way)
                 has = self._finest(
                     part, what, ages[near[k]], since[k, dead], alone=True
@@ -985,7 +987,11 @@ class Moments:
         start has of a way (of the unit ``alone``)."""
         out = np.zeros(len(y))
         # (Only rounding may tell it from the start itself.)
-        real = np.flatnonzero(y > 1e-12 * (each.first + ages * each.every))
+        after = y > 1e-12 * (each.first + ages * each.every)
+        real, at_first = np.flatnonzero(after), ~after & (y >= 0.0)
+        if "rate" in (asked.what, asked.how) and at_first.any():
+            its = ages[at_first]
+            out[at_first] = self._at_first(each, asked, its, alone)
         finest = np.log(self.reach / y[real]) / np.log(_RATIO)
         level = 1 + np.clip(finest.astype(int), 0, _GRIDS - 1)
         spreads = self._grid_to(0, self.reach, alone).spreads
@@ -996,6 +1002,24 @@ class Moments:
                 out[at] = self._read(each, asked, its, one, y[at], alone)
                 if asked.how == "integral":
                     out[at] += self._sooner(each, asked, its, one, alone)
+        return out
+
+    def _at_first(self, each: _Moments, asked: _Asked, ages, alone: bool):
+        """How fast that is as it starts, after so many ``ages``: as is the
+        power of the time since that it goes as, as soon as rounding tells one
+        well from the start."""
+        out = np.empty(len(ages))
+        for one in np.unique(ages).tolist():
+            soon = 1e-10 * (each.first + one * each.every)
+            soon = max(soon, self.reach / float(_RATIO) ** _GRIDS)
+            y = soon * np.array([1.0, float(_RATIO) ** 4])
+            first, later = self._finest(each, asked, np.full(2, one), y, alone)
+            power = 1.0
+            if first * later > 0.0:
+                power += float(np.log(later / first) / np.log(y[1] / y[0]))
+            if abs(power - 1.0) <= _AT_A_RATE:
+                power = 1.0
+            out[ages == one] = _starts(first, power)
         return out
 
     def _read(

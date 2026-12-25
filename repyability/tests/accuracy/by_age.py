@@ -23,6 +23,7 @@ from typing import Optional, Tuple, Union
 import numpy as np
 import surpyval as surv
 from scipy.linalg import block_diag, expm
+from scipy.special import gammainc, gammaincc, gammainccinv, gammaincinv
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.lives import Life, few_digits
@@ -515,6 +516,82 @@ def replaced_by_age(rng):
     # And at those times themselves, the first of which many come to.
     t = np.r_[t, visit, unit.at - unit.age]
     yield from compared(units, edges, votes, np.sort(t[(t > 0) & (t <= most)]))
+
+
+@drawn("replacements late by gamma times, whose sums are gamma times")
+def replaced_many_times(rng):
+    """A unit replaced at an age that none of them fails before, some hundreds
+    of times, each taking a time that varies: the later a replacement, the
+    more of those times it is late by. Its values while one of them has hardly
+    ever begun yet, or is all but over."""
+    mean = 1000 * np.exp(rng.uniform(-0.5, 0.5))
+    at = few_digits(mean * 10 ** rng.uniform(-2, -0.3))
+    # The spread of a replacement's time is from 0.1 to 3.
+    shape = few_digits(10 ** rng.uniform(-0.95, 2))
+    each = few_digits(at * 10 ** rng.uniform(-3.5, 0))
+    nth, chance = rng.integers(3, 300, 6), 10 ** rng.uniform(-8, -0.3, 6)
+    late = np.where(
+        rng.random(6) < 0.5,
+        gammaincinv((nth - 1) * shape, chance),
+        gammainccinv(nth * shape, chance),
+    )
+    t = np.sort(nth * at + late * each / shape)
+    down, tasks, off_line = np.zeros((3, 6))
+    for n in range(1, int(t[-1] // at) + 1):
+        on = t > n * at
+        since = (t[on] - n * at) * shape / each
+        (before, late), (over, going) = (
+            _gamma(k * shape, since) for k in (n - 1, n)
+        )
+        down[on] += np.where(over < 0.5, before - over, going - late)
+        tasks[on] += before
+        # (How long since it began, less how long since it was over.)
+        spent = _gamma_integral((n - 1) * shape, since)
+        spent -= _gamma_integral(n * shape, since)
+        off_line[on] += spent * each / shape
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params(
+                    [mean, 2.0], gamma=1.5 * at
+                ),
+                "repairability": surv.Exponential.from_params([1 / each]),
+                "preventive": {
+                    "policy": "age",
+                    "interval": at,
+                    "duration": surv.Gamma.from_params([shape, shape / each]),
+                },
+            }
+        },
+    )
+    yield Answer(
+        "RepairableRBD.point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        down,
+    )
+    events = rbd.expected_events(t)
+    for what, given, right in (
+        ("node_preventive", events.node_preventive["a"], tasks),
+        ("system_planned_outages", events.system_planned_outages, tasks),
+        ("node_downtime", events.node_downtime["a"], off_line),
+        ("system_failures", events.system_failures, np.zeros(6)),
+    ):
+        yield Answer(f"RepairableRBD.expected_events {what}", given, right)
+
+
+def _gamma(shape: float, x: np.ndarray) -> tuple:
+    """The chances that a gamma time of this ``shape`` (0: none) is over by
+    each ``x``, and that it is not."""
+    if shape == 0:
+        return np.ones(len(x)), np.zeros(len(x))
+    return gammainc(shape, x), gammaincc(shape, x)
+
+
+def _gamma_integral(shape: float, x: np.ndarray) -> np.ndarray:
+    """How long, by each ``x``, a gamma time of this ``shape`` has been
+    over, on average."""
+    return x * _gamma(shape, x)[0] - shape * gammainc(shape + 1, x)
 
 
 def compared(units, edges, votes, t):

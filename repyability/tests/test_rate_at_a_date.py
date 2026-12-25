@@ -87,6 +87,56 @@ def test_as_a_guaranteed_life_and_a_fixed_repair_end():
     )
 
 
+@pytest.mark.parametrize("shape", [0.7, 0.95, 1.0, 1.1, 1.5, 2.0])
+def test_as_the_first_fixed_repair_ends(shape):
+    """Units of 20 hours' repairs: at 20 those that failed as they went in are
+    back, at the rate that the life starts to end at (without bound, for a
+    shape under 1), and none has failed again."""
+    life = W([790.0, shape])
+    plant = alone(life, FIXED([20.0]))
+    fails = float(life.df(20.0))
+    assert plant.failure_frequency(20.0) == pytest.approx(fails, 1e-6)
+    if shape < 1.0:
+        with pytest.warns(UserWarning, match="has no rate at 20"):
+            assert np.isnan(plant.availability_rate(20.0).rate)
+        return
+    back = 1.0 / 790.0 if shape == 1.0 else 0.0
+    rate = plant.availability_rate(20.0).rate
+    assert rate == pytest.approx(back - fails, abs=1e-5 * fails)
+
+
+@pytest.mark.parametrize("sure", [0.0, 7.0])
+def test_as_a_second_unit_can_first_fail_and_be_back(sure):
+    """Units of a guaranteed life and then one of shape 1/2, and of 20 hours'
+    repairs. Two such lives end, one after the other, at the rate ``integral
+    of f(u) f(y - u) du``, which is that of ``exp(-(y / scale) ** 0.5 *
+    (sin(a) + cos(a))) / (2 scale)`` over the angles ``a`` to a right one: so
+    it starts at ``pi / (4 scale)``."""
+    scale, takes = 790.0, 20.0
+    one = W([scale, 0.5]).df
+    nodes, weights = np.polynomial.legendre.leggauss(30)
+    angles = 0.25 * np.pi * (1.0 + nodes)
+
+    def two(y):
+        far = np.sqrt(np.maximum(y, 0.0) / scale)
+        each = np.exp(-np.outer(far, np.sin(angles) + np.cos(angles)))
+        ends = 0.25 * np.pi * (each @ weights) / (2.0 * scale)
+        return np.where(y >= 0.0, ends, 0.0)
+
+    plant = alone(W([scale, 0.5], gamma=sure), FIXED([takes]))
+    again = takes + 2.0 * sure
+    since = np.array([0.0, 1e-6, 1e-3, 0.02, takes])
+    fails = one(takes + sure + since) + two(since)
+    often = plant.failure_frequency(again + since)
+    np.testing.assert_allclose(often, fails, 1e-6)
+    # (As the first are back, just then if none is guaranteed, without bound.)
+    some = since + sure > 0.0
+    since, fails = since[some], fails[some]
+    back = one(sure + since) + two(since - takes)
+    rate = plant.availability_rate(again + since).rate
+    np.testing.assert_allclose(rate, back - fails, 1e-6, 1e-6 * max(fails))
+
+
 @pytest.mark.parametrize(
     "plant, date, soon",
     [

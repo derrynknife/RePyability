@@ -604,7 +604,7 @@ class _Grid:
                 first = First(
                     down_sf=Survival(
                         lambda s: time.sf(since + s) / left,
-                        _cdf_from(time.model, since),
+                        _cdf_from(time.model, since, new=since == 0.0),
                     ),
                     down_splits=splits[splits > 0.0],
                     maintenance=True,

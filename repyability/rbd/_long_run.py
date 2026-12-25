@@ -947,20 +947,22 @@ class _OnCalendar:
         if schedule is None:
             return Atoms.none()
         planned, arriving = np.zeros(1), [(0.0, 0.0)]
+        off_line = planned
         unit = _requirements._tested_unit(rbd, node)
         life = _requirements._tested_life(rbd, node)
         if unit is not None:
             arriving = unit.long_run.arrivals()
-            planned = unit.long_run.stopped
+            planned, off_line = unit.long_run.stopped, unit.long_run.off_line
         elif life is not None:
             arriving = [(0.0, life.arriving)]
         parts = [Atoms.none()]
         if planned.any():
             times = _each(schedule.offset, schedule.interval, stop)
-            falls = planned[np.arange(len(times)) % len(planned)]
+            place = np.arange(len(times)) % len(planned)
+            stops, falls = planned[place], off_line[place]
             zero = np.zeros(len(times))
-            parts.append(Atoms(times, zero, falls, zero, falls, zero))
-        period = schedule.interval * max(len(planned), len(arriving))
+            parts.append(Atoms(times, zero, stops, zero, falls, zero))
+        period = schedule.interval * len(planned)
         for at, dead in arriving:
             if dead > 0.0:
                 times = _each(schedule.offset + at, period, stop)

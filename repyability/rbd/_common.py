@@ -476,11 +476,17 @@ def _cdf_values(life, x: np.ndarray) -> np.ndarray:
         return 1.0 - _sf_values(life.sf, x)
 
 
-def _cdf_from(life, age: float) -> Callable:
+def _cdf_from(life, age: float, new: bool = False) -> Callable:
     """The CDF of what is left of a life at ``age``, as a function of
     arrays ``s`` of the time since, worked out as itself (#237; see
-    ``_model_utils.from_age``)."""
-    return lambda s: from_age(life, age, age + np.asarray(s, dtype=float))[1]
+    ``_model_utils.from_age``): of one that has not ended by then, or that is
+    ``new`` then, and may end at once."""
+
+    def cdf(s) -> np.ndarray:
+        later = age + np.asarray(s, dtype=float)
+        return from_age(life, age, later, new=new)[1]
+
+    return cdf
 
 
 def _matched(times: np.ndarray, at: np.ndarray, values: np.ndarray):

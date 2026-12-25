@@ -11910,10 +11910,11 @@ class RepairableRBD(RBD):
         straight path between their values before and after, which, the
         system being multilinear, gives parts that add up to the jump.
 
-        At 0, and at the time of a jump or of any other scheduled event, it
-        is the limit of the rate just after it. Where there is none, as units
-        put in at one time with a life of shape under 1 start to fail at a
-        rate without end, it is nan, with a warning that names the
+        At 0, and at the time of a jump or of any other scheduled event, or
+        when the first units to fail are back from a repair of a fixed length,
+        it is the limit of the rate just after it. Where there is none, as
+        units put in at one time with a life of shape under 1 start to fail at
+        a rate without end, it is nan, with a warning that names the
         components.
 
         With limited repair crews or common-cause groups the components no

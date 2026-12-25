@@ -405,6 +405,27 @@ def units_replaced_again_soon(rng):
     yield from compared(system, np.unique(soon.astype(int)), long_run=False)
 
 
+def one_that_wears(rng, mean, interval, dead):
+    """A life that wears, of units that may be dead on arrival with the
+    chance ``dead``; how often it is inspected, and the age at which it is
+    found likely to fail before the next."""
+    every = interval * int(rng.integers(1, 3))
+    age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
+    age += age % every == 0
+    k, own = int(rng.integers(2, 5)), mean * np.exp(rng.uniform(-0.5, 0.5))
+    life = Stages(
+        ((1.0, k, k / own),),
+        at_once=rng.uniform(0.01, 0.5) if rng.random() < dead else 0.0,
+    )
+    # Its age is told by its chance of lasting to the next inspection,
+    # which a threshold within rounding of 1 has no digits of: a life of
+    # fewer stages, and then a longer one, until it has some.
+    while life.outlasts(age + every) <= 1e-9 * life.outlasts(age):
+        k, own = (k - 1, own) if k > 2 else (k, 2 * own)
+        life = replace(life, routes=((1.0, k, k / own),))
+    return life, (every, age)
+
+
 @drawn(HOW)
 def units_replaced_on_condition(rng):
     """Units inspected at intervals, and replaced at an inspection that finds
@@ -419,25 +440,51 @@ def units_replaced_on_condition(rng):
         if rng.random() < 0.7:
             longest = a_length(rng, mean, interval)
             time = a_time(rng, longest, 2, one=True)
-        every = interval * int(rng.integers(1, 3))
-        age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
-        age += age % every == 0
-        k, own = int(rng.integers(2, 5)), mean * np.exp(rng.uniform(-0.5, 0.5))
-        life = Stages(
-            ((1.0, k, k / own),),
-            at_once=rng.uniform(0.01, 0.5) if rng.random() < 0.3 else 0.0,
-        )
-        # Its age is told by its chance of lasting to the next inspection,
-        # which a threshold within rounding of 1 has no digits of: a life of
-        # fewer stages, and then a longer one, until it has some.
-        while life.outlasts(age + every) <= 1e-9 * life.outlasts(age):
-            k, own = (k - 1, own) if k > 2 else (k, 2 * own)
-            life = replace(life, routes=((1.0, k, k / own),))
+        life, (every, age) = one_that_wears(rng, mean, interval, 0.3)
         units[name] = Unit(
             life,
             a_time(rng, a_length(rng, mean, 3 * interval), 2, one=True),
             on_condition=(every, age, time),
         )
+    system = System(units, edges, votes)
+    times = drawn_times(rng, on_dates(mean, interval), 1)
+    yield from compared(system, and_on_dates(rng, times, interval))
+
+
+@drawn(HOW)
+def work_that_may_take_no_time(rng):
+    """Units of which a share of the repairs, the replacements or the tests
+    take no time at all: replaced on dates or on condition, tested, or only
+    repaired."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    interval = 1 + an_interval(rng, mean)
+
+    def some_take(longest, most=2):
+        time = a_time(rng, a_length(rng, mean, longest), most, one=True)
+        if rng.random() < 0.3:
+            return time
+        return replace(time, at_once=float(rng.uniform(0.01, 0.6)))
+
+    units = {}
+    for name in names:
+        own = mean * np.exp(rng.uniform(-0.5, 0.5))
+        kind = rng.choice(["on dates", "on condition", "tested", "repaired"])
+        if kind == "on dates":
+            life = replace(a_life(rng, own, 4, one=True), at_once=0.0)
+            every = interval * int(rng.integers(1, 3))
+            work = {"replaced": (every, some_take(interval))}
+        elif kind == "on condition":
+            life, when = one_that_wears(rng, mean, interval, 0.0)
+            work = {"on_condition": (*when, some_take(interval))}
+        else:
+            life, work = a_life(rng, own, 3, one=True), {}
+            if kind == "tested":
+                time = some_take(interval / 30, 1)
+                work["tested"] = (interval, interval, time, 1.0, 1)
+        # (A repair over many tests takes the package long: ``tested_units``.)
+        longest, most = (1, 1) if kind == "tested" else (3, 2)
+        units[name] = Unit(life, some_take(longest * interval, most), **work)
     system = System(units, edges, votes)
     times = drawn_times(rng, on_dates(mean, interval), 1)
     yield from compared(system, and_on_dates(rng, times, interval))

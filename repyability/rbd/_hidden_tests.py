@@ -414,6 +414,24 @@ def _at_most(fixed: float) -> Callable:
     return lambda x: (np.asarray(x, dtype=float) < fixed).astype(float)
 
 
+def _parted(duration) -> Tuple[float, _Spread]:
+    """The chance that a ``duration`` that varies takes no time at all, and
+    what it takes where it does not."""
+    at_once = float(np.ravel(duration.cdf(np.zeros(1)))[0])
+    if at_once <= NEGLIGIBLE:
+        return 0.0, duration
+    lasts, over = duration.sf, duration.cdf
+    some = 1.0 - at_once
+    rest = _Spread(
+        lambda x: lasts(x) / some,
+        duration.tail(),
+        cdf=lambda x: np.maximum(over(x) - at_once, 0.0) / some,
+    )
+    bends = _bends_of(duration)
+    rest.bends = bends[bends > 0.0]
+    return at_once, rest
+
+
 _GAUSS = np.polynomial.legendre.leggauss(8)
 
 
@@ -485,6 +503,26 @@ class _Entry:
         #: For new units (a restart's): those that have failed by each
         #: point of the grid (``_Restart.failed``).
         self.setup, self.failures, self.near = setup, failures, near
+
+    @property
+    def parts(self) -> list:
+        """Its units by how they go in, weighted (see ``_MixedEntry``)."""
+        return [(1.0, self)]
+
+    @property
+    def exact(self) -> Optional["_Entry"]:
+        """Those of its units that go in at an exact time, if any."""
+        return None if self.atom is None else self
+
+    def before(self, s, by: Callable = np.less) -> np.ndarray:
+        """The probability that they have before ``s`` (or ``by`` it): of
+        those that go in dead on arrival, that they have failed by then, as
+        one put in at ``s`` itself fails then."""
+        return self.cdf(s) if self.atom is None else by(self.atom, s)
+
+    def over_time(self, s) -> np.ndarray:
+        """``cdf``, but for those that go in at an exact time."""
+        return self.cdf(s) if self.atom is None else np.zeros(np.shape(s))
 
     @property
     def frame(self) -> tuple:
@@ -609,7 +647,7 @@ class _Restart:
 
     It is a fixed time (``atom``: one within rounding of a test starts the
     interval after it, whose test is then not done), or a duration from
-    ``shift`` on."""
+    ``shift`` on, of which none takes no time (``after``)."""
 
     def __init__(self, setup: "_Setup", left, right, bend=None):
         self.T, self.steps, self.h = setup.interval, setup.steps, setup.h
@@ -675,9 +713,17 @@ class _Restart:
 
     @classmethod
     def after(cls, setup: "_Setup", shift: float, duration) -> "_Restart":
-        """``duration`` (a ``_Duration`` or ``_Left``) after ``shift``."""
+        """``duration`` (a ``_Duration``, ``_Left`` or ``_Spread``) after
+        ``shift``: if some of them take no time, those at that very instant,
+        and the others over a time (``_Starts``)."""
         if duration.fixed is not None:
             return cls.at(setup, shift + duration.fixed)
+        at_once, rest = _parted(duration)
+        if at_once > 0.0:
+            now, later = cls.at(setup, shift), cls.after(setup, shift, rest)
+            return _Starts(
+                setup, [(at_once, now, 0), (1.0 - at_once, later, 0)]
+            )
         cells = setup.cells(shift + duration.tail())
         out = cls(setup, *_shares(duration, cells, setup.h, shift))
         out.duration, out.shift = duration, float(shift)
@@ -694,6 +740,21 @@ class _Restart:
         """How long after a test its units all go into service, if they
         do at one such time (in whichever interval)."""
         return None if self.atom is None else self.atom[1]
+
+    @property
+    def parts(self) -> List[Tuple[float, "_Restart", int]]:
+        """Itself, as ``_Starts`` takes its parts."""
+        return [(1.0, self, 0)]
+
+    @property
+    def atoms(self) -> List[Tuple[float, int, float]]:
+        """The exact times at which it puts units into service: the share
+        that go in at each, the interval it is in and how far into it."""
+        return [
+            (share, lag + part.atom[0], part.atom[1])
+            for share, part, lag in self.parts
+            if part.atom is not None
+        ]
 
     def pending(self, lag) -> np.ndarray:
         """``P(not put into service before the lag-th test)``."""
@@ -766,23 +827,24 @@ class _Restart:
         ``_Rows``), once for all the times asked of them."""
         known = self._by_row.get(id(coef))
         if known is None or known[0]() is not coef:
-            lags = min(self.lags, coef.shape[1])
-            entries = [self.entry(lag) for lag in range(lags)]
             frames: Dict[tuple, list] = {}
-            for lag, entry in enumerate(entries):
-                if entry.atom is None:
-                    frames.setdefault(entry.frame, []).append(lag)
+            for lag in range(min(self.lags, coef.shape[1])):
+                for share, entry in self.entry(lag).parts:
+                    if entry.atom is None:
+                        those = (share * coef[:, lag], entry)
+                        frames.setdefault(entry.frame, []).append(those)
             rows = len(coef)
             on_grid = np.zeros((rows, self.steps + 1))
             tables = {}
-            for frame, at in frames.items():
-                coarse = coef[:, at] @ np.array(
-                    [entries[lag].failures for lag in at]
+            for frame, together in frames.items():
+                weights = np.array([weight for weight, _ in together]).T
+                coarse = weights @ np.array(
+                    [entry.failures for _, entry in together]
                 )
                 fine = None
                 if len(frame) > 1:
-                    fine = coef[:, at] @ np.array(
-                        [entries[lag].near.values for lag in at]
+                    fine = weights @ np.array(
+                        [entry.near.values for _, entry in together]
                     )
                 on_grid += coarse
                 tables[frame] = (coarse, fine)
@@ -917,8 +979,19 @@ class _MixedEntry:
         self.atom = None
         self.failures = sum(w * entry.failures for w, entry in parts)
 
+    @cached_property
+    def exact(self) -> Optional["_MixedEntry"]:
+        at = [(w, entry) for w, entry in self.parts if entry.atom is not None]
+        return _MixedEntry(at) if at else None
+
     def cdf(self, s) -> np.ndarray:
         return sum(w * entry.cdf(s) for w, entry in self.parts)
+
+    def before(self, s, by: Callable = np.less) -> np.ndarray:
+        return sum(w * entry.before(s, by) for w, entry in self.parts)
+
+    def over_time(self, s) -> np.ndarray:
+        return sum(w * entry.over_time(s) for w, entry in self.parts)
 
     def rate(self, s) -> np.ndarray:
         return sum(w * entry.rate(s) for w, entry in self.parts)
@@ -941,14 +1014,19 @@ class _Starts(_Restart):
     ``_curves._kept_timed_curve``)."""
 
     def __init__(self, setup: "_Setup", parts):
-        parts = [(float(w), r, int(lag)) for w, r, lag in parts if w > 0.0]
+        parts = [
+            (float(w) * share, each, int(lag) + own)
+            for w, r, lag in parts
+            for share, each, own in r.parts
+            if w > 0.0
+        ]
         self.weight = sum(w for w, _, _ in parts)
         if self.weight <= 0.0:
             raise ValueError("no units put into service")
         self.T, self.steps, self.h = setup.interval, setup.steps, setup.h
         self.setup = setup
-        self._failed = {}
-        self._near = {}
+        self._failed, self._near, self._by_row = {}, {}, {}
+        self._parts = [(w / self.weight, r, lag) for w, r, lag in parts]
         #: The parts by how long after a test their units all go into
         #: service (to a billionth of a step), None for those whose units
         #: do over a time: each kind is followed on its own ages
@@ -995,6 +1073,11 @@ class _Starts(_Restart):
     def fixed_at(self) -> Optional[float]:
         (kind,) = self.kinds if len(self.kinds) == 1 else (None,)
         return kind
+
+    @property
+    def parts(self) -> List[Tuple[float, "_Restart", int]]:
+        """Its parts, their weights made to add up to 1."""
+        return self._parts
 
     def _failed_in(self, lag: int) -> np.ndarray:
         out = np.zeros(self.steps + 1)
@@ -1220,6 +1303,11 @@ class _Setup:
     def G(self, s) -> np.ndarray:
         """``P(the test is over by s after it starts)``."""
         return self.test.cdf(np.asarray(s, dtype=float))
+
+    @cached_property
+    def over_at_once(self) -> float:
+        """The chance that a test takes no time."""
+        return float(self.G(np.zeros(1))[0])
 
     def back_by(self, s) -> np.ndarray:
         """``integral_0^s G``: how long, of the first ``s`` after a test,
@@ -2141,11 +2229,9 @@ class TestedLongRun:
         )
         self.corrective = float(rows.found.sum() / self.period)
         #: The chance that each test, by its place in the period, takes a
-        #: working unit off line.
-        self.stopped = np.zeros(per)
-        if setup.timed:
-            instant = float(setup.G(np.zeros(1))[0])
-            self.stopped = rows.tested * (1.0 - instant)
+        #: working unit off line, and that it does for some time.
+        self.stopped = rows.tested if setup.timed else np.zeros(per)
+        self.off_line = self.stopped * (1.0 - setup.over_at_once)
 
     @property
     def rate(self) -> float:
@@ -2188,8 +2274,8 @@ class TestedLongRun:
         entered, _ = _entered(self.setup, self.rows, index, s)
         failed = _failed_at(self.setup, self.rows, index, s, entered)
         for each in entered[1:]:
-            if each.entry.atom is None:
-                failed = failed + self.setup.dead * each.weight * each.cdf
+            dead = self.setup.dead * each.weight
+            failed = failed + dead * each.entry.over_time(s)
         return failed
 
     def intensity(self, phase) -> np.ndarray:
@@ -2209,12 +2295,12 @@ class TestedLongRun:
     def arrivals(self) -> List[Tuple[float, float]]:
         """The times over the period at which a unit is put in at an exact
         time, and the chance at each that it is dead on arrival."""
-        atom = self.setup.restart.atom
-        if atom is None or not self.setup.dead:
-            return []
-        lag, at = atom
-        dead = self.setup.dead * self.rows.coef[:, lag]
-        return [(k * self.interval + at, float(p)) for k, p in enumerate(dead)]
+        dead = self.setup.dead * self.rows.coef
+        return [
+            (k * self.interval + at, share * float(dead[k, lag]))
+            for share, lag, at in self.setup.restart.atoms
+            for k in range(self.per)
+        ]
 
     def edges(self) -> np.ndarray:
         """Over the period, the grid's points and where the test's and the
@@ -2408,13 +2494,13 @@ def _failed_at(
         # The new units: those the tests before found failed, by row
         # (``_Restart.by_row``), and the rest each with its weight at
         # each time.
-        new = [
-            (np.broadcast_to(np.ravel(weight), s.shape), entry)
-            for weight, _, entry, back in entered
-            if entry.failures is not None
-            and np.any(weight)
-            and (by_row is None or back is None or entry.atom is not None)
-        ]
+        new = []
+        for weight, _, entry, back in entered:
+            if by_row is not None and back is not None:
+                entry = entry.exact  # (by_row has the others)
+            if entry is None or entry.failures is None or not np.any(weight):
+                continue
+            new.append((np.broadcast_to(np.ravel(weight), s.shape), entry))
         new_units = _together(
             [(weight, entry.failures) for weight, entry in new],
             None if by_row is None else (by_row.on_grid, index),
@@ -2871,8 +2957,8 @@ class TestedCurve:
         takes, restart = self.setup.test.fixed, self.setup.restart
         tests = self._test_time(k)
         s = since_start(x, tests, [takes] if takes else [])
-        if restart.atom is not None:
-            s = _beside(s, restart.atom[1], x, self._put_in(k))
+        for _, _, at in restart.atoms:
+            s = _beside(s, at, x, self._put_in(k, at))
         if self.later is not None:
             for at in self.later.within:
                 s = _beside(s, at, x, tests + at)
@@ -3053,7 +3139,7 @@ class TestedCurve:
                 self.head_total
                 + self._whole(ends, k - 1)
                 + within
-                + self._dead_within(flat[later], k, s, index)
+                + self._dead_within(k, s, index)
             )
         tests = self._tests_before(flat)
         planned = self._whole(self.rows.tested, tests) if self.timed else None
@@ -3065,12 +3151,11 @@ class TestedCurve:
             inspections=self._whole(self.rows.inspected, tests).reshape(shape),
         )
 
-    def _put_in(self, k) -> np.ndarray:
-        """When a unit is put in in the ``k``-th interval, after a test that
-        found a failure and its repair, if both take times that are known."""
-        assert self.setup.restart.atom is not None
+    def _put_in(self, k, at: float) -> np.ndarray:
+        """When a unit is put in in the ``k``-th interval, ``at`` into it,
+        one of the exact times of ``_Restart.atoms``."""
         # (As ``_breaks`` says when it is.)
-        return self._test_time(k) + self.setup.restart.atom[1]
+        return self._test_time(k) + at
 
     @property
     def _first_atom(self) -> Tuple[int, float]:
@@ -3080,27 +3165,21 @@ class TestedCurve:
         assert self.first_restart.atom is not None
         return self.first_restart.atom
 
-    def _dead_within(self, x, k, s, index) -> np.ndarray:
-        """The units dead on arrival put in before each ``x``, ``s`` into the
-        ``k``-th interval, since its test (and the first unit back from a
-        repair, if it was in an interval before)."""
-        setup, out = self.setup, np.zeros(len(x))
+    def _dead_within(self, k, s, index) -> np.ndarray:
+        """The units dead on arrival put in before each time, ``s`` into the
+        ``k``-th interval (as ``_place`` gives them), since its test (and the
+        first unit back from a repair, if it was in an interval before)."""
+        setup, out = self.setup, np.zeros(len(s))
         if not setup.dead:
             return out
         first, own = self.first_restart, setup.restart
         if first is not None:
             out += first.pending(1) - first.pending(k)
-            if self.back is not None:
-                out += (k == self._first_atom[0]) * (self.back < x)
-            else:
-                for lag in range(first.lags):
-                    out += (k == lag) * first.cdf(lag, s)
+            for lag in range(first.lags):
+                out += (k == lag) * first.entry(lag).before(s)
         coef = self.rows.coef[index].T
-        if own.atom is not None:
-            out += coef[own.atom[0]] * (self._put_in(k) < x)
-        else:
-            for lag in range(own.lags):
-                out += coef[lag] * own.cdf(lag, s)
+        for lag in range(own.lags):
+            out += coef[lag] * own.entry(lag).before(s)
         return setup.dead * out
 
     def under_way(self, at: float) -> List[Tuple[Any, float, bool]]:
@@ -3181,7 +3260,7 @@ class TestedCurve:
         parts = []
         if self.timed and count:
             planned = self.rows.tested[self._index(k)]
-            drop = planned * (1.0 - float(self.setup.G(np.zeros(1))[0]))
+            drop = planned * (1.0 - self.setup.over_at_once)
             parts.append(
                 (self._test_time(k), {"planned": planned, "drop": drop})
             )
@@ -3205,18 +3284,18 @@ class TestedCurve:
         """The exact times before ``stop`` at which units are put in, after
         the ``k``-th tests, and the chance at each that one is dead on
         arrival."""
-        dead, atom = self.setup.dead, self.setup.restart.atom
+        dead = self.setup.dead
         out: list = []
         if not dead:
             return out
-        if atom is not None:
-            if self.stationary:
-                # Back from the interval that started before 0.
-                k = np.append(0, k)
-            # (Row 0 of the long run's: the test before 0 is a full one.)
-            row = np.where(k > 0, self._index(k), self.computed + 1)
-            chance = self.rows.coef[row, atom[0]]
-            out.append((self._put_in(k), dead * chance))
+        if self.stationary:
+            # Back from the interval that started before 0.
+            k = np.append(0, k)
+        # (Row 0 of the long run's: the test before 0 is a full one.)
+        row = np.where(k > 0, self._index(k), self.computed + 1)
+        for share, lag, at in self.setup.restart.atoms:
+            chance = share * self.rows.coef[row, lag]
+            out.append((self._put_in(k, at), dead * chance))
         if self.back is not None:
             out.append((np.array([self.back]), np.array([dead])))
         # (In its long-run state, what falls at 0 has happened.)
@@ -3569,11 +3648,9 @@ class TestedUnit:
                 out = _failed_at(
                     setup, rows, index, s, entered, known=of_later(s)
                 )
-                for weight, cdf, entry, _ in entered[1:]:
-                    # (Before ``s``: one put in dead at it fails then.)
-                    if entry.atom is not None:
-                        cdf = by(entry.atom, s)
-                    out = out + setup.dead * weight * cdf
+                for each in entered[1:]:
+                    dead = setup.dead * each.weight
+                    out = out + dead * each.entry.before(s, by)
                 return out
 
             # What falls at 0 has happened, as the test there has.
@@ -3763,9 +3840,7 @@ class TestedUnit:
                 return (1.0 - setup.dead) * back, failed
 
             def dead_by(s):
-                # (Before ``s``: one put in dead at it fails then.)
-                back = entry.cdf(s) if entry.atom is None else entry.atom < s
-                return setup.dead * back
+                return setup.dead * entry.before(s)
 
             before = float(restarted(np.array([frame]))[1][0])
 

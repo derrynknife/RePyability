@@ -796,10 +796,10 @@ def test_the_last_point_of_a_grid_is_as_the_others():
 
 
 def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
-    # The fine grid of ``ChainDips`` at half and double its resolution:
-    # the error falls as the fourth power of its step. Each maintenance
-    # starts on finer grids, for the first 64 steps of this one: 5.5 of the
-    # longest here, past which they are compared.
+    # The grid of ``ChainDips`` at half and double its resolution: the error
+    # falls as the fourth power of its step. (Without the finer ones on which
+    # each maintenance starts, which cover these times too.)
+    monkeypatch.setattr(point_availability, "_CHAIN_GRIDS", 0)
     rbd = alone(
         unit(
             FIXED([20.0]),
@@ -854,6 +854,42 @@ def test_later_maintenance_from_its_start(shape, rate):
             down,
             rtol=1e-6,
             atol=1e-15,
+        )
+
+
+@pytest.mark.parametrize("shape", [0.2, 0.4, 1.0, 30.0])
+def test_the_two_hundredth_maintenance(shape):
+    # The same units, replaced at an age of 100 for 0.2 on average: while the
+    # n-th has hardly ever begun yet, and once it is all but over. The grid of
+    # a sum of so many times grew too coarse for how each of a small shape
+    # begins: 0.02% off by the twentieth, and a chance of 3.7e-9 of the
+    # sixtieth was given as none.
+    rbd = alone(
+        unit(
+            FIXED([1000.0]),
+            E([1.0]),
+            preventive=age(100.0, GAMMA([shape, shape / 0.2])),
+        )
+    )
+    chances = np.array([1e-8, 1e-5, 0.01, 0.5])
+    for n in (20, 60, 200):
+        late = st.gamma.ppf(chances, shape * (n - 1), scale=0.2 / shape)
+        over = st.gamma.isf(chances, shape * n, scale=0.2 / shape)
+        t = 100.0 * n + np.sort(np.concatenate([late, over]))
+        down = np.zeros(len(t))
+        for m in range(1, int(t[-1] // 100.0) + 1):
+            since = np.maximum(t - 100.0 * m, 0.0)
+            begun = [np.ones(len(t)), np.zeros(len(t))]
+            if m > 1:
+                law = st.gamma(shape * (m - 1), scale=0.2 / shape)
+                begun = [law.cdf(since), law.sf(since)]
+            law = st.gamma(shape * m, scale=0.2 / shape)
+            early = law.cdf(since) < 0.5
+            down += (t > 100.0 * m) * np.where(
+                early, begun[0] - law.cdf(since), law.sf(since) - begun[1]
+            )
+        np.testing.assert_allclose(
+            rbd.point_unavailability(t), down, rtol=1e-4
         )
 
 

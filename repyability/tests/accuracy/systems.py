@@ -112,6 +112,27 @@ def following(outcomes, counts):
     ]
 
 
+def starting(doing, time: Stages, after, *then):
+    """What follows as a ``time`` starts in which a unit is ``doing`` what it
+    says: the stage it starts at; or, for the share of such times that are of
+    no length, what comes ``after`` it, once it has been off line."""
+    some = 1.0 - time.at_once
+    began = [
+        (some * chance, (doing, stage, *then), {})
+        for chance, stage in time.begins()
+    ]
+    if not time.at_once:
+        return began
+    return began + [
+        (time.at_once * chance, state, {**more, OFF: 1.0})
+        for chance, state, more in after()
+    ]
+
+
+#: Counts the work that takes a unit off line for no length of time.
+OFF = "off line"
+
+
 class Number(NamedTuple):
     """A number of a unit: its ``value``, how far ``one`` small move takes
     it, and ``moved(j)``, the unit with it ``j`` of them up."""
@@ -309,25 +330,44 @@ class Unit:
         if not dead:
             return up
         up = [((1 - dead) * chance, *rest) for chance, *rest in up]
-        if self.repair is None and not self.tested:
-            again = {"failures": dead / (1 - dead)}
-            again["corrective"] = again["failures"]
-            return [(chance / (1 - dead), s, again) for chance, s, _ in up]
-        return up + [(dead * c, s, n) for c, s, n in self.failed()]
+        if self.tested:
+            return up + [(dead * c, s, n) for c, s, n in self.failed()]
+        # Those that are mended in no time are put in once more.
+        again = dead * self.mended_at_once
+        many = {"failures": again / (1 - again)}
+        many["corrective"] = many["failures"]
+        failed = []
+        if self.repair is not None:
+            some = dead * (1 - self.repair.at_once)
+            failed = following(
+                [
+                    (some * c, ("repair", s), {})
+                    for c, s in self.repair.begins()
+                ],
+                {"failures": 1.0, "corrective": 1.0},
+            )
+        return [
+            (chance / (1 - again), state, counts)
+            for chance, state, counts in following(up + failed, many)
+        ]
+
+    @property
+    def mended_at_once(self) -> float:
+        """The share of its repairs that take no time."""
+        return 1.0 if self.repair is None else self.repair.at_once
 
     def starts(self):
-        """What it is doing at the start: up, at its age. (Mended in no time,
-        one that is dead on arrival is told from one that is not: as many
-        more are, on average, before one works.)"""
+        """What it is doing at the start: up, at its age. (Where some are
+        mended in no time, one that is dead on arrival is told from one that
+        is not: as many more are, on average, before one works.)"""
         dead = 0.0 if self.age else self.life.at_once
         starts = self.new(self.age)
-        if not dead or self.repair is not None or self.tested:
+        if not dead or not self.mended_at_once or self.tested:
             return starts
-        many = {"failures": 1 / (1 - dead), "corrective": 1 / (1 - dead)}
-        return [
-            (share * chance, state, counts)
-            for share, counts in ((1 - dead, {}), (dead, many))
-            for chance, state, _ in starts
+        up = [(c, ("up", s), {}) for c, s in self.life.begins()]
+        return [((1 - dead) * chance, *rest) for chance, *rest in up] + [
+            (dead * chance, state, counts)
+            for chance, state, counts in self.failed()
         ]
 
     def failed(self):
@@ -345,7 +385,7 @@ class Unit:
         """What follows as a repair starts."""
         if self.repair is None:
             return self.new()
-        return [(c, ("repair", s), {}) for c, s in self.repair.begins()]
+        return starting("repair", self.repair, self.new)
 
     def moves(self, state):
         """``(rate, state after, counts)`` from a state."""
@@ -438,7 +478,7 @@ class Unit:
         elif isinstance(time, int):
             after = [(1.0, ("task", None), {})]
         else:
-            after = [(c, ("task", s), {}) for c, s in time.begins()]
+            after = starting("task", time, self.new)
         return following(after, {"preventive": 1.0})
 
     def test(self, state, full: bool):
@@ -447,12 +487,16 @@ class Unit:
             return [(1.0, state, {})]
         found = state[0] == "hidden" and (state[1] or full)
         time = self.tested[2]
+
+        def over():
+            return self.mending() if found else [(1.0, state, {})]
+
         if time is None:
-            after = self.mending() if found else [(1.0, state, {})]
+            after = over()
         else:
             # The unit is off line for the test, and does not age.
             then = "failed" if found else state
-            after = [(c, ("test", s, then), {}) for c, s in time.begins()]
+            after = starting("test", time, over, then)
         # A failure is found, and its repair charged, at the test's start.
         counts = {"inspections": 1.0, "corrective": float(found)}
         return following(after, counts)
@@ -646,10 +690,15 @@ class System:
                 for outcome in product(*each):
                     chances, after, more = zip(*outcome)
                     counts = counts_of(more)
-                    # At one instant the units taken off line stop first.
+                    # At one instant the units taken off line stop first,
+                    # however short the time.
                     now = tuple(
-                        then if is_planned(then) else unit
-                        for unit, then in zip(state, after)
+                        (
+                            then
+                            if is_planned(then)
+                            else ("task", None) if each.get(OFF) else unit
+                        )
+                        for unit, then, each in zip(state, after, more)
                     )
                     if works(state) and not works(now):
                         counts["planned outages"] = 1.0
@@ -684,7 +733,7 @@ class System:
             # Those mended in no time are then back, one by one, each after
             # the others that are dead.
             for i, unit in enumerate(state):
-                if now[i] != unit and unit[0] == "up":
+                if now[i] != unit:
                     others = {"failures": more[i]["failures"] - 1}
                     counts["failures"] += failures(now, i, others)
                     now = (*now[:i], unit, *now[i + 1 :])
