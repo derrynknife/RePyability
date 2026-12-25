@@ -14,6 +14,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from repyability import RepairableRBD
 from repyability.schedule import (
     CalendarContext,
     UsageForecast,
@@ -179,6 +180,57 @@ def work_due_on_one_date():
                 lambda ask=ask, field=field: getattr(ask().events, field),
                 each(followed, count),
             )
+
+
+@drawn("the dates of the inspections, all of which are carried out")
+def inspections_counted_in_the_histories(rng):
+    """A unit inspected every so many days, and replaced then past an age,
+    mended in no time so that it is there for each inspection, beside one
+    whose repairs leave it older than new, so that the months are counted in
+    simulations: how many inspections there are in each, whether they replace
+    the unit or not, and what they are all worth today."""
+    mean = float(10 ** rng.uniform(1.8, 2.8))
+    every = float(rng.integers(5, 41))
+    price = an_amount(rng)
+    kept = Unit(a_life(rng, mean, 3, one=True)).spec(1.0)
+    kept["preventive"] = {
+        "policy": "condition",
+        "interval": every,
+        "threshold": float(rng.uniform(0.01, 0.4)),
+        "inspection_cost": price,
+        "duration": float(rng.choice([0.0, rng.uniform(0.1, 2.0)])),
+    }
+    other = Unit(a_time(rng, 100.0), a_time(rng, 3.0)).spec(1.0)
+    other["repair"] = {"model": "kijima1", "q": float(rng.uniform(0.1, 0.9))}
+    edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    rbd = RepairableRBD(edges, {"a": kept, "b": other})
+    discount = float(rng.uniform(0.0, 0.2))
+    ask = functools.cache(
+        lambda: events_by_period(
+            rbd,
+            UsageForecast.calendar("2027-01-01", "2028-01-01"),
+            "month",
+            unit="days",
+            cost=True,
+            discount=discount,
+            mc_samples=50,
+            seed=int(1e6 * mean),
+        )
+    )
+    dates = every * np.arange(1, math.ceil(365 / every))
+    days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    right = np.diff(np.searchsorted(dates, np.cumsum(days)), prepend=0)
+    said = "events_by_period counted in histories, "
+    yield Answer(
+        said + "node_inspections",
+        lambda: ask().events.node_inspections["a"],
+        right.astype(float),
+    )
+    yield Answer(
+        said + "npv",
+        lambda: ask().npv,
+        price * np.sum((1 + discount) ** (-dates / YEAR)),
+    )
 
 
 @drawn("every state followed to the end of each period (chain.Chain)")
