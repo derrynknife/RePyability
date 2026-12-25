@@ -33,7 +33,9 @@ together.
   line for a test while working (where it neither ages nor is struck),
   under a test while failed, and under repair. A test or repair of a fixed
   length ends at a fixed time after its test, as a test does; one of an
-  exponential length at a rate, as a cause strikes. A test that falls in
+  exponential length at a rate, as a cause strikes. The share of them that
+  take no time are over as they start: the member goes on at once to what
+  comes next, its repair or its work. A test that falls in
   a member's own test or repair is not done. With those a repair can run
   on past a period's end, and past any number of tests, so the group
   settles only as fast as its repairs end: it is followed period after
@@ -363,14 +365,25 @@ class ProofTest(NamedTuple):
     every: float = 0.0
 
 
+#: The levels a member may go to, each with its chance.
+Ways = List[Tuple[float, int]]
+
+#: Where a chain's states go: for each way, the share of each state that
+#: takes it, and the state it goes to.
+Moving = List[Tuple[np.ndarray, np.ndarray]]
+
+
 class Duration(NamedTuple):
     """How long a member's tests, or its repairs, take: a fixed
     time (``fixed``, 0 for none), an exponential one (at ``rate``), or
-    one of any other length (``model``, a surpyval model, #106)."""
+    one of any other length (``model``, a surpyval model, #106). Of those
+    drawn, a share may take no time at all (``at_once``): the others are at
+    the ``rate``, while a ``model`` is of them all."""
 
     fixed: float = 0.0
     rate: Optional[float] = None
     model: Any = None
+    at_once: float = 0.0
 
     @property
     def takes_time(self) -> bool:
@@ -386,6 +399,16 @@ class Duration(NamedTuple):
         """Whether its length is drawn (exponential, or general)."""
         return self.rate is not None or self.general
 
+    def leads(self, level: int, then: "Ways") -> "Ways":
+        """Where one leads a member as it starts: to its own ``level``, or,
+        where it takes no time, to what comes ``then``."""
+        if not self.takes_time:
+            return then
+        if not self.at_once:
+            return [(1.0, level)]
+        after = [(self.at_once * chance, goes) for chance, goes in then]
+        return [(1.0 - self.at_once, level), *after]
+
     def sf(self, s) -> np.ndarray:
         """``P(length > s)``, 1 before 0."""
         s = np.asarray(s, dtype=float)
@@ -396,7 +419,8 @@ class Duration(NamedTuple):
                 ).reshape(s.shape)
             return np.where(s < 0.0, 1.0, np.clip(values, 0.0, 1.0))
         if self.rate is not None:
-            return np.exp(-self.rate * np.maximum(s, 0.0))
+            left = np.exp(-self.rate * np.maximum(s, 0.0))
+            return np.where(s < 0.0, 1.0, (1.0 - self.at_once) * left)
         return (s < self.fixed).astype(float)
 
     def quantiles(self, p) -> np.ndarray:
@@ -407,7 +431,8 @@ class Duration(NamedTuple):
                 p.shape
             )
         if self.rate is not None:
-            return -np.log1p(-p) / self.rate
+            past = np.log1p(-self.at_once) - np.log1p(-p)
+            return np.maximum(past, 0.0) / self.rate
         return np.full(p.shape, self.fixed)
 
     def tail(self) -> float:
@@ -423,7 +448,8 @@ class Duration(NamedTuple):
         if not other.random:
             return lambda s: self.sf(s - other.fixed)
         first, second = (
-            each.model or surv.Exponential.from_params([each.rate])
+            each.model
+            or surv.Exponential.from_params([each.rate], f0=each.at_once)
             for each in (self, other)
         )
         return two_times(first, second).sf
@@ -547,10 +573,10 @@ def _hazard_rates(sf, knots: np.ndarray) -> np.ndarray:
 
 def _repair_rate(testing, repair, r1, dt, target) -> float:
     """The constant rate on a piece of length ``dt`` at which a repair
-    ends so that a member alone, in its test with the chance ``testing``
-    (which ends at the rate ``r1`` into the repair) and in its repair with
-    the chance ``repair`` at the piece's start, is in its repair with the
-    chance ``target`` at its end."""
+    ends so that a member alone, in a test that its repair is to follow
+    with the chance ``testing`` (which ends at the rate ``r1``) and in its
+    repair with the chance ``repair`` at the piece's start, is in its repair
+    with the chance ``target`` at its end."""
     if repair <= 0.0 and testing * r1 <= 0.0:
         return 0.0
     if target <= 0.0:
@@ -624,10 +650,12 @@ class _Episode:
             running = np.clip(both(knots), testing, 1)
             in_repair = running - testing
             r1 = self.test if test_varies else np.full(pieces, test.rate or 0)
+            # (A repair that takes no time is over as its test ends.)
+            followed = (1.0 - repair.at_once) * testing
             self.repair = np.array(
                 [
                     _repair_rate(
-                        float(testing[k]),
+                        float(followed[k]),
                         float(in_repair[k]),
                         float(r1[k]),
                         float(widths[k]),
@@ -955,22 +983,30 @@ class _Timed(_Hidden):
         def index(target: np.ndarray) -> np.ndarray:
             return _index(target, count)
 
-        def moving(member: int, rules) -> np.ndarray:
-            """The state each state goes to with ``member`` moved by
-            ``rules`` (``{level: level}``), the others as they are."""
-            target = states.copy()
+        def moving(member: int, rules: Dict[int, Ways]) -> Moving:
+            """Where each state goes with ``member`` moved by ``rules``
+            (``{level: ways}``), the others as they are."""
             column = states[:, member]
-            for old, new in rules.items():
-                if old in code and new in code:
-                    target[column == code[old], member] = code[new]
-            return index(target)
+            found = []
+            for k in range(max(map(len, rules.values()))):
+                share, target = np.full(size, float(k == 0)), states.copy()
+                for old, ways in rules.items():
+                    if old in code:
+                        at = column == code[old]
+                        chance, new = ways[k] if k < len(ways) else (0.0, old)
+                        share[at], target[at, member] = chance, code[new]
+                found.append((share, index(target)))
+            return found
 
         #: The continuous moves at constant rates, labelled (see ``Move``).
         self.moves: List[Move] = []
         #: The moves at rates that vary (#106): whose, which end (of the
         #: ``"test"``, the ``"repair"``, or the repair under way at the
-        #: start, ``"left"``), and their sources and targets.
-        self.varying: List[Tuple[int, str, np.ndarray, np.ndarray]] = []
+        #: start, ``"left"``), and their sources and targets, with the share
+        #: of the rate that each takes.
+        self.varying: List[
+            Tuple[int, str, np.ndarray, np.ndarray, np.ndarray]
+        ] = []
         for number, (struck, cause) in enumerate(causes(model, members, rate)):
             for level, share in ((FOUND, coverage), (MISSED, 1.0 - coverage)):
                 if share <= 0.0 or (level == MISSED and not partial):
@@ -990,17 +1026,20 @@ class _Timed(_Hidden):
                         np.full(int(moved.sum()), cause * share),
                     )
                 )
-        self.jumps: Dict[Tuple[int, int, bool], np.ndarray] = {}
+        self.jumps: Dict[Tuple[int, int, bool], Moving] = {}
+        #: Where each member's test takes it if it takes any time at all.
+        self.stops: Dict[Tuple[int, bool], Moving] = {}
         #: Each member's test and repair where one varies (see
         #: ``_Episode``), and the pieces of a general repair under way at
         #: the start.
         self.episodes: Dict[int, _Episode] = {}
         self.left_pieces: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        back: Ways = [(1.0, UP)]
         for i, timing in enumerate(timings):
-            after = REPAIR if timing.repair.takes_time else UP
+            mended = timing.repair.leads(REPAIR, back)
             ends = {
-                "test": {OFF: UP, TESTING: after},
-                "repair": {REPAIR: UP},
+                "test": {OFF: back, TESTING: mended},
+                "repair": {REPAIR: back},
             }
             varies = dict(zip(("test", "repair"), timing.varies))
             if any(varies.values()):
@@ -1009,54 +1048,48 @@ class _Timed(_Hidden):
                 ("test", timing.test),
                 ("repair", timing.repair),
             ):
-                if duration.rate is not None:
-                    for old, new in ends[which].items():
-                        target = moving(i, {old: new})
-                        hit = target != source
-                        self.moves.append(
-                            (
-                                i,
-                                source[hit],
-                                target[hit],
-                                np.full(int(hit.sum()), duration.rate),
-                            )
-                        )
-                elif varies[which]:
-                    for old, new in ends[which].items():
-                        target = moving(i, {old: new})
-                        hit = target != source
-                        if hit.any():
-                            self.varying.append(
-                                (i, which, source[hit], target[hit])
-                            )
+                if duration.rate is not None or varies[which]:
+                    for old, ways in ends[which].items():
+                        for part, into in moving(i, {old: ways}):
+                            hit = (into != source) & (part > 0.0)
+                            if not hit.any():
+                                continue
+                            go = source[hit], into[hit]
+                            if duration.rate is None:
+                                self.varying.append((i, which, *go, part[hit]))
+                            else:
+                                rates = duration.rate * part[hit]
+                                self.moves.append((i, *go, rates))
                 elif duration.fixed > 0.0:
                     kind = TESTED if which == "test" else REPAIRED
-                    target = moving(i, ends[which])
-                    self.jumps[(i, kind, False)] = target
-                    self.jumps[(i, kind, True)] = target
+                    over = moving(i, ends[which])
+                    self.jumps[(i, kind, False)] = over
+                    self.jumps[(i, kind, True)] = over
             # Its test: off line if it takes time, a failure found into its
             # test or repair; one in its own test or repair is not done.
-            found = (
-                TESTING
-                if timing.test.takes_time
-                else (REPAIR if timing.repair.takes_time else UP)
-            )
             for full in (False, True):
-                rules = {FOUND: found}
-                if timing.test.takes_time:
-                    rules[UP] = OFF
-                if partial and full:
-                    rules[MISSED] = found
+                tested = [FOUND, MISSED] if partial and full else [FOUND]
+                rules = dict.fromkeys(
+                    tested, timing.test.leads(TESTING, mended)
+                )
+                rules[UP] = timing.test.leads(OFF, back)
                 self.jumps[(i, TEST, full)] = moving(i, rules)
+                if timing.test.takes_time:
+                    rules = dict.fromkeys(tested, [(1.0, TESTING)])
+                    rules[UP] = [(1.0, OFF)]
+                    self.stops[(i, full)] = moving(i, rules)
             left = lefts.get(i)
             if left is not None and left.level == LEFT:
-                target = moving(i, {LEFT: UP})
-                self.jumps[(i, ENDED, False)] = target
-                self.jumps[(i, ENDED, True)] = target
+                ended = moving(i, {LEFT: back})
+                self.jumps[(i, ENDED, False)] = ended
+                self.jumps[(i, ENDED, True)] = ended
                 if left.end is None:
                     self.left_pieces[i] = left.pieces()
-                    hit = target != source
-                    self.varying.append((i, "left", source[hit], target[hit]))
+                    ((part, into),) = ended
+                    hit = into != source
+                    self.varying.append(
+                        (i, "left", source[hit], into[hit], part[hit])
+                    )
         outflow = np.zeros(size)
         for _, sources, _, value in self.moves:
             np.add.at(outflow, sources, value)
@@ -1079,10 +1112,23 @@ class _Timed(_Hidden):
         """``v`` after the member's test, or the end of its test or repair,
         ``test``."""
         full = test.full or not self.partial or test.kind != TEST
-        target = self.jumps.get((test.member, test.kind, full))
-        if target is None:
+        return self._moved(v, self.jumps.get((test.member, test.kind, full)))
+
+    def taken_off(self, v: np.ndarray, test: "ProofTest") -> np.ndarray:
+        """``v`` as the member's ``test``, one that takes time, starts:
+        off line, for however short a time."""
+        full = test.full or not self.partial
+        return self._moved(v, self.stops[(test.member, full)])
+
+    def _moved(self, v: np.ndarray, ways: Optional[Moving]) -> np.ndarray:
+        """``v`` with each state's chance shared between the states that
+        ``ways`` lead to (None: as it is)."""
+        if ways is None:
             return v
-        return np.bincount(target, weights=v, minlength=self.size)
+        out = np.zeros(self.size)
+        for share, target in ways:
+            out += np.bincount(target, weights=share * v, minlength=self.size)
+        return out
 
     def _placed(self, member: int, level: int) -> np.ndarray:
         target = self.states.copy()
@@ -1151,7 +1197,7 @@ class _Timed(_Hidden):
         """The varying moves' rates on the piece from ``a`` to ``b``."""
         middle = 0.5 * (a + b)
         rates = []
-        for i, which, _, _ in self.varying:
+        for i, which, *_ in self.varying:
             if which == "left":
                 knots, values = self.left_pieces[i]
                 k = int(np.searchsorted(knots, middle, side="right")) - 1
@@ -1224,16 +1270,17 @@ class _Timed(_Hidden):
         if found is not None:
             return found
         outflow = self._outflow.copy()
-        for (_, _, sources, _), value in zip(self.varying, rates):
+        for (_, _, sources, _, share), value in zip(self.varying, rates):
             if value > 0.0:
-                np.add.at(outflow, sources, value)
+                np.add.at(outflow, sources, value * share)
         pace = float(outflow.max()) if self.size else 0.0
         step = self.step * (self.pace / pace) if pace > 0.0 else self.step
         if pace > 0.0:
             step = step.copy()
-            for (_, _, sources, targets), value in zip(self.varying, rates):
+            for move, value in zip(self.varying, rates):
+                _, _, sources, targets, share = move
                 if value > 0.0:
-                    np.add.at(step, (sources, targets), value / pace)
+                    np.add.at(step, (sources, targets), value * share / pace)
             np.fill_diagonal(step, 1.0 - outflow / pace)
         if len(kept) * 8 * self.size**2 >= _TRANSITION_BYTES:
             kept.clear()
@@ -1702,22 +1749,26 @@ class OverTime:
         """The members' joint states at each of ``times`` partway through
         what happens to them then, in the guide's order: from their states
         ``just`` before, with the tests due that take a working member off
-        line (planned stops) started, and of the restorations (the tests in
-        no time, and the ends of tests and repairs) only those of the
-        members ``back``."""
+        line (planned stops, however short) started, and of the restorations
+        (the tests in no time, and the ends of tests and repairs) only those
+        of the members ``back``."""
         times, just = np.asarray(times), np.asarray(just)
         values = self.raw(just)
         stops = [t.test.takes_time for t in self._timings or ()]
         for event in sorted((self._tests or []) + self._once):
             starts = event.kind == TEST and stops and stops[event.member]
-            if not starts and self.members[event.member] not in back:
+            if self.members[event.member] in back:
+                move = self._chain.tested_at
+            elif starts:
+                move = self._chain.taken_off
+            else:
                 continue
             ago = times - event.time
             if event.kind != ENDED:
                 ago = ago - self.period * np.round(ago / self.period)
             due = (np.abs(ago) <= times - just) & (times > 0.0)
             for row in np.flatnonzero(due):
-                values[row] = self._chain.tested_at(values[row], event)
+                values[row] = move(values[row], event)
         return _Staged(self.members, self.down, self.grouped(values))
 
     def grouped(self, values: np.ndarray) -> np.ndarray:

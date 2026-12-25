@@ -213,5 +213,21 @@ def in_its_first_moments(rng):
     start = str(rng.choice(["new", "failed", "known"]))
     shape = 1.0 if start == "known" else unit.shape
     unit = replace(unit, start=start, shape=shape)
-    t = 10.0 ** rng.uniform(-8.0, 1.0, 9) / unit.rate
-    yield from what_it_does(to_an_age(rng, unit, t), np.sort(t))
+    t = np.sort(10.0 ** rng.uniform(-8.0, 1.0, 9) / unit.rate)
+    unit = to_an_age(rng, unit, t)
+    yield from what_it_does(unit, t)
+    # As it starts, too, where that has a rate: only the one at 0 has had time
+    # to fail, or, if it is dead on arrival or has failed, to be back.
+    ends = [unit.mends] if start == "failed" else [unit.shape]
+    if start == "new" and unit.dead:
+        ends.append(unit.mends)
+    if min(ends) >= 1.0:
+        given, state = unit.diagram(), unit.state
+        yield Answer(
+            "RepairableRBD.availability_rate rate",
+            lambda: given.availability_rate(np.r_[0.0, t], state=state).rate[
+                0
+            ],
+            -unit.rate if start == "known" else 0.0,
+            size=unit.rate,
+        )

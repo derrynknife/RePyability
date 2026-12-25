@@ -62,6 +62,7 @@ distribution. Between the grid's points only the rest is read on a parabola
 """
 
 import math
+from functools import cached_property
 from itertools import repeat
 from typing import (
     Any,
@@ -97,6 +98,7 @@ from ._point_availability import (
     _cell_integrals,
     _cell_means,
     _survival_weights,
+    _time_range,
     block_place,
     knots,
     on_grid,
@@ -173,6 +175,18 @@ class _Duration:
                 "so it would end up down for good under block replacement. "
                 f"{_UNSUPPORTED}"
             )
+
+    @cached_property
+    def law(self) -> Survival:
+        """Its survival function, with its CDF worked out as itself."""
+        return Survival(self.sf, self.cdf)
+
+    @cached_property
+    def least(self) -> float:
+        """The least time that it takes (0, if some are over at once)."""
+        if self.fixed is not None:
+            return self.fixed
+        return _time_range(self.law, knots(self.model))[0]
 
     def mean(self) -> float:
         return self.fixed if self.fixed is not None else model_mean(self.model)

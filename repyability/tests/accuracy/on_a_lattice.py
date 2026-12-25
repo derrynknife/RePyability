@@ -453,8 +453,10 @@ def compared(unit: _Unit, t: np.ndarray, step: float):
 
 
 def a_time(rng, mean: int) -> Time:
-    """A repair or replacement time of about ``mean``, a whole number."""
-    kind = rng.choice(["none", "fixed", "steady", "wears", "lognormal"])
+    """A repair or replacement time of about ``mean``, a whole number, some
+    never shorter than so many whole ones."""
+    kinds = ["none", "fixed", "steady", "wears", "lognormal", "at least"]
+    kind = rng.choice(kinds)
     if kind == "none":
         return Time()
     if kind == "fixed":
@@ -464,7 +466,8 @@ def a_time(rng, mean: int) -> Time:
         first = float(np.log(mean) - spread**2 / 2)
         return Time(life=Life(((1.0, "lognormal", first, spread),)))
     shape = 1.0 if kind == "steady" else float(rng.uniform(1.3, 5))
-    return Time(life=weibull(float(mean), shape))
+    least = float(rng.integers(1, mean)) if kind == "at least" else 0.0
+    return Time(life=weibull(float(mean) - least, shape, offset=least))
 
 
 def a_unit(rng) -> Kept:

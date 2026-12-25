@@ -133,6 +133,7 @@ from ._model_utils import (
 from ._point_availability import (
     _KNOT_PROBABILITIES,
     Atoms,
+    Survival,
     _among,
     _beside,
     _cell_integrals,
@@ -140,8 +141,8 @@ from ._point_availability import (
     _events,
     _inverted,
     _sf_moments,
+    _time_range,
     knots,
-    since_start,
 )
 from ._tabulated import Tabulated, over, tabulated_life
 from ._two_times import two_times
@@ -303,14 +304,15 @@ class _Left:
 def _survival(duration) -> Callable:
     """``P(duration > x)`` (``duration`` a ``_Duration``, ``_Left`` or
     ``_Spread``), as a function of ``x``."""
-    own = getattr(duration, "sf", None)
-    if own is not None:
-        return own
+    return Survival(duration.sf, duration.cdf)
+
+
+def _least(duration) -> float:
+    """The least time that a ``duration`` takes (0, if some are over at
+    once)."""
     if duration.fixed is not None:
-        fixed = float(duration.fixed)
-        return lambda x: (np.asarray(x, dtype=float) < fixed).astype(float)
-    model = duration.model
-    return lambda x: np.clip(_values(model.sf, x), 0.0, 1.0)
+        return float(duration.fixed)
+    return _time_range(_survival(duration), _bends_of(duration))[0]
 
 
 class _Spread:
@@ -915,12 +917,18 @@ class _Restart:
         s = np.asarray(s, dtype=float)
         out = np.zeros(s.shape)
         if self.atom is None and 0 <= lag < self.lags:
-            since = lag * self.T + s - self.shift
+            begin = self.shift - lag * self.T
+            since = _beside(s - begin, self._least, s, begin + self._least)
             on = since >= 0.0
             out[on] = _density(
                 _survival(self.duration), since[on], self._knots - self.shift
             )
         return out
+
+    @cached_property
+    def _least(self) -> float:
+        """The least time that its ``duration`` takes."""
+        return _least(self.duration)
 
     def entry(self, lag: int) -> "_Entry":
         """The units it puts into service in the ``lag``-th interval."""
@@ -1193,6 +1201,9 @@ class _Setup:
             self.restart = _Restart.after(self, R.fixed, D)
         else:
             self.restart = _Restart.after(self, 0.0, _Spread.total(D, R))
+        #: How long after a test it can first be over, and a unit that it
+        #: finds failed be back.
+        self.leasts = _least(D), _least(D) + _least(R)
         self._entry: Optional[_Entry] = None
         self._aged: Dict[tuple, Tuple[np.ndarray, ...]] = {}
         #: Where in an interval the test's CDF bends.
@@ -2950,14 +2961,14 @@ class TestedCurve:
 
     def _place(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """For times from the first test on: the interval each falls in,
-        from 1, and the time since its test: before, at or after the ends of
-        a test and of a repair that take times that are known, as ``x``
-        is."""
+        from 1, and the time since its test: before, at or after when a test
+        and a repair can first be over, as ``x`` is."""
         k = np.maximum(self._count(x, False), 1)
-        takes, restart = self.setup.test.fixed, self.setup.restart
         tests = self._test_time(k)
-        s = since_start(x, tests, [takes] if takes else [])
-        for _, _, at in restart.atoms:
+        s = np.asarray(x - tests, dtype=float)
+        for at in self.setup.leasts:
+            s = _beside(s, at, x, tests + at)
+        for _, _, at in self.setup.restart.atoms:
             s = _beside(s, at, x, self._put_in(k, at))
         if self.later is not None:
             for at in self.later.within:

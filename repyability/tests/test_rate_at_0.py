@@ -113,6 +113,19 @@ def test_a_unit_that_is_maintained(life, kept):
     check(alone(life, **KEPT[kept]), [0.0, 40.0], -f)
 
 
+@pytest.mark.parametrize("later", [300.0, 5000.0])
+@pytest.mark.parametrize("shape", [1.02, 1.1, 1.3])
+def test_a_unit_that_all_but_starts_at_a_rate(shape, later):
+    """Of a shape just over 1, none fails at the very start: whether or not
+    repairs may take no time, and it is replaced by a later time asked."""
+    for repair in (E([0.5]), E([0.5], f0=0.5)):
+        plant = alone(
+            W([500.0, shape]), repair, preventive={"interval": 200.0}
+        )
+        rate = plant.availability_rate(np.array([0.0, later])).rate
+        assert rate[0] == pytest.approx(0.0, abs=1e-9)
+
+
 @pytest.mark.parametrize("life", LIVES)
 def test_a_unit_whose_failures_are_hidden(life):
     # Those dead on arrival wait for a test.
@@ -158,3 +171,32 @@ def test_the_unit_of_time_does_not_matter(unit):
     rbd = alone(E([0.001 / unit], f0=0.1), E([0.05 / unit]))
     check(rbd, 0.0, (0.0045 - 0.0009) / unit)
     check(alone(W([1000 * unit, 0.7])), 0.0, -np.inf)
+
+
+@pytest.mark.parametrize("kept", [None, 300.0], ids=["left", "replaced"])
+@pytest.mark.parametrize("down_for", [None, 0.0, 1.2])
+@pytest.mark.parametrize("repair", [E([0.5]), G([2.0, 0.5])])
+def test_a_unit_that_may_be_dead_as_it_is_back(repair, down_for, kept):
+    """How often it fails, at 0, is how often one dead on arrival goes in (and
+    how fast it is up is lowered by as much); and an instant later, however
+    short, how often one of its age fails too."""
+    dead, options, state = 0.3, {}, {}
+    if kept is not None:
+        options["preventive"] = {"interval": kept, "duration": E([0.5])}
+    plant = alone(W([500.0, 2.0], f0=dead), repair, **options)
+    since, down = 0.0, dead
+    if down_for is not None:
+        state["state"] = {"a": NodeState(alive=False, down_for=down_for)}
+        since, down = down_for, 1.0
+    soon = np.array([0.0, 1e-14, 1e-9, 1e-6])
+    back = down * repair.df(since + soon) / repair.sf(since)
+    fails = (1 - down) * 2 * soon / 500.0**2
+    often = plant.failure_frequency(soon, **state)
+    right = dead * back + fails
+    np.testing.assert_allclose(often, right, rtol=1e-5, atol=1e-15)
+    rate = plant.availability_rate(soon, **state).rate
+    np.testing.assert_allclose(rate, (1 - dead) * back, rtol=1e-5, atol=1e-8)
+    # (Alone, too.)
+    assert plant.failure_frequency(0.0, **state) == pytest.approx(
+        often[0], rel=1e-5, abs=1e-15
+    )

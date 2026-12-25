@@ -99,6 +99,7 @@ from repyability.rbd._point_availability import (
     First,
     FixedCycleCurve,
     InspectionCurve,
+    KeptCurve,
     Later,
     MixedCurve,
     OffLine,
@@ -111,7 +112,6 @@ from repyability.rbd._point_availability import (
     SwitchedCurve,
     SystemCurve,
     TimeChangedCurve,
-    Until,
     failed_at,
 )
 from repyability.rbd._point_availability import knots as point_knots
@@ -2513,7 +2513,7 @@ def _unit_curve(
     unscheduled: bool = False,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Any, Any]] = None,
-    kept_at: Optional[float] = None,
+    successors: bool = False,
 ):
     """A component's point availability from new over ``[0, horizon]``
     (see ``_point_availability.unit_curve``): on a grid of
@@ -2534,9 +2534,9 @@ def _unit_curve(
     units put into service from ``at`` the life ``life`` (an upgrade
     that keeps the unit in service, of a component that nothing maintains;
     ``after`` the diagram once upgraded, whose long run the curve settles
-    at), see ``unit_curve``. ``kept_at`` is the time of such an upgrade of a
-    unit under age replacement, for the curve to have when the first unit from
-    then on is put in (its ``first_since``, see ``_kept_curve``)."""
+    at), see ``unit_curve``. With ``successors``, the curve of a unit under
+    age replacement goes on to the horizon, and has what comes of its units
+    from then on (its ``leaving``, see ``_kept_curve``)."""
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
     _requirements._require_full_restoration(rbd, node)
@@ -2601,11 +2601,6 @@ def _unit_curve(
                 stages,
                 unscheduled=unscheduled,
                 switch=switch,
-                kept_at=(
-                    kept_at - back
-                    if kept_at is not None and kept_at > back
-                    else None
-                ),
             )
             return BackCurve(new, back, planned=start.maintenance)
     if not (stages or unscheduled or first or switch):
@@ -2686,7 +2681,7 @@ def _unit_curve(
         stage_model=stage_model,
         first=first,
         switch=switched,
-        kept_at=kept_at,
+        successors=successors,
     )
     if curve.failed_curve is not None and long_run is not None:
         curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
@@ -2741,7 +2736,7 @@ def _followed_curve(
     stage_model=None,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
-    kept_at: Optional[float] = None,
+    successors: bool = False,
     steps: Optional[int] = None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
@@ -2749,10 +2744,10 @@ def _followed_curve(
     (``_POINT_STEPS``, if not given) over
     ``scale``, its typical up time (and ``_FAILING_STEPS`` over the ages it
     may fail at before it is replaced), until it has settled at
-    ``long_run``, its long-run probability of being down (None: to the
-    horizon), some ``cycle``s of its up and down times on (past any
-    ``switch``, or the time ``kept_at``), after which its events go on at
-    ``rates``. The rest as ``_unit_curve`` has them."""
+    ``long_run``, its long-run probability of being down (None, or with
+    ``successors``: to the horizon), some ``cycle``s of its up and down times
+    on (past any ``switch``), after which its events go on at ``rates``. The
+    rest as ``_unit_curve`` has them."""
     up_sf = life.sf
     up_splits = point_knots(life)
 
@@ -2785,7 +2780,7 @@ def _followed_curve(
     if age is not None and age < horizon:
         step = soon_step(up_cdf, lasting, step, horizon)
     comes = age is not None and age <= max(horizon, 16.0 * step) + 4.0 * step
-    own = (age if comes else None, lasting.fixed, guaranteed(life))
+    own = (age if comes else None, lasting.ends, guaranteed(life))
     bends = [t for t in own if t is not None and t > step]
     if bends:
         step = on_grid(step, *bends[:2])
@@ -2799,7 +2794,8 @@ def _followed_curve(
         survive = float(_sf_values(up_sf, np.array([age]))[0]) / (1.0 - dead)
     end = max(horizon, 16.0 * step)
     settles = age is None or survive ** (horizon // age) < 1e-10
-    changed = switch[0] if switch is not None else kept_at or 0.0
+    settles = settles and not successors
+    changed = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
         first_end = max(8.0 * cycle, 16.0 * step)
         if age is not None and survive > 0.0:
@@ -2847,7 +2843,7 @@ def _followed_curve(
                     first=first,
                     switch=switch,
                     up_pdf=up_pdf,
-                    successors=kept_at is not None,
+                    successors=successors,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -3289,8 +3285,11 @@ def _upgraded_curve(
         if takes is not None:
             replaced.known.append((up, takes))
         else:
-            law = partial(_sf_values, duration.sf), point_knots(duration)
-            replaced.varying.append((up, *law))
+            law = Survival(
+                partial(_sf_values, duration.sf),
+                partial(_cdf_values, duration),
+            )
+            replaced.varying.append((up, law, point_knots(duration)))
 
     @functools.cache
     def new():
@@ -3386,65 +3385,51 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
     ``_upgraded_curve``), ``before`` and ``after`` the diagram before and
     after its upgrade.
 
-    It is the component's own curve, with the old life throughout, less that
-    of the first unit put in from ``at`` on with the old life, plus the same
-    with the new, from each time that unit may be put in (see
-    ``_kept_in_service``). Before then it is down in both, which the two
-    cancel. And once no unit put in before ``at`` is left, the first two are
-    the same, and the last is all (``Until``). An upgrade to the life that it
-    has changes nothing."""
-    plain = _unit_curve(
-        before, node, horizon, counts=True, start=start, kept_at=at
-    )
+    It is the component's own curve up to then. From then on it is down for
+    what comes of the units put in before, and of the first put in since, from
+    each time that it may be put in (see ``_kept_in_service``). An upgrade to
+    the life that it has changes nothing."""
     lives = [rbd.components[node].reliability for rbd in (before, after)]
     if lives[0] is lives[1] or not at < horizon:
-        return plain
-    starts = plain.first_since(at / WITHIN, horizon)
-    if all(one.time > horizon for one in starts):
-        return plain
-
-    def from_then(rbd) -> MixedCurve:
-        @functools.cache
-        def new():
-            return _unit_curve(rbd, node, horizon - at, counts=True)
-
-        parts: list = []
-        # What follows from a new unit, once a curve has it.
-        follows = Later()
-        for chance, time, later in starts:
-            if time > horizon:  # none is, by then
-                parts.append((chance, SteadyCurve(1.0)))
-                continue
-            if later is None:
-                unit = new()
-            else:
-                first = First(
-                    down_sf=later[0], down_splits=later[1], later=follows
-                )
-                unit = _unit_curve(
-                    rbd, node, horizon - time, counts=True, first=first
-                )
-            follows = unit.later
-            # (What happens to it as to the component is at the same time.)
-            curve = BackCurve(unit, time, False, clock=plain.exact_times)
-            parts.append((chance, curve))
-        return MixedCurve(parts)
-
-    # None of those put in before is up once it would have come to its age, nor
-    # in its maintenance once the longest is over.
-    schedule = before._preventive[node]
-    age, takes = float(schedule.interval), schedule.duration
-    due = age if start is None else _first_due(start, age)
-    gone = np.inf if due is None else max(at + age, due)
-    over = gone
-    if takes is not None:
-        ends = never_fails(takes) == 0.0
-        over += float(np.max(point_knots(takes))) if ends else np.inf
-    return SwitchedCurve(
-        Until(plain, gone, over),
-        Until(from_then(before), gone, over),
-        from_then(after),
+        return _unit_curve(before, node, horizon, counts=True, start=start)
+    # (One put in at that time has the new life, however either is rounded.)
+    since = at / WITHIN
+    back = None if start is None else _back_after(before, node, start)
+    if back is not None:
+        # Down until a time that is known, and then new.
+        assert start is not None
+        left = max(horizon - back, 0.0)
+        if back < since:
+            curve = _kept_curve(before, after, node, at - back, left, None)
+        else:
+            curve = _unit_curve(after, node, left, counts=True)
+        return BackCurve(curve, back, planned=start.maintenance)
+    plain = _unit_curve(
+        before, node, at, counts=True, start=start, successors=True
     )
+
+    @functools.cache
+    def new():
+        """What follows from a unit put in, new, from then on."""
+        return _unit_curve(after, node, horizon - since, counts=True)
+
+    leaving, starts = plain.leaving(at, horizon)
+    parts = [(1.0, leaving)]
+    # What follows from a unit put in later on, once a curve has it.
+    follows = Later()
+    for chance, time, later in starts:
+        if later is None:
+            unit = new()
+        else:
+            first = First(
+                down_sf=later[0], down_splits=later[1], later=follows
+            )
+            unit = _unit_curve(
+                after, node, horizon - time, counts=True, first=first
+            ).without_first_dip()
+        follows = unit.later
+        parts.append((chance, BackCurve(unit, time, down=False)))
+    return KeptCurve(plain, parts, since)
 
 
 def _kept_timed_curve(rbd, node, horizon: float, start):
@@ -3597,8 +3582,11 @@ def _joined_laws(laws: list) -> Tuple[float, First]:
     def left(s):
         return sum(share * sf(s) for share, sf, _ in laws) / chance
 
+    def over(s):
+        return sum(share * sf.ended(s) for share, sf, _ in laws) / chance
+
     splits = np.unique(np.concatenate([own for *_, own in laws]))
-    return chance, First(down_sf=left, down_splits=splits)
+    return chance, First(down_sf=Survival(left, over), down_splits=splits)
 
 
 def _ongoing(

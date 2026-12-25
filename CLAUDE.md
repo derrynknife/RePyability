@@ -475,10 +475,14 @@ and tested against).
   the level before is allowed what it is known to be off by.
   `test_first_failure_phases.py` and `test_first_failure_any_lives.py` check
   them against chains written out, integrals, the bracket and the simulation.
-  Common-cause groups go into it
-  as into the crews' chain (`_crews._crew_causes`, given the members' rates),
-  and a standby group's own chain (`_standby_chain`) beside it
-  (`_any_lives.beside`, or the generators added over pairs of states);
+  Repairs of which a share takes no time are the time of the others
+  (`_exponentials.begun`) and that share (`_crew_chain.Job.at_once`), by
+  which the chain's moves divide; a unit given as down is in one of the
+  others. `test_first_failure_at_once.py` checks them by hand. Common-cause
+  groups go into it as into the crews' chain (`_crews._crew_causes`, given
+  the members' rates), and a standby group's own chain (`_standby_chain`)
+  beside it (`_any_lives.beside`, or the generators added over pairs of
+  states);
   `test_first_failure_groups.py` checks both against the simulation.
 - **A cold standby pair of lives or repairs that are not exponential
   copies the same rules** (`_events._StandbyGroup`: a cold spare does not

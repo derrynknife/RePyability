@@ -511,3 +511,81 @@ def test_a_part_that_is_not_run_does_not_fail(takes, dead):
     first = dead if takes else dead / (1.0 - dead)
     np.testing.assert_allclose(months.expected_failures, [first, 0.0, 0.0])
     np.testing.assert_allclose(months.probability, dead)
+
+
+# ------------------------------------ inspections counted in the histories
+
+W = surv.Weibull.from_params
+
+
+def inspected(task, beside, price=None, shut=False):
+    """A unit under a ``task`` on condition, mended in no time so that no
+    inspection is missed, ``beside`` another one."""
+    priced = {} if price is None else {"inspection_cost": price}
+    return RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            "a": {
+                "reliability": W([300.0, 2.5]),
+                "repairability": "instant",
+                "preventive": {**task, **priced},
+            },
+            "b": {
+                "reliability": W([400.0, 1.5]),
+                "repairability": W([5.0, 2.0]),
+                **beside,
+            },
+        },
+        **(
+            {"shutdowns": {"line": {"period": 30.0, "duration": 1.0}}}
+            if shut
+            else {}
+        ),
+    )
+
+
+#: What the exact methods refuse, so that the events are counted in the
+#: simulations' histories, and what changes nothing of the unit beside it.
+SIMULATED = {"repair": {"model": "kijima1", "q": 0.5}}
+ON_CONDITION = {
+    "in no time": {"policy": "condition", "interval": 20.0, "threshold": 0.02},
+    "taking a day": {
+        "policy": "condition",
+        "interval": 20.0,
+        "threshold": 0.02,
+        "duration": 1.0,
+    },
+    "at a shutdown": {"shutdown": "line", "older_than": 130.0},
+}
+
+
+@pytest.mark.parametrize("price", [None, 7.0])
+@pytest.mark.parametrize("how", ON_CONDITION)
+def test_an_inspection_that_replaces_a_unit_is_an_inspection(how, price):
+    task, shut = ON_CONDITION[how], how == "at a shutdown"
+    every, runs = 30.0 if shut else 20.0, 2_000
+    year = UsageForecast.calendar("2027-01-01", "2028-01-01")
+    given = dict(unit="days", mc_samples=runs, seed=1)
+    if price is not None:
+        given.update(cost=True, discount=0.05)
+    found = events_by_period(
+        inspected(task, SIMULATED, price, shut), year, "quarter", **given
+    )
+    assert "histories" in " ".join(found.notes)
+    # Every date of them, whether it replaces the unit or leaves it.
+    dates = np.arange(every, 365.0, every)
+    ends = np.array([90.0, 181.0, 273.0, 365.0])
+    each = np.diff(np.searchsorted(dates, ends), prepend=0)
+    np.testing.assert_allclose(found.events.node_inspections["a"], each)
+    # The replacements are among them, and are as many as they were.
+    exact = events_by_period(
+        inspected(task, {}, price, shut), year, "quarter", unit="days"
+    ).events
+    np.testing.assert_allclose(exact.node_inspections["a"], each)
+    right = exact.node_preventive["a"]
+    off = found.events.node_preventive["a"] - right
+    assert right.sum() > 1.0
+    assert np.all(np.abs(off) <= 5.0 * np.sqrt(right / runs))
+    if price is not None:
+        now = price * 1.05 ** (-dates / 365.25)
+        assert found.npv == pytest.approx(now.sum(), rel=1e-9)

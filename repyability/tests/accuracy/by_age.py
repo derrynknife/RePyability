@@ -64,6 +64,24 @@ def lasted(time: Stages, since: float) -> np.ndarray:
     return stages / stages.sum()
 
 
+def moved(A, first, j: int, gone: float) -> tuple:
+    """A state ``gone`` hours into the ``j``-th part, and how fast it changes
+    then: from the parts' matrix ``A`` and what they are ``first``."""
+    size, upto = first.shape[1], (j + 1) * first.shape[1]
+    parts = expm(A[:upto, :upto] * gone) @ first[: j + 1].ravel()
+    return parts[-size:], A[upto - size : upto, :upto] @ parts
+
+
+def coming_and_going(change, k: int, tasks: bool) -> tuple:
+    """How many units come up, go down and fail in a unit of time, from how
+    fast each state (a row) changes: its life has ``k`` stages, and those sent
+    for replacement go down if the ``tasks`` take time."""
+    busy = change.shape[1] - len(COUNTS)
+    fails, sent = change[:, busy], change[:, busy + 1]
+    down = fails + tasks * sent
+    return down - change[:, k:busy].sum(axis=1), down, fails
+
+
 class Replaced:
     """What ``ByAge`` and ``BySteps`` share: a unit of a ``life`` and a
     ``repair``, replaced at an age (``every`` hours) in the ``time`` given
@@ -230,25 +248,35 @@ class ByAge(Replaced):
         A, first = self.solved(float(times.max()) * (1 + 1e-9) + 1e-9)
         size, k = first.shape[1], equations(self.life)[0].shape[0]
         busy = size - len(COUNTS)
-
-        def at(j, gone):
-            """All that is followed, ``gone`` of the ``j``-th part by."""
-            upto = (j + 1) * size
-            move = expm(A[:upto, :upto] * gone)
-            return move[-size:] @ first[: j + 1].ravel()
-
         out = np.empty((len(times), size))
         for row, t in enumerate(times):
-            j = min(int(t / self.part * (1 + 1e-14)), len(first) - 1)
-            out[row] = at(j, t - j * self.part)
+            j = self.part_at(t)
+            out[row], _ = moved(A, first, j, t - j * self.part)
             if j and math.isclose(t, j * self.part, rel_tol=1e-12):
                 # What happens as a part begins is not before it.
-                out[row, busy:] = at(j - 1, self.part)[busy:]
+                before, _ = moved(A, first, j - 1, self.part)
+                out[row, busy:] = before[busy:]
         counts = dict(zip(COUNTS, out[:, busy:].T))
         if self.safe >= self.whole and not self.life.at_once:
             # None is in for long enough to fail (the rest is rounding).
             counts["failures"] = np.zeros(len(times))
         return out[:, k:busy].sum(axis=1), counts
+
+    def part_at(self, t: float) -> int:
+        """The part that a time falls in."""
+        return int(t / self.part * (1 + 1e-14))
+
+    def rates(self, times):
+        """How many units come up, go down and fail in a unit of time at each
+        of the ``times``: just after it."""
+        A, first = self.solved(float(np.max(times)) * (1 + 1e-9) + 1e-9)
+        parts = [self.part_at(t) for t in times]
+        changes = [
+            moved(A, first, j, t - j * self.part)[1]
+            for j, t in zip(parts, times)
+        ]
+        k = equations(self.life)[0].shape[0]
+        return coming_and_going(np.array(changes), k, bool(self.time))
 
     def model(self):
         """The surpyval model of its life."""
@@ -515,7 +543,9 @@ def replaced_by_age(rng):
     t = np.r_[t, visit + busy * 10 ** rng.uniform(-2, 0.5, 3)]
     # And at those times themselves, the first of which many come to.
     t = np.r_[t, visit, unit.at - unit.age]
-    yield from compared(units, edges, votes, np.sort(t[(t > 0) & (t <= most)]))
+    t = np.sort(t[(t > 0) & (t <= most)])
+    yield from compared(units, edges, votes, t)
+    yield from changing(unit, np.r_[0.0, t])
 
 
 @drawn("replacements late by gamma times, whose sums are gamma times")
@@ -638,6 +668,33 @@ def compared(units, edges, votes, t):
             )
 
 
+def changing(unit: ByAge, t):
+    """How fast a unit's availability changes at the times ``t``, and how
+    often it fails: just after each, where some are replaced, or are first
+    back, at that very instant."""
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit.spec()})
+    state = {"a": unit.state} if unit.state else None
+    back, down, fails = unit.rates(t)
+    yield Answer(
+        "RepairableRBD.failure_frequency",
+        lambda: rbd.failure_frequency(t, state=state),
+        fails,
+    )
+    yield Answer(
+        "RepairableRBD.availability_rate rate",
+        lambda: rbd.availability_rate(t, state=state).rate,
+        back - down,
+        size=as_a_slope(back + down, 1.0 - unit.values(t)[0], t, unit.part),
+    )
+
+
+def as_a_slope(turnover, up, t, least: float):
+    """How large a slope in time is taken to be: for a change in proportion to
+    the time (from the ``least`` on), a hundredth of the availability, or of
+    what comes back and what goes down."""
+    return np.maximum(turnover, 0.01 * up / np.maximum(t, least))
+
+
 @drawn(HOW)
 def put_in_late(rng):
     """A unit put in as late as a repair of varying length lasts, so that
@@ -660,5 +717,8 @@ def put_in_late(rng):
     ages = np.array([unit.offset or unit.at] * 3 + [unit.at] * 3 + [again] * 2)
     away = min(late, unit.at / 2) * 10 ** rng.uniform(-2, 0.7, 8)
     t = np.sort(ages + away * [-1, 1, 1, -1, 1, 1, -1, 1])
-    t = t[(t > 0) & (t <= 16 * unit.part)]
+    most = 16 * unit.part
+    t = t[(t > 0) & (t <= most)]
     yield from compared({names[0]: unit}, edges, votes, t)
+    ages = np.unique(ages[:6])
+    yield from changing(unit, np.sort(np.r_[0.0, t, ages[ages <= most]]))

@@ -194,8 +194,9 @@ def differences(
     second order, on the side with more room, its points short of the next
     break. A step is never below a millionth of the grid's, so that a cluster
     of breaks just past ``x`` (the quantiles a down time's quadrature is split
-    at) cannot shrink it to rounding. A time at a break, or just before it, is
-    taken a ``hair`` from it, on its own side."""
+    at) cannot shrink it to rounding: among them, the side is the one with
+    more room before the curve may jump (``curve_jumps``). A time at a break,
+    or just before it, is taken a ``hair`` from it, on its own side."""
     x = np.asarray(x, dtype=float).ravel()
     out = np.zeros(x.shape)
     if not x.size:
@@ -225,6 +226,13 @@ def differences(
     # jumped already: its points keep a margin short of it.
     central = (behind >= 1.25 * step) & (ahead >= 1.25 * step)
     forward = ~central & (ahead >= behind)
+    cramped = ~central & (0.4 * np.maximum(behind, ahead) < floor)
+    if cramped.any():
+        may_jump = np.sort(curve_jumps(curve, 0.0, reach))
+        may_jump = np.concatenate([[0.0], may_jump, [np.inf]])
+        here = x[cramped]
+        after = np.searchsorted(may_jump, here, side="right")
+        forward[cramped] = may_jump[after] - here >= here - may_jump[after - 1]
     backward = ~central & ~forward
     if central.any():
         h = step[central]

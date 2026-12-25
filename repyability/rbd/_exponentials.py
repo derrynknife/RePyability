@@ -69,7 +69,7 @@ import numpy as np
 
 from repyability.rbd._common import _cdf_values, _constant_rate, _sf_values
 from repyability.rbd._mean_lifetime import model_breaks
-from repyability.rbd._model_utils import from_age, never_fails
+from repyability.rbd._model_utils import dead_apart, from_age, never_fails
 from repyability.rbd._phase_type import Unaffordable
 from repyability.rbd._point_availability import knots
 
@@ -150,6 +150,29 @@ def time_of(model, age: float = 0.0) -> Time:
         _constant_rate(model) or 0.0,
         float(np.median(ends)) if ends.size else math.inf,
         float(np.spacing(age)) if age > 0.0 else 0.0,
+    )
+
+
+def begun(model) -> Tuple[Time, float]:
+    """The time of a ``model`` as it begins: that of those that take some,
+    and the share that is over at once."""
+    live, dead = dead_apart(model)
+    time = time_of(live)
+    more = float(time.over(np.zeros(1))[0])
+    if more == 0.0 or more >= 1.0:
+        return time, dead + (1.0 - dead) * more
+    whole = time
+
+    def over(x):
+        return np.maximum(whole.over(x) - more, 0.0) / (1.0 - more)
+
+    return (
+        time._replace(
+            over=over,
+            left=lambda x: whole.left(x) / (1.0 - more),
+            never=min(whole.never / (1.0 - more), 1.0),
+        ),
+        dead + (1.0 - dead) * more,
     )
 
 

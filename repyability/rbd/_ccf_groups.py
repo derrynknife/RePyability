@@ -33,6 +33,7 @@ from repyability.rbd import (
     _tied_chain,
 )
 from repyability.rbd._common import (
+    _cdf_values,
     _common_period,
     _constant_rate,
     _fixed_length,
@@ -42,7 +43,11 @@ from repyability.rbd._common import (
 from repyability.rbd._events import (
     _Cause,
 )
-from repyability.rbd._model_utils import distribution_name, never_fails
+from repyability.rbd._model_utils import (
+    dead_apart,
+    distribution_name,
+    never_fails,
+)
 from repyability.rbd._point_availability import chain_due
 from repyability.rbd.ccf import Shocks
 from repyability.rbd.modular import GraphStructure
@@ -195,9 +200,10 @@ def _ccf_timings(rbd, group) -> Optional[List["_ccf_chain.Timing"]]:
             if fixed is not None:
                 parts.append(_ccf_chain.Duration(fixed=fixed))
                 continue
-            rate = _constant_rate(model)
+            some, at_once = dead_apart(model)
+            rate = _constant_rate(some)
             if rate is not None:
-                parts.append(_ccf_chain.Duration(rate=rate))
+                parts.append(_ccf_chain.Duration(rate=rate, at_once=at_once))
                 continue
             if distribution_name(model) is None or never_fails(model) > 0.0:
                 raise NotImplementedError(
@@ -207,7 +213,8 @@ def _ccf_timings(rbd, group) -> Optional[List["_ccf_chain.Timing"]]:
                     f"{member!r} are neither. Estimate the values by "
                     "simulation, with availability() or cost()."
                 )
-            parts.append(_ccf_chain.Duration(model=model))
+            at_once = float(_cdf_values(model, np.zeros(1))[0])
+            parts.append(_ccf_chain.Duration(model=model, at_once=at_once))
         timing = _ccf_chain.Timing(*parts)
         # Fixed lengths end at fixed times, and exponential ones at their
         # rates, whenever they end; one that varies is followed from the

@@ -1096,6 +1096,17 @@ class Moments:
         """What to add to how fast it comes to an age at each ``x``."""
         return self.add(x, _Asked("rate", kept=(True,)))
 
+    def put_in(self, x: np.ndarray) -> np.ndarray:
+        """What to add to how many live units are put in by each ``x`` that
+        its grid has: one for each that has failed or come to its age, but
+        for the last, if the next is not in yet."""
+        return self.add(x, _Asked("count")) - self.add(x, _Asked("down"))
+
+    def putting_in(self, x: np.ndarray) -> np.ndarray:
+        """What to add to how fast they are put in at each ``x``."""
+        come = self.add(x, _Asked("rate"))
+        return come - self.add(x, _Asked("down", "rate"))
+
     @functools.cached_property
     def times(self) -> np.ndarray:
         """The moments."""
@@ -1202,6 +1213,15 @@ def _to_an_age(cdf: Callable, splits, age: float) -> Tuple[Callable, Any]:
     return ended, np.append(splits[splits <= age], later)
 
 
+def _suddenly(sf: Callable, splits) -> bool:
+    """Whether a time (``sf``, quantiles ``splits``) is never over before some
+    least time, just after which many are."""
+    least, _ = _time_range(sf, splits)
+    splits = np.asarray(splits, dtype=float)
+    soonest = np.min(splits[splits > 0.0], initial=np.inf)
+    return bool(soonest <= least * (1.0 + 1e-12))
+
+
 def moments(
     t: np.ndarray,
     life: Tuple[Callable, Any],
@@ -1246,7 +1266,7 @@ def moments(
 
     new = lasts(live if dead else cdf, splits)
     if age is None and first is None:
-        if not (new.least > 0.0 or _time_range(*repair)[0] > 0.0):
+        if not (new.least > 0.0 or _suddenly(*repair)):
             # (All starts at 0, just after which the early grids follow it.)
             return None
     repaired = Down.of(repair)

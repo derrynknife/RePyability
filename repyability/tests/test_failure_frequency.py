@@ -799,7 +799,8 @@ def test_dead_on_arrival_and_replaced_at_an_age_with_quick_repairs(takes):
         planned["duration"] = E([1 / takes])
     unit = one(E([lam], f0=dead), E([mu]), preventive=planned)
 
-    x = np.array([0.0, 0.001, 0.01, 0.5, 3.0, 40.0, 499.0])
+    x = [0.0, 0.001, 0.01, 0.5, 3.0, 40.0, 499.0, 499.3, 499.97, 500 - 1e-6]
+    x = np.array(x)
     right = lam * (1 - down(x)) + mu * dead * down(x)
     later = np.array([500.001, 500.5, 505.0, 560.0, 999.0])
     given = unit.failure_frequency(np.append(x, later))
@@ -839,3 +840,29 @@ def test_dead_on_arrival_and_replaced_at_an_age_with_quick_repairs(takes):
     back = replaced(later) if takes is None else followed[2] / takes
     right = lam * followed[0] + dead * (mu * followed[1] + back)
     np.testing.assert_allclose(given[len(x) :], right, rtol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "repair", [E([0.25]), surv.LogNormal.from_params([1.0, 0.8])]
+)
+@pytest.mark.parametrize(
+    "takes",
+    [E([0.5]), E([0.5], gamma=2.0), surv.Gamma.from_params([3.0, 1.5])],
+    ids=["2 h or so", "2 h at least", "in stages"],
+)
+@pytest.mark.parametrize("since", [None, 13.8], ids=["new", "down"])
+def test_at_a_constant_rate_while_up_about_a_replacement(takes, repair, since):
+    """Minutes, or hours, after a unit is replaced at its age, in a time that
+    varies, it is up again or not: it fails at its rate while it is."""
+    lam, age = 1 / 400, 100.0
+    unit = one(
+        E([lam]), repair, preventive={"interval": age, "duration": takes}
+    )
+    state = None
+    if since is not None:
+        state = {"a": NodeState(alive=False, down_for=since)}
+    after = np.array([-20.0, -0.01, 0.01, 0.1, 0.7, 2.0, 2.05, 3.0, 9.0, 40.0])
+    times = np.add.outer(age * np.array([1.0, 2.0, 5.0]), after).ravel()
+    often = unit.failure_frequency(times, state=state)
+    up = unit.point_availability(times, state=state)
+    np.testing.assert_allclose(often, lam * up, rtol=1e-4)

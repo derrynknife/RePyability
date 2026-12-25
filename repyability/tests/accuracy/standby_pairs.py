@@ -23,6 +23,12 @@ from repyability.tests.accuracy.transform import Shape
 HOW = "every state followed (chain.Chain), its rules from the guide"
 
 ON, SPARE, REPAIR, QUEUE = "on", "spare", "repair", "waits for the crew"
+#: In a repair that takes no time: over once what fails at the same instant
+#: has failed.
+MENDED = "repair", "over at once"
+#: What is left out of the ways an instant may go on, each time by a unit
+#: dead on arrival whose repair takes no time.
+LEAST = 1e-18
 #: A unit: what it does, and the stage its life or repair is at. A cold
 #: spare's life has not begun (its stage None).
 One = Tuple[str, Hashable]
@@ -65,8 +71,12 @@ class Standby:
     def rbd(self) -> RepairableRBD:
         repair, delay = self.repair, None
         if self.delay:
-            ((_, count, rate),) = repair.routes
-            work = replace(repair, routes=((1.0, count - self.delay, rate),))
+            # A share of the work may take no time, and be the delay alone.
+            *quick, (_, count, rate) = repair.routes
+            work = Stages(
+                ((1.0, count - self.delay, rate),),
+                at_once=sum(share for share, _, _ in quick),
+            )
             wait = replace(repair, routes=((1.0, self.delay, rate),))
             repair, delay = work, wait.model()
         return the_diagram(
@@ -83,7 +93,61 @@ class Standby:
         at the ``other``."""
         if other[0] == REPAIR and self.crews == 1:
             return [(1.0, (QUEUE, None))]
-        return [(p, (REPAIR, stage)) for p, stage in self.repair.begins()]
+        return self.repairs()
+
+    def repairs(self) -> List[Tuple[float, One]]:
+        """A repair starts."""
+        at_once = self.repair.at_once
+        begun: List[Tuple[float, One]] = [
+            ((1 - at_once) * p, (REPAIR, stage))
+            for p, stage in self.repair.begins()
+        ]
+        return begun + ([(at_once, MENDED)] if at_once else [])
+
+    def back(self, other: One) -> List[Outcome]:
+        """A unit's repair is over, beside the ``other``. The crew goes to
+        the one that waits for it."""
+        begun = self.repairs() if other[0] == QUEUE else [(1.0, other)]
+        return [
+            (p * q, *rest)
+            for p, then in begun
+            for q, *rest in (
+                self.waits(then) if then[0] == ON else self.works(None, then)
+            )
+        ]
+
+    def settled(self, outcomes: List[Outcome]) -> List[Outcome]:
+        """``outcomes`` with the repairs that take no time over: what they
+        come to at that instant."""
+        now = [(p, _alike(units), counts) for p, units, counts in outcomes]
+        if not self.repair.at_once:
+            return now
+        over: List[Outcome] = []
+        while now:
+            chances: Counter = Counter()
+            counted: Dict[Hashable, Counter] = {}
+            for p, units, counts in now:
+                if MENDED not in units:
+                    over.append((p, units, counts))
+                    continue
+                chances[units] += p  # type: ignore[assignment]
+                so_far = counted.setdefault(units, Counter())
+                for name, count in counts.items():
+                    so_far[name] += p * count  # type: ignore[assignment]
+            now = [
+                (
+                    p * q,
+                    _alike(after),
+                    {
+                        name: counted[units][name] / p + more.get(name, 0)
+                        for name in {*counted[units], *more}
+                    },
+                )
+                for units, p in chances.items()
+                if p > LEAST
+                for q, after, more in self.back(units[1 - units.index(MENDED)])
+            ]
+        return over
 
     def fails(self, other: One, counts={}) -> List[Outcome]:
         """The unit that works fails. The other takes over if it waits and
@@ -141,7 +205,10 @@ class Standby:
             if not self.ageing or other[0] != SPARE:
                 out.append((p, (one, other), counts))
                 continue
-            out += [(p * q, *rest) for q, *rest in self.waits(one)]
+            out += [
+                (p * q, units, dict(Counter(counts) + Counter(more)))
+                for q, units, more in self.waits(one)
+            ]
         return out
 
     def moves(self, state) -> List[Outcome]:
@@ -162,28 +229,18 @@ class Standby:
                     for p, mine in self.mended(other)
                 ]
             else:
-                # The crew goes to the one that waits for it.
-                begun = [(1.0, other)]
-                if other[0] == QUEUE:
-                    begun = [(p, (REPAIR, first)) for p, first in law.begins()]
-                for p, then in begun:
-                    ready = (
-                        self.waits(then)
-                        if then[0] == ON
-                        else self.works(None, then)
-                    )
-                    after += [(p * q, *rest) for q, *rest in ready]
+                after = self.back(other)
             out += [
-                (pace * law.rate(stage) * p, _alike(units), counts)
-                for p, units, counts in after
+                (pace * law.rate(stage) * p, units, counts)
+                for p, units, counts in self.settled(after)
             ]
         return [each for each in out if each[0] > 0]
 
     def chain(self) -> Chain:
         start: Counter = Counter()
         begun: Counter = Counter()
-        for p, units, counts in self.begins():
-            start[_alike(units)] += p  # type: ignore[assignment]
+        for p, units, counts in self.settled(self.begins()):
+            start[units] += p  # type: ignore[assignment]
             for name, count in counts.items():
                 begun[name] += p * count  # type: ignore[assignment]
         return Chain(
@@ -246,6 +303,13 @@ def for_ever(pair: Standby):
     )
 
 
+def no_time(rng) -> float:
+    """The share of the repairs that takes no time, if any. (Drawn apart, so
+    that a seed's pair is otherwise what it was without.)"""
+    apart = rng.spawn(1)[0]
+    return float(apart.uniform(0, 0.5)) if apart.random() < 0.4 else 0.0
+
+
 def a_pair(rng, most: int, **given) -> Tuple[Standby, float]:
     """A pair drawn from the range, its times of up to ``most`` stages, and
     its mean life."""
@@ -258,6 +322,8 @@ def a_pair(rng, most: int, **given) -> Tuple[Standby, float]:
     repair = a_time(
         rng, mean * 10 ** rng.uniform(-5, 0), int(rng.integers(2, 9))
     )
+    if len(repair.routes) == 1:
+        repair = replace(repair, at_once=no_time(rng))
     if rng.random() < 0.4:
         given["switches"] = float(rng.uniform(0.3, 1))
     return Standby(life, repair, **given), mean
@@ -313,10 +379,12 @@ def with_a_crew_s_delay(rng):
     pair, mean = a_pair(rng, 6, crews=crews, ageing=ageing)
     count = int(rng.integers(2, 9))
     rate = count / (mean * 10 ** float(rng.uniform(-4, 0)))
+    delay, quick = int(rng.integers(1, count)), no_time(rng)
+    routes = ((quick, delay, rate),) if quick else ()
     pair = replace(
         pair,
-        repair=Stages(((1.0, count, rate),)),
-        delay=int(rng.integers(1, count)),
+        repair=Stages((*routes, (1 - quick, count, rate))),
+        delay=delay,
     )
     if not pair.life.never:
         yield from for_ever(pair)
@@ -341,8 +409,13 @@ def guaranteed(rng, at_once: bool):
         # Beside the repairs, or beside the lives' guarantee.
         beside = typical if rng.random() < 0.5 else offset
         wait = beside * float(rng.uniform(0.1, 3))
-    repair = kind.from_params(params, **({"gamma": wait} if wait else {}))
-    return life, Shape(law, offset, dead), repair, Shape(its, wait), mean
+    shares = {"gamma": wait} if wait else {}
+    at_once = no_time(rng)
+    if at_once:
+        shares["f0"] = at_once
+    repair = kind.from_params(params, **shares)
+    repairs = Shape(its, wait, at_once)
+    return life, Shape(law, offset, dead), repair, repairs, mean
 
 
 def by_waves(rbd, lives: Shape, repairs: Shape, switches: float, t):

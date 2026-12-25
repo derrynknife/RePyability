@@ -765,6 +765,11 @@ class TestedLifeCurve:
             out[early] = rate
         return out.reshape(x.shape)
 
+    def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
+        """How fast its availability changes at each time ``x`` (see
+        ``_rates.derivative``): between the tests its units only fail."""
+        return -self.intensity(x)
+
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
         ``GridCurve.events``): its hidden failures (each unit put in
@@ -879,6 +884,11 @@ class TestedLifeSteady:
     def intensity(self, x: np.ndarray) -> np.ndarray:
         """The unit's failures per unit of time at each time ``x``."""
         return self.life.intensity(self._position(x)[1])
+
+    def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
+        """How fast its availability changes at each time ``x`` (see
+        ``_rates.derivative``): between the tests its units only fail."""
+        return -self.intensity(x)
 
     def _position(self, x: np.ndarray, strictly: bool = False):
         """For each time ``x``: the tests after 0 at or before it (strictly

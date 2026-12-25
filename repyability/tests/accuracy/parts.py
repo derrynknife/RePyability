@@ -40,6 +40,7 @@ from repyability import (
 )
 from repyability.tests.accuracy.chain import Chain, exponential
 from repyability.tests.accuracy.systems import (
+    OFF,
     Stages,
     System,
     Unit,
@@ -760,11 +761,14 @@ class Struck(Shared):
                     for name, (_, _, more) in zip(self.units, outcome)
                     for count, n in more.items()
                 }
+                # (A test takes a unit off line however short it is.)
+                gone = frozenset(name for name, n in counts if n == OFF)
                 found.append(
                     Change(
                         math.prod(c for c, _, _ in outcome),
                         tuple(s for _, s, _ in outcome),
                         counts,
+                        gone,
                     )
                 )
             return found

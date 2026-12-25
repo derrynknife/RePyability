@@ -443,6 +443,74 @@ def test_units_put_in_at_one_instant_come_one_at_a_time(needed, takes):
     assert events.system_failures == pytest.approx(failures, rel=1e-9)
 
 
+@pytest.mark.parametrize("least", [1.0, 2.0, 5.0, 7.0])
+def test_a_replacement_that_is_never_shorter_than(least):
+    """Until then a replacement goes on whatever more it takes: as one that
+    always takes longer. As many come to be replaced as reach the age."""
+    life = surv.Weibull.from_params([500.0, 1.5])
+
+    def plant(takes):
+        preventive = {"interval": 200.0, "duration": takes}
+        repair = surv.Exponential.from_params([0.1])
+        spec = {"reliability": life, "repairability": repair}
+        return alone({**spec, "preventive": preventive})
+
+    varies = plant(surv.Gamma.from_params([2.0, 2.0 / 32.0], gamma=least))
+    longer = plant(surv.ExactEventTime.from_params([10.0]))
+    t = 200.0 + least * np.array([0.01, 0.1, 0.5, 0.9])
+    np.testing.assert_allclose(
+        varies.point_unavailability(t), longer.point_unavailability(t), 1e-6
+    )
+
+    def each(rbd, end):
+        events = rbd.expected_events(end)
+        return [
+            events.node_preventive["c"],
+            events.node_failures["c"],
+            events.node_downtime["c"],
+        ]
+
+    reached = float(life.sf(200.0))
+    assert each(varies, t[0])[0] == pytest.approx(reached, 1e-6)
+    for end in t:
+        np.testing.assert_allclose(each(varies, end), each(longer, end), 1e-6)
+    # As good as the same, for as good as the same least time.
+    near = plant(
+        surv.Gamma.from_params([2.0, 2.0 / 32.0], gamma=least * (1 + 1e-6))
+    )
+    for end in (300.0, 650.0):
+        np.testing.assert_allclose(each(varies, end), each(near, end), 1e-5)
+
+
+@pytest.mark.parametrize("shape", [0.5, 1.0, 1.5, 3.0])
+def test_as_later_replacements_of_a_least_length_begin(shape):
+    """The second begins as long past its earliest as the first took more than
+    its least, and the third as the two did together: from the first seconds,
+    when next to none has begun."""
+    age, least = 100.0, 2.0
+    past = surv.Gamma.from_params([shape, 1.0], gamma=least)
+    plant = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Exponential.from_params([1e-15]),
+                "repairability": "instant",
+                "preventive": {"interval": age, "duration": past},
+            }
+        },
+    )
+    since = np.array([1e-4, 1e-3, 1e-2, 0.1, 0.5, 1.0, 1.9])
+    for before in (1, 2):
+        begins = before * (age + least) + age
+        t = begins + since
+        # (As far as each time is asked for, and one failed soon enough to be
+        # replaced later is among a unit's 1e-15 an hour.)
+        begun = stats.gamma(before * shape).cdf(t - begins)
+        np.testing.assert_allclose(
+            plant.point_unavailability(t), begun, 2e-5, 1e-14
+        )
+
+
 def test_a_unit_back_from_its_repair_at_five_hours_replaced_at_205():
     """In a repair of exactly 8 h, 3 h in; replaced at the age of 200 h for
     exactly 2 h: down where a first or a second failure is in its repair, or

@@ -285,8 +285,23 @@ def first_failures(rng):
 @drawn(HOW)
 def first_failures_of_other_lives(rng):
     """The first failure of one to three independent units, each of a life
-    and a repair of a shape of its own."""
+    and a repair of a shape of its own, a share of the repairs of a third
+    of them over at once."""
     diagram = of_other_lives(rng, most=3 if rng.random() < 0.2 else 2)
+    if rng.random() < 1 / 3:
+        parts = []
+        for part in diagram.parts:
+            life, repair = part.unit.life, part.unit.repair
+            # (``Alone`` has none both dead on arrival and mended at once,
+            # and surpyval's mixtures have no such share.)
+            if not life.at_once and len(repair.routes) == 1:
+                share = float(rng.uniform(0.01, 0.6))
+                unit = replace(
+                    part.unit, repair=replace(repair, at_once=share)
+                )
+                part = replace(part, unit=unit)
+            parts.append(part)
+        diagram = Diagram(parts, diagram.edges, diagram.votes, diagram.step)
     times = drawn_times(rng, FAR, diagram.step)
     yield from first_failure(diagram, times, area=False)
 

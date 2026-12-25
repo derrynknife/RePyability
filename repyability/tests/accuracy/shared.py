@@ -771,6 +771,53 @@ def common_causes_tested(rng):
     yield from compared(diagram, times, long_run=new, tells=not length)
 
 
+@drawn(HOW)
+def common_causes_and_work_that_may_take_no_time(rng):
+    """Two units found by tests, which a common cause can fail together, of
+    whose tests or repairs a share take no time at all: just after a test,
+    over windows and in the long run."""
+    names, edges, votes = a_shape(rng, 2, 2)
+    mean = a_mean(rng)
+    every = max(60, int(mean * 10 ** rng.uniform(-1, 0.3)))
+    found, full = 1.0, 1
+    if rng.random() < 0.3:
+        found, full = float(rng.uniform(0.3, 0.99)), int(rng.integers(2, 5))
+    model, shares = a_model(rng, names)
+    causes = [(share / mean, struck) for share, struck in shares]
+
+    stages = 1 if rng.random() < 0.6 else 2
+
+    def some_take(longest):
+        rate = stages / (every * 10 ** rng.uniform(-3, longest))
+        at_once = float(rng.uniform(0.01, 0.6))
+        return Stages(((1.0, stages, rate),), at_once=at_once)
+
+    # (The package asks for a test to be over by the next one, and so for a
+    # repair that does not end at a constant rate.)
+    repair = some_take(-0.5 if stages == 1 else -1.8)
+    time = some_take(-1.8)
+    kind = rng.choice(["repairs", "tests", "both"])
+    if kind == "tests":
+        repair = dataclasses.replace(repair, at_once=0.0)
+    elif kind == "repairs":
+        time = None
+    units, given = {}, {}
+    staggered = rng.random() < 0.5
+    for i, name in enumerate(names):
+        first = every * (i + 1) // len(names) if staggered else every
+        tested = (every, first, time, found, full)
+        units[name] = Unit(steady(causes[i][0]), repair, tested=tested)
+        given[name] = Unit(steady(1 / mean), repair, tested=tested)
+    group = Struck(units, tuple(causes[len(names) :]), given)
+    options = {"ccf_groups": [CCFGroup(names, model)]}
+    diagram = Diagram([group], edges, votes, options=options)
+    # (A time followed so closely over many tests takes minutes.)
+    last = min(on_dates(mean, every), every * (20 if stages == 1 else 5))
+    times = drawn_times(rng, last, 1)
+    tests = repairable.and_after_tests(rng, times, (every, every))
+    yield from compared(diagram, tests, tells=False)
+
+
 def with_a_node_of_states(rng, carries=False) -> Diagram:
     """A node given as two to five states and the rates between them
     (``MarkovComponent``), beside plain units; from the state it starts in

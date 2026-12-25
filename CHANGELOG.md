@@ -1944,6 +1944,10 @@ was timed from another day.
   at once go in, or repairs that often end at once begin, it is `nan`, with a
   warning that names the times and the components: for a Weibull life of
   500 hours and shape 0.7, replaced at 200 hours in no time, it was -0.005.
+  After an upgrade it was as wrong for some minutes about the end of each
+  replacement: -2.25 per hour for 0.0013 (units of 500 hours and shape 2.5,
+  replaced at 200 hours for 2 hours, and from 300 hours on others of 900 hours
+  and shape 1.5).
 - **The rate at which the availability changes, as the first repairs of a
   fixed length end**, was likewise that of neither side of it, there and up to
   a minute either side: -0.00060 an hour for 0.0000316
@@ -2556,6 +2560,71 @@ was timed from another day.
   200 h, a fifth of the tests in no time and the others in 4 h on average, the
   mean up time was 226.9 h where 185.7 h is right, and the mean down time
   17.4 h for 14.3 h.
+- **Groups of parts that can fail together (`ccf_groups`), of whose tests or
+  repairs a share takes no time**, had the same fault: those over at once were
+  taken to last a moment. Of two parts, either of which will do, a tenth of
+  whose failures are of both (lives of 1,500 h on average, tested every 200 h
+  in no time and repaired half of the time at once and otherwise in 4 h on
+  average), the chance that both are down was given as 0.0259 just after the
+  first test where 0.0065 is right, and as 0.0158 for 0.0040 an hour later;
+  with a third of the tests in no time and the others in 1 h on average, it was
+  0.194 for 0.109 an hour after it, and 0.0140 for 0.0126 in the long run.
+- **How long a system lasts before its first failure, from a unit that has only
+  just failed** (`first_failure_sf`, `mean_time_to_first_failure`, a
+  `NodeState` down for no time, a `start_probability`), of whose repairs a
+  share takes no time: that share was left out of the repair under way. Of two
+  units, either of which will do, with lives of 100 h on average and repaired
+  half of the time at once and otherwise in 8 h on average, one of them just
+  down, the chance of no failure by 20 h was given as 0.958 where 0.926 is
+  right, and the mean time to the first as 1,400 h for 1,350 h.
+- **Standby pairs whose repairs may take no time, or next to none.** A cold
+  pair with a repair crew for each unit (lives of 887 h on average, repaired
+  half of the time at once and otherwise in 1,083 h on average) was given as
+  down 12.5% of the time where 8.5% is right, and as failing 4.6 times in
+  10,000 h for 3.1. Where units may be dead on arrival too it was far worse:
+  with a fifth of them dead, and half of the repairs over within a second and
+  the others 100 h on average, down 0.014% of the time for 0.41%; and with one
+  crew the pair's failures were as good as left out, 5.5e-6 an hour for
+  2.83e-4.
+- **How often a cold standby pair with one crew fails in the long run, of units
+  that may be dead on arrival and are otherwise guaranteed for a time**
+  (`system_failure_frequency`): 1.5e-7 an hour for 4.6e-4, of units 30% dead on
+  arrival and otherwise guaranteed for 200 h of lives of 910 h on average,
+  repaired in 50 h. How often it is down was right.
+- **A tested unit replaced at its upgrade was counted as a failure by the
+  simulation**, where its repairs take no time: tested every 100 h and upgraded
+  at 250, it failed 1.327 times a run of 350 h where 0.328 is right
+  (`availability(...).system_failures`, and what is made of it).
+  Where its repairs take time the replacement was counted twice, and the
+  seeded results of such a unit move a little.
+- **The spares of a tested unit that is upgraded at a time** (`spares_demand`,
+  `spares_stock`, `spares_front`, `spares_allocation`) were counted as if it
+  never was: a stock of 7 was given for a fleet of ten whose new kind of unit
+  needs 6. They are refused now, as an untested unit's are, and the refusal
+  says to count them by simulation (`method="simulate"`), which follows the
+  upgrade.
+- **Work that never takes less than a set time** (a surpyval model with an
+  offset: two hours at the least, say). `availability_rate` at the very instant
+  that such a replacement can first be over was the rate just before it:
+  0.0013 an hour for 0.414, of a unit replaced at the age of 100 h in 2 h and,
+  on average, 2 h more. And in the first minutes after the second such
+  replacement can begin, the chance of being in it was too high: 8.7e-5 for
+  5.0e-5 after 36 seconds, where what it takes past its 2 h is a gamma time of
+  shape 2.
+- **How fast the availability changes as a guaranteed life ends**
+  (`availability_rate`), of units that may be dead on arrival, was half of what
+  it is just after: -0.0015 an hour at 50 h where -0.0030 is right (a tenth
+  dead on arrival, the others guaranteed for 50 h and then failing at 1 in
+  300 h).
+- **A unit that an upgrade leaves in service until it comes to its age**, in the
+  minutes about its next planned replacement and the hours after it. Of units
+  of 1,500 h and shape 2.4, one in fifty dead on arrival, replaced every 399 h
+  and upgraded at 499 h to a kind that lasts 20 times as long, the chance of
+  being down was given as 0.0058 six minutes before the replacement at 798 h
+  where 0.00088 is right, as 0.0133 six minutes after it for 0.0184, and up to
+  0.3% too high in the next ten hours. Every unit is now followed from when it
+  is put in, with the life of its own kind, and nothing is taken from anything
+  else.
 
 ## [0.22] - 2026-12-23
 

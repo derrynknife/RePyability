@@ -30,7 +30,7 @@ class Days:
         months = at.astype("datetime64[M]")
         #: The day of its month, and how many that has.
         self.day = (at - months).astype(int) + 1
-        after = (months + 1).astype("datetime64[D]")
+        after = (months + np.timedelta64(1, "M")).astype("datetime64[D]")
         self.long = (after - months.astype("datetime64[D]")).astype(int)
         #: Its month, of its year and counted on from any one.
         self.count = months.astype(int)

@@ -1082,3 +1082,57 @@ def test_tests_that_can_last_as_long_as_their_interval_are_refused():
     routes = single(inspected(W([100.0, 2.0]), 20.0)).analysis_routes()
     assert routes["spares_demand"].route == r.NUMERICAL
     assert routes["spares_stock"].route == r.NUMERICAL
+
+
+def found_by(old, new, at, interval, tests):
+    """The chances of 0, 1, 2, ... units found failed at so many ``tests``,
+    each put right at once, the units put in from ``at`` on of the life
+    ``new``: each of the units by when it is put in."""
+    # Of each unit in service: how many have been found before it.
+    since = {0: np.eye(1, tests + 1)[0]}
+    for test in range(1, tests + 1):
+        found = np.zeros(tests + 1)
+        for start, chances in since.items():
+            life = new if start * interval >= at else old
+            ages = interval * (np.array([test - 1, test]) - start)
+            still, lasts = life.sf(ages)
+            # (Of those that work at the test before.)
+            found[1:] += chances[:-1] * (1.0 - lasts / still)
+            since[start] = chances * (lasts / still)
+        since[test] = found
+    return sum(since.values())
+
+
+def test_a_tested_unit_that_is_upgraded_is_counted_by_simulation():
+    # (Its replacements were once counted as if it never was.)
+    old, new = W([500.0, 1.5]), W([900.0, 2.0])
+    spec = inspected(old, 100.0)
+    spec["upgrade"] = {
+        "at": 250.0,
+        "reliability": new,
+        "replace_in_service": False,
+    }
+    rbd = single(spec)
+    routes = rbd.analysis_routes()
+    for name, ask in (
+        ("spares_demand", lambda: rbd.spares_demand(450.0)),
+        ("spares_stock", lambda: rbd.spares_stock(150.0, fill_rate=0.99)),
+    ):
+        with pytest.raises(NotImplementedError, match="is upgraded") as error:
+            ask()
+        assert f"{name}(method='simulate'" in str(error.value)
+        assert (routes[name].route, routes[name].reason) == (
+            r.REFUSED,
+            str(error.value),
+        )
+    runs = 40_000
+    got, want = padded(
+        rbd.spares_demand(450.0, method="simulate", mc_samples=runs, seed=5)[
+            "c"
+        ].probabilities,
+        found_by(old, new, 250.0, 100.0, tests=4),
+    )
+    # (Counted as if it never was upgraded, 0.0717 for the 0.0625 of two.)
+    np.testing.assert_allclose(want[:3], [0.48893, 0.44661, 0.06253], 1e-4)
+    allowed = 4.0 * np.sqrt(want * (1.0 - want) / runs) + 1e-9
+    assert np.all(np.abs(got - want) <= allowed)

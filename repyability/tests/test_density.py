@@ -351,6 +351,7 @@ def test_which_densities_are_exact():
     exact = {
         "a unit": unit,
         "a fixed life": fixed,
+        "wear": wear,
         "a diagram": whole,
         "a group": StandbyModel([unit, unit], dormancy_factor=1.0),
     }
@@ -360,7 +361,6 @@ def test_which_densities_are_exact():
             assert route["df"].route == route["hf"].route == "exact", name
     differenced = {
         "copies": copies,
-        "wear": wear,
         "a diagram": inner,
         "one at 30": StandbyModel([unit, fixed], dormancy_factor=1.0),
     }

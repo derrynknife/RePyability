@@ -3023,13 +3023,22 @@ def _replaced_at(
     return dues[above[0]] if above.size else math.inf
 
 
-def _no_change_tally(event: Event) -> int:
+def _task_tally(rbd, node) -> int:
+    """What a planned task of ``node`` counts as (``_events.TALLY_*``): on
+    condition, the inspection that found it due too."""
+    schedule = rbd._preventive.get(node)
+    if schedule is not None and schedule.policy == "condition":
+        return TALLY_PREVENTIVE | TALLY_TEST
+    return TALLY_PREVENTIVE
+
+
+def _no_change_tally(rbd, event: Event) -> int:
     """What an event that leaves its component's state as it is counts
     as (``_events.TALLY_*``): a task in zero time of a working unit, or a
     test that finds it working, misses its failure or finds it (and its
     repair starts, a corrective action)."""
     if event.preventive:
-        return TALLY_PREVENTIVE
+        return _task_tally(rbd, event.component)
     if not event.status and not event.missed:
         return TALLY_TEST | TALLY_CORRECTIVE
     return TALLY_TEST
@@ -3064,13 +3073,13 @@ def _end_ages(rbd, index, status, new_at, sources, t_end: float) -> list:
     return out
 
 
-def _change_tally(event: Event, apart: bool) -> int:
+def _change_tally(rbd, event: Event, apart: bool) -> int:
     """What a change down counts as (``_events.TALLY_*``): a task's
     outage, a test off line, or a failure, a corrective action at once
     unless that is counted ``apart`` (a hidden failure's, at the test that
     finds it; a standby group's, at each unit's failure)."""
     if event.preventive:
-        return TALLY_PREVENTIVE
+        return _task_tally(rbd, event.component)
     if event.inspection:
         return TALLY_TEST
     return TALLY_FAILURE if apart else TALLY_FAILURE | TALLY_CORRECTIVE
@@ -3120,6 +3129,9 @@ def _inspected_follow_up(
     if not event.inspection:
         if event.status:
             # Repaired, or replaced at the upgrade: as new, from t.
+            if event.preventive:
+                # (No repair of the old unit's was drawn, nor is one.)
+                source.reset()
             return _inspected_renewal(rbd, node, t, source, inspection)
         # Failed, unseen: found by the first inspection at or after t (of
         # a unit put into service at t and dead on arrival, after t),
@@ -4004,7 +4016,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             # test that finds a hidden failure, whose repair starts now.
             if history:
                 counted_of[index[node]].append(
-                    (event.time, _no_change_tally(event))
+                    (event.time, _no_change_tally(rbd, event))
                 )
             if event.preventive:
                 if history:
@@ -4086,7 +4098,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 push(heap, entry(failure))
         if history and not event.status:
             counted_of[c].append(
-                (t, _change_tally(event, grouped or node in inspected))
+                (t, _change_tally(rbd, event, grouped or node in inspected))
             )
             if event.inspection and node in inspected:
                 off_at[c] = t  # a working unit off line for its test
