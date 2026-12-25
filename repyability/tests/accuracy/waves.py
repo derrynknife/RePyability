@@ -75,7 +75,9 @@ class _Pair:
     At the end of its life it is down for a repair and works again (to ``S``)
     if the switch fails; the other takes over (to ``A``) if it is ready and
     the switch works; and if the other is still in repair the pair is down
-    until that ends, and it works (to ``A``)."""
+    until that ends, and it works (to ``A``). A repair of no time is over once
+    what fails at the same instant has failed: before any life that begins
+    with it, but one dead on arrival."""
 
     def __init__(self, life: Shape, repair: Shape, wait: float, inversion):
         g, r = life.offset, repair.offset
@@ -105,37 +107,39 @@ class _Pair:
         def over(values):
             return inversion.transform(x, w * values)
 
+        none, some = repair.at_once, 1 - repair.at_once  # take (no) time
+
         def ended(t):
-            return repair.law.cdf(t - r)
+            return some * repair.law.cdf(t - r)  # but those of no time
 
         def lasting(t):
-            return repair.law.sf(t - r)
+            return some * repair.law.sf(t - r)
 
         lived, density = life.law.cdf, life.law.pdf(x)
         if fixed:
             y, chance = np.zeros(1), np.ones(1)
         else:
             y, chance = Shape(repair.law).points(0.0, inversion)
-        y = y + r - wait
+        y, chance = y + r - wait, some * chance
         mended = inversion.transform(y, chance)
         if wait:
-            repairing = {(0, 0): one / s, self.back: -mended / s}
+            repairing = {(0, 0): some * one / s, self.back: -mended / s}
         else:
             repairing = {(0, 0): inversion.rest(y, chance) / s}
         ends = {self.live: alive * over(density)}
         if wait > g:
             late = life.law.pdf(wait - g + x)
-            ready = {self.back: alive * over(late * ended(wait + x))}
-            failing = _sum(ends, _share(-1, ready))
+            slow = {self.back: alive * over(late * ended(wait + x))}
+            failing = _sum(_share(some, ends), _share(-1, slow))
             taken = chance * lived(wait - g + y)
             down = {
-                self.live: alive * over(lived(x)),
+                self.live: alive * some * over(lived(x)),
                 self.back: -alive
                 * over(lived(wait - g + x) * ended(wait + x)),
             }
             back = {self.back: alive * inversion.transform(y, taken)}
         else:
-            ready = {self.live: alive * over(density * ended(g + x))}
+            slow = {self.live: alive * over(density * ended(g + x))}
             failing = {self.live: alive * over(density * lasting(g + x))}
             down = {self.live: alive * over(lived(x) * lasting(g + x))}
             z = y + wait - g
@@ -143,7 +147,9 @@ class _Pair:
             back = {
                 self.live: alive * inversion.transform(np.maximum(z, 0), taken)
             }
-        self.repair, self.repairing = {self.back: mended}, repairing
+        ready = _sum(_share(none, ends), slow)
+        self.repair = _sum({(0, 0): none * one}, {self.back: mended})
+        self.repairing = repairing
         # Units dead on arrival fail at once, as the other's repair starts.
         begun = {(0, 0): dead * one}
         self.ends, self.ready = _sum(begun, ends), ready
@@ -246,6 +252,7 @@ def both_down(life: Shape, repair: Shape, since: float) -> float:
     near = np.r_[np.geomspace(1e-60, 1e-12, 48), np.geomspace(1e-11, 0.5, 28)]
     x, w = _steps(np.r_[0.0, near])
     law, out = life.law, 0.0
+    some = 1 - repair.at_once  # of either's repairs take time
     kink = min(repair.offset, since)
     for start, end in ((0.0, kink), (kink, since)):
         wide = end - start
@@ -261,5 +268,6 @@ def both_down(life: Shape, repair: Shape, since: float) -> float:
             last = life.offset + since - repair.offset
             still = repair.law.sf(last - one) + repair.law.sf(last - other)
             here = repair.law.sf(repairing - repair.offset)
-            out += wide * weight * here * float((chance * still).sum())
+            each = weight * here * float((chance * still).sum())
+            out += wide * some**2 * each
     return out
