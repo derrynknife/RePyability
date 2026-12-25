@@ -99,7 +99,26 @@ class _Time(NamedTuple):
     @property
     def starts(self) -> float:
         """How fast it is over, a step, just after 0."""
-        return _starts(self.by_one, self.power)
+        at_a_rate = abs(self.power - 1.0) <= _AT_A_RATE
+        return _starts(self.by_one, 1.0 if at_a_rate else self.power)
+
+    def then(self, later: "_Time") -> "_Time":
+        """The two, one after the other, as they begin to end: as the least
+        power does of the ways that they may."""
+        from scipy.special import gammaln
+
+        a, b = self.power, later.power
+        both = gammaln(1.0 + a) + gammaln(1.0 + b) - gammaln(1.0 + a + b)
+        with np.errstate(over="ignore", invalid="ignore"):
+            ways = [
+                (a, self.by_one * later.at_once),
+                (b, self.at_once * later.by_one),
+                (a + b, self.by_one * later.by_one * np.exp(both)),
+            ]
+        some = [(power, size) for power, size in ways if size > 0.0]
+        least = min([power for power, _ in some], default=1.0)
+        soonest = sum(float(size) for power, size in some if power == least)
+        return _Time(self.at_once * later.at_once, soonest, least)
 
     @property
     def transform(self) -> list:

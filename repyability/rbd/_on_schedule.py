@@ -703,7 +703,10 @@ class OnSchedule(NamedTuple):
     after it for one that is not dead on arrival (``waiting``); and their
     events (``counted``, as close as ``summed`` has them ``within``), worked
     out when they are first asked for. And what they are worked out from: the
-    ``unit`` put in and the ``first``, up at 0 (if one is)."""
+    ``unit`` put in and the ``first``, up at 0 (if one is); and when the units
+    after the one failure there has been are put in (``returns``, as
+    ``summed`` takes them), but for those after the last maintenance that is
+    followed."""
 
     repairs: Following
     under_way: Following
@@ -711,6 +714,7 @@ class OnSchedule(NamedTuple):
     counted: Callable[..., Counted]
     unit: Own
     first: Optional[Own]
+    returns: list
 
 
 def resolved(chain: Any, step: float) -> int:
@@ -1034,10 +1038,12 @@ def on_schedule(
         for n, spans in enumerate(each)
     ]
     one = None
+    returns = [from_start(span, span.chance, unit.back) for span in after]
     if first is not None and chain.first_due > 0.0:
         due = min(chain.first_due, end)
         one = own(*first, due, repair, step, end)
         repairs.append(from_0(one.repairing))
+        returns.append(from_0(one.back))
         for n, spans in enumerate(each):
             due = (n + 1) * chain.age
             then = (span and span._replace(due=due) for span in spans)
@@ -1059,6 +1065,9 @@ def on_schedule(
             over = start[0], start[1], dead.until, -start[3], table
             dead_ones.append(over)
         dead_ones.append(start)
+    returns += [
+        start for k, start in enumerate(put_in) if k % (follow + 1) < last
+    ]
     under_way, waiting = summed(maintained, end), summed(dead_ones, end)
 
     @functools.cache
@@ -1080,4 +1089,5 @@ def on_schedule(
         counted,
         unit,
         one,
+        returns,
     )
