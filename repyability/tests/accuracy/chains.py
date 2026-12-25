@@ -1048,8 +1048,8 @@ def a_memory_and_its_interfaces():
 def first_failure_of_lives_with_stages_unsaid(rng):
     """Those systems, their parts' lives and repairs of one to three stages
     each given as a mixture of two that are the same, which says nothing of
-    the stages: how long until the system first fails, from new or with a
-    part down."""
+    the stages, and a share of the repairs of a third of them over at once:
+    how long until the system first fails, from new or with a part down."""
     states = math.inf
     while states > 400:  # Few enough for the chain of them all.
         plant = tied.draw(rng)
@@ -1057,7 +1057,16 @@ def first_failure_of_lives_with_stages_unsaid(rng):
             plant = tied.loaded(plant, rng)
         plant = tied.generalised(plant, rng)
         parts = {
-            name: replace(part, dead=0.0) for name, part in plant.parts.items()
+            name: replace(
+                part,
+                dead=0.0,
+                at_once=(
+                    float(rng.uniform(0.01, 0.6))
+                    if part.mends < math.inf and rng.random() < 1 / 3
+                    else 0.0
+                ),
+            )
+            for name, part in plant.parts.items()
         }
         plant = replace(plant, parts=parts)
         states = math.prod(p.stages + p.mending for p in parts.values())
@@ -1072,7 +1081,7 @@ def first_failure_of_lives_with_stages_unsaid(rng):
     for name, part in parts.items():
         if not part.sound:
             specs[name]["reliability"] = unsaid(part.fails, part.stages)
-        if part.mends < math.inf:
+        if part.mends < math.inf and not part.at_once:
             specs[name]["repairability"] = unsaid(part.mends, part.mending)
     rbd = plant.rbd(specs)
     slow = [n for n in plant.names if parts[n].mends < math.inf]
@@ -1240,13 +1249,19 @@ class BesideOneAtRandom:
 )
 def first_failure_beside_one_at_random(rng):
     """Two units, either of which is enough, one of any life and any repair
-    and one that fails and is mended at random, from new, or with the first
-    of an age or in a repair: how long until both are down."""
+    (a share of which may take no time) and one that fails and is mended at
+    random, from new, or with the first of an age or in a repair: how long
+    until both are down."""
     share = "mean repair or task, as a share of the mean life"
     life = replace(unrepaired.a_life(rng), at_once=0.0)
     repair = a_repair(rng, life.mean * within(rng, share))
     fails = 1.0 / (life.mean * 10.0 ** rng.uniform(-1.0, 1.0))
     pair = BesideOneAtRandom(life, repair, fails, fails / within(rng, share))
+    # (surpyval's mixtures have no such share.)
+    one = isinstance(repair, unrepaired.Life) and repair.kind != "mixture"
+    if one and rng.random() < 0.6:
+        repair = replace(repair, at_once=float(rng.uniform(0.01, 0.6)))
+        pair = replace(pair, repair=repair)
     if rng.random() < 0.3:
         pair = replace(pair, begun=life.mean * rng.uniform(0.0, 1.5))
     elif rng.random() < 0.3:
@@ -1260,7 +1275,9 @@ def first_failure_beside_one_at_random(rng):
         # of a fixed repair, where fewer of them give another answer.)
         (t,) = unrepaired.drawn_times(rng, longest, 1, 1e-3, 100.0)
         right = pair.chances(t)
+        # (Nor where far more have failed at three times as long.)
         off = np.abs(pair.chances(t, 48) - right)
+        off = off + 2e-8 * np.abs(pair.chances(3.0 * t))
         # They do not tell less than some 1e-12.
         size = np.maximum(right, 1e-8)
 

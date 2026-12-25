@@ -16,7 +16,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
-from repyability.rbd import _compiled, _event_loop
+from repyability.rbd import _compiled, _event_loop, _events
 from repyability.tests import catalogue
 
 E = surv.Exponential.from_params
@@ -155,3 +155,75 @@ def test_the_compiled_engine_leaves_an_upgrade_to_python():
     assert _compiled.unsupported(rbd, plan, None, numba=True) == "an upgrade"
     route = rbd.analysis_routes()["availability"]
     assert route.engine == "python"
+
+
+def failures_of_a_tested_unit(old, new, every, at, until):
+    """The failures expected by ``until`` of a unit tested every so often, a
+    test in no time putting a new one in for one it finds failed, and
+    replaced by one of a ``new`` life ``at`` a time between two tests."""
+    total, ages = 0.0, {0.0: 1.0}
+    dates = [k * every for k in range(1, math.ceil(until / every))]
+    now, life = 0.0, old
+    for date in sorted([*dates, at, until]):
+        step, after, failed = date - now, {}, 0.0
+        for age, chance in ages.items():
+            left = float(life.sf(age + step) / life.sf(age))
+            after[age + step] = chance * left
+            failed += chance * (1.0 - left)
+        total, now = total + failed, date
+        after[0.0] = failed
+        ages = after
+        if date == at:
+            ages, life = {0.0: 1.0}, new
+    return total
+
+
+TESTED = dict(inspection={"interval": 100.0})
+OLD, NEW = W([500, 1.5]), W([900, 2.0])
+
+
+@pytest.mark.parametrize("at", [230.0, 250.0])
+def test_replacing_a_tested_unit_at_its_upgrade_is_no_failure(at):
+    # Repaired in no time: 0.3276 failures by 350 h with the upgrade at 250.
+    rbd = one(OLD, "instant", upgrade={"at": at, "reliability": NEW}, **TESTED)
+    runs, until = 20_000, 350.0
+    right = failures_of_a_tested_unit(OLD, NEW, 100.0, at, until)
+    assert rbd.expected_events(until).system_failures == pytest.approx(right)
+    found = rbd.simulate_timelines(until, mc_samples=runs, seed=1).system
+    error = found.failures.std(ddof=1) / math.sqrt(runs)
+    assert abs(found.failures.mean() - right) <= Z * error
+    run = rbd.availability(until, mc_samples=runs, seed=1, **plain())
+    assert run.system_failures == found.failures.sum()
+
+
+@pytest.mark.parametrize("duration", [None, 2.0])
+@pytest.mark.parametrize(
+    "repair", ["instant", E([0.5]), E([0.1], f0=0.5), W([5.0, 3.0])]
+)
+def test_a_tested_unit_is_replaced_once_at_its_upgrade(repair, duration):
+    tests = {"interval": 100.0}
+    if duration is not None:
+        tests["duration"] = surv.ExactEventTime.from_params([duration])
+    rbd = one(
+        OLD,
+        repair,
+        inspection=tests,
+        upgrade={"at": 250.0, "reliability": NEW},
+    )
+    runs, until = 4_000, 350.0
+    tally = _event_loop._run(
+        rbd, until, set(), set(), "p", runs, False, 2, histories=True
+    )
+    counted = tally.histories.counted()[0]
+    expected = rbd.expected_events(until)
+    for kind, right in (
+        (_events.TALLY_PREVENTIVE, expected.node_preventive["a"]),
+        (_events.TALLY_FAILURE, expected.node_failures["a"]),
+    ):
+        each = np.bincount(
+            counted.history[(counted.kinds & kind) != 0], minlength=runs
+        )
+        if kind == _events.TALLY_PREVENTIVE:
+            assert each.max() == 1
+        error = each.std(ddof=1) / math.sqrt(runs)
+        assert abs(each.mean() - right) <= Z * error + 1e-12

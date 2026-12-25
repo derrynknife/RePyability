@@ -175,17 +175,24 @@ def compared(rng, rbd, t, down, counts, state=None):
     fails = counts["failures"][-1]
     runs = min(RUNS, max(100, math.ceil(1000 / fails))) if fails else RUNS
     if often(runs * fails):
-        run = rbd.availability(
-            t[-1],
-            mc_samples=runs,
-            seed=int(rng.integers(2**31)),
-            control_variate=False,
-            state=state,
-        )
+        given = {
+            "mc_samples": runs,
+            "seed": int(rng.integers(2**31)),
+            "state": state,
+        }
+        run = rbd.availability(t[-1], control_variate=False, **given)
         yield estimated(
             SAID + "availability mean_availability",
             run.mean_availability_interval(),
             1 - counts["downtime"][-1] / t[-1],
+        )
+        # Each simulation's failures say how far their mean may be off.
+        seen = rbd.simulate_timelines(t[-1], **given).system.failures
+        yield Answer(
+            SAID + "availability system_failures",
+            run.system_failures / runs,
+            fails,
+            standard_error=seen.std(ddof=1) / math.sqrt(runs),
         )
 
 
