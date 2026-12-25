@@ -150,13 +150,31 @@ def test_an_exponential_s_life_left_keeps_its_ratio(age, u):
 )
 @pytest.mark.parametrize("age", [0.0, 100.0, 300.0])
 def test_any_other_life_left_keeps_its_ratio(model, base, ratio, age):
-    # By surpyval's conditional_gaps, which leaves out a ratio itself
+    # By surpyval's conditional_gaps, which takes the ratio from 0.34 on
     # (SurPyval #1904): the gap of the base model at u ** (1 / ratio).
     for u in (0.1, 0.5, 0.9):
         left = _aged_life(model, age, u)
         assert after(base, ratio, age, left) == pytest.approx(u, rel=1e-8)
         if age == 0.0:
             assert left == pytest.approx(float(model.isf(u)), rel=1e-8)
+
+
+def test_a_life_left_at_a_ratio_whose_power_is_next_to_nothing():
+    # The survival of a Gamma of shape 2, ((1 + x) exp(-x)) ** 0.01 with x a
+    # hundredth of the time, falls to u where x is -100 log(u) + log(1 + x):
+    # there u ** 100 rounds to 0 (SurPyval #1910).
+    model, u = surv.Gamma.from_params([2.0, 0.01], hr=0.01), 5e-4
+    x = 0.0
+    for _ in range(50):
+        x = math.log1p(x) - 100.0 * math.log(u)
+    assert _aged_life(model, 0.0, u) == pytest.approx(100.0 * x, rel=1e-12)
+    assert float(model.isf(u)) == pytest.approx(100.0 * x, rel=1e-12)
+    # At an age, (1 + x) exp(-x) has fallen from what it was there.
+    x = age = 3.0
+    for _ in range(50):
+        x = math.log1p(x) - 100.0 * math.log(u) + age - math.log1p(age)
+    left = 100.0 * (x - age)
+    assert _aged_life(model, 300.0, u) == pytest.approx(left, rel=1e-12)
 
 
 def test_a_lognormal_with_a_ratio_minimally_repaired_fails_at_its_hazard():

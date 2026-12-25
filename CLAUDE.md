@@ -8,8 +8,8 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.33, the release it is built
-and tested against: an offset fit's draws are its case bootstrap's).
+minimum surpyval is in `pyproject.toml` (0.35, the release it is built
+and tested against).
 
 ## Architecture & scope
 
@@ -207,6 +207,14 @@ and tested against: an offset fit's draws are its case bootstrap's).
   the values over time take it as the curve of its one-node diagram with
   no duty, at `D(t)` (`_duty.time_change_blocker`,
   `_point_availability.TimeChangedCurve`); `on_clock` leaves it out.
+- **A life along a covariate path** (`PathLife`) hands surpyval each unit's
+  path with its points, or the breakpoints it was given, moved to the
+  unit's ages (`on_ages`), and its lives are where `Hf_tvc` along it
+  reaches `-log(1 - u)` to `PATH_RTOL` (1e-10), found by RePyability's own
+  search (`lives_left`: many ages in one call, which surpyval's `qf_tvc`
+  does not do for additive hazards). A jump or a kink with no breakpoint
+  (`from_callable`) only surpyval can find: it is about 1e-10 out at the
+  one and up to a few 1e-9 at the other (SurPyval #1918).
 - **What falls at an operating time falls at the first moment the meter
   reads it**: a task, a test, a planned replacement or a fixed life due at
   40 h of running falls as the week's run stops, on Friday, not as the next
@@ -1638,8 +1646,13 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.33 is the minimum (0.21 was built against 0.31): an offset
-fit's draws are its case bootstrap's. 0.32 gave a joint model's
+surpyval 0.35 is the minimum (0.33 was 0.22's): a joint model's
+prediction is right where the marker acts strongly on the life (#2234),
+the density of a gamma process's life and of a destructive test's keeps
+its digits to the end (#2276), and so do the quantiles of a small hazard
+ratio (#1910). 0.34 gave `conditional_gaps` a model's hazard ratio
+(#1904), and 0.33 an offset fit's case bootstrap, whose refits are its
+draws. What stood in for these is gone. 0.32 gave a joint model's
 prediction `with_params`, which "fit" on a `JointNode` takes, and 0.28
 a life at a usage rate (`at_usage`): the conditionals for a surpyval
 without them are gone. Earlier releases gave what workarounds stood in
@@ -1674,36 +1687,6 @@ from 0.29).
 
 What remains:
 
-- **A path's jumps and kinks, passed on** (SurPyval #1918).
-  `PathLife.on_ages` gives surpyval each unit's path with its points, or the
-  breakpoints it was given, moved to the unit's ages, and its lives are where
-  `Hf_tvc` along it reaches `-log(1 - u)` to `PATH_RTOL` (1e-10), found by
-  RePyability's own search (`lives_left`: many ages in one call, which
-  `qf_tvc` does not do for additive hazards). So neither the accuracy of
-  `qf_tvc` at the far tail nor a kink matters. What is left is a function
-  of time with a jump or a kink and no breakpoints (`from_callable`), which
-  only surpyval can find: 0.33 is some 3e-6 of the cumulative hazard out
-  there with no warning, 0.34 about 1e-10 at a jump and a few 1e-9 at a
-  kink. Nothing here waits on it.
-- **A warning where a joint model's prediction is too rough** (SurPyval
-  #2234). `JointModel.predict` sums over at most 15 values of each path
-  parameter that varies between units, which is several percent out where
-  the marker acts strongly on the hazard, and says nothing. A `JointNode`
-  warns from the age at which it is more than 0.1% off, or may be
-  (`joint_node.rough_from`, by the limits measured there:
-  `SPREAD_LIMITS`, `RISE_LIMIT`). Drop it once the minimum surpyval's
-  prediction settles, or warns, on its own. (0.33, 0.34 and its `dev` of 23
-  Dec 2026 give the same numbers.)
-- **The density of a degradation process late in life** (SurPyval #2276).
-  surpyval takes the density of a gamma process's life, and of a destructive
-  test's, by a difference of the probability of failing alone, which has no
-  digits left once nearly every unit has failed: from a survival of about
-  1e-12 its density and hazard are 0 (0.0223 an hour is right at 3,000 h for
-  `GammaProcessModel(0.02, 2.0, 10.0)`). `_measures.density` takes those by
-  differences of its own, of whichever of the two is small
-  (`_degradation.density_by_differences`). Drop that function once the
-  minimum surpyval's density keeps its digits. (0.33, 0.34 and its `dev` of
-  23 Dec 2026 give the same numbers.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
@@ -1722,29 +1705,8 @@ What remains:
   distribution's alone: a mixture, the non-parametric fits,
   `ExactEventTime` and `FixedEventProbability` refuse it, and a
   Bayesian fit and a regression have none. Checked against surpyval
-  0.33 on 19 Dec 2026.)
+  0.35 on 25 Dec 2026.)
 
-- **A hazard ratio in a life left at an age** (SurPyval #1904).
-  surpyval's `conditional_gaps` leaves out a model's hazard ratio (`hr`)
-  for a plain model (0.33: 832.55 for
-  `Weibull.from_params([1000, 2], hr=4)` at age 0 and `u = 0.5`, where
-  its `isf(0.5)` is 416.28). `_event_loop._aged_life`, its one caller,
-  takes the base model's gap (`with_params(params, hr=1.0)`) at `u **
-  (1 / hr)`, the model's survival being the base's to the power `hr`.
-  That power has a rounding of its own, on these routes alone (those
-  with no closed form): a small `hr` underflows it (Gamma(2, 0.01) at
-  `hr=0.01`, `u = 5e-4`: `u ** 100` is 0 and the life inf, where it is
-  76,673; surpyval's own `isf` and `qf` of that model give inf too,
-  SurPyval #1910, and both go once the minimum surpyval has its fix),
-  and near `u = 1` it loses digits (a LogNormal(5, 1) at `hr=4`, age 0,
-  `u = 1 - 1e-12`: 1.5e-5 relative, against 2e-16 at `hr=1` and from
-  the model's own `isf`). Drop the two lines once the minimum surpyval's
-  `conditional_gaps` takes the ratio (`test_hazard_ratio.py` checks the
-  gaps either way): 0.34 has the fix (SurPyval #1905, 416.28 there), so
-  they go once the minimum surpyval is 0.34. #1910 is not fixed in 0.34.
-  The closed forms (an Exponential, a Weibull) fold the ratio in
-  themselves (`_model_utils.life_parameters`), as no surpyval function
-  gives a life's parameters with it.
 - **A joint frailty model's own integration in `RepairOrReplace`**
   (`maintenance/_repair_or_replace.py`). surpyval 0.27's
   `JointFrailtyModel.mcf` fell towards 0 far past the write-off ages;
@@ -1755,7 +1717,7 @@ What remains:
   discounted, which `mcf` does not give (it is the expected count by an
   age, marginal or at one frailty, on the calendar scale alone); use
   `mcf` where a value is the marginal count with no policy. (Checked
-  against surpyval 0.33 on 19 Dec 2026.)
+  against surpyval 0.35 on 25 Dec 2026.)
 
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its

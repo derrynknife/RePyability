@@ -32,7 +32,6 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd._degradation import density_by_differences
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     TOLD_TO,
@@ -274,11 +273,10 @@ def _never_dense(model) -> bool:
 
 def _own_density(model, x: np.ndarray) -> Optional[np.ndarray]:
     """A model's own failure density (its ``df``) at the times ``x``, or None
-    where it has none to take: a fit that goes in steps, one of surpyval's
-    that loses its digits (see ``density_by_differences``), a model with no
+    where it has none to take: a fit that goes in steps, a model with no
     ``df``, and a group of units that may fail at one given instant, whose
     refuses."""
-    if nonparametric(model) or density_by_differences(model):
+    if nonparametric(model):
         return None
     try:
         # (Most give the share dead on arrival at 0, unless asked not to.)

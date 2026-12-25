@@ -94,7 +94,6 @@ from repyability.rbd._model_utils import (
     always_works,
     distribution_name,
     from_age,
-    hazard_ratio,
     is_diagram_life,
     life_parameters,
 )
@@ -395,13 +394,6 @@ def _aged_life(model, age: float, u: float) -> float:
         return max(float(ends[0]) - age, 0.0)
     from surpyval.recurrent import conditional_gaps
 
-    ratio = hazard_ratio(model)
-    if ratio != 1.0:
-        # surpyval's conditional_gaps leaves out a model's hazard ratio
-        # (SurPyval #1904). Its survival is its distribution's to the
-        # power ``ratio``, so the gap at ``u`` is its distribution's at
-        # ``u ** (1 / ratio)``.
-        model, u = model.with_params(model.params, hr=1.0), u ** (1 / ratio)
     return float(conditional_gaps(model, np.array([age]), np.array([u]))[0])
 
 

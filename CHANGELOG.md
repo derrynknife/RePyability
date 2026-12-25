@@ -973,6 +973,10 @@ was timed from another day.
   found could not be compared with it.
 - The longest grids of times take about a quarter less memory: 3.0 GB for
   4.0 GB, in one case.
+- **surpyval 0.35 is the minimum** (it was 0.33). It puts right, in every
+  diagram, a joint model's prediction where the marker acts strongly on the
+  life, the density of a gamma process's life and of a destructive test's once
+  few units are left, and the quantiles of a model with a small hazard ratio.
 
 ### Deprecated
 
@@ -1131,11 +1135,10 @@ was timed from another day.
   56-day roster, which was 0.16% off at 1% a year). `npv_precision_for_ever`
   is far smaller for it, and a warning says where a plan's cycles do not come
   round together and that may matter by more than 0.1%.
-- A `JointNode` warns where the marker acts too strongly for surpyval's
-  prediction to be within 0.1%, and says from which age: with an accelerated
+- A `JointNode` whose marker acts strongly on the life: with an accelerated
   model of shape 3, an effect of 3 and a spread of 0.5 between units, the
-  chance of failing was up to 7% off, and nothing was said. It checks a model
-  whose hazard follows one marker's value.
+  chance of failing was up to 7% off. surpyval 0.35, now the minimum, has it
+  right, or warns.
 - `compare` of two diagrams, networks or fault trees that may both never fail
   warns that the difference of their means is no number, and says what to
   compare instead; it gave nan and said nothing. Simulated, where only one of
