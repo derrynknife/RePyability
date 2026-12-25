@@ -41,15 +41,17 @@ from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.standard import Answer
 
 #: What a part's life can be at, beside its stages 0, 1, ...: not begun
-#: (put in, and not run yet), without an end, and at its end already.
+#: (put in, and not run yet), without an end, and at its end already. A
+#: repair is not begun either, until its crew is at it.
 FRESH, SOUND, DEAD = -1, -2, -3
 
 
 @dataclass(frozen=True)
 class Part:
     """A part: the rate of each stage of its life and of its repair
-    (``inf``: mended at once), how many stages each has, and the share of
-    new ones ``dead`` on arrival and ``sound`` for ever."""
+    (``inf``: mended at once), how many stages each has, the share of
+    new ones ``dead`` on arrival and ``sound`` for ever, and the share of
+    the repairs that take no time (``at_once``)."""
 
     fails: float
     mends: float
@@ -57,6 +59,7 @@ class Part:
     mending: int = 1
     dead: float = 0.0
     sound: float = 0.0
+    at_once: float = 0.0
 
     def spec(self) -> Dict[str, Any]:
         """As a ``RepairableRBD``'s component."""
@@ -76,7 +79,11 @@ class Part:
             "repairability": (
                 "instant"
                 if self.mends == math.inf
-                else time(self.mends, self.mending)
+                else time(
+                    self.mends,
+                    self.mending,
+                    **({"f0": self.at_once} if self.at_once else {}),
+                )
             ),
         }
 
@@ -270,7 +277,7 @@ class Plant:
             gone.append(due[0])
             jobs = set(self.names) - self.up(state) - set(self.held)
             busy = len(jobs) - len(state[1])
-            state = self.put(state, i, False, 0)
+            state = self.put(state, i, False, FRESH)
             if self.crews is not None and busy >= self.crews:
                 state = state[0], (*state[1], i)
             usable = self._usable(self.up(state))
@@ -322,11 +329,21 @@ class Plant:
         for i, (up, stage) in enumerate(state[0]):
             if up and stage == DEAD:
                 return self.after(state, [self.names[i]], ran)
-        for i, (up, _) in enumerate(state[0]):
+        for i, (up, stage) in enumerate(state[0]):
             name = self.names[i]
-            if not (up or i in state[1] or name in self.held):
-                if self.parts[name].mends == math.inf:
-                    return self.settled(self.mended(state, i), ran)
+            if up or stage != FRESH or i in state[1] or name in self.held:
+                continue
+            part = self.parts[name]
+            none = 1.0 if part.mends == math.inf else part.at_once
+            return [
+                (chance * p, after, counts)
+                for chance, begun in (
+                    (none, self.mended(state, i)),
+                    (1.0 - none, self.put(state, i, False, 0)),
+                )
+                if chance > 0.0
+                for p, after, counts in self.settled(begun, ran)
+            ]
         return [(1.0, state, {})]
 
     def after(self, state: State, names, ran, by=None) -> list:
@@ -388,9 +405,15 @@ class Plant:
     def begins(self, down: Tuple[Hashable, ...] = ()) -> tuple:
         """The probability of each state at 0, and what the start counts:
         every part new, but for those ``down`` in a repair that starts
-        then."""
+        then, one that takes some time if any do."""
         down = (*down, *(name for name, up in self.held.items() if not up))
-        first = tuple((n not in down, -(n not in down)) for n in self.names)
+        first = tuple(
+            (
+                n not in down,
+                0 if n in down and part.mends < math.inf else FRESH,
+            )
+            for n, part in self.parts.items()
+        )
         start: dict = {}
         begun: dict = {}
         for p, state, counts in self.settled((first, ()), frozenset()):

@@ -113,13 +113,13 @@ from repyability.rbd._common import (
     _constant_rate,
     _repair_rate,
 )
-from repyability.rbd._exponentials import Time, at_rate, time_of
+from repyability.rbd._exponentials import Time, at_rate, begun, time_of
 from repyability.rbd._mean_lifetime import (
     _integrate,
     mean_lifetime,
     model_knots,
 )
-from repyability.rbd._model_utils import never_fails
+from repyability.rbd._model_utils import dead_apart, never_fails
 from repyability.rbd._repair_delay import DelayedRepair
 from repyability.rbd.dependencies import (
     Cascade,
@@ -642,7 +642,7 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
     ties = None
     if rbd._ties is not None:
         ties = Ties(nodes, rbd.dependencies)
-    times = _times()
+    times, takes = _kept(time_of), _kept(begun)
     units = [
         _unit(
             rbd,
@@ -655,6 +655,7 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
                 else speed_range(node, rbd.dependencies)[1]
             ),
             times,
+            takes,
         )
         for i, node in enumerate(nodes)
     ]
@@ -702,22 +703,22 @@ def _runs(rbd, states: dict, every: list) -> _Runs:
     )
 
 
-def _times() -> Callable[..., Time]:
-    """The time of a model, or what is left of it at an age (``time_of``):
-    one for all the models that are the same."""
+def _kept(work: Callable) -> Callable:
+    """``work`` of a model, or of what is left of it at an age: one answer
+    for all the models that are the same."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
     same = NonRepairableRBD._same_model
-    known: List[Tuple[Any, float, Time]] = []
+    known: List[Tuple[Any, tuple, Any]] = []
 
-    def time(model, age: float = 0.0) -> Time:
+    def of(model, *age: float) -> Any:
         for other, at, found in known:
             if at == age and same(other, model):
                 return found
-        known.append((model, age, time_of(model, age)))
+        known.append((model, age, work(model, *age)))
         return known[-1][2]
 
-    return time
+    return of
 
 
 def _steady(ties: Ties, i: int, starts: list) -> bool:
@@ -737,12 +738,19 @@ def _steady(ties: Ties, i: int, starts: list) -> bool:
 
 
 def _unit(
-    rbd, node, state, own: Optional[float], fastest: float, times: Callable
+    rbd,
+    node,
+    state,
+    own: Optional[float],
+    fastest: float,
+    times: Callable,
+    takes: Callable,
 ) -> _any_lives.Unit:
     """Component ``node``, from its ``state`` (None: new), as its lives and
     repairs are followed: a common-cause group's member fails on its own at
     its ``own`` cause's rate; and ``fastest``, if not 0, is how much faster
-    than the clock others may make its lives run."""
+    than the clock others may make its lives run. ``times`` and ``takes`` are
+    ``time_of`` and ``begun``, kept (``_kept``)."""
     component = rbd.components[node]
     later = at_rate(own) if own is not None else times(component.reliability)
     first, gone = later, 0.0
@@ -766,27 +774,41 @@ def _unit(
     instant = _repair_rate(repair) == math.inf
     called, onward, call_out = _crews._delays(rbd)
 
-    def lasts(delay) -> Any:
+    def lasts(delay, repair=repair) -> Any:
         """How long a repair takes after a crew's ``delay`` (None: none)."""
         if instant or delay is None:
             return delay if instant else repair
         return DelayedRepair(delay, repair)
 
     repairs: List[Time] = []
-    first_in, next_in, call_in = (
-        None if model is None else _kind(repairs, times(model))
-        for model in map(lasts, (called, onward, call_out))
+
+    def begins(delay) -> Tuple[Optional[int], float]:
+        """The kind of a repair that takes some time, begun after a crew's
+        ``delay``, and the share that is over at once."""
+        model = lasts(delay)
+        if model is None:
+            return None, 0.0
+        time, over = takes(model)
+        return (_kind(repairs, time), over) if over < 1.0 else (None, 0.0)
+
+    (first_in, called_over), (next_in, onward_over), (call_in, call_over) = (
+        map(begins, (called, onward, call_out))
     )
-    begun = 0
+    under_way = 0
     if state is not None and _starts.up_chance(state) < 1.0:
-        # Its repair is under way: a crew came to it as it failed.
-        time = times(repair if gone > 0.0 else lasts(called), gone)
+        # Its repair is under way: a crew came to it as it failed. (It is
+        # down, so not in one of those that take no time.)
+        time = (
+            times(repair, gone)
+            if gone
+            else takes(lasts(called, dead_apart(repair)[0]))[0]
+        )
         if time.rate:
-            begun = _kind(repairs, time)
+            under_way = _kind(repairs, time)
         else:
-            begun = len(repairs)
+            under_way = len(repairs)
             repairs.append(time)
-            known += (len(lives) + begun,)
+            known += (len(lives) + under_way,)
     return _any_lives.Unit(
         lives + repairs,
         len(lives),
@@ -799,7 +821,8 @@ def _unit(
                 first_in,
                 next_in,
                 call_in,
-                begun,
+                under_way,
+                (called_over, onward_over, call_over),
             )
             if repairs
             else crew_chain.as_job(math.inf)
