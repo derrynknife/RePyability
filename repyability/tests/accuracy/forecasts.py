@@ -131,7 +131,8 @@ class Clock:
         ran, near = np.asarray(ran, float), 1e-9 * self.total
         k = np.searchsorted(self.ran, ran - near)
         k = np.clip(k, 1, self.quarters.size - 1)
-        into = (ran - self.ran[k - 1]) / (self.ran[k] - self.ran[k - 1])
+        quarter = self.ran[k] - self.ran[k - 1]
+        into = (ran - self.ran[k - 1]) / np.where(quarter > 0.0, quarter, 1.0)
         # (As a quarter ends, if only rounding tells it from that.)
         into = np.where(self.ran[k] - ran <= near, 1.0, into)
         into = np.clip(into, 0.0, 1.0) if self.into else 0.0

@@ -252,6 +252,35 @@ def test_the_profiles_average_to_the_cycle():
     assert 0.9 < cycle.before < 1.0
 
 
+@pytest.mark.parametrize("mean", [0.05, 0.5, 2.0])
+@pytest.mark.parametrize("shape", [0.7, 1.5, 2.5])
+def test_failures_while_those_replaced_are_still_out(shape, mean):
+    """Until a replacement is over, a unit that fails was in a repair at the
+    block time, and is back from it since: after a repair that has no memory,
+    at the rate ``exp(-u / mean) / mean``, ``u`` after the block time,
+    however short the repair is beside a cell of the interval."""
+    life = W([500.0, shape])
+    spec = component(life, E([1.0 / mean]), 300.0, FIXED([5.0]))
+    cycle = alone(spec).replacement_cycle("c")
+    ends = cycle.phase[:4]
+    x, weights = np.polynomial.legendre.leggauss(60)
+    v = 0.5 * (x + 1.0)
+    failed = [0.0]
+    for t in ends[1:]:
+        # (Closer and closer to either end of the time to ``t``.)
+        since = 0.5 * t * v**8
+        each = [
+            np.exp(-u / mean) / mean * life.ff(t - u)
+            for u in (since, t - since)
+        ]
+        failed.append(float(2.0 * t * v**7 * weights @ sum(each)))
+    right = (1.0 - cycle.before) * np.diff(failed) / np.diff(ends)
+    # (But for those of the units that fail again so soon.)
+    again = life.ff(ends[1:])
+    off = np.abs(cycle.failure_rate[:3] / right - 1.0)
+    assert np.all(off < 1e-4 + again)
+
+
 def test_one_component_matches_the_simulation():
     spec = component(
         W([100, 2.5]),

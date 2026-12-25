@@ -893,11 +893,12 @@ was timed from another day.
   in, at the start, at a failure or by the plan, comes after those that do
   not work, `f0 / (1 - f0)` of them on average.
 - **Units that may be dead on arrival, replaced on dates** (a life with `f0`,
-  or one that could end before 0). The values of a diagram's component under block replacement, replaced on condition by its age
-  or at given times are worked out where its repairs take no time, however long
-  a replacement takes (over time, in the long run, from a state, and kept in
-  service at an upgrade); they were refused. Where a repair takes time they
-  still are, and `availability()` simulates them.
+  or one that could end before 0). The values of a diagram's component under
+  block replacement, replaced on condition by its age or at given times are
+  worked out where its repairs take no time, however long a replacement takes
+  (over time, in the long run, from a state, and kept in service at an
+  upgrade); they were refused. Where a repair takes time they still are, and
+  `availability()` simulates them.
 - `NonRepairable.renewal_forecast(resets=False)` (replacement on fixed dates,
   whenever the part last failed) takes a part of any life, which it refused:
   a pair in parallel (a `NonRepairableRBD` of lives of 1,000 hours, shape 2,
@@ -963,10 +964,11 @@ was timed from another day.
   fail at one instant (as two that are dead on arrival do) one at a time, in
   the diagram's order, as the simulation does: the one whose failure stops the
   system has the credit, which was split among them.
-- `point_unavailability()`, `point_availability()` and `failure_frequency()`
-  warn where a time asked for is soon after a tested unit that was put in
-  later may first fail, once its guaranteed life is over, and the value may be
-  off by about 0.1% or more.
+- `point_unavailability()`, `point_availability()`, `failure_frequency()` and
+  `availability_rate()` warn where a time asked for is soon after a tested unit
+  that was put in later, after a test or a repair that takes a varying time,
+  may first fail, once its guaranteed life is over, and the value may be off by
+  about 0.1% or more.
 - `optimal_inspection_intervals` warns where a shorter interval than the best it
   found could not be compared with it.
 - The longest grids of times take about a quarter less memory: 3.0 GB for
@@ -1022,6 +1024,15 @@ was timed from another day.
   guaranteed life (an offset) is followed on steps that resolve the ages it
   can fail at: a very small one, that takes several failures in turn, was up
   to 0.3% off.
+- **As the units that a replacement put in come to the end of their own
+  guaranteed life**, where the replacement takes a time that varies: they can
+  fail from many times on, one soon after another, and a repair far shorter
+  than those are apart was not followed. A part guaranteed for 60 hours and
+  then failing early (a Weibull life of 1,000 hours and shape 0.7 from there),
+  replaced at the age of 400 hours for 5 hours on the mean and repaired in 12
+  minutes, was given as down 0.078% of the time six minutes after 460 hours
+  where 0.035% is right, and with repairs of 4 hours 0.207% after a quarter
+  of an hour for 0.199%.
 - **A life that ends exactly as a mission does has failed**, in any unit of
   time, in `PhasedMission` and `Campaign`, exact and simulated: a mission of
   seven phases of 3,000 h on a part that lasts 21,000 h had a reliability of 0
@@ -1925,7 +1936,11 @@ was timed from another day.
 - **The rate at which the availability changes, at the instant of a planned
   replacement at an age**, was that of neither side of it: 0.00062 per hour
   for 0.00162 (`availability_rate(100)`; a Weibull life of 300 hours and shape
-  2, repairs of 20 hours on the mean, replaced at 100 hours for 20 hours).
+  2, repairs of 20 hours on the mean, replaced at 100 hours for 20 hours). It
+  is the rate just after it; and where there is none, as units that often fail
+  at once go in, or repairs that often end at once begin, it is `nan`, with a
+  warning that names the times and the components: for a Weibull life of
+  500 hours and shape 0.7, replaced at 200 hours in no time, it was -0.005.
 - **A unit that starts in a repair or a replacement comes to its age as long
   after it is back.** With a repair of exactly 8 hours, 3 hours in, and a
   replacement at the age of 200 hours for exactly 2 hours,
@@ -2093,19 +2108,19 @@ was timed from another day.
   way, and moves by about 1e-9 of itself.
 - **Windows that end soon after a planned replacement** (`cost_distribution`,
   `cost_by_window`, `counts_by_window`, and what is worked out from them:
-  `failures_by_period`'s ranges, `spares_demand` of units replaced in no
-  time). Such a window leaves little time for the failures of a part that has
-  its last planned replacement in it, and the grid's step was longer than
-  that time. A part of a gamma life of shape 0.7 and mean 1,000 h, replaced
-  100 h old, had over 1,200.1 h twelve planned replacements and two failures
-  with a chance of 1.94e-5, for 1.26e-5, and four with 2.2e-9 for 1.0e-10 (of
-  shape 0.115, chances of about 0.005 were 32% too large and 87% too small).
-  The grid now starts from the shortest such time and is halved until each chance
-  has settled; one that the finest grid leaves unsure by more than 0.1% of
-  itself is warned of, with how far off it may be. The expected failures of a
-  life of steep infant mortality settle too: a gamma life of shape 0.111 and
-  mean 1,000 h, 400 h old and so overdue for its replacement at 333 h, expects
-  1.766 between 700 h and 1,000 h from now, which was 1.730.
+  `failures_by_period`'s ranges, `spares_demand` of units replaced in no time).
+  Such a window leaves little time for the failures of a part that has its last
+  planned replacement in it, and the grid's step was longer than that time. A
+  part of a gamma life of shape 0.7 and mean 1,000 h, replaced 100 h old, had
+  over 1,200.1 h twelve planned replacements and two failures with a chance of
+  1.94e-5, for 1.26e-5, and four with 2.2e-9 for 1.0e-10 (of shape 0.115,
+  chances of about 0.005 were 32% too large and 87% too small). The grid now
+  starts from the shortest such time and is halved until each chance has
+  settled; one that the finest grid leaves unsure by more than 0.1% of itself
+  is warned of, with how far off it may be. The expected failures of a life of
+  steep infant mortality settle too: a gamma life of shape 0.111 and mean 1,000
+  h, 400 h old and so overdue for its replacement at 333 h, expects 1.766
+  between 700 h and 1,000 h from now, which was 1.730.
 - **Lives that end just as a window does** (`counts_by_window`,
   `cost_by_window`, `cost_distribution`, `failures_by_period`). What falls on
   a window's end is in the next one for a part's own counts too: a part that
@@ -2160,14 +2175,15 @@ was timed from another day.
   enough at a shutdown, were given as 0: 0 for 9.49e-13 by 30,000 hours, for a
   part of which one unit in 1e12 gets to the age of its replacement, inspected
   every 500.
-- **Tested units whose rate of failing has no bound as they start** (a gamma
-  or a Weibull shape well below 1) lost some of the failures of their first
+- **Tested units whose rate of failing has no bound as they start** (a gamma or
+  a Weibull shape well below 1) lost some of the failures of their first
   moments. A unit of gamma shape 1/9 and a mean life of 1,000 h, tested every
   500, fails 7.110e-4 times an hour in the long run, not 7.047e-4; and two
-  tested in turn were given a rate of 9.4e290 an hour for 5.53e-4. Nor is a failure lost where such a life starts within a rounding of a
-  test: two in line tested every hour, half an hour apart, the second a gamma
-  of shape 0.15 after 0.3 hours without failures, fail 0.696 times an hour in
-  the long run, not 0.538.
+  tested in turn were given a rate of 9.4e290 an hour for 5.53e-4. Nor is a
+  failure lost where such a life starts within a rounding of a test: two in
+  line tested every hour, half an hour apart, the second a gamma of shape 0.15
+  after 0.3 hours without failures, fail 0.696 times an hour in the long run,
+  not 0.538.
 - **How often a cold standby pair with one repair crew fails in the long run**
   was too low where the units' lives have an offset and then fail without
   bound: 1.212e-6 an hour for 1.253e-6, for lives of 300 h and then
@@ -2418,12 +2434,19 @@ was timed from another day.
   right; for one tested every 60 h, 36 seconds after its guaranteed life, the
   chance of being down was 17% too large. Where its tests take a varying time
   it was several percent off for the first two hours. What the first unit does
-  is now worked out as itself.
+  is now worked out as itself. So is what those put in later do, where tests
+  and repairs take fixed times: of a Weibull life of 790 h and shape 0.7 after
+  499 h guaranteed, tested every 500 h for 5.3 h and repaired in 1.1 h, 36% too
+  many were down 4 seconds after the units put in after a test may first fail,
+  and 9% too many three minutes after it.
 - **A unit of a guaranteed life, soon after it can first have failed a second
   time.** An exponential life of mean 100 h after a guaranteed 1,000 h, with
   repairs of an hour, had a chance of being down at 2,000.1 h of 6.35e-7,
   where 4.74e-7 is right, and one still 5% too large an hour later; with
   repairs of six minutes it was six times what is right after 36 seconds.
+  Where units may be dead on arrival, and repairs often end at once, the
+  first time was off too: by 0.3% to 0.7% in the first six minutes after
+  5,000 guaranteed hours, 30% dead and repairs of shape 0.3 and mean 300 h.
 - **A unit that is down at the start and replaced at an age**, in its first
   moments, where a much later time is asked for too: with a Weibull life of
   1,000 h and shape 0.7, repairs of 10 h on average and replacements at
@@ -2431,8 +2454,19 @@ was timed from another day.
   0.001 h.
 - **A component repaired as it was (minimal repair), in repairs that take
   time.** Its chance of being down, its failures and its time down soon after
-  new were read off a grid sized by its life: over a third off in the first
-  hour in one case, and up to a few percent where the repairs are short.
+  new were read off a grid sized by its life. For a Weibull life of 10,000 h
+  and shape 2, repaired in an hour on average and followed for a year, its
+  chance of being down was 2.3 times what is right at half an hour, and 43%
+  too small at eight hours, 14% at a day and 3% at four days.
+- **The first seconds of a unit whose repairs often end almost at once** (a
+  gamma distribution of a shape well under 1), and of one that has just
+  failed, where a later time is asked for too. With a mean life of 1,000 h:
+  a new unit whose repairs have a shape of 0.2 and take 200 h on average was
+  up to 4.6% too often down in its first four seconds; one that had just
+  failed, with repairs at a constant rate of 1 in 1,000 h, had 4.9e-10
+  failures by 36 seconds for 5.0e-11; and the availability of a new one, 30%
+  dead on arrival and with repairs of shape 0.5, changed by 0.282 an hour
+  after 0.4 seconds, for 0.374 (`availability_rate`).
 - How fast a unit's availability changes soon after it starts
   (`availability_rate`), where a much later time is asked for too: for a gamma
   life of shape 4 and mean 1,000 h with repairs of 300 h it rose by 7.7e-11 an
@@ -2441,6 +2475,11 @@ was timed from another day.
 - The slope of a unit's availability in the interval of its block
   replacements, many of them on: for one replaced every 3,358 h it was 6.3e-5
   at 75,490 h, where 1.687e-7 is right.
+- The failure rate just after a block replacement
+  (`replacement_cycle(...).failure_rate`), while units that were under repair
+  when it fell due are still out: for a Weibull life of 500 h and shape 0.7,
+  replaced in 5 h, it was 15% too low in the first of the interval's steps with
+  repairs of some hours, and up to 36% too low with repairs of a few minutes.
 - The last of units that are dead on arrival, repaired and dead again: some ten
   repairs on, up to 0.15% too many were still down (35% dead on arrival,
   repaired at 30 an hour, at 0.82 h).

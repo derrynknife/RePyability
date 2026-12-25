@@ -876,7 +876,7 @@ swapped.compare_npv(held, 70080.0, discount_rate=math.log(1.08) / 8760.0,
 # -> mean -1258.3 (standard error 114.2): fitting the new pump when the
 #    old one comes out is worth about 1,260 more over eight years
 held.mission_availability(70080.0)               # -> 0.99616
-held.expected_cost(70080.0).mean                 # -> 203504.0
+held.expected_cost(70080.0).mean                 # -> 203504
 ```
 
 ### A plan against what happened

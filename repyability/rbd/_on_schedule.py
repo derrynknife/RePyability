@@ -101,6 +101,16 @@ def _cubic_over(c: Any, u: np.ndarray, times: int) -> np.ndarray:
     return (((c[0] / 4.0 * u + c[1] / 3.0) * u + c[2] / 2.0) * u + c[3]) * u
 
 
+def _pchip(times: np.ndarray, values: np.ndarray) -> Any:
+    """The cubics through the ``values``, which rise or fall only as they do
+    (PCHIP). (Where they as good as do not, a slope is too small to divide
+    by: it counts as none.)"""
+    from scipy.interpolate import PchipInterpolator
+
+    with np.errstate(over="ignore"):
+        return PchipInterpolator(times, values)
+
+
 def _no_steeper(slope: np.ndarray, rise: np.ndarray) -> np.ndarray:
     """The ``slope`` of a cell's cubic at an end of it, where the cell itself
     has a slope of ``rise``: of the same sign, at most three times it, with
@@ -130,7 +140,9 @@ class Tables:
     ``which`` of them each cell is of, in order, ``left`` when it starts, and
     ``cubic`` what the function is on it, by the time since then (see
     ``_cubic_over``). ``bends`` are the times that each is smooth between, and
-    ``jumps`` those at which it may jump: a row of them for each."""
+    ``jumps`` those at which it may jump: a row of them for each. ``steep``:
+    how fast it changes just as a cell starts, where that is without end (0
+    where not)."""
 
     def __init__(
         self,
@@ -140,12 +152,11 @@ class Tables:
         end: np.ndarray,
         bends: np.ndarray,
         jumps: np.ndarray,
+        steep: Optional[np.ndarray] = None,
     ):
         self.end, self.bends, self.jumps = end, bends, jumps
-        self._left, self._cubic = left, cubic
-        #: The largest value of each, about.
+        self._left, self._cubic, self._steep = left, cubic, steep
         first = np.searchsorted(which, np.arange(len(end) + 1))
-        self.size = np.maximum.reduceat(np.abs(cubic[3]), first[:-1])
         self._first, self._final = first[:-1], first[1:] - 1
         # Each function's cells are told apart from the others' on a length
         # of 1 of its own.
@@ -165,13 +176,14 @@ class Tables:
         each jump or bend to the next, and the values at them (the last from
         the left), between which it rises or falls only as they do (PCHIP); or
         as fast at them as its rates there, given after those, say."""
-        from scipy.interpolate import PchipInterpolator
-
-        cubics = []
+        cubics, steep = [], []
         for times, values, *rates in pieces:
+            steep.append(np.zeros(len(times) - 1))
             if not rates:
-                cubics.append(PchipInterpolator(times, values).c)
+                cubics.append(_pchip(times, values).c)
                 continue
+            endless = np.isinf(rates[0][:-1])
+            steep[-1][endless] = rates[0][:-1][endless]
             width = np.diff(times)
             rise = np.diff(values) / width
             # (A rate may start with no bound.)
@@ -189,6 +201,7 @@ class Tables:
             ends[:, -1],
             ends,
             ends,
+            np.concatenate(steep),
         )
 
     @functools.cached_property
@@ -213,6 +226,10 @@ class Tables:
         over = y < 0.0
         if times < 0:
             over |= y >= end
+            if self._steep is not None:
+                steep = self._steep[cell]
+                begins = (steep != 0.0) & (inside == self._left[cell])
+                out = np.where(begins, steep, out)
         return np.where(over, 0.0, out)
 
     def alone(self) -> Any:
@@ -395,13 +412,17 @@ class Late:
 
     def tables(self, least: np.ndarray, within: float = _CLOSE) -> Tables:
         """It, read: on cells from each time it may jump at to the next, ever
-        smaller towards them, and then halved until the cubic by a cell's ends
-        (their values and slopes) is what it is halfway, to this part of it
-        (``within``), and rises as fast there, and all along it to ``_RATE``
-        of how fast it does, or it is as short as ``least`` (of each)."""
+        smaller towards them (down to ``least``, of each), and then halved
+        until the cubic by a cell's ends (their values and slopes) is what it
+        is halfway, to this part of it (``within``), and rises as fast there,
+        and all along it to ``_RATE`` of how fast it does, or what is off is
+        next to never, or two times so near are one: what follows from one
+        start may turn far sooner than the starts are spread."""
+        from ._point_availability import _NEVER
+
         end = self.end
         # The cells' ends, by the gap (of ``k``, from ``low`` to ``high``)
-        # they are in: read a hair within it.
+        # they are in: read a hair within it, and taken from there to its end.
         edges = np.column_stack([np.zeros(len(end)), self.jumps, end])
         edges.sort(axis=1)
         as_one, hair = 1e-12 * end, 1e-13 * end
@@ -422,6 +443,7 @@ class Late:
             times, low[gap] + hair[k[gap]], high[gap] - hair[k[gap]]
         )
         v, s, _ = self.read(k[gap], inside)
+        v += s * (times - inside)
         n = np.flatnonzero(gap[1:] == gap[:-1])
         k = k[gap[n]]
         cells = np.array(
@@ -435,12 +457,13 @@ class Late:
             v, s, size = self.read(k, middle)
             rise = (v1 - v0) / width
             ends = _no_steeper(s0, rise), _no_steeper(s1, rise)
+            digits = _LAST_DIGITS * size
+            told = digits + _NEVER
             read = 0.5 * (v0 + v1) + 0.125 * width * (ends[0] - ends[1])
             # (A cubic is off by the fourth power of its cell: each half, kept,
             # by a 16th. But not one of other slopes than its own.)
             own = (ends[0] == s0) & (ends[1] == s1)
-            close = np.where(own, 16.0, 1.0) * within * np.abs(v)
-            close += _LAST_DIGITS * (size + self.table.size[0])
+            close = np.where(own, 16.0, 1.0) * within * np.abs(v) + told
             # (Its slope there too: a function may cross the cubic halfway.)
             slope = 1.5 * rise - 0.25 * (ends[0] + ends[1])
             off = np.maximum(
@@ -451,8 +474,7 @@ class Late:
             # its cell too fast or too slowly elsewhere, and its halves by an
             # eighth of it.)
             fast = np.max(np.abs([s0, s, s1]), axis=0)
-            even = 8.0 / 3.0 * _RATE * width * fast
-            even += _LAST_DIGITS * (size + self.table.size[0])
+            even = 8.0 / 3.0 * _RATE * width * fast + told
             more |= np.abs(read - v) > even
             # (Nor may what a half's slopes are held to, where it turns.)
             half = 0.5 * width
@@ -461,20 +483,24 @@ class Late:
                 off = np.abs(_no_steeper(s_0, rise) - s_0)
                 off += np.abs(_no_steeper(s_1, rise) - s_1)
                 more |= 0.125 * half * off > close
-            more &= width > 2.0 * least[k]
+            more &= width > 2.0 * as_one[k]
             first = np.array([left, middle, v0, s0, v, s])
             second = np.array([middle, right, v, s, v1, s1])
             done += [
-                (k[~more], first[:, ~more]),
-                (k[~more], second[:, ~more]),
+                (k[~more], first[:, ~more], digits[~more]),
+                (k[~more], second[:, ~more], digits[~more]),
             ]
             cells = np.concatenate([first[:, more], second[:, more]], axis=1)
             k = np.tile(k[more], 2)
-        k = np.concatenate([which for which, _ in done])
-        cells = np.concatenate([each for _, each in done], axis=1)
+        k, cells, digits = (np.concatenate(each, -1) for each in zip(*done))
         order = np.lexsort((cells[0], k))
-        k, (left, right, v0, s0, v1, s1) = k[order], cells[:, order]
+        k, digits = k[order], digits[order]
+        left, right, v0, s0, v1, s1 = cells[:, order]
         width = right - left
+        # (So narrow that its values' last digits are all that they differ
+        # from it by, a cell rises as its slopes say.)
+        evenly = v0 + width * 0.5 * (s0 + s1)
+        v1 = np.where(np.abs(v1 - evenly) <= digits, evenly, v1)
         rise = (v1 - v0) / width
         s0, s1 = _no_steeper(s0, rise), _no_steeper(s1, rise)
         cubic = _cubics(width, v0, s0, v1, s1)
@@ -508,7 +534,6 @@ def sampled(
     ``again``, after each of them), from the ``soonest`` time after it on, two
     times to every doubling; and one worked out from the chance that a unit
     has ``failed`` by each time, no closer than the last digits of that."""
-    from scipy.interpolate import PchipInterpolator
 
     def wide(times: np.ndarray) -> np.ndarray:
         return np.diff(times) > np.maximum(least, 1e-14 * times[1:])
@@ -533,7 +558,7 @@ def sampled(
             thirds = np.outer(np.diff(times)[at], [1.0 / 3.0, 2.0 / 3.0])
             thirds += times[at, None]
             found = function(thirds.ravel())
-            read = PchipInterpolator(times, values)(thirds.ravel())
+            read = _pchip(times, values)(thirds.ravel())
             close = np.minimum(np.abs(found), np.abs(whole - found))
             close = within * close + _LAST_DIGITS * size
             if failed is not None:
@@ -778,15 +803,16 @@ def own(
     # begin where next to none has, or as many have by half the time as half
     # and next to none of their repairs is over, or a time is no longer told
     # from ``begin``, or from 0.)
-    soonest = least = float(finest.times[1]) / _SOONEST
-    while soonest > max(1e-13 * begin, _FAR_SOONER * least):
+    told = 1e-14 * begin
+    soonest = least = max(float(finest.times[1]) / _SOONEST, told)
+    while soonest > max(10.0 * told, _FAR_SOONER * least):
         none, by_half, by = failed(soonest * np.array([0.0, 0.5, 1.0]))
         uneven = abs(2.0 * (by_half - none) - (by - none))
         lasting, left = np.asarray(sf(np.array([0.0, soonest])), dtype=float)
         uneven += (lasting - left) * (by - none)
         if by - none <= _EARLY_CHANCE or uneven <= _CLOSE * (by - none):
             break
-        soonest /= _SOONEST
+        soonest = max(soonest / _SOONEST, told)
 
     # (How fast they change is not known of a life that may end at exact times,
     # or of one with no density.)
@@ -818,8 +844,9 @@ def own(
         ):
             piece: tuple = (begin + times, values)
             if rate is not None:
-                # (Just before the last, where it may jump.)
-                until = np.nextafter(times[-1], 0.0)
+                # (Before the last, where it may jump, by more than what is
+                # taken to be at it.)
+                until = times[-1] * (1.0 - 2.0**-40)
                 piece += (rate(np.minimum(times, until)),)
             pieces.append(piece)
         return Tables.of(pieces)
@@ -979,26 +1006,27 @@ def on_schedule(
     # Those back from a failure, and how many of them come to their age as the
     # n-th on schedule does (that failure being any one's before it).
     each = [
-        (chain.maintained(n), chain.dead_after(n)) for n in range(follow + 1)
+        (chain.maintained(n), chain.dead_after(n), chain.put_in_after(n))
+        for n in range(follow + 1)
     ]
     back = [
-        (span, dead, span.chance * (n + (first is None)), unit.back)
-        for n, (span, dead) in enumerate(each)
+        (*spans, spans[0].chance * (n + (first is None)), unit.back)
+        for n, spans in enumerate(each)
     ]
     one = None
     if first is not None and chain.first_due > 0.0:
         due = min(chain.first_due, end)
         one = own(*first, due, repair, step, end)
         repairs.append(from_0(one.repairing))
-        for n, (span, dead) in enumerate(each):
+        for n, spans in enumerate(each):
             due = (n + 1) * chain.age
-            spans = span._replace(due=due), dead and dead._replace(due=due)
-            back.append((*spans, link ** (n + 1), one.back))
-    begun, under_way, waiting = [], [], []
-    for span, dead, number, table in back:
+            then = (span and span._replace(due=due) for span in spans)
+            back.append((*then, link ** (n + 1), one.back))
+    maintained, dead_ones, put_in = [], [], []
+    for span, dead, live, number, table in back:
+        put_in.append(from_start(live, number, table))
         start = from_start(span, number, table)
-        begun.append(start)
-        under_way.append(
+        maintained.append(
             (start[0], (*start[1], (span.ends, -1.0)), *start[2:])
         )
         if dead is None:
@@ -1009,21 +1037,26 @@ def on_schedule(
         else:
             # In a repair of a fixed time: less those from its end on.
             over = start[0], start[1], dead.until, -start[3], table
-            waiting.append(over)
-        waiting.append(start)
+            dead_ones.append(over)
+        dead_ones.append(start)
+    under_way, waiting = summed(maintained, end), summed(dead_ones, end)
 
     @functools.cache
     def counted(within: float = _CLOSE) -> Counted:
         since = -np.inf if first else 0.0
+        # (Those whose maintenance has begun are in it, or wait, or it has a
+        # unit in that works. So what they are down for takes from them what
+        # it adds, to the last digit, however fast they come.)
+        now = summed(put_in, end, within=within)
         return Counted(
-            summed(begun, end, within=within),
+            Following(under_way.groups + waiting.groups + now.groups),
             summed(failures, end, since, within),
         )
 
     return OnSchedule(
         summed(repairs, end),
-        summed(under_way, end),
-        summed(waiting, end),
+        under_way,
+        waiting,
         counted,
         unit,
         one,

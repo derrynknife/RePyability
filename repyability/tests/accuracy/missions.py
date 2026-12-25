@@ -468,7 +468,9 @@ def measures(mission: Mission, given: PhasedMission):
         ("risk_achievement_worth", ()): of("raw"),
         ("risk_reduction_worth", ()): of("rrw"),
         ("criticality_importance", ()): of("up") / fails,
-        ("criticality_importance", (("kind", "success"),)): of("down") / works,
+        # (None, where it cannot succeed: not asked below.)
+        ("criticality_importance", (("kind", "success"),)): of("down")
+        / (works or math.nan),
         ("fussell_vesely", ()): of("cuts")[:, 0] / fails,
         ("fussell_vesely", (("method", "rare_event"),)): of("cuts")[:, 1]
         / fails,

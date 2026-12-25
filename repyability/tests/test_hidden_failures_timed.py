@@ -1149,25 +1149,39 @@ def test_a_guaranteed_life_that_ends_after_tests_of_varying_times(
     np.testing.assert_allclose(given, lost, rtol=1e-4)
 
 
-def _put_in_later(shape, sure, varying=True):
-    """A unit tested every 500 h, of ``sure`` intervals' guaranteed life."""
-    test = (
-        surv.Gamma.from_params([4.0, 20.0])
-        if varying
-        else surv.ExactEventTime.from_params([3.0])
-    )
-    return RepairableRBD(
-        [("s", "a"), ("a", "t")],
-        {
-            "a": {
-                "reliability": surv.Weibull.from_params(
-                    [1000.0, shape], gamma=sure * 500.0
-                ),
-                "repairability": "instant",
-                "inspection": {"interval": 500.0, "duration": test},
-            }
-        },
-    )
+def _put_in_later(shape, sure, **options):
+    """A unit tested every 500 h, for some 0.2 h, of ``sure`` intervals'
+    guaranteed life."""
+    test = surv.Gamma.from_params([4.0, 20.0])
+    life = surv.Weibull.from_params([1000.0, shape], gamma=sure * 500.0)
+    return {
+        "reliability": life,
+        "repairability": "instant",
+        "inspection": {"interval": 500.0, "duration": test},
+        **options,
+    }
+
+
+def _one_of(place, spec):
+    """The unit ``spec`` in a system that is down exactly when it is: by
+    itself, in a nested diagram, or in series with a pair that all but never
+    fails, of a common-cause group or under a repair crew."""
+    alone = [("s", "a"), ("a", "t")]
+    if place == "alone":
+        return RepairableRBD(alone, {"a": spec})
+    each = {
+        "reliability": surv.Exponential.from_params([1e-13]),
+        "repairability": surv.Exponential.from_params([1.0]),
+    }
+    edges = [("s", "a"), ("a", "b"), ("a", "c"), ("b", "t"), ("c", "t")]
+    nodes = {"a": spec, "b": each, "c": each}
+    if place == "beside a common cause":
+        shared = [CCFGroup(["b", "c"], BetaFactor(0.1))]
+        return RepairableRBD(edges, nodes, ccf_groups=shared)
+    nested = RepairableRBD(alone, {"a": spec})
+    if place == "nested":
+        return RepairableRBD(alone, {"a": nested})
+    return RepairableRBD(edges, {**nodes, "a": nested}, repair_crews=1)
 
 
 def test_soon_after_a_later_units_guaranteed_life_may_end_it_warns():
@@ -1193,8 +1207,8 @@ def test_soon_after_a_later_units_guaranteed_life_may_end_it_warns():
         )[0]
         return life.cdf(350.0) * again + first
 
-    system = _put_in_later(0.7, 0.3)
-    with pytest.warns(UserWarning, match="failure frequency at 650.3 .*'a'"):
+    system = single(_put_in_later(0.7, 0.3))
+    with pytest.warns(UserWarning, match="failure frequency at 650.3 .*'c'"):
         soon = system.failure_frequency(650.3)
     assert abs(soon / right(0.3) - 1.0) > 1e-3
     with pytest.warns(UserWarning, match="probability of being down at 650.1"):
@@ -1205,11 +1219,176 @@ def test_soon_after_a_later_units_guaranteed_life_may_end_it_warns():
         later = system.failure_frequency(658.0)
         system.point_unavailability(658.0)
         # Nor of a life whose failures start slowly, however soon.
-        _put_in_later(2.0, 0.3).failure_frequency([650.1, 650.3])
+        slowly = single(_put_in_later(2.0, 0.3))
+        slowly.failure_frequency([650.1, 650.3])
     np.testing.assert_allclose(later, right(8.0), rtol=1e-4)
 
 
-def test_it_warns_of_later_units_tested_for_fixed_times_too():
-    # Found at 1500, back at 1503, and through two tests of 3 h more.
-    with pytest.warns(UserWarning, match="failure frequency"):
-        _put_in_later(0.7, 2.2, varying=False).failure_frequency(2609.1)
+@pytest.mark.parametrize(
+    "place", ["alone", "nested", "beside a common cause", "beside a crew"]
+)
+def test_the_rate_of_change_warns_there_too_wherever_the_unit_is(place):
+    system = _one_of(place, _put_in_later(0.7, 0.3))
+    with pytest.warns(UserWarning, match="rate of change of the availability"):
+        system.availability_rate([100.0, 650.3])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        system.availability_rate([100.0, 658.0])
+
+
+def test_it_warns_of_units_put_in_after_an_upgrade():
+    # The unit in service is replaced at 600 h: found failed at the test at
+    # 1000 h, the next may fail from 1150 h on.
+    life = _put_in_later(0.7, 0.3)["reliability"]
+    upgrade = {"at": 600.0, "reliability": life, "replace_in_service": True}
+    system = single(_put_in_later(1.5, 0.0, upgrade=upgrade))
+    with pytest.warns(UserWarning, match="failure frequency at 1150.3"):
+        system.failure_frequency([700.0, 1150.3])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        system.failure_frequency([700.0, 1158.0])
+
+
+class _ByAge:
+    """A tested unit whose tests and repairs take times that are known, and so
+    is each unit's age: how many have failed since the ``n``-th test, how fast
+    they fail and how many are up, ``s`` after it (``at``), from the chance
+    that each test before it found a failure (``found``)."""
+
+    def __init__(self, life, sure, interval, test, repair, coverage, per):
+        self.life, self.sure, self.interval = life, sure, interval
+        self.test, self.back = test, test + repair
+        n = 400
+        first = [self.unit(None, k, interval)[0] for k in range(n)]
+        later = np.array([self.unit(k, k, interval)[0] for k in range(n)])
+        self.found, waiting = np.zeros(n + 1), 0.0
+        for k in range(1, n + 1):
+            failed = first[k - 1] + self.found[1:k] @ later[: k - 1][::-1]
+            finds = coverage if k % per else 1.0
+            self.found[k] = finds * failed + (0.0 if k % per else waiting)
+            waiting = (1.0 - finds) * failed + (waiting if k % per else 0.0)
+
+    def unit(self, since, n, s):
+        """One put in after the test ``since`` intervals before the ``n``-th
+        found a failure, or at 0 (None), new."""
+        if since is None:
+            age, off = n * self.interval, n - 1
+        else:
+            age = since * self.interval - self.back
+            off = math.ceil(age / self.interval) - 1
+        tested = age > 0.0
+        on = s - self.test if tested else s + age
+        if on < 0.0:
+            return np.zeros(3)
+        start = max(age, 0.0) - max(off, 0) * self.test - self.sure
+        life, now = self.life, start + on
+        failed = life.cdf(now) - life.cdf(start)
+        if life.cdf(start) > 0.5:
+            failed = life.sf(start) - life.sf(now)
+        return np.array([failed, life.pdf(now), life.sf(now)])
+
+    def at(self, n, s):
+        out = self.unit(None, n, s)
+        for m in np.flatnonzero(self.found[: n + 1] > 0.0):
+            out = out + self.found[m] * self.unit(n - m, n, s)
+        return out
+
+
+def _of_known_times(
+    shape, scale, sure, interval, test, repair, coverage, per, **options
+):
+    """Such a unit, its values by its units' ages, and how long after the
+    test that found the last one failed one may first fail: off line for each
+    test it goes through before."""
+    inspection = {"interval": interval, **options}
+    if test:
+        inspection["duration"] = surv.ExactEventTime.from_params([test])
+    if per > 1:
+        inspection.update(coverage=coverage, full_test=per * interval)
+    mends = surv.ExactEventTime.from_params([repair]) if repair else "instant"
+    unit = {
+        "reliability": surv.Weibull.from_params([scale, shape], gamma=sure),
+        "repairability": mends,
+        "inspection": inspection,
+    }
+    life = stats.weibull_min(shape, scale=scale)
+    right = _ByAge(life, sure, interval, test, repair, coverage, per)
+    ends = test + repair + sure
+    n = math.ceil((test + repair) / interval)
+    while n * interval < ends:
+        n, ends = n + 1, ends + test
+    return single(unit), right, ends
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        # Found at 1500, back at 1503, and through two tests of 3 h more.
+        (0.7, 1000.0, 1100.0, 500.0, 3.0, 0.0, 1.0, 1),
+        (0.7, 790.0, 900.0, 500.0, 0.0, 20.0, 0.6, 3),
+        (1.0, 790.0, 900.3, 500.1, 4.3, 20.7, 1.0, 1),
+        # A repair that goes on through the next test.
+        (1.0, 300.0, 900.3, 500.1, 10.0, 700.9, 0.6, 3),
+        (3.0, 60.0, 1234.5, 168.0, 3.21, 12.0, 1.0, 1),
+    ],
+)
+def test_later_units_whose_age_is_known_as_their_guaranteed_life_ends(given):
+    # They start to fail at one instant: the rate jumps there, and not in the
+    # course of a cell of the grid.
+    system, right, ends = _of_known_times(*given)
+    shape, interval = given[0], given[3]
+    first = math.ceil((given[2] + 1e-9) / interval)
+    after = np.array([-1.0, -0.01, 1e-6, 0.01, 0.3, 10.0])
+    edges = interval * np.array([first, first + 1, first + 4]) + ends
+    t = np.add.outer(edges, after).ravel()
+    n = np.floor(t / interval).astype(int)
+    failed, fails, up = np.array(
+        [right.at(*each) for each in zip(n, t - n * interval)]
+    ).T
+    within = {"rtol": 1e-4, "atol": 1e-15}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rate = system.failure_frequency(t)
+        np.testing.assert_allclose(rate, fails, **within)
+        np.testing.assert_allclose(
+            system.availability_rate(t).rate, -fails, **within
+        )
+        down = system.point_unavailability(t)
+        at_once = system.failure_frequency(edges)
+    np.testing.assert_allclose(down, 1.0 - up, **within)
+    # And at that instant, once it has come.
+    soon = fails.reshape(len(edges), -1)[:, 2]
+    if shape < 1.0:
+        assert np.all(np.isinf(at_once))
+    else:
+        np.testing.assert_allclose(at_once, soon, rtol=1e-4, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "given, first",
+    [
+        ((1.0, 790.0, 900.3, 500.1, 4.3, 20.7, 1.0, 1), 130.0),
+        ((0.7, 790.0, 900.0, 500.0, 0.0, 20.0, 0.6, 3), None),
+    ],
+)
+def test_units_whose_age_is_known_in_the_long_run(given, first):
+    options = {} if first is None else {"offset": first}
+    system, right, ends = _of_known_times(*given, **options)
+    interval, per = given[3], given[7]
+    ago = 0.0 if first is None else interval - first
+    after = np.array([-1.0, 1e-6, 0.01, 0.3, 10.0])
+    at = ends % interval + after
+    t = np.concatenate([at - ago, at - ago + interval])
+    t = t[t > 0.0]
+    n = np.floor((t + ago) / interval).astype(int)
+    values = [
+        right.at(399 - 399 % per + k, x + ago - k * interval)
+        for k, x in zip(n, t)
+    ]
+    _, fails, up = np.array(values).T
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rate = system.failure_frequency(t, state="stationary")
+        down = system.point_unavailability(t, state="stationary")
+    np.testing.assert_allclose(rate, fails, rtol=1e-4)
+    np.testing.assert_allclose(down, 1.0 - up, rtol=1e-4)

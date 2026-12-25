@@ -579,6 +579,33 @@ def put_in_late_and_guaranteed(rng):
 
 
 @drawn(HOW)
+def put_in_by_a_replacement_and_guaranteed(rng):
+    """A unit of a life guaranteed for a time, replaced at an age in a time
+    that varies, and repaired in one that does too, mostly far sooner: from
+    minutes after those that the first replacement put in can fail, and those
+    the next did, on; and, half the time, long after, asked for with them."""
+    sure = float(rng.integers(10, 200))
+    dead = float(rng.choice([0.0, 0.0, 1e-3, rng.uniform(0.01, 0.3)]))
+    shape = float(rng.choice([rng.uniform(0.5, 1.0), rng.uniform(1.0, 3.0)]))
+    life = weibull(1000.0, shape, offset=sure, dead=dead)
+    # (Many of a time that starts at a rate are over soon after it starts.)
+    steady = rng.random(2) < 0.7
+    mends, takes = (
+        Time(life=weibull(mean, 1.0 if even else float(rng.uniform(0.6, 3))))
+        for mean, even in zip(
+            [float(rng.choice([0.2, 1.0, 6.0])), float(rng.integers(1, 80))],
+            steady,
+        )
+    )
+    unit = Kept(life, sure + float(rng.integers(50, 400)), mends, takes)
+    soon = np.array([0.125, 0.5, 2.0, float(rng.integers(3, 40))])
+    t = np.add.outer(np.array([1.0, 2.0]) * unit.at + sure, soon).ravel()
+    if rng.random() < 0.5:
+        t = np.append(t, float(rng.integers(3, 7)) * unit.at)
+    yield from compared(unit, np.unique(t), 1 / 32)
+
+
+@drawn(HOW)
 def a_life_that_is_known(rng):
     """A unit of a life that is over at one age, new, up at an age, or down
     at first for a repair or for a task (that is next due once it has failed):

@@ -158,9 +158,14 @@ from typing import (
 import numpy as np
 
 from repyability.utils.roots import last_within
-from repyability.utils.vectors import ROUNDED, just_after, just_before
+from repyability.utils.vectors import (
+    ROUNDED,
+    just_after,
+    just_before,
+    on_dates,
+)
 
-from ._first_cells import _CELLS, first_cells
+from ._first_cells import _CELLS, _Time, first_cells
 from ._kept_in_service import PutIn, Successors
 from ._model_utils import MODEL_ERRORS, never_fails
 
@@ -185,6 +190,11 @@ _CHAIN_POINTS = 4096
 _CHAIN_RATIO = 16
 _CHAIN_FIRST = 16
 _CHAIN_SOON = 1e-12
+#: What a finer grid adds to the chance that it starts at within
+#: ``_CHAIN_FIRST`` steps, as a part of that chance, for a rate to be read on
+#: it: the last digits of the one are then a ten-thousandth of a step of the
+#: other at most.
+_RATE_TOLD = 1e-10
 _CHAIN_GRIDS = 12
 #: The parts of a finer grid up to where it is read, from the one before it
 #: on: each to twice it (see ``_Nested.knots``).
@@ -199,6 +209,9 @@ _DEAD_STEPS = 16
 _CHAIN_MOST = 2**14
 #: The parts of a grid's first cell a distribution is integrated over there.
 _FIRST_CELL = 0.5 ** np.arange(1, 25)
+#: How many of the units that have failed by a time in the first cell they can
+#: fail in had by the middle of each of so many equal parts of them.
+_HALFWAY = (np.arange(8) + 0.5) / 8
 #: How closely such a grid reads what is left of a down time that a unit
 #: starts in, between its points, if it may (``_followed``).
 _START_CLOSE = 1e-8
@@ -206,11 +219,11 @@ _START_CLOSE = 1e-8
 #: units put in as each maintenance is over: the shares of them that are over
 #: by the end of each. They are ever smaller towards both ends: as few as are
 #: over yet, or still under way, the parts then ending are no larger, so that
-#: what is off by a part is beside them.
+#: what is off by a part is beside them (or under 1e-15, soon after 0).
 _CHAIN_PARTS = np.concatenate(
     [
         [0.0],
-        0.1 * 0.85 ** np.arange(157, 0, -1.0),
+        0.1 * 0.85 ** np.arange(200, 0, -1.0),
         np.linspace(0.1, 0.9, 33),
         1.0 - 0.1 * 0.85 ** np.arange(1, 145),
         [1.0],
@@ -638,16 +651,35 @@ def _sf_moments(
     return np.array(rows)
 
 
+class Survival:
+    """The survival function ``sf`` of a time, with its CDF ``ended`` worked
+    out as itself: a small chance that it is over so soon keeps its digits,
+    which one less the other loses (see ``_ended``)."""
+
+    def __init__(self, sf: Callable, ended: Callable):
+        self.sf, self.ended = sf, ended
+
+    def __call__(self, x) -> np.ndarray:
+        return self.sf(x)
+
+
 class _OnGrids:
     """A function of time that a curve asks again and again for its values at
     a grid's points and its integrals over the cells: how likely a model's
     time is to be over by then, or not (``of(model, x)``). It keeps those it
     has worked out (of the integrals ``powers``, see ``_sf_moments``), by the
     grid's step, and works out only those further on that a longer grid
-    has."""
+    has. A survival function's CDF is what ``over`` says, if it is given."""
 
-    def __init__(self, of: Callable, model, powers: int = 1):
+    def __init__(
+        self,
+        of: Callable,
+        model,
+        powers: int = 1,
+        over: Optional[Callable] = None,
+    ):
         self.of, self.model, self.powers = of, model, powers
+        self.over = over
         self._points: Dict[float, np.ndarray] = {}
         self._cells: Dict[float, np.ndarray] = {}
 
@@ -676,8 +708,9 @@ class _OnGrids:
 
     @cached_property
     def ended(self) -> "_OnGrids":
-        """One less it: of a survival function, the CDF."""
-        return _OnGrids(lambda model, x: 1.0 - self.of(model, x), self.model)
+        """Of a survival function, the CDF (as ``Survival`` has it)."""
+        over = self.over or (lambda model, x: 1.0 - self.of(model, x))
+        return _OnGrids(over, self.model)
 
 
 #: The times of models whose integrals are kept from one curve to the next,
@@ -698,15 +731,17 @@ def keeping_times():
         _TIMES.reset(token)
 
 
-def on_grids(of: Callable, model, powers: int = 1) -> _OnGrids:
+def on_grids(
+    of: Callable, model, powers: int = 1, over: Optional[Callable] = None
+) -> _OnGrids:
     """``of(model, x)`` as a function of ``x`` that keeps its integrals over
-    grids' cells."""
+    grids' cells (see ``_OnGrids``)."""
     times = _TIMES.get()
     if times is None:
-        return _OnGrids(of, model, powers)
+        return _OnGrids(of, model, powers, over)
     key = of, id(model)
     if key not in times:
-        times[key] = _OnGrids(of, model, powers)
+        times[key] = _OnGrids(of, model, powers, over)
     times.move_to_end(key)
     while len(times) > _MOST_TIMES:
         times.popitem(last=False)
@@ -834,10 +869,10 @@ def _without(cdf: Callable, jumps: list) -> Callable:
 
 
 def _ended(sf: Callable) -> Callable:
-    """The CDF of a time with survival function ``sf``."""
-    if isinstance(sf, _OnGrids):
-        return sf.ended
-    return lambda s: 1.0 - sf(s)
+    """The CDF of a time with survival function ``sf``: its own, where that is
+    known (``Survival``, ``_OnGrids``)."""
+    own = getattr(sf, "ended", None)
+    return own if own is not None else (lambda s: 1.0 - sf(s))
 
 
 def _exact_times(cdf: Callable, splits, top: float) -> list:
@@ -1467,7 +1502,9 @@ def unit_curve(
     Of units that may be dead on arrival, under age replacement or repaired
     in a fixed time, the live ones alone are followed, each put in once one is
     (see ``_dead_on_arrival``, which has how long that takes from the curve of
-    the unit ``as_given``).
+    the unit ``as_given``); but where repairs vary, the finest of the early
+    grids below have them all as they are, up to when one is maintained or a
+    live one put in since can first fail.
 
     The grid's step follows the unit's life, and a repair many times
     shorter bends the curve within the first steps: a unit that fails at
@@ -1494,7 +1531,8 @@ def unit_curve(
     replacement age falls within them, which they keep on theirs, and it too
     if they can: ``on_grid``). For a
     unit that starts down, what is left of that time is followed as a repair
-    is: the new unit starts at its end.
+    is: the new unit starts at its end. The first cells of the last grid are
+    put right by what is known of a unit there (``_first_cells``).
 
     ``alone``, the curve is of the first unit alone, to the end of its first
     repair or to when it reaches its age (see ``_on_schedule.own``). With
@@ -1533,7 +1571,7 @@ def unit_curve(
             # It fails when it comes to that age, as one is replaced at it.
             return _failing_at_age(ends, *unit, step, n, **arguments)
         late = age is None or age > end
-        late = late and _starts_late(up_cdf, up_splits, step, n)
+        late = late and _starts_late(up_cdf, up_splits, up_pdf, step, n)
         arguments["by_itself"] = late
         known = None if first is None else first.later.until_live
         live = live_alone(*unit, up_pdf, stages, age, end, late, known)
@@ -1661,13 +1699,15 @@ def _sure_end(cdf: Callable, splits, end: float) -> Optional[float]:
     return last if float(cdf(np.array([last]))[0]) >= 1.0 else None
 
 
-def _starts_late(cdf: Callable, splits, step: float, n: int) -> bool:
-    """Whether units of a life of the CDF ``cdf`` (quantiles ``splits``) that
-    are not dead on arrival are sure to last for some steps of the grid, and
-    then fail so many at once that the curve bends as sharply when those put in
-    at 0 first do, and as much later for each put in later, as it does at 0.
-    Or to its end: a unit is then down only until a live one is in, which is
-    worked out by itself."""
+def _starts_late(
+    cdf: Callable, splits, pdf: Optional[Callable], step: float, n: int
+) -> bool:
+    """Whether units of a life of the CDF ``cdf`` (quantiles ``splits``,
+    density ``pdf``) that are not dead on arrival are sure to last for some
+    steps of the grid, and then may fail: the curve bends as those put in at 0
+    first do, and as much later for each put in later, as it does at 0. Or to
+    its end: a unit is then down only until a live one is in, which is worked
+    out by itself."""
     dead, by_end = np.asarray(cdf(np.array([0.0, step * n])), dtype=float)
     if by_end <= dead:
         return True
@@ -1676,8 +1716,14 @@ def _starts_late(cdf: Callable, splits, step: float, n: int) -> bool:
         return cdf(x) - dead
 
     begin = _guaranteed(failed, splits, step * np.arange(n + 1))
-    later = _bend(lambda y: failed(begin + y), step)
-    return begin > 0.0 and later > _EARLY_BEND
+    if not begin > 0.0:
+        return False
+    if dead > 0.0 and pdf is not None:
+        # Unless it is that so few fail at first that they are lost in the
+        # rounding of those dead on arrival.
+        if float(pdf(np.array([0.5 * begin]))[0]) > 0.0:
+            return False
+    return _bend(lambda y: failed(begin + y), step) > _EARLY_CHANCE
 
 
 def _failing_at_age(
@@ -2425,7 +2471,9 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
     would show its end as a density. Where they do not, they are one-sided,
     second order: back from a quantile just ahead, if there is room after 0,
     else on. A down time far shorter than a curve's grid step is
-    differentiated as finely as a long one (see ``GridCurve.derivative``)."""
+    differentiated as finely as a long one (see ``GridCurve.derivative``). So
+    soon that next to none are over, the differences are its CDF's. At 0 it is
+    the limit just after (without end, where many are over almost at once)."""
     u = np.asarray(u, dtype=float)
     knots = np.asarray(splits, dtype=float)
     knots = knots[knots > 0.0]
@@ -2436,17 +2484,27 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
     after = np.searchsorted(edges, u, side="right")
     behind, ahead = u - edges[after - 1], edges[after] - u
     central = (behind >= h) & (ahead > h)
-    out = np.empty(u.shape)
+    out, ended = np.empty(u.shape), _ended(sf)
+
+    def between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """The chance that it ends after each ``a`` and by ``b``."""
+        left, some = sf(a), ended(b)
+        return np.where(some < 0.5, some - ended(a), left - sf(b))
+
     if central.any():
         a, b = u[central] - h[central], u[central] + h[central]
-        out[central] = (sf(a) - sf(b)) / (2.0 * h[central])
+        out[central] = between(a, b) / (2.0 * h[central])
     if (~central).any():
         v = u[~central]
         back = (ahead <= h) & (behind >= 2.0 * h)
         k = np.where(back, -h, h)[~central]
-        out[~central] = (3.0 * sf(v) - 4.0 * sf(v + k) + sf(v + 2.0 * k)) / (
+        out[~central] = (4.0 * between(v, v + k) - between(v, v + 2.0 * k)) / (
             2.0 * k
         )
+    at_0 = u == 0.0
+    if at_0.any():
+        step = 1e-6 * max(typical, 1e-300)
+        out[at_0] = _Time.of(ended, step).starts / step
     return out
 
 
@@ -2592,7 +2650,8 @@ def block_place(since: np.ndarray, interval: float) -> np.ndarray:
 class _Passing:
     """Units that each spend a random time somewhere, on a grid of
     ``step``: the time's survival function ``sf`` (quantiles ``splits``)
-    over ``cells`` cells of it.
+    over ``cells`` cells of it, in which it is over (``whole``) or may not
+    be.
 
     Those that come in a cell do so at a linear density, ``mass + slope (2 x
     - 1)`` a step at ``x`` of the way across it (see ``_Term``), and those
@@ -2600,28 +2659,39 @@ class _Passing:
     nothing is spread to before it happens, and the distribution of a sum of
     such times is off by the fourth power of the step."""
 
-    def __init__(self, sf: Callable, splits, step: float, cells: int):
+    def __init__(
+        self, sf: Callable, splits, step: float, cells: int, whole: bool
+    ):
         t = step * np.arange(cells + 1)
-        at = np.asarray(sf(t), dtype=float)
-        moments = _sf_moments(sf, t, t[:-1], step, splits) / step
+        # By the chances that they are not over; or that they are, while few
+        # are by the end: what little is over in a cell then keeps its digits.
+        chance, before, after = sf, 1.0, 0.0
+        if _ended(sf)(t[-1:])[0] < 0.5:
+            chance, before, after = _ended(sf), 0.0, 1.0
+        at = np.asarray(chance(t), dtype=float)
+        moments = _sf_moments(chance, t, t[:-1], step, splits) / step
+        if whole:
+            # (The few not over by the end of the last cell are over in it.)
+            at[-1] = after
         #: The chance that the time is none, and the masses and slopes (a
         #: row each) of the others of units that all come at 0.
-        self.none = 1.0 - float(at[0])
-        self.first = np.array(
+        self.none = abs(before - float(at[0]))
+        self.first = (before - after) * np.array(
             [
                 at[:-1] - at[1:],
                 3.0 * (2.0 * moments[0] - at[:-1] - at[1:]),
             ]
         )
         # Of units that come in a cell, how many have left by the ends of
-        # the cell a lag later, and on average over it: the survival
-        # function's moments over the cell of lags before that one (nothing
-        # is over before it starts) and over it. (Those that come late in a
-        # cell leave up to one cell more later than the time is long.)
-        over = np.column_stack([[1.0, 0.5, 1.0 / 3.0], moments, np.zeros(3)])
+        # the cell a lag later, and on average over it: that chance's moments
+        # over the cell of lags before that one (nothing is over before it
+        # starts) and over it. (Those that come late in a cell leave up to one
+        # cell more later than the time is long.)
+        even = np.array([1.0, 0.5, 1.0 / 3.0])
+        over = np.column_stack([before * even, moments, after * even])
         (p0, p1, p2), (c0, c1, c2) = over[:, :-1], over[:, 1:]
         tilt = (p0 - 2.0 * p1) - (c0 - 2.0 * c1)
-        self._kernels = np.array(
+        self._kernels = (before - after) * np.array(
             [
                 [p0 - c0, tilt],
                 [
@@ -2740,9 +2810,33 @@ class _Nested:
     def at(self, y: np.ndarray) -> np.ndarray:
         return self._read(y, lambda i, y: self.grids[i].at(y))
 
+    @cached_property
+    def _told(self) -> int:
+        """The finest of its grids that a rate is read on: whose first steps
+        add far more than the last digits of what it starts at."""
+        for i, grid in enumerate(self.grids):
+            y = grid.start + _CHAIN_FIRST * grid.step * np.arange(2.0)
+            at_once, soon = np.abs(grid.at(y))
+            if abs(soon - at_once) >= _RATE_TOLD * at_once:
+                return i
+        return len(self.grids) - 1
+
+    @cached_property
+    def _starts(self) -> float:
+        """The rate at which it rises just after 0."""
+        grid = self.grids[self._told]
+        steps = 4.0 * grid.step
+        return _Time.of(grid.at, steps).starts / steps
+
     def rate(self, y: np.ndarray) -> np.ndarray:
-        """The rate at which it changes at each time ``y``."""
-        return self._read(y, lambda i, y: self.grids[i].rate(y))
+        """The rate at which it rises at each time ``y`` (at 0, just after
+        it)."""
+        told = self._told
+        out = self._read(y, lambda i, y: self.grids[max(i, told)].rate(y))
+        first = y == 0.0
+        if first.any():
+            out[first] = self._starts
+        return out
 
     def integral(self, y: np.ndarray) -> np.ndarray:
         """Its integral from 0 to each time ``y``, as it is read."""
@@ -3121,8 +3215,12 @@ def _lasting(sf: Optional[Callable], splits) -> Tuple[float, Any]:
     # (A whole number of steps to the most it can be, where the chance that
     # it is over may bend.)
     top -= least
+    ended = _ended(sf)
     return least, _Lasting(
-        lambda s: np.asarray(sf(least + s), dtype=float),
+        Survival(
+            lambda s: np.asarray(sf(least + s), dtype=float),
+            lambda s: np.asarray(ended(least + s), dtype=float),
+        ),
         splits[splits > least] - least,
         top,
         top / math.ceil(top * _CHAIN_STEPS / math.sqrt(variance)),
@@ -3328,10 +3426,12 @@ class ChainDips:
 
         def passing(time: _Lasting) -> _Passing:
             if id(time) not in known:
-                cells = max(math.ceil(time.top / step - 1e-9), 1)
-                cells = min(cells, reach())
+                whole = max(math.ceil(time.top / step - 1e-9), 1)
+                cells = min(whole, reach())
                 self._keep(cells)
-                known[id(time)] = _Passing(time.sf, time.splits, step, cells)
+                known[id(time)] = _Passing(
+                    time.sf, time.splits, step, cells, cells == whole
+                )
             return known[id(time)]
 
         until = step * _EARLY_STEPS if early else np.inf
@@ -3354,7 +3454,7 @@ class ChainDips:
             by = none + np.append(0.0, np.cumsum(coming[0]))
             left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
             if cut:
-                left += 1.0 - by[-1]
+                left += 1.0 - math.fsum([none, *coming[0].tolist()])
             self._keep(2 * len(by))
             grids, begin, stop = [], 0, len(by) - 1
             for end in (bend - first, stop):
@@ -4542,13 +4642,18 @@ class GridCurve:
     def _back(self, x: np.ndarray) -> np.ndarray:
         """How much of what the share of the units failed that are still down
         falls by across the first cell it has fallen by at each ``x`` in it:
-        as many as repairs of that length end by, for one of a cell's. (Where
-        failures and repairs both come as powers of the time, that is so.)"""
-        sf, step = self.terms[0].sf, self.times[1:2]
-        at_once, still = sf(np.zeros(1)), sf(step)
-        if not at_once[0] > still[0]:
-            return x / step
-        return (at_once - sf(x)) / (at_once - still)
+        as many of them as are back by then, if they fail as a power of the
+        time (each of ``_HALFWAY``'s equal parts of them halfway through
+        it)."""
+        ended, step = _ended(self.terms[0].sf), self.times[1]
+        half, one = self.first_failures(step * np.array([0.5, 1.0]))
+        since = np.ones(1)
+        if one > half > 0.0:
+            since = 1.0 - _HALFWAY ** (1.0 / np.log2(one / half))
+        by = np.multiply.outer(np.append(x, step), since)
+        back = np.mean(ended(by.ravel()).reshape(by.shape), axis=1)
+        back -= ended(np.zeros(1))
+        return back[:-1] / back[-1] if back[-1] > 0.0 else x / step
 
     def downtime(self, x: np.ndarray) -> np.ndarray:
         """The integral of ``down_at`` from 0 to each ``x``, its expected
@@ -4791,7 +4896,9 @@ class GridCurve:
         """Its rate of change on its own grid, whatever its early grid."""
         from repyability.rbd._rates import differences
 
+        # (A kink may be a rounding after the time it stands for.)
         kinks = self._kinks()
+        x = on_dates(x, kinks)
         ends = np.concatenate([self.times[[0, -1]], kinks])
 
         def breaks(start: float, stop: float) -> np.ndarray:

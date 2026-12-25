@@ -12,6 +12,7 @@ import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
+    Callable,
     Collection,
     Dict,
     Hashable,
@@ -32,6 +33,7 @@ from repyability.rbd import (
     _importance_time,
     _in_step,
     _long_run,
+    _near_a_guarantee,
     _rates,
     _sensitivity,
     _windows,
@@ -418,12 +420,12 @@ def differential_importance(
 
 
 def _independent_rates(
-    rbd, flat, horizon: float, scale: float, working, broken, states
+    rbd, flat, horizon: float, scale: float, working, broken, states, checked
 ) -> Tuple[dict, np.ndarray, dict]:
     """``availability_rate``'s parts with independent components: each
-    component's Birnbaum importance times its own rate, the times the
-    components jump, and each one's part in each jump (see
-    ``_rates``)."""
+    component's Birnbaum importance times its own rate (as ``checked`` gives
+    them), the times the components jump, and each one's part in each jump
+    (see ``_rates``)."""
     # A little past the last time, for the differences there.
     curves = _curves._availability_curves(
         rbd, 1.01 * scale, working | broken, state=states
@@ -435,13 +437,16 @@ def _independent_rates(
             _windows._filled(rbd, values, size, working, broken)
         )[0]
 
-    importance = importances(
-        {node: curve.at(flat) for node, curve in curves.items()}
-    )
-    parts = {
-        node: importance[node] * _rates.derivative(curves[node], flat, scale)
-        for node in curves
-    }
+    def rates(x: np.ndarray) -> dict:
+        importance = importances(
+            {node: curve.at(x) for node, curve in curves.items()}
+        )
+        return {
+            node: importance[node] * _rates.derivative(curves[node], x, scale)
+            for node in curves
+        }
+
+    parts = checked(rates)
     if np.any(flat == 0.0):
 
         def at_down(down: dict) -> dict:
@@ -461,7 +466,7 @@ def _independent_rates(
 
 
 def _crew_rates(
-    rbd, flat, horizon: float, scale: float, working, broken, states
+    rbd, flat, horizon: float, scale: float, working, broken, states, checked
 ) -> Tuple[dict, np.ndarray, dict]:
     """``availability_rate``'s parts with limited repair crews (#199).
     The system is up with probability ``sum_m p(t) u_m w_m(t)`` (see
@@ -519,23 +524,27 @@ def _crew_rates(
             )
         )
 
-    columns = uniformized.values(flat)
-    available = {
-        node: np.asarray(curve.at(flat), dtype=float)
-        for node, curve in curves.items()
-    }
-    weights = _chain_transient.pattern_weights(
-        [available[node] for node in nested]
-    )
-    parts: Dict[Hashable, np.ndarray] = {}
-    for k, node in enumerate(keys):
-        own = columns[:, patterns + k + count * np.arange(patterns)]
-        parts[node] = np.sum(own * weights, axis=1)
-    importance = importances(available, flat)
-    for node in nested:
-        parts[node] = importance[node] * _rates.derivative(
-            curves[node], flat, scale
+    def rates(x: np.ndarray) -> dict:
+        columns = uniformized.values(x)
+        available = {
+            node: np.asarray(curve.at(x), dtype=float)
+            for node, curve in curves.items()
+        }
+        weights = _chain_transient.pattern_weights(
+            [available[node] for node in nested]
         )
+        parts: Dict[Hashable, np.ndarray] = {}
+        for k, node in enumerate(keys):
+            own = columns[:, patterns + k + count * np.arange(patterns)]
+            parts[node] = np.sum(own * weights, axis=1)
+        importance = importances(available, x)
+        for node in nested:
+            parts[node] = importance[node] * _rates.derivative(
+                curves[node], x, scale
+            )
+        return parts
+
+    parts = checked(rates)
     jump_times, before, after = _rates.jumps(curves, horizon)
 
     def along(values: dict) -> dict:
@@ -548,7 +557,7 @@ def _crew_rates(
 
 
 def _groups_rates(
-    rbd, flat, horizon: float, scale: float, working, broken, states
+    rbd, flat, horizon: float, scale: float, working, broken, states, checked
 ) -> Tuple[dict, np.ndarray, dict]:
     """``availability_rate``'s parts with common-cause groups (#199).
     The nodes outside the groups are independent of the groups and of
@@ -567,33 +576,38 @@ def _groups_rates(
         rbd, 1.01 * scale, working, broken, "p", states
     )
     curves, system = curve.curves, curve.system
-    values = {
-        node: np.asarray(c.at(flat), dtype=float) for node, c in curves.items()
-    }
-    importance = system.importance(values, flat)
-    parts: Dict[Any, np.ndarray] = {
-        node: importance[node] * _rates.derivative(c, flat, scale)
-        for node, c in curves.items()
-    }
-    for number, group in enumerate(system.groups):
-        # The system's unavailability with the group in each of its
-        # combinations, and the group's chain's states.
-        down = system.given(values, flat, number)
-        chances = group.raw(flat)
-        for label, begin, end, rate in group.moves:
-            key = (
-                group.members[label]
-                if label != _ccf_chain.SHARED
-                else tuple(group.members)
-            )
-            fall = (
-                down[:, group.combination[end]]
-                - down[:, group.combination[begin]]
-            )
-            part = -np.sum(chances[:, begin] * rate * fall, axis=1)
-            parts[key] = parts.get(key, 0.0) + part
+
+    def rates(x: np.ndarray) -> dict:
+        values = {
+            node: np.asarray(c.at(x), dtype=float)
+            for node, c in curves.items()
+        }
+        importance = system.importance(values, x)
+        parts: Dict[Any, np.ndarray] = {
+            node: importance[node] * _rates.derivative(c, x, scale)
+            for node, c in curves.items()
+        }
+        for number, group in enumerate(system.groups):
+            # The system's unavailability with the group in each of its
+            # combinations, and the group's chain's states.
+            down = system.given(values, x, number)
+            chances = group.raw(x)
+            for label, begin, end, rate in group.moves:
+                key = (
+                    group.members[label]
+                    if label != _ccf_chain.SHARED
+                    else tuple(group.members)
+                )
+                fall = (
+                    down[:, group.combination[end]]
+                    - down[:, group.combination[begin]]
+                )
+                part = -np.sum(chances[:, begin] * rate * fall, axis=1)
+                parts[key] = parts.get(key, 0.0) + part
+        return parts
+
     jump_times, split = _groups_jumps(rbd, curves, system, horizon)
-    return parts, jump_times, split
+    return checked(rates), jump_times, split
 
 
 def _groups_jumps(
@@ -747,25 +761,54 @@ def availability_rate(
     flat = times.ravel()
     horizon = float(flat.max()) if flat.size else 0.0
     scale = horizon if horizon > 0.0 else 1.0
-    if rbd._crews_couple():
-        parts, jump_times, split = _crew_rates(
-            rbd, flat, horizon, scale, working, broken, states
-        )
-    elif rbd._joint_groups:
-        parts, jump_times, split = _groups_rates(
-            rbd, flat, horizon, scale, working, broken, states
-        )
-    else:
-        parts, jump_times, split = _independent_rates(
-            rbd, flat, horizon, scale, working, broken, states
-        )
-    lost = [key for key, part in parts.items() if np.any(np.isnan(part))]
+
+    def least() -> np.ndarray:
+        # What a slope is measured against at the least: a hundredth of what
+        # it is of, for a change in proportion to the time.
+        up = _windows._system_at(rbd, horizon, working, broken, "p", states)[0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return 0.01 * up(flat) / flat
+
+    def rates_at(rates: Callable) -> dict:
+        """The parts of the rate that ``rates`` gives, at the times asked
+        for, or just after each (see ``_rates.settled``)."""
+        # (What is without end times a chance of none is told there.)
+        with np.errstate(invalid="ignore"):
+            parts = _near_a_guarantee.checked(
+                lambda: rates(flat),
+                flat,
+                "rate of change of the availability",
+                least,
+            )
+        return _rates.settled(parts, rates, flat)
+
+    rates_of = (
+        _crew_rates
+        if rbd._crews_couple()
+        else _groups_rates if rbd._joint_groups else _independent_rates
+    )
+    parts, jump_times, split = rates_of(
+        rbd,
+        flat,
+        horizon,
+        scale,
+        working,
+        broken,
+        states,
+        rates_at,
+    )
+    lost = [key for key, part in parts.items() if not np.isfinite(part).all()]
     if lost:
+        without = ~np.isfinite([parts[key] for key in lost]).all(axis=0)
+        when = ", ".join(f"{time:g}" for time in np.unique(flat[without]))
+        for key in lost:
+            parts[key] = np.where(np.isfinite(parts[key]), parts[key], np.nan)
         warnings.warn(
-            "The availability has no rate at 0, given as nan: just after it "
-            f"the failures or repairs of {', '.join(map(repr, lost))} come "
-            "at a rate without end (as those of a life or repair time of "
-            "shape under 1 do). Ask for the rate a little after 0.",
+            f"The availability has no rate at {when}, given as nan: just "
+            "after, the failures, repairs or replacements of "
+            f"{', '.join(map(repr, lost))} come at a rate without end (as "
+            "those of a life or repair time of shape under 1 do). Ask for "
+            "the rate a little later.",
             stacklevel=outside_level(),
         )
     keys = list(rbd.components) + [

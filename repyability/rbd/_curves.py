@@ -107,6 +107,7 @@ from repyability.rbd._point_availability import (
     ShiftedCurve,
     StartedBlockCurve,
     SteadyCurve,
+    Survival,
     SwitchedCurve,
     SystemCurve,
     TimeChangedCurve,
@@ -196,8 +197,8 @@ _BOTH_STEPS = 500
 
 
 #: The least of its typical up time that a unit is followed for, however soon
-#: the last time asked for: the square of a far shorter step is no number.
-_SOONEST = 1e-100
+#: the last time asked for: the cube of a far shorter step is no number.
+_SOONEST = 1e-60
 #: The most grid points for one component's point availability.
 _POINT_MAX = 2**22
 
@@ -286,10 +287,11 @@ def _steep_scale(model) -> float:
             )
     except (AttributeError, *MODEL_ERRORS):  # no quantiles
         return 0.0
-    width = float(tenths[-1] - tenths[0])
+    if not np.all(np.isfinite(tenths)):  # (Some never fail.)
+        return 0.0
     each = np.diff(tenths, prepend=0.0)
-    steep = np.isfinite(width) and np.all(each[1:] >= each[:-1])
-    return width if steep else 0.0
+    steep = np.all(each[1:] >= each[:-1])
+    return float(tenths[-1] - tenths[0]) if steep else 0.0
 
 
 def _settling(curves) -> Tuple[float, Optional[float]]:
@@ -1188,9 +1190,23 @@ def _tested_unit_curve(rbd, node, unit: TestedUnit, horizon: float, start):
         else:
             since = min(start.age, start.since_scheduled or 0.0)
             given += (("alive", start.age, since),)
-    curve = unit.curve(horizon, *given)
-    curve.closer = lambda to: unit._finer.curve(to, *given)
-    return curve
+    return _followed(unit, horizon, *given)
+
+
+def _followed(
+    unit: TestedUnit, horizon: float, base: float, k0: int, start: Any = None
+):
+    """``unit``'s curve (see ``TestedUnit.curve``), and how it is followed
+    closer (see ``_near_a_guarantee``); ``start`` may be a function of the
+    ``setup`` it is on."""
+
+    def curve(unit: TestedUnit, to: float):
+        given = start(unit.setup) if callable(start) else start
+        return unit.curve(to, base, k0, given)
+
+    out = curve(unit, horizon)
+    out.closer = lambda to: curve(unit._finer, to)
+    return out
 
 
 def _tested_life_curve(
@@ -1878,10 +1894,7 @@ def _warm_pair_curve(rbd, node, horizon: float):
     scale = _up_scale(life, None)
     # The same for horizons near each other.
     reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
-    failed = First(
-        down_sf=lambda x: _sf_values(repair.sf, x),
-        down_splits=point_knots(repair),
-    )
+    failed = First(down_sf=_taking(repair), down_splits=point_knots(repair))
 
     def alone(lives, first=None):
         return _new_unit_curve(lives, repair, reach, first=first)
@@ -2456,7 +2469,7 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
         step = min(step, scale / _POINT_STEPS)
     if not np.isfinite(step):
         step = 1.0
-    repair_sf = on_grids(_lasting, repair, powers=3)
+    repair_sf = _taking(repair)
     own = guaranteed(life), repair_scale(repair_sf, point_knots(repair)).fixed
     bends = [t for t in own if t is not None and t > step]
     if bends:
@@ -2706,6 +2719,13 @@ def _lasting(model, x: np.ndarray) -> np.ndarray:
     return _sf_values(model.sf, x)
 
 
+def _taking(model) -> Callable:
+    """How likely a repair or replacement (``model``) is to go on, as a curve
+    asks for it: its survival function, which keeps what it is asked for
+    again, and has its CDF as itself (``on_grids``)."""
+    return on_grids(_lasting, model, powers=3, over=_cdf_values)
+
+
 def _followed_curve(
     node,
     life,
@@ -2737,14 +2757,14 @@ def _followed_curve(
     up_splits = point_knots(life)
 
     up_cdf = on_grids(_cdf_values, life)
-    repair_sf = on_grids(_lasting, repair, powers=3)
+    repair_sf = _taking(repair)
 
     def up_pdf(x):
         return density(life, x)
 
     maintenance_sf = None
     if duration is not None:
-        maintenance_sf = on_grids(_lasting, duration, powers=3)
+        maintenance_sf = _taking(duration)
     horizon = max(horizon, 0.0)
     if horizon > 0.0 and np.isfinite(scale):
         horizon = max(horizon, _SOONEST * scale)
@@ -3340,7 +3360,7 @@ def _swapped_tested_curve(rbd, node, horizon: float, start):
                 left -= chance
                 continue
             wait = wait.fixed
-        curve = new.curve(rest, base, k0, ("back", wait))
+        curve = _followed(new, rest, base, k0, ("back", wait))
         parts.append((chance, OffLine(curve, wait) if planned else curve))
         if planned:
             swaps.append((wait, chance))
@@ -3349,12 +3369,12 @@ def _swapped_tested_curve(rbd, node, horizon: float, start):
         weight, mixture = _Spread.mixed(group)
         if mixture is None:
             continue
-        curve = new.curve(rest, base, k0, ("back", mixture))
+        curve = _followed(new, rest, base, k0, ("back", mixture))
         parts.append((weight, OffLine(curve, mixture) if planned else curve))
         if planned:
             swaps.append((mixture, weight))
     # Up, or failed unseen: replaced at once.
-    parts.insert(0, (max(left, 0.0), new.curve(rest, base, k0)))
+    parts.insert(0, (max(left, 0.0), _followed(new, rest, base, k0)))
     return StartedBlockCurve(
         head, MixedCurve(parts, (up, 0.0, 0.0), swaps), at
     )
@@ -3458,13 +3478,14 @@ def _kept_timed_curve(rbd, node, horizon: float, start):
     if not pre and not found.any():
         return plain
     olds = starts_on(old.setup, pre, found, A)
-    news = starts_on(new.setup, pre, found, A)
-    base, k0 = plain.base, plain.k0
+
+    def back(setup):
+        own = setup is old.setup
+        return "back", olds if own else starts_on(setup, pre, found, A)
+
+    given = horizon, plain.base, plain.k0, back
     return SwitchedCurve(
-        plain,
-        old.curve(horizon, base, k0, ("back", olds)),
-        new.curve(horizon, base, k0, ("back", news)),
-        olds.weight,
+        plain, _followed(old, *given), _followed(new, *given), olds.weight
     )
 
 
@@ -3805,7 +3826,7 @@ def _first_unit(
         return _sf_values(model.sf, r + s) / left
 
     return First(
-        down_sf=down_sf,
+        down_sf=Survival(down_sf, _cdf_from(model, r)),
         down_splits=splits[splits > 0.0],
         maintenance=bool(start.maintenance),
     )

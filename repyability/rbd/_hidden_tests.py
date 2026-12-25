@@ -108,6 +108,7 @@ import numpy as np
 
 from repyability.utils.vectors import convolved
 
+from . import _near_a_guarantee
 from ._block_replacement import (
     _MAX_GRID,
     _MAX_STEPS,
@@ -132,6 +133,7 @@ from ._model_utils import (
 from ._point_availability import (
     _KNOT_PROBABILITIES,
     Atoms,
+    _among,
     _beside,
     _cell_integrals,
     _density,
@@ -1137,9 +1139,10 @@ class _Setup:
         return self.share * np.clip(_values(self.life.sf, age), 0.0, 1.0)
 
     def fails_at(self, age: np.ndarray) -> np.ndarray:
-        """The density of ``failed_by`` at each ``age``."""
+        """The density of ``failed_by`` at each ``age`` (at 0, just after a
+        unit is put in)."""
         dense = density(self.life, np.maximum(age, 0.0))
-        return self.share * np.where(age > 0.0, dense, 0.0)
+        return self.share * np.where(age >= 0.0, dense, 0.0)
 
     def aged(
         self, step: float, cells: int, lasting: bool
@@ -1542,7 +1545,10 @@ class _OfAge:
         assert setup.test.fixed is not None
         #: How long each test keeps it off line, when it does not age.
         self.off = setup.test.fixed
-        _, k = _comes_to(setup, first, begin, lag, age)
+        #: The ages at which its life may start to fail, or has failed by,
+        #: and when it comes to each.
+        self.edges = _edges(setup, age)
+        self.dates, k = _comes_to(setup, first, begin, lag, age)
         self.near = np.union1d(k, k + 1)
 
     def aged(self, k: np.ndarray) -> np.ndarray:
@@ -1550,16 +1556,20 @@ class _OfAge:
         test = self.first + (k - 1) * self.setup.interval
         return self.age + (test - self.begin) - (k - self.lag - 1) * self.off
 
-    def by(self, k: np.ndarray, x: np.ndarray, rate: bool = False):
+    def by(
+        self, k: np.ndarray, x: np.ndarray, s: np.ndarray, rate: bool = False
+    ):
         """The chance that it works at the ``k``-th test (one after it is put
-        in) and has failed by ``x``, in the interval after it (or with
-        ``rate``, how fast it fails then)."""
+        in) and has failed by ``x``, ``s`` after it (or with ``rate``, how
+        fast it fails then)."""
         setup, start = self.setup, self.aged(k)
-        age = self.age + (x - self.begin) - (k - self.lag) * self.off
+        # As old as at the test until that is over.
+        age = start + np.maximum(s - self.off, 0.0)
+        if len(self.dates):
+            age = _among(age, self.edges, x, self.dates)
         if rate:
-            fails = np.where(age > start, setup.fails_at(age), 0.0)
+            fails = np.where(s >= self.off, setup.fails_at(age), 0.0)
         else:
-            age = np.maximum(age, start)
             fails = np.where(
                 setup.failed_by(start) <= 0.5 * setup.share,
                 setup.failed_by(age) - setup.failed_by(start),
@@ -1580,8 +1590,63 @@ class _OfAge:
         on = np.flatnonzero(works >= NEGLIGIBLE)
         failures = np.zeros((n, setup.steps + 1))
         test = self.first + (k[on] - 1) * setup.interval
-        failures[on] = self.by(k[on, None], test[:, None] + setup.grid)
+        x = test[:, None] + setup.grid
+        failures[on] = self.by(k[on, None], x, setup.grid)
         return works, failures[:, -1].copy(), failures
+
+
+class _PutInLater:
+    """The units that tests which find a failure put into service, each at a
+    time after its test that is known, where their life may start to fail, or
+    has failed by: in the intervals ``near`` those times, as many tests after
+    the one that found the failure, each by its age (``_OfAge``). On the grid
+    all of them would start to fail in the course of a cell."""
+
+    def __init__(self, unit: "TestedUnit"):
+        setup = unit.setup
+        assert setup.restart.atom is not None
+        lag, at = setup.restart.atom
+        self.interval = T = setup.interval
+        #: One of them, on the frame from the test that finds the failure.
+        self.one = _OfAge(setup, T, lag * T + at, lag, 0.0, 1.0)
+        self.near = self.one.near[self.one.near > lag].tolist()
+        #: How far into an interval they come to those times.
+        self.within = np.unique(self.one.dates % T)
+        self.unit = unit
+
+    @cached_property
+    def walked(self) -> np.ndarray:
+        """What the rows have of them, by each point of the grid in the
+        intervals after the test that found the failure: the walk's."""
+        keep = max(self.near, default=0) + 1
+        return self.unit._regular(keep, keep).failures
+
+    def known(self, found: Callable, s: np.ndarray, rate: bool):
+        """What is known of them ``s`` after the tests that start intervals,
+        as ``_failed_at`` takes it: ``found(n)`` is the chance that the
+        ``n``-th test before each of those found a failure."""
+        each, out = [(n, found(n)) for n in self.near], np.zeros(len(s))
+        for n, share in each:
+            some = share > 0.0
+            x = n * self.interval + s[some]
+            fails = self.one.by(np.array(n), x, s[some], rate)
+            out[some] += share[some] * fails
+
+        def by_point(j):
+            return sum(share * self.walked[n, j] for n, share in each)
+
+        return by_point, out
+
+
+def _added(known: list):
+    """What is known of several kinds of units (see ``_failed_at``),
+    together; None if of none."""
+    if not known:
+        return None
+    return (
+        lambda j: sum(by_point(j) for by_point, _ in known),
+        sum(by for _, by in known),
+    )
 
 
 class _OfTests:
@@ -1715,7 +1780,9 @@ class _OfTests:
         test = self.first + (k - 1) * self.setup.interval
         return float(self.age + test - self.begin)
 
-    def by(self, k: np.ndarray, x: np.ndarray, rate: bool = False):
+    def by(
+        self, k: np.ndarray, x: np.ndarray, s: np.ndarray, rate: bool = False
+    ):
         """The same as ``_OfAge.by``, in the intervals ``near``."""
         k, x = np.broadcast_arrays(k, x)
         out = np.zeros(x.shape)
@@ -1740,7 +1807,8 @@ class _OfTests:
                 continue
             share = self._share[k] = works[k] / within.ever
             test = self.first + (k - 1) * setup.interval
-            failures[k] = self.by(np.array(k), test + setup.grid)
+            x = test + setup.grid
+            failures[k] = self.by(np.array(k), x, setup.grid)
             fail[k] = failures[k, -1]
             if k + 1 == n:
                 break
@@ -1766,6 +1834,13 @@ def _soonest(setup: _Setup) -> float:
     return 0.0 if takes is None else max([0.0, *takes[:1].tolist()])
 
 
+def _edges(setup: _Setup, age: float = 0.0) -> np.ndarray:
+    """The ages past ``age`` at which its life may start to fail, or has
+    failed by."""
+    edges = life_edges(setup.life)
+    return np.empty(0) if edges is None else np.sort(edges[edges > age])
+
+
 def _comes_to(
     setup: _Setup, first: float, begin: float, lag: int, age: float
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -1773,9 +1848,7 @@ def _comes_to(
     may come to each of the ages at which its life may start to fail, or has
     failed by (``life_edges``), at the soonest: a test keeps it off line, not
     ageing. And in the interval after which test that is."""
-    edges, T = life_edges(setup.life), setup.interval
-    left = np.empty(0) if edges is None else edges - age
-    left = left[left > 0.0]
+    left, T = _edges(setup, age) - age, setup.interval
     least = _soonest(setup)
     # (Of the tests, those it goes through before then.)
     after = left - (first + lag * T - begin)
@@ -2171,14 +2244,12 @@ def _bends(
     parts += [within(lag) for lag in range(restart.lags)]
     if setup.rate is None:
         closing = setup.h * 2.0 ** -np.arange(40.0, -1.0, -1.0)
-        closing = closing if near else np.empty(0)
-        ends = life_edges(setup.life)
-        edges = [] if ends is None else ends.tolist()
+        closing, T = closing if near else np.empty(0), setup.interval
         for lag in range(restart.lags):
             for start in restart.starts(lag):
                 parts.append(start + closing)
-                for edge in edges:
-                    at = (start + edge) % setup.interval
+                dates, _ = _comes_to(setup, T, lag * T + start, lag, 0.0)
+                for at in dates % T:
                     parts += [np.array([at]), at + closing]
     return parts
 
@@ -2747,6 +2818,7 @@ class TestedCurve:
         self.head_dead = head_dead
         self.own = own
         self.own_edges = np.asarray(own_edges, dtype=float)
+        self.later = unit.put_in_later
         self.timed = setup.timed
         #: Row 0 stands for the head (unused); rows 1 to ``computed``, then
         #: the long run's by position, if it gets there.
@@ -2797,29 +2869,51 @@ class TestedCurve:
         is."""
         k = np.maximum(self._count(x, False), 1)
         takes, restart = self.setup.test.fixed, self.setup.restart
-        s = since_start(x, self._test_time(k), [takes] if takes else [])
+        tests = self._test_time(k)
+        s = since_start(x, tests, [takes] if takes else [])
         if restart.atom is not None:
             s = _beside(s, restart.atom[1], x, self._put_in(k))
+        if self.later is not None:
+            for at in self.later.within:
+                s = _beside(s, at, x, tests + at)
         if self.back is not None:
             lag, at = self._first_atom
             s = np.where(k == lag, _beside(s, at, x, self.back), s)
         return k, np.clip(s, 0.0, self.interval)
 
-    def _known(self, x: np.ndarray, k: np.ndarray, rate: bool = False):
-        """What is known of the unit in service at 0, or back first after it,
-        at times ``x`` in the ``k``-th intervals, as ``_failed_at`` takes it:
-        if any is near where its life may start to fail, or has."""
-        own = self.own
-        if own is None or not np.isin(k, own.near).any():
-            return None
-        near, test = np.isin(k, own.near), self._test_time(k)
+    def _known(
+        self, x: np.ndarray, k: np.ndarray, s: np.ndarray, rate: bool = False
+    ):
+        """What is known, at times ``x``, ``s`` into the ``k``-th intervals,
+        of the unit in service at 0, or back first after it, and of those put
+        in later (``_PutInLater``), as ``_failed_at`` takes it: if any is near
+        where its life may start to fail, or has."""
+        own, later = self.own, self.later
+        parts = []
+        if own is not None and np.isin(k, own.near).any():
+            near, test = np.isin(k, own.near), self._test_time(k)
 
-        def by(x: np.ndarray, rate: bool = False) -> np.ndarray:
-            out = np.zeros(len(x))
-            out[near] = own.by(k[near], x[near], rate)
-            return out
+            def by(x, s, rate: bool = False) -> np.ndarray:
+                out = np.zeros(len(x))
+                out[near] = own.by(k[near], x[near], s[near], rate)
+                return out
 
-        return lambda j: by(test + j * self.setup.h), by(x, rate)
+            def by_point(j) -> np.ndarray:
+                since = j * self.setup.h
+                return by(test + since, since)
+
+            parts.append((by_point, by(x, s, rate)))
+        if later is not None and (self.stationary or k.max() > later.near[0]):
+            parts.append(later.known(lambda n: self._found(k - n), s, rate))
+        return _added(parts)
+
+    def _found(self, k: np.ndarray) -> np.ndarray:
+        """The chance that the ``k``-th test finds a failure: none before
+        the first does, but in the long run."""
+        if self.stationary:
+            k = (k - 1) % self.per + 1
+        found = self.rows.found[self._index(np.maximum(k, 1))]
+        return np.where(k >= 1, found, 0.0)
 
     def _tests_before(self, x: np.ndarray) -> np.ndarray:
         """How many tests fall strictly before each ``x``."""
@@ -2848,6 +2942,9 @@ class TestedCurve:
         """Its probabilities at each time ``x``, a row each, of being up,
         of being down unplanned and of being off line for a test of a
         working unit (see ``_values_at``)."""
+        closer = _near_a_guarantee.instead(self, x)
+        if closer is not None:
+            return closer._profile(x)
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
         out = np.empty((3, len(flat)))
@@ -2863,7 +2960,7 @@ class TestedCurve:
                 s,
                 self.first_restart,
                 k,
-                self._known(flat[~head], k),
+                self._known(flat[~head], k, s),
             )
         return np.clip(out, 0.0, 1.0).reshape((3,) + x.shape)
 
@@ -2887,6 +2984,9 @@ class TestedCurve:
         x = np.asarray(x, dtype=float)
         if self.setup.rate is not None:
             return self.setup.rate * self.at(x)
+        closer = _near_a_guarantee.instead(self, x)
+        if closer is not None:
+            return closer.intensity(x)
         flat = x.ravel()
         out = np.empty(flat.shape)
         head = flat < self.first
@@ -2896,7 +2996,7 @@ class TestedCurve:
             k, s = self._place(flat[~head])
             index, restart = self._index(k), self.first_restart
             entered, _ = _entered(self.setup, self.rows, index, s, restart, k)
-            known = self._known(flat[~head], k, rate=True)
+            known = self._known(flat[~head], k, s, rate=True)
             out[~head] = _failing(
                 self.setup, self.rows, index, s, entered, known
             )
@@ -2944,7 +3044,7 @@ class TestedCurve:
             entered, _ = _entered(
                 self.setup, rows, index, s, self.first_restart, k
             )
-            known = self._known(flat[later], k)
+            known = self._known(flat[later], k, s)
             within = _failed_at(
                 self.setup, rows, index, s, entered, known=known
             )
@@ -2968,10 +3068,9 @@ class TestedCurve:
     def _put_in(self, k) -> np.ndarray:
         """When a unit is put in in the ``k``-th interval, after a test that
         found a failure and its repair, if both take times that are known."""
-        setup = self.setup
-        assert setup.restart.atom is not None
-        tested = self._test_time(k - setup.restart.atom[0])
-        return tested + (setup.test.fixed or 0.0) + (setup.fix.fixed or 0.0)
+        assert self.setup.restart.atom is not None
+        # (As ``_breaks`` says when it is.)
+        return self._test_time(k) + self.setup.restart.atom[1]
 
     @property
     def _first_atom(self) -> Tuple[int, float]:
@@ -3144,6 +3243,8 @@ class TestedCurve:
         self, start: float, stop: float, near: bool = True
     ) -> np.ndarray:
         parts = [np.array([0.0, self.first]), self.own_edges]
+        if self.back is not None:
+            parts.append(np.array([self.back]))
         if near:
             # Closing in on 0, where a new unit's life may not be smooth.
             parts.append(self.first * 2.0 ** -np.arange(40.0, 0.0, -1.0))
@@ -3377,6 +3478,15 @@ class TestedUnit:
         return cycle
 
     @cached_property
+    def put_in_later(self) -> Optional[_PutInLater]:
+        """The units its tests put into service, by their age, if that is
+        known and there is one at which their life may start to fail."""
+        setup = self.setup
+        if self.rate is not None or setup.restart.atom is None:
+            return None
+        return _PutInLater(self) if len(_edges(setup)) else None
+
+    @cached_property
     def _finer(self) -> "TestedUnit":
         """The same unit on a grid of a quarter of the step."""
         return TestedUnit(*self._given, finer=4)
@@ -3428,16 +3538,37 @@ class TestedUnit:
         if start is not None and start[0] == "stationary":
             # Its last test was T - first before 0.
             phase = T - first
-            rows = self.long_run.rows
+            rows, later = self.long_run.rows, self.put_in_later
+
+            def since_test(x):
+                """How long after its last test each time ``x`` is."""
+                s = phase + np.asarray(x, dtype=float)
+                if later is not None:
+                    test = float(base) + (int(k0) - 1) * T
+                    for at in later.within:
+                        s = _beside(s, at, x, test + at)
+                return s
+
+            def of_later(s, rate=False):
+                if later is None:
+                    return None
+                return later.known(
+                    lambda n: np.full(len(s), rows.found[-n % self.per]),
+                    s,
+                    rate,
+                )
 
             def head(x):
-                s = phase + np.asarray(x, dtype=float)
-                return _values_at(setup, rows, np.zeros(len(s), int), s)
+                s = since_test(x)
+                index = np.zeros(len(s), dtype=int)
+                return _values_at(setup, rows, index, s, known=of_later(s))
 
             def failed(s, by=np.less):
                 index = np.zeros(len(s), dtype=int)
                 entered, _ = _entered(setup, rows, index, s)
-                out = _failed_at(setup, rows, index, s, entered)
+                out = _failed_at(
+                    setup, rows, index, s, entered, known=of_later(s)
+                )
                 for weight, cdf, entry, _ in entered[1:]:
                     # (Before ``s``: one put in dead at it fails then.)
                     if entry.atom is not None:
@@ -3449,14 +3580,15 @@ class TestedUnit:
             before = float(failed(np.array([phase]), np.less_equal)[0])
 
             def head_failures(x):
-                by = failed(phase + np.asarray(x, dtype=float))
-                return np.maximum(by - before, 0.0)
+                return np.maximum(failed(since_test(x)) - before, 0.0)
 
             def head_rate(x):
-                s = phase + x
+                s = since_test(x)
                 index = np.zeros(len(s), dtype=int)
                 entered, _ = _entered(setup, rows, index, s)
-                return _failing(setup, rows, index, s, entered)
+                return _failing(
+                    setup, rows, index, s, entered, of_later(s, True)
+                )
 
             def head_returning(x):
                 s = phase + x

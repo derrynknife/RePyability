@@ -76,6 +76,7 @@ from typing import (
 
 import numpy as np
 
+from ._common import _cdf_from
 from ._from_zero import some_dead, working
 from ._model_utils import (
     MODEL_ERRORS,
@@ -92,6 +93,7 @@ from ._point_availability import (
     Lasting,
     Own,
     Remaining,
+    Survival,
     _cell_integrals,
     _cell_means,
     _survival_weights,
@@ -600,7 +602,10 @@ class _Grid:
                     left = float(time.sf(np.array([since]))[0])
                 splits = knots(time.model) - since
                 first = First(
-                    down_sf=lambda s: time.sf(since + s) / left,
+                    down_sf=Survival(
+                        lambda s: time.sf(since + s) / left,
+                        _cdf_from(time.model, since),
+                    ),
                     down_splits=splits[splits > 0.0],
                     maintenance=True,
                 )
@@ -911,7 +916,8 @@ class BlockCycle(NamedTuple):
     ``availability`` and ``failure_rate`` the means over each cell between
     its points of the probability that the unit is up, and of its failures
     per unit time. ``before`` and ``after`` are the probabilities that it is
-    up just before and just after a block time."""
+    up just before and just after a block time. ``g`` is what it was followed
+    on."""
 
     up: float
     length: float
@@ -919,6 +925,7 @@ class BlockCycle(NamedTuple):
     replaced: float
     settled: BlockAvailability
     down_before: float
+    g: _Grid
 
     @property
     def phase(self) -> np.ndarray:
@@ -940,7 +947,37 @@ class BlockCycle(NamedTuple):
         # (What falls on the next block time is the next interval's.)
         ends = np.minimum(self.phase, self.settled.interval)
         failures = BlockCurve(self.settled).events(ends)["failures"]
-        return np.maximum(np.diff(failures) / np.diff(self.phase), 0.0)
+        failures = np.diff(failures) + self._soon_back()
+        return np.maximum(failures / np.diff(self.phase), 0.0)
+
+    def _soon_back(self) -> np.ndarray:
+        """What the failures in each cell gain once the units in a repair as
+        the interval starts are followed by themselves. With the others, they
+        are taken to be back evenly across each cell, as those of a quick
+        repair are not, and until a replacement is over no others fail."""
+        g = self.g
+        fails, down = _failing(self.settled.failures[0]), _Down.none(g)
+        for _ in range(g.fix.past(g.interval) + 1):
+            down = down.later(g, fails)
+        chance = float(down.wait[0])
+        if chance <= 0.0:
+            return np.zeros(g.steps)
+        rest = down.wait - g.ending(down.rate)[0]
+
+        def lasts(s: np.ndarray) -> np.ndarray:
+            first, second, _ = g.left(s)
+            going = np.interp(s, g.rho, rest, right=0.0)
+            return (down.rate @ [first, -second] + going) / chance
+
+        splits = g.left.splits
+        first = First(down_sf=lasts, down_splits=splits[1:], maintenance=True)
+        own = Own(0.0, g._unit(g.interval, first=first))
+        gained = (
+            chance * np.diff(own.failures(g.grid)) - g.follow(down).fails[0]
+        )
+        # (Dead ones among them are found as they are put in.)
+        ((_, odds),) = g.odds
+        return (1.0 + odds) * gained
 
     @property
     def before(self) -> float:
@@ -989,6 +1026,7 @@ def _long_run(
         replaced,
         _availability([row], True, begun),
         down,
+        g,
     )
 
 

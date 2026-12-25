@@ -94,6 +94,54 @@ def limit(values: np.ndarray) -> float:
     return found if abs(found) > 1e-9 * size else 0.0
 
 
+#: How long after a time its limit from then on is read, twice: as parts of
+#: it (after 0, as times). Both are far less than any time the models tell
+#: apart, and the second is far more than the first.
+_JUST_AFTER = ((1e-250, 2.0**-44), (1e-150, 2.0**-30))
+
+
+def limit_after(value: Callable, x: np.ndarray) -> np.ndarray:
+    """The limit of ``value``, a function of the time, just after each time
+    ``x``, where one of what it is made of is without end while others make up
+    for it: a rate falls from there, and a chance rises, as powers of the time
+    since, so their product does. It is read at two times since. One that is
+    the same at both is the limit; one that grows with the time since starts
+    at 0, and one that falls is without end. ``nan`` where that cannot be
+    told: one between, or that is no number."""
+    with np.errstate(all="ignore"):
+        first, later = (
+            np.asarray(
+                value(np.where(x == 0.0, tiny, x * (1.0 + share))), dtype=float
+            )
+            for tiny, share in _JUST_AFTER
+        )
+        growth = np.log(later / first)
+    # The same but for the rounding, and the powers of the times beyond
+    # the first; or as far apart as other powers of them are.
+    limit = np.select(
+        [first == 0.0, np.abs(growth) <= 1e-3, growth > 0.05, growth < -0.05],
+        [0.0, first, 0.0, np.copysign(np.inf, first)],
+        np.nan,
+    )
+    unknown = np.isnan(first) | np.isnan(later) | np.isinf(first)
+    return np.where(unknown, np.nan, limit)
+
+
+def settled(
+    parts: Dict[Hashable, Any], parts_at: Callable, x: np.ndarray
+) -> Dict[Hashable, np.ndarray]:
+    """The ``parts`` of a rate at each time ``x``, those that are no number
+    there (of what is without end, and what makes up for it) as their limit
+    just after it (``limit_after``): of ``parts_at``, which gives them at any
+    times."""
+    out = {key: np.array(part, dtype=float) for key, part in parts.items()}
+    for key, part in out.items():
+        lost = np.isnan(part)
+        if lost.any():
+            part[lost] = limit_after(lambda t: parts_at(t)[key], x[lost])
+    return out
+
+
 def just_after_0(
     curves: Dict[Hashable, Any], importances: Callable, scale: float
 ) -> Dict[Hashable, float]:

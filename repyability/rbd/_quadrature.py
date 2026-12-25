@@ -124,7 +124,10 @@ def pieces(
     width = np.repeat(gaps / count, count)
     offset = np.arange(int(total)) - np.repeat(np.cumsum(count) - count, count)
     cut = np.repeat(edges[:-1], count) + offset * width
-    return np.append(cut, edges[-1]), np.repeat(finest, count)
+    # (A step may be shorter than the last digit of a time: some of the pieces
+    # have then no length.)
+    some = np.diff(cut, append=edges[-1]) > 0.0
+    return np.append(cut[some], edges[-1]), np.repeat(finest, count)[some]
 
 
 def points(a: np.ndarray, b: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

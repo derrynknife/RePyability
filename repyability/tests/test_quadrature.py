@@ -10,6 +10,8 @@ mission on many components against the millions there were. The system's
 downtime is worked out as itself, to its own size (#689).
 """
 
+import warnings
+
 import numpy as np
 import pytest
 import surpyval as surv
@@ -482,3 +484,37 @@ def test_two_units_that_fail_without_bound_as_they_start(end, threshold):
     assert rbd.expected_events(end).system_failures == pytest.approx(
         right, rel=2e-4 if threshold else 2e-5
     )
+
+
+def test_pieces_shorter_than_the_last_digit_of_a_time():
+    """A unit that may be dead on arrival, replaced at an age and upgraded to
+    one just as uncertain, has breaks closer together than its steps, and
+    steps shorter than the last digit of the time: a piece of no length is
+    none, and numpy has nothing to say."""
+    life = {"at": 300.0, "reliability": W([900.0, 2.0], f0=0.15)}
+    kept = {"policy": "age", "interval": 200.0, "duration": X([2.0])}
+    plant = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": unit(
+                W([500.0, 1.5], f0=0.15),
+                E([0.5]),
+                preventive=kept,
+                upgrade=life,
+            )
+        },
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = plant.expected_events([90.0, 700.0])
+    # (Up to the first replacement: the failures of one unit after another.)
+    failures = found.node_failures["a"]
+    apart = plant.expected_events([90.0]).node_failures["a"]
+    assert failures[0] == pytest.approx(apart[0], rel=1e-9)
+    down = found.node_planned_downtime["a"]
+    assert down[0] == pytest.approx(0.0, abs=1e-10)
+    assert 0.0 < down[1] < 2.0 * 4
+    edges, finest = _quadrature.pieces(
+        [_Curve([], [(1e-15, np.inf, 1.0)])], np.empty(0), 1.0 + 1e-14, 10**6
+    )
+    assert np.all(np.diff(edges) > 0.0) and len(finest) == len(edges) - 1

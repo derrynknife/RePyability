@@ -1,0 +1,139 @@
+"""How fast the availability changes, and how often a unit fails, at the very
+instant it is replaced, tested or back from a repair
+(``RepairableRBD.availability_rate``, ``failure_frequency``): as just after
+it. Where many of the units that go in, or come out, at that instant fail, or
+are back, almost at once, there is no such rate, and none is given."""
+
+import warnings
+
+import numpy as np
+import pytest
+import surpyval as surv
+
+from repyability import RepairableRBD
+
+E = surv.Exponential.from_params
+FIXED = surv.ExactEventTime.from_params
+G = surv.Gamma.from_params
+W = surv.Weibull.from_params
+
+
+@pytest.fixture(autouse=True)
+def nothing_out_of_numpy():
+    """No warning of numpy's gets out."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        yield
+
+
+def alone(life, repair, **options):
+    return RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {"a": {"reliability": life, "repairability": repair, **options}},
+    )
+
+
+def replaced(life, repair, age, takes, **options):
+    kept = {"policy": "age", "interval": age, "duration": takes}
+    return alone(life, repair, preventive=kept, **options)
+
+
+@pytest.mark.parametrize("takes", ["instant", FIXED([2.0])])
+@pytest.mark.parametrize("scale", [100.0, 500.0])
+@pytest.mark.parametrize("shape", [1.0, 1.1, 1.5, 2.0])
+def test_at_a_replacement_age(shape, scale, takes):
+    """As the first unit comes to its age its failures come no more; and with a
+    replacement in no time a new one's do, for each that got there."""
+    age, life = 200.0, W([scale, shape])
+    plant = replaced(life, E([0.5]), age, takes)
+    since = np.array([-(2.0**-32), 0.0, 2.0**-32])
+    first, there = float(life.df(age)), float(life.sf(age))
+    fails = first * np.array([0.0, -1.0, -1.0])
+    if takes == "instant":
+        new = life.df(np.maximum(since, 1e-300)) * there
+        fails += np.where(since >= 0.0, new, 0.0)
+    often = plant.failure_frequency(age + since)
+    np.testing.assert_allclose(often - often[0], fails, atol=1e-4 * first)
+    rate = plant.availability_rate(age + since).rate
+    np.testing.assert_allclose(rate[0] - rate, fails, atol=1e-4 * first)
+    # (Whatever other times are asked for.)
+    assert plant.availability_rate(age).rate == pytest.approx(rate[1], 1e-9)
+
+
+@pytest.mark.parametrize("takes", ["instant", FIXED([2.0]), E([0.5])])
+def test_at_the_age_of_units_that_may_be_dead_on_arrival(takes):
+    plant = replaced(W([300.0, 1.5], f0=0.1), E([0.25]), 100.0, takes)
+    dates = np.array([100.0, 102.0, 200.0])
+    rate = plant.availability_rate(dates).rate
+    soon = plant.availability_rate(dates + 1e-6).rate
+    np.testing.assert_allclose(rate, soon, 1e-4)
+    often = plant.failure_frequency(dates)
+    np.testing.assert_allclose(
+        often, plant.failure_frequency(dates + 1e-6), 1e-4
+    )
+
+
+def test_as_a_guaranteed_life_and_a_fixed_repair_end():
+    """Every unit works until 100 hours, and then fails at a constant rate; the
+    first of them are back at 105, and cannot fail again until 205."""
+    plant = alone(E([0.01], gamma=100.0), FIXED([5.0]))
+    dates = np.array([100.0, 105.0])
+    still = np.exp(-0.01 * 5.0)
+    np.testing.assert_allclose(
+        plant.failure_frequency(dates), [0.01, 0.01 * still], 1e-6
+    )
+    np.testing.assert_allclose(
+        plant.availability_rate(dates).rate, [-0.01, 0.01 - 0.01 * still], 1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "plant, date, soon",
+    [
+        # New units fail without bound as they go in, or
+        (replaced(W([500.0, 0.7]), E([0.5]), 200.0, "instant"), 200.0, "inf"),
+        # as the last of a replacement's two hours is over.
+        (
+            replaced(W([500.0, 0.7]), E([0.5]), 200.0, FIXED([2.0])),
+            202.0,
+            "inf",
+        ),
+        # Failures found by a test are back without bound as they start.
+        (
+            alone(
+                W([900.0, 1.5]),
+                G([0.8, 0.4]),
+                inspection={"interval": 80.0, "duration": FIXED([1.5])},
+            ),
+            81.5,
+            "some",
+        ),
+    ],
+    ids=["replaced in no time", "after a replacement", "found by a test"],
+)
+def test_there_is_no_rate_where_it_has_no_bound(plant, date, soon):
+    x = np.array([0.5 * date, date, date + 5.0])
+    with pytest.warns(UserWarning, match="has no rate at") as said:
+        rate = plant.availability_rate(x).rate
+    text = str(said[0].message)
+    assert f"no rate at {date:g}, given as nan" in text and "'a'" in text
+    assert np.isnan(rate[1]) and np.all(np.isfinite(rate[[0, 2]]))
+    others = plant.availability_rate(x[[0, 2]]).rate
+    np.testing.assert_allclose(rate[[0, 2]], others, 1e-9)
+    # Failures have a rate, without bound where they are what has none.
+    often = plant.failure_frequency(x)
+    assert np.isinf(often[1]) if soon == "inf" else np.isfinite(often[1])
+    assert np.all(np.isfinite(often[[0, 2]]))
+
+
+def test_what_comes_without_bound_and_goes_as_fast():
+    """As a replacement of two hours starts, the dead ones among the units put
+    in before are back at a rate without bound, and as many more come to be
+    replaced: how often a unit fails is what it is just after."""
+    plant = replaced(
+        W([300.0, 1.5], f0=0.1), G([0.8, 0.2]), 100.0, FIXED([2.0])
+    )
+    soon = np.array([0.0, 1e-9, 1e-6])
+    often = plant.failure_frequency(100.0 + soon)
+    np.testing.assert_allclose(often[1:], often[0], 1e-4)
+    assert plant.failure_frequency(102.0) == np.inf

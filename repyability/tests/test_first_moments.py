@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _point_availability as grid
 from repyability.rbd._first_cells import first_cells
 from repyability.tests.accuracy.of_one_rate import OfOneRate, Values
@@ -53,6 +54,10 @@ def against_the_closed_form(unit: OfOneRate, t: np.ndarray, within: float):
         ("failed", 0.44, 0.112, 0.0, None),
         ("failed", 1.0, 0.5, 0.1, 80.0),
         ("failed", 3.9, 0.112, 0.5, 80.0),
+        # As few repairs over so soon as 1 in 1e14, beside which one less the
+        # chance that one goes on is only rounding.
+        ("failed", 2.6, 1.6, 0.3, None),
+        ("failed", 2.6, 1.6, 0.3, 80.0),
         ("known", 1.0, 0.112, 0.1, None),
         ("known", 1.0, 0.2, 0.5, 80.0),
     ],
@@ -139,3 +144,75 @@ def test_the_first_cells_of_any_fine_grid(shape, mends, dead, step):
     known = float(weights @ right_at(unit, since).down) * step / 3.0
     down = curve.downtime(since[[0, -1]])
     assert down[1] - down[0] == pytest.approx(known, rel=2e-4)
+
+
+def test_a_power_stands_in_for_a_life_only_as_long_as_it_goes_as_one():
+    step, repair = 1e-3, surv.Weibull.from_params([5.0, 0.3])
+    # A lognormal life's first failures rise faster than any power.
+    life = surv.LogNormal.from_params([3.0, 0.5])
+    assert first_cells(None, life.ff, repair.sf, step) is None
+
+    def few_soon(x):
+        # One in a thousand fails within some steps, and the rest far later.
+        return -1e-3 * np.expm1(-np.asarray(x, dtype=float) / (4 * step))
+
+    assert first_cells(None, few_soon, repair.sf, step).end == 8 * step
+    wears = surv.Weibull.from_params([1000.0, 2.0])
+    assert first_cells(None, wears.ff, repair.sf, step).end == 64 * step
+
+
+def graded():
+    """Gauss points on [0, 1], and their weights, on pieces that halve towards
+    both ends."""
+    x, weights = np.polynomial.legendre.leggauss(16)
+    near = 0.5 ** np.arange(40, 0, -1.0)
+    ends = np.concatenate([[0.0], near, 1.0 - near[-2:20:-1], [1.0]])
+    half = 0.5 * np.diff(ends)
+    points = ends[:-1] + half + np.multiply.outer(x, half)
+    return points.ravel(), np.multiply.outer(weights, half).ravel()
+
+
+@pytest.mark.parametrize("shape, dead", [(3.4, 0.0), (5.0, 0.0), (0.7, 0.3)])
+@pytest.mark.parametrize("new", [True, False])
+def test_as_the_guaranteed_life_of_units_put_in_late_ends(shape, dead, new):
+    """A unit in a repair at 0, or dead on arrival then, is in service from
+    some time on, and may fail its guaranteed life later. By ``s`` after the
+    end of that of a unit at work from 0, so few have been back so soon that
+    their failures are to be followed from the first of them on, however
+    steep the life, and whatever other times are asked for."""
+    sure, points, weights = 1163.0, *graded()
+    life = surv.Weibull.from_params([1000.0, shape])
+    # (The ones dead on arrival are repaired again, and again: exponential
+    # repairs until a live one is in take an exponential time together.)
+    back = surv.Exponential.from_params([(1.0 - dead) / 30.0])
+    late = 1.0 if not new else dead
+
+    def failed(v):
+        """The chance that the first unit to work has failed by ``v`` after
+        its guaranteed time."""
+        early, rest = np.multiply.outer(v, points), v[..., None] * weights
+        put_in = rest * back.df(early) * life.ff(v[..., None] - early)
+        return late * put_in.sum(axis=-1) + (1.0 - late) * life.ff(v)
+
+    def down(v):
+        """That it is still down then (no other can have failed)."""
+        early, rest = np.multiply.outer(v, points), v[..., None] * weights
+        again = rest * back.df(early) * failed(v[..., None] - early)
+        never = late * back.sf(sure + v)
+        return failed(v) - again.sum(axis=-1) + never
+
+    unit = {
+        "reliability": surv.Weibull.from_params(
+            [1000.0, shape], gamma=sure, f0=dead
+        ),
+        "repairability": surv.Exponential.from_params([1.0 / 30.0]),
+    }
+    plant = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    state = None if new else {"a": NodeState(alive=False)}
+    since = np.array([0.5, 1.0, 2.0, 4.91, 5.0, 5.03, 20.0, 50.0])
+    right = down(since)
+    given = plant.point_unavailability(sure + since, state=state)
+    np.testing.assert_allclose(given, right, 3e-4, 1e-15)
+    for s, known in zip(since, right):
+        alone = plant.point_unavailability(sure + s, state=state)
+        np.testing.assert_allclose(alone, known, 3e-4, 1e-15)

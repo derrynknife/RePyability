@@ -165,6 +165,37 @@ def test_units_put_in_late(unit):
         assert not answer.check().missed, answer.check()
 
 
+#: Units guaranteed for 60 h, replaced at 400 h in a time that varies.
+SURE = Kept(
+    weibull(1000.0, 0.7, offset=60.0),
+    400.0,
+    repair=Time(life=exponential(0.2)),
+    takes=Time(life=exponential(5.0)),
+)
+SURE_AT_FIRST = {
+    "back in minutes": SURE,
+    "back in hours": replace(SURE, repair=Time(life=exponential(4.0))),
+    "replaced in days": replace(SURE, takes=Time(life=exponential(60.0))),
+    "wearing": replace(SURE, life=weibull(1000.0, 1.5, offset=60.0)),
+    "some dead": replace(
+        SURE, life=weibull(1000.0, 0.7, offset=60.0, dead=0.02)
+    ),
+}
+
+
+@pytest.mark.parametrize("later", [[], [3000.0]], ids=["alone", "and later"])
+@pytest.mark.parametrize("unit", SURE_AT_FIRST.values(), ids=SURE_AT_FIRST)
+def test_as_those_a_replacement_put_in_can_first_fail(unit, later):
+    """They were put in at any time from 400 h on, so more and more of them
+    can fail from 460 h, and a repair that takes minutes is followed from
+    then: as closely if a time long after is asked for too."""
+    t = 460.0 + np.array([0.125, 0.25, 0.5, 1.0, 3.0])
+    down, settled = unit.values(t, 1 / 32)["down"]
+    assert settled.sum() > 3
+    found = unit.diagram().point_unavailability(np.append(t, later))[:5]
+    np.testing.assert_allclose(found[settled], down[settled], rtol=1e-4)
+
+
 UPGRADED = replace(UNIT, upgrade=(338.0, weibull(1500.0, 3.8)))
 BACK = {
     "at any time": UPGRADED,

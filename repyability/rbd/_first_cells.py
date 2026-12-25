@@ -34,9 +34,24 @@ _CELLS = 64
 #: The least chance, of all that has happened by the last of them, that a
 #: number of lives and repairs is followed for; and the most of either.
 _LEAST, _MOST = 1e-17, 256
+#: The least chance that a time is over so soon that is told from the chance
+#: that it is none, as a part of it.
+_TOLD = 1e-13
+#: How far from 1 the power of a time that starts at a rate may seem to be: the
+#: rate at which one of any power within that starts to end is as good as the
+#: same at every time that a computer tells from its start.
+_AT_A_RATE = 1e-4
 #: How often the chance of a time so soon over is halved, for the times that a
 #: grid of it is worked out between: as often as it can be told from none.
 _HALVINGS = 40.0
+
+
+def _starts(size: float, power: float) -> float:
+    """How fast ``size * y ** power`` changes just after 0: without end, for a
+    power under 1."""
+    if power > 1.0 or size == 0.0:
+        return 0.0
+    return size if power == 1.0 else size * np.inf
 
 
 class _Time(NamedTuple):
@@ -50,16 +65,41 @@ class _Time(NamedTuple):
     @classmethod
     def of(cls, cdf: Callable, step: float) -> "_Time":
         """One that begins to end as that of the ``cdf`` does."""
-        at = np.asarray(cdf(step * np.array([0.0, 0.5, 1.0])), dtype=float)
-        half, one = at[1:] - at[0]
-        if not one > half > 0.0:
+        y = np.array([0.0, 0.25, 0.5, 1.0])
+        at = np.asarray(cdf(step * y), dtype=float)
+        quarter, half, one = at[1:] - at[0]
+        if not (one > half > 0.0 and one > _TOLD * at[0]):
             return cls(float(at[0]), 0.0, 1.0)
-        return cls(float(at[0]), float(one), float(np.log2(one / half)))
+        power = float(np.log2(one / half))
+        # One that starts at a rate goes as the time itself, but for how it
+        # bends within the step: half as much in half of it.
+        if quarter > 0.0:
+            sooner = float(np.log2(half / quarter))
+            if abs(2.0 * sooner - power - 1.0) <= _AT_A_RATE:
+                power = 1.0
+        return cls(float(at[0]), float(one), power)
+
+    def holds(self, cdf: Callable, step: float) -> float:
+        """For how many steps it stands for the time of the ``cdf``, that it
+        was taken from: until it has more than twice as many over, and would
+        put in more than it puts right. (None, if so few of those are over ever
+        sooner that no power falls so fast: a lognormal time's.)"""
+        y = 2.0 ** np.arange(-10.0, np.log2(_CELLS) + 1.0)
+        over = self.by(y) - self.at_once
+        right = np.asarray(cdf(step * y), dtype=float) - self.at_once
+        told = over > _TOLD * self.at_once
+        not_so = np.flatnonzero(told & (over > 2.0 * right))
+        return float(y[not_so[0]]) / 2.0 if len(not_so) else float(_CELLS)
 
     def by(self, y):
         """The chance that it is over by ``y`` steps."""
         with np.errstate(over="ignore"):
             return self.at_once + self.by_one * np.power(y, self.power)
+
+    @property
+    def starts(self) -> float:
+        """How fast it is over, a step, just after 0."""
+        return _starts(self.by_one, self.power)
 
     @property
     def transform(self) -> list:
@@ -92,13 +132,22 @@ class _Powers(NamedTuple):
         each = np.multiply.outer(np.log(y), powers) - gammaln(1.0 + powers)
         return np.exp(each) @ self.coefficients
 
+    def at_first(self) -> float:
+        """How fast it changes just after 0: as the least of its powers does,
+        without end if that is under 1."""
+        some = (self.coefficients != 0.0) & (self.powers != 0.0)
+        least = float(np.min(self.powers[some], initial=np.inf))
+        own = np.sum(self.coefficients[some & (self.powers == least)])
+        return _starts(float(own), least)
+
 
 class FirstCells:
-    """What a grid of this ``step`` is off by in its first ``_CELLS`` cells,
-    for a unit whose ``first`` life, those of the units put in after it
-    (``later``) and whose ``repair`` begin to end as these times do; or, if
-    it is followed ``alone``, for the first and its repair (see
-    ``unit_curve``). It is read as what a curve follows by itself is (see
+    """What a grid of this ``step`` is off by in its first ``cells``, for a
+    unit whose ``first`` life, those of the units put in after it (``later``)
+    and whose ``repair`` begin to end as these times do; or, if it is followed
+    ``alone``, for the first and its repair (see ``unit_curve``). Or, for no
+    ``cells``, how fast what it is off by changes just after its start, alone.
+    It is read as what a curve follows by itself is (see
     ``GridCurve.followed``)."""
 
     def __init__(
@@ -108,10 +157,11 @@ class FirstCells:
         repair: _Time,
         step: float,
         alone: bool,
+        cells: float = _CELLS,
     ):
         #: (None: as those put in after it are.)
         self.first, self.later, self.repair = first, later, repair
-        self.step, self.alone, self.end = step, alone, _CELLS * step
+        self.step, self.alone, self.end = step, alone, cells * step
 
     @cached_property
     def _known(self) -> Tuple[_Powers, _Powers]:
@@ -136,7 +186,7 @@ class FirstCells:
     @cached_property
     def _grid(self):
         """The curve that a grid makes of it."""
-        from ._point_availability import First, _grid_curve
+        from ._point_availability import First, Survival, _grid_curve
 
         step = self.step
 
@@ -146,7 +196,7 @@ class FirstCells:
             halvings = np.arange(min(_HALVINGS / time.power, 1024.0))
             return (
                 lambda x: time.by(x / step),
-                self.end * 0.5**halvings,
+                _CELLS * step * 0.5**halvings,
                 lambda x: by_one * (x / step) ** power,
             )
 
@@ -159,7 +209,7 @@ class FirstCells:
         return _grid_curve(
             cdf,
             splits,
-            lambda x: 1.0 - ended(x),
+            Survival(lambda x: 1.0 - ended(x), ended),
             repair_splits,
             step,
             _CELLS + 1,
@@ -173,10 +223,11 @@ class FirstCells:
         self, x: np.ndarray, known: _Powers, order: int, on_grid: Callable
     ) -> np.ndarray:
         """By how much what is ``known`` is more than what is ``on_grid``."""
-        out, near = np.zeros(len(x)), (x > 0.0) & (x <= self.end)
+        y = x / self.step
+        out, near = np.zeros(len(x)), (y > 0.0) & (x <= self.end)
         if near.any():
-            y = x[near] / self.step
-            out[near] = known(y, order) * self.step**order - on_grid(x[near])
+            right = known(y[near], order) * self.step**order
+            out[near] = right - on_grid(x[near])
         return out
 
     def _within(self, x: np.ndarray, more: np.ndarray) -> np.ndarray:
@@ -198,12 +249,17 @@ class FirstCells:
         )
 
     def rate(self, x: np.ndarray) -> np.ndarray:
-        """Its rate of change at each ``x``."""
+        """Its rate of change at each ``x`` (at 0, just after it)."""
 
         def on_grid(x: np.ndarray) -> np.ndarray:
             return -self._grid.derivative(x, self.step)
 
-        return self._within(x, self._more(x, self._known[1], -1, on_grid))
+        out = self._within(x, self._more(x, self._known[1], -1, on_grid))
+        first = x == 0.0
+        if first.any():
+            right = self._known[1].at_first() / self.step
+            out[first] = right - on_grid(np.zeros(1))[0]
+        return out
 
     def failed(self, x: np.ndarray) -> np.ndarray:
         """The expected failures before each ``x``."""
@@ -224,7 +280,8 @@ class FirstCells:
     def knots(self, start: float, stop: float) -> np.ndarray:
         """The times in ``[start, stop]`` at which it bends as a grid does
         not."""
-        return np.full(int(start <= self.end <= stop), self.end)
+        here = self.end > 0.0 and start <= self.end <= stop
+        return np.full(int(here), self.end)
 
     def may_jump(self, start: float, stop: float) -> np.ndarray:
         """The times at which many units end together: none."""
@@ -265,14 +322,17 @@ def first_cells(
     """What a grid of this ``step`` is off by in its first cells, for a unit
     whose life has the CDF ``up_cdf`` (its first unit's ``first``, if not
     new) and whose repair the survival function ``repair_sf``. (None, where
-    they do not go as powers of the time so far; or where none is back from a
-    repair so soon: a grid is right then.)"""
-    repair = _Time.of(lambda x: 1.0 - np.asarray(repair_sf(x)), step)
-    if repair.by_one == 0.0:
-        return None
-    life = _Time.of(up_cdf, step)
-    own = None if first is None else _Time.of(first, step)
-    times = [repair, life] + ([] if own is None else [own])
+    they do not go as powers of the time so far. Where none is back from a
+    repair so soon a grid is right, but for the rate at the very start.)"""
+    from ._point_availability import _ended
+
+    laws = [_ended(repair_sf), up_cdf] + ([] if first is None else [first])
+    repair, life, *own = times = [_Time.of(cdf, step) for cdf in laws]
     if max(time.by(_CELLS + 2.0) for time in times) > 1.0:
         return None
-    return FirstCells(own, life, repair, step, alone)
+    cells = min(time.holds(cdf, step) for time, cdf in zip(times, laws))
+    if cells < 1.0:
+        return None
+    cells = cells if repair.by_one > 0.0 else 0.0
+    begun = own[0] if own else None
+    return FirstCells(begun, life, repair, step, alone, cells)

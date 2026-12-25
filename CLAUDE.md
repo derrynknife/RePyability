@@ -772,8 +772,19 @@ and tested against: an offset fit's draws are its case bootstrap's).
   long-run means are that curve's means (three Gauss points between the
   times it bends at, `_within`) and its rate of failing is the curve's
   rate of change, so a change to how the failures are read between the
-  points goes into all three at once. New units' failures on the grid,
-  and those of them that still work, come from `_Restart.failed` and
+  points goes into all three at once. The first unit is followed on its own
+  life, as its guaranteed time may end anywhere in an interval: exactly where
+  its tests take a known time (`_OfAge`), by tables where they vary
+  (`_OfTests`), and every such curve gives that time as a break. Units put in
+  later are followed by their age too, where tests and repairs both take a
+  known time (`_PutInLater`, which takes out of the walk's table exactly what
+  the walk put there); where either varies, what they do just after theirs is
+  warned of (`_near_a_guarantee.checked`: the one warning for chances, rates
+  and slopes, wherever in a diagram the unit is). A unit's age at a time is
+  worked out from the time since the test, and one date by one sum
+  (`_put_in`), or it falls on the wrong side of the date. New units' failures
+  on the grid, and those of them that still work, come from `_Restart.failed`
+  and
   `_Restart.lasting` alone, for the walk and the exponential chain both
   (`_Setup.put_in`: a density quadratic across each cell, which keeps its
   probability, mean and spread, against the life's CDF, or its survival
@@ -887,7 +898,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   (`GridCurve.early`); a fixed repair time is on the grid's points
   (`on_grid`). All are `_grid_curve`, the one set of equations, so a
   change to them is a change to every grid; a new method of `GridCurve`
-  takes its early grid's values up to its end (`_early`).
+  takes its early grid's values up to its end (`_early`). A unit repaired as
+  it was, in repairs that take time, is a `GridCurve` too
+  (`_minimal_repair.py`).
   `test_point_availability.py` checks the closed form against its
   formulas and the grids against one grid of an 8,192nd of an hour
   (`test_a_short_repair_is_resolved_from_the_start`).
@@ -943,7 +956,8 @@ and tested against: an offset fit's draws are its case bootstrap's).
   grid gives them in the cell, taken out before what is left is read. In
   the cell the unit can first fail in (`_opens`) the units down are those
   that have failed in it
-  (`first_failures`), for the share of them still down (`_opening`), so a
+  (`first_failures`), for the share of them still down (`_opening`, which
+  falls across the first cell as repairs end, `_back`), so a
   probability that rises as any power of the time keeps its digits from the
   first instant, and is 0 before a unit can fail. Each time is read from
   the finest grid there alone (`_early`). A unit's downtime
@@ -1194,7 +1208,58 @@ and tested against: an offset fit's draws are its case bootstrap's).
   without any, so many repairs later. A first failure's return after such a
   repair is in closed form (`_on_schedule.own`), its tables closing in after
   each such time; and the grid has that time on its points where it has no age
-  on them.
+  on them. `GridCurve.moments` is these; a curve's `soon` is the function
+  `_rates` asks for its rate just after 0.
+- **A unit's first cells are put right by one closed form** (`_first_cells.py`,
+  `GridCurve.put_right`). Soon after a unit is put in, its life ends, and a
+  repair, with a chance that goes as a power of the time, and what a unit of
+  just those powers does is known (gamma functions): over as many cells as
+  each law goes as that power (`_Time.holds`), and with none, still for the
+  rate at the very start. It is less what the grid
+  makes of the very same unit, which `_grid_curve` itself works out, so that a
+  change to how a grid is built or read needs nothing there. It is added to the
+  finest grid alone, in all that is read off it: the chance of being down, its
+  integral and rate, the counts and theirs. `tests/accuracy/of_one_rate.py`
+  has all that a unit of gamma times of one rate does in closed form, from any
+  start, and `test_first_moments.py` holds the corners of the promised range
+  to it: check there any change to how a unit is followed soon after a start.
+- **Tables of what follows a start that varies are held to their values and to
+  their rates** (`_on_schedule.sampled`, `_CLOSE`, `_RATE`), and begin where
+  next to none has failed, or where failures come evenly and next to none of
+  the repairs is over. A law of starts is cut into parts across which its
+  density changes evenly (`_Nested.parts`), and summed so (`Late`), at a level
+  for each time scale since anything could follow. The cells are halved until
+  they agree or have no digits left: a floor taken from the law of starts
+  grows with how far ahead is asked, and no value may depend on the other
+  times it is asked for with.
+- **A chance of being over, and that of not being, are each kept as itself**
+  all the way: a survival function made of numbers has the other beside it
+  (`Survival`, `_ended`; `_curves._taking`), and a sum of times works from
+  whichever is small (`_Passing`). What is not over by a table's last cell is
+  over in it.
+- **A rate at the very instant of a date is the one just after it.** A time
+  asked for is put on the grid's own bend (`vectors.on_dates` in
+  `_own_derivative`), as the two may be a rounding apart: code that wants the
+  value just before a date asks for a time further before it than that. The
+  rate as a law starts is its power's (`_first_cells._starts`; `Tables.steep`
+  keeps one without bound), read on a grid whose first steps have digits
+  (`_Nested._told`). What takes from one another there is made of the same
+  tables (`Counted.begun`), so that it cancels to the last digit; and a sum
+  that is no number at an instant, as its parts have no bound, is settled by
+  its values just after it, or is `nan`, in one place
+  (`_rates.limit_after`, `settled`). `test_rate_at_a_date.py` checks each kind
+  of date.
+- **Block replacement's failure rate over the interval** follows the units
+  that are still under repair as it starts by themselves
+  (`BlockCycle._soon_back`): on the grid they come back evenly across each
+  cell.
+- **Units dead on arrival are followed by themselves where the live ones start
+  late** (`rbd/_dead_on_arrival.py`, `_point_availability._starts_late`): the
+  live ones alone are on the grid, and each dead one puts off the next live
+  one (`UntilLive`). Their finest grids follow the dead ones as they are
+  where repairs vary (`unit_curve`'s `alike`): until one is maintained, or a
+  live one put in since can first fail. The two ways must agree, to the last
+  digit where nothing is maintained yet.
 - **Parts dead on arrival come before each that works**
   (`maintenance/_dead_on_arrival.py`): what follows a part from when it is put
   in is worked out for those that work (`working`, `hazard_in`), and the
