@@ -38,6 +38,9 @@ from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from repyability.rbd._first_cells import _AT_A_RATE
+from repyability.utils.vectors import just_after, since_dates
+
 #: A unit's life: its CDF, quantiles and density (None: not known).
 Life = Tuple[Callable, Any, Optional[Callable]]
 #: When starts are late by: some times, the chance of a time between each and
@@ -54,7 +57,7 @@ _CLOSE = 1e-5
 _LAST_DIGITS = 1e-14
 #: And how close the rate at which they change is to theirs, as a part of it:
 #: a count that hardly rises is close long before its rate is.
-_RATE = 1e-4
+_RATE = 3e-5
 #: The last digits of the chance that a unit has failed, as a part of it: what
 #: is worked out from it is known to no better, however small.
 _LAST_FAILED = 2.0**-50
@@ -205,10 +208,14 @@ class Tables:
         )
 
     @functools.cached_property
-    def begins(self) -> float:
-        """The time up to which there is none of the first."""
-        some = np.flatnonzero(np.any(self._cubic != 0.0, axis=0))
-        return float(self._left[some[0]]) if some.size else 0.0
+    def begins(self) -> np.ndarray:
+        """The time up to which there is none of each (0, if there is none
+        at all)."""
+        some = np.any(self._cubic != 0.0, axis=0)
+        least = np.minimum.reduceat(
+            np.where(some, self._left, np.inf), self._first
+        )
+        return np.where(np.isfinite(least), least, 0.0)
 
     def read(self, k: Any, y: np.ndarray, times: int) -> np.ndarray:
         """The ``k``-th at each time ``y``, integrated so many ``times`` from
@@ -292,7 +299,7 @@ class Late:
         #: When anything can first follow by each, its levels, and which its
         #: first is.
         self._start = np.array([min(one[0][0] for one in law) for law in laws])
-        self._start += table.begins
+        self._start += table.begins[0]
         self._count = np.array([len(one) for one in levels])
         self._level = np.cumsum(self._count) - self._count
         self._edges, self._steps, self._bends, self._once, self._chance = (
@@ -335,7 +342,7 @@ class Late:
         levels = [self._kept(law, until)]
         # (Those at one time are, however soon; and no two are told apart by
         # less than the last digits of the times themselves.)
-        least = np.spacing(first + self.table.begins)
+        least = np.spacing(first + self.table.begins[0])
         while _AS_ONE * until > least and any(
             np.any((width > 0.0) & (width <= _AS_LIKELY * until))
             for width in (np.diff(late) for late, _, _ in law)
@@ -444,6 +451,13 @@ class Late:
         )
         v, s, _ = self.read(k[gap], inside)
         v += s * (times - inside)
+        # (Just as the first start is, it does not rise yet, if it is to as a
+        # power of the time since that is over 1.)
+        first = np.flatnonzero(times == self._start[k[gap]])
+        of = k[gap[first]]
+        _, sooner, _ = self.read(of, self._start[of] + 0.5 * hair[of])
+        rises = np.abs(s[first]) > (1.0 + _AT_A_RATE) * np.abs(sooner)
+        s[first[rises]] = 0.0
         n = np.flatnonzero(gap[1:] == gap[:-1])
         k = k[gap[n]]
         cells = np.array(
@@ -588,13 +602,15 @@ class Following:
     def _summed(self, x: np.ndarray, times: int, side="right") -> np.ndarray:
         """The sum over the starts up to each ``x`` (before it, for a ``side``
         of ``"left"``) of what follows from each by then, integrated so many
-        ``times`` (see ``Tables.read``)."""
+        ``times`` (see ``Tables.read``). (Of a rate, a time a rounding before
+        one of them begins is at it.)"""
         order = np.argsort(x, kind="stable")
         ordered = x[order]
+        soon = just_after(ordered) if times < 0 else ordered
         out = np.zeros(len(x))
         for starts, numbers, which, tables in self.groups:
             ends = starts + tables.end[which]
-            begun = np.searchsorted(starts, ordered, side=side)
+            begun = np.searchsorted(starts, soon, side=side)
             over = np.searchsorted(
                 np.maximum.accumulate(ends), ordered, side="right"
             )
@@ -602,8 +618,12 @@ class Following:
             for later in range(int((begun - over).max(initial=0))):
                 on = np.flatnonzero(over + later < begun)
                 start = over[on] + later
-                y = ordered[on] - starts[start]
-                out[on] += numbers[start] * tables.read(which[start], y, times)
+                k, y = which[start], ordered[on] - starts[start]
+                if times < 0:
+                    first = tables.begins[k]
+                    since = since_dates(ordered[on], starts[start] + first)
+                    y = np.where(since == 0.0, first, y)
+                out[on] += numbers[start] * tables.read(k, y, times)
             # Those past their ends: what they come to there, and since.
             level, rate = (
                 numbers * each[which] for each in tables.past(times)

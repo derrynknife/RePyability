@@ -151,6 +151,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
     Union,
 )
@@ -163,6 +164,7 @@ from repyability.utils.vectors import (
     just_after,
     just_before,
     on_dates,
+    since_dates,
 )
 
 from ._first_cells import _CELLS, _Time, first_cells
@@ -190,11 +192,12 @@ _CHAIN_POINTS = 4096
 _CHAIN_RATIO = 4
 _CHAIN_FIRST = 16
 _CHAIN_SOON = 1e-12
-#: What a finer grid adds to the chance that it starts at within
-#: ``_CHAIN_FIRST`` steps, as a part of that chance, for a rate to be read on
-#: it: the last digits of the one are then a ten-thousandth of a step of the
-#: other at most.
-_RATE_TOLD = 1e-10
+#: How far from a power of the time since its start the first ``_CHAIN_FIRST``
+#: steps of a grid may go, as a part of what they add, for a rate to be read
+#: on it: what of that is their rounding is four times less on each grid than
+#: on the finer one before it. (Or on the first that is off by no more than
+#: four times what one of the next few is: that is how it starts.)
+_EVENLY = 1e-5
 _CHAIN_GRIDS = 24
 #: The parts of a finer grid up to where it is read, from the one before it
 #: on: each to twice it (see ``_Nested.knots``).
@@ -393,25 +396,31 @@ def _inverted(sf: Callable, left: np.ndarray) -> np.ndarray:
     return np.where(at_once, 0.0, by.view(float))
 
 
-def tabulated(s: np.ndarray, left: np.ndarray) -> Tuple[Callable, np.ndarray]:
+def tabulated(
+    s: np.ndarray, left: np.ndarray
+) -> Tuple["Survival", np.ndarray]:
     """A time that is over by the last of ``s``, times in order from 0, of
     which ``left`` is the chance that it is not at each: its survival
-    function, a monotone cubic between them (a survival function still), and
-    its quantiles."""
+    function and its CDF, a monotone cubic between them each (a survival
+    function still), and its quantiles."""
     from scipy.interpolate import PchipInterpolator
+
+    def read(values: np.ndarray, past: float) -> Callable:
+        table = PchipInterpolator(s, values, extrapolate=False)
+
+        def at(x):
+            x = np.asarray(x, dtype=float)
+            inside = np.clip(x, 0.0, s[-1])
+            return np.where(x > s[-1], past, np.clip(table(inside), 0.0, 1.0))
+
+        return at
 
     # (But for the rounding of what it was worked out from.)
     left = np.minimum.accumulate(np.clip(left, 0.0, 1.0))
-    table = PchipInterpolator(s, left, extrapolate=False)
-
-    def sf(x):
-        x = np.asarray(x, dtype=float)
-        inside = np.clip(x, 0.0, s[-1])
-        return np.where(x > s[-1], 0.0, np.clip(table(inside), 0.0, 1.0))
-
     wanted = 1.0 - _KNOT_PROBABILITIES
     falls = np.interp(wanted, left[::-1], s[::-1])
-    return sf, np.unique(falls[falls > 0.0])
+    law = Survival(read(left, 0.0), read(1.0 - left, 1.0))
+    return law, np.unique(falls[falls > 0.0])
 
 
 class RepairScale(NamedTuple):
@@ -550,12 +559,17 @@ def _failing_again(first: "First", cdf: Callable, step: float) -> float:
     A grid puts a unit into service at its points, not between them, so how
     often it has failed since is off by the square of a step over the time
     since: by far too much in those first steps, unless that is next to
-    nothing."""
+    nothing. (One dead on arrival fails as it is back: a grid has that right,
+    but for how it bends within its steps. Finer than that, how soon the unit
+    is back is lost in the rounding of how long it has been down.)"""
     if first.down_sf is None:
         return 0.0
-    end = step * _EARLY_STEPS / _EARLY_RATIO
-    down = np.asarray(first.down_sf(np.array([0.0, end])), dtype=float)
-    return float((down[0] - down[1]) * np.asarray(cdf(np.array([end])))[0])
+    back = _ended(first.down_sf)
+    ends = np.array([0.0, step * _EARLY_STEPS / _EARLY_RATIO])
+    sooner, later = np.asarray(back(ends), dtype=float)
+    dead, failed = np.asarray(cdf(ends), dtype=float)
+    again = (later - sooner) * (failed - dead)
+    return float(again + (dead and dead * _bend(back, step)))
 
 
 def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
@@ -1698,7 +1712,10 @@ def unit_curve(
     known = first.cdf is not None and arguments["switch"] is None
     if alike and known and _CELLS * step < until_due:
         own = None if arguments["first"] is None else first.cdf
-        last.put_right(first_cells(own, unit[0], repair_sf, step, alone))
+        apart = last.plan is not None
+        last.put_right(
+            first_cells(own, unit[0], repair_sf, step, alone, apart)
+        )
     return curve
 
 
@@ -2390,7 +2407,9 @@ def _grid_curve(
             begins.append(_guaranteed(first_cdf, first_splits, t))
         return min(begins) or np.inf
 
-    # (Worked out when it is asked for.)
+    # (Worked out when it is asked for. Dead ones followed as they are, before
+    # any is maintained, are not told apart by when they are put in.)
+    as_they_are = until_live is None and atom > 0.0
     intensity = partial(
         _failure_intensity,
         t,
@@ -2402,7 +2421,7 @@ def _grid_curve(
         repair,
         maintaining,
         None if switch is None else float(switch[0]),
-        None if schedule is None or until_live is None else units,
+        None if schedule is None or as_they_are else units,
     )
     curve.unit_events = UnitEvents(
         t[:-1],
@@ -2493,18 +2512,27 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
     else on. A down time far shorter than a curve's grid step is
     differentiated as finely as a long one (see ``GridCurve.derivative``). So
     soon that next to none are over, the differences are its CDF's. At 0 it is
-    the limit just after (without end, where many are over almost at once)."""
+    the limit just after (without end, where many are over almost at once);
+    and as good as that for a millionth of the scale, if they start to be over
+    at a rate (what is left of a repair is told no more finely than how long
+    it has taken)."""
     u = np.asarray(u, dtype=float)
     knots = np.asarray(splits, dtype=float)
     knots = knots[knots > 0.0]
     typical = float(np.median(knots)) if knots.size else 0.0
+    ended, least = _ended(sf), 1e-6 * max(typical, 1e-300)
+    begins, soon = None, u <= least
+    if soon.any():
+        begins = _Time.of(ended, least)
+        if begins.power == 1.0:
+            u = np.where(soon, 0.0, u)
     h = 1e-6 * np.maximum(np.maximum(u, typical), 1e-300)
     h = np.where(u > 0.0, np.minimum(h, 1e-3 * u), h)
     edges = np.concatenate([[0.0], np.unique(knots), [np.inf]])
     after = np.searchsorted(edges, u, side="right")
     behind, ahead = u - edges[after - 1], edges[after] - u
     central = (behind >= h) & (ahead > h)
-    out, ended = np.empty(u.shape), _ended(sf)
+    out = np.empty(u.shape)
 
     def between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         """The chance that it ends after each ``a`` and by ``b``."""
@@ -2521,11 +2549,8 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
         out[~central] = (4.0 * between(v, v + k) - between(v, v + 2.0 * k)) / (
             2.0 * k
         )
-    at_0 = u == 0.0
-    if at_0.any():
-        begins = _Time.of(ended, 1e-6 * max(typical, 1e-300))
-        if begins.power != 1.0:
-            out[at_0] = begins.starts
+    if begins is not None and begins.power != 1.0:
+        out[u == 0.0] = begins.starts
     return out
 
 
@@ -2782,6 +2807,22 @@ class _Fine:
         """How many points it has."""
         return len(self._values) - 2
 
+    @cached_property
+    def uneven(self) -> float:
+        """How far from a power of the time since its start its first steps
+        go, as a part of what they add to the value there (0 if they start
+        from nothing and add none at first, and without end if what they add
+        to more than that is lost in its rounding)."""
+        steps = np.array([1, 2, 3, 4, 6, 8, 12, _CHAIN_FIRST])
+        steps = steps[steps < len(self)]
+        at_once = self._values[1]
+        added = self._values[1 + steps] - at_once
+        if len(steps) < 3 or not np.all(added > 0.0):
+            return 0.0 if at_once == 0.0 else np.inf
+        by, rise = np.log(steps), np.log(added)
+        line = rise[0] + (rise[-1] - rise[0]) * by / by[-1]
+        return float(np.max(np.abs(rise - line)))
+
     def _position(self, y: np.ndarray) -> np.ndarray:
         """Where each time ``y`` falls on the grid, in steps."""
         last = len(self._values) - 3.0
@@ -2847,13 +2888,13 @@ class _Nested:
     @cached_property
     def _told(self) -> int:
         """The finest of its grids that a rate is read on: whose first steps
-        add far more than the last digits of what it starts at."""
-        for i, grid in enumerate(self.grids):
-            y = grid.start + _CHAIN_FIRST * grid.step * np.arange(2.0)
-            at_once, soon = np.abs(grid.at(y))
-            if abs(soon - at_once) >= _RATE_TOLD * at_once:
+        are told from their rounding (see ``_EVENLY``)."""
+        uneven = [grid.uneven for grid in self.grids]
+        for i, own in enumerate(uneven[:-1]):
+            least = min(uneven[i + 1 : i + 4])  # noqa: E203
+            if np.isfinite(own) and own <= max(_EVENLY, 4.0 * least):
                 return i
-        return len(self.grids) - 1
+        return len(uneven) - 1
 
     @cached_property
     def _starts(self) -> float:
@@ -2914,7 +2955,8 @@ class _Nested:
         while True:
             start, share, width = by[:-1], np.diff(by), np.diff(ends)
             whole = self.integral(ends)
-            digits = _INTEGRAL_DIGITS * whole[1:]
+            # (Before any is over it is nothing but its rounding.)
+            digits = _INTEGRAL_DIGITS * np.abs(whole[1:])
             # (Where the mean is told: of far more than its last digits.)
             tilt, told = np.zeros(len(share)), share * width > 1e3 * digits
             mean = np.diff(whole)[told] / width[told]
@@ -3057,14 +3099,18 @@ class Spans:
             numbers = [s.chance * s.numbers for s in exact]
             self._numbers = np.concatenate(numbers)[order]
 
-    def _summed(self, x: np.ndarray, value: Callable, after: Callable):
+    def _summed(
+        self, x: np.ndarray, value: Callable, after: Callable, rate=False
+    ):
         """The sum over those whose times vary of the chance of each times
         ``value(span, y, z)`` at each time ``x``, ``y`` and ``z`` the times
         since it can first begin and end, until it is over whatever its
-        times, and ``after(span)`` from then on."""
+        times, and ``after(span)`` from then on. (For a ``rate``, a time a
+        rounding before it can is at it.)"""
         out = np.zeros(len(x))
         order = np.argsort(x, kind="stable")
         ordered = x[order]
+        soon = just_after(ordered) if rate else ordered
         past = np.zeros(len(x) + 1)
         for span in self._varying:
             assert span.ends.by is not None
@@ -3073,13 +3119,14 @@ class Spans:
             for start, stop, chance in zip(
                 span.starts(), span.stops(), chances
             ):
-                a = np.searchsorted(ordered, start)
+                a = np.searchsorted(soon, start)
                 b = np.searchsorted(ordered, stop + span.ends.by.end)
                 if b > a:
                     at = ordered[a:b]
-                    out[order[a:b]] += chance * value(
-                        span, at - start, at - stop
-                    )
+                    y, z = at - start, at - stop
+                    if rate:
+                        y, z = (since_dates(at, one) for one in (start, stop))
+                    out[order[a:b]] += chance * value(span, y, z)
                 past[max(a, b)] += chance * level
         out[order] += np.cumsum(past)[:-1]
         return out
@@ -3150,6 +3197,7 @@ class Spans:
             x,
             lambda span, y, z: of(span.begins, y) - of(span.ends, z),
             lambda span: 0.0,
+            rate=True,
         )
 
     def beginning(self, x: np.ndarray) -> np.ndarray:
@@ -3161,7 +3209,7 @@ class Spans:
                 return np.zeros(len(y))
             return span.begins.by.rate(y)
 
-        return self._summed(x, begins, lambda span: 0.0)
+        return self._summed(x, begins, lambda span: 0.0, rate=True)
 
     def before(self, x: np.ndarray) -> np.ndarray:
         """How many are expected to begin before each ``x``."""
@@ -3654,10 +3702,11 @@ class FailureIntensity:
     each life, maintained at the age ``until``. The others fail at the rate
     ``others`` at each of the grid's points, on a line between them. At the
     times ``bends``, at which the rate they are put in at can jump, the line
-    either side is that through the two points beyond; and until ``starts``,
-    when one of them put in at 0 that is not dead on arrival can first fail,
-    that through the two points before those either side of it, which have
-    some of what fails after it (but within the first ``_CELLS``, where
+    either side is that through the two points beyond; and until each of
+    ``starts``, when one of them put in at 0 that is not dead on arrival can
+    first fail, and when the first is maintained and the next may be dead on
+    arrival, that through the two points before those either side of it, which
+    have some of what fails after it (but within the first ``_CELLS``, where
     it is no such line, and the few that fail at first may round to none). A
     failure repaired in a fixed time may put in a unit dead on arrival, which
     fails then: ``echoes`` gives the times after a failure at which such
@@ -3673,7 +3722,7 @@ class FailureIntensity:
         sure: list,
         echoes: Tuple[np.ndarray, np.ndarray],
         but_for: bool = False,
-        starts: float = 0.0,
+        starts: Sequence[float] = (),
     ):
         self.but_for = but_for
         self.step = step
@@ -3711,11 +3760,12 @@ class FailureIntensity:
         after = np.where(self.ahead[k], 2.0 * end - value(k + 2), start)
         before = np.where(self.behind[k + 1], 2.0 * start - value(k - 1), end)
         rate = (1.0 - u) * after + u * before
-        last = int(self.starts / self.step) - 1
-        near = (k >= last) & (x < self.starts)
-        if last > _CELLS and near.any():
-            low, high = value(np.array([last - 1])), value(np.array([last]))
-            rate[near] = high + (x[near] / self.step - last) * (high - low)
+        for start in self.starts:
+            last = int(start / self.step) - 1
+            near = (k >= last) & (x < start)
+            if last > _CELLS and near.any():
+                low, high = (value(np.array([i])) for i in (last - 1, last))
+                rate[near] = high + (x[near] / self.step - last) * (high - low)
         return rate
 
     def _at(self, x: np.ndarray) -> np.ndarray:
@@ -3893,18 +3943,34 @@ def _failure_intensity(
     # half a step.
     rate = failures[:-1] / step
     rate[0] = 2.0 * dead / step
+    if first is None and len(delays) == 1 and rate[0] > 0.0:
+        # As fast as the unit that is down then is back, however that goes.
+        down, splits = delays[0]
+        back = float(_density(down, np.zeros(1), splits)[0])
+        at_once = sum(q for v, q in repaired if v == 0.0)
+        rate[0] = back * lives[0].dead / (1.0 - lives[0].dead * at_once)
     lasting = [v for v, _ in fixed]
     bends = [np.empty(0)]
     for times, _, _, until in sure:
         ends = np.add.outer(times, [0.0, until])
         bends.append(np.add.outer(ends, lasting).ravel())
-    begin = 0.0
-    if lives[0].dead > 0.0 and others[0][0] > 0.0:
-        # (When one put in at 0 can first fail, but one dead on arrival.)
-        failed, splits, share = lives[0].cdf, lives[0].splits, lives[0].dead
-        begin = _guaranteed(lambda x: failed(x) - share, splits, t)
+    begins = []
+    if lives[0].dead > 0.0:
+        # When the first may be maintained, and one put in at 0 first fail
+        # (but one dead on arrival).
+        begins.append(lives[0].due if first is None else first.due)
+        if others[0][0] > 0.0:
+            failed, splits = lives[0].cdf, lives[0].splits
+            share = lives[0].dead
+            begins.append(_guaranteed(lambda x: failed(x) - share, splits, t))
     return FailureIntensity(
-        step, rate, np.concatenate(bends), sure, echoes, but_for, begin
+        step,
+        rate,
+        np.concatenate(bends),
+        sure,
+        echoes,
+        but_for,
+        [time for time in begins if time <= end],
     )
 
 
@@ -6746,16 +6812,26 @@ class StartedBlockCurve:
                 times = np.where(block + after == own, here + after, times)
         return times
 
-    def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
+    def _each(self, x: np.ndarray, value: Callable, rate=False) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its
-        end, and of the tail from it, ``s`` after its start."""
+        end, and of the tail from it, ``s`` after its start (for a ``rate``,
+        at each of the tail's breaks, at which it may jump, that ``x`` is
+        at here)."""
         x = np.asarray(x, dtype=float)
         before = x < self.length
         out = np.empty(x.shape)
         if before.any():
             out[before] = value(self.head, x[before])
         if (~before).any():
-            out[~before] = value(self.tail, self._since(x[~before]))
+            later = x[~before]
+            since = self._since(later)
+            if rate and self.shift and not isinstance(self.tail, BlockCurve):
+                last = just_after(float(np.max(since)))
+                breaks = curve_breaks(self.tail, 0.0, last)
+                if breaks.size:
+                    own = np.unique(breaks)
+                    since = _among(since, own, later, self.shift + own)
+            out[~before] = value(self.tail, since)
         return out
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -6774,12 +6850,14 @@ class StartedBlockCurve:
         ``_rates.derivative``)."""
         from repyability.rbd._rates import derivative
 
-        return self._each(x, lambda curve, s: derivative(curve, s, scale))
+        return self._each(
+            x, lambda curve, s: derivative(curve, s, scale), rate=True
+        )
 
     def intensity(self, x: np.ndarray) -> np.ndarray:
         """The head's failures per unit of time before its end and the
         tail's from it."""
-        return self._each(x, lambda curve, s: curve.intensity(s))
+        return self._each(x, lambda curve, s: curve.intensity(s), rate=True)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x``: the head's,

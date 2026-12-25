@@ -805,6 +805,33 @@ def test_a_maintenance_shorter_than_a_step_is_differentiated_exactly(
     np.testing.assert_allclose(rate, finer, rtol=3e-4)
 
 
+def test_a_difference_keeps_to_its_own_side_of_a_jump():
+    """Among breaks that crowd together just after a jump, far closer than a
+    step, and just before the next."""
+
+    class Jumps:
+        """It falls at a half, and jumps up to 1 at 100 and at 200."""
+
+        near = 1e-12 * 4.0 ** np.arange(8)
+
+        def at(self, x):
+            return 1.0 - 0.005 * (np.asarray(x) % 100.0)
+
+        def breaks(self, start, stop):
+            every = np.array([100.0, 200.0])
+            each = np.concatenate([every, 100 + self.near, 200 - self.near])
+            each = np.sort(each)
+            return each[(each >= start) & (each <= stop)]
+
+        def may_jump(self, start, stop):
+            return np.array([t for t in (100.0, 200.0) if start <= t <= stop])
+
+    since = 1e-12 * 2.0 ** np.arange(1.0, 16.0)
+    x = np.sort(np.concatenate([100.0 + since, 200.0 - since]))
+    rate = _rates.differences(Jumps(), x, 200.0)
+    np.testing.assert_allclose(rate, -0.005, 1e-3)
+
+
 def test_a_nested_rbd_s_rate_is_its_nodes_by_their_importance():
     # Its own nodes' rates (exact for their dips) times their importance,
     # not its curve differenced as a whole.

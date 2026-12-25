@@ -3289,8 +3289,11 @@ def _upgraded_curve(
         if takes is not None:
             replaced.known.append((up, takes))
         else:
-            law = partial(_sf_values, duration.sf), point_knots(duration)
-            replaced.varying.append((up, *law))
+            law = Survival(
+                partial(_sf_values, duration.sf),
+                partial(_cdf_values, duration),
+            )
+            replaced.varying.append((up, law, point_knots(duration)))
 
     @functools.cache
     def new():
@@ -3597,8 +3600,11 @@ def _joined_laws(laws: list) -> Tuple[float, First]:
     def left(s):
         return sum(share * sf(s) for share, sf, _ in laws) / chance
 
+    def over(s):
+        return sum(share * sf.ended(s) for share, sf, _ in laws) / chance
+
     splits = np.unique(np.concatenate([own for *_, own in laws]))
-    return chance, First(down_sf=left, down_splits=splits)
+    return chance, First(down_sf=Survival(left, over), down_splits=splits)
 
 
 def _ongoing(

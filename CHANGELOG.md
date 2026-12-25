@@ -1944,6 +1944,10 @@ was timed from another day.
   at once go in, or repairs that often end at once begin, it is `nan`, with a
   warning that names the times and the components: for a Weibull life of
   500 hours and shape 0.7, replaced at 200 hours in no time, it was -0.005.
+  After an upgrade it was as wrong for some minutes about the end of each
+  replacement: -2.25 per hour for 0.0013 (units of 500 hours and shape 2.5,
+  replaced at 200 hours for 2 hours, and from 300 hours on others of 900 hours
+  and shape 1.5).
 - **The rate at which the availability changes, as the first repairs of a
   fixed length end**, was likewise that of neither side of it, there and up to
   a minute either side: -0.00060 an hour for 0.0000316
@@ -2556,6 +2560,15 @@ was timed from another day.
   200 h, a fifth of the tests in no time and the others in 4 h on average, the
   mean up time was 226.9 h where 185.7 h is right, and the mean down time
   17.4 h for 14.3 h.
+- **Groups of parts that can fail together (`ccf_groups`), of whose tests or
+  repairs a share takes no time**, had the same fault: those over at once were
+  taken to last a moment. Of two parts, either of which will do, a tenth of
+  whose failures are of both (lives of 1,500 h on average, tested every 200 h
+  in no time and repaired half of the time at once and otherwise in 4 h on
+  average), the chance that both are down was given as 0.0259 just after the
+  first test where 0.0065 is right, and as 0.0158 for 0.0040 an hour later;
+  with a third of the tests in no time and the others in 1 h on average, it was
+  0.194 for 0.109 an hour after it, and 0.0140 for 0.0126 in the long run.
 
 ## [0.22] - 2026-12-23
 

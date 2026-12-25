@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 
 E = surv.Exponential.from_params
 FIXED = surv.ExactEventTime.from_params
@@ -71,6 +71,66 @@ def test_at_the_age_of_units_that_may_be_dead_on_arrival(takes):
     np.testing.assert_allclose(
         often, plant.failure_frequency(dates + 1e-6), 1e-4
     )
+
+
+@pytest.mark.parametrize("before, after", [(2.5, 1.5), (1.5, 2.0), (2, 2)])
+def test_after_an_upgrade_between_replacements(before, after):
+    """The few in a repair as the upgrade falls due come to their age later
+    than the rest, by what is left of it: at a rate, from the very instant
+    that the rest do."""
+    plant = replaced(
+        W([500.0, before]),
+        E([0.5]),
+        200.0,
+        FIXED([2.0]),
+        upgrade={"at": 300.0, "reliability": W([900.0, after])},
+    )
+    dates = np.array([200.0, 202.0, 300.0, 302.0, 500.0, 502.0, 704.0])
+    rate = plant.availability_rate(dates).rate
+    soon = plant.availability_rate(dates + 2.0**-32).rate
+    np.testing.assert_allclose(rate, soon, 1e-4)
+
+
+@pytest.mark.parametrize("shape", [1.1, 1.5])
+def test_kept_in_service_through_an_upgrade(shape):
+    """One rate at a replacement, whatever later times are asked for."""
+    kept = {
+        "at": 250.0,
+        "reliability": W([900.0, 2.0]),
+        "replace_in_service": False,
+    }
+    plant = replaced(
+        W([500.0, shape]), E([0.5]), 200.0, "instant", upgrade=kept
+    )
+    dates = np.array([400.0, 600.0])
+    rate = plant.availability_rate(np.append(dates, 5000.0)).rate[:2]
+    for date, given in zip(dates, rate):
+        own = plant.availability_rate(date).rate
+        assert given == pytest.approx(own, 1e-5)
+    soon = plant.availability_rate(dates + 2.0**-32).rate
+    np.testing.assert_allclose(rate, soon, 1e-4)
+
+
+def test_a_moment_after_a_test():
+    """Units of two modes, one of a scale far shorter than the time between
+    tests, that a test finds and mends in no time: until the next, the first
+    unit and those put in at the test fail, and no more happens. (A step back
+    from a moment after the test would be before it.)"""
+    share, one, other = 0.3, W([26.0, 1.004]), W([152.0, 3.3])
+    life = surv.MixtureModel.from_params(
+        surv.Weibull, [[26.0, 1.004], [152.0, 3.3]], [share, 1.0 - share]
+    )
+    plant = alone(life, "instant", inspection={"interval": 100.0})
+
+    def fails(age):
+        return share * one.df(age) + (1.0 - share) * other.df(age)
+
+    failed = share * one.ff(100.0) + (1.0 - share) * other.ff(100.0)
+    dates = 100.0 * (1.0 + 10.0 ** np.arange(-13.5, -1.0))
+    since = dates - 100.0
+    expected = -(fails(dates) + failed * fails(since))
+    rate = plant.availability_rate(dates).rate
+    np.testing.assert_allclose(rate, expected, 1e-9)
 
 
 def test_as_a_guaranteed_life_and_a_fixed_repair_end():
@@ -187,3 +247,61 @@ def test_what_comes_without_bound_and_goes_as_fast():
     often = plant.failure_frequency(100.0 + soon)
     np.testing.assert_allclose(often[1:], often[0], 1e-4)
     assert plant.failure_frequency(102.0) == np.inf
+
+
+def test_at_the_age_of_a_unit_that_starts_down():
+    """Back at once, at the rate at which its repair ends, it comes to its
+    age as fast, if it lives so long."""
+    fails, mends, age = 1 / 400, 0.1, 73.40625
+    plant = replaced(E([fails]), E([mends]), age, E([0.5]))
+    state = {"a": NodeState(alive=False, down_for=13.8)}
+    up = mends / (mends + fails) * (1 - np.exp(-(mends + fails) * age))
+    before = mends * (1 - up) - fails * up
+    due = mends * np.exp(-fails * age)
+    rate = plant.availability_rate(
+        age * np.array([1 - 2.0**-40, 1.0, 1 + 2.0**-40]), state=state
+    ).rate
+    right = before - np.array([0, due, due])
+    np.testing.assert_allclose(rate, right, rtol=1e-5, atol=1e-5 * fails)
+
+
+@pytest.mark.parametrize("kept", [None, 80.0], ids=["left", "replaced"])
+def test_as_a_guaranteed_life_ends_of_units_that_may_be_dead(kept):
+    """Of those put in new at 0, all that were not dead on arrival can fail
+    from then on."""
+    sure, fails, dead = 22.34375, 0.00086, 0.0823
+    options = {}
+    if kept is not None:
+        options["preventive"] = {"interval": kept, "duration": E([0.5])}
+    plant = alone(E([fails], gamma=sure, f0=dead), E([0.016]), **options)
+    since = np.array([-(2.0**-32), 0.0, 2.0**-32])
+    more = fails * (1 - dead) * np.array([0.0, 1.0, 1.0])
+    rate = plant.availability_rate(sure + since).rate
+    np.testing.assert_allclose(rate[0] - rate, more, atol=1e-5 * fails)
+    often = plant.failure_frequency(sure + since)
+    np.testing.assert_allclose(often - often[0], more, atol=1e-5 * fails)
+
+
+@pytest.mark.parametrize("fails", [1 / 400, 1 / 90])
+def test_the_replacement_after_an_upgrade_on_any_date(fails):
+    """The units put in at the upgrade, and those back from a repair just
+    after it, come to their age at the same date: which the upgrade's and the
+    age together, rounded, may be a last digit from."""
+    at, age, mends, ends = 335.928892850132, 429.6140113577655, 0.0174, 0.5
+    date, short = at + age, 2.0**-30
+    assert date - at < age
+    plant = replaced(
+        E([1 / 300]),
+        E([mends]),
+        age,
+        E([ends]),
+        upgrade={"at": at, "reliability": E([fails])},
+    )
+    dates = [date - short, date, date + short]
+    rate = plant.availability_rate(dates).rate
+    np.testing.assert_allclose(rate[1], rate[2], 1e-6)
+    # What comes to it is what the upgrade puts in, of the units that were up
+    # then, and the repairs under way then.
+    up = plant.point_availability(at * (1 - 2.0**-40))
+    due = (ends * up + mends * (1 - up)) * np.exp(-fails * age)
+    np.testing.assert_allclose(rate[0] - rate[1], due, 1e-5)

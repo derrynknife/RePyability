@@ -145,10 +145,11 @@ class FirstCells:
     """What a grid of this ``step`` is off by in its first ``cells``, for a
     unit whose ``first`` life, those of the units put in after it (``later``)
     and whose ``repair`` begin to end as these times do; or, if it is followed
-    ``alone``, for the first and its repair (see ``unit_curve``). Or, for no
-    ``cells``, how fast what it is off by changes just after its start, alone.
-    It is read as what a curve follows by itself is (see
-    ``GridCurve.followed``)."""
+    ``alone``, for the first and its repair (see ``unit_curve``). Whether the
+    grid follows the first ``by_itself``, it does so here too: it is not off
+    by any of that. Or, for no ``cells``, how fast what it is off by changes
+    just after its start, alone. It is read as what a curve follows by itself
+    is (see ``GridCurve.followed``)."""
 
     def __init__(
         self,
@@ -157,11 +158,13 @@ class FirstCells:
         repair: _Time,
         step: float,
         alone: bool,
+        by_itself: bool,
         cells: float = _CELLS,
     ):
         #: (None: as those put in after it are.)
         self.first, self.later, self.repair = first, later, repair
         self.step, self.alone, self.end = step, alone, cells * step
+        self.by_itself = by_itself
 
     @cached_property
     def _known(self) -> Tuple[_Powers, _Powers]:
@@ -217,6 +220,8 @@ class FirstCells:
             first=first,
             up_pdf=pdf,
             alone=self.alone,
+            # (One whose successors are asked for is followed so.)
+            successors=self.by_itself,
         )
 
     def _more(
@@ -254,12 +259,7 @@ class FirstCells:
         def on_grid(x: np.ndarray) -> np.ndarray:
             return -self._grid.derivative(x, self.step)
 
-        out = self._within(x, self._more(x, self._known[1], -1, on_grid))
-        first = x == 0.0
-        if first.any():
-            right = self._known[1].at_first() / self.step
-            out[first] = right - on_grid(np.zeros(1))[0]
-        return out
+        return self._rate(x, self._known[1], on_grid)
 
     def failed(self, x: np.ndarray) -> np.ndarray:
         """The expected failures before each ``x``."""
@@ -270,12 +270,27 @@ class FirstCells:
         return self._within(x, self._more(x, self._known[0], 0, on_grid))
 
     def failing(self, x: np.ndarray) -> np.ndarray:
-        """How fast those grow at each ``x``."""
+        """How fast those grow at each ``x`` (at 0, just after it)."""
 
         def on_grid(x: np.ndarray) -> np.ndarray:
             return self._grid.intensity(x)
 
-        return self._within(x, self._more(x, self._known[0], -1, on_grid))
+        return self._rate(x, self._known[0], on_grid)
+
+    def _rate(
+        self, x: np.ndarray, known: _Powers, on_grid: Callable
+    ) -> np.ndarray:
+        """How fast what it is off by, of what is ``known`` and changes as
+        ``on_grid`` on the grid, changes at each ``x``: at 0, just after it
+        (none, if the grid has it change without end too)."""
+        out = self._within(x, self._more(x, known, -1, on_grid))
+        first = x == 0.0
+        if first.any():
+            with np.errstate(divide="ignore"):
+                has = float(on_grid(np.zeros(1))[0])
+            right = known.at_first() / self.step
+            out[first] = right - has if np.isfinite(has) else 0.0
+        return out
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """The times in ``[start, stop]`` at which it bends as a grid does
@@ -318,10 +333,12 @@ def first_cells(
     repair_sf: Callable,
     step: float,
     alone: bool = False,
+    by_itself: bool = False,
 ) -> Optional[FirstCells]:
     """What a grid of this ``step`` is off by in its first cells, for a unit
     whose life has the CDF ``up_cdf`` (its first unit's ``first``, if not
-    new) and whose repair the survival function ``repair_sf``. (None, where
+    new) and whose repair the survival function ``repair_sf``, followed
+    ``alone`` or the first ``by_itself`` as the grid does. (None, where
     they do not go as powers of the time so far. Where none is back from a
     repair so soon a grid is right, but for the rate at the very start.)"""
     from ._point_availability import _ended
@@ -335,4 +352,4 @@ def first_cells(
         return None
     cells = cells if repair.by_one > 0.0 else 0.0
     begun = own[0] if own else None
-    return FirstCells(begun, life, repair, step, alone, cells)
+    return FirstCells(begun, life, repair, step, alone, by_itself, cells)

@@ -443,6 +443,45 @@ def test_units_put_in_at_one_instant_come_one_at_a_time(needed, takes):
     assert events.system_failures == pytest.approx(failures, rel=1e-9)
 
 
+@pytest.mark.parametrize("least", [1.0, 2.0, 5.0, 7.0])
+def test_a_replacement_that_is_never_shorter_than(least):
+    """Until then a replacement goes on whatever more it takes: as one that
+    always takes longer. As many come to be replaced as reach the age."""
+    life = surv.Weibull.from_params([500.0, 1.5])
+
+    def plant(takes):
+        preventive = {"interval": 200.0, "duration": takes}
+        repair = surv.Exponential.from_params([0.1])
+        spec = {"reliability": life, "repairability": repair}
+        return alone({**spec, "preventive": preventive})
+
+    varies = plant(surv.Gamma.from_params([2.0, 2.0 / 32.0], gamma=least))
+    longer = plant(surv.ExactEventTime.from_params([10.0]))
+    t = 200.0 + least * np.array([0.01, 0.1, 0.5, 0.9])
+    np.testing.assert_allclose(
+        varies.point_unavailability(t), longer.point_unavailability(t), 1e-6
+    )
+
+    def each(rbd, end):
+        events = rbd.expected_events(end)
+        return [
+            events.node_preventive["c"],
+            events.node_failures["c"],
+            events.node_downtime["c"],
+        ]
+
+    reached = float(life.sf(200.0))
+    assert each(varies, t[0])[0] == pytest.approx(reached, 1e-6)
+    for end in t:
+        np.testing.assert_allclose(each(varies, end), each(longer, end), 1e-6)
+    # As good as the same, for as good as the same least time.
+    near = plant(
+        surv.Gamma.from_params([2.0, 2.0 / 32.0], gamma=least * (1 + 1e-6))
+    )
+    for end in (300.0, 650.0):
+        np.testing.assert_allclose(each(varies, end), each(near, end), 1e-5)
+
+
 def test_a_unit_back_from_its_repair_at_five_hours_replaced_at_205():
     """In a repair of exactly 8 h, 3 h in; replaced at the age of 200 h for
     exactly 2 h: down where a first or a second failure is in its repair, or

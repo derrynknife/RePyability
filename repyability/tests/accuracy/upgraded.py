@@ -12,11 +12,17 @@ from dataclasses import replace
 
 import numpy as np
 import surpyval as surv
-from scipy.linalg import expm
 
 from repyability import NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable
-from repyability.tests.accuracy.by_age import COUNTS, ByAge, equations
+from repyability.tests.accuracy.by_age import (
+    COUNTS,
+    ByAge,
+    as_a_slope,
+    coming_and_going,
+    equations,
+    moved,
+)
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.parts import Timed
 from repyability.tests.accuracy.shared import a_mean, estimated, steady
@@ -297,25 +303,19 @@ def spares_a_tested_unit_takes(rng):
 
 
 def onwards(unit: ByAge, start, times):
-    """A ``unit``'s state at each time, from its ``start``: the state's
-    chances at 0 (``None``: new)."""
+    """A ``unit``'s state at each time, and how fast it changes then, from
+    its ``start``: the state's chances at 0 (``None``: new)."""
     top = float(times.max()) * (1 + 1e-9) + 1e-9
     A, first = unit.solved(top)
-    size = first.shape[1]
-    step = expm(A * unit.part)
     if start is not None:
         first = np.zeros_like(first)
         first[0] = start
         for j in range(1, len(first)):
-            row = slice((j - 1) * size, j * size)
-            first[j] = step[row, : j * size] @ first[:j].ravel()
-    out = np.empty((len(times), size))
-    for i, t in enumerate(times):
-        j = min(int(t / unit.part * (1 + 1e-14)), len(first) - 1)
-        upto = (j + 1) * size
-        move = expm(A[:upto, :upto] * (t - j * unit.part))
-        out[i] = move[-size:] @ first[: j + 1].ravel()
-    return out
+            first[j], _ = moved(A, first, j - 1, unit.part)
+    parts = [unit.part_at(t) for t in times]
+    return np.array(
+        [moved(A, first, j, t - j * unit.part) for j, t in zip(parts, times)]
+    ).transpose(1, 0, 2)
 
 
 @drawn("the state's delay equations on either side of the upgrade (by_age)")
@@ -356,7 +356,7 @@ def upgraded_by_age(rng, found_down):
         first = np.zeros(old.solved(age)[1].shape[1])
         for chance, (_, left) in repair.begins(down_for):
             first[k + repair.routes[0][1] - left] = chance
-    own = onwards(old, first, np.r_[before, at])
+    own, own_change = onwards(old, first, np.r_[before, at])
     # Those up are replaced: the rest go on with their repair or their task.
     here, busy = own[-1], own.shape[1] - k - len(COUNTS)
     up, start = here[:k].sum(), np.zeros(m + busy + len(COUNTS))
@@ -365,15 +365,38 @@ def upgraded_by_age(rng, found_down):
     if time:
         first = m + equations(repair)[0].shape[0]
         start[first : m + busy] += up * equations(time)[1]
-    after = onwards(new, start, later)
+    # (Also at the very instants of the upgrade and of the next replacement.)
+    since = np.r_[later, 0.0, age]
+    after, change = onwards(new, start, since)
     if not time:
-        after += up * onwards(new, None, later)
-    found = np.vstack([own[:-1, k:], after[:, m:]])
+        anew = onwards(new, None, since)
+        after, change = after + up * anew[0], change + up * anew[1]
+    found = np.vstack([own[:-1, k:], after[:-2, m:]])
     spec = old.spec()
     spec["preventive"].setdefault("duration", "instant")
     spec["upgrade"] = {"at": at, "reliability": new.model()}
     counts = dict(zip(COUNTS, found[:, busy:].T))
     counts["planned outages"] = counts["preventive"] * bool(time)
+    t = np.r_[before, at + since]
+    back, down, fails = np.hstack(
+        [
+            coming_and_going(own_change[:-1], k, bool(time)),
+            coming_and_going(change, m, bool(time)),
+        ]
+    )
+    lasts = np.r_[own[:-1, :k].sum(axis=1), after[:, :m].sum(axis=1)]
+    rbd = RepairableRBD(ONE, {"a": spec})
+    yield Answer(
+        SAID + "failure_frequency",
+        lambda: rbd.failure_frequency(t, state=state),
+        fails,
+    )
+    yield Answer(
+        SAID + "availability_rate rate",
+        lambda: rbd.availability_rate(t, state=state).rate,
+        back - down,
+        size=as_a_slope(back + down, lasts, t, age),
+    )
     yield from compared(
         rng,
         RepairableRBD(ONE, {"a": spec}),

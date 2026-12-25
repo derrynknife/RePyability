@@ -20,6 +20,8 @@ from typing import Any, Callable, Optional, Tuple
 
 import numpy as np
 
+from ._model_utils import dead_apart
+
 #: The steps the time until a live unit is in is followed in, to where one all
 #: but surely is (or to the last time asked for).
 _STEPS = 2**14
@@ -189,15 +191,30 @@ def live_alone(
         sf = until_live.sf
         repair = (lambda y: sf(y) / dead), until_live.splits
 
-    def of_live(function: Callable, less: float) -> Callable:
-        """``function`` of an age, ``less`` of which is of the dead ones, for
+    def of_live(function: Callable) -> Callable:
+        """``function`` of an age, none of which is of the dead ones, for
         one that is live."""
-        return lambda x: (function(x) - less) / (1.0 - dead)
+        return lambda x: function(x) / (1.0 - dead)
 
     others = dict(up_pdf=up_pdf, stages=stages)
     given = {
-        name: None if function is None else of_live(function, 0.0)
+        name: None if function is None else of_live(function)
         for name, function in others.items()
     }
-    unit = (of_live(up_cdf, dead), up_splits, *repair)
+    unit = (live_cdf(up_cdf, dead), up_splits, *repair)
     return unit, dict(given, until_live=until_live)
+
+
+def live_cdf(up_cdf: Callable, dead: float) -> Callable:
+    """The CDF of the lives that do not end at once, of those of which a
+    share ``dead`` do, whose CDF is ``up_cdf``: that of their own model, where
+    there is one (beside those dead on arrival, the few that fail first would
+    lose their digits)."""
+    from ._point_availability import _OnGrids, on_grids
+
+    if isinstance(up_cdf, _OnGrids):
+        live, share = dead_apart(up_cdf.model)
+        own = on_grids(up_cdf.of, live)
+        if share and float(np.asarray(own(np.zeros(1)))[0]) == 0.0:
+            return own
+    return lambda x: (up_cdf(x) - dead) / (1.0 - dead)
