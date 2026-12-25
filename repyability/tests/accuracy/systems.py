@@ -333,19 +333,17 @@ class Unit:
         if self.tested:
             return up + [(dead * c, s, n) for c, s, n in self.failed()]
         # Those that are mended in no time are put in once more.
-        again = dead * self.mended_at_once
+        at_once = self.mended_at_once
+        again = dead * at_once
         many = {"failures": again / (1 - again)}
         many["corrective"] = many["failures"]
         failed = []
-        if self.repair is not None:
-            some = dead * (1 - self.repair.at_once)
-            failed = following(
-                [
-                    (some * c, ("repair", s), {})
-                    for c, s in self.repair.begins()
-                ],
-                {"failures": 1.0, "corrective": 1.0},
-            )
+        if at_once < 1:
+            begun = [
+                (dead * (1 - at_once) * chance, state, counts)
+                for chance, state, counts in self.under_repair()
+            ]
+            failed = following(begun, {"failures": 1.0, "corrective": 1.0})
         return [
             (chance / (1 - again), state, counts)
             for chance, state, counts in following(up + failed, many)
@@ -355,6 +353,10 @@ class Unit:
     def mended_at_once(self) -> float:
         """The share of its repairs that take no time."""
         return 1.0 if self.repair is None else self.repair.at_once
+
+    def under_repair(self):
+        """What a repair that takes some time starts with."""
+        return [(c, ("repair", s), {}) for c, s in self.repair.begins()]
 
     def starts(self):
         """What it is doing at the start: up, at its age. (Where some are

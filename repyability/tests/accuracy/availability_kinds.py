@@ -163,8 +163,9 @@ def a_delay_for_some_of_the_failures():
 
 @dataclass(frozen=True)
 class Waiting(Unit):
-    """A unit each of whose repairs waits for a ``delay`` first: in the
-    state ``("wait", stage)``, and then as any other."""
+    """A unit each of whose repairs waits for a ``delay`` first, which always
+    takes some time: in the state ``("wait", stage)``, and then as any
+    other."""
 
     delay: Optional[Stages] = None
 
@@ -174,10 +175,19 @@ class Waiting(Unit):
             spec["repair_delay"] = self.delay.model()
         return spec
 
+    @property
+    def mended_at_once(self) -> float:
+        return super().mended_at_once if self.delay is None else 0.0
+
+    def under_repair(self):
+        if self.delay is None:
+            return super().under_repair()
+        return [(c, ("wait", s), {}) for c, s in self.delay.begins()]
+
     def mending(self):
         if self.delay is None:
             return super().mending()
-        return [(c, ("wait", s), {}) for c, s in self.delay.begins()]
+        return self.under_repair()
 
     def moves(self, state):
         if state[0] != "wait":

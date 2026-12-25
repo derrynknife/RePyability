@@ -2742,8 +2742,10 @@ class _Passing:
         rounding = np.linalg.norm(self._kernels) * np.linalg.norm(coming)
         rounding *= np.finfo(float).eps
         told = np.flatnonzero(np.abs(out[0]) > rounding)
-        rounding = rounding * np.sqrt(np.arange(cells, 0, -1))
-        left = np.flatnonzero(np.abs(np.cumsum(out[0][::-1])[::-1]) > rounding)
+        summed = np.abs(np.cumsum(out[0][::-1])[::-1])
+        left = np.flatnonzero(
+            summed > rounding * np.sqrt(np.arange(cells, 0, -1))
+        )
         if told.size and left.size:
             out[:, : told[0]] = out[:, left[-1] + 1 :] = 0.0  # noqa: E203
         return out
