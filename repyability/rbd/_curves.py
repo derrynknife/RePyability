@@ -3413,7 +3413,7 @@ def _kept_curve(before, after, node, at: float, horizon: float, start):
         """What follows from a unit put in, new, from then on."""
         return _unit_curve(after, node, horizon - since, counts=True)
 
-    leaving, starts = plain.leaving(since, horizon)
+    leaving, starts = plain.leaving(at, horizon)
     parts = [(1.0, leaving)]
     # What follows from a unit put in later on, once a curve has it.
     follows = Later()

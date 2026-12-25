@@ -36,7 +36,7 @@ from typing import (
 
 import numpy as np
 
-from repyability.utils.vectors import WITHIN
+from repyability.utils.vectors import WITHIN, just_after
 
 from ._on_schedule import Life
 
@@ -78,15 +78,28 @@ class PutIn(NamedTuple):
 class _Late(NamedTuple):
     """Some put in after ``time``, by ``end``: how many of them, and of some
     more, are later than each time after it is ``waiting``, a smooth function
-    but where they start and end."""
+    but where they start and end; how fast they are put in then, ``coming``
+    (None: that is not asked for); and the times between at which that
+    ``turns``."""
 
     time: float
     end: float
     waiting: Callable
+    coming: Optional[Callable] = None
+    turns: Tuple[float, ...] = ()
 
     def left(self, x: np.ndarray) -> np.ndarray:
         """How many are put in after each time ``x``, and those more."""
         return self.waiting(np.clip(x, self.time, self.end) - self.time)
+
+    def rate(self, x: np.ndarray) -> np.ndarray:
+        """How fast they are put in at each time ``x`` (a time a rounding
+        before they start is at it, and one before they end is not in it)."""
+        assert self.coming is not None
+        on, out = just_after(x), np.zeros(len(x))
+        some = (on >= self.time) & (on < self.end)
+        out[some] = self.coming(np.maximum(x[some] - self.time, 0.0))
+        return out
 
     @property
     def chance(self) -> float:
@@ -108,16 +121,29 @@ class _Late(NamedTuple):
             1.0,
             whole=chance,
             within=_CLOSE,
+            turns=np.array(self.turns) - self.time,
         )
         return y, left / left[0]
+
+    def law(self) -> Any:
+        """How much later than ``time`` they are put in, as a ``_Sum``."""
+        from ._point_availability import _Sum
+
+        y, left = self.shares()
+        # (At the end as just before it.)
+        at = np.minimum(self.time + y, self.end / WITHIN**2)
+        return _Sum.read(y, left, self.rate(at) / self.chance)
 
     def put_in(self) -> List[PutIn]:
         """They, as one that varies (none, if they are next to none)."""
         from ._point_availability import tabulated
 
-        if self.chance <= _NONE:
+        chance = self.chance
+        if chance <= _NONE:
             return []
-        return [PutIn(self.chance, self.time, tabulated(*self.shares()))]
+        law, splits = tabulated(*self.shares())
+        law.density = lambda y: self.rate(self.time + y) / chance
+        return [PutIn(chance, self.time, (law, splits))]
 
 
 #: Some of them put in, at a time or at times that vary.
@@ -156,7 +182,10 @@ def _together(some: _Some) -> List[PutIn]:
             def waiting(y, start=start, here=here):
                 return np.sum([one.left(start + y) for one in here], axis=0)
 
-            starts += _Late(start, stop, waiting).put_in()
+            def coming(y, start=start, here=here):
+                return np.sum([one.rate(start + y) for one in here], axis=0)
+
+            starts += _Late(start, stop, waiting, coming).put_in()
     return starts
 
 
@@ -174,31 +203,46 @@ def _bent(by: Callable, edges: np.ndarray) -> np.ndarray:
 
 
 def _pieces(
-    by: Callable, begin: float, bends: np.ndarray, stop: float
+    by: Callable,
+    begin: float,
+    bends: np.ndarray,
+    stop: float,
+    rate: Optional[Callable] = None,
 ) -> _Some:
     """Those that ``by`` counts up to each time, from ``begin`` to ``stop``:
     at each of the times ``bends`` at which it may jump, and between each two
-    of them, where it is smooth."""
+    of them, where it is smooth and rises at the ``rate`` (which may turn at
+    the others)."""
     from ._on_schedule import apart
 
     # (What happens at a time does within its rounding.)
     inside = (bends > begin * WITHIN) & (bends < stop / WITHIN)
-    edges = _bent(by, apart(np.append(begin, bends[inside]), stop))
+    every = apart(np.append(begin, bends[inside]), stop)
+    edges = _bent(by, every)
     at_first = bends[(bends >= begin / WITHIN) & (bends <= begin * WITHIN)]
     pieces: _Some = []
     for start, end in zip(edges[:-1].tolist(), edges[1:].tolist()):
-        before, soonest, last = start / WITHIN, start * WITHIN, end / WITHIN
-        none, some = by(np.array([before, soonest])).tolist()
-        if some - none > _NONE:
+        first, soonest, last = start / WITHIN, start * WITHIN, end / WITHIN
+        about = np.array([first / WITHIN, first, soonest, soonest * WITHIN])
+        before, there, after = np.diff(by(about)).tolist()
+        # (Not as many as come in as little time either side.)
+        if there > max(_NONE, 1e3 * (before + after)):
             time = start
             if start == begin and len(at_first):
                 time = float(at_first.max())
-            pieces.append(PutIn(some - none, time))
+            pieces.append(PutIn(there, time))
+            first = soonest
 
-        def waiting(y, soonest=soonest, last=last):
-            return -by(np.minimum(soonest + y, last))
+        def waiting(y, start=start, first=first, soonest=soonest, last=last):
+            x = np.clip(start + y, soonest, last)
+            return -by(np.where(y > 0.0, x, first))
 
-        pieces.append(_Late(start, end, waiting))
+        def coming(y, start=start):
+            assert rate is not None
+            return rate(start + y)
+
+        turns = every[(every > start) & (every < end)].tolist()
+        pieces.append(_Late(start, end, waiting, coming, tuple(turns)))
     return pieces
 
 
@@ -224,16 +268,20 @@ def _from_then(span: Any, since: float, end: float) -> _Some:
     for time, number in zip(
         span.starts().tolist(), (span.chance * span.numbers).tolist()
     ):
-        if since <= time <= end and number * exactly > _NONE:
-            starts.append(PutIn(number * exactly, time))
-        begin, last = max(since, time), min(time + longest, end)
+        if since / WITHIN <= time <= end and number * exactly > _NONE:
+            starts.append(PutIn(number * exactly, max(since, time)))
+        begin = since if time < since / WITHIN else time
+        last = min(time + longest, end)
         if begin >= last:
             continue
 
         def waiting(y, past=begin - time, number=number):
             return number * span.begins.waiting(past + y)
 
-        starts.append(_Late(begin, last, waiting))
+        def coming(y, past=begin - time, number=number):
+            return number * span.begins.by.rate(past + y)
+
+        starts.append(_Late(begin, last, waiting, coming))
     return starts
 
 
@@ -255,12 +303,12 @@ class _Work:
     def __init__(self, time: Optional[Time], end: float):
         from ._dead_on_arrival import fixed_time
 
-        self.end = end
         self.fixed = 0.0 if time is None else fixed_time(*time)
         if time is not None and self.fixed is None:
-            self.going_on, self.over = self._tables(*time)
+            self.going_on, self.over = self._tables(*time, end)
 
-    def _tables(self, sf: Callable, splits) -> list:
+    @staticmethod
+    def _tables(sf: Callable, splits, end: float) -> list:
         from ._on_schedule import Tables, apart, sampled
         from ._point_availability import (
             _atoms,
@@ -270,7 +318,7 @@ class _Work:
         )
 
         least, most = _time_range(sf, splits)
-        top = min(most, self.end)
+        top = min(most, end)
         exact = [time for time, _ in _atoms(_ended(sf), splits, top)]
         edges = apart(np.array([0.0, min(least, top), *exact]), top)
         tables = []
@@ -286,10 +334,10 @@ class _Work:
             tables.append(Tables.of(pieces))
         return tables
 
-    def under_way(self, begun: list) -> list:
-        """How likely one is to be under way at each time, of those that
-        ``begun`` (each a ``Span``) has begin: ``Spans``, or a ``Following``
-        (none, if they take no time)."""
+    def under_way(self, begun: list, end: float) -> list:
+        """How likely one is to be under way at each time up to ``end``, of
+        those that ``begun`` (each a ``Span``) has begin: ``Spans``, or a
+        ``Following`` (none, if they take no time)."""
         from ._on_schedule import from_start, summed
         from ._point_availability import Spans
 
@@ -302,7 +350,7 @@ class _Work:
             ]
         table = self.going_on
         each = [from_start(one, one.chance, table) for one in begun]
-        return [summed(each, self.end)]
+        return [summed(each, end)]
 
 
 def _at(time: float, chance: float, law: Any = None) -> Any:
@@ -318,11 +366,9 @@ def _before(put_in: Any, due: float, since: float) -> List[Tuple[Any, Any]]:
     """Those of ``put_in`` (a ``Span``) that begin before the time ``since``,
     and those that begin after the time ``due`` as they do after its own, a
     ``Span`` each: some of them after others."""
-    from ._point_availability import _Sum
-
     both = put_in, put_in._replace(due=due)
     starts = put_in.starts()
-    before = np.flatnonzero(starts < since)
+    before = np.flatnonzero(starts < since / WITHIN)
     late = put_in.begins.waiting(since - starts[before])
     surely, others = before[late <= _NONE], before[late > _NONE]
     some = []
@@ -344,9 +390,12 @@ def _before(put_in: Any, due: float, since: float) -> List[Tuple[Any, Any]]:
         def waiting(y, number=number):
             return number * put_in.begins.waiting(y)
 
-        few = _Late(start, since, waiting)
+        def coming(y, number=number):
+            return number * put_in.begins.by.rate(y)
+
+        few = _Late(start, since, waiting, coming)
         if few.chance > _NONE:
-            law = _Sum.read(*few.shares())
+            law = few.law()
             some.append(
                 (_at(start, few.chance, law), _at(then, few.chance, law))
             )
@@ -477,7 +526,9 @@ class Leaving:
             columns.append(np.outer(kinds, chances[on]))
         time, each = np.concatenate(times), np.concatenate(columns, axis=1)
         order = np.argsort(time, kind="stable")
-        return Atoms(time[order], *each[:, order], np.zeros(len(order)))
+        failure, outage, preventive, drop = each[:, order]
+        dead = np.zeros(len(order))
+        return Atoms(time[order], failure, outage, preventive, drop, dead)
 
     def _times(self, of: str, start: float, stop: float) -> np.ndarray:
         parts = [*self._down, self._failed, self._begun]
@@ -509,9 +560,10 @@ class Kept:
     ``due`` (None: never). ``repair`` is the time that a repair takes, and
     ``maintenance`` what is done at their age (None: it takes nothing down),
     each its survival function and quantiles; ``odds`` how many units are dead
-    on arrival for each live one; and ``left`` what is left of a down time
-    that the component starts in (None: it does not), for planned work if
-    ``planned``."""
+    on arrival for each live one; ``left`` what is left of a down time that
+    the component starts in (None: it does not), for planned work if
+    ``planned``; and ``soon`` what the grid lacks just after failures start to
+    come (its ``Moments``; None: nothing)."""
 
     def __init__(
         self,
@@ -526,27 +578,28 @@ class Kept:
         odds: float,
         left: Optional[Time],
         planned: bool,
+        soon: Any,
     ):
         self.t, self.plan, self.others = t, plan, others
         self.life, self.first, self.due = life, first, due
         self.repair, self.maintenance, self.odds = repair, maintenance, odds
-        self.left, self.planned = left, planned
+        self.left, self.planned, self.soon = left, planned, soon
 
     def leaving(
-        self, since: float, end: float, failing: bool
+        self, at: float, end: float, failing: bool
     ) -> Tuple[Leaving, List[PutIn]]:
-        """What comes of the units put in before the time ``since`` from then
-        on, by ``end``; and when the first one put in from then on is.
-        (``failing``: what is done at their age is the repair of a failure,
-        see ``_point_availability._failing_at_age``.)"""
+        """What comes of the units put in before the time ``at`` (and not
+        within its rounding) from then on, by ``end``; and when the first one
+        put in from then on is. (``failing``: what is done at their age is the
+        repair of a failure, see ``_point_availability._failing_at_age``.)"""
         from ._on_schedule import from_start, summed
         from ._point_availability import Spans
 
         longest = max(_longest(self.repair), _longest(self.maintenance))
-        begin = max(since - self.plan[0].age - longest, 0.0)
+        begin = max(at - self.plan[0].age - longest, 0.0)
         repair = _Work(self.repair, end - begin)
         work = _Work(self.maintenance, end - begin)
-        units = self._units(begin, since, end)
+        units = self._units(begin, at, end)
         live = [unit for unit in units if unit.own is not None]
         begun = [unit.begun for unit in units if unit.begun is not None]
         # The dead ones, put in as the live ones are: each in a repair from
@@ -567,8 +620,8 @@ class Kept:
             ]
             return summed(each, end)
 
-        repairs = [follow("repairing"), *repair.under_way(dead)]
-        planned = work.under_way(begun)
+        repairs = [follow("repairing"), *repair.under_way(dead, end)]
+        planned = work.under_way(begun, end)
         # The next is in as each repair is over, and what is done at an age.
         over = [(one.put_in, one.own.back) for one in live]
         each = [(repair, dead), (work, begun)]
@@ -576,7 +629,7 @@ class Kept:
             first = _Work(self.left, end), [_at(0.0, 1.0)]
             each.append(first)
             downs = planned if self.planned else repairs
-            downs += first[0].under_way(first[1])
+            downs += first[0].under_way(first[1], end)
         some: _Some = []
         for done, starts in each:
             for one in starts:
@@ -584,13 +637,13 @@ class Kept:
                     over.append((one, done.over))
                     continue
                 back = one._replace(later=one.later + done.fixed)
-                some += _from_then(back, since, end)
+                some += _from_then(back, at, end)
         back = summed(
             [from_start(one, one.chance, table) for one, table in over],
             end,
             within=_CLOSE,
         )
-        some += _pieces(back.at, since, _bends(over), end)
+        some += _pieces(back.at, at, _bends(over), end, back.rate)
         if failing:
             repairs, planned = [*repairs, *planned], []
 
@@ -599,7 +652,7 @@ class Kept:
             return None if time is None else float(time[0](np.zeros(1))[0])
 
         leaving = Leaving(
-            since,
+            at / WITHIN,
             repairs,
             planned,
             follow("failed"),
@@ -616,7 +669,7 @@ class Kept:
         by then, as all put in before ``begin`` are; followed to ``end``."""
         from ._on_schedule import own, summed
         from ._point_availability import _bends as _turns
-        from ._point_availability import _read, _running, _Sum
+        from ._point_availability import _read, _running
 
         chain, _, schedule, _ = self.plan
         step, age, length = float(self.t[1]), chain.age, end - begin
@@ -638,8 +691,10 @@ class Kept:
             units.append(_Units(put_in, then if comes > 0.0 else None, new))
 
         # Those on schedule.
+        followed = [(one.put_in, one.own.back) for one in units if one.own]
         for n in range(-1 if self.first is None else 0, chain.count + 1):
             put_in = chain.put_in_after(n)
+            followed.append((put_in, new.back))
             if put_in.starts()[-1] + put_in.begins.points()[-1] >= begin:
                 for some in _before(put_in, chain.due(n + 1)[0], since):
                     add(*some)
@@ -650,17 +705,26 @@ class Kept:
         turns = _turns(counts, self.others)
 
         def put_in_by(x: np.ndarray) -> np.ndarray:
-            return returns.at(x) + _read(self.t, counts, turns, x)
+            by = returns.at(x) + _read(self.t, counts, turns, x)
+            return by if self.soon is None else by + self.soon.put_in(x)
 
-        bends = _bends(
-            [(one.put_in, one.own.back) for one in units if one.own]
-        )
-        for one in _pieces(put_in_by, begin, bends, since):
+        def rate(x: np.ndarray) -> np.ndarray:
+            rate = returns.rate(x) + np.interp(x, self.t, self.others) / step
+            return (
+                rate if self.soon is None else rate + self.soon.putting_in(x)
+            )
+
+        # (They may turn as more of any of those kinds start to come.)
+        bends = [_bends(followed), returns.may_jump(begin, since)]
+        if self.soon is not None:
+            bends.append(self.soon.times)
+        every = np.concatenate(bends)
+        for one in _pieces(put_in_by, begin, every, since, rate):
             law = None
             if isinstance(one, _Late):
                 if one.chance <= _NONE:
                     continue
-                law = _Sum.read(*one.shares())
+                law = one.law()
             times = one.time, one.time + age
             add(*(_at(time, one.chance, law) for time in times))
         return units

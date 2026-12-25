@@ -217,6 +217,24 @@ class Tables:
         )
         return np.where(np.isfinite(least), least, 0.0)
 
+    @functools.cached_property
+    def _dates(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The ``jumps``, in order, each function's on a length of 1 of its
+        own, and as they are."""
+        which = np.arange(len(self.end))[:, None]
+        place = (which + self.jumps / self.end[:, None]).ravel()
+        order = np.argsort(place, kind="stable")
+        return place[order], self.jumps.ravel()[order]
+
+    def onto(self, k: Any, y: np.ndarray, soon: np.ndarray) -> np.ndarray:
+        """Each time ``y``, or that at which the ``k``-th may jump from there
+        to ``soon``, a rounding after it."""
+        place, jumps = self._dates
+        inside = np.clip(soon / self.end[k], 0.0, 1.0)
+        last = np.searchsorted(place, k + inside, side="right") - 1
+        jump = jumps[np.maximum(last, 0)]
+        return np.where(soon >= jump, np.maximum(y, jump), y)
+
     def read(self, k: Any, y: np.ndarray, times: int) -> np.ndarray:
         """The ``k``-th at each time ``y``, integrated so many ``times`` from
         0 (0 or 1; -1: the rate at which it changes)."""
@@ -490,6 +508,9 @@ class Late:
             fast = np.max(np.abs([s0, s, s1]), axis=0)
             even = 8.0 / 3.0 * _RATE * width * fast + told
             more |= np.abs(read - v) > even
+            # (One that turns within a cell may be the cubic halfway by
+            # chance, but does not rise there as it does.)
+            more |= width * np.abs(slope - s) > even
             # (Nor may what a half's slopes are held to, where it turns.)
             half = 0.5 * width
             for v_0, s_0, v_1, s_1 in ((v0, s0, v, s), (v, s, v1, s1)):
@@ -537,17 +558,19 @@ def sampled(
     soonest: float = np.inf,
     failed: Optional[Callable] = None,
     again: bool = False,
+    turns: np.ndarray = np.empty(0),
 ) -> list:
     """The pieces of the ``Tables`` of ``function``, which is smooth between
     each of ``edges`` and the next, and made of values of up to ``size``: at
-    times ever closer to them, and then at the thirds of what is between any
-    two of those that the cubic does not follow it between (``within`` this
-    part of it), unless that is ``least`` or less, or all but the times' own
-    rounding. Of a share of a ``whole``, what is left of it is followed as
-    closely; one that is known sooner after the first edge than ``least`` (or,
-    ``again``, after each of them), from the ``soonest`` time after it on, two
-    times to every doubling; and one worked out from the chance that a unit
-    has ``failed`` by each time, no closer than the last digits of that."""
+    times ever closer to them, at those at which its rate ``turns``, and then
+    at the thirds of what is between any two of those that the cubic does not
+    follow it between (``within`` this part of it), unless that is ``least``
+    or less, or all but the times' own rounding. Of a share of a ``whole``,
+    what is left of it is followed as closely; one that is known sooner after
+    the first edge than ``least`` (or, ``again``, after each of them), from
+    the ``soonest`` time after it on, two times to every doubling; and one
+    worked out from the chance that a unit has ``failed`` by each time, no
+    closer than the last digits of that."""
 
     def wide(times: np.ndarray) -> np.ndarray:
         return np.diff(times) > np.maximum(least, 1e-14 * times[1:])
@@ -564,7 +587,8 @@ def sampled(
             count = int(np.ceil(2.0 * np.log2(least / first)))
             sooner = least * 0.5 ** (0.5 * np.arange(1, count + 1))
             times = np.append(times, start + sooner[sooner < width])
-        times = np.unique(times)
+        inside = turns[(turns > start) & (turns < stop)]
+        times = np.unique(np.append(times, inside))
         values = function(np.minimum(times, before))
         cut = wide(times)
         while cut.any():
@@ -603,7 +627,7 @@ class Following:
         """The sum over the starts up to each ``x`` (before it, for a ``side``
         of ``"left"``) of what follows from each by then, integrated so many
         ``times`` (see ``Tables.read``). (Of a rate, a time a rounding before
-        one of them begins is at it.)"""
+        one of them begins, or may jump, is at it.)"""
         order = np.argsort(x, kind="stable")
         ordered = x[order]
         soon = just_after(ordered) if times < 0 else ordered
@@ -622,6 +646,7 @@ class Following:
                 if times < 0:
                     first = tables.begins[k]
                     since = since_dates(ordered[on], starts[start] + first)
+                    y = tables.onto(k, y, soon[on] - starts[start])
                     y = np.where(since == 0.0, first, y)
                 out[on] += numbers[start] * tables.read(k, y, times)
             # Those past their ends: what they come to there, and since.

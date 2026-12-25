@@ -1096,6 +1096,17 @@ class Moments:
         """What to add to how fast it comes to an age at each ``x``."""
         return self.add(x, _Asked("rate", kept=(True,)))
 
+    def put_in(self, x: np.ndarray) -> np.ndarray:
+        """What to add to how many live units are put in by each ``x`` that
+        its grid has: one for each that has failed or come to its age, but
+        for the last, if the next is not in yet."""
+        return self.add(x, _Asked("count")) - self.add(x, _Asked("down"))
+
+    def putting_in(self, x: np.ndarray) -> np.ndarray:
+        """What to add to how fast they are put in at each ``x``."""
+        come = self.add(x, _Asked("rate"))
+        return come - self.add(x, _Asked("down", "rate"))
+
     @functools.cached_property
     def times(self) -> np.ndarray:
         """The moments."""
