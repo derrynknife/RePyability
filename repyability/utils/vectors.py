@@ -1,5 +1,5 @@
-"""Vector arithmetic: products that keep off threaded BLAS, and running
-totals that keep their digits.
+"""Vector arithmetic: products that keep off threaded BLAS, matrices that
+scipy can factorise after a fork, and running totals that keep their digits.
 
 OpenBLAS splits a dot product of more than about 10,000 terms across its
 threads, which costs milliseconds a call (thousands of times one thread's
@@ -30,6 +30,26 @@ def convolved(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         part = np.convolve(a, b[first : first + _PIECE])
         out[first : first + len(part)] += part
     return out
+
+
+def to_factorise(matrix: np.ndarray) -> np.ndarray:
+    """``matrix``, for scipy to factorise it (``lu_factor``, ``inv``,
+    ``solve``), with OpenBLAS's threads running, without which that may never
+    come back.
+
+    A fork stops them, in the process that forks and in the new one, and the
+    next call to use them starts them again. In the OpenBLAS of scipy 1.16.2
+    to 1.17.1 (the newest for Python 3.11), a factorisation that is that call
+    waits for ever, for a lock that it holds itself (scipy/scipy#23686,
+    OpenMathLib/OpenBLAS#5520). Any other call starts them as it should: a
+    product large enough to be split goes first, before a matrix large enough
+    to be."""
+    from scipy.linalg import blas
+
+    if matrix.size >= 40_000:
+        block = np.ones((128, 128))
+        blas.dgemm(1.0, block, block)
+    return matrix
 
 
 #: Running totals within this share of themselves (some 2,000 last bits) are

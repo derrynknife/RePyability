@@ -1730,3 +1730,18 @@ repair.
 List each new workaround here with its surpyval issue and where it lives,
 so it can go once the minimum surpyval in `pyproject.toml` includes the
 fix.
+
+## scipy workaround to remove
+
+**Its threads after a fork** (scipy/scipy#23686, OpenMathLib/OpenBLAS#5520).
+In scipy 1.16.2 to 1.17.1 (the newest for Python 3.11) an LU factorisation by
+scipy (`lu_factor`, `inv`, `solve`, `det`, `lu`) of a matrix of 200 by 200 or
+more waits for ever where it is the first call after a fork to use OpenBLAS's
+threads. Each in the package that may be so large takes its matrix through
+`utils.vectors.to_factorise`, which starts them first
+(`_rule_cost._solved`, `_exponentials._reduced`), and so does a new one.
+(numpy 2.3.3 to 2.4.0 has the same in `np.linalg.inv`, 2.4.6 has not; those
+of the package are small.) `test_after_a_fork.py` gets stuck without it on
+those versions of scipy, where nothing but a program's own clock ends it: a
+test's time limit does not. It goes once the minimum scipy is 1.18, which
+needs Python 3.12.

@@ -3448,6 +3448,17 @@ correction, from which 0.21's own can differ a little.
   0.3% too high in the next ten hours. Every unit is now followed from when it
   is put in, with the life of its own kind, and nothing is taken from anything
   else.
+- **An analysis could wait for ever after a parallel run, on Python 3.11.**
+  The scipy that a fresh install there gets (1.17.1; from 1.16.2 on) carries
+  an OpenBLAS whose next large solve after a fork may never come back
+  ([scipy 23686](https://github.com/scipy/scipy/issues/23686)). `n_jobs`'
+  processes are started by a fork on Linux up to Python 3.13, and so are those
+  of a program's own `multiprocessing`; the best policy at opportunities
+  (`optimal_opportunity_policy`, `opportunity_policy_cost`) and how long
+  redundant units of lives that all end at nearly one age last before their
+  first failure then took no more time and gave no answer. RePyability has the
+  library ready first, so that they come back whatever ran before them; no
+  value changes.
 
 ## [0.21] - 2026-12-06
 

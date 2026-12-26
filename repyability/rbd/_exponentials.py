@@ -72,6 +72,7 @@ from repyability.rbd._mean_lifetime import model_breaks
 from repyability.rbd._model_utils import dead_apart, from_age, never_fails
 from repyability.rbd._phase_type import Unaffordable
 from repyability.rbd._point_availability import knots
+from repyability.utils.vectors import to_factorise
 
 #: The points of Gauss's rule that integrals over a piece are taken at.
 _GAUSS = 16
@@ -324,7 +325,7 @@ def _reduced(start, matrix, ends, tol: float) -> Exponentials:
     from scipy import linalg
 
     fast = np.abs(matrix).max(axis=1)
-    slowness = -linalg.inv(matrix / fast[:, None]) / fast
+    slowness = -linalg.inv(to_factorise(matrix / fast[:, None])) / fast
     left = slowness @ ends
     mean = start @ slowness @ left
     seen = np.column_stack([ends, left / mean])

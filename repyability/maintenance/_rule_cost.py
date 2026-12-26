@@ -57,6 +57,7 @@ from repyability.maintenance._life import (
     never_failing,
 )
 from repyability.rbd._common import _cdf_values
+from repyability.utils.vectors import to_factorise
 from repyability.utils.wrappers import outside_level
 
 #: The pieces are halved until the cost moves by no more than this share
@@ -965,7 +966,7 @@ def _solved(equations):
     from scipy.sparse.linalg import splu
 
     if equations.nnz > equations.shape[0] ** 2 / 50:  # hardly any are 0
-        factors = lu_factor(equations.toarray())
+        factors = lu_factor(to_factorise(equations.toarray()))
         return lambda right, transposed=False: lu_solve(
             factors, right, trans=int(transposed)
         )
