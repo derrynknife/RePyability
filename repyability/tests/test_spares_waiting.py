@@ -6,6 +6,7 @@ lead time and a long one."""
 
 import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -179,3 +180,39 @@ def test_wear_out_with_a_long_lead_is_simulated_by_default():
     assert long_run(WEAR_OUT, SHORT).method == "approximate"
     assert long_run(CONSTANT, LONG).method == "exact"
     assert long_run(REPAIRED, LONG).method == "approximate"
+
+
+def test_an_approximate_stock_says_so_and_how_to_get_the_shelf_s_own():
+    # One unit of two exponential stages, and one spare that is two lives
+    # of a stage away: 1,000,000 failures of the shelf, simulated apart,
+    # find it 0.7090 of the time.
+    spec = {
+        "reliability": surv.Gamma.from_params([2.0, 0.002]),
+        "repairability": "instant",
+    }
+    rbd, _ = diagram(spec)
+    with pytest.warns(UserWarning, match="'p' is an approximation") as said:
+        stock = rbd.spares_stock(600.0, fill_rate=0.5)["p"]
+    assert stock.method == "approximate" and stock.reason in str(
+        said[0].message
+    )
+    assert said[0].filename == __file__
+    assert stock.fill_rate_for(1) == pytest.approx(0.6858, abs=1e-4)
+    # The way it gives:
+    assert "method='simulate'), over a horizon of many" in stock.reason
+    shelf = rbd.spares_stock(
+        600.0,
+        fill_rate=0.5,
+        method="simulate",
+        horizon=600_000.0,
+        mc_samples=200,
+        seed=1,
+    )["p"]
+    assert shelf.by_stock[1]["fill_rate"] == pytest.approx(0.7090, abs=0.004)
+
+
+def test_an_exact_stock_says_nothing():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        stock = long_run(CONSTANT, SHORT)
+    assert stock.exact and stock.reason is None

@@ -90,6 +90,20 @@ def test_a_memoryless_unit_upgraded_in_closed_form():
     )
 
 
+@pytest.mark.parametrize(
+    "name", ["availability_allocation", "mttf_mttr_allocation"]
+)
+def test_an_allocation_keeps_its_solver_s_result(name):
+    """On the diagram that was asked, and not on the one it is made from."""
+    upgraded = diagram(OLD, upgraded=True, block=False)
+    built = diagram(NEW, block=False)
+    target = 1.0 - built.mean_unavailability() / 2.0
+    for rbd in (upgraded, built):
+        getattr(rbd, name)(target)
+    assert upgraded.res.success
+    assert upgraded.res.fun == pytest.approx(built.res.fun, rel=1e-12)
+
+
 def test_the_routes_say_the_long_run_is_once_upgraded():
     rbd = diagram(OLD, upgraded=True)
     report = rbd.analysis_routes()

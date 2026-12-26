@@ -742,7 +742,7 @@ def test_degrading_node_stage_probabilities():
         poisson = (rate * t) ** j * np.exp(-rate * t) / math.factorial(j)
         np.testing.assert_allclose(stages[j], poisson, atol=1e-12)
     np.testing.assert_allclose(stages.sum(axis=0), node.sf(t), atol=1e-12)
-    # Distinct rates: the hypoexponential, to the convolution's accuracy.
+    # Distinct rates: the hypoexponential.
     l1, l2 = 1 / 300, 1 / 200
     node = DegradingNode([(100, E([l1])), (50, E([l2]))])
     stages = node.stage_probabilities(t)
@@ -1018,3 +1018,29 @@ def test_merged_sums_equal_levels_as_its_definition(rows):
     assert got_levels.tolist() == unique[kept].tolist()
     assert got.shape == (kept.sum(), 6)
     np.testing.assert_allclose(got, sums[kept], rtol=1e-14, atol=0.0)
+
+
+def test_stage_probabilities_with_shares_dead_on_arrival_add_up():
+    """A stage that is all but never reached at once has its own share dead
+    on arrival counted once: the rows add up to the reliability."""
+    G, E = surv.Gamma.from_params, surv.Exponential.from_params
+    node = DegradingNode(
+        [
+            (4.0, G([3.0, 0.006])),
+            (3.0, G([2.0, 0.001])),
+            (2.0, E([6e-4], f0=0.48)),
+            (1.0, G([2.0, 1.5e-3], f0=0.1)),
+        ]
+    )
+    t = np.array([100.0, 1000.0, 5000.0, 20000.0])
+    np.testing.assert_allclose(
+        node.stage_probabilities(t).sum(axis=0), node.sf(t), rtol=1e-6
+    )
+
+
+def test_a_level_is_a_plain_number_whichever_was_asked_first():
+    # (A cache takes numpy's 60.0 and Python's for one, and a message then
+    # named the level "np.float64(60.0)".)
+    engine.tidy.cache_clear()
+    assert type(engine.tidy(np.float64(60.0))) is float
+    assert type(engine.tidy(60.0)) is float

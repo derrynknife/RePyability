@@ -349,6 +349,7 @@ def simulate(
     prefix: tuple = (),
     ages: bool = False,
     counted: bool = False,
+    run: Optional[int] = None,
 ):
     """``simulate_timelines``: validated, run, and returned as a
     ``TimelineSimulation``; with ``hidden``, with each component's holds
@@ -359,10 +360,15 @@ def simulate(
     (``"a salvage by age"``, as ``_compiled.unsupported`` would hand it
     over), and ``engine="numba"`` is refused. With ``counted``, it
     returns each component's counted events too (``Records.counted``: a
-    task or test in zero time included), by node.
+    task or test in zero time included), by node, last.
     ``prefix`` is the RBD's place in a system it is nested in: its
     streams are named as there, and it runs in Python (a nested RBD's
-    histories alone, for pricing them, see ``_nested_costs``)."""
+    histories alone, for pricing them, see ``_nested_costs``).
+    ``run`` is the number of simulations of the run these ``N`` are a
+    part of (a run priced a chunk at a time, see
+    ``_npv_runs.priced_chunk``): ``engine="auto"`` chooses the engine
+    by the whole run, as ``availability`` does for one of that length,
+    not chunk by chunk."""
     from repyability.rbd._covariate_schedule import scheduled
     from repyability.rbd._runs import _UNSTREAMED
     from repyability.rbd.results import TimelineSimulation
@@ -430,7 +436,7 @@ def simulate(
         chosen = (
             "python"
             if prefix or python_ages is not None
-            else _engine(rbd, plan, engine, N, states)
+            else _engine(rbd, plan, engine, N if run is None else run, states)
         )
         tally = _event_loop._run(
             rbd,
@@ -495,11 +501,11 @@ def simulate(
         method="event loop",
         start=start,
     )
-    if counted:
-        return result, events
-    if ages:
-        return result, left_out, at_end
-    return (result, left_out) if hidden else result
+    if not (hidden or counted):
+        return result
+    also: tuple = (left_out,) if hidden else ()
+    also += (at_end,) if ages else ()
+    return (result, *also, events) if counted else (result, *also)
 
 
 def _age(clock, new: float, t_end: float) -> float:

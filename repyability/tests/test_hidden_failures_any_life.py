@@ -9,10 +9,25 @@ import math
 
 import numpy as np
 import pytest
-from scipy import integrate
-from surpyval import Exponential, Gamma, LogNormal, Weibull
+import surpyval as surv
+from scipy import integrate, stats
+from surpyval import (
+    ExactEventTime,
+    Exponential,
+    Gamma,
+    LogNormal,
+    Uniform,
+    Weibull,
+)
 
-from repyability import NodeState, RepairableRBD
+from repyability import (
+    BetaFactor,
+    CCFGroup,
+    NodeState,
+    NonRepairableRBD,
+    RepairableRBD,
+    StandbyModel,
+)
 from repyability.rbd import _hidden_life, _intervals, routes
 from repyability.rbd._point_availability import InspectionCurve
 
@@ -200,6 +215,37 @@ def test_a_threshold_is_summed_directly():
     assert list(rough) == [1]
     assert not table[0].any()
     assert not list(_hidden_life.TestedLife(W([200.0, 2.5]), 50.0).smooth()[1])
+
+
+@pytest.mark.parametrize(
+    "model, interval, mean, tests",
+    [
+        # Half the lives end between 20 and the test at 25, half between it
+        # and 30, found at 50: 1.5 tests to a cycle.
+        (Uniform.from_params([20.0, 30.0]), 25.0, 25.0, 1.5),
+        (Uniform.from_params([20.0, 30.0]), 100.0, 25.0, 1.0),
+        # A life that nearly always ends in the last tenth of the interval.
+        (
+            W([5.0, 2.0], gamma=90.0),
+            100.0,
+            90.0 + 5.0 * math.gamma(1.5),
+            1.0 + math.exp(-4.0) + math.exp(-(22.0**2)),
+        ),
+        (E([0.5], gamma=33.0), 100.0, 35.0, 1.0 + math.exp(-33.5)),
+    ],
+)
+def test_lives_within_hard_limits_by_hand(model, interval, mean, tests):
+    """A cycle is so many tests, in which the unit fails once and is up for
+    its mean life: the times its life starts and ends at fall between the
+    tests, and every long-run value is averaged from them."""
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    cycle = tests * interval
+    assert rbd.system_failure_frequency() == pytest.approx(
+        1.0 / cycle, rel=1e-12
+    )
+    assert rbd.mean_unavailability() == pytest.approx(
+        1.0 - mean / cycle, rel=1e-12
+    )
 
 
 def test_the_exponential_case_is_the_closed_form():
@@ -426,6 +472,82 @@ def test_from_a_state(age, phase):
     np.testing.assert_array_equal(events.node_inspections["a"], tests)
 
 
+@pytest.mark.parametrize(
+    "state, first",
+    [
+        (None, 100.0),
+        # Put into service at 0: at a test, or 70 after the last; and 20
+        # before 0, and not tested since.
+        (NodeState(age=0.0, since_scheduled=0.0), 100.0),
+        (NodeState(age=0.0, since_scheduled=70.0), 30.0),
+        (NodeState(age=20.0, since_scheduled=70.0), 30.0),
+    ],
+)
+def test_units_that_may_be_dead_on_arrival(state, first):
+    # Four in ten units are dead on arrival, and the others exponential. A
+    # test puts a new one in where it finds the unit down, and one that is
+    # dead then waits for the next test.
+    rate, interval, share, end = 1.0 / 200.0, 100.0, 0.4, 950.0
+    rbd = RepairableRBD(
+        SINGLE,
+        {"a": hidden(E([rate], f0=share), interval)},
+    )
+    at = {"state": {"a": state}} if state else {}
+    age = state.age if state else 0.0
+    dead = 1.0 - (1.0 - share) * math.exp(-rate * age)
+    # (One that failed before 0 is not a failure from 0 on.)
+    failures = 0.0 if age else dead
+    down, found, now, due = 0.0, 0.0, 0.0, first
+    while now < end:
+        length = min(due, end) - now
+        fails = -math.expm1(-rate * length)
+        down += length - (1.0 - dead) * fails / rate
+        failures += (1.0 - dead) * fails
+        if due < end:
+            before = dead + (1.0 - dead) * fails
+            dead = share * before
+            found, failures = found + before, failures + dead
+        now, due = due, due + interval
+    events = rbd.expected_events(end, **at)
+    assert events.node_failures["a"] == pytest.approx(failures, rel=1e-9)
+    assert events.system_failures == pytest.approx(failures, rel=1e-9)
+    assert events.node_corrective["a"] == pytest.approx(found, rel=1e-9)
+    assert rbd.mission_unavailability(end, **at) == pytest.approx(
+        down / end, rel=1e-9
+    )
+    n = 4000
+    run = rbd.availability(
+        end, mc_samples=n, seed=7, control_variate=False, **at
+    )
+    # (Ten intervals at most, each with a failure or none; and a share of
+    # the window, both within five standard errors.)
+    assert run.system_failures / n == pytest.approx(
+        failures, abs=5 * math.sqrt(10 * 0.25 / n)
+    )
+    assert 1.0 - run.mean_availability == pytest.approx(
+        down / end, abs=5 * math.sqrt(0.25 / 9 / n)
+    )
+
+
+def test_units_that_may_be_dead_on_arrival_in_the_long_run():
+    rate, interval, share = 1.0 / 200.0, 100.0, 0.4
+    rbd = RepairableRBD(SINGLE, {"a": hidden(E([rate], f0=share), interval)})
+    fails = -math.expm1(-rate * interval)
+    # Found down at a test with probability b, and dead after it with
+    # probability share * b: b = share * b + (1 - share * b) * fails.
+    found = fails / (1.0 - share * (1.0 - fails))
+    dead = share * found
+    down = 1.0 - (1.0 - dead) * fails / (rate * interval)
+    assert rbd.mean_unavailability() == pytest.approx(down, rel=1e-9)
+    # Each unit put in fails once, those dead on arrival as they are.
+    assert rbd.system_failure_frequency() == pytest.approx(
+        found / interval, rel=1e-9
+    )
+    assert rbd.mean_time_between_failures() == pytest.approx(
+        interval / found, rel=1e-9
+    )
+
+
 def test_a_long_life_against_its_interval():
     # A weekly test of a life of some 20 years: thousands of intervals to
     # follow, quickly, and the values still exact.
@@ -449,13 +571,48 @@ def test_a_long_life_against_its_interval():
     )
 
 
+def test_a_life_that_nearly_always_ends_within_a_test_settles():
+    # A Gamma life of shape 6 tested at 1.6 of its mean: a chance of a few
+    # 1e-15 lasts to the last test its life is summed over. Left unrenewed
+    # there, the renewals fell a little at every test, and the values over
+    # time were refused as settling too slowly.
+    model, interval = Gamma.from_params([6.0, 6.0 / 737.7]), 1201.5
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    reference = Units(model, interval, interval, horizon=8 * interval)
+    x = np.array([100.0, 1300.0, 7.5 * interval])
+    np.testing.assert_allclose(
+        rbd.point_availability(x), reference.up(x), rtol=1e-12
+    )
+    late = np.array([5000.0 * interval + 200.0])
+    np.testing.assert_allclose(
+        rbd.point_availability(late),
+        profile(model, interval, np.array([200.0])),
+        rtol=1e-12,
+    )
+
+
+def test_a_life_with_no_density_of_its_own():
+    # A unit and its cold spare, tested as one: their two exponential lives
+    # end to end, a gamma life of two stages.
+    spare = StandbyModel([E([1 / 200.0])] * 2, k=1)
+    same = Gamma.from_params([2.0, 1 / 200.0])
+    given, right = (
+        RepairableRBD(SINGLE, {"a": hidden(life, 50.0)})
+        for life in (spare, same)
+    )
+    for method in ("mean_unavailability", "system_failure_frequency"):
+        assert getattr(given, method)() == pytest.approx(
+            getattr(right, method)(), rel=1e-9
+        )
+
+
 # -- what stays simulated -----------------------------------------------------
 
 
 def test_what_stays_simulated():
     # Tests that miss failures, and tests and repairs that take time, are
     # numerical (#159, see test_hidden_failures_timed.py); a test that can
-    # last a whole interval, or a life with units dead on arrival, are not.
+    # last a whole interval is not.
     model = W([200.0, 2.5])
     for rbd in (
         RepairableRBD(
@@ -477,6 +634,36 @@ def test_what_stays_simulated():
         slow.mean_availability()
     with pytest.raises(NotImplementedError, match="within its test interval"):
         slow.point_availability(10.0)
+    # One in ten never fails, and is in for good in the end (see
+    # test_tested_shares.py).
+    for_ever = W([200.0, 2.5], lfp_p=0.9)
+    lasting = RepairableRBD(SINGLE, {"a": hidden(for_ever, 50.0)})
+    assert lasting.mean_availability() == pytest.approx(1.0, abs=1e-14)
+    assert lasting.mean_unavailability() == 0.0
+    route = lasting.analysis_routes()["mean_availability"]
+    assert route.route == routes.NUMERICAL
+    # But not one upgraded to such a life.
+    later = {
+        **hidden(model, 50.0),
+        "upgrade": {"at": 75, "reliability": for_ever},
+    }
+    upgraded = RepairableRBD(SINGLE, {"a": later})
+    with pytest.raises(
+        NotImplementedError, match=r"units \(0.1\) never fails"
+    ):
+        upgraded.point_availability(100.0)
+    route = upgraded.analysis_routes()["point_availability"]
+    assert route.route == routes.REFUSED
+    # A life that is a fixed time never settles against its tests.
+    fixed = RepairableRBD(
+        SINGLE, {"a": hidden(ExactEventTime.from_params([20.0]), 50.0)}
+    )
+    for method in ("mean_unavailability", "system_failure_frequency"):
+        with pytest.raises(NotImplementedError, match="is a fixed time"):
+            getattr(fixed, method)()
+        assert fixed.analysis_routes()[method].route == routes.REFUSED
+    with pytest.raises(NotImplementedError, match="is a fixed time"):
+        fixed.point_availability(10.0)
 
 
 def test_the_routes():
@@ -542,3 +729,324 @@ def test_the_simulation_agrees():
     assert result.cost.mean == pytest.approx(
         rbd.expected_cost(window).mean, rel=0.03
     )
+
+
+@pytest.mark.parametrize("shape", [0.4, 0.7, 1.0, 2.0])
+@pytest.mark.parametrize(
+    "threshold, interval, offset, repair",
+    [
+        (1000.0, 5000.0, 0.0, None),
+        (1000.0, 700.0, 0.0, None),
+        # At a test, where one of the grid's times rounded onto it and the
+        # rate of failing there was without bound.
+        (1000.0, 500.0, 0.0, None),
+        (1000.0, 200.0, 0.0, None),
+        (0.0, 700.0, 300.0, None),
+        (1000.0, 5000.0, 300.0, None),
+        (1000.0, 5000.0, 0.0, 10.0),
+        (1000.0, 1500.0, 0.0, 100.0),
+    ],
+)
+def test_how_often_a_unit_with_a_threshold_fails(
+    shape, threshold, interval, offset, repair
+):
+    # A Weibull life of shape below 1 fails without bound just after it
+    # starts, at the threshold or at a test. A unit repaired in ``r`` is
+    # ``k T - r`` old at the k-th test after the one that found the last
+    # failed: once in every ``T (1 + sum_k R(k T - r))``.
+    model = Weibull.from_params([1661.32, shape], gamma=threshold)
+    spec = {
+        "reliability": model,
+        "repairability": (
+            "instant" if repair is None else ExactEventTime.from_params(repair)
+        ),
+        "inspection": {"interval": interval, "offset": offset},
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+    ages = interval * np.arange(1, 100_000) - (repair or 0.0)
+    each = 1 / (interval * (1 + model.sf(ages).sum()))
+    assert rbd.system_failure_frequency() == pytest.approx(each, rel=2e-5)
+    # Beside a unit replaced on dates, which are on a grid of their own.
+    if repair is None:
+        steady = {
+            "reliability": Exponential.from_params([1 / 500]),
+            "repairability": Exponential.from_params([1 / 50]),
+            "preventive": {
+                "policy": "block",
+                "interval": 2 * interval,
+                "duration": "instant",
+            },
+        }
+        both = RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")], {"a": spec, "b": steady}
+        )
+        up = model.mean() * each
+        right = each * 500 / 550 + up / 550
+        assert both.system_failure_frequency() == pytest.approx(
+            right, rel=2e-5
+        )
+
+
+@pytest.mark.parametrize("shape", [0.4, 0.6, 0.8])
+@pytest.mark.parametrize("threshold", [30.0, 250.0, 336.0])
+def test_how_often_it_fails_with_tests_and_repairs_that_take_seconds(
+    shape, threshold
+):
+    # Next to no time: how often it fails is what it is with none. (Its
+    # rate of failing at the grid's points gave 0.13% less, at 0.4.)
+    model = W([1000.0, shape], gamma=threshold)
+    spec = {
+        "reliability": model,
+        "repairability": E([1 / 8e-6]),
+        "inspection": {"interval": 168.0, "duration": E([1 / 2e-6])},
+    }
+    once = 1 / (168.0 * (1 + model.sf(168.0 * np.arange(1, 200_000)).sum()))
+    rbd = RepairableRBD(SINGLE, {"a": spec})
+    assert rbd.system_failure_frequency() == pytest.approx(once, rel=1e-5)
+
+
+def test_two_units_tested_together_fail_as_often_as_both_are_found_failed():
+    # Side by side and renewed in no time, both are down from the later of
+    # their failures between two tests to the next, which finds each failed
+    # once in every ``S`` tests.
+    lives = {
+        "a": W([1000.0, 0.5], gamma=500.0),
+        "b": W([700.0, 0.7], gamma=100.0),
+    }
+    both = 1 / 250.0
+    for model in lives.values():
+        both /= 1 + model.sf(250.0 * np.arange(1, 400_000)).sum()
+    parts = {name: hidden(model, 250.0) for name, model in lives.items()}
+    rbd = RepairableRBD(PAIR, parts)
+    assert rbd.system_failure_frequency() == pytest.approx(both, rel=1e-6)
+
+
+def test_how_often_one_fails_before_a_group_with_a_common_cause():
+    # In series with two units that only their shared cause fails, at
+    # ``rate``, each repaired by itself at ``back``: with ``n`` of the two
+    # down, ``rate p0 = back p1`` and ``2 back p2 = rate (p0 + p1)``.
+    model = W([1000.0, 0.5], gamma=500.0)
+    rate, back = 1e-3, 1e-1
+    each = {"reliability": E([rate]), "repairability": E([back])}
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "c"), ("a", "d"), ("c", "t"), ("d", "t")],
+        {"a": hidden(model, 250.0), "c": each, "d": dict(each)},
+        ccf_groups=[CCFGroup(["c", "d"], BetaFactor(1.0, basis="rate"))],
+    )
+    p = np.array([1.0, rate / back, 0.0])
+    p[2] = rate * (p[0] + p[1]) / (2 * back)
+    p /= p.sum()
+    tests = 1 + model.sf(250.0 * np.arange(1, 400_000)).sum()
+    often, up = 1 / (tests * 250.0), model.mean() / (tests * 250.0)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        often * (1 - p[2]) + up * 2 * back * p[2], rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("shape", [1 / 9, 0.2, 1.0])
+def test_a_units_failures_however_soon_after_a_test(shape):
+    """Renewed at the test that finds it failed: one failure a cycle, of so
+    many tests on average, though the life's rate of failing has no bound."""
+    life = surv.Gamma.from_params([shape, shape / 1000.0])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": life,
+                "repairability": "instant",
+                "inspection": {"interval": 500.0},
+            }
+        },
+    )
+    tests = 1.0 + life.sf(500.0 * np.arange(1, 5000)).sum()
+    right = 1.0 / (500.0 * tests)
+    assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-9)
+
+
+class _FollowedByTests:
+    """A unit of life ``model`` from new, tested at ``tests`` and renewed in
+    no time by the test that finds it failed: the chance that each test puts
+    in a new one, and so its chance of being down."""
+
+    def __init__(self, model, tests):
+        self.model, self.times = model, np.r_[0.0, tests]
+        self.put = np.r_[1.0, np.zeros(len(tests))]
+        for j in range(1, len(self.times)):
+            self.put[j] = self._down(j, self.times[j])
+
+    def _down(self, j, t):
+        """At ``t``, from the ``j``-th time to the next (its end counted)."""
+        since = t - self.times[:j]
+        last = self.times[j - 1] - self.times[:j]
+        failed = self.model.ff(since)
+        failed[:-1] -= self.model.ff(last[:-1])
+        return self.put[:j] @ failed
+
+    def down(self, t, before=False):
+        side = "left" if before else "right"
+        return self._down(max(np.searchsorted(self.times, t, side), 1), t)
+
+
+WIDE = {
+    "gammas": (
+        Gamma.from_params([0.12, 1.2e-4]),
+        Gamma.from_params([0.15, 2e-4]),
+    ),
+    "a gamma and a Weibull": (
+        Gamma.from_params([0.13167276, 1.9867e-4]),
+        W([665.8, 0.789]),
+    ),
+    "with thresholds": (
+        Gamma.from_params([0.13, 2e-4], gamma=65.0),
+        W([400.0, 0.465], gamma=300.0),
+    ),
+}
+
+
+@pytest.mark.parametrize("edges", [PAIR, [("s", "a"), ("a", "b"), ("b", "t")]])
+@pytest.mark.parametrize("lives", list(WIDE))
+@pytest.mark.parametrize("offset", [0.0, 211.87])
+def test_a_system_of_units_that_fail_without_bound_as_they_start(
+    edges, lives, offset
+):
+    # A gamma life of shape 0.12 has failed with a chance of some 2% within
+    # 1e-12 of its scale: more than any rule on its density finds, and
+    # enough to show if a test's time is a rounding out. Between tests the
+    # system only fails, so its failures are the rise in its chance of
+    # being down.
+    interval = 635.6081345224399
+    both = dict(zip("ab", WIDE[lives]))
+    spec = {
+        n: {
+            "reliability": model,
+            "repairability": "instant",
+            "inspection": {"interval": interval},
+        }
+        for n, model in both.items()
+    }
+    if offset:
+        spec["b"]["inspection"]["offset"] = offset
+    rbd = RepairableRBD(edges, spec)
+    tests = {n: interval * np.arange(1, 301) for n in both}
+    if offset:
+        tests["b"] = offset + interval * np.arange(300)
+    units = {n: _FollowedByTests(both[n], tests[n]) for n in both}
+
+    def down(t, before=False):
+        a, b = (units[n].down(t, before) for n in "ab")
+        return a * b if edges is PAIR else a + b - a * b
+
+    stops = np.unique(np.concatenate([[0.0], *tests.values()]))
+    each = [down(b, True) - down(a) for a, b in zip(stops, stops[1:])]
+    by = np.r_[0.0, np.cumsum(each)]
+    ends = np.array([7.3, 299.4]) * interval
+    last = np.searchsorted(stops, ends, side="right") - 1
+    right = [by[i] + down(t) - down(stops[i]) for i, t in zip(last, ends)]
+    given = rbd.expected_events(ends).system_failures
+    np.testing.assert_allclose(given, right, rtol=1e-5)
+
+    # In the long run, those of the last whole interval (two pieces of it
+    # where the units are tested in turn), with the renewals settled.
+    count = 2 if offset else 1
+    assert rbd.system_failure_frequency() == pytest.approx(
+        sum(each[-1 - count : -1]) / interval, rel=2e-5
+    )
+
+
+@pytest.mark.parametrize("interval", [300.0, 2000.0])
+def test_a_window_does_not_wait_for_the_long_run(interval):
+    # The renewals of a lognormal life that spreads to three times its mean
+    # take more than 200,000 tests to settle, and with the shorter interval
+    # its life takes more than that to end: a window needs only the tests
+    # in it.
+    model = LogNormal.from_params([5.75, 1.517])
+    rbd = RepairableRBD(SINGLE, {"a": hidden(model, interval)})
+    tests = interval * np.arange(1, 301)
+    unit = _FollowedByTests(model, tests)
+    ends = np.array([0.4, 3.5, 299.5]) * interval
+    np.testing.assert_allclose(
+        rbd.point_unavailability(ends), [unit.down(t) for t in ends], 1e-9
+    )
+    # One failure for each unit put in, and that of the last, if it has.
+    last = np.searchsorted(unit.times, ends, side="right")
+    right = [unit.put[1:k].sum() + unit.down(t) for k, t in zip(last, ends)]
+    events = rbd.expected_events(ends)
+    np.testing.assert_allclose(events.system_failures, right, 1e-9)
+
+
+@pytest.mark.parametrize("sure", [0.3, 0.5])
+def test_failures_from_the_end_of_a_guaranteed_time(sure):
+    # Two in series tested every hour, half an hour apart, the second safe
+    # for a while and then failing so fast that a few in a thousand have by
+    # the next number after it: 0.5 + 0.3 h is rounded, and at 0.5 + 0.5 h
+    # the first is tested.
+    lives = [
+        surv.Gamma.from_params([0.8, 0.75]),
+        surv.Gamma.from_params([0.15, 0.35], gamma=sure),
+    ]
+
+    def failed(i, t):
+        shape, rate, start = ((0.8, 0.75, 0.0), (0.15, 0.35, sure))[i]
+        return stats.gamma.cdf(np.maximum(t - start, 0), shape, scale=1 / rate)
+
+    def down(i, since):
+        """Its chance of being down so long after its test: one test in so
+        many puts in a new unit."""
+        tests = np.arange(1000.0)
+        by = failed(i, tests)
+        rise = failed(i, tests + since) - by
+        return rise.sum() / (1 - by).sum()
+
+    # From a test of the first to that of the second, and on to the next,
+    # it goes from one chance of being up to another.
+    half, whole = [[down(i, t) for i in (0, 1)] for t in (0.5, 1.0)]
+    right = (1 - half[1]) - (1 - half[0]) * (1 - whole[1])
+    right += (1 - half[0]) - (1 - whole[0]) * (1 - half[1])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            "a": hidden(lives[0], 1.0),
+            "b": {
+                "reliability": lives[1],
+                "repairability": "instant",
+                "inspection": {"interval": 1.0, "offset": 0.5},
+            },
+        },
+    )
+    assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-4)
+
+
+@pytest.mark.parametrize("dead", [0.0, 0.1])
+def test_a_diagram_some_of_whose_units_never_fail_tested_over_a_window(dead):
+    # A diagram of one part is that part's own life. Three in ten never
+    # fail, so the long run (one of those in service, for good) is never
+    # reached: a window needs none.
+    life = W([500.0, 1.5], lfp_p=0.7, f0=dead)
+    whole = NonRepairableRBD(SINGLE, {"a": life})
+    beside = {"reliability": E([0.002]), "repairability": E([0.05])}
+    part, diagram = (
+        RepairableRBD(PAIR, {"a": hidden(model, 100.0), "b": beside})
+        for model in (life, whole)
+    )
+    ends = np.array([30.0, 250.0, 700.0, 30_000.0])
+    for state in (None, {"a": NodeState(age=300.0, since_scheduled=40.0)}):
+        np.testing.assert_allclose(
+            diagram.point_unavailability(ends, state=state),
+            part.point_unavailability(ends, state=state),
+            rtol=1e-6,
+        )
+        ours, right = (
+            rbd.expected_events(ends, state=state) for rbd in (diagram, part)
+        )
+        for field in ("system_failures", "system_downtime"):
+            np.testing.assert_allclose(
+                getattr(ours, field), getattr(right, field), rtol=1e-6
+            )
+    with pytest.raises(NotImplementedError, match="never fails"):
+        diagram.mean_unavailability()
+    # Nor does the mean of the first failure's bound look so far ahead.
+    route = diagram.analysis_routes()["mean_time_to_first_failure_bound"]
+    assert route.route == routes.REFUSED
+    with pytest.raises(NotImplementedError) as refused:
+        diagram.mean_time_to_first_failure_bound()
+    assert str(refused.value) == route.reason

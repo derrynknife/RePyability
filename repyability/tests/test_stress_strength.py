@@ -299,3 +299,17 @@ def test_results_go_through_json():
 def test_refusals(call, error, text):
     with pytest.raises(error, match=text):
         call()
+
+
+def test_simulating_a_strength_a_share_of_which_never_fails():
+    # One in a hundred has no end to its strength: it outlasts any stress.
+    strength = surv.Exponential.from_params([0.006], lfp_p=0.99)
+    stress = surv.Exponential.from_params([0.01])
+    right = 0.99 * 0.01 / 0.016 + 0.01
+    assert stress_strength(strength, stress).reliability == pytest.approx(
+        right
+    )
+    sim = stress_strength(
+        strength, stress, method="simulate", mc_samples=100_000, seed=1
+    )
+    assert abs(sim.reliability - right) < 4 * sim.standard_error

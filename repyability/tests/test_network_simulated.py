@@ -275,3 +275,14 @@ def test_what_the_simulation_refuses():
         lives = Network({"a": ("s", "t", W([9, 2]))}, "s", "t")
         with pytest.raises(Refused, match="component specs"):
             call(lives)
+
+
+def test_a_late_reliability_of_units_that_wear_is_to_its_own_digits():
+    pytest.importorskip("mpmath")  # (accuracy.load() needs it)
+    # The drawn network whose chance of no loss by a late time, 1.5e-8, was
+    # 0.145% off: the levels of phases agreed on the chance of a loss.
+    from repyability.tests.accuracy import load
+
+    for answer in load()["networks.first_loss"].answers(20012):
+        given = answer.given() if callable(answer.given) else answer.given
+        np.testing.assert_allclose(given, answer.right, rtol=2e-4, atol=1e-15)

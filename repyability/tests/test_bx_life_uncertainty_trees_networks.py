@@ -118,7 +118,8 @@ def test_the_b_life_is_the_time_to_the_reliability_it_leaves():
     for model in (tree(), series({"a": fit(), "b": fit()})):
         b10 = model.bx_life_uncertainty(10, n_draws=6, seed=1)
         t90 = model.time_to_reliability_uncertainty(0.9, n_draws=6, seed=1)
-        same(b10, t90)
+        # To rounding: a tenth is not quite what 0.9 leaves of 1.
+        np.testing.assert_allclose(b10.samples, t90.samples, rtol=1e-13)
         np.testing.assert_allclose(b10.nominal, model.bx_life(10), rtol=1e-14)
 
 

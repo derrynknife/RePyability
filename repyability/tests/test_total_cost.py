@@ -620,6 +620,25 @@ def own_unavailability(rng, m):
     return [lambda n, q=q: q**n for q in qs]
 
 
+@pytest.mark.parametrize("method", ["exact", "greedy"])
+@pytest.mark.parametrize("unit", [1e-12, 1e-9, 1e-6, 1.0, 1e6, 1e12])
+def test_the_unit_of_money_changes_no_design(unit, method):
+    # Copies down a tenth of the time each, at 10 apiece, against 1000 for
+    # the downtime: 10 n + 1000 x 0.1^n is 110, 30 and 31 for one, two and
+    # three copies.
+    counts, cost, down = lowest_total_cost(
+        lambda n: 0.1 ** n[0],
+        [10.0 * unit],
+        1000.0 * unit,
+        [lambda k: 0.1**k * 0.9],
+        [math.inf],
+        method=method,
+    )
+    assert counts == (2,)
+    assert cost == pytest.approx(20.0 * unit)
+    assert down == pytest.approx(0.01)
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_lowest_total_cost_against_every_design(seed):
     rng = np.random.default_rng(100 + seed)

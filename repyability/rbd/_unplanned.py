@@ -168,6 +168,8 @@ def require_split(rbd) -> None:
         tie = "limited repair crews, whose Markov chain does"
     elif rbd.ccf_groups:
         tie = "common-cause groups, whose Markov chains do"
+    elif rbd._tied_groups:
+        tie = "components tied by dependencies, whose Markov chains do"
     if tie is not None:
         raise NotImplementedError(
             "This diagram takes planned outages (maintenance, tests or "
@@ -182,93 +184,68 @@ def require_split(rbd) -> None:
             require_split(component)
 
 
-def node_failed_at(rbd, node, curve, x: np.ndarray, states=None):
-    """Component ``node``'s probability of having failed (see the module's
-    docstring) at each time ``x``, from its ``curve``: in closed form
-    where it has one (and ``states`` are given, see
-    ``_curves._closed_form_down``), from the curve's own split where it
-    has planned work, else all its downtime. A node a shut holds off
-    line has failed as its own process says, at its own time."""
-    from repyability.rbd import _curves, _shutdowns
+def _curve_failed_at(curve, x: np.ndarray) -> np.ndarray:
+    """A component's probability of having failed (see the module's
+    docstring) at each time ``x``, from its ``curve``: its own split where
+    it has planned work, else all its downtime."""
     from repyability.rbd._point_availability import failed_at
 
-    if isinstance(curve, _shutdowns.MaskedCurve):
-        return node_failed_at(rbd, node, curve.curve, curve.tau(x), states)
-    if states is not None:
-        down = _curves._closed_form_down(rbd, node, x, states)
-        if down is not None:
-            return down
     return np.clip(failed_at(curve, x), 0.0, 1.0)
 
 
 def system_failed_at(
-    rbd, curves: dict, x: np.ndarray, working, broken, states=None
+    rbd, curves: dict, x: np.ndarray, working, broken
 ) -> np.ndarray:
     """The system's probability of being down unplanned at each time
     ``x``, from its nodes' ``curves`` (the nodes held ``working`` never
     fail, and those held ``broken`` have failed): its unreliability over
     its nodes' probabilities of having failed, worked out in its own
     right (#237)."""
-    failures = {
-        node: node_failed_at(rbd, node, curve, x, states)
-        for node, curve in curves.items()
-    }
-    probabilities = {node: 1.0 - q for node, q in failures.items()}
-    for node in list(rbd.in_or_out) + list(set(working) | set(broken)):
-        probabilities[node] = np.ones(len(x))
-        failures[node] = np.zeros(len(x))
-    probabilities = rbd._probabilities_with_overrides(
-        probabilities, working, broken
-    )
-    failures = rbd._failures_with_overrides(failures, working, broken)
-    return np.clip(
-        np.asarray(
-            rbd._system_unreliability(probabilities, failures), dtype=float
-        ),
-        0.0,
-        1.0,
+    from repyability.rbd import _curves
+
+    failures = _curves._of_each(curves, lambda c: _curve_failed_at(c, x))
+    return _curves._system_down(
+        rbd, failures, len(x), set(working), set(broken)
     )
 
 
 def window_split(
-    rbd, curves: dict, ends: np.ndarray, working, broken, states
+    rbd, curves: dict, ends: np.ndarray, working, broken
 ) -> Tuple[np.ndarray, Dict[Hashable, np.ndarray]]:
     """The system's expected time down unplanned from 0 to each of
     ``ends``, and each component's expected time failed, from the
     nodes' ``curves`` (see ``_windows._window``); each the integral of
-    its probability, on the pieces of ``_quadrature``. Without planned
-    outages, all the downtime; refused (``require_split``) where the
-    curves do not tell them apart. Returns None for the nodes' when the
-    caller has their downtime as it is."""
-    from repyability.rbd import _ccf_groups, _curves, _windows
+    its probability, on the pieces of ``_quadrature``, to its own size
+    (as the downtime it is part of). Without planned outages, all the
+    downtime; refused (``require_split``) where the curves do not tell
+    them apart. A component with no planned work is left out: its time
+    failed is its downtime."""
+    from repyability.rbd import _windows
+    from repyability.rbd._point_availability import integrated
 
     require_split(rbd)
     horizon = float(ends.max()) if ends.size else 0.0
-    rates = list(_curves._closed_form_rates(rbd, states).values())
-    rates += _ccf_groups._timing_rates(rbd)
-    scale = (
-        min(
-            [horizon or 1.0]
-            + [1.0 / rate for rate in rates if 0.0 < rate < math.inf]
-        )
-        / 4.0
-    )
 
     def system(x):
-        return system_failed_at(rbd, curves, x, working, broken, states)
+        return system_failed_at(rbd, curves, x, working, broken)
 
     totals = _windows._integrated(
-        rbd, system, list(curves.values()), ends, horizon, scale
+        rbd, system, list(curves.values()), ends, horizon, relative=True
     )
     nodes: Dict[Hashable, np.ndarray] = {}
     for node, curve in curves.items():
         if not _planned_work(rbd, node):
             continue
+        if integrated(curve):  # its time failed exactly too (#685)
+            nodes[node] = curve.failed_time(ends)
+            continue
 
-        def own(x, node=node, curve=curve):
-            return node_failed_at(rbd, node, curve, x, states)
+        def own(x, curve=curve):
+            return _curve_failed_at(curve, x)
 
-        nodes[node] = _windows._integrated(rbd, own, [curve], ends, horizon)
+        nodes[node] = _windows._integrated(
+            rbd, own, [curve], ends, horizon, relative=True
+        )
     return np.maximum(totals, 0.0), nodes
 
 
@@ -366,7 +343,8 @@ def without_planned_work(rbd):
 def _twin_states(rbd, state):
     """``state`` as the diagram run to failure takes it: a component in
     its maintenance now is up, as new (the task would have renewed it),
-    and no calendar is placed but a test's; a nested RBD's in turn."""
+    and no calendar is placed but a test's, nor any replacement moved; a
+    nested RBD's in turn."""
     from repyability.rbd.node_state import NodeState
     from repyability.rbd.repairable_rbd import RepairableRBD
 
@@ -380,8 +358,10 @@ def _twin_states(rbd, state):
         elif isinstance(start, NodeState):
             if start.maintenance:
                 start = NodeState()
-            elif node not in rbd._inspection and start.since_scheduled:
-                start = dataclasses.replace(start, since_scheduled=None)
+            elif node not in rbd._inspection:
+                start = dataclasses.replace(
+                    start, since_scheduled=None, due_in=None
+                )
             out[node] = start
         else:
             out[node] = start

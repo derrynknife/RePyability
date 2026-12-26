@@ -20,13 +20,15 @@ import surpyval as surv
 from surpyval.bayes import BayesianParametric
 
 from repyability import (
+    DegradingNode,
     NonRepairable,
     NonRepairableRBD,
     PosteriorPredictive,
     RepairableRBD,
+    StandbyModel,
 )
 from repyability.rbd import routes
-from repyability.rbd._sampling import stream_sampler
+from repyability.rbd._sampling import lives_left, stream_sampler
 from repyability.rbd.serialisation import rbd_from_dict
 
 A, B = 5.0, 1250.0
@@ -414,6 +416,32 @@ def test_one_point_with_extras_is_the_plain_model(extras):
         )
 
 
+def test_dead_on_arrival_by_the_draw_and_then_its_spare():
+    """A unit whose rate and share dead on arrival are three draws, and what
+    takes over from it, of a constant rate: each draw's closed form."""
+    rates, dead = np.array([[1e-3, 2e-3, 4e-3], [0.1, 0.02, 0.3]])
+    weights, after = np.array([0.5, 0.3, 0.2]), 5e-3
+    fit = BayesianParametric.from_draws(
+        surv.Exponential,
+        np.c_[rates, dead],
+        ["failure_rate", "f0"],
+        weights=weights,
+    )
+    t = np.array([0.01, 1.0, 100.0, 5000.0])
+    first, second = np.exp(-np.outer(t, rates)), np.exp(-after * t)[:, None]
+    both = first + rates * (first - second) / (after - rates)
+    lasts = ((1.0 - dead) * both + dead * second) @ weights
+    spare = surv.Exponential.from_params([after])
+    for model in (
+        StandbyModel([PosteriorPredictive(fit), spare]),
+        DegradingNode([(2.0, PosteriorPredictive(fit)), (1.0, spare)]),
+    ):
+        assert model.sf(t) == pytest.approx(lasts, rel=1e-7)
+        assert model.ff(t) == pytest.approx(1.0 - lasts, rel=1e-7)
+        mean = weights @ ((1.0 - dead) / rates) + 1.0 / after
+        assert model.mean() == pytest.approx(mean, rel=1e-7)
+
+
 def test_with_extras_its_functions_are_the_fits(shares_fit):
     life = PosteriorPredictive(shares_fit)
     t = np.array([0.0, 5.0, 25.0, 100.0, 300.0, 1e5])
@@ -547,3 +575,85 @@ def test_with_extras_saved_whole(shares_fit):
     assert loaded.mission_availability(400.0) == rbd.mission_availability(
         400.0
     )
+
+
+# -- units of an age -------------------------------------------------------
+
+
+def survival_by_hand(fit, t):
+    """The mean over the posterior's points of ``1 - p + (p - f0) exp(-((t
+    - gamma) / alpha) ** beta)``, those dead on arrival gone by 0."""
+    points = fit.posterior.points
+    named = dict(zip(fit.posterior.parameter_names, points.T))
+    none = np.zeros(len(points))
+    gamma, f0 = named.get("gamma", none), named.get("f0", none)
+    p = named.get("lfp_p", none + 1.0)
+    since = np.maximum(t - gamma, 0.0) / named["alpha"]
+    return np.mean(1 - p + (p - f0) * np.exp(-(since ** named["beta"])))
+
+
+@pytest.fixture(scope="module")
+def worn_fit():
+    """300 draws of a life of about 200 that wears."""
+    g = np.random.default_rng(6)
+    draws = np.c_[g.uniform(160.0, 240.0, 300), g.uniform(1.5, 2.5, 300)]
+    return BayesianParametric.from_draws(surv.Weibull, draws)
+
+
+@pytest.mark.parametrize("which", ["worn_fit", "shares_fit"])
+@pytest.mark.parametrize("age", [0.0, 15.0, 160.0, 1400.0])
+@pytest.mark.parametrize("new", [False, True])
+def test_the_lives_left_at_an_age(which, age, new, request):
+    """Those drawn at an even spread of uniforms: as many have failed by
+    each time as by hand."""
+    if new and age > 0.0:
+        return
+    fit = request.getfixturevalue(which)
+    life, n = PosteriorPredictive(fit), 100_000
+    left = lives_left(life, age, (np.arange(n) + 0.5) / n, new=new)
+    works = 1.0 if new else survival_by_hand(fit, age)
+    for later in (0.0, 5.0, 40.0, 150.0):
+        still = survival_by_hand(fit, age + later) / works
+        assert np.mean(left > later) == pytest.approx(still, abs=2e-4)
+
+
+@pytest.mark.parametrize("which", ["worn_fit", "shares_fit"])
+def test_the_simulated_costs_of_a_part_of_an_age(which, request):
+    """Its first life was drawn as a new unit's from the posterior's last
+    points: 4.94 for the 3.27 of a part 0.7 of its life old."""
+    fit = request.getfixturevalue(which)
+    part = NonRepairable(fit, unplanned_cost=5.0)
+    age, window, size = 140.0, 100.0, 10_000
+    found = part.cost_distribution(
+        window, age=age, method="simulate", mc_samples=size, seed=1
+    )
+    none = survival_by_hand(fit, age + window) / survival_by_hand(fit, age)
+    five = 5 * np.sqrt(none * (1 - none) / size)
+    assert abs(found.failure_probabilities[0] - none) < five
+
+
+def test_a_closed_predictive_at_an_age(rates):
+    """The Lomax's: a unit that works at ``t`` has the same life, of a rate
+    whose ``b`` is ``B + t``."""
+    fit = surv.Exponential.fit_bayes(
+        [1.0],
+        priors={"failure_rate": surv.Gamma.from_params([A - 1.0, B - 1])},
+    )
+    life = PosteriorPredictive(fit)
+    u = np.linspace(0.001, 0.999, 50)
+    by_hand = (B + 700.0) * (u ** (-1.0 / A) - 1.0)
+    assert lives_left(life, 700.0, u) == pytest.approx(by_hand, rel=1e-9)
+
+
+def test_units_that_never_fail_of_a_life_that_ends():
+    """Half way through a life that ends at 1, half of those that ever fail
+    have: of the rest, ``(0.4 + 0.1) / (0.7 + 0.55)`` never do."""
+    fit = BayesianParametric.from_draws(
+        surv.Beta,
+        [[2.0, 2.0, 0.6], [2.0, 2.0, 0.9]],
+        ["alpha", "beta", "lfp_p"],
+    )
+    u = (np.arange(10_000) + 0.5) / 10_000
+    left = lives_left(PosteriorPredictive(fit), 0.5, u)
+    assert np.mean(np.isinf(left)) == pytest.approx(0.4, abs=2e-4)
+    assert np.max(left[np.isfinite(left)]) <= 0.5

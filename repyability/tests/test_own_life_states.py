@@ -19,6 +19,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import solve_ivp
 from scipy.stats import norm
 from surpyval.degradation import GammaProcessModel, WienerProcessModel
 
@@ -591,13 +592,39 @@ def test_the_crews_chain_refuses_an_own_life_and_the_simulation_takes_it():
     assert 0.0 < run.mean_availability <= 1.0
 
 
-def test_the_first_failure_chain_refuses_an_own_life():
-    pair = {"reliability": E([0.01]), "repairability": E([0.5])}
+def test_the_first_failure_of_a_pair_with_a_unit_of_an_own_life():
+    # The unit of "a" in service wears; those put in after it do not, and
+    # nor do those of "b". Against the equations of the pair's states: both
+    # up, or "b" down, with that unit in place; "a" down; both up, or "b"
+    # down, with a new one; and both down, from which it does not come back.
+    rate, mend = 0.01, 0.5
+    pair = {"reliability": E([rate]), "repairability": E([mend])}
     rbd = RepairableRBD(PARALLEL, {"a": pair, "b": pair})
-    with pytest.raises(NotImplementedError, match="Markov chain"):
-        rbd.first_failure_sf(
-            1.0, state={"a": NodeState(age=5.0, model=W([60.0, 3.0]))}
-        )
+
+    def change(t, p):
+        wear = 3.0 / 60.0 * ((5.0 + t) / 60.0) ** 2
+        return [
+            mend * p[1] - (wear + rate) * p[0],
+            rate * p[0] - (wear + mend) * p[1],
+            wear * p[0] + rate * p[3] - (mend + rate) * p[2],
+            mend * (p[2] + p[4]) - 2.0 * rate * p[3],
+            rate * p[3] - (mend + rate) * p[4],
+            wear * p[1] + rate * (p[2] + p[4]),
+        ]
+
+    t = np.array([1.0, 20.0, 100.0, 400.0])
+    solved = solve_ivp(
+        change,
+        (0.0, 400.0),
+        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "DOP853",
+        t,
+        rtol=1e-11,
+        atol=1e-17,
+    )
+    state = {"a": NodeState(age=5.0, model=W([60.0, 3.0]))}
+    failed = 1.0 - rbd.first_failure_sf(t, state=state)
+    np.testing.assert_allclose(failed, solved.y[5], rtol=1e-5)
 
 
 def test_a_joint_unit_is_the_first_life_of_a_repaired_component():

@@ -104,8 +104,7 @@ def test_cold_standby_node_is_erlang(k):
 def test_imperfect_switching_is_a_poisson_sum():
     # One unit required, exponential units, switching succeeding with
     # probability rho: the node survives j failures, j < n, only if all j
-    # switches succeed, sum_j rho**j P(Poisson(rate t) = j). StandbyModel
-    # computes this by numerical convolution (accurate to about 1e-3).
+    # switches succeed, sum_j rho**j P(Poisson(rate t) = j).
     names, rbd = series([2000.0])
     rho = 0.9
     for n in range(1, 5):

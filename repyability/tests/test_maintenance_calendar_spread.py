@@ -3,6 +3,7 @@ state under a calendar policy, with its spread (UC-8 and UC-9 of
 ``repyability/maintenance/README.md``): ``NonRepairable.cost_distribution``
 and ``cost_by_window`` with ``calendar=``."""
 
+import dataclasses
 import json
 
 import numpy as np
@@ -53,6 +54,13 @@ def padded(a, b):
     return out
 
 
+def apart(given, right):
+    """The furthest a chance is from the right one, as a share of it (or of
+    1e-12)."""
+    given, right = padded(given, right)
+    return float((np.abs(given - right) / np.maximum(right, 1e-12)).max())
+
+
 def agree(exact, simulated, n):
     """Every probability within four standard errors."""
     a, b = padded(exact, simulated)
@@ -79,8 +87,11 @@ def test_an_exponential_life_is_never_replaced_and_has_poisson_failures():
     out = part.cost_distribution(300.0, calendar=policy, age=80.0)
     k = np.arange(len(out.failure_probabilities))
     assert out.probabilities.shape[1] == 1  # nothing planned
-    error = np.abs(out.failure_probabilities - poisson.pmf(k, 3.0)).max()
-    assert error <= out.precision < 1e-5
+    assert out.outcomes()[0]["planned"] == {}
+    error = np.abs(out.failure_probabilities - poisson.pmf(k, 3.0))
+    assert error.max() <= out.precision < 1e-5
+    # Each to 0.1% of itself, however small it is.
+    assert np.all(error < 1e-3 * np.maximum(poisson.pmf(k, 3.0), 1e-12))
     assert out.mean == pytest.approx(15.0, abs=1e-4)
     windows = part.cost_by_window(
         [100.0, 250.0, 300.0], calendar=policy, age=80.0
@@ -105,6 +116,128 @@ def test_a_part_due_now_is_replaced_at_once(best):
     )
 
 
+# -- every chance, however small ----------------------------------------------
+
+
+def part_by_part(threshold, age, end, steps, most=8):
+    """``P[i, j]`` before ``end`` of the bearing, ``age`` old now and replaced
+    at each shut it is ``threshold`` old at, or older: each part put in where
+    one failed is followed from the middle of its cell of time, ``steps`` to a
+    day, cut where one is put in too late for a shut."""
+    shuts = np.arange(21.0, end, 180.0)
+    late = shuts - threshold
+    edges = np.union1d(np.arange(end * steps + 1) / steps, late[late > 0.0])
+    middles = 0.5 * (edges[1:] + edges[:-1])
+    now = np.concatenate([[0.0], middles, shuts])
+    put_in = np.concatenate([[-age], middles, shuts])
+    chance = np.zeros((now.size, most, shuts.size + 1))
+    chance[0, 0, 0] = 1.0
+    out = np.zeros(chance.shape[1:])
+    for k in np.argsort(now, kind="stable"):
+        here = chance[k] / LIFE.sf(now[k] - put_in[k])
+        due = np.flatnonzero((shuts > now[k]) & (late >= put_in[k]))[:1]
+        until = float(shuts[due[0]]) if due.size else end
+        fails = np.diff(LIFE.ff(np.maximum(edges, now[k]) - put_in[k]))
+        fails = fails[: np.searchsorted(edges, until)]
+        chance[1 : 1 + fails.size, 1:] += fails[:, None, None] * here[:-1]
+        works = here * LIFE.sf(until - put_in[k])
+        if due.size:
+            chance[1 + middles.size + due[0], :, 1:] += works[:, :-1]
+        else:
+            out += works
+    return out
+
+
+def test_every_chance_against_each_part_followed(best):
+    # The shuts at 21, 201 and 381 days, and the bearing 224 days old.
+    end, age = 400.0, 224.0
+    threshold = float(best._threshold(201.0))
+    assert 100.0 < threshold < 180.0
+    assert best._threshold(21.0) == best._threshold(381.0) == threshold
+    coarse, fine = (part_by_part(threshold, age, end, n) for n in (2, 4))
+    right = fine + (fine - coarse) / 3.0
+    got = bearing().cost_distribution(end, calendar=best, age=age)
+    assert right[right > 0.0].min() < 1e-9
+    # (Up to seven failures.)
+    assert apart(got.probabilities[: len(right)], right) < 1e-3
+
+
+def at_every_stop(policy):
+    """``policy``, but that it replaces what is in at every stop, however
+    young."""
+    table = policy._table
+    first = np.where(table.first >= 0, 0.0, table.first)
+    table = _replacement._CycleTable(first, table.kinds, table.chance)
+    return dataclasses.replace(policy)._bind(
+        table, policy._names, policy._grid, policy._oldest
+    )
+
+
+@pytest.mark.filterwarnings("ignore:At some times the ages that replace")
+@pytest.mark.parametrize("step", [1.0, 0.7])
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Weibull.from_params([200.0, 2.5]),
+        # One in ten fails early, some at once.
+        surv.MixtureModel.from_params(
+            surv.Weibull, [[100.0, 0.5], [400.0, 4.0]], [0.1, 0.9]
+        ),
+    ],
+    ids=["wears", "fails early"],
+)
+def test_replaced_at_every_stop_against_replacements_on_its_dates(life, step):
+    # Parts that failed just before a stop are replaced at it, and those put
+    # in at it, or just after, are not: far more of the one than the other.
+    part = NonRepairable(life, planned_cost=1.0, unplanned_cost=5.0)
+    period = 70.0
+    stops = Calendar(
+        [Opportunity("stop", 1.0, period=period, offset=14.0)],
+        failure=5.0,
+        anytime=None,
+    )
+    policy = at_every_stop(solve(part, stops, step=step))
+    edges = [30.0, 97.3, 250.0]
+    found = part.cost_by_window(edges, calendar=policy, age=45.0)
+    dates = 14.0 + period * np.arange(4)
+    dated = part.cost_by_window(edges, replace_at=dates, age=45.0)
+    for one, other in zip(
+        [*found.windows, found.total], [*dated.windows, dated.total]
+    ):
+        assert apart(one.probabilities, other.probabilities) < 1e-3
+        assert one.mean == pytest.approx(other.mean, rel=1e-6)
+
+
+def test_a_tiny_expected_number_of_failures_is_not_left_out():
+    # A new part every 30 days, of a life of shape 12: one in 3e13 fails.
+    life = surv.Weibull.from_params([400.0, 12.0])
+    part = NonRepairable(life, planned_cost=1.0, unplanned_cost=5.0)
+    stops = Calendar(
+        [Opportunity("stop", 0.0, period=30.0)], failure=5.0, anytime=None
+    )
+    policy = at_every_stop(solve(part, stops, step=0.5))
+    got = part.counts_by_window([40.0, 100.0], calendar=policy)
+    a_month, days = float(life.ff(30.0)), float(life.ff(10.0))
+    right = [a_month + days, a_month - days + a_month + days]
+    assert min(right) > 3e-14
+    assert got.expected_failures == pytest.approx(right, rel=0.0, abs=1e-15)
+
+
+def test_a_policy_that_replaces_nothing_so_soon_is_run_to_failure(best):
+    ends = [10.0, 21.0]  # (what is due at 21 falls after them)
+    got = bearing().cost_by_window(ends, calendar=best, age=224.0)
+    run = bearing().cost_by_window(ends, age=224.0)
+    for window, alone in zip(
+        [*got.windows, got.total], [*run.windows, run.total]
+    ):
+        np.testing.assert_array_equal(
+            window.probabilities, alone.probabilities
+        )
+        assert window.kinds == ()
+    later = bearing().cost_by_window([10.0, 22.0], calendar=best, age=224.0)
+    assert later.windows[1].expected_planned > 0.9
+
+
 # -- the use case -------------------------------------------------------------
 
 
@@ -112,7 +245,9 @@ def test_the_uc8_figures_for_the_best_policy(best):
     # UC-8's answer by hand (20,000 simulations of the policy "at a shut if
     # at least 138 days old"): the means and the 10th, 50th and 90th
     # percentiles over each window.
-    assert best.schedule()[0][1:3] == ("shut", 138.0)
+    # (To the day: 137.8967 by value iteration on grids of 1 and 0.5 days.)
+    _, kind, age, _ = best.schedule()[0]
+    assert kind == "shut" and age == pytest.approx(137.8967, abs=2e-3)
     by_hand = {
         82.0: (133, [100, 100, 100]),
         447.0: (487, [300, 300, 900]),
@@ -293,3 +428,46 @@ def test_a_policy_worked_out_by_integration_is_simulated():
         100.0, calendar=policy, method="simulate", mc_samples=200, seed=1
     )
     assert out.method == "simulated"
+
+
+def test_a_free_stop_replaces_a_part_of_any_age_once():
+    # Each stop costs nothing, so whatever is in is replaced there: the
+    # counts are those of replacements on the stops' dates, and a part put
+    # in at a stop waits for the next.
+    part = NonRepairable(
+        surv.Weibull.from_params([100.0, 2.5]),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+    )
+    stops = Calendar(
+        [Opportunity("stop", 0.0, period=30.0)], failure=5.0, anytime=None
+    )
+    policy = solve(part, stops, step=0.1)
+    edges = [30.0, 75.0, 120.0]
+    found = part.counts_by_window(edges, calendar=policy)
+    dated = part.counts_by_window(edges, replace_at=[30.0, 60.0, 90.0, 120.0])
+    assert found.expected_failures == pytest.approx(
+        dated.expected_failures, rel=1e-4
+    )
+
+
+@pytest.mark.filterwarnings("ignore:The cost of the rule has not settled")
+@pytest.mark.filterwarnings("ignore:At some times the ages that replace")
+def test_simulated_a_part_that_fails_as_a_shut_starts_fails_first():
+    """A part that lasts 100 days each time, and a shut every 100 days, in
+    which one so old is replaced: it fails as each shut starts, and the new
+    part has run nothing, so it is left in. Once replaced and never failed."""
+    part = bearing(surv.ExactEventTime.from_params([100.0]))
+    shuts = Calendar(
+        [Opportunity("shut", 100.0, period=100.0)], failure=400.0, anytime=None
+    )
+    policy = solve(part, shuts, step=1.0)
+    got = part.counts_by_window(
+        [250.0, 700.0, 1000.0],
+        calendar=policy,
+        method="simulate",
+        mc_samples=2,
+        seed=1,
+    )
+    assert got.expected_failures.tolist() == [2, 4, 3]
+    assert got.expected_planned.tolist() == [0, 0, 0]

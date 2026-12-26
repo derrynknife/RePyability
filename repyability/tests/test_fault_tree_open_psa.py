@@ -11,6 +11,7 @@ import io
 
 import numpy as np
 import pytest
+import scipy.stats as st
 import surpyval as surv
 
 from repyability import (
@@ -50,6 +51,7 @@ KINDS = exported()
 def test_the_round_trips_cover_the_static_trees():
     assert set(KINDS) == {
         "fixed",
+        "error factors",
         "lifetimes",
         "mixed",
         "fitted",
@@ -296,17 +298,36 @@ def wrapped(expression: str = '<float value="0.1"/>', gate: str = "") -> str:
             ),
         ),
         (
+            # Inside another expression, nothing draws it.
             "normal-deviate",
             wrapped(
-                '<normal-deviate><float value="0.1"/><float value="0.01"/>'
+                '<mul><float value="2"/><normal-deviate><float value="0.1"/>'
+                '<float value="0.01"/></normal-deviate></mul>'
+            ),
+        ),
+        (
+            # Nor over a time that is not the mission's.
+            "lognormal-deviate",
+            wrapped(
+                '<exponential><lognormal-deviate><float value="0.1"/>'
+                '<float value="3"/><float value="0.95"/></lognormal-deviate>'
+                '<float value="24"/></exponential>'
+            ),
+        ),
+        (
+            # Nor a deviate of a deviate.
+            "beta-deviate",
+            wrapped(
+                '<normal-deviate><beta-deviate><float value="1"/>'
+                '<float value="9"/></beta-deviate><float value="0.01"/>'
                 "</normal-deviate>"
             ),
         ),
         (
-            "lognormal-deviate",
+            "histogram",
             wrapped(
-                '<lognormal-deviate><float value="0.1"/>'
-                '<float value="3"/><float value="0.95"/></lognormal-deviate>'
+                '<histogram><float value="0"/><bin><float value="1"/>'
+                '<float value="0.1"/></bin></histogram>'
             ),
         ),
         (
@@ -339,6 +360,462 @@ def wrapped(expression: str = '<float value="0.1"/>', gate: str = "") -> str:
 def test_what_is_not_read_is_refused_by_name(element, document):
     with pytest.raises(NotImplementedError, match=f"<{element}> is not read"):
         FaultTree.from_open_psa(document)
+
+
+# -- uncertainty deviates ---------------------------------------------------
+
+
+def deviate(kind, *numbers):
+    """A deviate's element, of these numbers."""
+    return (
+        f"<{kind}-deviate>"
+        + "".join(f'<float value="{x!r}"/>' for x in numbers)
+        + f"</{kind}-deviate>"
+    )
+
+
+#: Each deviate, its mean and its 95th percentile, from the format's own
+#: definitions (section 5.4), worked out by scipy.
+DEVIATES = [
+    ("uniform", (0.01, 0.03), 0.02, 0.029),
+    ("normal", (0.02, 0.001), 0.02, st.norm(0.02, 0.001).ppf(0.95)),
+    (
+        "lognormal",
+        (1e-3, 3.0, 0.95),
+        1e-3,
+        3e-3 * np.exp(-((np.log(3) / st.norm.ppf(0.95)) ** 2) / 2),
+    ),
+    (
+        # The error factor at another confidence level.
+        "lognormal",
+        (1e-3, 3.0, 0.9),
+        1e-3,
+        1e-3
+        * np.exp(
+            (s := np.log(3) / st.norm.ppf(0.9)) * st.norm.ppf(0.95) - s**2 / 2
+        ),
+    ),
+    (
+        # The mean and the standard deviation of the logarithm.
+        "lognormal",
+        (-7.0, 0.5),
+        np.exp(-7.0 + 0.125),
+        np.exp(-7.0 + 0.5 * st.norm.ppf(0.95)),
+    ),
+    ("gamma", (2.0, 0.005), 0.01, st.gamma(2.0, scale=0.005).ppf(0.95)),
+    ("beta", (2.0, 98.0), 0.02, st.beta(2.0, 98.0).ppf(0.95)),
+]
+
+
+@pytest.mark.parametrize("kind, numbers, mean, p95", DEVIATES)
+def test_a_deviate_is_an_event_s_uncertainty_and_its_mean(
+    kind, numbers, mean, p95
+):
+    tree = FaultTree.from_open_psa(wrapped(deviate(kind, *numbers)))
+    assert tree.events["a"] == pytest.approx(mean, rel=1e-14)
+    drawn = tree.uncertainty["a"]["p"]
+    assert drawn.mean() == pytest.approx(mean, rel=1e-12)
+    assert drawn.qf(0.95) == pytest.approx(p95, rel=1e-9)
+    # The top event is a or b, of 0.2: its 95th percentile is at a's, to
+    # the Sobol points' spacing (one in each of n equal parts of [0, 1]).
+    n = 2**12
+    band = tree.top_event_probability_uncertainty(
+        n_draws=n, seed=1, sampling="sobol"
+    )
+    assert band.nominal == pytest.approx(1 - 0.8 * (1 - mean), rel=1e-12)
+    low, high = (1 - 0.8 * (1 - drawn.qf(0.95 + d / n)) for d in (-2, 2))
+    assert low < band.percentile(95) < high
+
+
+def test_the_format_s_own_example_of_a_deviate():
+    """Section 5.4.2.1: ``lambda`` lognormal, of mean 0.001 and error
+    factor 3 at a confidence level of 95%, a parameter of an exponential
+    life over the mission time."""
+    document = wrapped(
+        '<exponential><parameter name="lambda"/><system-mission-time/>'
+        "</exponential>"
+    ).replace(
+        '<define-basic-event name="b">',
+        '<define-parameter name="lambda"><lognormal-deviate>'
+        '<float value="0.001"/><float value="3"/><float value="0.95"/>'
+        '</lognormal-deviate></define-parameter><define-basic-event name="b">',
+    )
+    tree = FaultTree.from_open_psa(document)
+    assert tree.events["a"].params == pytest.approx([1e-3], rel=1e-15)
+    rate = tree.uncertainty["a"]["failure_rate"]
+    assert rate.mean() == pytest.approx(1e-3, rel=1e-12)
+    assert rate.qf(0.95) / rate.qf(0.5) == pytest.approx(3.0, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "certain, value",
+    [
+        (deviate("lognormal", 0.1, 1.0, 0.95), 0.1),
+        (deviate("lognormal", np.log(0.1).item(), 0.0), 0.1),
+        (deviate("normal", 0.1, 0.0), 0.1),
+        (deviate("uniform", 0.1, 0.1), 0.1),
+    ],
+)
+def test_a_deviate_that_does_not_spread_is_a_number(certain, value):
+    tree = FaultTree.from_open_psa(wrapped(certain))
+    assert tree.events["a"] == pytest.approx(value, rel=1e-15)
+    assert tree.uncertainty == {}
+
+
+def document(events, top="or", parameters="", groups=""):
+    """A document of events, each an expression, under one gate."""
+    inputs = "".join(f'<basic-event name="{e}"/>' for e in events)
+    defined = "".join(
+        f'<define-basic-event name="{e}">{x}</define-basic-event>'
+        for e, x in events.items()
+        if x is not None
+    )
+    return (
+        '<opsa-mef><define-fault-tree name="FT"><define-gate name="top">'
+        f"<{top}>{inputs}</{top}></define-gate>{groups}</define-fault-tree>"
+        f"<model-data>{parameters}{defined}</model-data></opsa-mef>"
+    )
+
+
+def parameter(name, expression):
+    return f'<define-parameter name="{name}">{expression}</define-parameter>'
+
+
+def uses(name):
+    return f'<parameter name="{name}"/>'
+
+
+def test_events_on_one_parameter_share_its_draws():
+    """The format draws a parameter once for every use of it: ``a and b``
+    of one lognormal ``p`` is ``p ** 2``, whose mean is ``p ** 2
+    exp(sigma ** 2)``; on a deviate each, ``p ** 2``."""
+    p = deviate("lognormal", 1e-3, 3.0, 0.95)
+    one = FaultTree.from_open_psa(
+        document(
+            {"a": uses("p"), "b": uses("q")},
+            "and",
+            parameter("p", p) + parameter("q", uses("p")),
+        )
+    )
+    two = FaultTree.from_open_psa(document({"a": p, "b": p}, "and"))
+    assert list(one.uncertainty) == [("a", "b")]
+    assert list(two.uncertainty) == ["a", "b"]
+    sigma = np.log(3) / st.norm.ppf(0.95)
+    for tree, factor in ((one, np.exp(sigma**2)), (two, 1.0)):
+        band = tree.top_event_probability_uncertainty(
+            n_draws=2**14, seed=1, sampling="sobol"
+        )
+        assert band.nominal == pytest.approx(1e-6, rel=1e-12)
+        assert band.mean == pytest.approx(1e-6 * factor, rel=3e-3)
+
+
+def test_lives_and_repaired_events_take_deviates():
+    rate, repair = deviate("gamma", 2.0, 5e-4), deviate("uniform", 0.05, 0.15)
+    time = "<system-mission-time/>"
+    zero = '<float value="0"/>'
+    tree = FaultTree.from_open_psa(
+        document(
+            {
+                "w": f"<Weibull>{deviate('normal', 900.0, 30.0)}"
+                f"{deviate('uniform', 1.5, 2.5)}{zero}{time}</Weibull>",
+                "g": f"<GLM>{zero}{rate}{repair}{time}</GLM>",
+                "n": f"<GLM>{zero}{rate}{zero}{time}</GLM>",
+                "p4": f'<periodic-test>{rate}<float value="100"/>'
+                f'<float value="100"/>{time}</periodic-test>',
+                "p5": f'<periodic-test>{rate}{repair}<float value="100"/>'
+                f'<float value="100"/>{time}</periodic-test>',
+            }
+        )
+    )
+    drawn = tree.uncertainty
+    assert tree.events["w"].params == pytest.approx([900.0, 2.0])
+    assert {k: sorted(v) for k, v in drawn.items()} == {
+        "w": ["alpha", "beta"],
+        "g": ["reliability", "repairability"],
+        # Never repaired: a life.
+        "n": ["failure_rate"],
+        "p4": ["reliability"],
+        "p5": ["reliability", "repairability"],
+    }
+    assert drawn["g"]["repairability"]["failure_rate"].mean() == 0.1
+    assert tree.events["g"]["repairability"].params == pytest.approx([0.1])
+    assert drawn["p5"]["reliability"]["failure_rate"].mean() == 1e-3
+
+
+def group(model, *factors, members=("a", "b", "c")):
+    written = "".join(f"<factor>{f}</factor>" for f in factors)
+    refs = "".join(f'<basic-event name="{m}"/>' for m in members)
+    return (
+        f'<define-CCF-group name="G" model="{model}"><members>{refs}'
+        f"</members><distribution>{deviate('beta', 2.0, 98.0)}"
+        f"</distribution><factors>{written}</factors></define-CCF-group>"
+    )
+
+
+# A draw of the probability past the 0.1 the split is meant for says so.
+@pytest.mark.filterwarnings("ignore:Common-cause group")
+def test_a_group_s_probability_and_factors_take_deviates():
+    beta, gamma = deviate("beta", 2.0, 18.0), deviate("beta", 3.0, 7.0)
+    members = {"a": None, "b": None, "c": None}
+    simple = FaultTree.from_open_psa(
+        document(members, "and", groups=group("beta-factor", beta))
+    )
+    (pooled,) = simple.ccf_groups
+    assert pooled.model.beta == 0.1
+    assert list(simple.uncertainty) == [("a", "b", "c"), pooled]
+    assert list(simple.uncertainty[pooled]) == ["beta"]
+    # The top event: the shared cause's beta p, or each on its own.
+    band = simple.top_event_probability_uncertainty(
+        n_draws=2**12, seed=1, sampling="sobol"
+    )
+    p, b = st.beta(2, 98), st.beta(2, 18)
+    own = p.moment(3) * (1 - 3 * b.moment(1) + 3 * b.moment(2) - b.moment(3))
+    assert band.mean == pytest.approx(0.1 * 0.02 + own, rel=3e-3)
+    letters = FaultTree.from_open_psa(
+        document(members, "and", groups=group("MGL", beta, gamma))
+    )
+    (mgl,) = letters.ccf_groups
+    assert mgl.model.letters == pytest.approx((0.1, 0.3))
+    assert list(letters.uncertainty[mgl]) == ["beta", "gamma"]
+    assert letters.uncertainty[mgl]["gamma"].mean() == pytest.approx(0.3)
+
+
+TIMED = "<exponential>{}<system-mission-time/></exponential>"
+
+
+@pytest.mark.parametrize(
+    "text, error, match",
+    [
+        (
+            document(
+                {"a": uses("p"), "b": TIMED.format(uses("p"))},
+                parameters=parameter("p", deviate("uniform", 0.01, 0.02)),
+            ),
+            NotImplementedError,
+            "Event 'a' has a deviate that event 'a' and event 'b' use in "
+            "different ways",
+        ),
+        (
+            document(
+                {"a": None, "b": None, "c": None, "d": uses("p")},
+                parameters=parameter("p", deviate("uniform", 0.01, 0.02)),
+                groups=group("beta-factor", uses("p")),
+            ),
+            NotImplementedError,
+            r"event 'd' and the common-cause group of \['a', 'b', 'c'\]",
+        ),
+        (
+            document(
+                {"a": None, "b": None, "c": None},
+                groups=group("alpha-factor", *[deviate("beta", 2.0, 4.0)] * 3),
+            ),
+            NotImplementedError,
+            "factors of an alpha-factor group are read as numbers",
+        ),
+        (
+            wrapped(deviate("lognormal", 0.1, 0.5, 0.95)),
+            ValueError,
+            r"numbers \[0.1, 0.5, 0.95\] of its <lognormal-deviate> are "
+            "not valid: ef must be an error factor",
+        ),
+        (
+            wrapped(deviate("gamma", 1.0, 0.0)),
+            ValueError,
+            "<gamma-deviate> are not valid",
+        ),
+        (
+            wrapped(deviate("uniform", 0.1)),
+            ValueError,
+            "<uniform-deviate> takes 2 arguments, got 1",
+        ),
+        (
+            wrapped(deviate("lognormal", 0.1)),
+            ValueError,
+            "<lognormal-deviate> takes 2 or 3 arguments, got 1",
+        ),
+        (
+            wrapped(
+                f"<Weibull>{deviate('normal', 900.0, 30.0)}"
+                f'<float value="2"/>{deviate("uniform", 0.0, 9.0)}'
+                "<system-mission-time/></Weibull>"
+            ),
+            NotImplementedError,
+            "<uniform-deviate> is not read: a deviate is read as",
+        ),
+        (
+            wrapped(
+                f'<periodic-test>{deviate("uniform", 0.001, 0.002)}'
+                f'{deviate("uniform", 90.0, 110.0)}<float value="100"/>'
+                "<system-mission-time/></periodic-test>"
+            ),
+            NotImplementedError,
+            "<uniform-deviate> is not read",
+        ),
+    ],
+)
+def test_a_deviate_that_cannot_be_drawn_is_refused(text, error, match):
+    with pytest.raises(error, match=match):
+        FaultTree.from_open_psa(text)
+
+
+def uncertain_trees():
+    """Trees whose uncertainty the format holds, each its own way."""
+    rate = surv.LogNormal.from_params([-7.0, 0.6])
+    mean = float(rate.mean())
+    beta = surv.Beta.from_params([2.0, 18.0])
+    pair = CCFGroup(["a", "b"], BetaFactor(0.1))
+    three = CCFGroup(["a", "b", "c"], MGL(0.1, 0.3, shocks="independent"))
+    repaired = {"reliability": E([mean]), "repairability": E([0.1])}
+    tested = {**repaired, "inspection": {"interval": 90.0, "duration": 2.0}}
+    gates = {"top": ("or", ["ab", "c"]), "ab": ("and", ["a", "b"])}
+    p = {"p": surv.Beta.from_params([2.0, 198.0])}
+    repair = {"failure_rate": surv.Uniform.from_params([0.05, 0.15])}
+    return {
+        "apart": FaultTree(
+            gates,
+            {"a": 0.01, "b": 0.01, "c": W([800.0, 2.0])},
+            uncertainty={
+                "a": p,
+                "b": p,
+                "c": {
+                    "alpha": surv.Normal.from_params([800.0, 20.0]),
+                    "beta": surv.Gamma.from_params([400.0, 200.0]),
+                },
+            },
+        ),
+        "shared": FaultTree(
+            gates,
+            {"a": E([mean]), "b": E([mean]), "c": 0.01},
+            uncertainty={("a", "b"): {"failure_rate": rate}},
+        ),
+        "beta factor": FaultTree(
+            gates,
+            {"a": 0.01, "b": 0.01, "c": 0.01},
+            ccf_groups=[pair],
+            uncertainty={("a", "b", "c"): p, pair: {"beta": beta}},
+        ),
+        "letters": FaultTree(
+            {"top": ("and", ["a", "b", "c"])},
+            {"a": 0.01, "b": 0.01, "c": 0.01},
+            ccf_groups=[three],
+            uncertainty={
+                ("a", "b", "c"): {
+                    **p,
+                    "ccf_gamma": surv.Beta.from_params([3.0, 7.0]),
+                }
+            },
+        ),
+        "repaired": FaultTree(
+            {"top": ("or", ["ab", "c", "d"]), "ab": ("and", ["a", "b"])},
+            {
+                "a": repaired,
+                "b": {**repaired, "repairability": E([0.1])},
+                "c": tested,
+                "d": 0.01,
+            },
+            uncertainty={
+                ("a", "b"): {
+                    "reliability": {"failure_rate": rate},
+                    "repairability": repair,
+                },
+                "c": {
+                    "reliability": {"failure_rate": rate},
+                    "repairability": repair,
+                },
+                "d": p,
+            },
+        ),
+    }
+
+
+def drawn_from(spec):
+    """An uncertainty's distributions, by where they are, as numbers."""
+    if hasattr(spec, "params"):
+        return (spec.dist.name, *np.round(spec.params, 12))
+    return {key: drawn_from(value) for key, value in spec.items()}
+
+
+@pytest.mark.filterwarnings("ignore:The .* is drawn without")
+@pytest.mark.parametrize("kind", sorted(uncertain_trees()))
+def test_the_uncertainty_reads_back_as_it_was_written(kind):
+    tree = uncertain_trees()[kind]
+    written = tree.to_open_psa()
+    again = FaultTree.from_open_psa(written)
+
+    def spelt(of):
+        # A group's own under the group, whichever way it was given.
+        sources, groups = of._uncertain_inputs()
+        return (
+            sorted((m, drawn_from(s)) for m, s in sources),
+            {i: drawn_from(s) for i, s in groups.items()},
+        )
+
+    ours, theirs = spelt(tree), spelt(again)
+    assert {m: s for m, s in ours[0]} == {m: s for m, s in theirs[0]}
+    assert ours[1] == theirs[1]
+
+
+def test_events_on_one_number_are_written_over_a_parameter():
+    written = uncertain_trees()["shared"].to_open_psa()
+    assert written.count("<lognormal-deviate>") == 1
+    assert written.count("<parameter name=") == 2
+    # Apart, each has a deviate of its own.
+    written = uncertain_trees()["apart"].to_open_psa()
+    assert written.count("<beta-deviate>") == 2
+    assert "define-parameter" not in written
+
+
+def test_at_a_time_the_events_are_written_without_their_uncertainty():
+    tree = uncertain_trees()["apart"]
+    written = tree.to_open_psa(t=100.0)
+    assert "deviate" not in written
+    again = FaultTree.from_open_psa(written)
+    assert again.uncertainty == {}
+    assert again.top_event_probability() == pytest.approx(
+        tree.top_event_probability(100.0), rel=1e-14
+    )
+
+
+@pytest.mark.parametrize(
+    "uncertainty, match",
+    [
+        (
+            {"a": {"p": surv.Uniform.from_params([0.01, 0.02])}},
+            "The p of event 'a' is 0.01, and the mean of its distribution "
+            "is 0.015",
+        ),
+        (
+            {"a": {"p": surv.Weibull.from_params([0.01, 2.0])}},
+            r"distribution \(Weibull\) the format has no deviate for",
+        ),
+        ({"a": {"p": st.beta(2, 198)}}, "the format has no deviate for"),
+        (
+            {"a": [surv.FixedEventProbability.from_params(0.02)]},
+            "Event 'a' is drawn from a list of models",
+        ),
+    ],
+)
+def test_an_uncertainty_the_format_cannot_hold_is_refused(uncertainty, match):
+    tree = FaultTree(
+        {"top": ("or", ["a", "b"])},
+        {"a": 0.01, "b": 0.01},
+        uncertainty=uncertainty,
+    )
+    with pytest.raises(NotImplementedError, match=match):
+        tree.to_open_psa()
+    assert "deviate" not in tree.to_open_psa(t=1.0)
+
+
+def test_an_alpha_factor_s_uncertainty_is_refused():
+    pair = CCFGroup(["a", "b"], AlphaFactor([0.9, 0.1]))
+    tree = FaultTree(
+        {"top": ("and", ["a", "b"])},
+        {"a": 0.01, "b": 0.01},
+        ccf_groups=[pair],
+        uncertainty={pair: {"alpha_2": surv.Beta.from_params([1.0, 9.0])}},
+    )
+    with pytest.raises(NotImplementedError, match="AlphaFactor.*as an MGL"):
+        tree.to_open_psa()
 
 
 @pytest.mark.parametrize(
@@ -435,11 +912,17 @@ REPAIRED = {
     for kind, tree in fault_tree_kinds().items()
     if tree.is_repairable
 }
-#: Those the format holds: not a common-cause group over repaired events,
-#: whose rates it splits (refused, see below).
-UNGROUPED = sorted(
-    kind for kind, tree in REPAIRED.items() if not tree.ccf_groups
+#: Those the format holds at a time: not a common-cause group over repaired
+#: events, whose rates it splits, nor dynamic or level gates or repair crews
+#: (refused, see below); and those it holds over time, which has no Markov
+#: component either.
+AT_A_TIME = sorted(
+    kind
+    for kind, tree in REPAIRED.items()
+    if not (tree.ccf_groups or tree.is_dynamic or tree.repair_crews)
+    and kind != "levels, repaired"
 )
+OVER_TIME = [kind for kind in AT_A_TIME if "Markov" not in kind]
 #: Times between the tests of the catalogue's tested events (a value at a
 #: test is the one just after it, which a tool may give as the one before).
 TIMES = np.array([3.0, 39.5, 50.5, 77.0, 123.4, 301.0, 1234.5])
@@ -483,9 +966,22 @@ def test_the_repaired_catalogue_trees_are_exported_or_refused_by_event():
         "repaired, with a probability",
         "repaired, with a probability and a life",
         "repaired, common cause",
+        "repaired, dynamic",
+        "repaired, dynamic, other lives",
+        "repaired, one crew",
+        "repaired, Markov component",
+        "levels, repaired",
     }
     for kind, tree in REPAIRED.items():
         if kind == "tested":
+            continue
+        if kind == "levels, repaired" or tree.is_dynamic or tree.repair_crews:
+            why = "no dynamic gates" if tree.is_dynamic else "no repair crews"
+            if kind == "levels, repaired":
+                why = "cannot hold level gates"
+            for t in (None, 40.0):
+                with pytest.raises(NotImplementedError, match=why):
+                    tree.to_open_psa(t)
             continue
         if tree.ccf_groups:
             with pytest.raises(
@@ -502,6 +998,8 @@ def test_the_repaired_catalogue_trees_are_exported_or_refused_by_event():
             match="Repaired event 'a': its life is a Weibull.*pass t",
         ):
             tree.to_open_psa()
+    with pytest.raises(NotImplementedError, match="event 'c' has no Open-PSA"):
+        exponential(REPAIRED["repaired, Markov component"]).to_open_psa()
 
 
 def exponential(tree: FaultTree) -> FaultTree:
@@ -510,7 +1008,8 @@ def exponential(tree: FaultTree) -> FaultTree:
     specs = {}
     for name, spec in tree.events.items():
         if not isinstance(spec, dict):
-            # A probability, or a life that is not repaired, as it is.
+            # A probability, a life that is not repaired, or a Markov
+            # component, as it is.
             specs[name] = spec
             continue
         spec = dict(spec)
@@ -521,7 +1020,7 @@ def exponential(tree: FaultTree) -> FaultTree:
     return FaultTree(tree.gates, specs, top=tree.top)
 
 
-@pytest.mark.parametrize("kind", UNGROUPED)
+@pytest.mark.parametrize("kind", OVER_TIME)
 def test_a_repaired_tree_reads_back_as_it_was_written(kind):
     tree = REPAIRED[kind]
     if kind != "tested":
@@ -543,7 +1042,7 @@ def test_a_repaired_tree_reads_back_as_it_was_written(kind):
         assert '<bool value="false"/>' in document
 
 
-@pytest.mark.parametrize("kind", UNGROUPED)
+@pytest.mark.parametrize("kind", AT_A_TIME)
 def test_a_repaired_tree_at_a_time_is_its_events_unavailabilities(kind):
     tree = REPAIRED[kind]
     again = FaultTree.from_open_psa(tree.to_open_psa(t=40.0))

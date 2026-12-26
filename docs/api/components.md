@@ -12,11 +12,15 @@
 
 ::: repyability.Opportunities
 
+::: repyability.InspectionRounds
+
 ::: repyability.SlowSolverWarning
 
 ::: repyability.optimal_layered_visits
 
 ::: repyability.layered_cost_rate
+
+::: repyability.total_cost_by_window
 
 ::: repyability.run_to_failure
 

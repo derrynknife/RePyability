@@ -8,7 +8,7 @@ import surpyval as surv
 
 from repyability import RepairableRBD
 from repyability.rbd import routes as r
-from repyability.rbd._event_loop import _failures_between
+from repyability.rbd._model_utils import from_age
 
 E, W, L = (
     surv.Exponential.from_params,
@@ -264,31 +264,31 @@ def test_the_long_run_values_match_a_direct_simulation():
         )
 
 
+def _failures_between(life, ages):
+    return from_age(life, ages[:-1], ages[1:])[1]
+
+
 def test_the_chance_of_failing_before_the_next_inspection():
     life = W([100.0, 3.0])
     ages = np.array([0.0, 20.0, 40.0, 60.0])
+
+    def failing(model, ages=ages):
+        return from_age(model, ages[:-1], ages[1:])[1]
+
     expected = 1.0 - life.sf(ages[1:]) / life.sf(ages[:-1])
-    np.testing.assert_allclose(
-        _failures_between(life, ages), expected, rtol=1e-12
-    )
-    # From the cumulative hazard, precise when small; from the survival
-    # function for a model without one; certain once it cannot survive.
-    tiny = _failures_between(life, np.array([0.0, 1e-3]))[0]
+    np.testing.assert_allclose(failing(life), expected, rtol=1e-12)
+    # A small one keeps its digits; from the survival function for a model
+    # with nothing else; certain once it cannot survive.
+    tiny = failing(life, np.array([0.0, 1e-3]))[0]
     assert tiny == pytest.approx((1e-5) ** 3, rel=1e-9)
 
     class NoHazard:
         def sf(self, x):
             return life.sf(x)
 
-    np.testing.assert_allclose(
-        _failures_between(NoHazard(), ages), expected, rtol=1e-12
-    )
-    assert _failures_between(
-        X(50.0), np.array([40.0, 60.0, 80.0])
-    ).tolist() == [
-        1.0,
-        1.0,
-    ]
+    np.testing.assert_allclose(failing(NoHazard()), expected, rtol=1e-12)
+    over = failing(X(50.0), np.array([40.0, 60.0, 80.0]))
+    assert over.tolist() == [1.0, 1.0]
 
 
 def test_the_values_over_time_are_numerical_and_the_spares_simulated():

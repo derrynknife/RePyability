@@ -544,3 +544,27 @@ def test_repairable_points_a_joint_frailty_model_here():
     model = JointFrailty.from_params((100.0, 2.0), (400.0, 1.5), 0.5, 1.0)
     with pytest.raises(ValueError, match="RepairOrReplace"):
         Repairable(model)
+
+
+def test_a_gain_from_waiting_that_lies_between_the_ages_first_tried():
+    # Past where replacing now is the best of the ages first tried, waiting
+    # to some 7,000 still saves a little: up to a frailty of 1.0260, by the
+    # costs summed at ages 80 to a factor of 60 and closer. (1.0256 was
+    # given, where waiting saves 2.54.)
+    fleet = RepairOrReplace(
+        JointFrailty.from_params(
+            (1828.0, 0.878024), (16079.0, 3.41645), 0.126746, 1.97608
+        ),
+        repair_cost=4.5223,
+        replacement_cost=761.33,
+        failure_cost=2062.43,
+        write_off_cost=2823.76,
+    )
+    even = fleet.break_even_frailty(1846.27)
+    assert even == pytest.approx(1.0260, abs=1e-4)
+    for frailty, waits in ((even - 1e-4, True), (even + 1e-4, False)):
+        found = fleet.unit_decision(
+            1846.27, frailty=frailty, uncertainty=False
+        )
+        assert (found.saving > 0.0) == waits
+        assert (found.best_age > 1846.27) == waits

@@ -79,15 +79,18 @@ def test_fit_draws_keep_an_offset():
     # An offset fit's draws are surpyval's refits to resampled data, each
     # with an offset of its own (the covariance leaves the offset out):
     # before its offset nothing can fail, so the share of draws certain to
-    # work at a time is the share of refits whose offset is past it, and
-    # no warning is needed (one was, before 0.17, when the offset was
-    # held where it was fitted).
-    refits = model.bootstrap(200, random_state=0)
-    at = 0.5 * model.gamma
+    # work at a time is the share of refits whose offset is past it. (The
+    # draws warn that such a band is not a consistent one, from the
+    # caller: test_uncertainty_fitted_kinds.py.)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("ignore")
+        refits = model.bootstrap(200, random_state=0)
+    at = 0.5 * model.gamma
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         early = rbd.sf_uncertainty(at, {"c": "fit"}, n_draws=2_000, seed=1)
         later = rbd.sf_uncertainty(1000.0, {"c": "fit"}, n_draws=200, seed=2)
+    assert all(w.filename == __file__ for w in caught)
     certain = np.mean(np.asarray(refits.gamma) >= at)
     assert np.mean(early.samples == 1.0) == pytest.approx(certain, abs=0.04)
     assert later.std > 0
@@ -304,6 +307,44 @@ def test_the_result_summaries():
     assert lower.shape == upper.shape == (2,)
 
 
+def test_draws_with_no_value_are_counted_and_left_out():
+    samples = np.array([0.3, np.nan, 0.1, math.inf, np.nan, 0.5])
+    result = UncertaintyResult(samples=samples, nominal=0.3, n_draws=6)
+    others = UncertaintyResult(
+        samples=np.array([0.3, 0.1, math.inf, 0.5]), nominal=0.3, n_draws=4
+    )
+    assert (result.undefined, others.undefined) == (2, 0)
+    assert isinstance(result.undefined, int)
+    # An infinite draw is a value: it is not left out.
+    assert result.mean == others.mean == math.inf
+    assert result.median == others.median == pytest.approx(0.4)
+    assert result.percentile(30) == others.percentile(30)
+    assert result.interval(0.9) == others.interval(0.9)
+    assert result.interval(0.9)[1] == math.inf
+    assert repr(result).endswith("n_draws=6, undefined=2)")
+    assert "undefined" not in repr(others)
+    finite = UncertaintyResult(
+        samples=samples[[0, 1, 2, 5]], nominal=0.3, n_draws=4
+    )
+    assert finite.std == pytest.approx(0.2)
+    # Of an array of times, each has draws of its own; one with none has
+    # nothing to summarise, and says so without a warning.
+    rows = UncertaintyResult(
+        samples=np.array([[0.1, np.nan, np.nan], [0.3, 0.6, np.nan]]),
+        nominal=np.array([0.2, 0.4, np.nan]),
+        n_draws=2,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        np.testing.assert_array_equal(rows.undefined, [0, 1, 2])
+        np.testing.assert_allclose(rows.mean, [0.2, 0.6, np.nan])
+        np.testing.assert_allclose(rows.median, [0.2, 0.6, np.nan])
+        lower, upper = rows.interval(0.5)
+        np.testing.assert_allclose(lower, [0.15, 0.6, np.nan])
+        np.testing.assert_allclose(upper, [0.25, 0.6, np.nan])
+        assert "undefined=" in repr(rows)
+
+
 # -- invalid requests ---------------------------------------------------------
 
 
@@ -405,8 +446,11 @@ def test_each_draws_mttf_and_times_are_its_models():
     )
     assert t80.nominal == pytest.approx(fit.qf(0.2), rel=1e-9)
     b20 = rbd.bx_life_uncertainty(20, {"c": "fit"}, n_draws=300, seed=0)
-    np.testing.assert_array_equal(b20.samples, t80.samples)
-    assert b20.nominal == t80.nominal
+    # (Found from the share failed, 20 / 100, and not from 0.8: the two are
+    # rounded apart.)
+    assert b20.samples.tolist() == [one_node(m).bx_life(20) for m in drawn]
+    assert b20.nominal == rbd.bx_life(20)
+    np.testing.assert_allclose(b20.samples, t80.samples, rtol=1e-12)
     # The same draws as the reliability's.
     sf = rbd.sf_uncertainty(40.0, {"c": "fit"}, n_draws=300, seed=0)
     np.testing.assert_allclose(

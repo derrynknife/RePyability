@@ -15,6 +15,9 @@ no mathematics below them:
   stays clear of a spurious trip while N - M + 1 of them have not failed
   safe.
 
+IEC 61508-6's 1oo2D vote, which follows the channel without a detected
+fault, is drawn in both by its own rules (``_build``'s ``degrading``).
+
 The PFDavg is the dangerous diagram's ``mean_unavailability()``, the PFH
 its ``system_failure_frequency()``, and the spurious-trip rate the safe
 diagram's ``system_failure_frequency()``.
@@ -45,6 +48,7 @@ from repyability.rbd._model_utils import MODEL_ERRORS
 from repyability.rbd.ccf import BetaFactor, CCFGroup
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.rbd.results import (
+    ArchitecturalConstraints,
     Lever,
     PFDBreakdown,
     SafetyFunctionResult,
@@ -54,6 +58,7 @@ from repyability.rbd.results import (
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.utils.checks import (
+    fraction,
     is_number,
     no_distribution,
     number_or_nan,
@@ -80,8 +85,42 @@ _SIL_EDGES = {
     "pfh": {4: 1e-9, 3: 1e-8, 2: 1e-7, 1: 1e-6, 0: 1e-5},
 }
 
+#: The ways the highest SIL of an architecture is read, and the types of
+#: element Route 1H tells apart.
+_ROUTES = ("1H", "2H", "61511")
+_ELEMENT_TYPES = ("A", "B")
+
+#: The highest SIL an element may claim by Route 1H, by hardware fault
+#: tolerance (0, 1, 2), in rows of the least safe failure fraction each is
+#: for: IEC 61508-2 Table 2 (type A) and Table 3 (type B, whose first
+#: entry is "not allowed").
+_ROUTE_1H = {
+    "A": {
+        0.99: (3, 4, 4),
+        0.9: (3, 4, 4),
+        0.6: (2, 3, 4),
+        0.0: (1, 2, 3),
+    },
+    "B": {
+        0.99: (3, 4, 4),
+        0.9: (2, 3, 4),
+        0.6: (1, 2, 3),
+        0.0: (0, 1, 2),
+    },
+}
+
+#: The highest SIL a hardware fault tolerance of 0, 1 and 2 is enough for
+#: by Route 2H (IEC 61508-2 7.4.4.3) and by IEC 61511-1 Table 6, which
+#: give the same least tolerances: 0 for SIL 1, and for SIL 2 in low
+#: demand; 1 for SIL 2 otherwise, and for SIL 3; 2 for SIL 4.
+_TOLERANCE_ALONE = {
+    "low_demand": (2, 3, 4),
+    "high_demand": (1, 3, 4),
+    "continuous": (1, 3, 4),
+}
+
 #: The votes IEC 61508-6 Annex B gives simplified formulas for (B.3.2.2
-#: and B.3.3.2; its 1oo2D apart), as (M, N).
+#: and B.3.3.2), as (M, N); its 1oo2D has formulas of its own.
 _ANNEX_B_VOTES = ((1, 1), (1, 2), (2, 2), (2, 3), (1, 3))
 
 
@@ -169,6 +208,89 @@ def sil_band(value, mode: str, hours_per_unit: float = 1.0) -> SILBand:
     )
 
 
+def architectural_sil(
+    hardware_fault_tolerance: int,
+    route: str,
+    mode: Optional[str] = None,
+    element_type: Optional[str] = None,
+    safe_failure_fraction: Optional[float] = None,
+) -> int:
+    """The highest safety integrity level a vote's architecture allows it
+    to claim, whatever its PFDavg or PFH: the architectural constraints of
+    IEC 61508-2 and of IEC 61511-1.
+
+    A hardware fault tolerance of N means that N + 1 dangerous failures
+    could take the vote down: N - M for an M-out-of-N vote, diagnostics
+    not counted. Each route reads the level from it by a table:
+
+    - ``"1H"``, IEC 61508-2's Route 1H (clause 7.4.4.2, Tables 2 and 3):
+      with the element's type and its safe failure fraction;
+    - ``"2H"``, its Route 2H (clause 7.4.4.3): with the demand mode;
+    - ``"61511"``, IEC 61511-1:2016's Table 6 (clause 11.4, as its
+      corrigendum 1 of 2016 prints it), whose levels are Route 2H's.
+
+    The tables stop at a hardware fault tolerance of 2, and a larger one
+    is read as 2. See [the SIL the architecture
+    allows](../guide/safety-functions.md#the-sil-the-architecture-allows)
+    for the tables, and for what else the standards ask that no table
+    says.
+
+    Parameters
+    ----------
+    hardware_fault_tolerance : int
+        The dangerous failures the vote is sure to survive, at least 0.
+    route : {"1H", "2H", "61511"}
+        The table to read.
+    mode : {"low_demand", "high_demand", "continuous"}, optional
+        The function's demand mode, for ``"2H"`` and ``"61511"``.
+    element_type : {"A", "B"}, optional
+        For ``"1H"``: ``"A"`` for a simple element (its failure modes
+        defined, its behaviour under fault known, its failure data
+        dependable), ``"B"`` for any other.
+    safe_failure_fraction : float, optional
+        For ``"1H"``: the element's safe failure fraction, in ``[0, 1]``.
+        It is read to 12 decimals, so that the rounding of a sum of rates
+        does not put 90% in the row below it.
+
+    Returns
+    -------
+    int
+        The level, 1 to 4, or 0 where the table allows none.
+
+    Raises
+    ------
+    ValueError
+        If ``route`` is none of the three, ``hardware_fault_tolerance`` is
+        not a whole number of at least 0, or an argument the route reads
+        is missing or not one it can be.
+
+    Examples
+    --------
+    A 1oo2 or 2oo3 vote (one fault tolerated) of type B transmitters, 80%
+    of whose failures are safe or detected:
+
+    >>> from repyability import architectural_sil
+    >>> architectural_sil(
+    ...     1, "1H", element_type="B", safe_failure_fraction=0.8
+    ... )
+    2
+    >>> architectural_sil(1, "61511", mode="low_demand")
+    3
+    """
+    one_of("route", route, _ROUTES)
+    tolerance = min(
+        whole_number(hardware_fault_tolerance, "hardware_fault_tolerance", 0),
+        2,
+    )
+    if route != "1H":
+        one_of("mode", mode, MODES)
+        return _TOLERANCE_ALONE[str(mode)][tolerance]
+    one_of("element_type", element_type, _ELEMENT_TYPES)
+    share = round(fraction(safe_failure_fraction, "safe_failure_fraction"), 12)
+    rows = _ROUTE_1H[str(element_type)]
+    return rows[max(least for least in rows if share >= least)][tolerance]
+
+
 def _rate(value, name: str) -> float:
     rate = number_or_nan(value)
     if not (rate >= 0.0 and math.isfinite(rate)):
@@ -177,13 +299,6 @@ def _rate(value, name: str) -> float:
             f"0, got {value!r}."
         )
     return rate
-
-
-def _fraction(value, name: str) -> float:
-    fraction = number_or_nan(value)
-    if not 0.0 <= fraction <= 1.0:
-        raise ValueError(f"{name} must be a number in [0, 1], got {value!r}.")
-    return fraction
 
 
 def _repair_model(value, name: str):
@@ -264,12 +379,24 @@ class SafetyChannel:
     undetected_repair : float, "instant" or surpyval model, optional
         The repair of a failure a proof test finds (the standard's MRT),
         given as ``repair`` is. By default the same as ``repair``.
+    safe_diagnostic_coverage : float, optional
+        The share of the safe failures that the diagnostics detect. By
+        default the same as of the dangerous ones
+        (``diagnostic_coverage``), as IEC 61508-6 takes it. Read by a
+        1oo2D vote alone: any other trips on a safe failure either way.
+    element_type : {"A", "B"}, optional
+        The element's type in IEC 61508-2: ``"A"`` where its failure modes
+        are defined, its behaviour under fault known and its failure data
+        dependable, ``"B"`` otherwise (anything with a processor in it).
+        Read by
+        [`architectural_constraints`][repyability.SafetyFunction.architectural_constraints]
+        alone.
 
     Raises
     ------
     ValueError
-        If a rate is negative, a coverage is outside ``[0, 1]``, or a
-        repair is none of the three.
+        If a rate is negative, a coverage is outside ``[0, 1]``, a repair
+        is none of the three, or ``element_type`` is neither.
 
     Examples
     --------
@@ -296,6 +423,8 @@ class SafetyChannel:
     full_test: Optional[float] = None
     proof_test_offset: float = 0.0
     undetected_repair: Any = None
+    safe_diagnostic_coverage: Optional[float] = None
+    element_type: Optional[str] = None
 
     def __post_init__(self):
         if is_number(self.dangerous_undetected):
@@ -324,7 +453,7 @@ class SafetyChannel:
                 "A SafetyChannel needs its proof_test_interval, a "
                 f"positive, finite time, got {self.proof_test_interval!r}."
             )
-        _fraction(self.proof_test_coverage, "proof_test_coverage")
+        fraction(self.proof_test_coverage, "proof_test_coverage")
         offset = number_or_nan(self.proof_test_offset)
         if not 0.0 <= offset < interval:
             raise ValueError(
@@ -332,6 +461,10 @@ class SafetyChannel:
                 "than the proof_test_interval, got "
                 f"{self.proof_test_offset!r}."
             )
+        if self.safe_diagnostic_coverage is not None:
+            fraction(self.safe_diagnostic_coverage, "safe_diagnostic_coverage")
+        if self.element_type is not None:
+            one_of("element_type", self.element_type, _ELEMENT_TYPES)
 
     @classmethod
     def from_rate(
@@ -367,8 +500,8 @@ class SafetyChannel:
             * (1 - dangerous_fraction)``.
         """
         total = _rate(rate, "rate")
-        dangerous = total * _fraction(dangerous_fraction, "dangerous_fraction")
-        coverage = _fraction(diagnostic_coverage, "diagnostic_coverage")
+        dangerous = total * fraction(dangerous_fraction, "dangerous_fraction")
+        coverage = fraction(diagnostic_coverage, "diagnostic_coverage")
         return cls(
             dangerous_undetected=dangerous * (1.0 - coverage),
             dangerous_detected=dangerous * coverage,
@@ -411,6 +544,13 @@ class SafetyChannel:
             return math.nan
         return revealed / (revealed + undetected)
 
+    def _safe_detected(self) -> float:
+        """The rate of the safe failures the diagnostics detect."""
+        share = self.safe_diagnostic_coverage
+        if share is None:
+            share = self.diagnostic_coverage
+        return float(self.safe) * float(share) if self.safe else 0.0
+
     def _life(self):
         """The undetected failures' life, or None where there are none."""
         import surpyval as surv
@@ -430,11 +570,32 @@ class SafetyChannel:
             self.undetected_repair, "undetected_repair"
         )
 
+    def _hidden(self) -> Optional[dict]:
+        """The undetected failures as a component, hidden until the proof
+        test, or None where there are none."""
+        life = self._life()
+        if life is None:
+            return None
+        inspection = {
+            "interval": float(self.proof_test_interval),
+            "coverage": float(self.proof_test_coverage),
+        }
+        if self.full_test is not None:
+            inspection["full_test"] = self.full_test
+        if self.proof_test_offset:
+            inspection["offset"] = float(self.proof_test_offset)
+        return {
+            "reliability": life,
+            "repairability": self._repairs()[1][0],
+            "inspection": inspection,
+        }
+
 
 @dataclass(frozen=True)
 class _Stage:
     """One vote of a function: its channels by name, how many must act,
-    and its common-cause fractions."""
+    its common-cause fractions, and for a 1oo2D vote (None for any other)
+    the efficiency of its switch-over, the standard's K."""
 
     channels: Dict[Hashable, SafetyChannel]
     k: int
@@ -442,6 +603,7 @@ class _Stage:
     beta_detected: float
     beta_safe: float
     detected_trips: bool
+    switching_efficiency: Optional[float] = None
 
     def detected(self, channel: SafetyChannel) -> float:
         """The channel's rate of detected failures that leave it
@@ -489,14 +651,31 @@ def _leaves(part: _Part) -> List[_Stage]:
     return [stage for inner in part.parts for stage in _leaves(inner)]
 
 
+def _names(part: _Part) -> Tuple[Hashable, ...]:
+    """The names of the channels in ``part``, in order."""
+    return tuple(name for stage in _leaves(part) for name in stage.channels)
+
+
+def _fewest_failures(part: _Part, among) -> float:
+    """The fewest channels of ``among`` that take ``part`` down by failing
+    dangerously together: infinite where they cannot."""
+    if isinstance(part, _Stage):
+        each = [1.0 if name in among else math.inf for name in part.channels]
+    else:
+        each = [_fewest_failures(inner, among) for inner in part.parts]
+        if isinstance(part, _Series):
+            return min(each)
+    return sum(sorted(each)[: len(each) - part.k + 1])
+
+
 def _with_channels(
     part: _Part,
     channels: Dict[Hashable, Any],
     betas: Optional[Dict[int, Dict[str, float]]] = None,
 ) -> _Part:
     """``part`` with the channels named in ``channels`` replaced, and the
-    common-cause fractions of the votes in ``betas`` (by the ``id`` of
-    the vote in ``part``, ``{field: value}``)."""
+    fractions of the votes in ``betas`` (by the ``id`` of the vote in
+    ``part``, ``{field: value}``)."""
     betas = betas or {}
     fields: Dict[str, Any] = dict(betas.get(id(part), {}))
     if isinstance(part, _Stage):
@@ -527,9 +706,7 @@ def _votes(structure: _Part) -> List[Tuple[Tuple[Hashable, ...], _Part]]:
                 walk(inner)
             if isinstance(part, _Series):
                 return
-        names = tuple(
-            name for stage in _leaves(part) for name in stage.channels
-        )
+        names = _names(part)
         if len(names) > 1 and frozenset(names) not in seen:
             seen.add(frozenset(names))
             out.append((names, part))
@@ -540,7 +717,8 @@ def _votes(structure: _Part) -> List[Tuple[Tuple[Hashable, ...], _Part]]:
 
 def _described(part: _Part, inside: bool = False) -> str:
     if isinstance(part, _Stage):
-        return f"{part.k}oo{len(part.channels)}"
+        degrades = "" if part.switching_efficiency is None else "D"
+        return f"{part.k}oo{len(part.channels)}{degrades}"
     if isinstance(part, _Voted):
         inner = ", ".join(_described(p, True) for p in part.parts)
         return f"{part.k}oo{len(part.parts)}({inner})"
@@ -594,8 +772,18 @@ def _parts(method: str, functions, what: str) -> List[_Series]:
 
 def _shared_over(part: "_Voted", name: str) -> None:
     """Refuse a shared cause ``name`` over a vote of votes whose channels
-    differ, or one of which shares a cause of that kind already."""
+    differ, or one of which shares a cause of that kind already, or a
+    1oo2D vote answers in its own way."""
     stages = _leaves(part)
+    if name != "beta" and any(
+        stage.switching_efficiency is not None for stage in stages
+    ):
+        raise ValueError(
+            f"{name} on a vote of votes takes a failure it shares to act "
+            "alike on every channel, and a 1oo2D vote beneath it is "
+            "tripped by a detected failure of both its channels. Give the "
+            f"1oo2D vote its own {name}, and the outer vote {name}=0."
+        )
     channels = [c for stage in stages for c in stage.channels.values()]
     names = [n for stage in stages for n in stage.channels]
     if any(c != channels[0] for c in channels[1:]) or any(
@@ -627,7 +815,12 @@ def _shared_over(part: "_Voted", name: str) -> None:
 _IN, _OUT = ("function", "input"), ("function", "output")
 
 
-def _alike(stage: _Stage, what: str, name: str) -> None:
+def _alike(stage: _Stage, name: str) -> None:
+    what = {
+        "beta": "undetected dangerous",
+        "beta_detected": "detected dangerous",
+        "beta_safe": "safe",
+    }[name]
     channels = list(stage.channels.values())
     if any(channel != channels[0] for channel in channels[1:]):
         raise ValueError(
@@ -677,6 +870,15 @@ class SafetyFunction:
         repaired, counting towards the PFDavg and the PFH. With True the
         detected failures are safe ones: they leave the dangerous
         diagram and join the safe failures in the spurious-trip rate.
+    switching_efficiency : float, optional
+        Makes the vote IEC 61508-6's 1oo2D (two channels, ``k=1``), and is
+        its K: the chance that a detected dangerous failure is acted on.
+        Its channels vote 2oo2 while no fault is detected, the output
+        follows the sound channel once one is, and the vote trips when
+        both have one, or when the channels disagree and the diagnostics
+        cannot say which is wrong. See [the 1oo2D
+        vote](../guide/safety-functions.md#the-1oo2d-vote). By default
+        None: an ordinary vote.
 
     Attributes
     ----------
@@ -686,19 +888,25 @@ class SafetyFunction:
         ``"inspection"``, in series with its detected ones, ``(name,
         "DD")``, the channels voted ``k``-out-of-N. Every ``RepairableRBD``
         analysis is open on it (the PFD over time, importances,
-        ``optimal_inspection_intervals``, simulation).
+        ``optimal_inspection_intervals``, simulation). A 1oo2D vote's
+        channels also have their detected safe failures, ``(name,
+        "SD")``, and the detected dangerous ones not acted on, ``(name,
+        "DD unswitched")``.
     safe : RepairableRBD or None
         The diagram of the safe failures, components ``(name, "S")``,
         voted (N - k + 1)-out-of-N: the function trips spuriously when
         ``k`` channels have failed safe together. None where no channel
-        can fail safe.
+        can fail safe. A 1oo2D vote's are ``(name, "SU")``, either of
+        which trips it, and the detected ones, ``(name, "DD")`` and
+        ``(name, "SD")``, which trip it from both channels together.
 
     Raises
     ------
     ValueError
         If ``k`` is not a whole number from 1 to the number of channels,
-        a beta is outside ``[0, 1]``, or a beta is given for channels
-        that are not alike.
+        a beta or ``switching_efficiency`` is outside ``[0, 1]``, a beta
+        is given for channels that are not alike, or
+        ``switching_efficiency`` for a vote that cannot be a 1oo2D.
 
     Examples
     --------
@@ -728,6 +936,7 @@ class SafetyFunction:
         beta_detected: float = 0.0,
         beta_safe: float = 0.0,
         detected_trips: bool = False,
+        switching_efficiency: Optional[float] = None,
     ):
         try:
             channels = dict(channels)
@@ -755,13 +964,26 @@ class SafetyFunction:
                 "detected_trips must be True or False, got "
                 f"{detected_trips!r}."
             )
+        if switching_efficiency is not None:
+            switching_efficiency = fraction(
+                switching_efficiency, "switching_efficiency"
+            )
+            if (k, len(channels), detected_trips) != (1, 2, False):
+                raise ValueError(
+                    "switching_efficiency makes a vote a 1oo2D, of two "
+                    "channels with k=1 and detected_trips=False, and this "
+                    f"is a {k}oo{len(channels)} with detected_trips="
+                    f"{detected_trips}. Leave switching_efficiency out for "
+                    "any other vote."
+                )
         stage = _Stage(
             channels,
             k,
-            _fraction(beta, "beta"),
-            _fraction(beta_detected, "beta_detected"),
-            _fraction(beta_safe, "beta_safe"),
+            fraction(beta, "beta"),
+            fraction(beta_detected, "beta_detected"),
+            fraction(beta_safe, "beta_safe"),
             detected_trips,
+            switching_efficiency,
         )
         self._build(_Series((stage,)))
 
@@ -852,7 +1074,9 @@ class SafetyFunction:
             If ``k`` is not a whole number from 1 to the number of
             functions, one is not a ``SafetyFunction``, two share a
             channel's name, or a beta is given for channels that are not
-            alike or already share a cause of its kind.
+            alike or already share a cause of its kind (or, but for
+            ``beta``, are a 1oo2D vote's, whose own betas say what a
+            shared failure does to it).
 
         Examples
         --------
@@ -888,9 +1112,9 @@ class SafetyFunction:
                 for p in parts
             ),
             k,
-            _fraction(beta, "beta"),
-            _fraction(beta_detected, "beta_detected"),
-            _fraction(beta_safe, "beta_safe"),
+            fraction(beta, "beta"),
+            fraction(beta_detected, "beta_detected"),
+            fraction(beta_safe, "beta_safe"),
         )
         out = cls.__new__(cls)
         out._build(_Series((part,)))
@@ -932,6 +1156,13 @@ class SafetyFunction:
                 CCFGroup(nodes, BetaFactor(beta, basis="rate"))
             )
 
+        def shared_in(stage, name, nodes, tripping=False):
+            # The cause ``name`` (a beta) of a vote's own channels.
+            beta = getattr(stage, name)
+            if beta > 0.0 and len(stage.channels) > 1 and nodes:
+                _alike(stage, name)
+                shared(nodes, beta, tripping)
+
         def draw(part, before):
             if isinstance(part, _Series):
                 for inner in part.parts:
@@ -957,34 +1188,106 @@ class SafetyFunction:
                     if beta > 0.0 and len(nodes) > 1:
                         shared(nodes, beta, kind == "tripping")
                 return vote
+            if part.switching_efficiency is not None:
+                return degrading_drawn(part, before)
             return stage_drawn(part, before)
+
+        def degrading_drawn(stage, before):
+            # A 1oo2D cannot act while both channels hold an undetected
+            # failure, while one does and the other is out with a detected
+            # one, or while a detected dangerous failure is not acted on.
+            # It trips on an undetected safe failure, and on a detected
+            # failure in both channels: so a cause that both share, and
+            # the diagnostics detect, is in the safe diagram alone.
+            vote = ("vote", next(count))
+            votes[vote] = safe_votes[vote] = 1
+            components[vote] = safe_components[vote] = PerfectReliability
+            acted_on = stage.switching_efficiency
+            for name, channel in stage.channels.items():
+                found = float(channel.dangerous_detected)
+                safe_found = channel._safe_detected()
+                if math.isnan(safe_found):
+                    raise ValueError(
+                        "A 1oo2D vote tells a channel's detected safe "
+                        f"failures from the others, and channel {name!r} "
+                        "has no diagnostic coverage to split them by (its "
+                        "undetected failures have no constant rate, or it "
+                        "has no dangerous failures): give its "
+                        "safe_diagnostic_coverage."
+                    )
+                own = 1.0 - stage.beta_detected
+                own_safe = 1.0 - stage.beta_safe
+                components[(name, "DU")] = (
+                    channel._hidden() or PerfectReliability
+                )
+                for drawn, kind, rate in (
+                    (components, "DD", acted_on * own * found),
+                    (components, "SD", own_safe * safe_found),
+                    (components, "DD unswitched", (1.0 - acted_on) * found),
+                    (safe_components, "SU", float(channel.safe) - safe_found),
+                    (safe_components, "DD", acted_on * found),
+                    (safe_components, "SD", safe_found),
+                ):
+                    drawn[(name, kind)] = _revealed(rate, channel)
+            one, other = stage.channels
+
+            def path(drawn, *nodes):
+                drawn.extend(zip(nodes, nodes[1:]))
+
+            unswitched = [(name, "DD unswitched") for name in stage.channels]
+            start = unswitched[-1]
+            path(edges, before, *unswitched)
+            path(edges, start, (one, "DU"), (one, "DD"), (one, "SD"), vote)
+            path(
+                edges, start, (other, "DD"), (other, "SD"), (other, "DU"), vote
+            )
+            path(edges, (one, "DU"), (other, "DU"))
+            path(safe_edges, before, (one, "SU"), (other, "SU"))
+            for name in stage.channels:
+                path(
+                    safe_edges, (other, "SU"), (name, "DD"), (name, "SD"), vote
+                )
+
+            def failing(drawn, kind):
+                return [
+                    (name, kind)
+                    for name in stage.channels
+                    if drawn[(name, kind)] is not PerfectReliability
+                ]
+
+            undetected = failing(components, "DU")
+            shared_in(stage, "beta", undetected)
+            shared_in(
+                stage, "beta_detected", failing(components, "DD unswitched")
+            )
+            shared_in(
+                stage, "beta_detected", failing(safe_components, "DD"), True
+            )
+            for kind in ("SU", "SD"):
+                shared_in(
+                    stage, "beta_safe", failing(safe_components, kind), True
+                )
+            self._undetected |= {*undetected, *unswitched}
+            kinds[id(stage)] = {
+                "undetected": undetected,
+                "detected": [],
+                "tripping": [],
+            }
+            return vote
 
         def stage_drawn(stage, before):
             vote = ("vote", next(count))
             undetected, detected, tripping = [], [], []
             for name, channel in stage.channels.items():
-                (repair, _), (test_repair, _) = channel._repairs()
                 chain = []
-                life = channel._life()
-                if life is not None:
-                    inspection = {
-                        "interval": float(channel.proof_test_interval),
-                        "coverage": float(channel.proof_test_coverage),
-                    }
-                    if channel.full_test is not None:
-                        inspection["full_test"] = channel.full_test
-                    if channel.proof_test_offset:
-                        inspection["offset"] = float(channel.proof_test_offset)
-                    components[(name, "DU")] = {
-                        "reliability": life,
-                        "repairability": test_repair,
-                        "inspection": inspection,
-                    }
+                hidden = channel._hidden()
+                if hidden is not None:
+                    components[(name, "DU")] = hidden
                     chain.append((name, "DU"))
                     undetected.append((name, "DU"))
                 if stage.detected(channel) > 0.0:
                     components[(name, "DD")] = _revealed(
-                        stage.detected(channel), repair
+                        stage.detected(channel), channel
                     )
                     chain.append((name, "DD"))
                     detected.append((name, "DD"))
@@ -995,35 +1298,22 @@ class SafetyFunction:
                 edges.extend(zip(chain, chain[1:]))
                 edges.append((chain[-1], vote))
                 safe = (name, "S")
+                safe_components[safe] = _revealed(
+                    stage.tripping(channel), channel
+                )
                 if stage.tripping(channel) > 0.0:
-                    safe_components[safe] = _revealed(
-                        stage.tripping(channel), repair
-                    )
                     tripping.append(safe)
-                else:
-                    safe_components[safe] = PerfectReliability
                 safe_edges.extend([(before, safe), (safe, vote)])
-            n = len(stage.channels)
-            for nodes, beta, what, name in (
-                (undetected, stage.beta, "undetected dangerous", "beta"),
-                (
-                    detected,
-                    stage.beta_detected,
-                    "detected dangerous",
-                    "beta_detected",
-                ),
-                (tripping, stage.beta_safe, "safe", "beta_safe"),
-            ):
-                if beta > 0.0 and n > 1 and nodes:
-                    _alike(stage, what, name)
-                    shared(nodes, beta, nodes is tripping)
+            shared_in(stage, "beta", undetected)
+            shared_in(stage, "beta_detected", detected)
+            shared_in(stage, "beta_safe", tripping, True)
             self._undetected |= set(undetected)
             kinds[id(stage)] = {
                 "undetected": undetected,
                 "detected": detected,
                 "tripping": tripping,
             }
-            voted(vote, stage.k, n)
+            voted(vote, stage.k, len(stage.channels))
             return vote
 
         end = draw(structure, _IN)
@@ -1034,9 +1324,8 @@ class SafetyFunction:
         )
         self.safe: Optional[Any] = None
         if any(
-            stage.tripping(channel) > 0.0
-            for stage in stages
-            for channel in stage.channels.values()
+            component is not PerfectReliability
+            for component in safe_components.values()
         ):
             self.safe = RepairableRBD(
                 safe_edges,
@@ -1059,9 +1348,9 @@ class SafetyFunction:
         The dangerous diagram's
         [`mean_unavailability`][repyability.RepairableRBD.mean_unavailability]:
         the probability that the function is down, at each time of the
-        proof tests' period, averaged over it. It is exact (or numerical
-        to a stated accuracy) and holds whatever the rates and the
-        intervals: no ``lambda * T << 1`` is assumed.
+        proof tests' period, averaged over it. It is exact (or
+        numerical) and holds whatever the rates and the intervals: no
+        ``lambda * T << 1`` is assumed.
 
         Returns
         -------
@@ -1079,7 +1368,9 @@ class SafetyFunction:
     def pfd_breakdown(self) -> PFDBreakdown:
         """Where the PFDavg comes from: each channel's undetected
         failures' share (``(name, "DU")``), its detected failures'
-        (``(name, "DD")``), and each common cause's, adding up to it.
+        (``(name, "DD")``, and in a 1oo2D vote ``(name, "SD")`` and
+        ``(name, "DD unswitched")``), and each common cause's, adding up
+        to it.
 
         The dangerous diagram's
         [`pfd_breakdown`][repyability.RepairableRBD.pfd_breakdown].
@@ -1109,7 +1400,8 @@ class SafetyFunction:
             Count only the function's failures that an undetected
             failure completes, as IEC 61508-6 Annex B's formulas do (they
             take a detected failure to be answered by bringing the
-            equipment to a safe state). By default False: every
+            equipment to a safe state), and a 1oo2D vote's by a detected
+            failure its switch-over does not act on. By default False: every
             dangerous failure of the function counts, whichever kind of
             channel failure completes it.
 
@@ -1151,7 +1443,9 @@ class SafetyFunction:
         a vote of ``k``-out-of-N trips when ``k`` of its channels have
         failed safe and are not yet repaired, and a function of several
         votes when any of them does. With ``detected_trips=True`` a
-        detected dangerous failure counts as a safe one.
+        detected dangerous failure counts as a safe one. A 1oo2D vote
+        trips on a safe failure its diagnostics miss, in either channel,
+        and on a detected failure in both.
 
         Returns
         -------
@@ -1167,10 +1461,9 @@ class SafetyFunction:
         """Each channel's safe failure fraction (SFF): its safe and
         detected dangerous rates over its total rate.
 
-        A number only. The architectural constraints it is read against
-        (IEC 61508-2's routes 1H and 2H, with the hardware fault
-        tolerance) are a judgement of the records behind the rates, and
-        are not made here.
+        [`architectural_constraints`][repyability.SafetyFunction.architectural_constraints]
+        reads it, with each vote's hardware fault tolerance, for the
+        highest SIL the architecture allows by IEC 61508-2's Route 1H.
 
         Returns
         -------
@@ -1206,6 +1499,153 @@ class SafetyFunction:
         one_of("mode", mode, MODES)
         value = self.pfd_avg() if _MEASURE[mode] == "pfd_avg" else self.pfh()
         return sil_band(value, mode, hours_per_unit)
+
+    def architectural_constraints(
+        self, route: str, mode: str, hours_per_unit: float = 1.0
+    ) -> ArchitecturalConstraints:
+        """The SIL the function may claim: the lower of the one its
+        PFDavg or PFH reaches (``sil``) and the one its architecture
+        allows, vote by vote.
+
+        A vote's hardware fault tolerance is one less than the fewest
+        dangerous channel failures that take it down (N - M for
+        M-out-of-N), and the route's table gives the highest SIL it
+        allows ([`architectural_sil`][repyability.architectural_sil]). By
+        Route 1H the table is read with the channels' types
+        (``element_type``) and safe failure fractions. Where a vote's
+        channels differ, IEC 61508-2 lets the best of the channels that
+        fail together speak for them, and takes the least over what is in
+        series: here, the least over every set of channels that takes the
+        vote down, each read by its best channel. The function may claim
+        no more than any of its votes in series.
+
+        It reads the tables and nothing else. Systematic capability, the
+        evidence of prior use, and the quality of the data behind the
+        rates are the assessor's to judge: see [the SIL the architecture
+        allows](../guide/safety-functions.md#the-sil-the-architecture-allows).
+
+        Parameters
+        ----------
+        route : {"1H", "2H", "61511"}
+            IEC 61508-2's Route 1H or 2H, or IEC 61511-1's Table 6.
+        mode : {"low_demand", "high_demand", "continuous"}
+            The demand mode, as for ``sil``.
+        hours_per_unit : float, optional
+            As for ``sil``.
+
+        Returns
+        -------
+        ArchitecturalConstraints
+            Each vote's hardware fault tolerance and the SIL it allows,
+            the SIL the function reaches, and the SIL it may claim.
+
+        Raises
+        ------
+        ValueError
+            If ``route`` or ``mode`` is none of its values; by Route 1H,
+            if a channel has no ``element_type``; or by Route 2H, if a
+            type B channel's diagnostic coverage is below the 60% the
+            route asks of it.
+        NotImplementedError
+            By Route 1H, for a channel with no safe failure fraction (its
+            undetected failures have no constant rate, or it never
+            fails); or as ``sil`` does.
+
+        Examples
+        --------
+        A single smart transmitter, tested monthly, reaches SIL 3 by its
+        PFDavg, but may claim SIL 1 alone:
+
+        >>> from repyability import SafetyChannel, SafetyFunction
+        >>> transmitter = SafetyChannel(
+        ...     1e-6, dangerous_detected=2e-6, safe=2e-6, repair=8.0,
+        ...     proof_test_interval=730.0, element_type="B",
+        ... )
+        >>> function = SafetyFunction({"a": transmitter}, k=1)
+        >>> claim = function.architectural_constraints("1H", "low_demand")
+        >>> claim.hardware_fault_tolerance, claim.sil_allowed
+        ({('a',): 0}, {('a',): 1})
+        >>> claim.sil_reached.sil, claim.sil_claimed
+        (3, 1)
+        """
+        one_of("route", route, _ROUTES)
+        one_of("mode", mode, MODES)
+        for name in self.channels:
+            self._check_route(route, name)
+        votes = {_names(vote): vote for vote in self._structure.parts}
+        tolerance = {
+            names: int(_fewest_failures(vote, names)) - 1
+            for names, vote in votes.items()
+        }
+        allowed = {
+            names: self._allowed(vote, route, mode)
+            for names, vote in votes.items()
+        }
+        reached = self.sil(mode, hours_per_unit)
+        return ArchitecturalConstraints(
+            route=route,
+            mode=mode,
+            hardware_fault_tolerance=tolerance,
+            sil_allowed=allowed,
+            sil_reached=reached,
+            sil_claimed=min(reached.sil, *allowed.values()),
+        )
+
+    def _allowed(self, vote: _Part, route: str, mode: str) -> int:
+        """The highest SIL ``vote``'s architecture allows by ``route``."""
+        names = _names(vote)
+
+        def best(name, failures) -> int:
+            """The level of ``failures`` channels failing together, the
+            best of them channel ``name``."""
+            channel = self.channels[name]
+            return architectural_sil(
+                int(failures) - 1,
+                route,
+                mode=mode,
+                element_type=channel.element_type,
+                safe_failure_fraction=channel.safe_failure_fraction,
+            )
+
+        alone = {name: best(name, 1) for name in names}
+        together = {
+            name: _fewest_failures(
+                vote, {other for other in names if alone[other] <= alone[name]}
+            )
+            for name in names
+        }
+        return min(
+            best(name, failures)
+            for name, failures in together.items()
+            if math.isfinite(failures)
+        )
+
+    def _check_route(self, route: str, name: Hashable) -> None:
+        """Refuse a channel ``route`` cannot read."""
+        channel = self.channels[name]
+        if route == "1H":
+            if channel.element_type is None:
+                raise ValueError(
+                    "Route 1H reads each channel's element_type, and "
+                    f"channel {name!r} has none: give its SafetyChannel "
+                    "element_type='A' (a simple element) or 'B'."
+                )
+            if math.isnan(channel.safe_failure_fraction):
+                raise NotImplementedError(
+                    "Route 1H reads each channel's safe failure fraction, "
+                    f"and channel {name!r} has none: its undetected "
+                    "failures have no constant rate, or it never fails. "
+                    "Take route='2H' or '61511', which read the hardware "
+                    "fault tolerance alone."
+                )
+        if route == "2H" and channel.element_type == "B":
+            coverage = channel.diagnostic_coverage
+            if not round(coverage, 12) >= 0.6:
+                raise ValueError(
+                    "Route 2H takes a type B element with a diagnostic "
+                    f"coverage of at least 60%, and channel {name!r} has "
+                    f"{coverage:.4g}. Take route='1H'."
+                )
 
     def results(
         self, mode: str, hours_per_unit: float = 1.0
@@ -1274,7 +1714,7 @@ class SafetyFunction:
             return (
                 f"IEC 61508-6 Annex B gives no simplified formula for a "
                 f"{vote[0]}oo{vote[1]} vote (it gives 1oo1, 1oo2, 2oo2, "
-                "2oo3 and 1oo3)." + use
+                "2oo3, 1oo3 and 1oo2D)." + use
             )
         channels = list(stage.channels.values())
         if any(channel != channels[0] for channel in channels[1:]):
@@ -1292,9 +1732,10 @@ class SafetyFunction:
         the PFDavg, B.3.3.2 for the PFH) for this vote, and the
         rare-event spurious-trip rate, to set beside the exact values.
 
-        For 1oo1, 1oo2, 2oo2, 2oo3 and 1oo3 votes of channels alike, with
-        constant rates. With ``lambda_D = lambda_DU + lambda_DD``, ``r =
-        N - M + 1`` failures taking the vote down, and the down times
+        For 1oo1, 1oo2, 2oo2, 2oo3, 1oo3 and 1oo2D votes of channels
+        alike, with constant rates. With ``lambda_D = lambda_DU +
+        lambda_DD``, ``r = N - M + 1`` failures taking the vote down, and
+        the down times
 
         ```text
         t_j = (lambda_DU / lambda_D) (T1 / (j + 1) + MRT)
@@ -1312,6 +1753,21 @@ class SafetyFunction:
                  + beta lambda_DU
         ```
 
+        and for the 1oo2D (B.3.2.2.4 and B.3.3.2.4), with ``lambda_o =
+        lambda_i + lambda_SD`` the rate at which a channel is out, ``K``
+        the ``switching_efficiency``, and the down times
+
+        ```text
+        t_CE' = (lambda_DU (T1/2 + MRT) + (lambda_DD + lambda_SD) MTTR)
+                / (lambda_DU + lambda_DD + lambda_SD)
+        t_GE' = T1/3 + MRT
+
+        PFDavg = 2 (1 - beta) lambda_DU lambda_o t_CE' t_GE'
+                 + 2 (1 - K) lambda_DD t_CE' + beta lambda_DU (T1/2 + MRT)
+        PFH    = 2 (1 - beta) lambda_DU lambda_o t_CE'
+                 + 2 (1 - K) lambda_DD + beta lambda_DU
+        ```
+
         They are first-order approximations: they take ``lambda_D * T1``
         small, multiply average down times where the exact value
         averages a product, leave the common cause out of a vote one
@@ -1319,7 +1775,10 @@ class SafetyFunction:
         undetected failure completes (compare ``pfh(undetected_only=
         True)``). The spurious-trip rate is ``C(N, M) M lambda_S^M
         MTTR^(M-1)``, the safe failures' independent part, plus ``beta_S
-        lambda_S`` where ``M > 1``. See [safety
+        lambda_S`` where ``M > 1``; a 1oo2D's is ``2 lambda_SU + 2
+        lambda_s^2 MTTR + beta_D K lambda_DD + beta_S lambda_SD``, with
+        ``lambda_s = (1 - beta_D) K lambda_DD + (1 - beta_S) lambda_SD``
+        the detected failures that act on one channel. See [safety
         functions](../guide/safety-functions.md) for how far each lies
         from the exact value, and for a published worked example they
         reproduce.
@@ -1334,7 +1793,8 @@ class SafetyFunction:
         -------
         SimplifiedSafetyFormulas
             The formulas' PFDavg, PFH and spurious-trip rate, and the
-            down times ``t_1 ... t_r``.
+            down times ``t_1 ... t_r`` (a 1oo2D's ``t_CE'`` and
+            ``t_GE'``).
 
         Raises
         ------
@@ -1364,6 +1824,10 @@ class SafetyFunction:
             # (The diagrams refuse a coverage below 1 with no full test.)
             interval = coverage * interval + (1.0 - coverage) * float(
                 channel.full_test
+            )
+        if stage.switching_efficiency is not None:
+            return _simplified_1oo2d(
+                stage, channel, undetected, interval, mttr, mrt
             )
         if dangerous > 0.0:
             times = tuple(
@@ -1420,15 +1884,16 @@ class SafetyFunction:
         time; 0 is instant), ``"undetected_repair"`` (where it is
         given), ``"proof_test_interval"`` (the full test moves with it,
         every so many tests as before), ``"proof_test_coverage"`` (where
-        a ``full_test`` is given, as a coverage below 1 needs one) and
-        ``"proof_test_offset"``; a model in place of a rate or a repair
+        a ``full_test`` is given, as a coverage below 1 needs one),
+        ``"proof_test_offset"`` and ``"safe_diagnostic_coverage"`` (where
+        it is given); a model in place of a rate or a repair
         time gives its parameters instead (``"dangerous_undetected.alpha"``,
         ``"repair.failure_rate"``, ...). Each vote over more than one
         channel, keyed by the tuple of its channels' names (inner votes
         before the votes on them), has ``"beta"``, ``"beta_detected"``
         and ``"beta_safe"``, each where it can be set (the channels
         beneath alike, and no other vote over them sharing a cause of
-        that kind).
+        that kind), and a 1oo2D vote its ``"switching_efficiency"``.
 
         Returns
         -------
@@ -1660,16 +2125,23 @@ class SafetyFunction:
                     (0.0, 1.0),
                 )
             field_levers("proof_test_offset", offset, (0.0, interval))
+            field_levers(
+                "safe_diagnostic_coverage",
+                channel.safe_diagnostic_coverage,
+                (0.0, 1.0),
+            )
         for names, part in _votes(self._structure):
-            for field in _BETAS:
+            for field in _FRACTIONS:
+                if getattr(part, field, None) is None:
+                    continue
                 value = float(getattr(part, field))
 
                 def shared(v, part=part, field=field):
                     return self._with(
-                        {}, {id(part): {field: _fraction(v, field)}}
+                        {}, {id(part): {field: fraction(v, field)}}
                     )
 
-                if value == 0.0:
+                if value == 0.0 and field in _BETAS:
                     # Listed where it can be set: the channels beneath
                     # alike, and no other vote over them sharing a cause
                     # of this kind.
@@ -1794,9 +2266,9 @@ class SafetyFunction:
                     if not all(0.0 <= v <= 1.0 for v in values):
                         raise ValueError(
                             f"{label}: the distribution for {field!r} gives "
-                            "values outside [0, 1]; a common-cause "
-                            "fraction's distribution must give values in "
-                            "[0, 1] (a beta distribution, say)."
+                            "values outside [0, 1]; a fraction's "
+                            "distribution must give values in [0, 1] (a "
+                            "beta distribution, say)."
                         )
                     for i in range(n):
                         fractions[i].setdefault(id(vote), {})[field] = values[
@@ -1876,8 +2348,8 @@ class SafetyFunction:
         betas: Optional[Dict[int, Dict[str, float]]] = None,
     ) -> "SafetyFunction":
         """This function with the channels named in ``channels``
-        replaced, and the votes' common-cause fractions in ``betas`` (by
-        the ``id`` of the vote in this function's structure)."""
+        replaced, and the votes' fractions in ``betas`` (by the ``id`` of
+        the vote in this function's structure)."""
         out = type(self).__new__(type(self))
         structure = _with_channels(self._structure, channels, betas)
         assert isinstance(structure, _Series)
@@ -1886,8 +2358,8 @@ class SafetyFunction:
 
     def _uncertain_rates(self, uncertainty) -> List[tuple]:
         """``uncertainty``, checked: ``(names, field, spec, label, vote)``
-        for each rate drawn (``vote`` None) and each vote's common-cause
-        fraction (``vote`` the vote in this function's structure)."""
+        for each rate drawn (``vote`` None) and each vote's fraction
+        (``vote`` the vote in this function's structure)."""
         if uncertainty is None:
             fits: Dict[int, List[Hashable]] = {}
             for name, channel in self.channels.items():
@@ -1930,12 +2402,14 @@ class SafetyFunction:
                 raise ValueError(
                     f"The uncertainty of {key!r} must be {{rate: "
                     "distribution}, the rate one of "
-                    f"{list(_RATES)!r} (or a vote's {list(_BETAS)!r}), or "
+                    f"{list(_RATES)!r} (or a vote's {list(_FRACTIONS)!r}), or "
                     f"'fit', got {spec!r}."
                 )
             for field, given in spec.items():
-                if field in _BETAS:
-                    out.append(self._uncertain_beta(key, names, field, given))
+                if field in _FRACTIONS:
+                    out.append(
+                        self._uncertain_fraction(key, names, field, given)
+                    )
                     if (
                         drawn.setdefault((id(out[-1][-1]), field), key)
                         is not key
@@ -1949,8 +2423,8 @@ class SafetyFunction:
                     raise ValueError(
                         f"The uncertainty of {key!r} names {field!r}, "
                         f"which is not a rate; the rates are "
-                        f"{list(_RATES)!r}, and a vote's common-cause "
-                        f"fractions {list(_BETAS)!r}."
+                        f"{list(_RATES)!r}, and a vote's fractions "
+                        f"{list(_FRACTIONS)!r}."
                     )
                 values = [getattr(self.channels[n], field) for n in names]
                 if any(v is not values[0] and v != values[0] for v in values):
@@ -1987,17 +2461,22 @@ class SafetyFunction:
                 )
         return out
 
-    def _uncertain_beta(self, key, names, field: str, given) -> tuple:
-        """The source for a vote's common-cause fraction ``field`` drawn
-        from ``given``: ``key`` must name the vote's channels."""
+    def _uncertain_fraction(self, key, names, field: str, given) -> tuple:
+        """The source for a vote's fraction ``field`` (a common cause's, or
+        a 1oo2D's efficiency) drawn from ``given``: ``key`` must name the
+        vote's channels."""
         votes = _votes(self._structure)
         vote = {frozenset(n): part for n, part in votes}.get(frozenset(names))
         if vote is None:
             raise ValueError(
                 f"The uncertainty of {key!r} names {field!r}, a vote's "
-                f"common-cause fraction, and {key!r} is not the channels of "
-                "a vote; the votes are "
-                f"{[n for n, _ in votes]!r}."
+                f"fraction, and {key!r} is not the channels of a vote; the "
+                f"votes are {[n for n, _ in votes]!r}."
+            )
+        if getattr(vote, field, None) is None:
+            raise ValueError(
+                f"The uncertainty of {key!r} names {field!r}, which a 1oo2D "
+                "vote alone has, and this vote was not given one."
             )
         try:
             self._with({}, {id(vote): {field: 0.5}})
@@ -2025,8 +2504,8 @@ class SafetyFunction:
         dict
             The ``repyability_version`` that wrote it, the ``type``
             (``"SafetyFunction"``), the ``channels`` (each saved once) and
-            the ``function``: a ``"vote"`` of channels, a ``"vote_of"``
-            functions or a ``"series"``, nested.
+            the ``function``: a ``"vote"`` or a ``"1oo2D"`` vote of
+            channels, a ``"vote_of"`` functions or a ``"series"``, nested.
 
         Raises
         ------
@@ -2059,9 +2538,7 @@ class SafetyFunction:
 
         def saved(part) -> dict:
             if isinstance(part, _Stage):
-                return {
-                    "kind": "vote",
-                    "k": part.k,
+                vote = {
                     "channels": [
                         {"name": name, "channel": index(channel)}
                         for name, channel in part.channels.items()
@@ -2069,6 +2546,19 @@ class SafetyFunction:
                     "beta": part.beta,
                     "beta_detected": part.beta_detected,
                     "beta_safe": part.beta_safe,
+                }
+                if part.switching_efficiency is not None:
+                    # A kind of its own, which a release without the
+                    # 1oo2D refuses, rather than reads as a 1oo2.
+                    return {
+                        "kind": "1oo2D",
+                        **vote,
+                        "switching_efficiency": part.switching_efficiency,
+                    }
+                return {
+                    "kind": "vote",
+                    "k": part.k,
+                    **vote,
                     "detected_trips": part.detected_trips,
                 }
             if isinstance(part, _Voted):
@@ -2126,17 +2616,18 @@ class SafetyFunction:
 
         def loaded(part: dict) -> "SafetyFunction":
             what = part.get("kind")
-            if what == "vote":
+            if what in ("vote", "1oo2D"):
                 return cls(
                     {
                         _node_name(entry["name"]): table[entry["channel"]]
                         for entry in part["channels"]
                     },
-                    part["k"],
+                    part.get("k", 1),
                     beta=part["beta"],
                     beta_detected=part["beta_detected"],
                     beta_safe=part["beta_safe"],
-                    detected_trips=part["detected_trips"],
+                    detected_trips=part.get("detected_trips", False),
+                    switching_efficiency=part.get("switching_efficiency"),
                 )
             if what == "vote_of":
                 return cls.vote(
@@ -2150,7 +2641,7 @@ class SafetyFunction:
                 return cls.series(*(loaded(p) for p in part["parts"]))
             raise ValueError(
                 f"Unknown part of a safety function {what!r}: expected "
-                "'vote', 'vote_of' or 'series'."
+                "'vote', '1oo2D', 'vote_of' or 'series'."
             )
 
         return loaded(d["function"])
@@ -2219,8 +2710,8 @@ class SafetyFunction:
             An [`AnalysisRoute`][repyability.AnalysisRoute] for each of
             ``pfd_avg``, ``pfd_breakdown``, ``pfh``,
             ``spurious_trip_rate``, ``safe_failure_fraction``, ``sil``,
-            ``results``, ``measure_uncertainty`` and
-            ``simplified_formulas``.
+            ``architectural_constraints``, ``results``,
+            ``measure_uncertainty`` and ``simplified_formulas``.
         """
         dangerous = self.dangerous.analysis_routes()
         pfd_avg = dangerous["mean_unavailability"]
@@ -2244,6 +2735,13 @@ class SafetyFunction:
                 ),
                 "sil": _worst(
                     "The band of the PFDavg or of the PFH, by the mode.",
+                    pfd_avg,
+                    pfh,
+                ),
+                "architectural_constraints": _worst(
+                    "The route's table read by each vote's hardware fault "
+                    "tolerance, beside the band of the PFDavg or of the "
+                    "PFH, by the mode.",
                     pfd_avg,
                     pfh,
                 ),
@@ -2275,8 +2773,10 @@ class SafetyFunction:
 
 #: The rates a channel's uncertainty may draw.
 _RATES = ("dangerous_undetected", "dangerous_detected", "safe")
-#: A vote's common-cause fractions, by kind.
+#: A vote's common-cause fractions, by kind, and with them the
+#: switch-over's efficiency, which a 1oo2D vote alone has.
 _BETAS = ("beta", "beta_detected", "beta_safe")
+_FRACTIONS = _BETAS + ("switching_efficiency",)
 
 
 def _no_lever(key, name: str, found: List[tuple]) -> ValueError:
@@ -2338,14 +2838,60 @@ def _channel_from_dict(saved: dict) -> SafetyChannel:
     )
 
 
-def _revealed(rate: float, repair) -> dict:
-    """A component whose failures are revealed, at a constant rate."""
+def _revealed(rate: float, channel: SafetyChannel):
+    """The channel's failures of one kind, revealed as they happen, as a
+    component: one that never fails where the rate is 0."""
     import surpyval as surv
 
+    if rate == 0.0:
+        return PerfectReliability
     return {
         "reliability": surv.Exponential.from_params([rate]),
-        "repairability": repair,
+        "repairability": channel._repairs()[0][0],
     }
+
+
+def _simplified_1oo2d(
+    stage: _Stage,
+    channel: SafetyChannel,
+    undetected: float,
+    interval: float,
+    mttr: float,
+    mrt: float,
+) -> SimplifiedSafetyFormulas:
+    """IEC 61508-6 Annex B's formulas for a 1oo2D vote (B.3.2.2.4 and
+    B.3.3.2.4), and its rare-event spurious-trip rate."""
+    detected = float(channel.dangerous_detected)
+    safe_detected = channel._safe_detected()
+    acted_on = float(stage.switching_efficiency or 0.0)
+    found = detected + safe_detected
+    t_ce = t_ge = 0.0
+    if undetected + found > 0.0:
+        t_ce = (undetected * (interval / 2.0 + mrt) + found * mttr) / (
+            undetected + found
+        )
+        t_ge = interval / 3.0 + mrt
+    own = (1.0 - stage.beta) * undetected
+    out = own + (1.0 - stage.beta_detected) * detected + safe_detected
+    missed = 2.0 * (1.0 - acted_on) * detected
+    shared = stage.beta * undetected
+    one = (1.0 - stage.beta_detected) * acted_on * detected
+    one += (1.0 - stage.beta_safe) * safe_detected
+    return SimplifiedSafetyFormulas(
+        pfd_avg=(
+            2.0 * own * out * t_ce * t_ge
+            + missed * t_ce
+            + shared * (interval / 2.0 + mrt)
+        ),
+        pfh=2.0 * own * out * t_ce + missed + shared,
+        spurious_trip_rate=(
+            2.0 * (float(channel.safe) - safe_detected)
+            + 2.0 * one**2 * mttr
+            + stage.beta_detected * acted_on * detected
+            + stage.beta_safe * safe_detected
+        ),
+        down_times=(t_ce, t_ge),
+    )
 
 
 def _worst(reason: str, *parts: AnalysisRoute) -> AnalysisRoute:

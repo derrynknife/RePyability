@@ -11,7 +11,6 @@ in time that grows with the number of groups rather than doubling.
 
 import itertools
 import random
-import time
 
 import numpy as np
 import pytest
@@ -27,6 +26,7 @@ from repyability import (
 )
 from repyability.rbd import _ccf_modules
 from repyability.rbd.ccf import _as_independent, shock_outcomes
+from repyability.tests._work import growth
 
 # The diagrams here reach large probabilities of failing on purpose, to try
 # the arithmetic: past the rare-event range a group's model is meant for,
@@ -127,6 +127,30 @@ def joint_of(states: dict) -> np.ndarray:
     )
 
 
+def moved_together(rbd, group, p, q) -> tuple:
+    """How fast the system's probability of failing rises with that of
+    ``group``'s members, by a difference of the sum over every combination of
+    every group's outcomes: of whichever of the system's two probabilities
+    is the smaller, and in steps that suit a chance of failing near 1 (by
+    probability, the sums are polynomials in it). And how far rounding can
+    put that out."""
+    R, Q = p[group.members[0]], q[group.members[0]]
+    h = 1e-4 * (Q if group.model.basis == "probability" else np.minimum(Q, R))
+
+    def system(steps: int) -> np.ndarray:
+        up = {**p, **{m: R - steps * h for m in group.members}}
+        down = {**q, **{m: Q + steps * h for m in group.members}}
+        return sum(
+            w * np.array(rbd._system_probabilities(given, failing))
+            for w, given, failing in shock_outcomes(rbd.ccf_groups, up, down)
+        )
+
+    less, more = system(-1), system(1)
+    works, fails = (more - less) / (2.0 * h)
+    rounding = 1e-14 * np.min(more, axis=0) / h
+    return np.where(more[1] < more[0], fails, -works), rounding
+
+
 def agree(rbd, x, rel=1e-10):
     pairs = chosen_pairs(rbd)
     R, Q, sums, fv, states = every_combination(rbd, x, pairs)
@@ -152,6 +176,21 @@ def agree(rbd, x, rel=1e-10):
             np.testing.assert_allclose(
                 value, sums[key][node], rtol=rel, err_msg=key
             )
+    p, q = rbd._importance_inputs(x, set(), set())
+    works, fails, slopes = evaluation.slopes()
+    np.testing.assert_allclose(works, R, rtol=rel)
+    np.testing.assert_allclose(fails, Q, rtol=rel)
+    assert len(slopes) == len(rbd.nodes) - len(grouped) + len(rbd.ccf_groups)
+    for node in set(rbd.nodes) - grouped:
+        works, fails, up_ok, down_ok, up_bad, down_bad = (
+            sums[key][node] for key in KEYS
+        )
+        rise = np.where(Q <= R, down_bad - down_ok, up_ok - up_bad)
+        np.testing.assert_allclose(slopes[node], rise, rtol=1e-8, atol=1e-14)
+    for group in rbd.ccf_groups:
+        rise, rounding = moved_together(rbd, group, p, q)
+        off = np.abs(slopes[tuple(group.members)] - rise)
+        assert np.all(off <= 1e-6 * rise + rounding), group
     joint = rbd.joint_importance(x)
     for pair in pairs:
         np.testing.assert_allclose(
@@ -161,7 +200,6 @@ def agree(rbd, x, rel=1e-10):
             atol=1e-13,
             err_msg=str(pair),
         )
-    p, q = rbd._importance_inputs(x, set(), set())
     shares = rbd._ccf_fv_numerators(p, q, set(), set(), "c", "exact")
     for node in rbd.nodes:
         np.testing.assert_allclose(
@@ -236,6 +274,15 @@ def test_groups_that_would_multiply_are_written_out():
         *rbd._importance_inputs(X, set(), set()), set(), set()
     )
     assert sorted(evaluation.causes) == list(range(7))
+    # The common-cause guide's trains: thirty MGL groups (5 ** 30
+    # combinations), each written out as independent causes, none
+    # conditioned on.
+    rbd = trains(30, 3, lambda i: MGL(0.1, 0.3))
+    assert sorted(rbd._ccf_plan(rbd.ccf_groups).expanded) == list(range(30))
+    evaluation = rbd._ccf_evaluation(
+        *rbd._importance_inputs(X, set(), set()), set(), set()
+    )
+    assert sorted(evaluation.causes) == list(range(30))
     # Exclusive causes with no independent equivalent are conditioned on.
     rbd = trains(4, 3, lambda i: MGL(0.1, 0.0))
     assert rbd._ccf_plan(rbd.ccf_groups).expanded
@@ -311,10 +358,10 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     # The issue's tree: a group in each of 40 modules, which every
     # combination of outcomes would take 2 ** 40 evaluations for. Each
     # beta-factor cause written as a repeated event gives the same.
-    tree = paired_tree(40)
-    start = time.perf_counter()
-    value = tree.top_event_probability()
-    assert time.perf_counter() - start < 5.0
+    # The work grows as the modules do (about 2 times for twice as
+    # many), where every combination would grow it 2 ** 20 times.
+    assert growth(lambda n: paired_tree(n).top_event_probability(), 40) < 8
+    value = paired_tree(40).top_event_probability()
     gates, events = {}, {}
     for i in range(40):
         gates[f"A{i}"] = ("or", [f"a{i}", f"c{i}"])
@@ -337,11 +384,18 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     ],
 )
 def test_many_groups_across_trains_are_quick(model):
+    # Thirty groups in one module: written out, none conditioned on, and
+    # the work grows as a low power of the trains (2 to 3.2 times for
+    # twice as many), where conditioning would grow it 5 ** 15 times.
     rbd = trains(30, 3, model)
-    start = time.perf_counter()
-    rbd.ff(X)
-    rbd.birnbaum_importance(X)
-    assert time.perf_counter() - start < 30.0
+    assert sorted(rbd._ccf_plan(rbd.ccf_groups).expanded) == list(range(30))
+
+    def work(kinds):
+        rbd = trains(kinds, 3, model)
+        rbd.ff(X)
+        rbd.birnbaum_importance(X)
+
+    assert growth(work, 30) < 8
     # A tree of the same trains agrees with the diagram.
     small = trains(9, 3, model)
     tree = FaultTree.from_rbd(small)

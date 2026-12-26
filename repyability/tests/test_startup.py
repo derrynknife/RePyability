@@ -12,8 +12,8 @@ import surpyval as surv
 from repyability import RepairableRBD
 from repyability.rbd import _montecarlo as montecarlo
 
-# Loaded only by the calls that need them: FFT convolution (cold standby,
-# block replacement), the progress bar, and the parallel runs' processes.
+# Loaded only by the calls that need them: FFT convolution (block
+# replacement), the progress bar, and the parallel runs' processes.
 DEFERRED = (
     "scipy.signal",
     "tqdm",

@@ -13,8 +13,10 @@ the node. (A plan is a ``UnitPlan``: ``MaintenancePlan`` is the result
 of ``RepairableRBD.optimal_replacement_intervals``.)
 """
 
-from dataclasses import dataclass, field, fields
-from typing import Any, ClassVar, Dict, Hashable, Optional, Tuple
+import functools
+import re
+from dataclasses import dataclass, field, fields, replace
+from typing import Any, Callable, ClassVar, Dict, Hashable, Optional, Tuple
 
 #: A task that takes no time.
 INSTANT = "instant"
@@ -78,7 +80,8 @@ class Restoration:
         (to the age gained since the last action).
     to_age : float, optional
         A virtual age, 0 or more and in the plan's unit of time, that
-        each task leaves the unit at, whatever its age before.
+        each task leaves the unit at, whatever its age before: an age of
+        its life's, so in operating time where the plan has a ``duty``.
     process : surpyval GeneralizedRenewal, optional
         A fitted renewal process whose Kijima model and factor each task
         takes.
@@ -194,7 +197,7 @@ class AgePolicy(_Task):
     ----------
     interval : float
         The age at which the unit is replaced, in the plan's unit of time,
-        more than 0 (``inf``: never).
+        more than 0 (``inf``: never, but at an ``opportunity``).
     cost : float or distribution, optional
         The price of each task, in money: a number, or a distribution of it
         (anything with ``qf`` and ``mean``, such as a fitted surpyval
@@ -288,8 +291,6 @@ class BlockPolicy(_Task):
         times = _take(spec, used, "replace_at")
         if times is None:
             return task
-        from dataclasses import replace
-
         return replace(task, times=times)
 
 
@@ -402,8 +403,6 @@ class CalendarReplacement(_Task):
     @classmethod
     def _read(cls, spec: dict, used: set):
         task = super()._read(spec, used)
-        from dataclasses import replace
-
         return replace(task, policy=_take(spec, used, "calendar"))
 
 
@@ -426,7 +425,8 @@ class AtShutdown(_Task):
         every shut and replaced above ``threshold``.
     older_than : float, optional
         Renewed at a shut only if its age then is at least this, in the
-        plan's unit of time.
+        plan's unit of time: the calendar time since it was put in or, with
+        ``basis="operating"``, its running hours since.
     threshold : float, optional
         Under ``"condition"``: the probability of failing
         before the next shut, given its age, above which it is replaced.
@@ -441,10 +441,12 @@ class AtShutdown(_Task):
         How much of the unit's age each task takes away; None (the
         default) renews it as new.
     basis : str, optional
-        What the task's times are counted in: ``"calendar"`` (None, the
+        What ``older_than`` is counted in: ``"calendar"`` (None, the
         default) or ``"operating"``, the unit's running hours, put on the
         calendar through its ``duty`` (see [Operating part of the
-        time](../guide/repairable.md#operating-part-of-the-time)).
+        time](../guide/repairable.md#operating-part-of-the-time)). The shuts
+        themselves are on the calendar, so a task with no ``older_than``
+        takes no ``"operating"``.
     """
 
     shutdown: Any = None
@@ -478,8 +480,6 @@ class AtShutdown(_Task):
     @classmethod
     def _read(cls, spec: dict, used: set):
         task = super()._read(spec, used)
-        from dataclasses import replace
-
         return replace(task, policy=_take(spec, used, "policy", "block"))
 
 
@@ -773,6 +773,7 @@ _OWN_KEYS = (
     "demand_plan",
     "demand_basis",
     "demand",
+    "repair_delay",
 )
 
 
@@ -792,6 +793,38 @@ def _kind(task) -> str:
     )
 
 
+def _of_the_plan(said: str) -> str:
+    """What the plan's diagram says of a refusal, with each of the diagram's
+    methods it names that a plan does not have (``cost()``) called as from
+    the plan (``diagram().cost()``)."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    def called(match) -> str:
+        name = match[1]
+        of_diagram = hasattr(RepairableRBD, name)
+        own = hasattr(UnitPlan, name) or not of_diagram
+        return match[0] if own else f"diagram().{match[0]}"
+
+    return re.sub(r"(?<![\w.])(\w+)\(", called, said)
+
+
+def _asks_its_diagram(method: Callable) -> Callable:
+    """A ``UnitPlan``'s method that its one-node diagram answers: what the
+    diagram refuses is refused in the plan's words (``_of_the_plan``)."""
+
+    @functools.wraps(method)
+    def asked(*args, **kwargs):
+        from repyability.rbd.routes import Refused
+
+        try:
+            return method(*args, **kwargs)
+        except (NotImplementedError, Refused) as error:
+            error.args = (_of_the_plan(str(error)), *error.args[1:])
+            raise
+
+    return asked
+
+
 @dataclass(frozen=True)
 class UnitPlan:
     """One unit's maintenance plan: its ``life`` and ``repair`` (time to
@@ -806,10 +839,11 @@ class UnitPlan:
     maintenance group's name), ``standby`` (a dict, making the node a
     standby group of such units), ``duty`` (the share of the time it
     operates, for a life in operating hours), ``covariates`` (a
-    surpyval ``StepSchedule``), ``spares`` (its shelf of spares) and
+    surpyval ``StepSchedule``), ``spares`` (its shelf of spares),
     ``demand_rate``, ``demand_times``, ``demand_plan`` and
     ``demand_basis`` (when the demands come on a life that is a
-    probability of failing per demand) are as in the spec.
+    probability of failing per demand) and ``repair_delay`` (the delay
+    before each repair starts) are as in the spec.
 
     Three terms are the unit's own money, which a valuation
     (``expected_npv``) takes as it takes its arguments of the same names
@@ -824,9 +858,10 @@ class UnitPlan:
     A plan is valued alone through the diagram of its one node
     (``diagram()``, the node named ``UnitPlan.NODE``): ``expected_npv``,
     ``cash_flows``, ``npv_distribution``, ``plan_vs_actual``,
-    ``expected_cost``, ``expected_cost_rate``, ``events_by_period``,
-    ``failures_by_period`` and the optimisers are that diagram's, so a plan
-    alone and a diagram holding it give the same values by the same code.
+    ``value_now``, ``next_actions``, ``expected_cost``,
+    ``expected_cost_rate``, ``events_by_period``, ``failures_by_period``
+    and the optimisers are that diagram's, so a plan alone and a diagram
+    holding it give the same values by the same code.
     Each takes ``calendar``, a ``schedule.CalendarContext`` whose ``duty``
     names the node ``"unit"``: the diagram on that calendar.
 
@@ -867,7 +902,7 @@ class UnitPlan:
         ages); negative for a cost of disposal. In the simulated runs a
         unit down at the end (in its repair, or failed unseen by its
         tests) is worth nothing; the age is its virtual age where it
-        keeps one, and its operating time on a duty plan; a group's
+        keeps one, and in operating time where it has a ``duty``; a group's
         units are each worth the function at its own age (a spare's the
         life it has used up waiting); and inside a nested diagram each
         unit is credited by its own salvage.
@@ -905,6 +940,10 @@ class UnitPlan:
         A demand mode beside a life that wears out, as a spec's
         ``"demand"``: the ``"probability"`` that a demand fails the unit
         and the demands' ``"rate"``, set ``"times"`` or ``"plan"``.
+    repair_delay : model, float or "instant", optional
+        The administrative and logistic delay before each repair starts,
+        as a spec's ``"repair_delay"``: a fixed time (a number) or a model
+        of it.
 
     Examples
     --------
@@ -943,6 +982,7 @@ class UnitPlan:
     demand_plan: Any = None
     demand_basis: Optional[str] = None
     demand: Optional[dict] = None
+    repair_delay: Any = None
 
     #: The node a plan valued alone is in its one-node diagram
     #: (``diagram()``): what its results' tables name.
@@ -1168,6 +1208,8 @@ class UnitPlan:
         """How each valuation of the plan alone is worked out (exact,
         numerical, simulated or refused, with the reason), without
         running anything: its diagram's routes, by the plan's method.
+        ``events_by_period`` (and ``failures_by_period``) counts what the
+        exact methods refuse in the simulations' histories.
 
         Parameters
         ----------
@@ -1175,13 +1217,26 @@ class UnitPlan:
             The calendar the plan's diagram runs on (its ``duty`` names
             the node ``"unit"``); by default none.
         """
-        routes = self.diagram(calendar).analysis_routes()
+        from repyability.rbd.routes import REFUSED
+
+        routes = {
+            name: replace(route, reason=_of_the_plan(route.reason))
+            for name, route in self.diagram(calendar).analysis_routes().items()
+        }
+        counted = routes["expected_events_by_window"]
+        if counted.route == REFUSED:
+            counted = routes["simulate_timelines"]
         return {
-            mine: routes[theirs]
-            for mine, theirs in _PLAN_ROUTES.items()
-            if theirs in routes
+            **{
+                mine: routes[theirs]
+                for mine, theirs in _PLAN_ROUTES.items()
+                if theirs in routes
+            },
+            "events_by_period": counted,
+            "failures_by_period": counted,
         }
 
+    @_asks_its_diagram
     def expected_npv(self, horizon, *, calendar=None, **kwargs):
         """The plan's expected net present value over ``horizon``:
         ``RepairableRBD.expected_npv`` of its one-node diagram (the same
@@ -1236,6 +1291,7 @@ class UnitPlan:
             horizon, calendar=calendar, **kwargs
         ).cash_flows
 
+    @_asks_its_diagram
     def npv_distribution(self, horizon, *, calendar=None, **kwargs):
         """The plan's NPV in each of many simulated runs:
         ``RepairableRBD.npv_distribution`` of its one-node diagram.
@@ -1252,6 +1308,7 @@ class UnitPlan:
         """
         return self.diagram(calendar).npv_distribution(horizon, **kwargs)
 
+    @_asks_its_diagram
     def plan_vs_actual(
         self, timeline, now, horizon, *, calendar=None, **kwargs
     ):
@@ -1274,16 +1331,106 @@ class UnitPlan:
             As for ``RepairableRBD.plan_vs_actual``; a ``state`` or
             ``start_state`` is the unit's own ``NodeState``.
         """
-        state = kwargs.pop("state", None)
-        if state is not None:
-            kwargs["state"] = {self.NODE: state}
-        start = kwargs.pop("start_state", None)
-        if start is not None:
-            kwargs["start_state"] = {self.NODE: start}
         return self.diagram(calendar).plan_vs_actual(
-            {self.NODE: timeline}, now, horizon, **kwargs
+            {self.NODE: timeline}, now, horizon, **self._own_states(kwargs)
         )
 
+    def _own_states(self, kwargs: dict) -> dict:
+        """``kwargs`` with the unit's own states by its node."""
+        return {
+            name: (
+                {self.NODE: value}
+                if name in ("state", "start_state") and value is not None
+                else value
+            )
+            for name, value in kwargs.items()
+        }
+
+    @_asks_its_diagram
+    def value_now(self, history, now, horizon, *, calendar=None, **kwargs):
+        """What the plan is worth now, given what has happened to the unit,
+        and what each event did to its value:
+        ``RepairableRBD.value_now`` of its one-node diagram.
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened to the unit since the plan's start. An event
+            need not name its component.
+        now : float
+            The time now, on the plan's clock (its start is 0).
+        horizon : float
+            The length of time valued from 0, in the plan's unit of time.
+        calendar : CalendarContext, optional
+            The calendar the plan's diagram runs on (its ``duty`` names
+            the node ``"unit"``); by default none.
+        **kwargs
+            As for ``RepairableRBD.value_now``; a ``start_state`` is the
+            unit's own ``NodeState``.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import PlanEvent
+        >>> from repyability.maintenance import Prices, UnitPlan
+        >>> pump = UnitPlan(
+        ...     surv.Exponential.from_params([1e-3]),
+        ...     "instant",
+        ...     prices=Prices(replace=500.0, acquisition=2000.0),
+        ... )
+        >>> value = pump.value_now([PlanEvent(800, "failed")], 2000, 5000)
+        >>> [round(line.effect) for line in value.lines], round(value.npv)
+        ([400, -500, 600], -4000)
+        """
+        return self.diagram(calendar).value_now(
+            history, now, horizon, **self._own_states(kwargs)
+        )
+
+    @_asks_its_diagram
+    def next_actions(self, history, now, horizon, *, calendar=None, **kwargs):
+        """What the unit's next planned replacement is worth now: done at
+        once, when it is due, later or not at all.
+        ``RepairableRBD.next_actions`` of its one-node diagram (the unit's
+        choices are ``actions["unit"]``).
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened to the unit since the plan's start. An event
+            need not name its component.
+        now : float
+            The time now, on the plan's clock (its start is 0).
+        horizon : float
+            The length of time valued from 0, in the plan's unit of time.
+        calendar : CalendarContext, optional
+            The calendar the plan's diagram runs on (its ``duty`` names
+            the node ``"unit"``); by default none.
+        **kwargs
+            As for ``RepairableRBD.next_actions`` (``defer_by``, and the
+            terms it is valued on); a ``start_state`` is the unit's own
+            ``NodeState``.
+
+        Examples
+        --------
+        A part that lasts any time up to 1,000 h, 600 h old:
+
+        >>> import surpyval as surv
+        >>> from repyability.maintenance import AgePolicy, Prices, UnitPlan
+        >>> part = UnitPlan(
+        ...     surv.Uniform.from_params([0, 1000]),
+        ...     "instant",
+        ...     tasks=AgePolicy(interval=800.0, cost=100.0),
+        ...     prices=Prices(replace=1000.0),
+        ... )
+        >>> best = part.next_actions([], 600, 1000).best["unit"]
+        >>> best.kind, round(best.saving)
+        ('now', 245)
+        """
+        return self.diagram(calendar).next_actions(
+            history, now, horizon, **self._own_states(kwargs)
+        )
+
+    @_asks_its_diagram
     def expected_cost(self, t, *, calendar=None, **kwargs):
         """The plan's expected cost to ``t``:
         ``RepairableRBD.expected_cost`` of its one-node diagram.
@@ -1301,6 +1448,7 @@ class UnitPlan:
         """
         return self.diagram(calendar).expected_cost(t, **kwargs)
 
+    @_asks_its_diagram
     def expected_cost_rate(self, *, calendar=None) -> float:
         """The plan's long-run expected cost per unit time:
         ``RepairableRBD.expected_cost_rate`` of its one-node diagram.
@@ -1313,6 +1461,7 @@ class UnitPlan:
         """
         return self.diagram(calendar).expected_cost_rate()
 
+    @_asks_its_diagram
     def events_by_period(self, usage, period: str = "month", **kwargs):
         """The plan's expected events (and on request costs) in each
         calendar period: ``schedule.events_by_period`` of its one-node
@@ -1353,6 +1502,7 @@ class UnitPlan:
         """
         return self.events_by_period(usage, period, **kwargs)
 
+    @_asks_its_diagram
     def optimal_replacement_interval(self, *, calendar=None, **kwargs):
         """The plan's best age-replacement interval:
         ``RepairableRBD.optimal_replacement_intervals`` of its one-node
@@ -1368,6 +1518,7 @@ class UnitPlan:
         """
         return self.diagram(calendar).optimal_replacement_intervals(**kwargs)
 
+    @_asks_its_diagram
     def least_spend_for_downtime(
         self, horizon, limit, *, calendar=None, **kwargs
     ):
@@ -1391,6 +1542,7 @@ class UnitPlan:
             horizon, limit, **kwargs
         )
 
+    @_asks_its_diagram
     def optimal_inspection_interval(self, *, calendar=None, **kwargs):
         """The plan's best proof-test interval:
         ``RepairableRBD.optimal_inspection_intervals`` of its one-node
@@ -1413,10 +1565,10 @@ _PLAN_ROUTES = {
     "cash_flows": "expected_npv",
     "npv_distribution": "npv_distribution",
     "plan_vs_actual": "plan_vs_actual",
+    "value_now": "value_now",
+    "next_actions": "next_actions",
     "expected_cost": "expected_cost",
     "expected_cost_rate": "expected_cost_rate",
-    "events_by_period": "expected_events_by_window",
-    "failures_by_period": "expected_events_by_window",
     "optimal_replacement_interval": "optimal_replacement_intervals",
     "optimal_inspection_interval": "optimal_inspection_intervals",
     "least_spend_for_downtime": "least_spend_for_downtime",

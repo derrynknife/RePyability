@@ -144,6 +144,66 @@ def test_a_revealed_pair_against_its_chain():
     assert events.system_failures == pytest.approx(failures, rel=1e-10)
 
 
+def test_a_member_s_own_events_count_from_its_state():
+    # A member's failures are its whole rate's while it is up, so down at
+    # the start it has fewer: over [0, t), with the total rate q = lam + mu,
+    # lam mu / q (t - (1 - exp(-q t)) / q), and lam lam / q (1 - exp(-q t))
+    # / q more had it started up. Each failure is a repair, and priced.
+    lam, mu = 1 / 500, 1 / 20
+    price = {"repair_cost": 3.0}
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": revealed(lam, mu, **price), "b": revealed(lam, mu, **price)},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+    )
+    state = {"a": NodeState(alive=False, down_for=4.0)}
+    t = np.array([1.0, 100.0, 3000.0])
+    q = lam + mu
+    gone = -np.expm1(-q * t) / q
+    right = {"a": lam * mu / q * (t - gone)}
+    right["b"] = right["a"] + lam * gone
+    events = rbd.expected_events(t, state=state)
+    for node, expected in right.items():
+        for counted in (events.node_failures, events.node_corrective):
+            np.testing.assert_allclose(counted[node], expected, rtol=1e-6)
+    costs = 3.0 * (right["a"] + right["b"])
+    np.testing.assert_allclose(
+        rbd.expected_cost(t, state=state).mean, costs, rtol=1e-6
+    )
+    run = rbd.cost(100.0, mc_samples=50, seed=0, state=state)
+    assert run.mean == pytest.approx(costs[1], rel=1e-6)
+
+
+def test_a_tested_member_s_own_events_count_from_its_last_test():
+    # Tested 30 h ago and found working: its tests fall at 70 h, 170 h and
+    # so on, each finding whether it has failed since the one before.
+    lam, every = 1e-3, 100.0
+    unit = hidden(lam, every)
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": unit, "b": unit},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+    )
+    state = {n: NodeState(age=400.0, since_scheduled=30.0) for n in "ab"}
+    events = rbd.expected_events([60.0, 200.0], state=state)
+    whole = -np.expm1(-lam * every)
+    for node in "ab":
+        assert events.node_inspections[node].tolist() == [0.0, 2.0]
+        # (A failure before 0 is found at 70 h, and not counted here.)
+        first = np.exp(-lam * 30.0)
+        np.testing.assert_allclose(
+            events.node_failures[node],
+            [
+                first - np.exp(-lam * 90.0),
+                first - np.exp(-lam * 100.0) + whole - np.expm1(-lam * 30.0),
+            ],
+            rtol=1e-9,
+        )
+        np.testing.assert_allclose(
+            events.node_corrective[node], [0.0, 2.0 * whole], rtol=1e-9
+        )
+
+
 def test_a_pair_tested_together_in_closed_form():
     # Both renewed at each test: since the last, u ago, both are down if
     # the shared cause struck, or each its own.

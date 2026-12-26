@@ -25,7 +25,6 @@ The simulation follows the windows as events of their own
 
 import math
 from typing import (
-    Callable,
     Dict,
     Hashable,
     List,
@@ -39,10 +38,13 @@ from repyability.rbd._common import _common_period, _matched
 from repyability.rbd._events import _Shutdown
 from repyability.rbd._point_availability import (
     Atoms,
+    Grid,
     curve_breaks,
     curve_grids,
+    curve_jumps,
 )
 from repyability.utils.checks import number_or_nan, real_array
+from repyability.utils.vectors import on_dates
 
 #: The keys of a shutdown's spec.
 SHUTDOWN_KEYS = (
@@ -701,6 +703,11 @@ def _pause_refusal(rbd, node, shut: _Shutdown) -> Optional[str]:
         return f"{lead} is {what}: standing it still" + after
     if any(node in group.members for group in rbd.ccf_groups):
         return f"{lead} is in a common-cause group: standing it still" + after
+    if any(node in group.members for group in rbd._tied_groups):
+        return (
+            f"{lead} is tied to others by dependencies: standing it still"
+            + after
+        )
     if node in rbd._member_group:
         return f"{lead} is in a maintenance group: standing it still" + after
     if _crews._crews_limited(rbd):
@@ -1009,16 +1016,12 @@ class MaskedCurve:
         values = np.asarray(self.curve.at(self.tau(x)), dtype=float)
         return np.where(self.held(x), 0.0, values)
 
-    def down_at(self, x: np.ndarray, own: Optional[Callable] = None):
+    def down_at(self, x: np.ndarray, held=None) -> np.ndarray:
         """Its probability of being down at each time ``x``: 1 inside a
-        window, else its own (``own(tau)`` where it has a closed form,
-        else one less its curve)."""
+        window (or where it is said to be ``held``), else its own."""
         x = np.asarray(x, dtype=float)
-        u = self.tau(x)
-        down = None if own is None else own(u)
-        if down is None:
-            down = 1.0 - np.asarray(self.curve.at(u), dtype=float)
-        return np.where(self.held(x), 1.0, down)
+        held = self.held(x) if held is None else held
+        return np.where(held, 1.0, self.curve.down_at(self.tau(x)))
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of having failed at each time ``x`` (see
@@ -1039,6 +1042,15 @@ class MaskedCurve:
         x = np.asarray(x, dtype=float)
         rate = derivative(self.curve, self.tau(x), scale)
         return np.where(self.held(x), 0.0, rate)
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """Its failures per unit of time at each ``x``: its own at its own
+        time, none while a window stands its clock still."""
+        x = np.asarray(x, dtype=float)
+        still = np.zeros(x.shape, dtype=bool)
+        for shut in self.still:
+            still |= inside(shut, x)
+        return np.where(still, 0.0, self.curve.intensity(self.tau(x)))
 
     def _starts(self, stop: float) -> np.ndarray:
         parts = [shut.windows(stop)[0] for shut, _ in self.shuts]
@@ -1086,8 +1098,12 @@ class MaskedCurve:
         own, times = self._own_atoms(stop)
         starts, extra = self._extras(stop)
         # Its own events inside a window take nothing from the system,
-        # but those at a window's start (a task bound to the shut) do.
-        keep = (times < stop) & (~self.held(times) | np.isin(times, starts))
+        # but those at a window's start (a task bound to the shut) do; a
+        # unit put in then goes into service off line. One at a window's end
+        # is past it, whichever side of it its own time rounds to.
+        held = self.held(on_dates(times, self._windows(stop)[1]))
+        keep = (times < stop) & (~held | np.isin(times, starts))
+        arriving = np.where(held, 0.0, own.arriving)
         zero = np.zeros(len(starts))
         return Atoms(
             np.concatenate([times[keep], starts]),
@@ -1095,6 +1111,7 @@ class MaskedCurve:
             np.concatenate([own.planned[keep], extra]),
             np.concatenate([own.preventive[keep], zero]),
             np.concatenate([own.drop[keep], extra]),
+            np.concatenate([arriving[keep], zero]),
         )
 
     def _edges(self, start: float, stop: float) -> np.ndarray:
@@ -1113,17 +1130,18 @@ class MaskedCurve:
         )
         return np.concatenate([own, self._edges(start, stop)])
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         a, b = self.tau(np.array([start, stop]))
-        own = self._own_times(
-            curve_breaks(self.curve, float(a), float(b)), start, stop
-        )
+        own = self._own_times(of(self.curve, float(a), float(b)), start, stop)
         return np.concatenate([own, self._edges(start, stop)])
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [
-            (step, self._at_own(until))
-            for step, until in curve_grids(self.curve)
+            Grid(step, self._at_own(until), self._at_own(start))
+            for step, until, start in curve_grids(self.curve)
         ]
 
 
@@ -1154,6 +1172,25 @@ def held_importance(curves: dict, importance: dict, x: np.ndarray) -> dict:
     return out
 
 
+def let_go(
+    curves: dict, atoms: dict, down: dict, times, before, after
+) -> dict:
+    """The nodes' probabilities of being ``down`` at the instants ``times``
+    of their ``atoms``, their stops made then, as the units put into service
+    there find them: a shutdown that ends there lets go of its nodes before
+    any unit comes back (see ``_events._EventQueue``), so those are down as
+    their own curves have them just ``before`` it, unless held just
+    ``after`` too."""
+    out = dict(down)
+    for node, curve in curves.items():
+        if isinstance(curve, MaskedCurve):
+            own = atoms[node]
+            falls = _matched(times, own.times, own.failure + own.planned)
+            free = curve.down_at(before, held=curve.held(after))
+            out[node] = np.clip(free + falls, 0.0, 1.0)
+    return out
+
+
 # -- in the long run ----------------------------------------------------------
 
 
@@ -1164,17 +1201,6 @@ def held_long_run(rbd, node, times: np.ndarray) -> np.ndarray:
     out = np.zeros(times.shape, dtype=bool)
     for shut, _ in holding(rbd, node):
         out |= inside_long_run(shut, times)
-    return out
-
-
-def starting_long_run(rbd, node, times: np.ndarray, period: float):
-    """Whether a shut holding ``node`` starts at each of ``times`` (on
-    one common ``period``, to rounding)."""
-    times = np.asarray(times, dtype=float)
-    out = np.zeros(times.shape, dtype=bool)
-    for shut, _ in holding(rbd, node):
-        phase = (times - shut.offset) / shut.period
-        out |= np.abs(phase - np.round(phase)) * shut.period <= 1e-9 * period
     return out
 
 
@@ -1202,16 +1228,6 @@ def long_run_edges(rbd, period: float) -> list:
         for edges in (starts, ends):
             parts.append(edges - period * np.floor(edges / period))
     return parts
-
-
-def long_run_starts(rbd, period: float) -> np.ndarray:
-    """The shuts' starts (that take a time) over one common ``period``."""
-    parts = [np.empty(0)]
-    for shut in timed(rbd):
-        count = int(round(period / shut.period))
-        starts = shut.offset + shut.period * np.arange(count)
-        parts.append(starts - period * np.floor(starts / period))
-    return np.concatenate(parts)
 
 
 # -- what the methods take ----------------------------------------------------
@@ -1260,6 +1276,7 @@ NOT_TAKEN = (
     "spares_stock",
     "spares_front",
     "spares_allocation",
+    "repair_levels",
     "allocate_redundancy",
     "availability_allocation",
     "mttf_mttr_allocation",
@@ -1270,6 +1287,8 @@ NOT_TAKEN = (
     "optimal_replacement_intervals",
     "optimal_inspection_intervals",
     "plan_vs_actual",
+    "value_now",
+    "next_actions",
     "crew_states",
 )
 
@@ -1395,6 +1414,8 @@ def require_over_time(rbd) -> None:
         tie = "repair crews"
     elif rbd.ccf_groups:
         tie = "common-cause groups"
+    elif rbd._tied_groups:
+        tie = "dependencies"
     elif rbd._maintenance:
         tie = "maintenance groups"
     if tie is not None:

@@ -76,7 +76,8 @@ class Evaluator:
                 # (A nested RBD has been refused; a junction is no job.)
                 raise ValueError(
                     f"Node {node!r} is no job of the repair crews, so its "
-                    "copies cannot be worked out with them."
+                    "copies cannot be worked out with them: leave it out of "
+                    "nodes."
                 )
         self.designs: Dict[Tuple[int, ...], Design] = {}
 

@@ -270,6 +270,26 @@ def test_different_intervals_are_averaged_over_their_common_period():
     assert rbd.mean_unavailability() == pytest.approx(exact, rel=1e-12)
 
 
+@pytest.mark.parametrize("unit", [1.0, 1e-6, 1 / 8766, 1e6])
+@pytest.mark.parametrize("times", [2, 3, 7, 52])
+def test_tests_a_whole_number_of_intervals_apart_in_any_unit(times, unit):
+    # "b" tested at every so many of "a"'s tests, which an optimiser timed:
+    # they repeat together at each of its own. In parallel, with s and t
+    # the times since their tests, the mean of (1 - exp(-s)) (1 - exp(-t))
+    # with t = k T + s over the k's.
+    interval = 112.45083324655198 * unit
+    rate = 0.01 / unit
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": hidden(rate, interval), "b": hidden(rate, times * interval)},
+    )
+    x = rate * interval
+    once, twice = -np.expm1(-x) / x, -np.expm1(-2 * x) / (2 * x)
+    later = np.exp(-x * np.arange(times)).mean()
+    exact = 1 - once - later * once + later * twice
+    assert rbd.mean_unavailability() == pytest.approx(exact, rel=1e-11)
+
+
 def test_revealed_components_mix_with_hidden_ones():
     # A hidden-failure unit in series with an ordinary repairable one.
     rbd = RepairableRBD(
@@ -411,14 +431,23 @@ def test_tests_and_repairs_that_take_time_are_numerical():
     )
 
 
-def test_intervals_with_no_common_period_are_simulated():
+@pytest.mark.parametrize("other", [np.sqrt(2), 1.000001, 100_001.0])
+def test_intervals_with_no_common_period_are_simulated(other):
     rbd = RepairableRBD(
-        PAIR, {"a": hidden(0.01, 1.0), "b": hidden(0.01, np.sqrt(2))}
+        PAIR, {"a": hidden(0.01, 1.0), "b": hidden(0.01, other)}
     )
     with pytest.raises(NotImplementedError, match="common period"):
         rbd.mean_availability()
+
+
+def test_a_common_period_of_too_many_intervals_is_simulated():
+    # Each repeats with "a" soon enough, but all four together only after
+    # 97 * 89 * 83 of its intervals.
+    intervals = {"a": 1.0, "b": 97 / 101, "c": 89 / 103, "d": 83 / 107}
     rbd = RepairableRBD(
-        PAIR, {"a": hidden(0.01, 1.0), "b": hidden(0.01, 1.000001)}
+        [("s", node) for node in intervals]
+        + [(node, "t") for node in intervals],
+        {node: hidden(0.01, T) for node, T in intervals.items()},
     )
     with pytest.raises(NotImplementedError, match="too many"):
         rbd.mean_availability()

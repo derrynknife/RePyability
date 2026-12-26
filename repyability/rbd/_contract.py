@@ -27,6 +27,8 @@ ANALYSES = (
     "npv_distribution",
     "compare_npv",
     "plan_vs_actual",
+    "value_now",
+    "next_actions",
     "task_value",
 )
 
@@ -91,6 +93,10 @@ def _state(value):
             f"a state has unknown field(s) {unknown}; NodeState takes "
             f"{sorted(names)}."
         )
+    from repyability.rbd.serialisation import _node_name
+
+    if "state" in value:
+        value = {**value, "state": _node_name(value["state"])}
     return NodeState(**value)
 
 
@@ -102,13 +108,36 @@ def _timeline(value):
             "a timeline must be an object with end, changes, up and "
             f"planned (Timeline.to_dict()), got {value!r}."
         )
+    from repyability.rbd.serialisation import _node_name
+
     return Timeline(
         value.get("changes", []),
         value["end"],
         value.get("up", True),
         planned=value.get("planned"),
         name=value.get("name"),
+        end_state=_node_name(value.get("end_state")),
     )
+
+
+def _history(rbd, value) -> list:
+    """A history's events (``PlanEvent.to_dict()``, each an object), their
+    components by name."""
+    if not isinstance(value, list) or not all(
+        isinstance(event, dict) for event in value
+    ):
+        _fail(
+            "history must be a list of events, each an object of "
+            f"PlanEvent's fields, got {value!r}."
+        )
+    return [
+        (
+            event
+            if event.get("component") is None
+            else {**event, "component": _node(rbd, event["component"])}
+        )
+        for event in value
+    ]
 
 
 def _value_rate(value):
@@ -163,6 +192,7 @@ def _inputs(rbd, analysis: str, given: dict) -> dict:
         "state": lambda v: _by_node(rbd, v, "state", _state),
         "start_state": lambda v: _by_node(rbd, v, "start_state", _state),
         "timelines": lambda v: _by_node(rbd, v, "timelines", _timeline),
+        "history": lambda v: _history(rbd, v),
         "value_rate": _value_rate,
         "escalation": lambda v: _escalation(rbd, v),
         "salvage": lambda v: _salvage(rbd, v),
@@ -281,32 +311,41 @@ def _task_value(request) -> Tuple[Any, Dict[str, str]]:
             "a service with an effect needs the unit's plan (its life, "
             "repairs and prices) as the diagram, a UnitPlan's to_dict()."
         )
+    if not isinstance(given["task"], dict):
+        _fail("task must be a Task's to_dict(), an object.")
     does = Services(plan, effect)
     kwargs = {
         name: value
         for name, value in given.items()
         if name not in ("task", "usage", "effect")
     }
-    exact = does.no_effect
-    route = {
-        "route": "exact" if exact else "simulated",
-        "reason": (
-            "A service with no effect on the life: minus the present "
-            "value of its own cost, exactly."
-            if exact
-            else "A service with a stated effect: the plan's one-node "
-            "diagram simulated with and without the service, on common "
-            "random numbers."
-        ),
-    }
-    if not isinstance(given["task"], dict):
-        _fail("task must be a Task's to_dict(), an object.")
     result = task_value(
         Task.from_dict(given["task"]),
         does,
         _usage(given["usage"]),
         **kwargs,
     )
+    if does.no_effect:
+        route = {
+            "route": "exact",
+            "reason": "A service with no effect on the life: minus the "
+            "present value of its own cost, exactly.",
+        }
+    elif result.method == "simulated":
+        if given.get("seed") is None:
+            given["seed"] = result.seed  # the one drawn
+        route = {
+            "route": "simulated",
+            "reason": "A service with a stated effect: the plan's one-node "
+            "diagram simulated with and without the service, on common "
+            "random numbers.",
+        }
+    else:
+        route = {
+            "route": "numerical",
+            "reason": "A service with a stated effect: the unit's expected "
+            "failures with and without it, from the hazard it runs through.",
+        }
     return result, route
 
 
@@ -356,11 +395,7 @@ def _checked(spec) -> dict:
     if not isinstance(inputs, dict):
         _fail("inputs must be an object of the analysis's inputs by name.")
     request = {**spec, "inputs": dict(inputs)}
-    seeded = analysis in _SEEDED or (
-        analysis == "task_value"
-        and request["inputs"].get("effect") not in (None, {"kind": "none"})
-    )
-    if seeded and request["inputs"].get("seed") is None:
+    if analysis in _SEEDED and request["inputs"].get("seed") is None:
         request["inputs"]["seed"] = _streams.shared_seed(None)
     return request
 
@@ -375,16 +410,17 @@ def value_plan(spec: dict) -> dict:
     valued as its one-node diagram), one of the
     NPV analyses (``"expected_npv"``, ``"expected_npv_uncertainty"``,
     ``"npv_distribution"``, ``"compare_npv"`` with the ``"other"`` plan,
-    or ``"plan_vs_actual"``), and that method's inputs by name, as plain
-    data: states as ``NodeState`` fields, timelines as
+    ``"plan_vs_actual"``, ``"value_now"`` or ``"next_actions"``), and that
+    method's inputs by name, as plain data: states as ``NodeState``
+    fields, timelines as
     [`Timeline.to_dict`][repyability.Timeline.to_dict] writes them, a
-    ``value_rate`` schedule as ``{"times": [...], "rates": [...]}``, and
-    components by name. The answer echoes the request, gives the units
-    (the diagram's time unit, money in cost units), the analysis's
-    route, and the result's ``to_dict()`` or, where the analysis
-    refuses the diagram, the refusal and every NPV analysis's route.
-    It is strict JSON: a number that is not finite is the string
-    ``"inf"``, ``"-inf"`` or ``"nan"``.
+    ``history`` as a list of ``PlanEvent`` fields, a ``value_rate``
+    schedule as ``{"times": [...], "rates": [...]}``, and components by
+    name. The answer echoes the request, gives the units (the diagram's
+    time unit, money in cost units), the analysis's route, and the
+    result's ``to_dict()`` or, where the analysis refuses the diagram, the
+    refusal and every NPV analysis's route. It is strict JSON: a number
+    that is not finite is the string ``"inf"``, ``"-inf"`` or ``"nan"``.
 
     ``"task_value"`` values a service on dates, as
     [`task_value`][repyability.schedule.task_value] with
@@ -398,10 +434,13 @@ def value_plan(spec: dict) -> dict:
     ``seed``, ...). The effect is None (the default: no effect on the
     life, the service an accepted cost, valued exactly),
     ``{"kind": "restoration", "q": ..., "model": ...}`` (or ``"to_age"``,
-    ``"replace_every"``, ``"replacement_cost"``), or ``{"kind":
+    ``"replace_every"``, ``"replacement_cost"``), ``{"kind":
     "condition", "life": ..., "fresh": [...], "stale": [...], "lasts":
-    ...}`` with the fitted life as a diagram saves a node's model; with
-    an effect it is simulated, and a seed is drawn when none is given.
+    ...}`` with the fitted life as a diagram saves a node's model, or
+    ``{"kind": "hazard_ratio", "ratio": ..., "overdue_after": ...}`` (and
+    ``"since"``). Which of them are worked out and which simulated is
+    ``task_value``'s to say (the answer's ``route`` tells which it was);
+    simulated, a seed is drawn when none is given.
 
     The request is the record: valuing ``answer["request"]`` again gives
     the same answer. A seeded analysis given no ``seed`` has one drawn,
@@ -462,7 +501,12 @@ def value_plan(spec: dict) -> dict:
     args: Tuple[Any, ...] = ()
     if analysis == "compare_npv":
         args = (_diagram(request["other"], "other"),)
-    route = rbd.analysis_routes()[analysis]
+    routes = rbd.analysis_routes()
+    route = routes[analysis]
+    asked = {name: routes[name].route for name in routes if name in ANALYSES}
+    reason = route.reason
+    if route.route == r.REFUSED:
+        reason = _from_a_request(reason, asked)
     answer: Dict[str, Any] = {
         "schema": SCHEMA,
         "analysis": analysis,
@@ -471,22 +515,35 @@ def value_plan(spec: dict) -> dict:
             "time": plain(getattr(rbd, "unit", None)),
             "money": "cost units",
         },
-        "route": {"route": route.route, "reason": route.reason},
+        "route": {"route": route.route, "reason": reason},
     }
     try:
         result = getattr(rbd, analysis)(*args, **kwargs)
     except (NotImplementedError, r.Refused) as error:
         answer["refused"] = {
-            "reason": str(error),
-            "routes": {
-                name: found.route
-                for name, found in rbd.analysis_routes().items()
-                if name in ANALYSES
-            },
+            "reason": _from_a_request(str(error), asked),
+            "routes": asked,
         }
     else:
         answer["result"] = plain(result)
     return _strict(plain(answer))
+
+
+def _from_a_request(said: str, routes: Dict[str, str]) -> str:
+    """A diagram's refusal of an analysis, with what to do from a request:
+    it may name methods of the diagram (``cost()``), which a request has not.
+    ``routes`` are the diagram's, by analysis."""
+    able = [
+        repr(name)
+        for name in ANALYSES
+        if routes.get(name, "refused") != "refused"
+    ]
+    ask = f"ask for {' or '.join(able)}, or " if able else ""
+    return (
+        f"{said} (From value_plan: {ask}load the request's diagram, "
+        "RepairableRBD.from_dict(...) or UnitPlan.from_dict(...).diagram(), "
+        "for the methods named here.)"
+    )
 
 
 def _service_answer(request) -> dict:

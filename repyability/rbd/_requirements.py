@@ -6,7 +6,10 @@ tests) that the checks and the exact methods share.
 """
 
 import math
+import weakref
 from typing import (
+    Any,
+    Dict,
     List,
     Optional,
     Tuple,
@@ -20,20 +23,22 @@ from repyability.rbd import (
     _shutdowns,
 )
 from repyability.rbd._block_replacement import (
-    _check_life,
     _Duration,
+    live_units,
 )
 from repyability.rbd._common import (
+    MOST_INTERVALS,
     _common_period,
     _constant_rate,
     _sf_values,
 )
 from repyability.rbd._covariate_schedule import ClockLife
-from repyability.rbd._hidden_life import (
-    TestedLife,
-)
+from repyability.rbd._hidden_life import TestedLife
+from repyability.rbd._hidden_life import check as check_life
 from repyability.rbd._hidden_tests import TestedUnit
 from repyability.rbd._hidden_tests import check as check_tested
+from repyability.rbd._hidden_tests import shares
+from repyability.rbd._measures import life_edges
 from repyability.rbd._model_utils import (
     failure_time_scale,
     is_fixed_probability,
@@ -49,7 +54,8 @@ def _mean_lives(rbd) -> List[float]:
     """The components' mean lives (their failure-time scales), against
     which an endless horizon's discount rate is judged (#231): on a duty
     plan that changes over time, when its plan has run its life in
-    operating time from 0."""
+    operating time from 0. NaN for a life that only simulations take, which
+    has none worked out: an analysis that needs it refuses it itself."""
     from repyability.rbd._demands import (
         DemandTimesLife,
         LifeWithPlannedDemands,
@@ -61,6 +67,8 @@ def _mean_lives(rbd) -> List[float]:
             return life.inverse(failure_time_scale(life.model))
         if isinstance(life, (DemandTimesLife, LifeWithPlannedDemands)):
             return life.time_scale()
+        if getattr(life, "is_simulated", False):
+            return math.nan
         return failure_time_scale(life)
 
     return [
@@ -134,23 +142,37 @@ def _markov_levels(rbd) -> dict:
     return {
         node: tuple(float(model.capacity[s]) for s in model.states)
         for node, model in rbd._capacity_models().items()
-        if isinstance(model, MarkovComponent) and model.capacity is not None
+        if isinstance(model, MarkovComponent)
+        and model.repairable
+        and model.capacity is not None
     }
 
 
-def _require_capacities_given(rbd) -> None:
+def _require_capacities_given(rbd, working=()) -> None:
     """Raise if a node takes its capacity from its model (a
-    ``DegradingNode``'s stages, or a nested RBD's capacities), which
-    the availability simulation does not follow. A Markov component's
-    states it follows (``_markov_levels``)."""
+    ``DegradingNode``'s stages, a Markov life's states or a nested RBD's
+    capacities), which the availability simulation does not follow. The
+    states of a Markov component restored by its own transitions it follows
+    (``_markov_levels``), unless it is held ``working``, which says nothing of
+    the state it is in."""
     own = set(rbd._capacity_models()) - set(_markov_levels(rbd))
     if own:
         raise NotImplementedError(
             f"Node(s) {sorted(own, key=str)} take their capacity from "
-            "their models (a DegradingNode's stages, or a nested RBD's "
-            "capacities), which the simulation does not follow. Give "
+            "their models (a DegradingNode's stages, a life of a "
+            "MarkovComponent's states, or a nested RBD's capacities), "
+            "which the simulation does not follow. Give "
             "them a capacity, or use capacity_distribution() for the "
             "long run."
+        )
+    held = set(_markov_levels(rbd)) & set(working)
+    if held:
+        raise NotImplementedError(
+            f"Markov component(s) {sorted(held, key=str)} are held working, "
+            "which does not say in which of their states, each with a "
+            "capacity of its own, and the simulation follows the state they "
+            "are in. Give them a capacity in the diagram, or use "
+            "mission_capacity(), which weighs the states they work in."
         )
 
 
@@ -258,10 +280,13 @@ def _shock_rate(rbd, node) -> float:
     )
 
 
-def _own_failures(rbd, node, simulate: str):
+def _own_failures(rbd, node, simulate: str, states: Optional[dict] = None):
     """The diagram a component's own values are worked out on: ``rbd``,
-    but for a member of a ``Shocks`` group, whose shocks fail it too, so
-    that its own life does not give its failures. A member of an
+    but for a component whose own life does not give its failures. One
+    tied to others by dependencies has them from their Markov chain (see
+    ``_tied_chain.seen_alone``), over time from their ``states``; and a
+    member of a ``Shocks`` group is
+    failed by its shocks too. A member of an
     exponential life fails then as a unit of the exponential life at its
     total rate, its own and that of every shock that can fail it (a shock
     strikes it only while it is up, and its life and the shocks are
@@ -271,10 +296,14 @@ def _own_failures(rbd, node, simulate: str):
     from surpyval import Exponential
 
     from repyability.non_repairable import NonRepairable
+    from repyability.rbd import _tied_chain
     from repyability.rbd._common import _constant_rate
     from repyability.rbd.ccf import Shocks
     from repyability.rbd.rbd import _Cache
 
+    tied = _tied_chain.group_of(rbd, node)
+    if tied is not None:
+        return _tied_chain.seen_alone(rbd, tied, node, states)
     for group in rbd.ccf_groups:
         if node not in group.members or not isinstance(group.model, Shocks):
             continue
@@ -306,8 +335,16 @@ def _own_failures(rbd, node, simulate: str):
 
 
 def _require_unscheduled_stages(rbd, node) -> None:
-    """Raise if a degrading component is maintained or inspected on a
-    schedule: its long-run time in each stage has no exact value."""
+    """Raise if the stages of a degrading component (a ``DegradingNode``
+    for its life, or a ``MarkovComponent`` with a capacity in each state) are
+    not followed: maintained or inspected on a schedule, its long-run time in
+    each has no exact value; nor are they where a repair does not start them
+    again, or where the component is tied to others. (A Markov component
+    restored by its own transitions has a chain of its own.)"""
+    from repyability.rbd import _crews
+
+    if _crews._markov(rbd, node):
+        return
     if node in rbd._preventive or node in rbd._inspection:
         raise NotImplementedError(
             f"Component {node!r} degrades through stages and is "
@@ -315,6 +352,21 @@ def _require_unscheduled_stages(rbd, node) -> None:
             "each stage has no exact value here. Give it a capacity "
             "instead."
         )
+    if node in rbd._standby:
+        why = f"is {rbd._standby[node].what}"
+    elif node in rbd._imperfect or node in rbd._restoring:
+        why = "is repaired or maintained imperfectly"
+    elif any(node in group.members for group in rbd.ccf_groups):
+        why = "is in a common-cause group"
+    elif rbd._crews_couple():
+        why = "can wait for a repair crew"
+    else:
+        return
+    raise NotImplementedError(
+        f"Component {node!r} degrades through stages and {why}, with which "
+        "its stages are not followed: give it a capacity instead "
+        "(capacity={node: level})."
+    )
 
 
 def _imperfect_phrase(rbd, node) -> str:
@@ -333,6 +385,60 @@ def _imperfect_phrase(rbd, node) -> str:
     return phrase
 
 
+def _rate_blocker(rbd, node) -> Optional[str]:
+    """Why a component's failures over time have no rate at an instant
+    (they are counted on a grid too coarse to be differentiated to 0.1%, or
+    come at set times), in words after its name; None where they have one.
+    A nested RBD's is its first component's."""
+    from repyability.rbd import _demands, _duty
+
+    component = rbd.components[node]
+    if hasattr(component, "components"):  # a nested RBD
+        blockers = _rate_blockers(component)
+        return next(iter(blockers.values()), None)
+    if _duty.planned_life(rbd, node) is not None:
+        return _rate_blocker(_duty.time_changed_unit(rbd, node), node)
+    schedule = rbd._preventive.get(node)
+    if schedule is not None and schedule.policy != "age":
+        why = "is replaced, or inspected, on a calendar"
+    elif node in rbd._imperfect and _repairs_take_time(component):
+        why = "is repaired as bad as old in repairs that take time"
+    elif node in rbd._standby and _long_run._standby_by_cycle(rbd, node):
+        why = "is a standby pair whose lives or repairs are not exponential"
+    elif (
+        _demands.demand_times_life(rbd, node) is not None
+        or _demands.planned_demands_life(rbd, node) is not None
+    ):
+        why = "is called on at set times, or on a plan that changes"
+    else:
+        return None
+    return f"Component {node!r} {why}"
+
+
+def _rate_blockers(rbd, forced=frozenset()) -> dict:
+    """Each component's ``_rate_blocker`` that has one, but for those held
+    (``forced``)."""
+    found = {
+        node: _rate_blocker(rbd, node)
+        for node in rbd.components
+        if node not in forced
+    }
+    return {node: why for node, why in found.items() if why is not None}
+
+
+def _require_failure_rates(rbd, forced=frozenset()) -> None:
+    """Raise if a component's failures over time have no rate at an instant
+    (see ``_rate_blocker``), unless it is held (``forced``)."""
+    for why in _rate_blockers(rbd, forced).values():
+        raise NotImplementedError(
+            f"{why}: its failures over time are counted, and their rate at "
+            "an instant is not worked out. For the mean rate between two "
+            "times around it, take the difference of expected_failures "
+            "there over the time between them; the long-run rate is "
+            "system_failure_frequency()."
+        )
+
+
 def _repairs_take_time(component) -> bool:
     """Whether a component's repairs take time (some of them, at least):
     its repair time's survival function is above 0 at 0."""
@@ -344,7 +450,9 @@ def _restoration_phrase(rbd, node) -> str:
     """How a component's preventive maintenance restores it, in words."""
     restoration = rbd._restoring[node]
     if restoration.kijima == "to_age":
-        phrase = f"to a virtual age of {restoration.q:g}"
+        # (As given: a duty of one share puts its own on the clock.)
+        spec = rbd._init_args["components"][node]["preventive"]
+        phrase = f"to a virtual age of {float(spec['restore_to']):g}"
     else:
         kind = "I" if restoration.kijima == "kijima1" else "II"
         phrase = f"Kijima {kind}, q = {restoration.q:g}"
@@ -451,6 +559,27 @@ def _minimal_cycle_blocker(rbd, node) -> Optional[str]:
     return None
 
 
+#: By life, the ages at which so many failures are expected of it (a search
+#: over ages of replacement asks for the same one each time).
+_DUE: "weakref.WeakKeyDictionary[Any, Dict[int, float]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _due(life, hazard, n: int) -> float:
+    """The age at which ``n`` failures are expected of a minimally repaired
+    unit of ``life``, kept while the life is."""
+    from repyability.rbd._minimal_cycle import time_at
+
+    try:
+        kept = _DUE.setdefault(life, {})
+    except TypeError:  # not weakly referenced
+        kept = {}
+    if n not in kept:
+        kept[n] = time_at(hazard, float(n))
+    return kept[n]
+
+
 def _minimal_cycle_model(rbd, node):
     """The replacement cycle of a minimally repaired component (see
     ``_minimal_cycle_blocker``) in its operating time, a
@@ -477,6 +606,7 @@ def _minimal_cycle_model(rbd, node):
                 imperfect.replace_after,
                 age,
                 _minimal_cycle.power_law(life),
+                lambda: _due(life, hazard, imperfect.replace_after),
             )
         except NotImplementedError as error:
             cache[key] = error
@@ -502,7 +632,7 @@ def _minimal_repair_blocker(rbd, node) -> Optional[str]:
     which its repairs leave as it is: repaired in no time it is up
     throughout and fails ``H(t)`` times by ``t`` on average, ``H`` the
     life's cumulative hazard, and with repairs that take time its
-    operating age is followed on a grid (see ``MinimalRepairCurve``)."""
+    operating age is followed on a grid (see ``_minimal_repair``)."""
     imperfect = rbd._imperfect[node]
     component = rbd.components[node]
     if imperfect.process is not None:
@@ -682,10 +812,13 @@ def _require_upgrade_followed(rbd, node) -> None:
             "whose values over a horizon are worked out for tests on a "
             f"period of their own: {simulate}"
         )
-    if _instant_tests_found(rbd, node):
-        return
     component = rbd.components[node]
-    for life in (component.reliability, rbd._upgrades[node].life):
+    lives = (component.reliability, rbd._upgrades[node].life)
+    if _instant_tests_found(rbd, node):
+        for life in lives:
+            check_life(life, node)
+        return
+    for life in lives:
         check_tested(
             life,
             component.time_to_replace,
@@ -693,6 +826,7 @@ def _require_upgrade_followed(rbd, node) -> None:
             inspection.interval,
             node,
             simulate[0].upper() + simulate[1:],
+            upgraded=True,
         )
 
 
@@ -763,6 +897,48 @@ def _check_plan_state(rbd, node, state) -> None:
         )
 
 
+def _check_moved(rbd, node, state) -> None:
+    """Refuse a planned replacement moved (a state's ``due_in``) for a
+    component that has none at an age or on block dates of its own, or
+    whose dates are counted another way."""
+    if state.due_in is None:
+        return
+    schedule = rbd._preventive.get(node)
+    if schedule is None or schedule.policy not in ("age", "block"):
+        raise ValueError(
+            f"Component {node!r} is not replaced at an age or on block "
+            "dates, whose next planned replacement a due_in moves: leave "
+            "it out."
+        )
+    if schedule.times is not None or schedule.shutdown is not None:
+        raise ValueError(
+            f"Component {node!r} is replaced at given times or at a "
+            "shutdown, counted from now: give those times as they now are, "
+            "and no due_in."
+        )
+    for has, why in (
+        (node in rbd._upgrades, "is upgraded at a time"),
+        (schedule.clock is not None, "is on a duty plan that changes"),
+        (node in rbd._imperfect, "is repaired imperfectly"),
+        (node in rbd._restoring, "is restored partly by its maintenance"),
+    ):
+        if has:
+            raise NotImplementedError(
+                f"Component {node!r} {why}, and a planned replacement of "
+                "its moved (due_in) is not followed with that: leave the "
+                "due_in out."
+            )
+    if schedule.policy == "age" and not (
+        state.alive and np.ndim(state.due_in) == 0
+    ):
+        raise ValueError(
+            f"Component {node!r} is replaced at an age, so only the unit in "
+            "service now has a planned replacement to move: give due_in one "
+            "time, and none for a component that is down (got "
+            f"{state.due_in!r})."
+        )
+
+
 def _require_block_models(rbd, node) -> None:
     """Raise unless the exact block-replacement values cover the
     component's models (the checks ``block_cycle`` makes first); replaced
@@ -781,8 +957,8 @@ def _require_block_models(rbd, node) -> None:
             node,
         )
         return
-    _check_life(component.reliability, node)
-    _Duration(component.time_to_replace, "repair", node)
+    repair = component.time_to_replace
+    live_units(component.reliability, repair, node, schedule.interval)
     _Duration(schedule.duration, "replacement", node)
 
 
@@ -814,7 +990,9 @@ def _require_calendars(rbd) -> None:
     if not intervals:
         return
     period = _common_period(intervals)
-    if any(round(period / interval) > 100_000 for interval in intervals):
+    if any(
+        round(period / interval) > MOST_INTERVALS for interval in intervals
+    ):
         if blocks:
             raise NotImplementedError(
                 f"The block-replacement and inspection intervals "
@@ -844,28 +1022,38 @@ def _tested_kind(rbd, node) -> str:
     ``"closed"``, closed forms, for a constant failure rate and tests
     and repair in no time; ``"life"``, summed over the test intervals
     (``TestedLife``, #144), for any other life with those and tests
-    that find every failure; and ``"unit"``, its renewal cycle followed
-    test by test on a grid (``TestedUnit``, #159), for tests or repairs
-    that take time, or tests that can miss a failure of a life that is
-    not exponential."""
+    that find every failure, whose units all fail in the end; and
+    ``"unit"``, its renewal cycle followed test by test on a grid
+    (``TestedUnit``, #159), for tests or repairs that take time, tests that
+    can miss a failure of a life that is not exponential, or a life that
+    some units have no end to."""
     instant = _instant_tests(rbd, node)
     if instant and _constant_rate(rbd.components[node].reliability):
         return "closed"
-    if instant and not rbd._inspection[node].partial:
+    if (
+        instant
+        and not rbd._inspection[node].partial
+        and shares(rbd.components[node].reliability)[2] == 0.0
+    ):
         return "life"
     return "unit"
 
 
-def _require_tested_exact(rbd, node) -> None:
+def _require_tested_exact(rbd, node, window: bool = False) -> None:
     """Raise unless a component with hidden failures has exact or
-    numerical values (long-run, or over time): with tests and repair in
-    no time, any life (#144); with tests or repairs that take time, or
-    tests that can miss a failure, a surpyval parametric life with a
-    density and repair and test times that end, the tests within the
-    interval (#159)."""
-    if _tested_kind(rbd, node) != "unit":
-        return
+    numerical values (long-run, or over a ``window``): with tests and
+    repair in no time, any life that ends (#144; over a window, or does
+    not) but a fixed time; with tests or
+    repairs that take time, tests that can miss a failure, or units that
+    never fail, a surpyval parametric life with a density or a mixture of
+    them, and repair and test times that end, the tests within the interval
+    (#159)."""
+    kind = _tested_kind(rbd, node)
     component = rbd.components[node]
+    if kind == "life":
+        check_life(component.reliability, node, window)
+    if kind != "unit":
+        return
     inspection = rbd._inspection[node]
     check_tested(
         component.reliability,
@@ -874,6 +1062,13 @@ def _require_tested_exact(rbd, node) -> None:
         inspection.interval,
         node,
     )
+
+
+def _require_tested_settle(rbd) -> None:
+    """Raise unless every tested component has a long run (see
+    ``_require_tested_exact``), for what looks ahead with no end."""
+    for node in rbd._inspection:
+        _require_tested_exact(rbd, node)
 
 
 def _inspected_rate(rbd, node) -> Tuple[float, float]:
@@ -894,20 +1089,23 @@ def _inspected_rate(rbd, node) -> Tuple[float, float]:
     return rate, rbd._inspection[node].interval
 
 
-def _tested_life(rbd, node) -> Optional[TestedLife]:
+def _tested_life(rbd, node, horizon=math.inf) -> Optional[TestedLife]:
     """For a component with hidden failures, a life other than
     exponential, and tests and repair in no time that find every
     failure, its long run under its tests (see ``_hidden_life``),
-    worked out once; None for any other (see ``_tested_kind``)."""
-    _require_tested_exact(rbd, node)
+    worked out once; None for any other (see ``_tested_kind``). Over a
+    window to a ``horizon``, no further than its tests by then."""
+    _require_tested_exact(rbd, node, window=math.isfinite(horizon))
     if _tested_kind(rbd, node) != "life":
         return None
     component = rbd.components[node]
     interval = float(rbd._inspection[node].interval)
     cache = rbd._cache.kept("tested_lives")
-    key = (node, id(component.reliability), interval)
+    # (By powers of two, for windows of about a length to share.)
+    tests = float(np.exp2(np.ceil(np.log2(horizon / interval + 2.0))))
+    key = (node, id(component.reliability), interval, tests)
     if key not in cache:
-        cache[key] = TestedLife(component.reliability, interval)
+        cache[key] = TestedLife(component.reliability, interval, tests)
     return cache[key]
 
 
@@ -919,9 +1117,9 @@ def _tested_unit(rbd, node, any_kind: bool = False) -> Optional[TestedUnit]:
     with ``any_kind``, for its spares (whose tests the caller has
     checked)."""
     if not any_kind:
-        _require_tested_exact(rbd, node)
         if _tested_kind(rbd, node) != "unit":
             return None
+        _require_tested_exact(rbd, node)
     component = rbd.components[node]
     inspection = rbd._inspection[node]
     cache = rbd._cache.kept("tested_units")
@@ -933,6 +1131,7 @@ def _tested_unit(rbd, node, any_kind: bool = False) -> Optional[TestedUnit]:
         float(inspection.interval),
         float(inspection.coverage),
         inspection.per_full_test,
+        inspection.offset,
     )
     if key not in cache:
         cache[key] = TestedUnit(
@@ -944,6 +1143,7 @@ def _tested_unit(rbd, node, any_kind: bool = False) -> Optional[TestedUnit]:
             inspection.per_full_test,
             node,
             _constant_rate(component.reliability),
+            inspection.offset or None,
         )
     return cache[key]
 
@@ -972,15 +1172,6 @@ def _tested_rate(rbd, node) -> float:
     return _inspected_rate(rbd, node)[0] if life is None else life.rate
 
 
-def _tested_scale(rbd, node) -> float:
-    """The rate that sets the scale of a tested component's interval:
-    its failure rate, or one over the mean of any other life."""
-    _require_tested_exact(rbd, node)
-    life = rbd.components[node].reliability
-    rate = _constant_rate(life)
-    return float(rate) if rate else 1.0 / float(model_mean(life))
-
-
 def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
     """The time since a tested component's last test at each of
     ``times`` on its calendar (its tests at its offset and every
@@ -991,18 +1182,30 @@ def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
     return position - interval * np.floor(position / interval)
 
 
-def _tested_intensity(
-    rbd, node, times: np.ndarray, availability
+def _tested_failed(
+    rbd, node, middle: np.ndarray, apart: np.ndarray
 ) -> np.ndarray:
-    """A tested component's long-run rate of failing at each of
-    ``times`` (``availability`` its availability there): its constant
-    rate while it is up, or for any other life the rate of its profile
-    (see ``TestedLife.intensity``)."""
+    """A tested component's long-run failures since the last test before the
+    ``middle`` of each cell of the long run's calendar, by each of the times
+    ``apart`` from it (a row each, from the cell's start to its end), for a
+    life that is not exponential."""
+    interval = rbd._inspection[node].interval
+    since = _tested_phase(rbd, node, middle)[:, None] + apart
+    # A cell that starts or ends within a rounding of a test, or of when a
+    # unit renewed at one starts to fail, does so at it: units may fail from
+    # then at a rate with no bound, so that enough do within a rounding to
+    # show.
+    rounded = 4.0 * np.finfo(float).eps * interval
+    near = np.maximum(0.5 * _long_run.APART * middle, rounded)
+    starts = life_edges(rbd.components[node].reliability)
+    within = np.mod([] if starts is None else starts, interval)
+    for end in 0, -1:
+        for at in 0.0, interval, *within:
+            close = np.abs(since[:, end] - at) < near
+            since[:, end] = np.where(close, at, since[:, end])
     unit = _tested_unit(rbd, node)
     if unit is not None:
-        return unit.long_run.intensity(_unit_phase(rbd, node, times))
+        return unit.long_run.failed(_unit_phase(rbd, node, middle), since)
     life = _tested_life(rbd, node)
-    if life is None:
-        rate, _ = _inspected_rate(rbd, node)
-        return rate * availability
-    return life.intensity(_tested_phase(rbd, node, times))
+    assert life is not None  # an exponential life has its rate
+    return life.failed(since)

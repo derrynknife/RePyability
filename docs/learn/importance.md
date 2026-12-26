@@ -274,7 +274,7 @@ failure-oriented form by default; pass `kind="success"` for the other.
     The failure-oriented form divides by $1 - R$. For a system with
     $R = 0.999999999$, computing $1 - R$ by subtraction keeps only a few
     significant digits. RePyability computes the system unreliability directly
-    from the components' unreliabilities, through the minimal cut sets, so the
+    from the components' unreliabilities, never by that subtraction, so the
     shares keep their full precision however reliable the system is.
 
 ## Fussell–Vesely: the cut-set view

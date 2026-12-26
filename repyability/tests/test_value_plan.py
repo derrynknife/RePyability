@@ -13,6 +13,7 @@ import surpyval as surv
 
 from repyability import (
     NodeState,
+    PlanEvent,
     RepairableRBD,
     Timeline,
     ValueSchedule,
@@ -190,6 +191,30 @@ def test_a_spread_and_a_plan_against_what_happened():
     )
 
 
+def test_a_plan_s_value_now_and_its_next_replacements():
+    rbd = line({"preventive": {"policy": "age", "interval": 200, "cost": 4}})
+    history = [
+        PlanEvent(120.0, "failed", "a"),
+        PlanEvent(130.0, "restored", "a"),
+        PlanEvent(140.0, "paid", paid=2.0),
+    ]
+    terms = {"now": 200.0, "horizon": 400.0, "value_rate": 2.0}
+    events = [event.to_dict() for event in history]
+    for analysis, more in (
+        ("value_now", {}),
+        ("next_actions", {"defer_by": [30.0]}),
+    ):
+        given = {"history": events, **terms, **more}
+        answer = answered(ask(rbd, analysis, given))
+        direct = getattr(rbd, analysis)(history, **terms, **more)
+        assert answer["result"] == _strict(plain(direct))
+    events[0]["component"] = "z"
+    with pytest.raises(ValueError, match="'z' is not a component"):
+        value_plan(ask(rbd, "value_now", {"history": events, **terms}))
+    with pytest.raises(ValueError, match="history must be a list of events"):
+        value_plan(ask(rbd, "value_now", {"history": events[0], **terms}))
+
+
 def test_a_refusal_is_an_answer_that_says_what_to_run():
     rbd = line(
         {"preventive": {"policy": "age", "interval": 200.0, "cost": 4.0}},
@@ -259,3 +284,16 @@ def test_a_unit_s_plan_is_valued_as_its_one_node_diagram():
     )
     expected = plan.expected_npv(300.0, discount_rate=1e-3, periods=3)
     assert answer["result"]["npv"] == expected.npv
+
+
+def test_a_refusal_says_what_a_request_can_ask_for():
+    # It names methods of the diagram, which a request does not have.
+    crewed = line(repair_crews=1)
+    answer = answered(ask(crewed, "expected_npv", {"horizon": 100.0}))
+    reason = answer["refused"]["reason"]
+    assert reason == answer["route"]["reason"]
+    assert "availability() or cost()" in reason
+    assert "ask for 'npv_distribution' or 'compare_npv'" in reason
+    assert "RepairableRBD.from_dict(...)" in reason
+    asked = {"horizon": 100.0, "mc_samples": 50, "seed": 1}
+    assert "result" in answered(ask(crewed, "npv_distribution", asked))

@@ -1,0 +1,156 @@
+"""Expected failures worked out as themselves (#237, #670): the first
+failure's chance from the life's own CDF, not one less its survival, and
+the later units' renewals formed as ``c * (1 - c)^-1``, not as ``(1 -
+c)^-1`` less its 1. Each against an exact reference: closed forms, an
+exact renewal sum, or values worked out with mpmath at 40 digits and
+recorded here."""
+
+import numpy as np
+import pytest
+import surpyval as surv
+from scipy.special import gammainc
+
+from repyability import NodeState, NonRepairable, RepairableRBD
+from repyability.rbd import _curves
+
+W, E = surv.Weibull.from_params, surv.Exponential.from_params
+
+
+def unit_events(part, horizon, state=None):
+    rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": part})
+    states = _curves._states(rbd, state, set())
+    curves = _curves._availability_curves(
+        rbd, horizon, set(), counts=True, state=states
+    )
+    return curves["u"].unit_events
+
+
+def test_a_lognormal_from_new_counts_its_tiny_failures_to_their_digits():
+    # LogNormal(7, 0.8)'s CDF by mpmath (40 digits). The later units add
+    # at most F1 q / (1 - q), q at most F, and their renewals' rounding is
+    # of the renewals themselves, not of 1.
+    part = NonRepairable(
+        surv.LogNormal.from_params([7.0, 0.8]), time_to_replace=E([0.1])
+    )
+    t = np.array([1e-9, 1e-3, 1.0, 10.0])
+    expected = np.array(
+        [
+            1.9386357739556933e-263,
+            5.3880381342886733e-68,
+            1.0667637375474858e-18,
+            2.1558510797705501e-9,
+        ]
+    )
+    # The horizon of 10,000 sets the grid; the windows are its first cells.
+    got = part.failures(np.append(t, 10_000.0), 0.0).expected_failures[:-1]
+    # Exact to q / (1 - q) of itself, q at most F (and to the life's own
+    # CDF, here good to about 1e-13): every digit over the
+    # shortest windows, and within F^2 / (1 - F) over 10 hours.
+    np.testing.assert_allclose(got[:3], expected[:3], rtol=1e-12, atol=0.0)
+    assert expected[3] <= got[3] <= expected[3] * (1.0 + 2.2e-9)
+
+
+def test_a_weibull_from_new_against_its_closed_form():
+    # 1 - exp(-(t / 500)^1.5), by mpmath.
+    part = NonRepairable(W([500.0, 1.5]), time_to_replace=E([0.5]))
+    got = part.failures(np.array([1e-6, 1e-3, 1.0]), 0.0).expected_failures
+    first = np.array(
+        [8.9442719099987588e-14, 2.8284271207461901e-9, 8.943871921924588e-5]
+    )
+    np.testing.assert_allclose(got[:2], first[:2], rtol=1e-12, atol=0.0)
+    # Over 1 hour a later unit may add up to F^2 / (1 - F) more.
+    bound = first[2] * first[2] / (1.0 - first[2])
+    assert first[2] <= got[2] <= first[2] + bound
+
+
+def test_a_weibull_from_an_age_against_its_closed_form():
+    # 1 - exp(-(H(100 + t) - H(100))), by mpmath. Over 1e-9 the chance
+    # moves F(100) = 0.086 only in its last digits, and keeps the digits
+    # the difference keeps: eps F(a) / dF, 1.4e-5 here (1.7e-4 on one
+    # less the survival's ratio).
+    part = NonRepairable(W([500.0, 1.5]), time_to_replace=E([0.5]))
+    got = part.failures(np.array([1e-9, 1e-3]), 100.0).expected_failures
+    assert got[0] == pytest.approx(1.3416407865023279e-12, rel=2e-5, abs=0.0)
+    assert got[1] == pytest.approx(1.3416432405921524e-6, rel=1e-10, abs=0.0)
+
+
+def test_the_later_units_against_an_exact_renewal_sum():
+    # An exponential life and a repair of a fixed 5 hours: the n-th failure
+    # is by t when n lives fit in t - 5 (n - 1), a gamma CDF, so the
+    # expected failures are the sum of those (no curve's closed form: a
+    # fixed repair goes through the grid).
+    lam, fixed = 1e-3, 5.0
+    part = NonRepairable(
+        E([lam]), time_to_replace=surv.ExactEventTime.from_params([fixed])
+    )
+
+    def exact(t):
+        total, n = 0.0, 1
+        while lam * (t - (n - 1) * fixed) > 0.0:
+            term = gammainc(n, lam * (t - (n - 1) * fixed))
+            total += term
+            if term < 1e-18:
+                break
+            n += 1
+        return total
+
+    t = np.array([1e-9, 1e-3, 3.0, 20.0, 500.0, 3000.0])
+    got = part.failures(t, 0.0).expected_failures
+    want = np.array([exact(x) for x in t])
+    # Before the first repair can end no later unit fails: the first's
+    # chance alone, 1 - exp(-lam t), to its digits.
+    np.testing.assert_allclose(got[:3], -np.expm1(-lam * t[:3]), rtol=1e-14)
+    np.testing.assert_allclose(got, want, rtol=1e-9)
+
+
+def test_from_a_state_down_the_later_units_are_counted():
+    # Down at 0: its first failure's chance is 0, but later units fail.
+    plain = NonRepairable(W([500.0, 1.5]), time_to_replace=E([0.5]))
+    down = {"u": NodeState(alive=False, down_for=0.2)}
+    rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": plain})
+    failures = rbd.expected_events(100.0, state=down).node_failures["u"]
+    assert 0.0 < failures < 1.0
+
+
+def test_no_later_unit_fails_while_the_first_has_not():
+    # A life of exactly 50 hours, replaced at once: nothing has failed
+    # strictly before 50, though F(50) = 1 (a product of series that start
+    # at their terms p and q starts at p + q: zeros before, not the FFT's
+    # rounding).
+    part = NonRepairable(surv.ExactEventTime.from_params([50.0]))
+    got = part.failures(np.array([49.0, 50.0]), 0.0).expected_failures
+    assert got[0] == 0.0 and got[1] == 0.0
+
+
+def test_a_unit_dead_on_arrival_replaced_at_once_counts_3_7():
+    # 30% dead on arrival, replaced at once: 0.3 / 0.7 = 3/7 failed just
+    # after 0, to the rounding (see test_renewal_grid.py).
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")],
+        {"u": NonRepairable(W([1000.0, 2.0], f0=0.3))},
+    )
+    failures = rbd.expected_events(1e-6).node_failures["u"]
+    assert failures == pytest.approx(3 / 7, rel=1e-15, abs=0.0)
+
+
+def test_a_unit_upgraded_when_it_next_fails_counts_its_few_failures():
+    # LogNormal(8.5, 0.5) lives, which next to never fail in 1,000 hours,
+    # and from 200 on a new life at each failure: its first failure, and
+    # at most 0.01 of another, as a Weibull(1e4, 2) unit fails in 1,000
+    # hours with a probability of less than that.
+    life = surv.LogNormal.from_params([8.5, 0.5])
+    part = {
+        "reliability": life,
+        "repairability": surv.ExactEventTime.from_params([8.0]),
+        "upgrade": {
+            "at": 200.0,
+            "reliability": W([1e4, 2.0]),
+            "replace_in_service": False,
+        },
+    }
+    rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": part})
+    t = np.array([100.0, 500.0, 1000.0])
+    first = life.ff(t)
+    got = rbd.expected_failures(t)
+    assert got[0] == pytest.approx(first[0], rel=1e-9, abs=0.0)
+    assert np.all((first <= got * (1 + 1e-9)) & (got <= 1.01 * first))

@@ -359,7 +359,7 @@ plant.sf()                    # -> 0.7397
     working inputs each block still to come already has, not by its path
     sets. This *binary decision diagram* grows with how wide the mesh is,
     not with how many paths it has, and fifty bridges in series take a
-    hundredth of a second. A mesh too wide even for that is left to the
+    few hundredths of a second. A mesh too wide even for that is left to the
     simulations. The [performance notes](../guide/saving.md#performance)
     in the guide say more.
 

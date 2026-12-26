@@ -190,10 +190,10 @@ $(\lambda t)^2$ when $\lambda t$ is small.
     switch90.mean()    # -> 190.0    the formula gives 190
     ```
 
-    With an imperfect switch the library cannot use the Erlang formula: it
-    convolves the lifetimes numerically on a time grid. That works for any
-    lifetime model and is repeatable, and here it agrees with the formula to
-    within about 0.00000003.
+    Exponential units are worked out exactly, with an imperfect switch too.
+    Units of any other lifetimes are worked out numerically, which is
+    repeatable and close enough that you will not see the difference (the
+    [accuracy standard](../accuracy.md) says how close).
 
 At 10 h the standby pair with a 90% switch fails more often than the active
 pair (0.0137 against 0.0091), although over 100 h it is clearly better.
@@ -298,13 +298,12 @@ How `StandbyModel` gets its answer depends on the case:
 |---|---|
 | Identical exponential units, perfect switch, any $\kappa$ | Exact formula |
 | Hot ($\kappa = 1$), any units | Exact: $k$-out-of-$n$ |
-| Cold, one unit working at a time (`k=1`): any lifetimes, any switch | Numerical convolution: repeatable, accurate to a few decimals |
-| Cold, `k=2` or more identical units working together | Numerical: renewal counts of the working positions |
-| Cold, `k=2`, any units | Numerical: a recursion over the switch-ins |
-| Warm, one unit working at a time: any lifetimes | Numerical: a recursion over the switch-ins |
-| Anything else: warm with `k=2` or more, or `k=3` or more different units working together, cold | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
+| One unit working at a time (`k=1`), cold or warm: any lifetimes, any switch | Numerical: when each unit is called on, one after another |
+| Cold, `k=2` or more working together, the spares all alike | Numerical: the failures in each working position |
+| Cold, `k=2`, spares that differ | Numerical: from the last spare back to the first |
+| Anything else: warm with `k=2` or more, or cold with `k=3` or more and spares that differ | None: `is_simulated` is `True`, its `sf`, `ff`, `cs` and `mean()` raise `NotImplementedError`, and the system's simulations draw its lifetimes |
 
-An imperfect switch is supported for cold standby. The
+Exponential units in any arrangement are exact (a Markov chain). The
 [guide](../guide/redundancy-models.md#standby-cold-warm-and-hot) has every
 option, and [Concepts](../concepts.md#standby-and-repeated-nodes) says how
 each case is computed.
@@ -610,7 +609,7 @@ standby pair or the active pair?
 
     ```python
     switch95 = StandbyModel([unit500, unit500], switching_probability=0.95)
-    switch95.mean()     # -> 975.0    by hand: 975 (numerical convolution)
+    switch95.mean()     # -> 975.0    by hand: 975
     switch95.sf(500)    # -> 0.717
     switch95.ff(25)     # -> 0.0036
     NonRepairableRBD(pair_edges, {"a": unit500, "b": unit500}).ff(25)   # -> 0.0024

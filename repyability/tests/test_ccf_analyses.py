@@ -423,17 +423,20 @@ def test_the_mttf_and_times_of_each_draw():
     spec = {("a", "b"): RATE, group: {"beta": st.beta(2, 18)}}
     mean = rbd.mean_uncertainty(spec, n_draws=15, seed=2)
     times = rbd.time_to_reliability_uncertainty(0.9, spec, n_draws=15, seed=2)
+    b10 = rbd.bx_life_uncertainty(10, spec, n_draws=15, seed=2)
     drawn, groups = rbd._uncertain_draws(spec, 15, 2)
     for i in range(15):
         pump = drawn["a"][i]
         diagram = rebuilt({"a": pump, "b": pump, "c": P(0.01)}, groups[0][i])
+        # (The time by which 0.1 have failed, not to a reliability of 0.9:
+        # the two shares are rounded apart, and the times in the last digits.)
+        assert b10.samples[i] == diagram.bx_life(10)
         assert mean.samples[i] == pytest.approx(diagram.mean(), rel=1e-12)
         assert times.samples[i] == pytest.approx(
             diagram.time_to_reliability(0.9), rel=1e-12
         )
     assert mean.nominal == pytest.approx(rbd.mean())
-    b10 = rbd.bx_life_uncertainty(10, spec, n_draws=15, seed=2)
-    np.testing.assert_array_equal(b10.samples, times.samples)
+    np.testing.assert_allclose(b10.samples, times.samples, rtol=1e-12)
 
 
 def test_beta_zero_uncertainty_is_independent():

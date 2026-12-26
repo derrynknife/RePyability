@@ -373,9 +373,12 @@ def test_over_time_against_the_simulation(
     assert abs(count / runs - expected) < 4 * math.sqrt(count) / runs
 
 
-def test_over_time_both_repaired_at_once_is_refused():
+def test_over_time_both_repaired_at_once_is_worked_out():
+    # (UC-205: ``test_standby_both_window.py`` has its checks.)
     rbd = pair(W([1000.0, 2.5]), W([300.0, 1.5]), None, 0.9)
-    with pytest.raises(NotImplementedError, match="repair_crews=1") as error:
-        rbd.point_availability([10.0])
     route = rbd.analysis_routes()["point_availability"]
-    assert route.route == "refused" and route.reason == str(error.value)
+    assert route.route == "numerical"
+    # Late, it is up as often as in the long run.
+    assert rbd.point_availability([1e5])[0] == pytest.approx(
+        rbd.mean_availability(), rel=1e-5
+    )

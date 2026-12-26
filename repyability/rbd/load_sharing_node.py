@@ -25,9 +25,10 @@ Engine (per Monte-Carlo replicate) -- a cumulative-exposure event loop::
         drop the failing unit
     group lifetime = t
 
-For identical units with an Exponential baseline the group lifetime has an
-exact closed form (a hypoexponential distribution); for other identical
-units it is numerical (``_dependent_lifetimes.LoadSharingSurvival``); for
+For identical units with an Exponential baseline the group lifetime is
+exact (hypoexponential: exponential stages one after another, a Markov
+chain); for other identical units it is numerical
+(``_two_way_tables.LoadSharingSurvival``); for
 different units only the simulations take it (like some ``StandbyModel``
 arrangements).
 """
@@ -35,14 +36,16 @@ arrangements).
 from typing import Any
 
 import numpy as np
-from surpyval import Hypoexponential
 
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
-from ._dependent_lifetimes import LoadSharingSurvival
+from ._dependent_lifetimes import node_density
+from ._life_routes import LifeRoutes
+from ._markov_standby import MAX_STATES, MarkovStandbySurvival
 from ._model_utils import is_exponential
 from ._sampling import RowSampler, column, inverse_sampler
+from ._two_way_tables import LoadSharingSurvival
 from .standby_node import drawn_mean
 
 _AFT_KIND = "Accelerated Failure Time"
@@ -95,7 +98,7 @@ def _identical_exponential_stage_rates(models, load, k, baselines, phi_table):
 
 
 @refuse_removed_names
-class LoadSharingModel:
+class LoadSharingModel(LifeRoutes):
     """A load-sharing arrangement of coupled AFT units as one RBD node.
 
     ``N = len(models)`` units share a total load ``L``: while ``s`` of them
@@ -115,9 +118,12 @@ class LoadSharingModel:
       ``s * lambda * phi(L / s)`` for ``s = N, ..., k`` survivors.
     - **Numerical**, for other identical units (one baseline and one
       ``phi``): every survivor ages alike, so the units fail in the order
-      of their exposures to failure, and a recursion over the failures on
-      a grid of exposure and time gives the lifetime's distribution, to
-      about ``1e-4`` of a probability.
+      of their exposures to failure, and the lifetime's distribution is
+      worked out from the last failure the group can take back to the
+      first. The chance of failing and the chance of working each keep to
+      the package's
+      [accuracy](https://derrynknife.github.io/RePyability/accuracy/), or
+      it warns.
     - **None** for different units: ``sf``, ``ff``, ``cs`` and ``mean()``
       refuse, and ``is_simulated`` is True. Its lifetimes are still drawn
       by ``random``, so a diagram with it is simulated: ``random``,
@@ -241,19 +247,15 @@ class LoadSharingModel:
         rates = _identical_exponential_stage_rates(
             models, self.load, self.k, self._baselines, self._phi_table
         )
-        # The hypoexponential closed form needs distinct stage rates. If a
-        # load effect collides two of them, surpyval rejects the rates; fall
-        # back to the simulation path rather than fail.
         self._sf_model: Any = None
-        if rates is not None and _all_distinct(rates):
-            try:
-                self._sf_model = Hypoexponential.from_params(rates)
-            except ValueError:
-                self._sf_model = None
-        if self._sf_model is None and self._identical():
+        if rates is not None and len(rates) <= MAX_STATES:
+            # The group's stages, one after another as units in cold standby
+            # are, each surely.
+            sure = [1.0] * (len(rates) - 1)
+            self._sf_model = MarkovStandbySurvival(rates, 1, 0.0, sure, sure)
+        elif self._identical():
             # Identical units age alike, so they fail in the order of their
-            # exposures to failure: a recursion over the failures (see
-            # LoadSharingSurvival).
+            # exposures to failure (see LoadSharingSurvival).
             self._sf_model = LoadSharingSurvival(
                 self._baselines[0],
                 [self._phi_table[0, s - 1] for s in range(self.N, 0, -1)],
@@ -435,9 +437,9 @@ class LoadSharingModel:
     def sf(self, x, *args, **kwargs):
         """Survival function (reliability) of the group.
 
-        Evaluates the exact hypoexponential closed form, or the numerical
-        recursion for identical units. An RBD calls this for the node's
-        reliability.
+        Evaluates the exact hypoexponential closed form, or, for other
+        identical units, the numerical one. An RBD calls this for the
+        node's reliability.
 
         Parameters
         ----------
@@ -462,7 +464,8 @@ class LoadSharingModel:
         return self._sf_model.sf(x, *args, **kwargs)
 
     def ff(self, x, *args, **kwargs):
-        """Cumulative failure probability, ``1 - sf(x)``.
+        """Cumulative failure probability, ``1 - sf(x)``, to its own
+        digits however small.
 
         Evaluated from the same survival function as ``sf``.
 
@@ -487,6 +490,37 @@ class LoadSharingModel:
         if self._sf_model is None:
             raise self._no_reliability()
         return self._sf_model.ff(x, *args, **kwargs)
+
+    def df(self, x, continuous=False):
+        """Failure density of the group: how fast its chance of having
+        failed rises at time/s ``x``.
+
+        It comes from what gives ``ff``, and is not a difference of it. At
+        0 it is, as in surpyval, the chance that the group fails at
+        once, where it may (units dead on arrival).
+
+        Parameters
+        ----------
+        x : array_like
+            The time(s).
+        continuous : bool, optional
+            Whether to give the density alone at 0 too, by default False.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The density at ``x``, shaped as for ``sf``.
+
+        Raises
+        ------
+        NotImplementedError
+            As for ``sf``, and where the group may fail at one given
+            instant after 0 (a unit's life is always of one length, say):
+            it has no density.
+        """
+        if self._sf_model is None:
+            raise self._no_reliability()
+        return node_density(self._sf_model, x, continuous)
 
     def cs(self, x, X):
         """Conditional survival ``R(x | X) = sf(X + x) / sf(X)``.
@@ -533,12 +567,3 @@ class LoadSharingModel:
             "random, mean(method='simulate') and unreliability_interval of a "
             "NonRepairableRBD, or availability and cost of a RepairableRBD."
         )
-
-
-def _all_distinct(rates, rtol=1e-6):
-    r = np.sort(np.asarray(rates, dtype=float))
-    if len(r) < 2:
-        return True
-    gaps = np.diff(r)
-    scale = np.maximum(np.abs(r[:-1]), np.abs(r[1:]))
-    return bool(np.all(gaps > rtol * np.maximum(scale, 1e-12)))

@@ -15,10 +15,13 @@ the results from new, to the last bit.
 """
 
 import json
+import math
 
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
+from scipy.linalg import expm
 from scipy.stats import binom
 
 from repyability import (
@@ -150,6 +153,119 @@ def test_a_unit_down_comes_back_with_what_is_left_of_its_repair():
     )
 
 
+def test_a_unit_in_its_repair_fails_again_as_its_chain_says():
+    """From seconds after the start on, when it is all but surely still in
+    its repair. Both rates constant: it is up at ``x`` with probability
+    ``r / s (1 - exp(-s x))``, ``s`` the sum of the two."""
+    f, r = 0.001, 0.02
+    s = f + r
+    rbd = single(reliability=E([f]), repairability=E([r]))
+    state = {"a": NodeState(alive=False)}
+    x = np.array([0.001, 0.01, 0.1, 1.0, 8.0, 50.0, 1000.0])
+    up = -r / s * np.expm1(-s * x)
+    failures = f * r / s * (x + np.expm1(-s * x) / s)
+    np.testing.assert_allclose(
+        rbd.expected_failures(x, state=state), failures, rtol=2e-5
+    )
+    np.testing.assert_allclose(
+        rbd.failure_frequency(x, state=state), f * up, rtol=5e-5
+    )
+
+
+@pytest.mark.parametrize("shape", [0.7, 2.0, 4.0])
+def test_a_unit_soon_back_from_its_repair_fails_as_a_new_one(shape):
+    """Two hours or less after the start, 5 hours into a repair of a median
+    of 20: back ``u`` after it at the repair's density, and failed by
+    ``x`` as a new unit is by ``x - u`` (a second failure in as long adds
+    less than 1e-4)."""
+    life, repair, gone = W([1000.0, shape]), L([3.0, 0.8]), 5.0
+    rbd = single(reliability=life, repairability=repair)
+    state = {"a": NodeState(alive=False, down_for=gone)}
+    going = float(repair.sf(gone))
+
+    def failed(x: float) -> float:
+        def at(u: float) -> float:
+            back = float(repair.df(gone + u)) / going
+            return back * -np.expm1(-(((x - u) / 1000.0) ** shape))
+
+        return quad(at, 0.0, x, epsabs=0.0, epsrel=1e-10)[0]
+
+    x = np.array([0.02, 0.1, 0.5, 2.0])
+    np.testing.assert_allclose(
+        rbd.expected_failures(x, state=state),
+        [failed(end) for end in x],
+        rtol=1.5e-4,
+        atol=1e-15,
+    )
+
+
+@pytest.mark.parametrize("shape", [0.7, 1.0, 2.0, 4.0])
+@pytest.mark.parametrize("gone", [0.0, 10.3])
+def test_a_unit_back_at_a_known_time_is_new_from_then(gone, shape):
+    """Part way through a 48-hour repair: until it is back it does nothing,
+    and in the 48 hours after it is down if it has failed, by then or at
+    all."""
+    life = W([1000.0, shape])
+    rbd = single(reliability=life, repairability=X([48.0]))
+    state = {"a": NodeState(alive=False, down_for=gone)}
+    back = 48.0 - gone
+    np.testing.assert_array_equal(
+        rbd.expected_failures([0.5 * back, back], state=state), 0.0
+    )
+    since = np.array([0.01, 0.1, 1.0, 5.0, 40.0])
+    x = back + since
+    since = x - back
+    failed = -np.expm1(-((since / 1000.0) ** shape))
+    for found in (
+        rbd.expected_failures(x, state=state),
+        rbd.point_unavailability(x, state=state),
+    ):
+        np.testing.assert_allclose(found, failed, rtol=1e-8, atol=1e-15)
+    np.testing.assert_allclose(
+        rbd.failure_frequency(x, state=state),
+        shape / 1000.0 * (since / 1000.0) ** (shape - 1.0) * (1.0 - failed),
+        rtol=1e-8,
+    )
+    # And its downtime: until it is back, and since.
+    events = rbd.expected_events(back + 40.0, state=state)
+    ages = np.append(0.0, np.geomspace(1e-9, 40.0, 60))
+    down = sum(
+        quad(lambda u: float(life.ff(u)), a, b, epsabs=0.0, epsrel=1e-10)[0]
+        for a, b in zip(ages, ages[1:])
+    )
+    assert float(events.node_downtime["a"]) == pytest.approx(
+        back + down, rel=1e-10
+    )
+
+
+def test_a_unit_in_its_maintenance_at_first_fails_later():
+    """The first minutes of a maintenance of varying length: the time down
+    after a failure (unplanned) by the chain of its states, in its
+    maintenance, up, in a repair, and the time so far spent in the last."""
+    m, f, r = 0.05, 0.002, 0.1
+    rbd = single(
+        reliability=E([f]),
+        repairability=E([r]),
+        preventive={"interval": 5000.0, "duration": E([m])},
+    )
+    state = {"a": NodeState(alive=False, maintenance=True)}
+    moves = np.array(
+        [
+            [-m, m, 0.0, 0.0],
+            [0.0, -f, f, 0.0],
+            [0.0, r, -r, 1.0],
+            [0.0, 0.0, 0.0, 0.0],
+        ]
+    )
+    x = np.array([0.02, 0.1, 1.0, 10.0, 100.0])
+    events = rbd.expected_events(x, state=state)
+    np.testing.assert_allclose(
+        events.system_unplanned_downtime,
+        [expm(moves * end)[0, 3] for end in x],
+        rtol=1e-4,
+    )
+
+
 def fixed_maintained() -> RepairableRBD:
     """A unit that never fails in the window, replaced at age 100 in 5."""
     return single(
@@ -247,6 +363,40 @@ def test_a_stationary_start_stays_in_the_long_run():
     )
 
 
+@pytest.mark.parametrize("task", ["replaced", "tested"])
+@pytest.mark.parametrize(
+    "interval, since",
+    [
+        (505.8, 434.3),
+        (456.3, 98.30000000000001),
+        (665.6, 253.19999999999948),
+        (252.9, 72.79999999999998),
+    ],
+)
+def test_each_date_of_a_calendar_comes_once(interval, since, task):
+    # The times to these dates do not come out to the same last digit each
+    # way they are worked out: from the last one, or from the calendar.
+    if task == "replaced":
+        more = {
+            "preventive": {"interval": interval, "policy": "block", "cost": 1}
+        }
+    else:
+        more = {"inspection": {"interval": interval, "cost": 1}}
+    never = W([1e9, 3.0])
+    rbd = RepairableRBD(
+        ONE, {"a": {"reliability": never, "repairability": "instant", **more}}
+    )
+    until = 5.5 * interval
+    run = rbd.cost(
+        until,
+        mc_samples=2,
+        state={"a": NodeState(age=since, since_scheduled=since)},
+        control_variate=False,
+    )
+    dates = math.floor((until + since) / interval)
+    np.testing.assert_array_equal(run.samples, float(dates))
+
+
 def test_a_stationary_calendar_starts_at_its_phase():
     unit = {
         "reliability": W([300.0, 2.0]),
@@ -270,6 +420,27 @@ def test_a_stationary_calendar_starts_at_its_phase():
     assert rbd.mission_availability(300.0, state=state) == pytest.approx(
         rbd.mean_availability(), abs=1e-9
     )
+
+
+@pytest.mark.parametrize("policy", ["block", "condition"])
+@pytest.mark.parametrize("gone", [0.0, 0.3, 0.999, 1.0])
+def test_a_stationary_calendar_takes_its_system_down_at_its_dates(
+    gone, policy
+):
+    # A unit that all but never fails, replaced for 2 at each date, 100
+    # apart: alone in its system, it takes the system down at each.
+    replaced = {"policy": policy, "interval": 100.0, "duration": X([2.0])}
+    if policy == "condition":
+        replaced["threshold"] = 1e-30
+    rbd = single(
+        reliability=W([1e9, 3.0]), repairability="instant", preventive=replaced
+    )
+    state = {"a": NodeState(stationary=True, since_scheduled=100.0 * gone)}
+    t = np.array([50.0, 440.0])
+    events = rbd.expected_events(t, state=state)
+    dates = np.floor(t / 100.0 + gone)
+    np.testing.assert_allclose(events.node_preventive["a"], dates, atol=1e-9)
+    np.testing.assert_allclose(events.system_planned_outages, dates, atol=1e-9)
 
 
 def test_a_tested_unit_was_last_known_up_at_its_last_test():
@@ -564,8 +735,8 @@ def test_what_a_state_cannot_be():
         repairability=L([2.5, 0.7]),
         preventive={"policy": "block", "interval": 100.0},
     )
-    with pytest.raises(ValueError, match="less than its interval"):
-        block.availability(1.0, state={"a": NodeState(since_scheduled=100.0)})
+    with pytest.raises(ValueError, match="at most its interval"):
+        block.availability(1.0, state={"a": NodeState(since_scheduled=101.0)})
     with pytest.raises(ValueError, match="no preventive maintenance"):
         block.availability(
             1.0, state={"a": NodeState(alive=False, maintenance=True)}

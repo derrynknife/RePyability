@@ -13,7 +13,9 @@ from repyability import (
     CCFGroup,
     NonRepairableRBD,
     RepairableRBD,
+    Shocks,
 )
+from repyability.rbd import _repairable_uncertainty
 
 E = surv.Exponential.from_params
 PAIR = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
@@ -161,6 +163,104 @@ def test_a_common_cause_group_s_model_is_an_input():
     assert sum(parts.first_order.values()) == pytest.approx(1.0)
     with pytest.raises(ValueError, match="together"):
         rbd.mean_availability_uncertainty({"a": {"repairability": [E([1.0])]}})
+
+
+def struck_pair_down(la, lb, shock):
+    """The unavailability of two units in parallel failing at rates ``la``
+    and ``lb`` and together at ``shock``, each repaired at rate 1: the
+    long run of the chain on which of them are up, written out."""
+    rates = np.zeros((4, 4))  # both up, a down, b down, both down
+    rates[0, 1], rates[0, 2], rates[0, 3] = la, lb, shock
+    rates[1, 0], rates[1, 3] = 1.0, lb + shock
+    rates[2, 0], rates[2, 3] = 1.0, la + shock
+    rates[3, 1] = rates[3, 2] = 1.0
+    balance = (rates - np.diag(rates.sum(axis=1))).T
+    balance[0] = 1.0
+    return np.linalg.solve(balance, [1.0, 0.0, 0.0, 0.0])[3]
+
+
+def exponential_fit(mean, n):
+    """An exponential fit to ``n`` failures: a rate of 1 / ``mean`` or so,
+    whose estimate has the variance rate**2 / n."""
+    return surv.Exponential.fit(-mean * np.log(1.0 - (np.arange(n) + 0.5) / n))
+
+
+def struck_pair(lives, shock=2.0):
+    group = CCFGroup(["a", "b"], Shocks(shock))
+    rbd = RepairableRBD(
+        PAIR,
+        {n: unit(life, E([1.0])) for n, life in zip("ab", lives)},
+        ccf_groups=[group],
+    )
+    return rbd, group
+
+
+def test_the_members_of_a_group_of_shocks_are_drawn_each_on_its_own():
+    # Shocks come at a rate of their own, so the group's members keep a
+    # model each: two fits are two inputs, by default too.
+    lives = exponential_fit(10.0, 20), exponential_fit(4.0, 30)
+    rbd, _ = struck_pair(lives)
+    result = rbd.mean_availability_uncertainty(n_draws=30, seed=5)
+    inputs, groups = _repairable_uncertainty.sources(rbd, None)
+    assert [item.key for item in inputs] == ["a", "b"]
+    models, _ = _repairable_uncertainty.draws(rbd, inputs, groups, 30, 5)
+    rates = [
+        [float(m.params[0]) for m in by_role["reliability"]]
+        for by_role in models
+    ]
+    np.testing.assert_allclose(
+        1.0 - result.samples,
+        [struck_pair_down(la, lb, 2.0) for la, lb in zip(*rates)],
+        rtol=1e-10,
+    )
+    # Each one's share by the delta method: its slope squared by its
+    # rate's variance.
+    la, lb = (float(life.params[0]) for life in lives)
+    h = 1e-6
+    slopes = (
+        (struck_pair_down(la + h, lb, 2.0) - struck_pair_down(la - h, lb, 2.0))
+        / (2 * h),
+        (struck_pair_down(la, lb + h, 2.0) - struck_pair_down(la, lb - h, 2.0))
+        / (2 * h),
+    )
+    parts = np.square(slopes) * [la**2 / 20, lb**2 / 30]
+    importance = rbd.uncertainty_importance()
+    assert importance.variance == pytest.approx(sum(parts), rel=1e-5)
+    assert importance.first_order == pytest.approx(
+        dict(zip("ab", parts / sum(parts))), rel=1e-5
+    )
+
+
+def test_members_of_shocks_fitted_alike_are_one_lever():
+    # Two fits of the same data have one value, which is one lever of the
+    # group's; apart, neither has a derivative of its own.
+    lives = exponential_fit(10.0, 20), exponential_fit(10.0, 20)
+    rbd, _ = struck_pair(lives)
+    with pytest.raises(ValueError, match="of 'a'.*method='sobol' draws it"):
+        rbd.uncertainty_importance()
+    sobol = rbd.uncertainty_importance(method="sobol", n_draws=8, seed=1)
+    assert set(sobol.first_order) == {"a", "b"}
+
+
+def test_a_rate_of_shocks_past_1_is_drawn():
+    # A shock's rate is per unit of time: 2 to 3 a year is in its range.
+    rbd, group = struck_pair((E([0.1]), E([0.2])), shock=2.5)
+    rate = {group: {"rate": st.uniform(2.0, 1.0)}}
+    result = rbd.mean_availability_uncertainty(rate, n_draws=20, seed=2)
+    drawn_rates = 2.0 + np.random.default_rng(2).random(20)
+    np.testing.assert_allclose(
+        1.0 - result.samples,
+        [struck_pair_down(0.1, 0.2, r) for r in drawn_rates],
+        rtol=1e-10,
+    )
+    with pytest.raises(ValueError, match=r"'rate' gives .*outside \[0, inf"):
+        rbd.mean_availability_uncertainty(
+            {group: {"rate": st.uniform(-1.0, 1.0)}}, n_draws=20, seed=2
+        )
+    with pytest.raises(ValueError, match=r"'p' gives .*outside \[0, 1"):
+        rbd.mean_availability_uncertainty(
+            {group: {"p": st.uniform(1.0, 1.0)}}, n_draws=20, seed=2
+        )
 
 
 @pytest.mark.parametrize(

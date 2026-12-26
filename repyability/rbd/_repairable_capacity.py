@@ -115,10 +115,13 @@ class _CrewCapacity:
             if node in models:
                 out.append(_capacity_at(self.rbd.components[node], curve, x))
             else:
-                up = np.clip(np.asarray(curve.at(x), dtype=float), 0.0, 1.0)
+                up, down = (
+                    np.clip(np.asarray(value(x), dtype=float), 0.0, 1.0)
+                    for value in (curve.at, curve.down_at)
+                )
                 out.append(
                     _capacity.node_distribution(
-                        self.rbd.capacity.get(node, np.inf), up, 1.0 - up
+                        self.rbd.capacity.get(node, np.inf), up, down
                     )
                 )
         return out
@@ -194,7 +197,7 @@ def _crew_capacity(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     _curves._require_crew_over_time(rbd, frozenset(forced), "capacity")
-    chain = _crews._crew_chain(rbd, frozenset(forced))
+    chain = _crews._crew_chain(rbd, working, broken)
     size = len(chain.probabilities)
     own = {
         node: chain.up[:, k].astype(float)
@@ -222,7 +225,7 @@ def _crew_capacity_over(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _curves._require_crew_over_time(rbd, frozenset(forced))
-    chain = _crews._crew_chain(rbd, frozenset(forced))
+    chain = _crews._crew_chain(rbd, working, broken)
     curves = {
         node: _curves._beside_crews(
             rbd,
@@ -241,6 +244,32 @@ def _crew_capacity_over(
         working,
         broken,
     )
+
+
+def _nodes_at(
+    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes
+) -> Tuple[dict, dict]:
+    """Each node's probabilities of working and of being down at the times
+    ``x`` (the forced nodes held), each from its curve in its own right, so
+    that a small one keeps its digits."""
+    up = _curves._of_each(curves, lambda curve: curve.at(x))
+    down = _curves._nodes_down_at(curves, x)
+    up = _windows._filled(rbd, up, len(x), working_nodes, broken_nodes)
+    for node in set(up) - set(down):  # (Held, or a junction's 1.)
+        down[node] = 1.0 - up[node]
+    down = rbd._failures_with_overrides(down, working_nodes, broken_nodes)
+    return up, down
+
+
+def _failing_in(probabilities: dict, failures: dict, index: np.ndarray):
+    """The nodes' probabilities of failing at points split by the
+    common-cause groups' combinations: a member is up or down for certain,
+    and any other node fails as ``failures`` say at the point's time
+    (``index``)."""
+    return {
+        node: failures[node][index] if node in failures else 1.0 - up
+        for node, up in probabilities.items()
+    }
 
 
 def _capacity_at(rbd, curve, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -264,8 +293,8 @@ def capacity_distribution(
     broken_nodes: Optional[Collection[Hashable]],
 ) -> CapacityDistribution:
     """See ``RepairableRBD.capacity_distribution``."""
-    probabilities, weights = _long_run._long_run_probabilities(
-        rbd, working_nodes, broken_nodes, "The capacity distribution"
+    probabilities, failures, weights = _long_run_nodes(
+        rbd, working_nodes, broken_nodes
     )
     working_nodes = set(working_nodes or ())
     broken_nodes = set(broken_nodes or ())
@@ -279,8 +308,36 @@ def capacity_distribution(
             working_nodes,
             broken_nodes,
         )
-    levels, rows = rbd._capacity_arrays(arrays, size, own)
+    levels, rows = rbd._capacity_arrays(
+        arrays, size, own, rbd._node_arrays(failures, failures=True)[0]
+    )
     return CapacityDistribution(levels, rows @ weights)
+
+
+def _long_run_nodes(
+    rbd, working_nodes, broken_nodes
+) -> Tuple[dict, dict, np.ndarray]:
+    """Every node's probabilities of working and of being down, each in its
+    own right, at the points that the long run is averaged over, and the
+    points' weights (see ``_long_run._long_run_unavailabilities``); with
+    common-cause groups, at each time and combination of their states."""
+    if rbd._crews_couple() or not rbd._joint_groups:
+        return _long_run._long_run_unavailabilities(
+            rbd, working_nodes, broken_nodes
+        )
+    _ccf_groups._require_ccf_long_run(rbd)
+    times, weights = _long_run._long_run_grid(rbd)
+    up, down = _long_run._states_at(rbd, times)
+    up = rbd._probabilities_with_overrides(up, working_nodes, broken_nodes)
+    down = rbd._failures_with_overrides(down, working_nodes, broken_nodes)
+    _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
+    probabilities, _, weights, index = _ccf_groups._with_ccf_groups(
+        rbd, times, up, None, weights, what="The capacity distribution"
+    )
+    for group in rbd._joint_groups:
+        for member in group.members:
+            del down[member]
+    return probabilities, _failing_in(probabilities, down, index), weights
 
 
 def _require_capacity_models(rbd) -> None:
@@ -329,10 +386,8 @@ def _capacity_rows(
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     size = len(x)
-    values = {node: curve.at(x) for node, curve in curves.items()}
-    arrays, _ = rbd._node_arrays(
-        _windows._filled(rbd, values, size, working_nodes, broken_nodes)
-    )
+    up, down = _nodes_at(rbd, curves, x, working_nodes, broken_nodes)
+    arrays, _ = rbd._node_arrays(up)
     own = {}
     for node, model in rbd._capacity_models().items():
         if node in broken_nodes:
@@ -344,12 +399,14 @@ def _capacity_rows(
         else:
             distribution = _capacity.merged(
                 np.array((0.0,) + model.capacities),
-                np.vstack([1.0 - values[node], curve.stages_at(x)]),
+                np.vstack([curve.down_at(x), curve.stages_at(x)]),
             )
         own[node] = rbd._forced(
             distribution, node, working_nodes, broken_nodes
         )
-    return rbd._capacity_arrays(arrays, size, own)
+    return rbd._capacity_arrays(
+        arrays, size, own, rbd._node_arrays(down, failures=True)[0]
+    )
 
 
 def _groups_capacity(
@@ -360,9 +417,9 @@ def _groups_capacity(
     groups' system (see ``_ccf_chain.GroupsSystem``)."""
     working, broken = set(working_nodes), set(broken_nodes)
     states = _curves._states(rbd, state, working | broken)
-    _ccf_groups._require_free_members(rbd, working, broken)
+    _ccf_groups._require_free_groups(rbd, working, broken)
     _ccf_groups._require_groups_over_time(rbd, states)
-    members = {m for group in rbd.ccf_groups for m in group.members}
+    members = {m for group in rbd._joint_groups for m in group.members}
     held = working - set(rbd._capacity_models())
     curves = _curves._availability_curves(
         rbd,
@@ -387,10 +444,12 @@ def _groups_capacity_rows(
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     size = len(x)
-    values = {node: curve.at(x) for node, curve in curves.items()}
-    probabilities, weights, index, _ = system._split(values, x)
+    up, down = _nodes_at(rbd, curves, x, working_nodes, broken_nodes)
+    up = {node: up[node] for node in curves}
+    probabilities, weights, index, _ = system._split(up, x)
     points = len(index)
     arrays, _ = rbd._node_arrays(probabilities)
+    failures = _failing_in(probabilities, down, index)
     own = {}
     for node, model in rbd._capacity_models().items():
         if node in broken_nodes:
@@ -402,7 +461,7 @@ def _groups_capacity_rows(
         else:
             levels, rows = _capacity.merged(
                 np.array((0.0,) + model.capacities),
-                np.vstack([1.0 - values[node], curve.stages_at(x)]),
+                np.vstack([curve.down_at(x), curve.stages_at(x)]),
             )
         own[node] = rbd._forced(
             (levels, np.asarray(rows)[:, index]),
@@ -410,7 +469,9 @@ def _groups_capacity_rows(
             working_nodes,
             broken_nodes,
         )
-    levels, rows = rbd._capacity_arrays(arrays, points, own)
+    levels, rows = rbd._capacity_arrays(
+        arrays, points, own, rbd._node_arrays(failures, failures=True)[0]
+    )
     out = np.array(
         [np.bincount(index, weights * row, size) for row in rows]
     ).reshape(len(levels), size)
@@ -439,6 +500,7 @@ def point_capacity(
             broken_nodes,
             _curves._states(rbd, state, forced),
         )
+        ends = _windows.at_instants(capacity.curves, ends)
         levels, rows = capacity.rows(ends)
     elif rbd._crews_couple():
         levels, chain = _crew_capacity(
@@ -448,10 +510,11 @@ def point_capacity(
             _curves._states(rbd, state, forced),
         )
         rows = np.clip(chain.values(ends).T, 0.0, 1.0)
-    elif rbd.ccf_groups:
+    elif rbd._joint_groups:
         curves, system = _groups_capacity(
             rbd, horizon, working_nodes, broken_nodes, state
         )
+        ends = _windows.at_instants([*curves.values(), system.curve], ends)
         levels, rows = _groups_capacity_rows(
             rbd, curves, system, ends, working_nodes, broken_nodes
         )
@@ -459,6 +522,7 @@ def point_capacity(
         curves = _capacity_curves(
             rbd, horizon, working_nodes, broken_nodes, state
         )
+        ends = _windows.at_instants(curves.values(), ends)
         levels, rows = _capacity_rows(
             rbd, curves, ends, working_nodes, broken_nodes
         )
@@ -511,7 +575,7 @@ def mission_capacity(
         return CapacityDistribution(
             levels, rows[:, 0] if np.ndim(t) == 0 else rows
         )
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         grouped, system = _groups_capacity(
             rbd, horizon, working_nodes, broken_nodes, state
         )
@@ -574,7 +638,7 @@ def _mission_rows(
             followed, np.concatenate(fixed), reach, _MISSION_POINTS
         )
         edges, integrals = _quadrature.refined(
-            estimate, edges, finest, _MISSION_POINTS
+            estimate, edges, finest, _MISSION_POINTS, relative=True
         )
     except _quadrature.TooMany as error:
         raise NotImplementedError(
@@ -642,7 +706,8 @@ def _long_run_capacity(rbd, node) -> Tuple[np.ndarray, np.ndarray]:
     _requirements._require_unscheduled_stages(rbd, node)
     stages = component.reliability
     up = _long_run._node_availability(rbd, node)
-    shares = np.concatenate([[1.0 - up], up * stages.stage_fractions()])
+    down = _long_run._node_unavailability(rbd, node)
+    shares = np.concatenate([[down], up * stages.stage_fractions()])
     levels, rows = _capacity.merged(
         np.array((0.0,) + stages.capacities), shares[:, None]
     )

@@ -13,9 +13,11 @@ import numpy as np
 
 from repyability.rbd import (
     _curves,
+    _duty,
     _nested_costs,
     _requirements,
     _shutdowns,
+    _tied_chain,
     _windows,
 )
 from repyability.rbd._common import (
@@ -69,7 +71,8 @@ def own_terms(
                 raise NotImplementedError(
                     f"Component {node!r} retires at {at:g}, and retiring "
                     "one unit of a diagram of several is not built for "
-                    "the simulated runs or plan_vs_actual yet: value it "
+                    "the simulated runs, plan_vs_actual, value_now or "
+                    "next_actions yet: value it "
                     "with expected_npv (which retires the unit alone), or "
                     "give the valuation's retire_at to retire the whole "
                     "system."
@@ -153,17 +156,6 @@ def _require_age_known(rbd, node) -> None:
         )
 
 
-def _number(value, name: str, strict: bool) -> float:
-    number = checks.number_or_nan(value)
-    low = number > 0.0 if strict else number >= 0.0
-    if not (math.isfinite(number) and low):
-        what = "more than 0" if strict else "at least 0"
-        raise ValueError(
-            f"{name} must be a finite number, {what}; got {value!r}."
-        )
-    return number
-
-
 class Money:
     """How amounts are valued, checked from the arguments the NPV methods
     share: the rate given (``given_rate``) and the one amounts are
@@ -200,6 +192,15 @@ class Money:
             if self.schedule is None
             else any(self.schedule.rates)
         )
+
+    @classmethod
+    def net(cls, rbd, rate: float, escalation=None) -> "Money":
+        """Costs alone (nothing earned), at the net rate per unit time of a
+        discount and an escalation of every cost: below 0 where the costs
+        grow faster than they are discounted."""
+        money = cls(rbd, max(rate, 0.0), 0.0, escalation)
+        money.rate = rate
+        return money
 
     def growth(self, *keys) -> float:
         """The growth of a stream, by the first of ``keys`` named."""
@@ -265,7 +266,7 @@ def _retirement(retire_at, horizon: float) -> float:
     retired at."""
     if retire_at is None:
         return horizon
-    stop = _number(retire_at, "retire_at", strict=True)
+    stop = checks.finite(retire_at, "retire_at", strict=True)
     if math.isclose(stop, horizon, rel_tol=1e-12):
         return horizon
     if stop > horizon:
@@ -326,7 +327,8 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
     the time since it was put in, at 0 (never failed since: ``R(at)``) or
     at the end of a repair (the expected units put in over each cell of
     the time, from the component's expected failures and its repair
-    time, each still up with probability ``R(age)``).
+    time, each still up with probability ``R(age)``), and in operating time
+    if it has a duty (``_duty.share_of``).
 
     That is a plain unit's, from new: one with a schedule, tests,
     imperfect repair, a group, crews to wait for or a state at 0 has no
@@ -341,7 +343,7 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
         and node not in forced
         and node not in (states or {})
         and not rbd._crews_couple()
-        and not any(node in group.members for group in rbd.ccf_groups)
+        and not any(node in group.members for group in rbd._joint_groups)
         and not _shutdowns.holding(rbd, node)
     )
     if not plain:
@@ -368,7 +370,7 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
     alive = np.clip(
         np.asarray(component.reliability.sf(ages), float), 0.0, 1.0
     )
-    values = np.asarray(worth(ages), dtype=float)
+    values = np.asarray(worth(ages * _duty.share_of(rbd, node)), dtype=float)
     if values.shape != ages.shape or not np.all(np.isfinite(values)):
         raise ValueError(
             f"The salvage of {node!r} by age must take an array of ages "
@@ -410,15 +412,22 @@ def expected_npv(
     rates: str = "nominal",
     inflation=None,
     retired=None,
+    begun: Optional[Dict[Any, float]] = None,
+    shift: Any = 0.0,
 ) -> ExpectedNPV:
-    """See ``RepairableRBD.expected_npv``."""
+    """See ``RepairableRBD.expected_npv``. The work a component is down for
+    at 0 (``state``) began, and was charged, before then: ``begun`` is what
+    the work that begins at 0 itself costs, by component (None: the
+    system's) and category, which falls in the first period. ``shift`` is
+    how far from each period's end its values are worked out to (see
+    ``_plan_actual._shift``)."""
     if not isinstance(rate_sensitivity, (bool, np.bool_)):
         raise TypeError(
             "rate_sensitivity must be True or False (whether to work out "
             f"the NPV's derivative in the discount rate); got "
             f"{rate_sensitivity!r}."
         )
-    horizon = _number(horizon, "horizon", strict=True)
+    horizon = checks.finite(horizon, "horizon", strict=True)
     salvage, escalation, retire_at = own_terms(
         rbd, horizon, salvage, escalation, retire_at, nodes=True
     )
@@ -453,7 +462,7 @@ def expected_npv(
     # Retired before the horizon, nothing is earned or spent after: every
     # value is worked out to the retirement, and stays there.
     stop = _retirement(retire_at, horizon)
-    ends = np.minimum(table_ends, stop)
+    ends = np.minimum(table_ends, stop) + shift
     if not earns:
         _requirements._require_costs(rbd)
     method = checks.structure_method(method)
@@ -475,7 +484,7 @@ def expected_npv(
                 return worth * _uptime(
                     rbd, ends, effective, working, broken, method, state
                 )
-            starts, stops, step_rates = schedule.steps(stop)
+            starts, stops, step_rates = schedule.steps(ends[-1])
             knots = np.unique(np.concatenate([ends, starts[1:]]))
             found = dict(
                 zip(
@@ -496,13 +505,6 @@ def expected_npv(
                     )
             return out
 
-        if earns:
-            up_present = earned(rate - value_growth)
-            up_nominal = (
-                earned(-value_growth) if rate or value_growth else up_present
-            )
-        else:
-            up_present = up_nominal = np.zeros(len(ends))
         if rbd.has_costs:
             # The costs, cumulative at each period's end, by component
             # and category; discounted at their exact times, and not:
@@ -510,6 +512,9 @@ def expected_npv(
             # less a growth (a growth above the rate is a rate below 0,
             # valid over a horizon).
             found_at: Dict[float, Any] = {}
+            # The costs from new at each set of times, which every rate
+            # discounts (see ``_windows._discounted_cost``).
+            undiscounted: Dict[Any, Any] = {}
             nested = _nested_costs.priced(rbd)
             if nested:
                 _nested_costs.require(rbd, working | broken)
@@ -531,6 +536,7 @@ def expected_npv(
                             state,
                             discount_rate=effective,
                             cells=cells,
+                            undiscounted=undiscounted,
                         )
                     else:
                         got = _windows._discounted_cost(
@@ -542,6 +548,7 @@ def expected_npv(
                             method,
                             state,
                             cells,
+                            undiscounted=undiscounted,
                         )
                     if nested:
                         for (
@@ -585,6 +592,23 @@ def expected_npv(
                 rate,
                 partial(_requirements._mean_lives, rbd),
             )
+        # (After the costs, whose curves count events too, and serve it.)
+        if earns:
+            up_present = earned(rate - value_growth)
+            up_nominal = (
+                earned(-value_growth) if rate or value_growth else up_present
+            )
+        else:
+            up_present = up_nominal = np.zeros(len(ends))
+    for (node, category), price in (begun or {}).items():
+        if node is None:
+            present, nominal = systems.get(category, (0.0, 0.0))
+            systems[category] = (present + price, nominal + price)
+        else:
+            for cells in (present_cells, nominal_cells):
+                cells[(node, category)] = (
+                    cells.get((node, category), 0.0) + price
+                )
 
     def increments(cumulative) -> np.ndarray:
         cumulative = np.broadcast_to(
@@ -738,7 +762,7 @@ def _retired_as(rbd, retire_at: dict, retired, horizon: float):
         )
     for node, at in retire_at.items():
         _requirements._require_component(rbd, node, "retire_at")
-        t = _number(at, f"The retirement of {node!r}", strict=False)
+        t = checks.finite(at, f"The retirement of {node!r}", strict=False)
         if t > horizon and not math.isclose(t, horizon, rel_tol=1e-12):
             raise ValueError(
                 f"Component {node!r} retires at {t:g}, past the horizon "
@@ -762,8 +786,9 @@ def _retired_as(rbd, retire_at: dict, retired, horizon: float):
 def _require_independent(rbd, nodes, working, broken) -> None:
     """Refuse a unit retired alone that the others depend on beyond the
     structure (repair crews, a maintenance group, a common cause, a
-    shutdown): its retirement would change their own values, which the
-    valuation, which holds it from its retirement, takes as unchanged."""
+    dependency that stops or fails them, a shutdown): its retirement
+    would change their own values, which the valuation, which holds it
+    from its retirement, takes as unchanged."""
     for node in nodes:
         why = None
         if node in working or node in broken:
@@ -774,6 +799,8 @@ def _require_independent(rbd, nodes, working, broken) -> None:
             why = "is in a maintenance group"
         elif any(node in group.members for group in rbd.ccf_groups):
             why = "is in a common-cause group"
+        elif _tied_chain.group_of(rbd, node) is not None:
+            why = "is tied to others by dependencies"
         elif _shutdowns.holding(rbd, node):
             why = "is worked on at the site's shutdowns"
         if why is not None:
@@ -818,6 +845,29 @@ def _retiring_units(
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     units = _retired_as(rbd, retire_at, retired, horizon)
     _require_independent(rbd, units, working, broken)
+    valued = partial(
+        expected_npv,
+        rbd,
+        horizon,
+        discount_rate=discount_rate,
+        value_rate=value_rate,
+        method=method,
+        state=state,
+        retire_at=horizon,
+        escalation=escalation,
+        rates=rates,
+        inflation=inflation,
+    )
+    if not units:  # all retired at the horizon: the diagram as it is
+        whole = valued(
+            periods=periods,
+            working_nodes=working,
+            broken_nodes=broken,
+            salvage=salvage,
+            rate_sensitivity=rate_sensitivity,
+        )
+        whole.retire_at, whole.retired_units = None, {}
+        return whole
     money = Money(rbd, discount_rate, value_rate, escalation, rates, inflation)
     table_ends = _period_ends(periods, horizon)
     times = sorted({t for t, _ in units.values()})
@@ -828,21 +878,11 @@ def _retiring_units(
     for a, b in zip(edges[:-1], edges[1:]):
         held = {n for n, (t, _) in units.items() if t <= a}
         fails = {n for n in held if units[n][1] == "failed"}
-        variant = expected_npv(
-            rbd,
-            horizon,
-            discount_rate=discount_rate,
-            value_rate=value_rate,
+        variant = valued(
             periods=[float(k) for k in knots],
             working_nodes=working | (held - fails),
             broken_nodes=broken | fails,
-            method=method,
-            state=state,
-            retire_at=horizon,
             salvage={},
-            escalation=escalation,
-            rates=rates,
-            inflation=inflation,
         )
         for row in variant.cash_flows:
             end = row["end"]

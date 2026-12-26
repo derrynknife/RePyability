@@ -273,6 +273,70 @@ def test_a_failure_at_a_phase_s_start_takes_no_part():
     assert mission.unreliability() > within_first + within_second
 
 
+@pytest.mark.parametrize(
+    "shape, offset, dead",
+    [
+        (2.0, 0.0, 0.2),
+        (0.7, 0.0, 0.2),
+        (0.11, 0.0, 0.0),
+        (0.5, 5.0, 0.0),
+        (0.5, 20.0, 0.0),
+    ],
+)
+def test_the_shares_where_a_life_s_density_is_infinite(shape, offset, dead):
+    # Both lives in parallel for 10 h, then in series for 20 h. They are
+    # exponential in u = (t - offset) ** shape, and by hand in it; a share
+    # of each is dead on arrival, which takes no part.
+    first, end = (max(t - offset, 0.0) ** shape for t in (10.0, 30.0))
+    a, b = 100.0**-shape, 300.0**-shape
+
+    def part(own, other):
+        both = (1 - dead) ** 2 * own / (own + other)
+        return (
+            (1 - dead) * -math.expm1(-own * first)
+            - both * -math.expm1(-(own + other) * first)
+            + both
+            * math.exp(-(own + other) * first)
+            * -math.expm1(-(own + other) * (end - first))
+        )
+
+    lives = {
+        node: W([scale, shape], gamma=offset or None, f0=dead)
+        for node, scale in (("a", 100.0), ("b", 300.0))
+    }
+    mission = PhasedMission(
+        [
+            ("one", 10.0, NonRepairableRBD(PAIR, lives)),
+            ("two", 20.0, NonRepairableRBD(SERIES, lives)),
+        ]
+    )
+    share = part(a, b) / (part(a, b) + part(b, a))
+    assert mission.barlow_proschan_importance() == pytest.approx(
+        {"a": share, "b": 1 - share}, rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("fixed", [7.0, 10.0, 12.0, 30.0])
+def test_the_share_of_a_part_that_fails_at_a_fixed_time(fixed):
+    # In series throughout, it fails the mission if the other has lasted.
+    lives = {"a": E([0.02]), "b": surv.ExactEventTime.from_params(fixed)}
+    series, pair = (NonRepairableRBD(d, lives) for d in (SERIES, PAIR))
+    mission = PhasedMission([("one", 10.0, series), ("two", 20.0, series)])
+    share = math.exp(-0.02 * fixed)
+    assert mission.barlow_proschan_importance() == pytest.approx(
+        {"a": 1 - share, "b": share}, rel=1e-9
+    )
+    if fixed != 12.0:
+        return
+    # In parallel first, the other's failing by 10 h fails the mission as
+    # the second phase starts, which is no part's failure then.
+    mission = PhasedMission([("one", 10.0, pair), ("two", 20.0, series)])
+    whole = math.exp(-0.2)
+    assert mission.barlow_proschan_importance() == pytest.approx(
+        {"a": 1 - share / whole, "b": share / whole}, rel=1e-9
+    )
+
+
 # -- against finite differences ----------------------------------------------
 
 
@@ -409,6 +473,7 @@ def test_a_cold_spare_s_measures_by_hand():
     assert set(table.refused) == {
         "fussell_vesely",
         "barlow_proschan_importance",
+        "structural_importance",
     }
     assert "failure_drivers" in table.refused["fussell_vesely"]
 

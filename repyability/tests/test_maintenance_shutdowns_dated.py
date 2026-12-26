@@ -47,8 +47,8 @@ def turnaround(**options):
 
 
 def window_table(policy):
-    """The window's decisions on the grid: each step's first replacing age
-    index and the kind there, by name."""
+    """The window's decisions on the grid: the age each step replaces
+    from, in steps, and the kind there, by name."""
     inner = policy._engine.window.inner
     n = policy.settings["window_steps"]
     first, kinds = inner._table.at(np.arange(n))
@@ -120,8 +120,8 @@ def test_turnarounds_before_sep_2028_and_annual_shuts_after(plant_policy):
     window, after = best.rule.text.split(" After 9 Sep 2028: ")
     assert window.startswith(
         "To 9 Sep 2028: replace at the turnaround on 3 Mar 2027 if older "
-        "than 1,544 hours; at the turnaround on 9 Sep 2028 if older than "
-        "798.5 hours;"
+        "than 1,534 hours; at the turnaround on 9 Sep 2028 if older than "
+        "796.6 hours;"
     )
     assert after.startswith("Replace at an annual shut if older than 1,949")
     assert [r[:2] for r in best.rule.dated] == [
@@ -137,7 +137,9 @@ def test_turnarounds_before_sep_2028_and_annual_shuts_after(plant_policy):
     later = [k for d, k, _ in kinds if d > "2028-09-09"]
     assert "turnaround" in before
     assert later and set(later) == {"annual shut"}
-    assert best.dated_cost == pytest.approx(3.3073, abs=1e-3)
+    # (Followed back by when each part is put in, on 2,000 steps to the
+    # window's end, each shut at its own hour: 3.30922.)
+    assert best.dated_cost == pytest.approx(3.3092, abs=1e-4)
     data = json.loads(json.dumps(best.to_dict()))
     assert data["route"] == "dated_then_long_run"
 
@@ -231,7 +233,7 @@ def test_the_window_is_the_horizon_route_far_out_at_no_discount():
     # climbs steeply before the turnaround, rounding moves it a few steps).
     gap = np.abs(np.array(window_first) - first)
     assert np.all(gap <= 1 + 2e-3 * np.abs(first))
-    assert np.mean(gap == 0) > 0.95
+    assert np.mean(gap < 0.01) > 0.9
     # And by quadrature (no replacement on any other day).
     exact_site = Shutdowns([four_weekly(), turnaround()])
     with pytest.warns(SlowSolverWarning):
@@ -244,15 +246,18 @@ def test_the_window_is_the_horizon_route_far_out_at_no_discount():
     step = on_grid.settings["step"]
     for a, b in zip(by_quadrature.rule.dated, on_grid.rule.dated):
         assert a[:2] == b[:2]
-        # The grid's threshold is a whole number of its steps, the first
-        # age that replaces: within a step of the quadrature's.
+        # (The grid lays the shuts at its own steps.)
         assert abs(a[2] - b[2]) <= step
     assert by_quadrature.cost == pytest.approx(on_grid.cost, rel=1e-4)
-    # The grid's window ends on the step its end is laid on, up to half a
-    # step later: about a failure's chance in half a day more.
     assert by_quadrature.dated_cost == pytest.approx(
-        on_grid.dated_cost, rel=5e-3
+        on_grid.dated_cost, rel=1e-5
     )
+    # By value iteration over 120 years and more, on steps of a day and less:
+    # over 30 it is still 0.6% from settling.
+    for found in (by_quadrature, on_grid):
+        assert [a for _, _, a in found.rule.dated] == pytest.approx(
+            [28.398, 42.649], rel=3e-4
+        )
 
 
 def _keep_less_replace(policy, at, ages, per_day=8, years=20.0):
@@ -517,9 +522,13 @@ def test_the_guide_plant_example(plant_policy):
         "then the recurring shuts' long-run average after 9 Sep 2028."
     )
     assert [(d, k, round(a, 1)) for d, k, a in best.rule.dated] == [
-        ("2027-03-03", "turnaround", 1543.8),
-        ("2028-09-09", "turnaround", 798.5),
+        ("2027-03-03", "turnaround", 1533.8),
+        ("2028-09-09", "turnaround", 796.6),
     ]
+    # By value iteration over the real shuts on steps of 16, 8 and 4 hours.
+    assert [a for _, _, a in best.rule.dated] == pytest.approx(
+        [1533.832, 796.610], rel=1e-5
+    )
     assert [k for _, k, _ in best.schedule("2031-12-31")] == [
         "annual shut",
         "turnaround",

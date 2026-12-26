@@ -22,13 +22,12 @@ def outside_level() -> int:
     """The ``stacklevel`` at which a warning raised by the caller of this
     function points at the first frame outside the package (its tests
     count as outside): through however many of its own calls and wrappers
-    the warning was reached."""
+    the warning was reached, ``functools``' cached properties among them."""
     level, frame = 2, sys._getframe(2)
     while frame.f_back is not None:
         name = frame.f_globals.get("__name__", "")
-        if not name.startswith("repyability.") or name.startswith(
-            "repyability.tests"
-        ):
+        inside = name == "functools" or name.startswith("repyability.")
+        if not inside or name.startswith("repyability.tests"):
             break
         frame, level = frame.f_back, level + 1
     return level
@@ -135,7 +134,7 @@ def conditional_survival(model, x, X, *args, **kwargs):
     It is worked out from the cumulative hazard ``Hf`` where the model has
     one, which keeps its precision where ``R(X + x)`` and ``R(X)`` are
     both too small for a float (an age far past the model's lives),
-    and as the ratio of ``sf`` otherwise.
+    and as the ratio of ``sf`` otherwise (``_model_utils.from_age``).
 
     Parameters
     ----------
@@ -155,22 +154,24 @@ def conditional_survival(model, x, X, *args, **kwargs):
         cumulative hazard) it is ``0``.
         A float if both ``x`` and ``X`` are scalars, otherwise an array.
     """
+    from repyability.rbd._model_utils import from_age
+
     scalar_in = np.ndim(x) == 0 and np.ndim(X) == 0
     x = np.atleast_1d(np.asarray(x, dtype=float))
     X = np.atleast_1d(np.asarray(X, dtype=float))
-    hazard = getattr(model, "Hf", None)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        if hazard is None:
-            out = np.asarray(
-                model.sf(x + X, *args, **kwargs), dtype=float
-            ) / np.asarray(model.sf(X, *args, **kwargs), dtype=float)
-        else:
-            out = np.exp(
-                -(
-                    np.asarray(hazard(x + X, *args, **kwargs), dtype=float)
-                    - np.asarray(hazard(X, *args, **kwargs), dtype=float)
-                )
-            )
-    out = np.where(np.isfinite(out), out, 0.0)
-    out = np.clip(out, 0.0, 1.0)
+    out, _ = from_age(model, X, X + x, *args, **kwargs)
+    out = np.where(np.isnan(out), 0.0, out)
     return out.item() if scalar_in else out
+
+
+def conditional_failure(model, x, X) -> np.ndarray:
+    """The probability of failing within a further ``x`` given survival to
+    ``X``: one less ``conditional_survival``, worked out as itself so that
+    a small one keeps its digits (``_model_utils.from_age``). An age ``X``
+    that cannot be reached gives 1, as it gives that 0.
+    """
+    from repyability.rbd._model_utils import from_age
+
+    x = np.atleast_1d(np.asarray(x, dtype=float))
+    _, out = from_age(model, X, X + x)
+    return np.where(np.isnan(out), 1.0, out)

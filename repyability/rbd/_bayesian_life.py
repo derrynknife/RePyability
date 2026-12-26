@@ -35,6 +35,10 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
+from repyability.utils.wrappers import conditional_survival
+
+from ._from_zero import from_zero, mean_from_zero
+from ._life_routes import LifeRoutes
 from ._model_utils import is_bayesian_fit
 from ._sampling import RowSampler
 
@@ -55,15 +59,15 @@ _PREDICTIVES: "weakref.WeakValueDictionary[int, PosteriorPredictive]" = (
 
 def as_life(model: Any) -> Any:
     """``model``, but a surpyval Bayesian fit as its posterior predictive
-    (a ``PosteriorPredictive``): the same one for the same fit object, so
-    that blocks given one fit share one model (and, under parameter
-    uncertainty, one draw of its posterior), as blocks given one ordinary
-    fit do."""
+    (a ``PosteriorPredictive``), and one that may end before 0 cut there
+    (``from_zero``): the same one for the same object, so that blocks given
+    one fit share one model (and, under parameter uncertainty, one draw of
+    its posterior), as blocks given one ordinary fit do."""
     from ._usage import refuse_two_clocks
 
     refuse_two_clocks(model)
     if not is_bayesian_fit(model):
-        return model
+        return from_zero(model)
     life = _PREDICTIVES.get(id(model))
     if life is None or life.fit is not model:
         life = PosteriorPredictive(model)
@@ -71,7 +75,7 @@ def as_life(model: Any) -> Any:
     return life
 
 
-class PosteriorPredictive:
+class PosteriorPredictive(LifeRoutes):
     """A surpyval Bayesian fit's posterior predictive, as a life.
 
     A Bayesian fit (``surpyval.Weibull.fit_bayes(...)``, a
@@ -223,6 +227,11 @@ class PosteriorPredictive:
             spread = float(np.hypot(fit.fixed["sigma"], s))
             self._closed = family.from_params([float(m), spread])
 
+    @property
+    def _is_closed(self) -> bool:
+        """Whether the fit has its predictive in closed form."""
+        return self._lomax is not None or self._closed is not None
+
     def _fits(self, name: str, x: ArrayLike) -> Any:
         """The fit's own function ``name`` at ``x`` (surpyval's
         ``BayesianParametric``'s), as floats with the shape of ``x``."""
@@ -295,7 +304,8 @@ class PosteriorPredictive:
 
     def cs(self, x: ArrayLike, given: ArrayLike) -> Any:
         """The probability that a unit that has survived to ``given``
-        survives a further ``x``: ``sf(given + x) / sf(given)``.
+        survives a further ``x``: ``sf(given + x) / sf(given)``, from
+        ``Hf``, which tells at an age that next to no unit gets to.
 
         Parameters
         ----------
@@ -304,11 +314,7 @@ class PosteriorPredictive:
         given : array_like
             The age(s) survived to.
         """
-        x = np.asarray(x, dtype=float)
-        given = np.asarray(given, dtype=float)
-        with np.errstate(all="ignore"):
-            out = np.asarray(self.sf(given + x)) / np.asarray(self.sf(given))
-        return np.asarray(out, dtype=float)[()]
+        return conditional_survival(self, x, given)
 
     def qf(self, p: ArrayLike) -> Any:
         """The age by which a fraction ``p`` of new units have failed: the
@@ -323,7 +329,7 @@ class PosteriorPredictive:
         p : array_like
             The probabilities of failing.
         """
-        return self._fits("qf", p)
+        return np.maximum(self._fits("qf", p), 0.0)
 
     def mean(self) -> float:
         """The mean life of a new unit: the points' means averaged with
@@ -337,6 +343,9 @@ class PosteriorPredictive:
         if self.never_fails > 0.0:
             # (some units never fail)
             return float("inf")
+        if float(self._fits("qf", 0.0)) < 0.0 < float(self.ff(0.0)):
+            # Some units would fail before 0: dead on arrival.
+            return mean_from_zero(self)
         return float(self.fit.mean())
 
     def _draw(self, u: ArrayLike) -> np.ndarray:
@@ -346,7 +355,7 @@ class PosteriorPredictive:
         at where in its share ``u`` falls. Lives so drawn have the
         predictive distribution; a closed form is inverted instead."""
         u = np.asarray(u, dtype=float)
-        if self._lomax is not None or self._closed is not None:
+        if self._is_closed:
             return np.asarray(self.qf(u), dtype=float)
         flat = u.ravel()
         last = len(self.weights) - 1
@@ -359,7 +368,7 @@ class PosteriorPredictive:
         if not self.extras:
             with np.errstate(all="ignore"):
                 lives = self._family.qf(share, *params)
-            return np.asarray(lives, dtype=float).reshape(u.shape)
+            return np.maximum(lives, 0.0).reshape(u.shape)
         # The point's model, F = f0 + (p - f0) F0(x - gamma), inverted:
         # dead on arrival below f0, never failing from p, and otherwise
         # the base distribution's quantile past the offset.
@@ -376,7 +385,45 @@ class PosteriorPredictive:
                     share >= p, np.inf, gamma + self._family.qf(base, *params)
                 ),
             )
-        return np.asarray(lives, dtype=float).reshape(u.shape)
+        return np.maximum(lives, 0.0).reshape(u.shape)
+
+    def _lives_left(
+        self, age: float, u: np.ndarray, new: bool = False
+    ) -> np.ndarray:
+        """The lives left to units that work at ``age``, one uniform of
+        ``u`` in (0, 1] a life (or of ``new`` ones, some of them dead on
+        arrival): each unit is of a posterior point, picked by how many of
+        the units that get there are of it (its probability times its own
+        chance of getting there), and what is left of its uniform is how
+        many of those are left when it fails."""
+
+        def of(name: str, none: float) -> Any:
+            return self.extras.get(name, none)
+
+        gamma, p, f0 = (of(name, none) for name, none in _EXTRAS)
+        rows = self.points.T
+        alive = np.ones(len(self.weights))
+        if not new:
+            since = np.maximum(age - gamma, self._family.support[0])
+            alive = 1.0 - p + (p - f0) * self._family.sf(since, *rows)
+        ends = np.cumsum(self.weights * alive)
+        at = u * ends[-1]
+        point = np.searchsorted(ends, at)
+        before = np.r_[0.0, ends][point]
+        left = (at - before) / self.weights[point]
+
+        gamma, p, f0 = (
+            np.broadcast_to(each, alive.shape)[point]
+            for each in (gamma, p, f0)
+        )
+        # Its survival, 1 - p + (p - f0) S0(x - gamma), inverted.
+        with np.errstate(all="ignore"):
+            base = (left - (1.0 - p)) / (p - f0)
+            fails_at = gamma + self._family.isf(
+                np.clip(base, 0.0, 1.0), *rows[:, point]
+            )
+        fails_at = np.where(base > 0.0, fails_at, np.inf)
+        return np.where(base >= 1.0, 0.0, np.maximum(fails_at - age, 0.0))
 
     def random(self, size: int) -> np.ndarray:
         """Draw ``size`` lives of new units, from uniforms from numpy's
@@ -480,7 +527,7 @@ class PosteriorPredictive:
     def __repr__(self) -> str:
         how = (
             "in closed form"
-            if self._lomax is not None or self._closed is not None
+            if self._is_closed
             else f"over {len(self.weights)} posterior points"
         )
         return (

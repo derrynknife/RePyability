@@ -4,11 +4,15 @@ fails: a node with several capacity levels over time (#98)."""
 from typing import Any, Sequence, Tuple
 
 import numpy as np
+from scipy.stats import poisson
 
 from repyability.utils.deprecation import refuse_removed_names
 
+from . import routes
+from ._dependent_lifetimes import InTurnSurvival
+from ._from_zero import from_zero
+from ._markov_standby import MarkovStandbySurvival
 from ._model_utils import model_mean, never_fails
-from .numerical_convolution import ConvolvedSurvival
 from .results import CapacityDistribution
 from .standby_node import (
     StandbyModel,
@@ -45,8 +49,8 @@ class DegradingNode(StandbyModel):
         The stages in order, each a ``(capacity, model)`` pair: the
         capacity the component has in the stage, a positive number
         (``inf`` for no limit), and a lifetime model for the time it spends
-        there, exposing ``sf``, ``df``, ``random`` and ``mean`` (e.g. a
-        surpyval distribution).
+        there, exposing ``sf``, ``random`` and ``mean`` (e.g. a surpyval
+        distribution).
 
     Attributes
     ----------
@@ -83,10 +87,6 @@ class DegradingNode(StandbyModel):
     0.6848
     """
 
-    # The stage the component is in comes from the partial sums of the
-    # stages' times.
-    _partial_sums = True
-
     def __init__(self, stages: Sequence[Tuple[Any, Any]]):
         stages = list(stages)
         if not stages:
@@ -114,7 +114,7 @@ class DegradingNode(StandbyModel):
                     f"limit), got {capacity!r}."
                 )
             capacities.append(float(capacity))
-            models.append(model)
+            models.append(from_zero(model))
         super().__init__(models)
         self.capacities = tuple(capacities)
         self.stages = tuple(zip(self.capacities, models))
@@ -125,13 +125,11 @@ class DegradingNode(StandbyModel):
         scalar ``x``). The rest of the probability, ``ff(x)``, is that it
         has failed.
 
-        Being in stage ``j`` at ``x`` means the first ``j - 1`` stages have
-        ended by ``x`` and the ``j``-th has not, so its probability is the
-        survival function of the sum of the first ``j`` stages' times less
-        that of the first ``j - 1``. Those come from the same (exact or
-        numerical) convolution as ``sf``, so the rows add up to ``sf(x)``.
-        A time before 0 is taken as 0: a new component is in its first
-        stage.
+        Being in stage ``j`` at ``x`` means that the first ``j - 1`` stages
+        have ended by ``x`` and the ``j``-th has not. The probability is
+        worked out as itself, from when the ``j``-th stage starts, so a
+        small one keeps its digits, and the rows add up to ``sf(x)``. A
+        time before 0 is taken as 0: a new component is in its first stage.
 
         Parameters
         ----------
@@ -146,28 +144,23 @@ class DegradingNode(StandbyModel):
         """
         scalar = np.ndim(x) == 0
         x = np.maximum(np.atleast_1d(np.asarray(x, dtype=float)), 0.0)
-        partial = [self._partial_sf(j, x) for j in range(1, self.N + 1)]
-        rows = [partial[0]] + [
-            np.clip(partial[j] - partial[j - 1], 0.0, 1.0)
-            for j in range(1, self.N)
-        ]
-        out = np.vstack(rows)
+        out = np.vstack([self._in_stage(j, x) for j in range(self.N)])
         return out[:, 0] if scalar else out
 
-    def _partial_sf(self, j: int, x: np.ndarray) -> np.ndarray:
-        """The survival function of the sum of the first ``j`` stages'
-        times at ``x``: the first stage's own ``sf``, and after it the
-        partial sums of the convolution behind ``sf`` (Erlang for identical
-        exponential stages)."""
-        if j == 1:
+    def _in_stage(self, j: int, x: np.ndarray) -> np.ndarray:
+        """The probability of being in the ``j``-th stage (from 0) at
+        ``x``. For exponential stages it is that of ``j`` events of a
+        Poisson process, the stages identical, or of the chain's ``j``-th
+        state."""
+        if self.N == 1:
             return np.asarray(self.reliabilities[0].sf(x), dtype=float)
         survival = self._sf_model
         if isinstance(survival, _ExponentialStandbySurvival):
-            from scipy.stats import gamma
-
-            return gamma.sf(x, a=j, scale=1.0 / survival.rate)
-        assert isinstance(survival, ConvolvedSurvival)
-        return np.asarray(survival.partial_sf(j, x), dtype=float)
+            return poisson.pmf(j, survival.rate * x)
+        if isinstance(survival, MarkovStandbySurvival):
+            return survival.states(x)[:, j]
+        assert isinstance(survival, InTurnSurvival)
+        return survival.running(j, x)
 
     def sf(self, x, *args, **kwargs):
         """Survival function (reliability): the probability that the last
@@ -194,7 +187,8 @@ class DegradingNode(StandbyModel):
         return super().sf(x, *args, **kwargs)
 
     def ff(self, x, *args, **kwargs):
-        """Cumulative failure probability, ``1 - sf(x)``.
+        """Cumulative failure probability, ``1 - sf(x)``, to its own
+        digits however small.
 
         Parameters
         ----------
@@ -267,15 +261,40 @@ class DegradingNode(StandbyModel):
         from .capacity import merged
 
         scalar = np.ndim(x) == 0
-        x = np.atleast_1d(np.asarray(x, dtype=float))
+        x = np.maximum(np.atleast_1d(np.asarray(x, dtype=float)), 0.0)
         stages = self.stage_probabilities(x)
-        failed = np.clip(1.0 - np.sum(stages, axis=0), 0.0, 1.0)
+        failed = self.ff(x)
         levels, probabilities = merged(
             np.array((0.0,) + self.capacities), np.vstack([failed, stages])
         )
         return CapacityDistribution(
             levels, probabilities[:, 0] if scalar else probabilities
         )
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this component is worked out, found without
+        running it (as
+        [`StandbyModel.analysis_routes`][repyability.StandbyModel.analysis_routes]),
+        its stages' included.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+        """
+        out = super().analysis_routes()
+        out["stage_probabilities"] = out["capacity_distribution"] = out["sf"]
+        out["stage_fractions"] = routes.with_nodes(
+            routes.EXACT,
+            "Each stage's mean time over the mean lifetime.",
+            {
+                i: routes.mean_route(m)
+                for i, m in enumerate(self.reliabilities)
+            },
+            "mean times",
+        )
+        return out
 
     def stage_fractions(self) -> np.ndarray:
         """The long-run fraction of its working time the component spends

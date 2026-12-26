@@ -26,6 +26,7 @@ import numpy as np
 from repyability.maintenance._calendar import ANYTIME, _common_multiple
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.deprecation import NEXT_REMOVAL, refuses_from
 
 #: Hours in a plain period's units: a month is a twelfth of a year of
 #: 365.25 days. A plain period (``every="30 days"``) is a fixed length of
@@ -78,6 +79,8 @@ _SAME = 1e-9
 #: Work a laptop does in about this many seconds still counts as a short
 #: cycle, worked out exactly without being asked.
 SHORT_SECONDS = 60.0
+#: About how many times a cycle is swept for its best rule.
+IMPROVED = 4.0
 #: A shut kind's gaps are kept as at most this many distinct lengths for
 #: the averaged formula (more are grouped into this many bins).
 _MAX_GAPS = 64
@@ -90,8 +93,8 @@ FAILURE_TIMINGS = ("half_step", "exact")
 class SlowSolverWarning(UserWarning):
     """A policy worked out by quadrature (``failure_timing="exact"``) will
     take a while: the warning says about how long, and that
-    ``failure_timing="half_step"`` gives the same to about 1e-7 in far
-    less."""
+    ``failure_timing="half_step"``, whose ages cost all but the
+    same, takes far less."""
 
 
 # ---------------------------------------------------------------- words
@@ -287,6 +290,12 @@ def check_when(
             f"{label}: rule must be a Recurrence "
             f"(Recurrence.weekly('Sat'), ...); got {rule!r}."
         )
+    if rule is not None and rule.until is not None:
+        raise ValueError(
+            f"{label}: its rule ends on {rule.until}, and a rule here goes "
+            "on for ever. Give the dates it has: "
+            f"dates=rule.dates(start, {rule.until.isoformat()!r})."
+        )
     if dates is not None:
         if isinstance(dates, (str, date)) or not hasattr(dates, "__iter__"):
             raise TypeError(
@@ -305,7 +314,19 @@ def check_when(
         _gap(then_every, f"{label}: then_every")
     if every is not None:
         if isinstance(every, Usage):
-            pass
+            if every.readings:
+                raise ValueError(
+                    f"{label}: a shut by use falls every so much of its "
+                    f"meter, and given readings ({every.describe()}) are "
+                    "no interval: give the dates they are reached on, "
+                    "dates=[...]."
+                )
+            if every.first is not None:
+                raise ValueError(
+                    f"{label}: a shut by use falls at each whole number of "
+                    f"its intervals ({every.amount:g} {every.meter}), and "
+                    "first= is for a task never done: leave it out."
+                )
         elif checks.is_number(every):
             if not 0.0 < float(every) < math.inf:
                 raise ValueError(
@@ -1168,6 +1189,8 @@ class _Kind:
         """The kind's gaps in words, for the averaged route's statement."""
         layout = self.layout
         shut = self.shut
+        if shut.by_use and layout.now is None:
+            return f"{shut.name}: {shut.every.describe()}"
         if shut.by_use:
             stamps = [layout.origin] + layout.use_moments(
                 shut, layout.span_end()
@@ -1354,30 +1377,37 @@ class _Layout:
                         f"The {shut.name} has a calendar limit "
                         f"({shut.also_every}): give now= too."
                     )
-            elif (
-                part is not None
-                and not isinstance(shut.every, float)
-                and shut.every is not None
-                and self.unit_hours_or_none() is None
-                and plan is None
-            ):
-                if self.unit is None:
-                    raise ValueError(
-                        f"The {shut.name} is every {shut.every}, and the "
-                        "part's life names no unit: give unit= (the unit it "
-                        "was fitted in, such as 'days' or 'hours')."
-                    )
-                raise ValueError(
-                    f"The {shut.name} is every {shut.every}, but the part's "
-                    f"life is in {self.unit_words()}: give plan= to turn "
-                    "calendar time into its clock."
-                )
+            elif shut.every is not None and not isinstance(shut.every, float):
+                self.require_calendar(f"The {shut.name} is every {shut.every}")
             if isinstance(shut.every, float) and self.now is not None:
                 raise ValueError(
                     f"The {shut.name} is every {_number(shut.every)} of the "
                     "part's units, which has no dates: give every as text "
                     "('30 days') to use it with now=."
                 )
+        if self.now is not None and self.unplaced():
+            refuses_from(
+                (
+                    "The part's life names no unit"
+                    if self.unit is None
+                    else f"The part's life is in {self.unit}, which no plan "
+                    "turns into dates"
+                )
+                + ", so its times are taken as hours.",
+                "give unit= (the unit it was fitted in, such as 'days' or "
+                "'hours'), or a model that carries it (surpyval's unit=)"
+                + (
+                    "."
+                    if self.unit is None
+                    else "; or plan=, how the equipment runs."
+                ),
+                NEXT_REMOVAL,
+            )
+        if part is not None and plan is not None and self.unit is None:
+            self.notes.append(
+                "The part's life names no unit: its ages are taken as hours "
+                "of the plan's running (give unit= if they are not)."
+            )
         self._forecast_obj: Any = None
         self._forecast_end: Any = None
         self._first: Any = None
@@ -1420,6 +1450,33 @@ class _Layout:
                 f"drive (its meters are {', '.join(map(repr, meters))})."
             )
         return chosen, chosen, 1.0
+
+    def require_calendar(self, what: str) -> None:
+        """Refuse, for ``what`` is on the calendar, a part whose clock can't
+        be put on it (``unplaced``)."""
+        if not self.unplaced():
+            return
+        if self.unit is None:
+            raise ValueError(
+                f"{what}, and the part's life names no unit: give unit= (the "
+                "unit it was fitted in, such as 'days' or 'hours'), or a "
+                "model that carries it (surpyval's unit=)."
+            )
+        raise ValueError(
+            f"{what}, but the part's life is in {self.unit_words()}: give "
+            "plan= to turn calendar time into its clock."
+        )
+
+    def unplaced(self) -> bool:
+        """Whether the part's clock can't be put on the calendar: its life
+        names no unit, or one that is no time, and no plan drives it. (On a
+        plan, a life that names none is in the hours it runs, as ``notes``
+        says.)"""
+        return (
+            self.part is not None
+            and self.plan is None
+            and self.unit_hours_or_none() is None
+        )
 
     def unit_hours_or_none(self) -> Optional[float]:
         """Hours in one of the part's units, None for a meter or no unit."""
@@ -1672,16 +1729,19 @@ class _Layout:
         years = (end - self.origin).total_seconds() / 3600.0 / (24.0 * 365.25)
         return float(self.model_at([end])[0]) / years
 
+    def pace_on_dates(self) -> float:
+        """``pace``, a clock that has none taken as hours (which warns, and
+        0.23 refuses)."""
+        return self.pace() or 24.0 * 365.25
+
     def years_at(self, model_times: np.ndarray) -> np.ndarray:
         """Calendar years from now at which model time reaches each of
         ``model_times`` (for discounting)."""
-        from repyability.schedule._usage import _value  # noqa: F401
+        from repyability.schedule._usage import crossings
 
         model_times = np.asarray(model_times, float)
         if self.plan is None:
-            pace = self.pace()
-            assert pace is not None
-            return model_times / pace
+            return model_times / self.pace_on_dates()
         forecast = self._forecast(self.span_end())
         top = float(np.max(model_times)) if model_times.size else 0.0
         # model_at looks a day past what it is asked, so ask a day short
@@ -1697,15 +1757,7 @@ class _Layout:
         knots, rows = forecast._map(self.meter)
         origin_s = (self.origin - forecast._origin).total_seconds()
         base = float(forecast._at_s(self.meter, origin_s))
-        values = rows[0]
-        targets = base + model_times / self.scale
-        k = np.clip(
-            np.searchsorted(values, targets, side="left"), 1, values.size - 1
-        )
-        v0, v1 = values[k - 1], values[k]
-        t0, t1 = knots[k - 1], knots[k]
-        width = np.where(v1 > v0, v1 - v0, 1.0)
-        t = np.where(v1 > v0, t0 + (targets - v0) * (t1 - t0) / width, t1)
+        t = crossings(knots, rows[0], base + model_times / self.scale)
         t = np.maximum(t, origin_s)
         return (t - origin_s) / 3600.0 / (24.0 * 365.25)
 
@@ -1754,23 +1806,22 @@ class _Decision:
 
 
 def _grid_seconds(cycle_steps: float, ages: float) -> float:
-    """About how long relative value iteration over a cycle takes: the
-    steps swept (at least twice the cycle, at most 50 lives of the age
-    grid) at about 12 microseconds a step and 5.5 ns an age."""
-    work = max(2.0 * cycle_steps, 50.0 * ages)
-    return work * (1.2e-5 + 5.5e-9 * ages)
+    """About how long the best rule of a cycle takes on the grid: a few
+    sweeps of it (``_rule_cost.best_rule``), at about 12 microseconds a
+    step and 5.5 ns an age."""
+    return IMPROVED * cycle_steps * (1.2e-5 + 5.5e-9 * ages)
 
 
 def _quadrature_seconds(shuts: float, ages: float, sweeps: float) -> float:
     """About how long quadrature over ``shuts`` gaps takes, ``sweeps``
-    times: about 50 microseconds and 0.3 microseconds an age, per gap."""
-    return shuts * sweeps * (5e-5 + 3e-7 * ages)
+    times: about 50 microseconds and 1.4 microseconds an age, per gap."""
+    return shuts * sweeps * (5e-5 + 1.4e-6 * ages)
 
 
 def _life_scale(part) -> Tuple[float, float, float]:
     """The part's mean life, the age it outlives with a chance of 1e-9
     (the oldest on a grid) and of 1e-3 (a life's span)."""
-    from repyability.maintenance._replacement import (
+    from repyability.maintenance._life import (
         FAR,
         SPAN,
         _age_where,
@@ -1813,6 +1864,7 @@ def _decide(
         MAX_OPPORTUNITIES,
         run_ages,
     )
+    from repyability.maintenance._replacement import _step_on
 
     checks.one_of("failure_timing", failure_timing, FAILURE_TIMINGS)
     if method not in METHODS:
@@ -1865,7 +1917,7 @@ def _decide(
             "time, and this site also allows a planned replacement on any "
             f"other day ({_money(any_day)}), whose best moment inside a gap "
             "the quadrature does not find: use failure_timing='half_step' "
-            "(the default), which gives the same to about 1e-7."
+            "(the default), which finds it to a step of its grid."
         )
     mean, oldest, span = _life_scale(part)
     if horizon is not None:
@@ -1882,7 +1934,7 @@ def _decide(
                     f"failure_timing='exact' is refused beyond "
                     f"{MAX_OPPORTUNITIES:,} shuts, and the horizon to {words} "
                     f"has {shuts:,}: use failure_timing='half_step' (the "
-                    "default), which gives the same to about 1e-7."
+                    "default), whose ages cost all but the same."
                 )
             text = (
                 f"Lowest net present cost on the real dates to {words} at "
@@ -1891,8 +1943,8 @@ def _decide(
                 "32 pieces each), failures timed at the instant they happen "
                 "(failure_timing='exact'). "
                 f"{_seconds_text(seconds).capitalize()}. "
-                "The default, failure_timing='half_step', gives the same to "
-                "about 1e-7, faster."
+                "The default, failure_timing='half_step', finds ages that "
+                "cost all but the same, faster."
             )
             solver = "quadrature"
         else:
@@ -1902,10 +1954,9 @@ def _decide(
             text = (
                 f"Lowest net present cost on the real dates to {words} at "
                 f"{rate:.0%} a year, on a grid of steps sized from the life "
-                f"(about {_number(mean / 1000.0)} {layout.unit_words()}), "
-                "each "
-                "failure's replacement counted half a step old "
-                "(failure_timing='half_step'). "
+                f"(about {_number(mean / 1000.0)} {layout.unit_words()}; "
+                "failure_timing='half_step'), and priced at the shuts' own "
+                "times. "
                 f"{_seconds_text(seconds).capitalize()}."
             )
             solver = "grid"
@@ -2016,15 +2067,18 @@ def _decide(
         return _Decision(
             "horizon_or_averaged", f"{reason} {choice}", None, None
         )
-    cycle = float(_common_multiple(p.period for p in patterns.values()))
+    cycle = _common_multiple(p.period for p in patterns.values())
     total = sum(len(p.offsets) * cycle / p.period for p in patterns.values())
-    step = _exact_step(patterns, cycle, mean)
+    step = _step_on(
+        [p.period for p in patterns.values()],
+        [t for p in patterns.values() for t in p.offsets],
+        mean,
+    )
     cycle_steps = cycle / step
     ages = oldest / step
     if failure_timing == "exact":
         q_ages = min(MAX_AGES, max(801.0, oldest / step))
-        sweeps = max(2.0, min(400.0 * oldest / cycle, 50.0 * oldest / cycle))
-        seconds = _quadrature_seconds(total, q_ages, sweeps)
+        seconds = _quadrature_seconds(total, q_ages, IMPROVED)
         solver = "quadrature"
         if total > MAX_OPPORTUNITIES:
             seconds = math.inf
@@ -2060,8 +2114,8 @@ def _decide(
             f"failure_timing='exact' is refused beyond {MAX_OPPORTUNITIES:,} "
             f"shuts a cycle, and this cycle ({repeat}) has {int(total):,}: "
             "use "
-            "failure_timing='half_step' (the default), which gives the same "
-            "to about 1e-7."
+            "failure_timing='half_step' (the default), whose ages cost all "
+            "but the same."
         )
     how = how_words(failure_timing)
     lead = "Exact long-run average"
@@ -2070,7 +2124,7 @@ def _decide(
             "Lowest equivalent annual cost at "
             f"{_percent(long_discount)} a year, discounted over the long run "
             "(the present value of every replacement from now on, forever, "
-            "by discounted value iteration over the cycle)"
+            "each rule's own values improving it until none is better)"
         )
     if short:
         return _Decision(
@@ -2144,8 +2198,8 @@ def how_words(failure_timing) -> str:
             "between shuts, failures timed at the instant they happen)"
         )
     return (
-        "on a grid of steps sized from the life, each failure's "
-        "replacement counted half a step old"
+        "on a grid of steps sized from the life, and priced at the shuts' "
+        "own times"
     )
 
 
@@ -2185,6 +2239,8 @@ def _long_run_discount(layout: _Layout, discount, method) -> Optional[float]:
             "on the real dates to then, through the plan, and its "
             "equivalent annual cost; or leave discount= out."
         )
+    if layout.unit is None:
+        layout.require_calendar("discount= is a yearly rate")
     if layout.pace() is None:
         raise ValueError(
             f"The part's clock ({layout.unit}) has no pace in time, so a "
@@ -2192,28 +2248,6 @@ def _long_run_discount(layout: _Layout, discount, method) -> Optional[float]:
             "horizon= and discount=, or leave discount= out."
         )
     return rate
-
-
-def _exact_step(
-    patterns: Dict[str, _Pattern], cycle: float, mean: float
-) -> float:
-    """The grid step the exact route takes (as ``_default_step`` gives
-    it for the calendar of the patterns)."""
-    from repyability.maintenance._replacement import (
-        STEPS_PER_LIFE,
-        _common_divisor,
-    )
-
-    base = mean / STEPS_PER_LIFE
-    periods = [p.period for p in patterns.values()]
-    others = [o for p in patterns.values() for o in p.offsets]
-    for common in (
-        _common_divisor(periods + others),
-        _common_divisor(periods),
-    ):
-        if common is not None and common >= base / 10.0:
-            return common / math.ceil(common / base)
-    return base
 
 
 def _repeat_words(

@@ -7,6 +7,7 @@ stop."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import RepairableRBD
 from repyability.rbd import _long_run
@@ -59,9 +60,10 @@ def states(rbd, until):
     return changes
 
 
-def timeline_rbd():
+def timeline_rbd(interval=100.0):
     # "a" fails at age 30, repaired in 5; "b" never fails in the window but
-    # is replaced at age 100, taking 2, from age 20 at a stop of its group.
+    # is replaced at age 100 (or never of its own accord), taking 2, from
+    # age 20 at a stop of its group.
     return RepairableRBD(
         SERIES,
         {
@@ -75,7 +77,7 @@ def timeline_rbd():
                 "reliability": X(1000.0),
                 "repairability": X(5.0),
                 "preventive": {
-                    "interval": 100.0,
+                    "interval": interval,
                     "opportunity": 20.0,
                     "duration": X(2.0),
                     "cost": 20.0,
@@ -87,12 +89,13 @@ def timeline_rbd():
     )
 
 
-def test_a_timeline_worked_by_hand():
+@pytest.mark.parametrize("interval", [100.0, np.inf])
+def test_a_timeline_worked_by_hand(interval):
     # "a" fails at 30, 65, 100, 135 and 170 (back 5 later each time). Each
     # failure stops the train, and "b", at least 20 old each time (put back
     # at 32, 67, ...), is renewed then, down 2 inside a's 5. Alone, "b"
-    # would have been replaced once, at 100.
-    rbd = timeline_rbd()
+    # would have been replaced once, at 100, or never (an interval of inf).
+    rbd = timeline_rbd(interval)
     assert states(rbd, 200.0) == [
         (30.0, False),
         (35.0, True),
@@ -210,6 +213,55 @@ def test_a_group_with_nothing_to_renew_changes_nothing():
     assert same_runs(alone, plain)
     result = alone.availability(2000.0, mc_samples=50, seed=3)
     assert result.opportunistic_renewals == {"a": 0, "b": 0}
+    # Nothing it does then depends on another, so its values are exact.
+    assert alone.mean_unavailability() == plain.mean_unavailability()
+    assert alone.expected_cost(2000.0).mean == plain.expected_cost(2000.0).mean
+
+
+def test_a_unit_replaced_only_at_the_stops_of_its_group():
+    # "b" has no replacement age of its own (an interval of inf): it is
+    # replaced at each failure of "a" (at random, once in 40 on average,
+    # mended at once) and at its own (mended at once too), so its lives are
+    # the lesser of W and such a time: of n such lives, F fail, with
+    # F = int f(t) exp(-t / 40) dt, over a mean of int R(t) exp(-t / 40) dt.
+    life, every = W([50.0, 3.0]), 40.0
+    rbd = RepairableRBD(
+        SERIES,
+        {
+            "a": {
+                "reliability": E([1 / every]),
+                "repairability": "instant",
+                "group": "train",
+            },
+            "b": {
+                "reliability": life,
+                "repairability": "instant",
+                "repair_cost": 100.0,
+                "preventive": {
+                    "interval": np.inf,
+                    "opportunity": 0.0,
+                    "cost": 20.0,
+                },
+                "group": "train",
+            },
+        },
+    )
+    fails = quad(lambda t: life.df(t) * np.exp(-t / every), 0, 400.0)[0]
+    lasts = quad(lambda t: life.sf(t) * np.exp(-t / every), 0, 400.0)[0]
+    right = 100.0 * fails / lasts + 20.0 / every
+    run = rbd.cost(40_000.0, mc_samples=200, seed=4)
+    error = run.mean_interval().standard_error / 40_000.0
+    assert abs(run.cost_rate - right) < 4.0 * error < 0.01 * right
+    # Which stops come when is the other member's to say.
+    with pytest.raises(NotImplementedError, match="renewed early"):
+        rbd.expected_cost(1000.0)
+    assert rbd.analysis_routes()["expected_cost"].route == r.REFUSED
+    # Without its own group, there is no stop to replace it at.
+    with pytest.raises(ValueError, match="no maintenance group"):
+        RepairableRBD(
+            [("s", "b"), ("b", "t")],
+            {"b": worn(np.inf, opportunity=0.0, group=None)},
+        )
 
 
 def test_grouping_pays_with_a_large_set_up_cost():

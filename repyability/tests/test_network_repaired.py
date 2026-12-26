@@ -9,6 +9,7 @@ elements, and a simulation written from the definition.
 
 import itertools
 import json
+import math
 
 import numpy as np
 import pytest
@@ -760,36 +761,25 @@ def test_the_levers_are_the_drawn_diagrams(name):
 
 def test_a_lever_moves_the_bridge_by_its_birnbaum_importance():
     # Only the element's curve moves: the network's availability moves
-    # by its Birnbaum importance times the element's own availability's
-    # change, the element worked out alone as a network of one link.
+    # by its Birnbaum importance times the slope of the element's own, down
+    # with probability lam / s (1 - exp(-s x)), s = lam + mu.
     net = exponential_bridge()
-    x, h = 30.0, 1e-2
+    x = 30.0
     sens = net.parameter_sensitivity(x)
     birnbaum = net.birnbaum_importance(x)
     for name in ("a", "c"):
         lam, mu = exponential()[name]
-        for lever, value in (
-            ("reliability.failure_rate", lam),
-            ("repairability.failure_rate", mu),
-        ):
-
-            def alone(v):
-                rates = {
-                    "reliability.failure_rate": lam,
-                    "repairability.failure_rate": mu,
-                    lever: v,
-                }
-                link = spec(
-                    E([rates["reliability.failure_rate"]]),
-                    E([rates["repairability.failure_rate"]]),
-                )
-                one = Network({"l": ("s", "t", link)}, "s", "t")
-                return float(one.point_unavailability(x))
-
-            step = h * value
-            own = -(alone(value + step) - alone(value - step)) / (2 * step)
+        s = lam + mu
+        gone = math.exp(-s * x)
+        down = {
+            "reliability.failure_rate": mu * (1.0 - gone) / s**2
+            + lam * x * gone / s,
+            "repairability.failure_rate": -lam * (1.0 - gone) / s**2
+            + lam * x * gone / s,
+        }
+        for lever, slope in down.items():
             assert sens[name][lever] == pytest.approx(
-                birnbaum[name] * own, rel=1e-9
+                -birnbaum[name] * slope, rel=1e-9
             ), (name, lever)
     assert net.analysis_routes()["parameter_sensitivity"].route == "numerical"
 

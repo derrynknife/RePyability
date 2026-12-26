@@ -17,7 +17,9 @@ from repyability import (
     NodeState,
     NonRepairableRBD,
     PhasedMission,
+    RegressionNode,
 )
+from repyability.tests import catalogue
 
 ENGINE = surv.Weibull.from_params([2000.0, 1.5])
 GENERATOR = surv.Exponential.from_params([1 / 600.0])
@@ -231,6 +233,22 @@ def test_a_leg_refuses_the_missions_it_does_not_play():
     )
     with pytest.raises(ValueError, match="on standby or guaranteed"):
         Leg("x", guaranteed)
+    # A life that is the phase's own changes by phase.
+    for setting in (
+        BlockSetting(model=ENGINE),
+        BlockSetting(covariates=[2.0]),
+    ):
+        node = RegressionNode(catalogue.ph(), covariates=[1.0])
+        line = NonRepairableRBD([("s", "g1"), ("g1", "t")], {"g1": node})
+        changing = PhasedMission.from_diagram(
+            line,
+            [
+                MissionPhase("up", 5.0, blocks={"g1": setting}),
+                MissionPhase("on", 5.0),
+            ],
+        )
+        with pytest.raises(ValueError, match="component 'g1' changes by phas"):
+            Leg("x", changing)
     # One drawn as a diagram whose phases only leave blocks out is taken.
     plain = PhasedMission.from_diagram(
         pair, [MissionPhase("run", 5.0, blocks={"g2": "not_needed"})]
@@ -305,6 +323,8 @@ def test_a_campaign_refuses():
         Campaign([leg], {"A": {"e1": "300"}})
     with pytest.raises(ValueError, match="age and whether it is alive"):
         Campaign([leg], {"A": {"e1": NodeState(age=1.0, since_scheduled=2.0)}})
+    with pytest.raises(ValueError, match="age and whether it is alive"):
+        Campaign([leg], {"A": {"e1": NodeState(start_probability=0.9)}})
     with pytest.raises(ValueError, match="parts names 'wing'"):
         Campaign([leg], {"A": {}}, parts={"wing": "wing"})
     with pytest.raises(TypeError, match="parts must be a mapping"):

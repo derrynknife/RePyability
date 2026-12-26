@@ -44,6 +44,14 @@ for a repair and then one unit with a waiting spare until a switch works
 (``_standby_cycle.switched``), which ``b`` gains; the lives in it add to
 the units' failures, and so to the time.
 
+**Repairs that take no time** (a share ``z = G(0)``) are over as soon as
+what fails at the same instant has failed. So the pair is at ``a = 0`` with
+the repair not over yet: ``W(0)`` is worked out apart from the ``W`` just
+after 0, ``1 - z`` of whose repairs go on, which the starts from any other
+``a`` lead to. From 0 a unit dead on arrival (a share ``d`` of them) fails
+the pair whatever the repair, and if its own takes no time either
+(``d z``) the pair is at 0 again.
+
 **On a grid.** The equation is solved on a uniform grid of ``a``, out to
 where a repair is all but surely over (``TAIL``), with ``X`` and ``R``
 each rounded to the grid's nearest point (its probability from the
@@ -58,16 +66,20 @@ unbounded at 0).
 
 import warnings
 import weakref
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, List, Optional
 
 import numpy as np
 
 from repyability.rbd import _standby_cycle
+from repyability.rbd._lagged import kept
 from repyability.rbd._standby_chain import StandbyLongRun
 from repyability.utils.wrappers import outside_level
 
 #: The relative agreement of two solutions that ends the halving.
 RTOL = 1e-8
+#: Two solutions that agree to this are close enough not to warn of: a
+#: thousandth of what the accuracy standard allows.
+CLOSE = 1e-6
 #: The probability of a repair longer than the grid.
 TAIL = 1e-12
 #: The grid's steps to begin with, and at most.
@@ -92,11 +104,26 @@ def _rounded(model, steps: int, h: float) -> np.ndarray:
     """The probability that a time of ``model`` rounds to each point of
     the grid, ``0, h, ..., steps * h``: point ``l`` takes the times
     between ``(l - 1/2) h`` and ``(l + 1/2) h``, each from whichever of
-    the distribution and survival functions is the smaller there."""
-    edges = np.concatenate(([0.0], (np.arange(steps + 1) + 0.5) * h))
+    the distribution and survival functions is the smaller there. (Point
+    0 takes those at 0 too: a unit dead on arrival.)"""
+    edges = (np.arange(steps + 1) + 0.5) * h
     below = np.ravel(model.ff(edges))
     above = np.ravel(model.sf(edges))
-    return np.where(below[1:] < 0.5, np.diff(below), -np.diff(above))
+    return np.where(
+        below < 0.5,
+        np.diff(below, prepend=0.0),
+        -np.diff(above, prepend=1.0),
+    )
+
+
+def _still_on(repair, times: np.ndarray) -> np.ndarray:
+    """The probability that a repair lasts past each of ``times``, one
+    that ends at the very instant counted half: two units that failed
+    together, one dead on arrival, whose repairs take one fixed time, are
+    back together, and each is the first back in half of it (either way
+    the first to operate that is dead too fails before the other is in)."""
+    after = np.ravel(repair.sf(times))
+    return 0.5 * (after + np.ravel(repair.sf(np.nextafter(times, 0.0))))
 
 
 def _solution(
@@ -114,7 +141,16 @@ def _solution(
     size = steps + 1
     f = _rounded(life, steps, h)
     g = _rounded(repair, steps, h)
-    survival = np.ravel(repair.sf(np.arange(size) * h))
+    survival = _still_on(repair, np.arange(size) * h)
+    # Just after 0, those that take no time are over: with them any too short
+    # for the finest grid to tell from none, which are those of its first half
+    # step less as many as come in the next (a law with no such lump at 0 has
+    # as many in each).
+    least = 0.5 * end / MAX_STEPS
+    dead = float(np.ravel(life.ff([0.0]))[0])
+    none, short, longer = np.ravel(repair.ff([0.0, least, 2.0 * least]))
+    at_once = float(max(none, short - (longer - short)))
+    survival[0] = 1.0 - at_once
     length = fft.next_fast_len(2 * size, real=True)
 
     def transform(x: np.ndarray) -> np.ndarray:
@@ -131,6 +167,10 @@ def _solution(
     )
     difference = np.maximum(correlated(f_hat, transform(g)), 0.0)
     difference_hat = transform(difference)
+    # Those counted twice: half the ties, and at 0 a repair of no time, which
+    # is over before the life is.
+    twice = 0.5 * difference
+    twice[0] += 0.5 * at_once * f[0]
     # m(u): the trapezoid rule on the grid.
     weighted = survival * h
     weighted[0] *= 0.5
@@ -148,7 +188,7 @@ def _solution(
             length,
             axis=-1,
         )[..., :size]
-        step -= 0.5 * term[:, :1] * difference
+        step -= term[:, :1] * twice
         np.maximum(step, 0.0, out=step)
         solution += step
         # Once a step only scales the terms, by ``ratio``, the rest of
@@ -159,7 +199,10 @@ def _solution(
         if ratio > 1.0 - SLOWEST:
             break
         if np.all(off <= SUM_RTOL * (1.0 - ratio) * solution[:, 0]):
-            return solution[:, 0] + step[:, 0] * ratio / (1.0 - ratio)
+            after = solution[:, 0] + step[:, 0] * ratio / (1.0 - ratio)
+            # At 0 itself (see the module's notes).
+            more = np.array([1.0, 0.0, dead]) + (1.0 - dead) * unswitched
+            return (after + at_once * more) / (1.0 - dead * at_once)
     return None
 
 
@@ -175,7 +218,8 @@ def _extrapolated(last: List[np.ndarray]) -> np.ndarray:
 
 def _apart(a: np.ndarray, b: np.ndarray) -> float:
     """How far apart two limits are, relative to the first."""
-    return float(np.max(np.abs(a - b) / np.abs(a)))
+    apart = np.abs(a - b)
+    return float(np.max(apart / np.where(apart > 0.0, np.abs(a), 1.0)))
 
 
 def halved(
@@ -183,17 +227,18 @@ def halved(
     first: int,
     most: int,
     rtol: float,
+    what: str,
     twice: bool = False,
-) -> Tuple[Optional[np.ndarray], float]:
+) -> Optional[np.ndarray]:
     """The limit of ``solution(steps)`` as the grid's ``steps`` double
     from ``first`` to ``most`` at most: until two limits agree to
-    ``rtol``, each extrapolated from the last three solutions; and how
-    far apart (relatively) the last two limits were. With ``twice``,
-    limits that do not yet agree are extrapolated again, each from the
-    last three of them (for an error of two orders, which one
+    ``rtol``, each extrapolated from the last three solutions. With
+    ``twice``, limits that do not yet agree are extrapolated again, each
+    from the last three of them (for an error of two orders, which one
     extrapolation leaves the slower of), and two of those that agree
-    end it as well. The limit is None where too few grids gave a
-    solution (a None one starts afresh)."""
+    end it as well. It warns if the last two limits of ``what`` are
+    further apart than ``CLOSE``. The limit is None where too few grids
+    gave a solution (a None one starts afresh)."""
     steps = first
     solutions: List[np.ndarray] = []
     limits: List[np.ndarray] = []
@@ -223,20 +268,28 @@ def halved(
                 apart = min(apart, _apart(again[-1], again[-2]))
         if apart <= rtol:
             break
-    return limit, apart
+    if limit is not None and apart > CLOSE:
+        warnings.warn(
+            f"The long-run values of {what} did not settle to {rtol:g} on a "
+            f"grid of {most} steps: the last two solutions agree to "
+            f"{apart:.1e} (relative). Check them with a simulation "
+            "(availability()).",
+            stacklevel=outside_level(),
+        )
+    return limit
 
 
-def _settled(life, repair, unswitched: np.ndarray) -> Tuple[np.ndarray, float]:
+def _settled(life, repair, unswitched: np.ndarray) -> np.ndarray:
     """``W(0)`` for the units' failures, the down time and the system's
-    failures, the grid halved until two extrapolated solutions agree, and
-    how far apart (relatively) the last two were (``unswitched``: see
-    ``_solution``)."""
+    failures, the grid halved until two extrapolated solutions agree
+    (``unswitched``: see ``_solution``)."""
     end = float(np.ravel(repair.qf(1.0 - TAIL))[0])
-    limit, apart = halved(
+    limit = halved(
         lambda steps: _solution(life, repair, end, steps, unswitched),
         FIRST_STEPS,
         MAX_STEPS,
         RTOL,
+        "a cold standby pair with both units repaired at once",
     )
     if limit is None:
         raise NotImplementedError(
@@ -245,7 +298,7 @@ def _settled(life, repair, unswitched: np.ndarray) -> Tuple[np.ndarray, float]:
             f"do not settle on a grid of {MAX_STEPS} steps: simulate it "
             "with availability() or cost()."
         )
-    return limit, apart
+    return limit
 
 
 def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
@@ -253,17 +306,13 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
     repaired at once, lives ``life`` and repairs ``repair`` (any models
     with ``ff``, ``sf`` and ``qf``), whose switch works with probability
     ``switching``."""
-    try:
-        return _KEPT[life][repair][switching]
-    except (KeyError, TypeError):  # not kept yet, or not kept at all
-        pass
-    values = _worked_out(life, repair, switching)
-    try:
-        kept = _KEPT.setdefault(life, weakref.WeakKeyDictionary())
-        kept.setdefault(repair, {})[switching] = values
-    except TypeError:  # a model that is not weakly referenced
-        pass
-    return values
+    return kept(
+        _KEPT,
+        life,
+        repair,
+        switching,
+        lambda: _worked_out(life, repair, switching),
+    )
 
 
 def _worked_out(life, repair, switching: float) -> StandbyLongRun:
@@ -276,16 +325,7 @@ def _worked_out(life, repair, switching: float) -> StandbyLongRun:
         unswitched = (1.0 - switching) * _standby_cycle.switched(
             repair, switching
         )
-    (units, down, fails), apart = _settled(life, repair, unswitched)
-    if apart > RTOL:
-        warnings.warn(
-            "The long-run values of a cold standby pair with both units "
-            f"repaired at once did not settle to {RTOL:g} on a grid of "
-            f"{MAX_STEPS} steps: the last two solutions agree to "
-            f"{apart:.1e} (relative). Check them with a simulation "
-            "(availability()).",
-            stacklevel=outside_level(),
-        )
+    units, down, fails = _settled(life, repair, unswitched)
     cycle = mean_life * units + down
     unavailability = down / cycle
     return StandbyLongRun(

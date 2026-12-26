@@ -224,13 +224,13 @@ def test_a_grid_that_does_not_settle_warns(monkeypatch):
     "words, rbd",
     [
         (
-            "both units can be repaired at once",
+            "2 needed",
             pair(
                 W([1000.0, 2.5]),
                 E([0.01]),
-                None,
+                units=3,
+                k=2,
                 dormancy_factor=0.5,
-                switching_probability=0.9,
             ),
         ),
         (
@@ -247,8 +247,13 @@ def test_what_is_not_taken_is_refused(words, rbd):
     assert "simulate it with availability()" in route.reason
 
 
-def test_over_time_a_warm_pair_is_refused():
-    rbd = pair(W([1000.0, 2.5]), W([300.0, 1.5]), dormancy_factor=0.5)
+def test_over_time_a_warm_pair_whose_switch_can_fail_is_refused():
+    rbd = pair(
+        W([1000.0, 2.5]),
+        W([300.0, 1.5]),
+        dormancy_factor=0.5,
+        switching_probability=0.9,
+    )
     with pytest.raises(NotImplementedError, match="warm spare") as error:
         rbd.point_availability([10.0])
     route = rbd.analysis_routes()["point_availability"]
@@ -452,3 +457,21 @@ def test_a_failing_switch_against_the_simulation(
     assert within(rates, values.failure_frequency)
     route = rbd.analysis_routes()["mean_availability"]
     assert route.route == "numerical" and "warm standby pair" in route.reason
+
+
+def test_a_halved_grid_is_as_its_quadrature():
+    # Read where the last grid was read closely, and worked out elsewhere: a
+    # function that bends, one that does not, and one that jumps.
+    class Quadrature:
+        asked = 0
+
+        def at(self, x):
+            self.asked += len(x)
+            return np.array([np.exp(-3 * x), np.where(x < 0.3, 1, 2) + x])
+
+    given = Quadrature()
+    halved = _standby_warm._Halved(given)
+    for steps in 2 ** np.arange(7, 15):
+        x = np.linspace(0.0, 1.0, steps + 1)
+        assert halved.on(x) == pytest.approx(Quadrature().at(x), rel=1e-11)
+    assert given.asked < 800

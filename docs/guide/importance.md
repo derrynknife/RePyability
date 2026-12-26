@@ -89,8 +89,8 @@ rbd.criticality_importance(50)["valve"]                  # -> 0.6955
 rbd.criticality_importance(50, kind="success")["valve"]  # -> 1.0
 ```
 
-The failure-oriented form is computed from the node unreliabilities through
-the minimal cut sets, so it keeps its precision for a highly reliable
+The failure-oriented form is computed from the node unreliabilities
+themselves, never as one less a reliability, so it keeps its precision for a highly reliable
 system, where `1 − R` would cancel. It is `nan` where the system cannot fail
 (at t = 0, or with enough nodes held working), and the success-oriented form
 is `nan` where the system cannot work.
@@ -147,9 +147,10 @@ The system here is far more sensitive to the valve's shape `β` than to its
 scale `α` (per unit of each), so extra valve data should go to pinning down
 the shape.
 
-- The parameter derivative is a finite difference (relative step `rel_step`,
-  default `1e-5`) that rebuilds the distribution with `from_params`, so it
-  works for any surpyval parametric distribution.
+- The parameter derivative is the slope that differences settle on, of the
+  distribution rebuilt with `from_params`, so it works for any surpyval
+  parametric distribution (see [How a slope is
+  taken](greeks.md#how-a-slope-is-taken), which says what `rel_step` is).
 - Composite nodes (nested RBDs, standby, repeated and load-sharing nodes)
   have no parameters and are left out.
 - A node pinned by `working_nodes`/`broken_nodes` reports zeros.
@@ -280,10 +281,11 @@ crewed.parameter_sensitivity()[None]["repair_crews"]   # -> 0.0116
 
 `x` (times) or `window` gives the sensitivity of the availability over
 time, and `of="cost_rate"` (or both, as a tuple) the cost rate's. Each
-continuous lever is a central difference of the system's own value with the
-diagram rebuilt; with independent components, over time, a component's is
-its Birnbaum importance times its own curve's difference, as exact and much
-faster. In the long run, an interval of a component whose block
+continuous lever's is the slope that differences of the system's own value
+settle on, with the diagram rebuilt ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)); with independent components a
+component's is its Birnbaum importance times the slope of its own value, as
+exact and much faster. In the long run, an interval of a component whose block
 replacements or tests share a calendar with others' would move it off their
 common calendar, where the long-run value jumps: its derivative takes its
 schedule apart from theirs.
@@ -463,12 +465,12 @@ rate.node_rate["C"][0]   # -> -0.01199
 rate.node_rate["A"][0]   # -> -0.0022
 ```
 
-Early on, C pulls the system down five times as fast as A, since A and B
-back each other up. A component's rate is that of its point availability,
-by differences on the grid it is solved on, numerical to about `1e-5` of
-the rates; the down times kept off the grid (a repair or maintenance that
-starts at a known time, however short) are differentiated on their own
-scale, so the rate just after a scheduled event is as close.
+Early on, C pulls the system down five times as fast as A, since A and B back
+each other up. A component's rate is that of its point availability, by
+differences on the grid it is solved on; the down times kept off the grid (a
+repair or maintenance that starts at a known time, however short) are
+differentiated on their own scale, so the rate just after a scheduled event is
+as close.
 
 Where a scheduled event makes an availability jump (a block replacement or
 test that takes the component off line), the system's jumps are reported
@@ -558,9 +560,10 @@ it is split by the Shapley value of what changes then, worked out exactly.
 
 `importances` runs every measure the model has and returns them as a table,
 so a ranking can be read side by side. It is on `NonRepairableRBD`,
-`RepairableRBD`, `FaultTree`, `Network` and `PhasedMission`, and takes the
-arguments the single measures share (the time, and the nodes held working
-or broken where the class has them).
+`RepairableRBD`, `FaultTree`, `Network`, `PhasedMission` and `EventTree`,
+and takes the arguments the single measures share (the time, and the nodes
+held working or broken where the class has them; an event tree's, the
+outcome).
 
 ```python
 table = rbd.importances(50)

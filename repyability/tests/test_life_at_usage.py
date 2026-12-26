@@ -1,6 +1,6 @@
 """A block whose life is on two clocks, hours and starts: surpyval's life
-at a usage rate (``EquivalenceModel.at_usage(rate)``, surpyval 0.28 and
-later) as a block, and its rate as a lever.
+at a usage rate (``EquivalenceModel.at_usage(rate)``) as a block, and its
+rate as a lever.
 
 A unit making ``rate`` starts per hour, one start worth ``k`` hours, ages
 ``a = 1 + k rate`` equivalent hours per hour, so its life in hours is the
@@ -20,12 +20,6 @@ from repyability import (
     NonRepairable,
     NonRepairableRBD,
     RepairableRBD,
-)
-from repyability.rbd import _usage
-
-needs_at_usage = pytest.mark.skipif(
-    not _usage.has_at_usage(),
-    reason="the life at a usage rate needs surpyval 0.28 or later",
 )
 
 ALPHA, BETA, K = 2000.0, 2.0, 10.0
@@ -50,7 +44,6 @@ def _sf_hours(t, rate):
     return math.exp(-((a * t / ALPHA) ** BETA))
 
 
-@needs_at_usage
 def test_a_non_repairable_block_is_its_life_in_hours():
     life = _model().at_usage(0.1)
     rbd = NonRepairableRBD(SERIES, {"a": life, "b": OTHER})
@@ -68,7 +61,6 @@ def test_a_non_repairable_block_is_its_life_in_hours():
     )
 
 
-@needs_at_usage
 def test_a_repairable_component_is_its_life_in_hours():
     life = _model().at_usage(0.1)
 
@@ -96,7 +88,6 @@ def test_a_repairable_component_is_its_life_in_hours():
     )
 
 
-@needs_at_usage
 def test_a_duty_runs_the_hours_part_of_the_time():
     # Running half the time at 0.1 starts per running hour: the life on
     # the calendar is Weibull(alpha / (a d), beta).
@@ -128,7 +119,6 @@ def test_a_duty_runs_the_hours_part_of_the_time():
     )
 
 
-@needs_at_usage
 @pytest.mark.parametrize("rate", [0.0, 0.1, 0.5])
 def test_the_rate_is_a_lever_with_the_closed_form_derivative(rate):
     rbd = NonRepairableRBD(SERIES, {"a": _model().at_usage(rate), "b": OTHER})
@@ -152,7 +142,6 @@ def test_the_rate_is_a_lever_with_the_closed_form_derivative(rate):
         rbd.with_levers({("a", "rate"): -0.1})
 
 
-@needs_at_usage
 def test_a_repairable_component_has_the_rate_as_a_lever():
     rbd = RepairableRBD(
         SERIES,
@@ -179,7 +168,6 @@ def test_a_repairable_component_has_the_rate_as_a_lever():
     )
 
 
-@needs_at_usage
 def test_diagrams_with_one_save_and_load_it():
     life = _model().at_usage(0.1)
     rbd = NonRepairableRBD(SERIES, {"a": life, "b": OTHER})
@@ -204,7 +192,6 @@ def test_diagrams_with_one_save_and_load_it():
     ]
 
 
-@needs_at_usage
 def test_the_model_on_two_clocks_is_refused_saying_to_give_a_rate():
     with pytest.raises(ValueError, match=r"model\.at_usage\(rate\)"):
         NonRepairableRBD(SERIES, {"a": _model(), "b": OTHER})
@@ -216,16 +203,3 @@ def test_the_model_on_two_clocks_is_refused_saying_to_give_a_rate():
                 "b": {"reliability": OTHER, "repairability": REPAIR},
             },
         )
-
-
-def test_without_surpyval_0_28_it_says_what_is_needed(monkeypatch):
-    # surpyval loads its names lazily, so stand in for one without it.
-    monkeypatch.setattr(_usage, "life_at_usage_class", lambda: None)
-    assert not _usage.has_at_usage()
-    assert not _usage.is_life_at_usage(object())
-    model = surv.WeibullEquivalence.from_params([ALPHA, BETA, K])
-    with pytest.raises(ValueError, match="surpyval 0.28 or later"):
-        NonRepairableRBD(SERIES, {"a": model, "b": OTHER})
-    saved = {"model": model.to_dict(), "rate": 0.1}
-    with pytest.raises(ValueError, match="surpyval 0.28 or later"):
-        _usage.from_dict(saved)

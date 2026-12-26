@@ -30,6 +30,7 @@ import numpy as np
 
 from repyability.utils.checks import is_number, one_of, real_array
 
+from ._common import _sf_values
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name
 
@@ -382,7 +383,7 @@ def _with_demands(node, component: dict, built: dict) -> dict:
     import surpyval as surv
 
     from ._duty import duty_value
-    from ._model_utils import is_exponential
+    from ._model_utils import life_parameters
 
     given = life_demand(node, component)
     assert given is not None
@@ -440,8 +441,13 @@ def _with_demands(node, component: dict, built: dict) -> dict:
         )
     key = ("life", id(life), d, p, operating)
     if key not in built:
-        if is_exponential(life) and (duty is None or operating):
-            rate = float(np.ravel(life.params)[0])
+        plain = life_parameters(life)
+        if (
+            plain is not None
+            and plain[0] == "Exponential"
+            and (duty is None or operating)
+        ):
+            (rate,) = plain[1]
             built[key] = surv.Exponential.from_params([rate + d * p])
         else:
             built[key] = LifeWithDemands(life, d, p, operating)
@@ -631,10 +637,14 @@ def planned_over_time_blocker(rbd, node) -> Optional[str]:
     """Why the values over time of a component that wears out with
     demands at set times or on a plan are not ``PlannedDemandsCurve``'s,
     in words (see ``over_time_blocker``, and it must be repaired as new:
-    an imperfect repair leaves a wearing unit older); None when they
-    are."""
+    an imperfect repair leaves a wearing unit older; and by a unit that
+    works, or its failures at the ends of repairs would need following
+    apart from the grid); None when they are."""
     if node in rbd._imperfect:
         return "it is repaired imperfectly"
+    life = rbd.components[node].reliability.life
+    if float(np.ravel(_sf_values(life.sf, np.zeros(1)))[0]) < 1.0:
+        return "its life may end at 0 (dead on arrival)"
     return over_time_blocker(rbd, node)
 
 
@@ -833,7 +843,7 @@ class DemandCurve:
         times, chances = self.times[keep], self.chances[keep]
         zero = np.zeros(times.size)
         takes_time = float(self._repair_sf(np.zeros(1))[0])
-        return Atoms(times, chances, zero, zero, chances * takes_time)
+        return Atoms(times, chances, zero, zero, chances * takes_time, zero)
 
 
 def demand_curve(rbd, node, start=None) -> DemandCurve:

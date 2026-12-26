@@ -951,11 +951,25 @@ CALLS = {
             "mission_unavailability",
             "failure_frequency",
             "expected_failures",
+            "vesely_rate",
         )
     },
     "mean_availability": lambda net: net.mean_availability(),
     "mean_unavailability": lambda net: net.mean_unavailability(),
     "system_failure_frequency": lambda net: net.system_failure_frequency(),
+    **{
+        f"{name}_availability_uncertainty": (
+            lambda name: lambda net: getattr(
+                net, f"{name}_availability_uncertainty"
+            )(10.0, {"a": [W([90, 2])]}, n_draws=2, seed=1)
+        )(name)
+        for name in ("point", "mission")
+    },
+    "mean_availability_uncertainty": (
+        lambda net: net.mean_availability_uncertainty(
+            {"a": [W([90, 2])]}, n_draws=2, seed=1
+        )
+    ),
     "availability": lambda net: net.availability(10.0, mc_samples=100, seed=1),
     "first_failure_sf": lambda net: net.first_failure_sf(10.0),
     "mean_time_to_first_failure": lambda net: net.mean_time_to_first_failure(),
@@ -964,10 +978,12 @@ CALLS = {
         name: (lambda name: lambda net: getattr(net, name)(10.0))(name)
         for name in (
             "capacity_distribution",
+            "capacity_importance",
             "point_capacity",
             "mission_capacity",
         )
     },
+    "capacity_importance": lambda net: net.capacity_importance(1.0, 10.0),
 }
 
 
@@ -1022,7 +1038,7 @@ def test_the_routes_say_how_each_analysis_is_worked_out(monkeypatch):
             # Refused whatever the size: the links are not repaired.
             assert "repaired elements" in route.reason
             continue
-        if name.endswith("capacity") or name == "capacity_distribution":
+        if "capacity" in name:
             # Refused whatever the size: no link has a capacity.
             assert "capacity={link: amount}" in route.reason
             continue

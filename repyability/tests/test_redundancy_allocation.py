@@ -764,6 +764,37 @@ def test_large_budget_still_spent_on_small_gains(series_ab):
     assert result.reliability == pytest.approx(best, abs=1e-15)
 
 
+@pytest.mark.parametrize("unit", [1e-12, 1e-9, 1e9])
+def test_the_unit_of_money_changes_no_design(series_ab, unit):
+    # Copies at 3 and 2 of whatever the money is counted in: the best design
+    # within 16 of them, and the cheapest that reaches 0.99, by every design
+    # counted here. The greedy search takes the design it takes with the
+    # money counted in ones, and keeps within the budget.
+    costs = {"a": 3.0 * unit, "b": 2.0 * unit}
+    designs = [
+        (3 * a + 2 * b, (1 - 0.1**a) * (1 - 0.2**b), {"a": a, "b": b})
+        for a in range(1, 8)
+        for b in range(1, 12)
+    ]
+    best = max((d for d in designs if d[0] <= 16), key=lambda d: d[1])
+    result = series_ab.allocate_redundancy(costs, budget=16.0 * unit)
+    assert result.units == best[2]
+    assert result.cost == pytest.approx(best[0] * unit)
+    assert result.reliability == pytest.approx(best[1])
+    cheapest = min(d for d in designs if d[1] >= 0.99)
+    result = series_ab.allocate_redundancy(costs, target=0.99)
+    assert result.units == cheapest[2]
+    greedy, in_ones = (
+        series_ab.allocate_redundancy(prices, budget=budget, method="greedy")
+        for prices, budget in [
+            (costs, 16.0 * unit),
+            ({"a": 3.0, "b": 2.0}, 16.0),
+        ]
+    )
+    assert greedy.units == in_ones.units
+    assert greedy.cost <= 16.0 * unit * (1 + 1e-9)
+
+
 def test_greedy_measures_copies_by_the_limited_resources():
     # Only weight is limited, so copies of the light node b are the cheap
     # ones, whatever their cost.

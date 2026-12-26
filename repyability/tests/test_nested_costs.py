@@ -124,7 +124,8 @@ def test_a_system_of_one_nested_diagram_costs_what_it_costs():
     system = alone(sub)
     assert system.has_costs
     got, own = system.expected_cost(T), sub.expected_cost(T)
-    assert got.mean == own.mean
+    # The same parts, added up in another order (a last bit apart).
+    assert got.mean == pytest.approx(own.mean, rel=1e-15)
     for category, value in own.by_category.items():
         if category == "system_downtime":
             continue

@@ -22,55 +22,87 @@ mean ``P(N > k) / L``,
 
 The steps are taken until ``p(0) P^k`` is within ``SETTLED`` (in total
 variation) of the long-run distribution, after which it stays as close (a
-stochastic matrix contracts it): from there each ``s_k`` is taken as its
-long-run value. (Rounding in the steps of a chain whose rates are far
-apart can hold it a little further away, up to ``FLOOR``: it is then taken
-to have settled once it no longer comes closer.) Each time's Poisson sum
-runs over the steps within 12 standard deviations and 20 of its mean,
-which leaves out less than 1e-30;
-past the time at which no step before the last one is left, the values are
-their long-run ones and the integrals grow at those rates, exactly. Every
-``s_k`` is an average over the states, so the values are accurate to about
-1e-13 whatever the rates.
+stochastic matrix contracts it), and until each ``s_k``, which may be far
+smaller, is within ``CLOSE`` of its long-run value, relative to it: from
+there it is taken as that value. (Rounding in the steps of a chain whose
+rates are far apart can hold it a little further away, up to ``FLOOR``: it
+is then taken to have settled once it no longer comes closer.) Each time's
+Poisson sum runs over the steps within 12 standard deviations and 20 of
+its mean, which leaves out less than 1e-30; past the time at which no step
+before the last one is left, the values are their long-run ones and the
+integrals grow at those rates, exactly. Every ``s_k`` is an average over
+the states, and every sum adds up what there is from the start, never what
+is still to come to the long run taken from it, so that a value is
+accurate to about ``CLOSE`` of itself, however small, whatever the rates
+(for a vector ``v`` that is nowhere negative).
 
 The cost is the number of steps, about 30 times ``L`` over the rate at
 which the chain settles: the ratio of the fastest repairs, say, to the
-slowest. A small chain takes them many at a time, from its matrix's
-powers. A chain whose rates are too far apart for its steps to be taken
+slowest. A chain whose rates are too far apart for its steps to be taken
 within ``MAX_WORK`` is refused.
+
+A small chain needs no such steps (``Doubled``). Its transition
+probabilities over twice a time are those over the time, multiplied by
+themselves, so some fifty products reach from a fraction of its shortest
+stay to when it has settled, whatever its rates. ``followed`` takes
+whichever of the two suits a chain's size.
 """
 
 import math
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._point_availability import Atoms, _events, curve_breaks, curve_grids
+from ._point_availability import (
+    Atoms,
+    _events,
+    curve_breaks,
+    curve_grids,
+    curve_jumps,
+)
 
 #: How close (in total variation) the chain must come to its long run to be
 #: taken to have reached it; or, if rounding in its steps keeps it further
-#: away, how close it must have come when it no longer comes closer.
+#: away, how close it must have come when it no longer comes closer. And
+#: how close each value must come to its long-run one, relative to it.
 SETTLED = 1e-13
 FLOOR = 1e-10
+CLOSE = 1e-9
 #: Each time's Poisson sum runs over the steps within this many standard
 #: deviations of its mean, and this many more.
 _SPREAD, _MARGIN = 12.0, 20.0
 #: The most work taken to follow a chain until it settles: its steps times
 #: the transitions and states each step touches.
 MAX_WORK = 5e9
-#: A chain with at most this many states steps from its matrix's powers,
-#: as many steps at a time as keep the powers within ``_BLOCK_VALUES``.
-_DENSE_STATES = 64
-_BLOCK_VALUES = 2**18
+#: How many steps are taken before looking at whether the chain has settled.
+_BLOCK = 64
+#: A chain with at most this many states is followed by doubling: its
+#: products of whole matrices then cost less than its steps.
+_DOUBLED_STATES = 64
 
 
-def _poisson(j: np.ndarray, mean: float) -> np.ndarray:
-    """The Poisson probabilities of ``j`` events with this mean."""
-    if mean == 0.0:
-        return (j == 0).astype(float)
-    from scipy.special import gammaln
+def _poisson(mean: float) -> Tuple[int, np.ndarray]:
+    """The numbers of events a Poisson process has that has ``mean`` of
+    them on average, all but 1e-30: the least, and the probability of each
+    from it on. Each comes from the likeliest's by the ratios of
+    neighbours, and they are made to add up to 1, so that none loses its
+    digits to a large mean's logarithms."""
+    spread = _SPREAD * math.sqrt(mean) + _MARGIN
+    low = max(math.floor(mean - spread), 0)
+    j = np.arange(low, math.ceil(mean + spread) + 1, dtype=float)
+    mode = int(mean) - low
+    fewer = np.cumprod(j[mode:0:-1] / mean)[::-1]
+    more = np.cumprod(mean / j[mode + 1 :])  # noqa: E203
+    chances = np.concatenate([fewer, [1.0], more])
+    return low, chances / chances.sum()
 
-    return np.exp(j * math.log(mean) - mean - gammaln(j + 1.0))
+
+def _past(steps: int) -> float:
+    """The mean number of events from which a Poisson process has at least
+    ``steps`` of them, as far as ``_poisson`` tells: 12 standard deviations
+    and 20 more than ``steps``."""
+    root = 0.5 * (_SPREAD + math.sqrt(_SPREAD**2 + 4.0 * (steps + _MARGIN)))
+    return root * root
 
 
 class Uniformized:
@@ -102,67 +134,52 @@ class Uniformized:
         self.rate = 1.02 * top if top > 0.0 else 1.0
         if top > 0.0:
             jump = sparse.identity(size, format="csr") + matrix / self.rate
-            deviations = self._follow(
-                jump, np.asarray(start, dtype=float), columns
-            )
+            terms = self._follow(jump, np.asarray(start, dtype=float), columns)
         else:
-            deviations = np.empty((0, columns.shape[1]))
-        #: ``s_k`` less its long-run value, for each step before the chain
-        #: settles; and their running sums ``D_j`` (``D_0 = 0``), and all
-        #: of them, ``D_K``.
-        self.deviations = deviations
-        steps = len(deviations)
-        sums = np.cumsum(deviations, axis=0)
-        self.total = sums[-1] if steps else np.zeros(columns.shape[1])
-        self.running = np.vstack([np.zeros_like(self.total)[None], sums])[
-            :steps
-        ]
-        if steps == 0:
-            self.settle = 0.0
-        else:
-            # The time from which no step before the last one is left in
-            # the Poisson sums: mean - 12 sd - 20 = steps.
-            root = 0.5 * (
-                _SPREAD + math.sqrt(_SPREAD**2 + 4.0 * (steps + _MARGIN))
-            )
-            self.settle = root * root / self.rate
+            terms = np.empty((0, columns.shape[1]))
+        #: ``s_k`` for each step ``k`` before the chain settles, and their
+        #: running sums ``S_0 = 0`` to ``S_K``.
+        self.terms = terms
+        self.sums = np.vstack(
+            [np.zeros((1, columns.shape[1])), np.cumsum(terms, axis=0)]
+        )
+        #: The time from which no step before the last one is left in the
+        #: Poisson sums.
+        self.settle = _past(len(terms)) / self.rate if len(terms) else 0.0
 
     def _follow(self, jump, start: np.ndarray, columns: np.ndarray):
-        """``s_k - s_inf`` for each step ``k`` until ``start P^k`` has
-        settled at the long run (see the module docstring)."""
+        """``s_k`` for each step ``k`` until ``start P^k`` has settled at
+        the long run (see the module docstring)."""
         size = jump.shape[0]
-        limits = self.limits
         budget = MAX_WORK / (jump.nnz + 3 * size + size * columns.shape[1])
         rows: List[np.ndarray] = []
         v = start.copy()
         steps = 0
-        history = [(0, float(np.abs(v - self.steady).sum()))]
-        if size <= _DENSE_STATES:
-            dense = jump.toarray()
-            block = int(max(1, min(256, _BLOCK_VALUES // (size * size))))
-            powers = [np.identity(size)]
-            for _ in range(block):
-                powers.append(powers[-1] @ dense)
-            # v times each power from the 0th to the (block - 1)th, and the
-            # block-th for the next block.
-            stacked = np.hstack(powers)
-        else:
-            stacked = None
-            transposed = jump.T.tocsr()
-            block = 64
+        #: Each value's size in the long run (its limit, but for a vector
+        #: with terms of either sign, whose own rounding is of theirs).
+        sizes = self.steady @ np.abs(columns)
+        sizes[sizes == 0.0] = np.inf
+
+        def distances(chunk, values):
+            """How far each step is from the long run, in all; and the same
+            with its values', in units of ``SETTLED`` for ``CLOSE``."""
+            total = np.abs(chunk - self.steady).sum(axis=1)
+            each = np.abs(values - self.limits) / sizes
+            worst = each.max(axis=1, initial=0.0)
+            return total, np.maximum(total, worst * (SETTLED / CLOSE))
+
+        history = [(0, float(distances(v[None], v[None] @ columns)[1][0]))]
+        transposed = jump.T.tocsr()
         while True:
-            if stacked is not None:
-                ahead = (v @ stacked).reshape(block + 1, size)
-                chunk, v = ahead[:-1], ahead[-1]
-            else:
-                chunk = np.empty((block, size))
-                for j in range(block):
-                    chunk[j] = v
-                    v = transposed @ v
-            distance = np.abs(chunk - self.steady).sum(axis=1)
+            chunk = np.empty((_BLOCK, size))
+            for j in range(_BLOCK):
+                chunk[j] = v
+                v = transposed @ v
+            values = chunk @ columns
+            total, distance = distances(chunk, values)
             settled = np.flatnonzero(distance <= SETTLED)
-            stop = int(settled[0]) if settled.size else block
-            rows.append(chunk[:stop] @ columns - limits)
+            stop = int(settled[0]) if settled.size else _BLOCK
+            rows.append(values[:stop])
             steps += stop
             if settled.size:
                 break
@@ -172,66 +189,259 @@ class Uniformized:
             # closer, by a tenth over the last hundredth of its steps
             # (which, settling steadily, it would), it has settled.
             history.append((steps, float(distance[-1])))
-            back = steps - max(block, steps // 100)
+            back = steps - max(_BLOCK, steps // 100)
             earlier = next(d for s, d in reversed(history) if s <= back)
-            if distance[-1] <= FLOOR and distance[-1] > 0.9 * earlier:
+            if total[-1] <= FLOOR and distance[-1] > 0.9 * earlier:
                 break
             if steps > budget:
                 raise NotImplementedError(
-                    "its rates are too far apart: following it from its "
-                    f"state at 0 until it settles takes more than {steps:,} "
-                    f"steps of its uniformized chain, at a rate of "
-                    f"{self.rate:.3g}"
+                    "its rates are too far apart for a chain of "
+                    f"{size:,} states: following it from its state at 0 "
+                    f"until it settles takes more than {steps:,} steps"
                 )
             # Keep it a distribution, against rounding over many steps.
             v = np.maximum(v, 0.0)
             v /= v.sum()
         return np.vstack(rows)
 
-    def _sums(self, x: np.ndarray, terms: np.ndarray, out: np.ndarray):
-        """Add to ``out`` each time's Poisson sum of ``terms`` (one row per
-        step) over the steps before the chain settles."""
+    def _mean(self, x, terms: np.ndarray, settled, each) -> np.ndarray:
+        """The mean, over the steps taken by each time ``x``, of the row of
+        ``terms`` for their number; from the last step before the chain
+        settles on, of ``settled`` and ``each`` more for every one after
+        it."""
         steps = len(terms)
-        if not steps:
-            return out
-        mean = self.rate * x
-        spread = _SPREAD * np.sqrt(mean) + _MARGIN
-        low = np.floor(np.maximum(mean - spread, 0.0)).astype(np.int64)
-        high = np.minimum(np.ceil(mean + spread).astype(np.int64) + 1, steps)
-        for i in np.flatnonzero(low < high):
-            j = np.arange(low[i], high[i])
-            span = terms[low[i] : high[i]]  # noqa: E203
-            out[i] += _poisson(j, float(mean[i])) @ span
+        mean = self.rate * np.asarray(x, dtype=float).ravel()
+        out = settled + np.outer(mean - steps, each)
+        for i in np.flatnonzero(mean < self.rate * self.settle):
+            low, chances = _poisson(float(mean[i]))
+            before = chances[: max(steps - low, 0)]
+            after = chances[len(before) :]  # noqa: E203
+            out[i] = (
+                before @ terms[low : low + len(before)]  # noqa: E203
+                + after.sum() * settled
+                + (after @ np.arange(len(after))) * each
+            )
         return out
 
     def values(self, x) -> np.ndarray:
         """``p(t) v`` at each time of ``x`` (rows) for each vector
         (columns)."""
-        x = np.asarray(x, dtype=float).ravel()
-        out = np.tile(self.limits, (len(x), 1))
-        return self._sums(x, self.deviations, out)
+        return self._mean(x, self.terms, self.limits, 0.0 * self.limits)
 
     def integrals(self, x) -> np.ndarray:
         """The integral of ``p(t) v`` from 0 to each time of ``x`` (rows)
         for each vector (columns)."""
-        x = np.asarray(x, dtype=float).ravel()
-        # E[S_N] = L t s_inf + E[D_N], and D_N = D_K for N >= K.
-        out = np.outer(x, self.limits) + self.total / self.rate
-        return self._sums(x, (self.running - self.total) / self.rate, out)
+        sums = self.sums
+        return self._mean(x, sums[:-1], sums[-1], self.limits) / self.rate
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """Times from 0 to ``settle`` between which the values are smooth
-        enough for quadrature: from a twentieth of the fastest time scale,
-        ``1 / L``, each a fifth (in the log) further on."""
-        if self.settle == 0.0:
-            return np.empty(0)
-        first = 0.05 / self.rate
-        count = int(math.ceil(math.log(max(self.settle / first, 1.0)) / 0.2))
-        times = np.concatenate(
-            [[0.0], first * np.exp(0.2 * np.arange(count)), [self.settle]]
+        enough for quadrature (see ``_knots``)."""
+        return _knots(self.rate, self.settle, start, stop)
+
+
+def _knots(rate: float, settle: float, start: float, stop: float):
+    """Times in ``[start, stop]`` from 0 to ``settle`` between which the
+    values of a chain whose fastest rate is ``rate`` are smooth enough for
+    quadrature: from a twentieth of its fastest time scale, ``1 / rate``,
+    each a fifth (in the log) further on."""
+    if settle == 0.0:
+        return np.empty(0)
+    first = 0.05 / rate
+    count = int(math.ceil(math.log(max(settle / first, 1.0)) / 0.2))
+    times = np.concatenate(
+        [[0.0], first * np.exp(0.2 * np.arange(count)), [settle]]
+    )
+    times = times[times <= settle]
+    return times[(times >= start) & (times <= stop)]
+
+
+#: The Poisson terms a first step of ``Doubled`` takes: with a mean of at
+#: most a half, those left out are less than 1e-40.
+_FIRST_TERMS = 26
+#: The rounding of a product of ``Doubled``'s matrices, for each state it
+#: sums over, relative to it; and the least number that keeps its digits
+#: (nearly) through one. Once every probability changes by no more than
+#: this over a time twice as long, the chain has settled.
+_ROUNDING = 4.0 * np.finfo(float).eps
+_LEAST = 1e-290
+
+
+def few_events(mean: np.ndarray) -> Tuple[List[np.ndarray], List[np.ndarray]]:
+    """The probability of 0, 1, 2, ... events of a Poisson process that has
+    ``mean`` of them, at most a half, and of more than 0, 1, 2, ...,
+    summed from the least."""
+    chances = [np.exp(-mean)]
+    for k in range(1, _FIRST_TERMS + 1):
+        chances.append(chances[-1] * mean / k)
+    more = [np.zeros_like(chances[0])]
+    for chance in reversed(chances[1:]):
+        more.append(more[-1] + chance)
+    return chances, more[::-1]
+
+
+class Doubled:
+    """What ``Uniformized`` gives, for a small chain, by doubling (see the
+    module docstring).
+
+    With ``h`` half the shortest mean stay in a state, the transition
+    probabilities ``P(h)`` and the mean time in each state over ``h``,
+    ``H(h)``, are the first terms of their Poisson sums, and
+
+        P(2 t) = P(t) P(t),    H(2 t) = H(t) + P(t) H(t).
+
+    A time is a sum of such spans and what is left of ``h``. Every number
+    is a sum of products of numbers that are not negative, and the rows are
+    made to add up to 1 (``H``'s to the span) after each product, so each
+    probability is good to about 1e-15 of itself, however small, and
+    however far apart the rates are. The doubling stops once no probability
+    changes any more, relative to itself: from there the chain has settled,
+    in whichever states it cannot leave, and its times in them grow
+    steadily."""
+
+    def __init__(self, generator, start, vectors):
+        from scipy import sparse
+
+        matrix = (
+            generator.toarray()
+            if sparse.issparse(generator)
+            else np.asarray(generator, dtype=float)
         )
-        times = times[times <= self.settle]
-        return times[(times >= start) & (times <= stop)]
+        self.start = np.asarray(start, dtype=float)
+        self.vectors = np.asarray(vectors, dtype=float).reshape(
+            len(matrix), -1
+        )
+        #: The fastest rate out of any state (1 where nothing moves).
+        self.rate = float(np.max(-np.diag(matrix), initial=0.0)) or 1.0
+        self.span = 0.5 / self.rate
+        self._jump = np.identity(len(matrix)) + matrix / self.rate
+        np.fill_diagonal(self._jump, np.maximum(np.diag(self._jump), 0.0))
+        #: ``P`` and ``H`` over ``span``, over twice it, over four times...
+        self._levels: List[Tuple[np.ndarray, np.ndarray]] = [
+            self._first(np.identity(len(matrix)), np.array([[0.5]]))
+        ]
+        self._settled = False
+        self._settle: Optional[float] = None
+
+    def _first(self, rows: np.ndarray, events: np.ndarray):
+        """The probability of each state after a time of ``events`` mean
+        steps (at most a half; one for all the ``rows``, or one a row),
+        from the distributions ``rows``, and the mean time in each until
+        then: the Poisson sums."""
+        there, time = np.zeros_like(rows), np.zeros_like(rows)
+        for chance, more in zip(*few_events(events)):
+            there = there + chance * rows
+            time = time + more * rows
+            rows = rows @ self._jump
+        return there, time / self.rate
+
+    def _double(self) -> None:
+        """One level more, unless the chain has settled by the last."""
+        there, time = self._levels[-1]
+        twice = there @ there
+        twice /= twice.sum(axis=1, keepdims=True)
+        longer = time + there @ time
+        length = self.span * 2.0 ** len(self._levels)
+        longer *= length / longer.sum(axis=1, keepdims=True)
+        rounding = _ROUNDING * max(len(there), 10)
+        self._settled = bool(
+            np.all(np.abs(twice - there) <= rounding * twice + _LEAST)
+        )
+        self._levels.append((twice, longer))
+
+    def states(self, x) -> Tuple[np.ndarray, np.ndarray]:
+        """The probability of each state (columns) at each time of ``x``
+        (rows), and the mean time in it by then."""
+        x = np.asarray(x, dtype=float).ravel()
+        spans = np.floor(x / self.span)
+        left = np.clip(x - spans * self.span, 0.0, self.span)
+        there, time = self._first(
+            np.tile(self.start, (len(x), 1)), (left * self.rate)[:, None]
+        )
+        level = 0
+        while spans.any():
+            while level >= len(self._levels) and not self._settled:
+                self._double()
+            if level >= len(self._levels):
+                # Over the longest level it settles; the rest it spends in
+                # the states it has settled in.
+                over, within = self._levels[-1]
+                late = spans > 0.0
+                time[late] += there[late] @ within
+                there[late] = there[late] @ over
+                rest = spans[late] * 2.0**level - 2.0 ** (level - 1)
+                time[late] += (rest * self.span)[:, None] * there[late]
+                break
+            odd = np.mod(spans, 2.0) == 1.0
+            if odd.any():
+                over, within = self._levels[level]
+                time[odd] += there[odd] @ within
+                there[odd] = there[odd] @ over
+            spans = np.floor(spans / 2.0)
+            level += 1
+        return there, time
+
+    @property
+    def limits(self) -> np.ndarray:
+        """The long-run value of each ``p(t) v``."""
+        while not self._settled:
+            self._double()
+        return self.start @ self._levels[-1][0] @ self.vectors
+
+    @property
+    def settle(self) -> float:
+        """The time from which every value is its long-run one, to within
+        ``CLOSE`` of it, and the chain's distribution to within
+        ``SETTLED``."""
+        if self._settle is None:
+            limits = self.limits
+            last = self.start @ self._levels[-1][0]
+            sizes = last @ np.abs(self.vectors)
+            sizes[sizes == 0.0] = np.inf
+
+            def settled(there: np.ndarray) -> bool:
+                away = np.abs(there @ self.vectors - limits) / sizes
+                return bool(
+                    np.abs(there - last).sum() <= SETTLED
+                    and away.max(initial=0.0) <= CLOSE
+                )
+
+            # The longest time, in spans, at which it has not settled yet:
+            # from the longest level down, each taken if it has not after
+            # it.
+            there, spans = self.start, 0.0
+            for level in range(len(self._levels) - 1, -1, -1):
+                ahead = there @ self._levels[level][0]
+                if not settled(ahead):
+                    there, spans = ahead, spans + 2.0**level
+            self._settle = (
+                0.0 if settled(self.start) else (spans + 1.0) * self.span
+            )
+        return self._settle
+
+    def values(self, x) -> np.ndarray:
+        """``p(t) v`` at each time of ``x`` (rows) for each vector
+        (columns)."""
+        return self.states(x)[0] @ self.vectors
+
+    def integrals(self, x) -> np.ndarray:
+        """The integral of ``p(t) v`` from 0 to each time of ``x`` (rows)
+        for each vector (columns)."""
+        return self.states(x)[1] @ self.vectors
+
+    def knots(self, start: float, stop: float) -> np.ndarray:
+        """As ``Uniformized.knots``."""
+        return _knots(self.rate, self.settle, start, stop)
+
+
+def followed(generator, start, steady, vectors):
+    """``p(t) v`` and its integral from 0 for the columns ``v`` of
+    ``vectors`` (see the module docstring): by doubling (``Doubled``) for a
+    chain of at most ``_DOUBLED_STATES`` states, by its steps
+    (``Uniformized``) for a larger one."""
+    if np.shape(generator)[0] <= _DOUBLED_STATES:
+        return Doubled(generator, start, vectors)
+    return Uniformized(generator, start, steady, vectors)
 
 
 class ChainCurve:
@@ -239,17 +449,16 @@ class ChainCurve:
     curve gives): its point availability, and its expected failures and
     the repairs it pays for (its units' failures) before each time, from
     a ``Uniformized`` chain whose vectors are, in each state, whether the
-    group is up, the rate of its failures and that of its units'; and,
-    for a Markov component, a fourth: whether it is down, for its
-    unavailability worked out as itself (``down_at``, #237)."""
+    group is up, the rate of its failures, that of its units' and whether
+    it is down (its unavailability worked out as itself, #237); then, for
+    a Markov component with capacities, whether it is in each state it
+    works in."""
 
     period = None
 
     def __init__(self, chain: Uniformized):
         self.chain = chain
         self.settle = chain.settle
-        #: Whether the chain has the vector of its down states.
-        self.has_down = len(chain.limits) > 3
 
     def stages_at(self, x: np.ndarray) -> np.ndarray:
         """A Markov component with capacities: the probability of each
@@ -270,6 +479,12 @@ class ChainCurve:
         up = self.chain.values(x)[:, 0]
         return np.clip(up, 0.0, 1.0).reshape(x.shape)
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The group's failures per unit of time at each time ``x``."""
+        x = np.asarray(x, dtype=float)
+        rate = self.chain.values(x)[:, 1]
+        return np.maximum(rate, 0.0).reshape(x.shape)
+
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The group's expected failures before each time ``x``, and the
         repairs it pays for (its corrective actions)."""
@@ -288,17 +503,22 @@ class ChainCurve:
         return self.chain.knots(start, stop)
 
 
-def pattern_weights(availabilities: Sequence[np.ndarray]) -> np.ndarray:
-    """For independent nodes up with these probabilities at each time,
-    the probability of each pattern of them up (bit ``j`` of the pattern's
-    number: node ``j`` up), one row per time."""
+def pattern_weights(
+    availabilities: Sequence[np.ndarray],
+    failures: Optional[Sequence[np.ndarray]] = None,
+) -> np.ndarray:
+    """For independent nodes up with these probabilities at each time
+    (and down with ``failures``, where they are known more precisely than
+    one less), the probability of each pattern of them up (bit ``j`` of
+    the pattern's number: node ``j`` up), one row per time."""
     count = len(availabilities)
     patterns = np.arange(2**count)
     size = len(availabilities[0]) if count else 1
     weights = np.ones((size, len(patterns)))
-    for j, up in enumerate(availabilities):
-        up = np.asarray(up, dtype=float)[:, None]
-        weights *= np.where((patterns >> j) & 1, up, 1.0 - up)
+    for j in range(count):
+        up = np.asarray(availabilities[j], dtype=float)
+        down = 1.0 - up if failures is None else np.asarray(failures[j])
+        weights *= np.where((patterns >> j) & 1, up[:, None], down[:, None])
     return weights
 
 
@@ -333,15 +553,16 @@ class CrewSystem:
     ``RepairableRBD._window_counts``, #162). Its crews' ``Uniformized``
     chain has, for each pattern of its nested RBDs up and down (``2 **
     len(nested)`` of them, see ``pattern_weights``), whether it is up in
-    each state, then for each pattern the rate of its failures by the
-    chain's components in each state, then whether each of the chain's
-    ``served`` components is up; with ``causes`` (their keys), then for
-    each pattern the rate of its failures by each of them. The nested
-    RBDs have
-    crews of their own, so they are independent of the chain: at a time,
-    the system is up with probability ``sum_m p(t) u_m w_m(t)``, ``w_m``
-    the pattern's probability from their availabilities then, and a nested
-    RBD's Birnbaum importance is the difference that it being up makes."""
+    each state, then for each pattern whether it is down, then for each
+    the rate of its failures by the chain's components in each state,
+    then (from the ``own``-th on) whether each of the chain's ``served``
+    components is down; with ``causes`` (their keys), then for each
+    pattern the rate of its failures by each of them. The nested RBDs
+    have crews of their own, so they are independent of the chain: at a
+    time, the system is up with probability ``sum_m p(t) u_m w_m(t)``,
+    ``w_m`` the pattern's probability from their availabilities then, and
+    a nested RBD's Birnbaum importance is the difference that it being up
+    makes."""
 
     def __init__(
         self, chain: Uniformized, nested: Sequence, served=(), causes=()
@@ -350,6 +571,7 @@ class CrewSystem:
         self.nested = list(nested)
         self.served = list(served)
         self.patterns = 2 ** len(self.nested)
+        self.own = 3 * self.patterns
         #: Whose failures are counted apart (``causes``): the chain's
         #: components, and its common-cause groups' shared causes.
         self.cause_keys = list(causes)
@@ -363,56 +585,83 @@ class CrewSystem:
         members' tests, see ``_ccf_chain.GroupsSystem.jump_times``)."""
         return np.empty(0)
 
-    def evaluate(self, values: dict, x: np.ndarray):
+    def staged(self, times, just, back) -> "CrewSystem":
+        """The system partway through what happens at ``times``: the same,
+        as nothing happens in the chain at exact times (see
+        ``_ccf_chain.GroupsSystem.staged``)."""
+        return self
+
+    def _patterns_at(
+        self, values: dict, failures: Optional[dict], x: np.ndarray
+    ) -> Tuple[List[np.ndarray], np.ndarray]:
+        """The nested RBDs' availabilities ``values`` as arrays over
+        ``x``, and the probability of each pattern of them (see
+        ``pattern_weights``)."""
+
+        def arrays(by_node: dict) -> List[np.ndarray]:
+            return [
+                np.broadcast_to(np.asarray(by_node[node], float), x.shape)
+                for node in self.nested
+            ]
+
+        available = arrays(values)
+        down = None if failures is None else arrays(failures)
+        return available, pattern_weights(available, down)
+
+    def evaluate(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ):
         """At the times ``x``, with each nested RBD up with the probability
-        ``values[node]`` (an array over ``x``): each nested RBD's Birnbaum
-        importance (a dict), the system's availability and unavailability,
-        the rate of its failures by the chain's components, and each of
-        those components' availability (a dict)."""
+        ``values[node]`` (an array over ``x``), and down with
+        ``failures[node]`` (one less, by default): each nested RBD's
+        Birnbaum importance (a dict), the system's availability and
+        unavailability, the rate of its failures by the chain's components,
+        and each of those components' unavailability (a dict)."""
         x = np.asarray(x, dtype=float).ravel()
         columns = self.chain.values(x)
-        count = self.patterns
-        ups, rates = columns[:, :count], columns[:, count : 2 * count]
-        own = columns[:, 2 * count : 2 * count + len(self.served)]  # noqa
-        available = [
-            np.broadcast_to(np.asarray(values[node], dtype=float), x.shape)
-            for node in self.nested
-        ]
-        weights = pattern_weights(available)
-        up = np.sum(ups * weights, axis=1)
-        rate = np.sum(rates * weights, axis=1)
+        available, weights = self._patterns_at(values, failures, x)
+        ups, downs, rates = np.split(
+            columns[:, : self.own], 3, axis=1  # noqa: E203
+        )
+        up, down, rate = (
+            np.sum(part * weights, axis=1) for part in (ups, downs, rates)
+        )
         importance = dict(
             zip(self.nested, pattern_importances(ups, available))
         )
-        chain_up = {node: own[:, k] for k, node in enumerate(self.served)}
-        up = np.clip(up, 0.0, 1.0)
-        return importance, up, 1.0 - up, np.maximum(rate, 0.0), chain_up
+        own = {
+            node: np.clip(columns[:, self.own + k], 0.0, 1.0)
+            for k, node in enumerate(self.served)
+        }
+        up, down = np.clip(up, 0.0, 1.0), np.clip(down, 0.0, 1.0)
+        return importance, up, down, np.maximum(rate, 0.0), own
 
-    def probabilities(self, values: dict, x: np.ndarray):
+    def probabilities(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ):
         """The system's availability and unavailability at the times ``x``
         (see ``evaluate``)."""
-        return self.evaluate(values, x)[1:3]
+        return self.evaluate(values, x, failures)[1:3]
 
-    def importance(self, values: dict, x: np.ndarray) -> dict:
+    def importance(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ) -> dict:
         """Each nested RBD's Birnbaum importance at the times ``x`` (see
         ``evaluate``)."""
-        return self.evaluate(values, x)[0]
+        return self.evaluate(values, x, failures)[0]
 
-    def caused(self, values: dict, x: np.ndarray) -> dict:
+    def caused(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ) -> dict:
         """The rate of the system's failures by each of the chain's
         components at the times ``x`` (with ``causes``; else none), the
-        nested RBDs up with the probabilities ``values[node]``."""
+        nested RBDs up and down as in ``evaluate``."""
         if not self.cause_keys:
             return {}
         x = np.asarray(x, dtype=float).ravel()
         columns = self.chain.values(x)
-        weights = pattern_weights(
-            [
-                np.broadcast_to(np.asarray(values[node], dtype=float), x.shape)
-                for node in self.nested
-            ]
-        )
-        base = 2 * self.patterns + len(self.served)
+        weights = self._patterns_at(values, failures, x)[1]
+        base = self.own + len(self.served)
         count = len(self.cause_keys)
         return {
             node: np.maximum(
@@ -434,15 +683,17 @@ class CrewCurve:
     each state with its nested RBDs in pattern ``m`` (see
     ``pattern_weights``), and ``w_m(t)`` the probability of that pattern at
     ``t``, from their own curves (``nested``): they have crews of their
-    own, so they are independent of the chain. It is constant after
-    ``settle``, or repeats with ``period`` with the nested RBDs'.
+    own, so they are independent of the chain. Its point unavailability
+    (``down_at``) is the same sum over the chain's next vectors, whether
+    it is down in each state. It is constant after ``settle``, or repeats
+    with ``period`` with the nested RBDs'.
 
-    The chain's next vectors are the rates of the system's failures by its
-    components, a pattern at a time (see ``CrewSystem``). With no nested
-    RBDs, its integrals give the system's uptime and failures from 0
-    exactly (``integral``, ``events``); with them, its events are counted
-    as another RBD counts its nodes', with the nested RBDs' importance
-    taken over the chain."""
+    The chain's vectors after those are the rates of the system's failures
+    by its components, a pattern at a time (see ``CrewSystem``). With no
+    nested RBDs, its integrals give the system's time up and down and its
+    failures from 0 exactly (``integral``, ``events``); with them, its
+    events are counted as another RBD counts its nodes', with the nested
+    RBDs' importance taken over the chain."""
 
     def __init__(self, rbd, chain: Uniformized, nested: dict):
         from ._curves import _settling
@@ -459,21 +710,44 @@ class CrewCurve:
             [ChainCurve(chain), *nested.values()]
         )
 
-    def at(self, x: np.ndarray) -> np.ndarray:
+    def _summed(self, x: np.ndarray, first: int) -> np.ndarray:
+        """The chain's vectors from the ``first`` on, one for each pattern
+        of the nested RBDs, summed over the patterns' probabilities at each
+        time ``x``."""
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
-        values = self.chain.values(flat)[:, : self.patterns]
+        values = self.chain.values(flat)[
+            :, first : first + self.patterns  # noqa: E203
+        ]
         if self.nested:
+            curves = self.nested.values()
             values = values * pattern_weights(
-                [curve.at(flat) for curve in self.nested.values()]
+                [curve.at(flat) for curve in curves],
+                [curve.down_at(flat) for curve in curves],
             )
         return np.clip(values.sum(axis=1), 0.0, 1.0).reshape(x.shape)
 
-    def integral(self, x: np.ndarray) -> np.ndarray:
-        """The integral of the point availability from 0 to each time
-        ``x``: with no nested RBDs, the chain's."""
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._summed(x, 0)
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        """The probability of being down at each time ``x``, summed over
+        the states it is down in."""
+        return self._summed(x, self.patterns)
+
+    def integral(self, x: np.ndarray, down: bool = False) -> np.ndarray:
+        """The integral of the point availability (with ``down``, of the
+        unavailability) from 0 to each time ``x``: with no nested RBDs,
+        the chain's."""
         assert not self.nested, "the nested RBDs' curves need quadrature"
-        return np.maximum(self.chain.integrals(x)[:, 0], 0.0)
+        return np.maximum(self.chain.integrals(x)[:, int(down)], 0.0)
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The system's failures per unit of time at each time ``x`` (see
+        ``_windows._failing``)."""
+        from . import _windows
+
+        return _windows._failing(self.rbd, self.nested, x, crew=self.system)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The system's expected failures before each time ``x``, and its
@@ -489,14 +763,14 @@ class CrewCurve:
                 x.ravel(),
                 set(),
                 set(),
-                "p",
                 crew=self.system,
+                down=False,
             )
             return _events(
                 counts["failures"].reshape(x.shape),
                 counts["planned"].reshape(x.shape),
             )
-        failures = np.maximum(self.chain.integrals(x.ravel())[:, 1], 0.0)
+        failures = np.maximum(self.chain.integrals(x.ravel())[:, 2], 0.0)
         failures = failures.reshape(x.shape)
         return _events(failures, np.zeros_like(failures))
 
@@ -517,10 +791,13 @@ class CrewCurve:
         parts += [curve.knots(start, stop) for curve in self.nested.values()]
         return np.concatenate(parts)
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         parts = [self.chain.knots(start, stop)]
-        parts += [curve_breaks(c, start, stop) for c in self.nested.values()]
+        parts += [of(curve, start, stop) for curve in self.nested.values()]
         return np.concatenate(parts)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [
@@ -530,17 +807,15 @@ class CrewCurve:
 
 class CrewNodeEvents:
     """A component that waits for repair crews, as the expected events over
-    a window count it: it fails at its constant ``rate`` while it is up, and
-    each failure is a repair, from the integral of the ``column``-th
-    vector of a ``Uniformized`` chain (whether it is up, in each
-    state)."""
+    a window count it: its failures, each a repair, are the integral of the
+    ``column``-th vector of a ``Uniformized`` chain (the rate at which it
+    fails, in each state)."""
 
-    def __init__(self, chain: Uniformized, column: int, rate: float):
+    def __init__(self, chain: Uniformized, column: int):
         self.chain = chain
         self.column = column
-        self.rate = rate
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         x = np.asarray(x, dtype=float)
-        up = self.chain.integrals(x)[:, self.column].reshape(x.shape)
-        return _events(self.rate * np.maximum(up, 0.0))
+        failures = self.chain.integrals(x)[:, self.column].reshape(x.shape)
+        return _events(np.maximum(failures, 0.0))

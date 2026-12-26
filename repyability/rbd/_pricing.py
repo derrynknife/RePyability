@@ -13,7 +13,7 @@ history does not determine (a cost charged at an event it does not
 record) is each caller's to leave out or refuse.
 """
 
-from typing import Any, Hashable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Hashable, List, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -105,6 +105,25 @@ def unrecorded(rbd) -> List[Tuple[str, Optional[Hashable], str]]:
     return out
 
 
+def charges(rbd, node, planned: bool) -> Dict[str, float]:
+    """The prices of a failure of ``node``, or of a planned replacement
+    (``planned``), by category, a price drawn from a distribution at its
+    mean (not the replacement of a unit repaired imperfectly, which its log
+    does not say)."""
+    if planned:
+        due = ["preventive"]
+    elif node in rbd._imperfect:
+        due = ["repair"]
+    else:
+        due = ["repair", "replace"]
+    costs = rbd.costs.get(node, {})
+    return {
+        category: _mean_cost(costs[f"{category}_cost"])
+        for category in due
+        if f"{category}_cost" in costs
+    }
+
+
 def changes(data) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Each change of the histories ``data`` (a ``timelines._Data``): its
     history, its time, whether it is a change down, and whether planned."""
@@ -191,21 +210,17 @@ def priced(
             down = np.concatenate((down, np.ones(left_out.times.size, bool)))
             planned = np.concatenate((planned, left_out.planned))
             tasks = np.concatenate((tasks, left_out.planned))
-        failures = down & ~planned
-        charges = [("repair_cost", "repair", failures)]
-        if node not in rbd._imperfect:
-            charges.append(("replace_cost", "replace", failures))
-        charges.append(("preventive_cost", "preventive", tasks))
-        for key, category, mask in charges:
-            if key in costs and (category, node) not in skip:
-                ledger.events(
-                    history[mask],
-                    times[mask],
-                    _mean_cost(costs[key]),
-                    category,
-                    label(node),
-                    growth(node, category),
-                )
+        for mask, is_planned in ((down & ~planned, False), (tasks, True)):
+            for category, price in charges(rbd, node, is_planned).items():
+                if (category, node) not in skip:
+                    ledger.events(
+                        history[mask],
+                        times[mask],
+                        price,
+                        category,
+                        label(node),
+                        growth(node, category),
+                    )
         rate_down = costs.get("downtime_cost", 0.0)
         if rate_down:
             ledger.spans(

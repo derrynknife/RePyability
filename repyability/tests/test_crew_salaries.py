@@ -249,6 +249,17 @@ def test_interval_choices_as_if_unlimited_keep_the_salaries():
         )
 
 
+def test_the_first_failure_is_the_same_whatever_the_crews_are_paid():
+    # Two units in parallel that fail at l and are repaired at m, a crew for
+    # each and one of them drawn as a system of its own: from new, a mean of
+    # (3 l + m) / (2 l^2).
+    inner = RepairableRBD(LINE, {"p": unit()})
+    rbd = RepairableRBD(
+        PAIR, {"a": unit(), "b": inner}, repair_crews=2, crew_cost_rate=RATE
+    )
+    assert rbd.mean_time_to_first_failure() == pytest.approx(1.3 / 0.02)
+
+
 def test_a_crew_cost_needs_crews_and_is_a_number():
     with pytest.raises(ValueError, match="repair_crews"):
         RepairableRBD(PAIR, {"a": unit(), "b": unit()}, crew_cost_rate=1.0)

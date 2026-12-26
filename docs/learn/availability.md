@@ -505,7 +505,7 @@ values.
 ## What the simulation adds
 
 If the exact methods give the long-run answers, why simulate? For two things
-they cannot give.
+the long-run answers do not say. (The first has an exact method of its own.)
 
 **The start-up transient.** A new plant is up more often, at first, than in
 the long run. Over its first 8-hour shift:

@@ -11,13 +11,20 @@ component has been down and where it is in its calendar, into the analyses
 of a ``RepairableRBD`` from now rather than from new (its ``state``
 argument). Two optional fields say more about the unit in service now:
 the degradation level a sensor measured (``level``), and a life model of
-its own (``model``), such as one refitted to it.
+its own (``model``), such as one refitted to it. One more is for a
+component that is called on now: the chance that it starts
+(``start_probability``); one for a planned replacement that has been
+moved (``due_in``); and one for a component given as a Markov chain, whose
+condition is the one of its own states it is in (``state``).
 """
 
 import math
-from dataclasses import dataclass
-from typing import Any, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Hashable, Optional, Tuple, Union
 
+import numpy as np
+
+from repyability.utils import checks
 from repyability.utils.checks import is_number
 
 
@@ -46,6 +53,13 @@ class NodeState:
     ``virtual_age`` it had at its last repair; and ``stationary=True``
     puts it in its long-run state instead, for a component long in
     service whose state is not known.
+
+    A component called on at 0 may not start: its ``start_probability``
+    is the chance that it does. The values are then those from the state
+    given and from ``NodeState(alive=False)``, each weighted by its
+    chance, and, the calls on several components being independent, over
+    every combination of those that start and those that do not (see the
+    notes).
 
     Two fields say more about the unit in service now, in both kinds of
     diagram. ``level`` is the degradation level measured on a unit whose
@@ -88,11 +102,16 @@ class NodeState:
     since_scheduled : float, optional
         For a repairable component on a calendar: the time since its last
         block replacement, or its last test (of hidden failures, at which
-        it was found working; with an ``age`` below it, it was put into
-        service since, and has not been tested), by default None: on
+        it was found working; with an ``age`` below it, or of 0, it was
+        put into service since, and has not been tested, so may have been
+        dead on arrival), by default None: on
         its calendar as from new (a test's first at its ``"offset"``,
-        known up at 0; with no offset, as 0). 0 is tested at 0: next
-        tested after an interval, whatever its offset.
+        known up at 0; with no offset, as 0). 0 is done at 0: the next
+        falls after an interval, whatever a test's offset. The whole
+        interval is due now and not done yet: the next falls at 0 (which a
+        component down at 0 misses). A block replacement brought forward,
+        put off or left out moves neither the calendar nor this: see
+        ``due_in``.
     stationary : bool, optional
         For a repairable component: start it in its long-run state, by
         default ``False``. Its ``since_scheduled`` still places it on its
@@ -127,6 +146,36 @@ class NodeState:
         model's prediction (or ``JointNode``) of this unit from its
         readings, whose age is the prediction's. It is checked against the
         node when the state is used.
+    start_probability : float, optional
+        The chance that the component, called on at 0, starts, by default
+        1. With this chance it is in the rest of the state (up, new or at
+        its ``age``); otherwise it has failed to start, and is down from 0
+        with its repair just begun, as ``NodeState(alive=False)`` (at its
+        ``since_scheduled``, if given), or in a ``NonRepairableRBD``
+        failed. Only a component that may be down at 0 takes it: not one
+        repaired in no time, for one. A unit with hidden failures that
+        starts is as the rest of its state says, up at its last test but
+        perhaps failed since, unseen: that chance is on top of this one.
+    due_in : float or sequence of float, optional
+        For a repairable component replaced at an age or on block dates:
+        the time from now to its next planned replacement, where that is
+        not when its policy has it, by default None (when its policy has
+        it). It says that the replacement has been moved: brought forward
+        (0: it is due now, and not done yet), put off, or left out, the
+        next one being the one after it (``inf``: no planned replacement
+        of this unit, or on block dates none at all). After it the policy
+        goes on: an age replacement's
+        next unit is due at its age, and a calendar's dates stay where they
+        are, those before ``due_in`` left out. On block dates it may be the
+        times of the next few, in order: a date brought forward from 100 to
+        50, on a calendar of 800, is ``(50.0, 900.0)``.
+    state : hashable, optional
+        For a [`MarkovComponent`][repyability.MarkovComponent] of a
+        ``RepairableRBD``: which of its own states it is in now, by name, by
+        default None (its own ``start``). How long it has been in it says
+        nothing more, as its moves are at constant rates, and the state says
+        whether it works: every other field is left at its default (but
+        ``alive=False`` may be given with a state it is failed in).
 
     Raises
     ------
@@ -135,7 +184,12 @@ class NodeState:
         is negative or not finite, ``down_for`` or ``maintenance`` is given
         for a component that is alive, ``level`` or ``model`` for one that
         is down or with a ``virtual_age``, ``level`` is not a finite
-        number, or another field is given with ``stationary``.
+        number, another field is given with ``stationary``,
+        ``start_probability`` is not a number from 0 to 1 or is given for
+        a component that is down or in its long-run state, ``due_in`` is
+        not a number of at least 0 (or several, each more than the one
+        before) or is given with either of those two, or ``state`` is given
+        with another field.
 
     Notes
     -----
@@ -154,6 +208,22 @@ class NodeState:
     unit run differently from its fellows is given its own model (a
     ``RegressionNode`` at its covariates) as ``model``; the covariates
     still belong to that model, not to the state.
+
+    A component down at 0 is in a repair that began before the window
+    counts anything, and one that fails to start is taken the same way.
+    So a failure to start is not one of the window's failures, of the
+    component or of the system, and its repair is not charged (nor a
+    spare used, nor a maintenance group's stop opened); but the time it
+    takes is downtime, unplanned, with its costs, and a system it leaves
+    down is unavailable from 0 and has had its first failure at 0
+    (``first_failure_sf``). Add ``1 - start_probability`` times the
+    repair's cost to charge for the repairs of failures to start. A unit
+    repaired imperfectly that fails to start is as new once repaired.
+
+    A measure that is a ratio of two values (a risk worth, a criticality,
+    a Fussell-Vesely importance, the importance of a common-cause group's
+    member given its state) is the ratio of the two weighted values, not
+    the weighted mean of the ratios.
 
     Examples
     --------
@@ -190,6 +260,26 @@ class NodeState:
     >>> NodeState(age=300.0, since_scheduled=100.0)
     NodeState(age=300.0, alive=True, since_scheduled=100.0)
 
+    A standby generator, 300 hours old, that starts 97 times in 100 when
+    called on, failing every 1,000 hours and repaired in 10 on average:
+    its chance of being up at the call, and 5 hours after:
+
+    >>> from repyability import RepairableRBD
+    >>> generator = RepairableRBD(
+    ...     [("s", "g"), ("g", "t")],
+    ...     {
+    ...         "g": {
+    ...             "reliability": surv.Exponential.from_params([1 / 1000]),
+    ...             "repairability": surv.Exponential.from_params([1 / 10]),
+    ...         }
+    ...     },
+    ... )
+    >>> called = {"g": NodeState(age=300.0, start_probability=0.97)}
+    >>> [round(float(a), 4) for a in generator.point_availability(
+    ...     [0.0, 5.0], state=called
+    ... )]
+    [0.97, 0.978]
+
     A bearing whose wear is a gamma process (a mean of 0.5 a year: each
     year's wear a gamma of shape 2 and rate 4), failing at a wear of 10,
     measured at 6 after 3 years, against the same bearing new; its age is
@@ -205,6 +295,32 @@ class NodeState:
     0.9567
     >>> round(bearing.sf_given_state(5.0, {}), 4)
     1.0
+
+    A pump that degrades before it fails, a
+    [`MarkovComponent`][repyability.MarkovComponent], found degraded:
+
+    >>> NodeState(state="degraded")
+    NodeState(age=0.0, alive=True, state='degraded')
+
+    A pump replaced at 800 hours, 700 hours old, whose replacement has been
+    put off to 300 hours from now: its chance of being replaced in the next
+    200, when it would have been due in 100:
+
+    >>> pump = RepairableRBD(
+    ...     [("s", "p"), ("p", "t")],
+    ...     {
+    ...         "p": {
+    ...             "reliability": surv.Weibull.from_params([1000, 3]),
+    ...             "repairability": "instant",
+    ...             "preventive": {"interval": 800.0},
+    ...         }
+    ...     },
+    ... )
+    >>> for now in (NodeState(age=700), NodeState(age=700, due_in=300)):
+    ...     events = pump.expected_events(200.0, state={"p": now})
+    ...     print(round(events.node_preventive["p"], 4))
+    0.8445
+    0.0
     """
 
     age: float = 0.0
@@ -216,6 +332,9 @@ class NodeState:
     virtual_age: Optional[float] = None
     level: Optional[float] = None
     model: Any = None
+    start_probability: float = 1.0
+    due_in: Union[float, Tuple[float, ...], None] = None
+    state: Optional[Hashable] = None
 
     def __post_init__(self) -> None:
         if self.age < 0:
@@ -266,6 +385,65 @@ class NodeState:
                 "decides its age and whether it is up: give only its "
                 "since_scheduled."
             )
+        starts = self.start_probability
+        if not (is_number(starts) and 0.0 <= starts <= 1.0):
+            raise ValueError(
+                "NodeState.start_probability is the chance that the "
+                "component starts when it is called on at 0, a number from "
+                f"0 to 1, got {starts!r}."
+            )
+        if starts != 1.0 and (self.stationary or not self.alive):
+            raise ValueError(
+                "NodeState.start_probability is for a component that is up "
+                "and called on at 0, and one given "
+                + (
+                    "stationary=True may be down then"
+                    if self.stationary
+                    else "alive=False is down already"
+                )
+                + ": give one or the other."
+            )
+        if self.due_in is not None:
+            dues = np.atleast_1d(checks.real_array(self.due_in, "due_in"))
+            if dues.ndim != 1 or not (
+                dues.size and dues[0] >= 0.0 and np.all(np.diff(dues) > 0.0)
+            ):
+                raise ValueError(
+                    "NodeState.due_in is the time from now to a planned "
+                    "replacement that has been moved (0 where it is due now "
+                    "and not done yet, inf for never), or the times of the "
+                    f"next few in order, got {self.due_in!r}."
+                )
+            moved: Any = tuple(float(due) for due in dues)
+            if np.ndim(self.due_in) == 0:
+                moved = moved[0]
+            object.__setattr__(self, "due_in", moved)
+            if self.stationary or starts != 1.0:
+                raise ValueError(
+                    "NodeState.due_in moves the next planned replacement of "
+                    "a component whose state is known: give it without "
+                    "stationary, and without a start_probability."
+                )
+        if self.state is not None:
+            self._check_named()
+
+    def _check_named(self) -> None:
+        """Raise unless ``state`` can name a state, and is given alone."""
+        try:
+            hash(self.state)
+        except TypeError:
+            raise TypeError(
+                "NodeState.state is the name of the state that a "
+                f"MarkovComponent is in now, got {self.state!r}."
+            ) from None
+        rest = replace(self, state=None)
+        if rest not in (NodeState(), NodeState(alive=False)):
+            raise ValueError(
+                "NodeState.state says all there is to say of a "
+                "MarkovComponent now (its moves are at constant rates, "
+                "however long it has been in the state): give it without "
+                f"the other fields, got {self!r}."
+            )
 
     def __repr__(self) -> str:
         fields = [f"age={self.age!r}", f"alive={self.alive!r}"]
@@ -283,19 +461,29 @@ class NodeState:
             fields.append(f"level={self.level!r}")
         if self.model is not None:
             fields.append(f"model={self.model!r}")
+        if self.start_probability != 1.0:
+            fields.append(f"start_probability={self.start_probability!r}")
+        if self.due_in is not None:
+            fields.append(f"due_in={self.due_in!r}")
+        if self.state is not None:
+            fields.append(f"state={self.state!r}")
         return f"NodeState({', '.join(fields)})"
 
     @property
     def new(self) -> bool:
-        """Whether the state is that of a component new now: up, at age
-        0, at the start of its calendar."""
+        """Whether the state is that of a component new now: up (and sure
+        to start), at age 0, at the start of its calendar, with its planned
+        replacements where its policy has them."""
         return (
             self.alive
+            and self.start_probability == 1.0
             and not self.age
             and not self.stationary
             and not self.since_scheduled
             and not self.virtual_age
             and not self.own_life
+            and self.due_in is None
+            and self.state is None
         )
 
     @property

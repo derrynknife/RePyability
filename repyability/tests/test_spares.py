@@ -6,11 +6,13 @@ the RBD's own simulation."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.special import gammainc
 from scipy.stats import poisson
 
 from repyability import RepairableRBD
-from repyability.rbd import _spares
+from repyability.rbd import _renewals, _spares
 from repyability.rbd import routes as r
+from repyability.utils.vectors import convolved
 
 E, W, L = (
     surv.Exponential.from_params,
@@ -43,6 +45,48 @@ def test_constant_rates_and_instant_repair_give_poisson_demand(horizon, fleet):
         assert demand.stock(probability) == poisson.ppf(probability, mean)
     assert demand.covered(demand.stock(0.9)) >= 0.9
     assert demand.method == "exact" and demand.fleet == fleet
+
+
+def test_a_small_chance_keeps_its_digits_too():
+    # A life of two stages of 100 h: ``n`` failures or more by 400 h are
+    # ``2n`` stages or more of a Poisson process of mean 4. Down to one
+    # chance in 1e9, each is right to a millionth of itself.
+    life = surv.Gamma.from_params([2.0, 0.01])
+    pump = {"reliability": life, "repairability": "instant"}
+    found = single(pump).spares_demand(400.0)["c"].probabilities
+    n = np.arange(12)
+    right = poisson.pmf(2 * n, 4.0) + poisson.pmf(2 * n + 1, 4.0)
+    assert right[-1] < 2e-9
+    np.testing.assert_allclose(found[:12], right, rtol=1e-6)
+
+
+def test_a_long_sum_is_the_same_in_pieces():
+    # (9,000 products are still one thread's.)
+    a, b = (np.random.default_rng(n).random(n) for n in (20_000, 9_000))
+    for one, other in ((a, b), (b, a), (a[:3], b)):
+        np.testing.assert_allclose(
+            convolved(one, other), np.convolve(one, other), rtol=1e-13
+        )
+
+
+def test_a_stock_no_demand_ever_finds_enough_is_not_enough():
+    # Each of 20 pumps, swapped every 1,000 h, needs two or more in a lead
+    # time of 2,016 h: 40 or more are always on order. What a shelf of fewer
+    # meets is then a share of chances that are none, not of their rounding.
+    # And they are swapped on the same dates: the last of the 20 to ask on one
+    # finds the 40 of the two dates before it, the 19 before it and what
+    # failed, some 5 (taken as if each asked alone, it was 52 that met this
+    # target, of which the shelf in the runs meets 0.39).
+    pump = {
+        "reliability": W([2000.0, 2.5]),
+        "repairability": "instant",
+        "preventive": {"interval": 1000.0, "policy": "block"},
+    }
+    stock = single(pump).spares_stock(2016.0, fill_rate=0.95, fleet=20)["c"]
+    assert not stock.on_order[:40].any()
+    assert not stock.on_order_at_demand[:40].any()
+    assert (stock.stock, stock.method) == (67, "approximate")
+    assert stock.fill_rate == pytest.approx(0.9647, abs=1e-4)
 
 
 def machine_repairman(rate, lead, units, stock):
@@ -137,7 +181,7 @@ def test_age_replacement_counts_match_a_direct_simulation():
     args = (W([100.0, 2.5]), L([1.0, 0.6]), E([1 / 1.5]), 80.0)
     rng = np.random.default_rng(1)
     # From new over 500 hours.
-    exact = _spares.count(model, 500.0, "new")
+    exact = _spares.count(model, 500.0)
     counts = [len(renewal_demands(rng, *args, 500.0)) for _ in range(20_000)]
     simulated = np.bincount(counts, minlength=len(exact))[: len(exact)]
     np.testing.assert_allclose(simulated / len(counts), exact, atol=0.012)
@@ -147,14 +191,13 @@ def test_age_replacement_counts_match_a_direct_simulation():
     starts = rng.uniform(1_000.0, path[-1] - 200.0, 100_000)
     inside = np.searchsorted(path, starts + 150.0, side="right")
     inside -= np.searchsorted(path, starts, side="right")
-    exact = _spares.count(model, 150.0, "random")
+    exact, at_demand = _renewals.in_a_lead_time(model, 150.0)
     found = np.bincount(inside, minlength=len(exact))[: len(exact)]
     np.testing.assert_allclose(found / len(starts), exact, atol=0.01)
     at = np.arange(1_000, len(path))
     before = at - np.searchsorted(path, path[at] - 150.0, side="left")
-    exact = _spares.count(model, 150.0, "arrival")
-    found = np.bincount(before, minlength=len(exact))[: len(exact)]
-    np.testing.assert_allclose(found / len(at), exact, atol=0.01)
+    found = np.bincount(before, minlength=len(at_demand))[: len(at_demand)]
+    np.testing.assert_allclose(found / len(at), at_demand, atol=0.01)
 
 
 def test_the_exact_demand_agrees_with_the_rbd_s_simulation():
@@ -422,3 +465,37 @@ def test_a_common_cause_group_is_not_pooled():
     )
     with pytest.raises(NotImplementedError, match="common-cause group"):
         plant.spares_stock(100.0, fill_rate=0.9, parts=PART)
+
+
+def test_so_many_replacement_ages_of_parts_replaced_in_no_time():
+    # Over exactly k ages, one planned replacement at each but the last is
+    # the fewest there can be: every part before then has got to its age.
+    # By the age itself, a gamma part's failures are its stages' own.
+    for spread in (0.6, 3.0):
+        spec = {
+            "reliability": W([1000.0, spread]),
+            "repairability": "instant",
+            "preventive": {"interval": 700.0, "duration": "instant"},
+        }
+        lasts = np.exp(-(0.7**spread))
+        for ages in (1, 2, 3, 7):
+            used = single(spec).spares_demand(700.0 * ages)["c"]
+            assert used.probabilities[ages - 1] == pytest.approx(
+                lasts**ages, rel=1e-5
+            )
+            assert np.all(used.probabilities[: ages - 1] < 1e-15)
+    for shape in (0.111, 3.0):
+        spec["reliability"] = surv.Gamma.from_params([shape, shape / 700.0])
+        used = single(spec).spares_demand(700.0)["c"].probabilities
+        by = gammainc(shape * np.arange(1, 60), shape)
+        right = -np.diff(by, prepend=1.0)
+        seen = right > 1e-12
+        found = np.zeros(len(right))
+        found[: len(used)] = used[: len(right)]
+        np.testing.assert_allclose(found[seen], right[seen], rtol=5e-4)
+
+
+def test_more_replacements_than_are_followed():
+    worn = {"reliability": W([1.0, 3.0]), "repairability": "instant"}
+    with pytest.raises(NotImplementedError, match="by simulation instead"):
+        single(worn).spares_demand(5000.0)

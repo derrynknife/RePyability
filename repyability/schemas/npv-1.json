@@ -22,11 +22,13 @@
         "npv_distribution",
         "compare_npv",
         "plan_vs_actual",
+        "value_now",
+        "next_actions",
         "task_value"
       ]
     },
     "effect": {
-      "description": "What a service does to the life (task_value): null for no effect (the default, the service an accepted cost), a Kijima restoration or virtual age, or a fitted condition (its life as a diagram saves a node's model).",
+      "description": "What a service does to the life (task_value): null for no effect (the default, the service an accepted cost), a Kijima restoration or virtual age, a fitted condition (its life as a diagram saves a node's model), or the ratio of its hazard while the service is overdue.",
       "oneOf": [
         {"type": "null"},
         {
@@ -58,6 +60,17 @@
             "lasts": {"type": "number", "exclusiveMinimum": 0}
           },
           "required": ["kind", "life", "fresh", "stale", "lasts"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "hazard_ratio"},
+            "ratio": {"type": "number", "exclusiveMinimum": 0},
+            "overdue_after": {"type": "number", "exclusiveMinimum": 0},
+            "since": {"type": ["number", "null"], "minimum": 0}
+          },
+          "required": ["kind", "ratio", "overdue_after"],
           "additionalProperties": false
         }
       ]
@@ -126,6 +139,44 @@
                 "type": "object",
                 "required": ["end"]
               }
+            },
+            "now": {"type": "number", "minimum": 0},
+            "history": {
+              "description": "value_now, next_actions: what has happened, each event a PlanEvent's to_dict().",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "at": {"type": "number", "minimum": 0},
+                  "what": {
+                    "enum": [
+                      "failed",
+                      "restored",
+                      "replaced",
+                      "rescheduled",
+                      "skipped",
+                      "aged",
+                      "paid"
+                    ]
+                  },
+                  "component": {},
+                  "paid": {"type": ["number", "null"]},
+                  "due": {"type": ["number", "null"], "minimum": 0},
+                  "age": {"type": ["number", "null"], "minimum": 0}
+                },
+                "required": ["at", "what"],
+                "additionalProperties": false
+              }
+            },
+            "defer_by": {
+              "description": "next_actions: how long to put a planned replacement off by, one or several.",
+              "oneOf": [
+                {"type": "number", "exclusiveMinimum": 0},
+                {
+                  "type": "array",
+                  "items": {"type": "number", "exclusiveMinimum": 0}
+                }
+              ]
             },
             "seed": {"type": ["integer", "null"]},
             "mc_samples": {"type": ["integer", "null"], "minimum": 1},

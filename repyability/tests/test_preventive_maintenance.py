@@ -415,6 +415,48 @@ def test_block_replacement_has_exact_long_run_values():
     assert set(rbd.birnbaum_importance()) >= {"c"}
 
 
+@pytest.mark.parametrize(
+    "beside",
+    [
+        {"policy": "block", "interval": 150.0},
+        {"policy": "condition", "interval": 150.0, "threshold": 0.05},
+    ],
+    ids=["block", "condition"],
+)
+@pytest.mark.parametrize("outage", ["replacement", "test", "shut"])
+def test_the_long_run_beside_a_part_replaced_in_no_time(outage, beside):
+    # In parallel, "b" is replaced every 150 in no time, and "a" is off line
+    # every 100: the system goes down with "a" when "b" is down, how likely
+    # that is following how long ago "b" was replaced: 0, 100 and 50 before
+    # "a"'s outages, in turn. The long run's outages and downtime are those
+    # of a late period of the two (300), as the expected events count it.
+    a = {"reliability": E([1e-4]), "repairability": E([0.1])}
+    b = {"reliability": W([300.0, 3.0]), "repairability": E([0.05])}
+    shutdowns = None
+    if outage == "replacement":
+        a["preventive"] = {
+            "policy": "block",
+            "interval": 100.0,
+            "duration": X(5.0),
+        }
+    elif outage == "test":
+        a["inspection"] = {"interval": 100.0, "duration": X(5.0)}
+    else:
+        shutdowns = {
+            "line": {"period": 100.0, "duration": 5.0, "scope": ["a"]}
+        }
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": a, "b": {**b, "preventive": beside}},
+        shutdowns=shutdowns,
+    )
+    counts = rbd.expected_events([9000.0, 9300.0])
+    outages = np.diff(counts.system_failures + counts.system_planned_outages)
+    down = np.diff(counts.system_downtime)
+    assert rbd.mean_down_time() == pytest.approx(down[0] / outages[0])
+    assert rbd.mean_up_time() == pytest.approx((300 - down[0]) / outages[0])
+
+
 # -- no maintenance ---------------------------------------------------------
 
 

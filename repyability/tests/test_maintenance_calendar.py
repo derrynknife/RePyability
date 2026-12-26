@@ -23,6 +23,7 @@ from repyability.tests._priced import (
     calendar_policy_cost,
     optimal_calendar_policy,
 )
+from repyability.tests._swept import swept
 
 
 def solve(part, calendar, **options):
@@ -228,13 +229,16 @@ def test_an_offset_off_the_grid_keeps_the_period():
     # The step is a whole fraction of the period, the same either way
     # (about the mean life, 323.5 days, over 1,000), so the shut at
     # 0.1234 + k 180 is laid at k 180, within half a step, and the two
-    # policies are one and the same: the cost rate exactly, each shut's
-    # threshold and long-run chance of a replacement.
+    # policies are one and the same: each shut's threshold, and what it
+    # costs and does in the long run, wherever its cycle starts.
     assert moved.step == aligned.step
     assert 180.0 / moved.step == round(180.0 / moved.step)
     assert 0.1234 < moved.step / 2
-    assert moved.cost_rate == aligned.cost_rate
-    assert moved.schedule() == aligned.schedule()
+    assert moved.cost_rate == pytest.approx(aligned.cost_rate, rel=1e-9)
+    for one, other in zip(moved.schedule(), aligned.schedule(), strict=True):
+        assert one[:2] == other[:2]
+        # (To the part of a step that the shut is moved by.)
+        assert one[2:] == pytest.approx(other[2:], rel=1e-4)
     shuts = moved.schedule(until=400.0)
     assert [t for t, _, _, _ in shuts] == [0.0, 180.0, 360.0]
     assert len({chance for _, _, _, chance in shuts}) == 1
@@ -259,10 +263,16 @@ def test_an_offset_of_whole_steps_shifts_the_policy():
     assert [t - offset for t, _, _, _ in moved] == pytest.approx(
         [t for t, _, _, _ in kept], abs=1e-9
     )
-    assert [(k, a) for _, k, a, _ in moved] == [(k, a) for _, k, a, _ in kept]
+    assert [k for _, k, _, _ in moved] == [k for _, k, _, _ in kept]
+    assert [a for _, _, a, _ in moved] == pytest.approx(
+        [a for _, _, a, _ in kept], rel=1e-7
+    )
     times = np.arange(0.0, 360.0, 7.0)
-    assert np.array_equal(
-        shifted._threshold(times + offset), aligned._threshold(times)
+    np.testing.assert_allclose(  # to the next step of the grid
+        shifted._threshold(times + offset),
+        aligned._threshold(times),
+        rtol=0.0,
+        atol=1.001 * aligned.step,
     )
 
 
@@ -356,19 +366,15 @@ def test_it_collapses_to_age_replacement():
     assert policy.cost_rate == pytest.approx(classical.cost_rate, rel=1e-5)
 
 
-# Test 2: relative value iteration agrees with differencing a long finite
-# horizon over whole cycles.
+# Test 2: the cycle's cost rate is a long finite horizon's, differenced over
+# whole cycles.
 
 
-def test_the_cycle_rate_is_the_long_horizons():
-    ages = _replacement._Ages(BEARING, 1.0, None)
-    grid = _Grid(PLANT, 4.0, 1.0)
-    costs, _ = grid.prices(0, grid.cycle)
-    cycle = _replacement._relative_values(costs, ages, 20.0)
-    record, _, _, _ = _replacement._window(grid, 0, 40 * 364, ages, 20.0)
-    differenced = _replacement._differenced(record, 364, 11 * 364, 1.0)
-    assert differenced == pytest.approx(cycle.rate, rel=1e-6)
-    assert cycle.low <= cycle.rate <= cycle.high
+def test_the_cycle_rate_is_the_long_horizons(plant):
+    prices = PLANT.planned_cost(np.arange(0.0, 364.0))
+    new = swept(LIFE.sf, np.tile(prices, 30), 1.0, 20.0, oldest=3400.0)
+    differenced = (new[364] - new[11 * 364]) / (10 * 364)
+    assert plant.cost_rate == pytest.approx(differenced, rel=1e-6)
 
 
 # Test 3: the policy simulated plainly costs g a unit of time.
@@ -432,7 +438,9 @@ def test_the_costs_by_kind_sum_to_the_rate(plant):
         assert plant.cost_rates[kind] == pytest.approx(rate * price)
     # At these prices the annual shut does all the planned work.
     year = {k: v * 364 for k, v in plant.replacement_rates.items()}
-    assert year["annual"] == pytest.approx(0.9619, abs=1e-4)
+    # (A chain over when in the year each part is put in, replaced at the
+    # annual shut from 88 days on, gives 0.9618.)
+    assert year["annual"] == pytest.approx(0.9617, abs=1e-4)
     assert year["failure"] == pytest.approx(0.0783, abs=1e-4)
     assert year["weekly"] == year["quarterly"] == year["anytime"] == 0.0
 
@@ -552,12 +560,12 @@ def test_the_policy_does_not_depend_on_the_horizon():
     third = slice(2 * 364, 3 * 364)
 
     def year_three(years):
-        _, first, _, _ = _replacement._window(grid, 0, years * 364, ages, 20.0)
+        first, _, _ = _replacement._window(grid, 0, years * 364, ages, 20.0)
         return first[third]
 
     long = year_three(20)
-    assert np.array_equal(year_three(10), long)
-    assert np.array_equal(year_three(40), long)
+    np.testing.assert_allclose(year_three(10), long, rtol=1e-9)
+    np.testing.assert_allclose(year_three(40), long, rtol=1e-9)
     # Five years: the end reaches back into year three, by a few days.
     short = year_three(5)
     finite = (short >= 0) & (long >= 0)
@@ -587,7 +595,7 @@ def test_it_beats_the_simple_policies(plant):
     assert optimal < every_annual < any_day < run_to_failure
     # The optimal policy itself, as a rule, costs its rate.
     rule = {"annual": plant._threshold(0.0)}
-    assert ten_years(rule) >= optimal
+    assert ten_years(rule) == pytest.approx(optimal, rel=1e-6)
 
 
 def test_running_to_failure_costs_the_failures():
@@ -634,7 +642,9 @@ def test_a_repeated_plan_is_the_periodic_calendar():
     assert dated.settings["repeat"] == 1092.0
     # Repeated forward only: nothing at 0, before the plan.
     assert dated._threshold(0.0) == math.inf
-    assert dated._threshold(364.0) == periodic._threshold(364.0)
+    assert dated._threshold(364.0) == pytest.approx(
+        periodic._threshold(364.0), rel=1e-7
+    )
 
 
 def test_a_plan_says_until_when_its_tail_does_not_matter():
@@ -644,8 +654,11 @@ def test_a_plan_says_until_when_its_tail_does_not_matter():
     until = repeat.determined_until
     assert 0.0 < until <= PLAN.plan_end
     before = np.arange(0.0, until)
-    assert np.array_equal(
-        repeat._threshold(before), anytime._threshold(before)
+    np.testing.assert_allclose(
+        repeat._threshold(before),
+        anytime._threshold(before),
+        rtol=0.0,
+        atol=1.0,  # a step of the grid
     )
     assert repeat._threshold(until) != anytime._threshold(until)
     assert repeat.cost_rate == anytime.cost_rate

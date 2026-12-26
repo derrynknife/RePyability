@@ -279,6 +279,47 @@ def test_npv_is_searched_from_the_long_runs_plan():
     assert plan.value_rate == 0.01
 
 
+def costs_to_the_horizon(life, age, cp, cu, horizon, step):
+    """The expected cost of a unit replaced at ``age`` (``cp``) or at its
+    failure before it (``cu``), from new to ``horizon``, by the renewal
+    argument on a grid: what a unit's cycle costs, and what the rest of the
+    horizon then does. What falls on the horizon is left out, so the cost to
+    a time jumps there: it is kept just before and just after each."""
+    n, m = round(horizon / step), round(age / step)
+    failed = np.diff(life.ff(step * np.arange(m + 1)))
+    reach = float(life.sf(step * m))
+    before, after = np.zeros(n + 1), np.zeros(n + 1)
+    for i in range(1, n + 1):
+        j = np.arange(1, min(i, m) + 1)
+        share = failed[: len(j)]
+        known = 0.5 * (after[i - j] + before[i - j + 1])  # (its own: 0 yet)
+        both = share @ (cu + known)
+        first = 1.0 - 0.5 * share[0]
+        kept = reach * (cp + before[i - m]) if i > m else 0.0
+        before[i] = (both + kept) / first
+        kept = reach * (cp + after[i - m]) if i >= m else 0.0
+        after[i] = both + 0.5 * share[0] * before[i] + kept
+    return before[n]
+
+
+def test_npv_is_searched_on_both_sides_of_a_replacement_at_the_horizon():
+    # The long run's best age, 296 h, fits the horizon three times over; two
+    # replacements fewer (at 445 h the second falls on the horizon) cost
+    # less. The search stopped at 298 h, 15% dearer.
+    life = surv.Weibull.from_params([1000.0, 5.5])
+    system = one_unit(life, cp=27.0, cu=1000.0)
+    plan = system.optimal_replacement_intervals(objective="npv", horizon=890.0)
+    costs = {
+        age: costs_to_the_horizon(life, age, 27.0, 1000.0, 890.0, 5.0)
+        for age in np.arange(100.0, 1000.0, 5.0)
+    }
+    best = min(costs, key=costs.get)
+    assert 440.0 <= best <= 450.0
+    assert plan.intervals["unit"] == pytest.approx(best, abs=5.0)
+    assert -plan.objective_value <= costs[best] * 1.001
+    assert -plan.objective_value == pytest.approx(costs[best], rel=1e-3)
+
+
 def test_like_units_can_be_worth_replacing_at_different_ages_from_new():
     # From new, a pair replaced at one age are down together; the long
     # run does not see it, the net present value does.

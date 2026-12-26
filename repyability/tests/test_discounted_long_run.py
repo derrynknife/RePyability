@@ -19,7 +19,6 @@ from repyability import (
     NonRepairable,
     StandbyModel,
 )
-from repyability.maintenance._replacement import _Ages, _Grid, _sweep
 from repyability.schedule import DutyPlan, Recurrence, Shifts
 from repyability.tests._priced import (
     Calendar,
@@ -29,6 +28,7 @@ from repyability.tests._priced import (
     calendar_policy_cost,
     optimal_calendar_policy,
 )
+from repyability.tests._swept import swept
 
 HOURS_A_YEAR = 8760.0
 
@@ -276,7 +276,9 @@ def test_a_standby_arrangement_is_discounted_too():
 
 @pytest.mark.parametrize("rate", [-0.1, math.inf, "0.1", True])
 def test_a_discount_rate_out_of_range_is_refused(rate):
-    with pytest.raises(ValueError, match="discount_rate must be a number"):
+    with pytest.raises(
+        ValueError, match="discount_rate must be a finite number"
+    ):
         bearing().optimal_replacement_policy(discount_rate=rate)
 
 
@@ -321,22 +323,17 @@ def test_the_calendar_s_present_value_is_a_long_horizon_s():
     # A plain backward sweep over many cycles from nothing, discounted a
     # step at a time, comes to the long run's present value.
     policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=A_DAY_30)
-    ages = _Ages(BEARING, policy.step, None)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        grid = _Grid(SHUTS, None, policy.step)
-    costs, _ = grid.prices(0, grid.cycle)
-    cycles = int(math.ceil(40.0 / (A_DAY_30 * 364.0)))
-    values, _, _ = _sweep(
-        np.zeros(ages.size + 1),
-        np.tile(costs, cycles),
-        ages.p,
+    cycles = int(math.ceil(25.0 / (A_DAY_30 * 364.0)))
+    prices = SHUTS.planned_cost(np.arange(0.0, 364.0))
+    found = swept(
+        BEARING.reliability.sf,
+        np.tile(prices, cycles),
+        1.0,
         20.0,
-        math.exp(-A_DAY_30 * policy.step),
+        A_DAY_30,
+        oldest=3400.0,
     )
-    assert policy.npv == pytest.approx(values[0], rel=1e-9)
-    low, high = policy.settings["npv_bounds"]
-    assert low <= policy.npv <= high
+    assert policy.npv == pytest.approx(found[0], rel=2e-6)
 
 
 def test_the_grid_and_the_quadrature_agree_discounted():
@@ -366,7 +363,9 @@ def test_a_calendar_s_rate_going_to_zero_comes_to_the_long_run_average():
     plain = optimal_calendar_policy(BEARING, SHUTS)
     policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=1e-9)
     assert policy.eac == pytest.approx(plain.cost_rate, rel=1e-6)
-    assert policy.schedule() == plain.schedule()
+    for one, other in zip(policy.schedule(), plain.schedule(), strict=True):
+        assert one[:2] == other[:2]
+        assert one[2:] == pytest.approx(other[2:], rel=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -466,7 +465,10 @@ def test_a_site_s_rate_going_to_zero_comes_to_the_long_run_average():
     plain = site_policy(site)
     policy = site_policy(site, discount=1e-9)
     assert policy.cost == pytest.approx(plain.cost, rel=1e-6)
-    assert policy.rule.thresholds == plain.rule.thresholds
+    assert policy.rule.thresholds.keys() == plain.rule.thresholds.keys()
+    for name, ages in policy.rule.thresholds.items():
+        # (Each is looked for until it moves by 1e-5 of the mean life.)
+        assert ages == pytest.approx(plain.rule.thresholds[name], abs=0.01)
 
 
 def test_any_day_alone_is_discounted_age_replacement():

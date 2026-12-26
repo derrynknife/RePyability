@@ -6,6 +6,7 @@ UC-74)."""
 import itertools
 import json
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -354,6 +355,33 @@ def test_the_demand_is_the_diagram_s_long_run_rate():
     assert point.backorders == pytest.approx(mean, rel=1e-5)
     cycle = W([2000.0, 2.5]).mean() + math.exp(2.0 + 0.125)
     assert point.backorders == pytest.approx(5 * lead / cycle, rel=1e-9)
+
+
+def test_a_part_swapped_on_the_same_dates_in_every_system_warns():
+    # Four pumps swapped every 1,000 hours, which hardly fail, a spare taking
+    # 500: each date takes all four, so with two held two are owed for half
+    # of the time, 1.0 on average. Asked for one at a time, 2 are on order on
+    # average, and Poisson(2) owes 2 - 2 + 2 exp(-2) + 2 exp(-2) = 0.54.
+    swaps = {"policy": "block", "interval": 1000.0}
+    pump = {"reliability": E([1e-9]), "repairability": "instant"}
+    rbd = RepairableRBD(
+        [("s", "pump"), ("pump", "t")], {"pump": {**pump, "preventive": swaps}}
+    )
+    part = {"price": 1.0, "base_repair_time": 500.0}
+    with pytest.warns(UserWarning, match="'pump' is replaced or tested on"):
+        front = rbd.spares_front({"site": 4}, {"pump": part}, budget=2.0)
+    assert front[-1].backorders == pytest.approx(4 * math.exp(-2), rel=1e-5)
+    stock = rbd.spares_stock(500.0, stockout_probability=0.4, fleet=4)["pump"]
+    np.testing.assert_allclose(
+        stock.on_order[:5], [0.5, 0, 0, 0, 0.5], atol=1e-5
+    )
+    # One system's pump asks for one at a time; and so may a rate that is
+    # given.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rbd.spares_front({"site": 1}, {"pump": part}, budget=2.0)
+        part["demand_rate"] = 0.001
+        rbd.spares_front({"site": 4}, {"pump": part}, budget=2.0)
 
 
 def test_a_demand_rate_given_replaces_the_diagram_s():
@@ -781,6 +809,85 @@ def _held(rbd, name, part, depot_stock, base_stock):
     curve.counts = [_echelons._Held(0.0, depot_stock, tuple(base_stock))]
     curve.at = 0
     return curve
+
+
+REMOTE = {
+    "pump": {
+        **PARTS["pump"],
+        "base_repair_fraction": {"north": 0.3, "south": 0.1},
+        "base_repair_time": {"north": 48.0, "south": 96.0},
+        "ship_time": {"north": 72.0, "south": 240.0},
+    },
+    "valve": {**PARTS["valve"], "ship_time": {"north": 72.0, "south": 240.0}},
+    "controller": {
+        **PARTS["controller"],
+        "ship_time": {"north": 120.0, "south": 360.0},
+    },
+}
+
+
+@pytest.mark.parametrize("method", _echelons.METHODS)
+def test_a_stock_held_is_valued_as_the_one_found(method):
+    found = fleet().spares_allocation(
+        BASES, PARTS, target_availability=0.95, method=method
+    )
+    held = fleet().spares_allocation(
+        BASES,
+        PARTS,
+        depot_stock=found.depot_stock,
+        base_stock=found.base_stock,
+        method=method,
+    )
+    assert held.objective == "given" and found.objective == "backorders"
+    assert {**held, "objective": ""} == {**found, "objective": ""}
+    # A part or a base left out holds none.
+    less = fleet().spares_allocation(
+        BASES, PARTS, base_stock={"south": {"valve": 1}}, method=method
+    )
+    assert less.spend == PARTS["valve"]["price"]
+    assert less.depot_stock == dict.fromkeys(PARTS, 0)
+    assert less.base_stock["north"] == dict.fromkeys(PARTS, 0)
+    assert less.base_stock["south"]["valve"] == 1
+
+
+def test_a_stock_found_for_bases_alike_valued_for_a_remote_one():
+    # Worked out by hand for UC-76.
+    found = fleet().spares_allocation(BASES, PARTS, target_availability=0.95)
+    held = fleet().spares_allocation(
+        BASES,
+        REMOTE,
+        depot_stock=found.depot_stock,
+        base_stock=found.base_stock,
+    )
+    assert held.spend == found.spend == 246_000.0
+    assert held.availability == pytest.approx(0.91961, abs=5e-6)
+    assert held.base_availability["south"] == pytest.approx(0.86331, abs=5e-6)
+
+
+@pytest.mark.parametrize(
+    "given, message",
+    [
+        ({"depot_stock": {"pmp": 1}}, r"\['pmp'\], not among the parts"),
+        ({"depot_stock": {"pump": -1}}, "whole number, at least 0"),
+        ({"depot_stock": {"pump": 1.5}}, "whole number, at least 0"),
+        ({"depot_stock": 3}, "must be a dict of each part's spares"),
+        ({"base_stock": {"west": {"pump": 1}}}, "for the bases"),
+        ({"base_stock": {"north": 3}}, "at 'north' must be a dict"),
+        ({"base_stock": [3]}, "{base: {part: spares}}"),
+        ({"depot_stock": {}, "budget": 5.0}, "not both"),
+        ({"base_stock": {}, "target_availability": 0.9}, "not both"),
+        ({"depot_stock": {}, "method": "guess"}, "method must be"),
+    ],
+)
+def test_a_stock_held_is_checked(given, message):
+    with pytest.raises(ValueError, match=message):
+        fleet().spares_allocation(BASES, PARTS, **given)
+
+
+def test_a_depot_with_nothing_to_repair_holds_nothing():
+    part = {"price": 1.0, "demand_rate": 0.01, "base_repair_time": 5.0}
+    with pytest.raises(ValueError, match="the depot sends them none"):
+        fleet().spares_allocation(BASES, {"p": part}, depot_stock={"p": 1})
 
 
 def test_several_of_a_part_in_a_system():

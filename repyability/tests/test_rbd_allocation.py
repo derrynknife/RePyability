@@ -4,10 +4,13 @@ Tests allocation cases for the RBD class.
 Uses pytest fixtures located in conftest.py in the tests/ directory.
 """
 
+import itertools
+import math
+
 import numpy as np
 import pytest
 from numpy.random import rand
-from scipy.optimize import minimize
+from scipy.optimize import brentq, minimize
 
 from repyability.rbd.rbd import RBD
 
@@ -295,6 +298,218 @@ def test_minimum_effort_edge_cases():
         rbd.minimum_effort_allocation(0.9, {"a": 0.9, "b": 0.9})
 
 
+# MIL-HDBK-338-1A, "Electronic reliability design handbook", volume I, 12
+# October 1988, section 6.3.3 "AGREE apportionment technique", pp. 6-14 to
+# 6-16 (figure 6.3.3-1): each subsystem's modules, importance factor, mean
+# life in hours and reliability, for 0.9 over 4 hours.
+HANDBOOK = {
+    1: (20, 0.7, 398, 0.990),
+    2: (30, 0.5, 189, 0.979),
+    3: (200, 0.8, 45, 0.915),
+    4: (50, 0.2, 45, 0.915),
+}
+
+
+def test_agree_on_the_handbook_s_example():
+    need = _chain(list(HANDBOOK)).agree_allocation(
+        0.9,
+        {i: row[0] for i, row in HANDBOOK.items()},
+        4.0,
+        importance={i: row[1] for i, row in HANDBOOK.items()},
+    )
+    for i, (n, importance, life, reliability) in HANDBOOK.items():
+        # MIL-HDBK-338B (1998), section 7.7.3.2, p. 7-167.
+        expected = 1 - (1 - 0.9 ** (n / 300)) / importance
+        assert need.reliability[i] == pytest.approx(expected, rel=1e-14)
+        assert need.failure_rate[i] == pytest.approx(
+            -math.log(expected) / 4.0, rel=1e-12
+        )
+        assert need.mttf[i] == pytest.approx(
+            4.0 / -math.log(expected), rel=1e-12
+        )
+        # 338-1A's equation 6.5, to first order, asks for a little more.
+        first_order = 300 * importance * 4 / (n * -math.log(0.9))
+        assert 1.0 < first_order / need.mttf[i] < 1.04
+        if i < 4:
+            assert round(need.mttf[i]) == life
+            assert round(need.reliability[i], 3) == reliability
+        else:
+            # Where a share is not small against its importance the two part:
+            # 43.9 hours is enough.
+            assert math.floor(first_order) == life
+            assert round(math.exp(-4 / life), 3) == reliability
+            assert round(need.mttf[i], 1) == 43.9
+
+
+# S. Morris, "Reliability allocation", Reliability Analytics Blog, 9 October
+# 2011, "AGREE example", questions 1 to 3: 0.9 over 4 hours from four
+# subsystems, all of 20 components, then the third of 40, then the third of
+# importance 0.1; each one's failure rate, MTBF and reliability, and the
+# reliabilities' product.
+MORRIS = [
+    ({}, {}, (0.00659, 152, 0.974), (0.00659, 152, 0.974), 0.900),
+    ({3: 40}, {}, (0.00527, 190, 0.979), (0.01054, 95, 0.959), 0.900),
+    ({}, {3: 0.1}, (0.00659, 152, 0.974), (0.07526, 13, 0.740), 0.684),
+]
+
+
+@pytest.mark.parametrize("more, importance, others, third, product", MORRIS)
+def test_agree_on_a_published_spreadsheet(
+    more, importance, others, third, product
+):
+    need = _chain([1, 2, 3, 4]).agree_allocation(
+        0.9, {**dict.fromkeys([1, 2, 3, 4], 20), **more}, 4.0, importance
+    )
+    for i in (1, 2, 3, 4):
+        rate, life, reliability = third if i == 3 else others
+        assert round(need.failure_rate[i], 5) == rate
+        assert round(need.mttf[i]) == life
+        assert round(need.reliability[i], 3) == reliability
+    assert round(math.prod(need.reliability.values()), 3) == product
+
+
+def test_agree_s_shares_meet_the_target():
+    rng = np.random.default_rng(3)
+    names = "abcdef"
+    rbd = _chain(names)
+    for target in (0.5, 0.9, 0.999, 1 - 1e-9):
+        modules = dict(zip(names, rng.integers(1, 50, 6).tolist()))
+        importance = dict(zip("bdf", rng.uniform(0.5, 1.0, 3)))
+        times = dict(zip("ab", rng.uniform(1.0, 10.0, 2)))
+        need = rbd.agree_allocation(target, modules, 10.0, importance, times)
+        lost = math.fsum(
+            math.log1p(
+                importance.get(n, 1.0)
+                * math.expm1(-need.failure_rate[n] * times.get(n, 10.0))
+            )
+            for n in names
+        )
+        assert lost == pytest.approx(math.log(target), rel=1e-12)
+        for n in names:
+            assert need.mttf[n] * need.failure_rate[n] == pytest.approx(1.0)
+            assert need.reliability[n] == pytest.approx(
+                math.exp(-times.get(n, 10.0) / need.mttf[n]), rel=1e-14
+            )
+        # Only the ratios of the modules matter, and the unit of time not
+        # at all.
+        again = rbd.agree_allocation(
+            target,
+            {n: 0.01 * m for n, m in modules.items()},
+            600.0,
+            importance,
+            {n: 60.0 * time for n, time in times.items()},
+        )
+        assert again.reliability == pytest.approx(need.reliability, rel=1e-14)
+        assert again.mttf == pytest.approx(
+            {n: 60.0 * life for n, life in need.mttf.items()}, rel=1e-6
+        )
+    # Every subsystem essential, the diagram reaches the target itself, and
+    # with modules alike it is equal apportionment.
+    alike = rbd.agree_allocation(0.9, dict.fromkeys(names, 7), 10.0)
+    assert rbd.system_probability(alike.reliability).item() == pytest.approx(
+        0.9, rel=1e-14
+    )
+    assert alike.reliability == pytest.approx(
+        rbd.equal_allocation(0.9), rel=1e-12
+    )
+
+
+def test_agree_asks_nothing_of_a_subsystem_the_system_can_lose():
+    rbd = _chain("abc")
+    modules = {"a": 1, "b": 1, "c": 2}
+    # b's share, 1 - 0.9 ** 0.25 = 0.026, is more than its failure costs.
+    need = rbd.agree_allocation(0.9, modules, 5.0, importance={"b": 0.02})
+    assert (need.reliability["b"], need.mttf["b"]) == (0.0, 0.0)
+    assert need.failure_rate["b"] == math.inf
+    assert need.reliability["a"] == pytest.approx(0.9**0.25, rel=1e-14)
+    just = rbd.agree_allocation(0.9, modules, 5.0, importance={"b": 0.0261})
+    assert 0.0 < just.reliability["b"] < 0.01
+    # A target of 1 asks for all there is, but of what does not matter; one
+    # of 0 for nothing.
+    need = rbd.agree_allocation(1.0, modules, 5.0, importance={"b": 0.0})
+    assert need.reliability == {"a": 1.0, "b": 0.0, "c": 1.0}
+    assert need.mttf == {"a": math.inf, "b": 0.0, "c": math.inf}
+    assert need.failure_rate == {"a": 0.0, "b": math.inf, "c": 0.0}
+    assert str(need.failure_rate["a"]) == "0.0"  # and not -0.0
+    need = rbd.agree_allocation(0.0, modules, 5.0, importance={"b": 0.5})
+    assert set(need.reliability.values()) == {0.0}
+
+
+def test_agree_refuses_what_it_does_not_take():
+    rbd = _chain("abc")
+    modules = {"a": 1, "b": 1, "c": 2}
+    for changed, match in (
+        ({"target": 1.1}, "above 1"),
+        ({"target": float("nan")}, "target must be a number"),
+        ({"modules": 4}, "modules must be a dict"),
+        ({"modules": {"a": 1, "b": 1}}, r"missing \['c'\]"),
+        ({"modules": {**modules, "d": 1}}, "'d'"),
+        ({"modules": {**modules, "c": 0}}, r"modules\['c'\] must be a pos"),
+        ({"modules": {**modules, "c": "2"}}, r"modules\['c'\] must be a pos"),
+        ({"mission_time": 0.0}, "mission_time must be a positive"),
+        ({"importance": {"a": 1.5}}, r"importance\['a'\] must be a number"),
+        ({"importance": {"d": 0.5}}, "'d'"),
+        ({"operating_times": {"a": 6.0}}, "longer than the mission"),
+        ({"operating_times": {"a": 0.0}}, r"operating_times\['a'\] must be"),
+    ):
+        given = {"target": 0.9, "modules": modules, "mission_time": 5.0}
+        with pytest.raises((ValueError, TypeError), match=match):
+            rbd.agree_allocation(**{**given, **changed})
+    pumps = dict.fromkeys(("p1", "p2", "v"), 5)
+    with pytest.raises(ValueError, match="series system.*simple_allocation"):
+        _pumps_and_valve().agree_allocation(0.9, pumps, 5.0)
+    with pytest.raises(ValueError, match="series system"):
+        _pumps_and_valve().feasibility_allocation(
+            0.9, dict.fromkeys(pumps, (5, 5, 5, 5)), 5.0
+        )
+    for rating in (
+        (5, 5, 5),
+        (5, 5, 5, 11),
+        (5, 5, 5, 0.5),
+        5,
+        (5, 5, "5", 5),
+    ):
+        with pytest.raises(ValueError, match=r"ratings\['b'\] must be four"):
+            rbd.feasibility_allocation(
+                0.9, {"a": (1, 1, 1, 1), "b": rating, "c": (1, 1, 1, 1)}, 5.0
+            )
+    with pytest.raises(ValueError, match="ratings needs an entry"):
+        rbd.feasibility_allocation(0.9, {"a": (1, 1, 1, 1)}, 5.0)
+
+
+def test_feasibility_of_objectives_on_the_handbook_s_example():
+    # MIL-HDBK-338B, "Electronic reliability design handbook", 1 October
+    # 1998, section 6.3.4, example 7 (table 6.3-1, p. 6-16): 0.9 over 120
+    # hours. The ratings, their product, the complexity and the allocated
+    # failure rate per million hours.
+    table = {
+        "propulsion": ((5, 6, 5, 5), 750, 0.097, 85),
+        "ordnance": ((7, 6, 10, 2), 840, 0.109, 96),
+        "guidance": ((10, 10, 5, 5), 2500, 0.324, 284),
+        "flight control": ((8, 8, 5, 7), 2240, 0.290, 255),
+        "structure": ((4, 2, 10, 8), 640, 0.083, 73),
+        "auxiliary power": ((6, 5, 5, 5), 750, 0.097, 85),
+    }
+    rbd = _chain(list(table))
+    need = rbd.feasibility_allocation(
+        0.9, {name: row[0] for name, row in table.items()}, 120.0
+    )
+    whole = -math.log(0.9) / 120.0
+    assert round(1e6 * whole, 1) == 878.0
+    for name, (_, product, complexity, rate) in table.items():
+        assert need.failure_rate[name] == pytest.approx(
+            product / 7720 * whole, rel=1e-14
+        )
+        assert round(need.failure_rate[name] / whole, 3) == complexity
+        assert round(1e6 * need.failure_rate[name]) == rate
+        assert need.mttf[name] == pytest.approx(
+            1.0 / need.failure_rate[name], rel=1e-14
+        )
+    assert rbd.system_probability(need.reliability).item() == pytest.approx(
+        0.9, rel=1e-14
+    )
+
+
 def _mettas_cost(r, r_min, r_max, f):
     return np.exp((1 - f) * (r - r_min) / (r_max - r))
 
@@ -445,3 +660,220 @@ def test_cost_based_allocation_on_large_systems(shape):
     new = rbd.cost_based_allocation(target, {i: start for i in range(n)})
     assert rbd.system_probability(new).item() == pytest.approx(target)
     assert max(new.values()) == pytest.approx(min(new.values()))
+
+
+@pytest.mark.parametrize("fail", [1e-2, 1e-4, 1e-6, 1e-8, 1e-10, 1e-12])
+def test_cost_based_allocation_to_a_target_near_one(fail, recwarn):
+    # a and b in series, from 0.9 and 0.97, a hard to improve (0.3) and b
+    # easy (0.8). At the least cost, exp((1 - f) (start / q - 1)) each for a
+    # chance q of failing, the last step of each buys as much of the
+    # system's log-reliability for its money as the other's.
+    target = 1.0 - fail
+
+    def log_marginal_cost(q, start, ease):
+        hard = 1.0 - ease
+        return (
+            hard * (start / q - 1.0)
+            + np.log(hard * start / q)
+            - np.log(q / (1.0 - q))
+        )
+
+    def other(a):
+        # b's q, for (1 - a) (1 - b) = target.
+        return ((1.0 - target) - a) / (1.0 - a)
+
+    a = brentq(
+        lambda a: (
+            log_marginal_cost(a, 0.1, 0.3)
+            - log_marginal_cost(other(a), 0.03, 0.8)
+        ),
+        fail * 0.01,
+        fail * 0.99,
+        xtol=1e-300,
+        rtol=1e-14,
+    )
+    new = _chain("ab").cost_based_allocation(
+        target, {"a": 0.9, "b": 0.97}, feasibility={"a": 0.3, "b": 0.8}
+    )
+    # To what a number next to 1 can tell.
+    close = {"rel": 1e-4, "abs": 2.0**-52}
+    assert 1.0 - new["a"] == pytest.approx(a, **close)
+    assert 1.0 - new["b"] == pytest.approx(other(a), **close)
+    assert not recwarn
+
+
+@pytest.mark.parametrize("fail", [1e-1, 1e-2, 1e-4, 1e-8])
+def test_every_part_improved_pays_one_price(fail, recwarn):
+    """Two pumps beside each other before a valve, each at a cost of its
+    own. What one pays for the last it adds to the system's reliability,
+    worked out here by hand, was up to 1 in 1,000 off the others'."""
+    began = {"p1": 0.2, "p2": 0.3, "v": 0.15}
+    hard = {"p1": 0.5, "p2": 0.8, "v": 0.3}
+    new = _pumps_and_valve().cost_based_allocation(
+        1.0 - fail,
+        {name: 1.0 - q for name, q in began.items()},
+        feasibility={name: 1.0 - share for name, share in hard.items()},
+    )
+    q = {name: 1.0 - p for name, p in new.items()}
+    both = q["p1"] * q["p2"]
+    assert q["v"] + (1.0 - q["v"]) * both == pytest.approx(fail, rel=1e-7)
+    matters = {
+        "p1": (1.0 - q["v"]) * q["p2"],
+        "p2": (1.0 - q["v"]) * q["p1"],
+        "v": 1.0 - both,
+    }
+    prices = [
+        hard[name] * (began[name] / q[name] - 1.0)
+        + math.log(hard[name] * began[name] / q[name] ** 2)
+        - math.log(matters[name])
+        for name in began
+    ]
+    # (A number next to 1 tells q to 1e-16.)
+    close = 1e-7 + max(hard[n] * began[n] / q[n] ** 2 for n in q) * 3e-16
+    assert prices == pytest.approx([np.mean(prices)] * 3, abs=close)
+    assert not recwarn
+
+
+def test_a_search_that_ends_well_does_not_warn(recwarn):
+    """Two in five of these were said to have "stopped before converging"."""
+    g = np.random.default_rng(1)
+    for _ in range(40):
+        current = dict(zip("abc", g.uniform(0.7, 0.99, 3)))
+        fails = (1.0 - math.prod(current.values())) * 10 ** g.uniform(-6, 0)
+        rbd = _chain("abc")
+        rbd.cost_based_allocation(
+            1.0 - fails,
+            current,
+            feasibility=dict(zip("abc", g.uniform(0, 0.9, 3))),
+        )
+        assert rbd.res.success
+    assert not recwarn
+
+
+def test_a_part_that_cannot_matter_is_left_as_it_is():
+    """``c`` is on one of two ways on from ``a``: it was improved to 0.998,
+    at no cost beside theirs."""
+    edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    rbd = RBD(edges + [("a", "c"), ("c", "t")])
+    new = rbd.cost_based_allocation(1.0 - 1e-6, dict.fromkeys("abc", 0.9))
+    assert new == pytest.approx({"a": 0.999, "b": 0.999, "c": 0.9}, rel=1e-9)
+    assert new["c"] == 0.9
+
+
+@pytest.mark.parametrize("past", [-1e-3, -1e-9, 0.0, 1e-9, 1e-3])
+def test_a_part_as_it_starts_to_be_worth_its_price(past, recwarn):
+    """Two in series, to where what the better one asks for its first bit is
+    what the other asks for its last, and either side of it."""
+
+    def price(r, began):
+        return 0.5 * (r - began) / (1.0 - r) + math.log(
+            0.5 * (1.0 - began) * r / (1.0 - r) ** 2
+        )
+
+    began = {"a": 0.99, "b": 0.9999}
+    rbd = _chain("ab")
+    at = brentq(
+        lambda r: price(r, began["a"]) - price(began["b"], began["b"]),
+        began["a"],
+        1.0 - 1e-9,
+        xtol=1e-16,
+    )
+    target = at * began["b"] * (1.0 + past * (1.0 - at * began["b"]))
+    new = rbd.cost_based_allocation(target, began)
+    assert new["a"] * new["b"] == pytest.approx(target, rel=1e-12)
+    assert (new["b"] > began["b"]) == (past > 0.0)
+    if past > 0.0:
+        prices = [price(new[name], began[name]) for name in "ab"]
+        assert prices[0] == pytest.approx(prices[1], rel=1e-9)
+    assert rbd.res.success
+    assert not recwarn
+
+
+@pytest.mark.parametrize("fail", [1e-1, 1e-4, 1e-8])
+def test_the_cheapest_wherever_the_solver_stops(fail, monkeypatch, recwarn):
+    """Newton's method goes the rest of the way, from its first step."""
+    from repyability.rbd import _least_cost
+
+    rbd, began = _pumps_and_valve(), {"p1": 0.8, "p2": 0.7, "v": 0.85}
+    whole = rbd.cost_based_allocation(1.0 - fail, began)
+    real = _least_cost.minimize
+
+    def one_step(*args, **options):
+        return real(*args, **{**options, "options": {"maxiter": 1}})
+
+    monkeypatch.setattr(_least_cost, "minimize", one_step)
+    new = rbd.cost_based_allocation(1.0 - fail, began)
+    assert new == pytest.approx(whole, rel=1e-12)
+    assert not recwarn
+
+
+def _lines(number, length):
+    """``number`` lines beside each other, each of ``length`` parts."""
+    parts = [[(i, j) for j in range(length)] for i in range(number)]
+    edges = [
+        edge
+        for line in parts
+        for edge in [("s", line[0]), *zip(line, line[1:]), (line[-1], "t")]
+    ]
+    return RBD(edges), parts
+
+
+def test_one_line_improved_can_cost_less_than_some_for_each():
+    """Two lines of two parts that work one time in ten. One of them does
+    all of it: 4.3103, where both at 0.2265 cost 4.3409."""
+    rbd, _ = _lines(2, 2)
+    new = rbd.cost_based_allocation(0.1, dict.fromkeys(rbd.nodes, 0.1))
+    better = math.sqrt(1.0 - 0.9 / 0.99)
+    assert sorted(new.values()) == pytest.approx([0.1, 0.1, better, better])
+    assert sorted(new.values())[:2] == [0.1, 0.1]  # left as they are
+    cost = 2.0 + 2.0 * _mettas_cost(better, 0.1, 1.0, 0.5)
+    assert math.exp(rbd.res.fun) == pytest.approx(cost, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "number, seed",
+    [(3, 2), (3, 20), (3, 28), (3, 91), (3, 158), (3, 189), (5, 34), (5, 53)],
+)
+def test_the_cheapest_of_the_lines_to_improve(number, seed):
+    """Lines of two parts that seldom work, against a search from every
+    choice of the lines to improve, with the system's reliability written
+    out. One search stops short of the cheapest in each of these: where the
+    costs curve little, or where no small change is cheaper and only where
+    it set out from tells that others may be; of five lines, so does a
+    second."""
+    g = np.random.default_rng(seed)
+    began = g.uniform(0.05, 0.3) * g.uniform(0.9, 1.1, (number, 2))
+    ease = np.full((number, 2), g.uniform(0.1, 0.9))
+
+    def cost(r):
+        costs = _mettas_cost(r.reshape(number, 2), began, 1.0, ease)
+        return np.log(costs.sum())
+
+    def works(r):
+        return 1.0 - np.prod(1.0 - np.prod(r.reshape(number, 2), axis=1))
+
+    target = works(began) + (1.0 - works(began)) * g.uniform(0.05, 0.7)
+    found = []
+    for lines in itertools.product([False, True], repeat=number):
+        better = np.array(lines)[:, None] * (1.0 - began)
+        if not any(lines) or works(began + 0.999 * better) < target:
+            continue
+        some = brentq(lambda s: works(began + s * better) - target, 0, 0.999)
+        least = minimize(
+            cost,
+            (began + some * better).ravel(),
+            method="SLSQP",
+            bounds=[(low, 1.0 - 1e-6) for low in began.ravel()],
+            constraints=[{"type": "ineq", "fun": lambda r: works(r) - target}],
+            options={"ftol": 1e-12, "maxiter": 500},
+        )
+        if works(least.x) > target - 1e-9:
+            found.append(least.fun)
+    rbd, lines = _lines(number, 2)
+    names = [part for line in lines for part in line]
+    rbd.cost_based_allocation(
+        target,
+        dict(zip(names, began.ravel())),
+        feasibility=dict(zip(names, ease.ravel())),
+    )
+    assert rbd.res.fun <= min(found) + 1e-6

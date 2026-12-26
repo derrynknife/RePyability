@@ -231,7 +231,10 @@ quarter.system.failures_by_cause()["b"].mean()   # -> 0.023   the worn pump's
 
 These are `availability(state=now)`'s simulations, each history its own. A
 component started part way through a life or repair draws it from a stream
-of its own, which the event loop follows, in Python.
+of its own, which the event loop follows, in Python. One that is called on
+at 0 and may not start (`NodeState(start_probability=0.97)`, see [A window
+that begins with a call](repairable.md#a-window-that-begins-with-a-call))
+is up at 0 in the histories where it did, and down at 0 in the others.
 
 ## Many histories at once
 

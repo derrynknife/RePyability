@@ -321,6 +321,91 @@ def test_members_of_their_own_rates_against_a_chain_written_here():
         assert close(alone[node], repair / (repair + life + struck))
 
 
+@pytest.mark.parametrize("crews", [None, 1])
+@pytest.mark.parametrize("beside", [False, True], ids=["pair", "with a plant"])
+def test_a_member_s_own_events_count_its_shocks(crews, beside):
+    # The pair's states: both up, a or b alone in its repair, and both down,
+    # with one crew the first of them in its repair and the other waiting
+    # (a first where a shock fails both). Each member fails at its own rate
+    # and the shocks' while it is up.
+    lam, shock, mu, t = 1 / 500, 1 / 400, 1 / 20, 1000.0
+    moves = [(0, 1, lam), (0, 2, lam), (0, 3, shock), (1, 0, mu), (2, 0, mu)]
+    moves += [(1, 3, lam + shock), (2, 4, lam + shock), (3, 2, mu), (4, 1, mu)]
+    if crews is None:  # (3 and 4 alike: both in their repairs)
+        moves += [(3, 1, mu), (4, 2, mu)]
+    rates = np.zeros((5, 5))
+    for source, target, rate in moves:
+        rates[source, target] = rate
+    np.fill_diagonal(rates, -rates.sum(axis=1))
+    up = {"a": [1, 0, 1, 0, 0], "b": [1, 1, 0, 0, 0]}
+    spec = {
+        "reliability": E([lam]),
+        "repairability": E([mu]),
+        "repair_cost": 2.0,
+    }
+    edges, components = PARALLEL, {"a": spec, "b": spec}
+    if beside:
+        plant = RepairableRBD(
+            [("s", "x"), ("x", "t")],
+            {"x": {"reliability": E([1e-3]), "repairability": E([0.1])}},
+        )
+        edges = [("s", "a"), ("s", "b"), ("a", "p"), ("b", "p"), ("p", "t")]
+        components = {**components, "p": plant}
+    rbd = RepairableRBD(
+        edges,
+        components,
+        repair_crews=crews,
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(shock))],
+    )
+    events = rbd.expected_events(t)
+    total = 0.0
+    for node, works in up.items():
+        with_area = np.zeros((6, 6))
+        with_area[:5, :5], with_area[:5, 5] = rates, works
+        failures = (lam + shock) * expm(with_area * t)[0, 5]
+        assert events.node_failures[node] == pytest.approx(failures, rel=1e-9)
+        assert events.node_corrective[node] == pytest.approx(
+            failures, rel=1e-9
+        )
+        total += 2.0 * failures
+    assert rbd.expected_cost(t).mean == pytest.approx(total, rel=1e-9)
+    # A run's mean is the exact one, and its simulations' own agrees.
+    if not (crews and beside):
+        run = rbd.cost(t, mc_samples=2000, seed=3)
+        assert run.mean == pytest.approx(total, rel=1e-9)
+    plain = rbd.cost(t, mc_samples=2000, seed=3, control_variate=False)
+    error = plain.mean_interval().standard_error
+    assert abs(plain.mean - total) < 4.0 * error < 0.05 * total
+
+
+def test_a_tested_member_s_inspections_are_priced_with_its_shocks():
+    # A repair of 60 h on average, after a test every 50 h: a test that
+    # falls in it is not done. A member alone is up, failed unseen or in its
+    # repair, and settles into the states just after a test that repeat.
+    lam, shock, mu, every = 1e-3, 4e-3, 1 / 60, 50.0
+    spec = {
+        "reliability": E([lam]),
+        "repairability": E([mu]),
+        "inspection": {"interval": every, "cost": 7.0},
+    }
+    rbd = RepairableRBD(
+        PARALLEL,
+        {"a": spec, "b": spec},
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(shock))],
+    )
+    q = lam + shock
+    rates = np.array([[-q, q, 0.0], [0.0, 0.0, 0.0], [mu, 0.0, -mu]])
+    tested = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]])
+    before = expm(rates * every)
+    balance = np.vstack([(before @ tested).T - np.eye(3), np.ones(3)])
+    after = np.linalg.lstsq(balance, np.array([0.0, 0.0, 0.0, 1.0]))[0]
+    done = 1.0 - (after @ before)[2]
+    assert done < 0.9
+    assert rbd.expected_cost_rate() == pytest.approx(
+        2 * 7.0 * done / every, rel=1e-6
+    )
+
+
 def test_members_of_their_own_rates_against_the_simulation():
     rbd = own_rates()
     t = 2000.0
@@ -446,6 +531,35 @@ def test_members_that_wear_out_are_simulated_and_the_exact_methods_refuse():
         assert "availability() or cost()" in report[name].reason
         with pytest.raises(NotImplementedError, match="any lives"):
             call()
+
+
+@pytest.mark.parametrize(
+    "life",
+    [W([300.0, 2.0]), E([1e-3], f0=0.1), E([1e-3], lfp_p=0.7)],
+    ids=["wears out", "dead on arrival", "may never fail"],
+)
+def test_a_group_that_splits_a_rate_names_shocks_for_other_lives(life):
+    """A failure rate is split between the causes of members of exponential
+    lives alone: the exact methods and the simulations refuse the others,
+    naming the group that takes them."""
+    unit = {"reliability": life, "repairability": E([0.1])}
+
+    def grouped(model):
+        group = CCFGroup(["a", "b"], model)
+        return RepairableRBD(
+            PARALLEL, dict(a=unit, b=unit), ccf_groups=[group]
+        )
+
+    split = grouped(BetaFactor(0.1))
+    for call in (
+        split.mean_availability,
+        lambda: split.point_availability(100.0),
+        lambda: split.availability(100.0, mc_samples=5),
+    ):
+        with pytest.raises(NotImplementedError, match="A Shocks model"):
+            call()
+    run = grouped(Shocks(1e-3, 0.5)).availability(100.0, mc_samples=5, seed=0)
+    assert run.n_simulations == 5
 
 
 @pytest.mark.parametrize("crews", [None, 1])

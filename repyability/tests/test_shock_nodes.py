@@ -2,7 +2,8 @@
 against the alpha-factor group by rate for exponential members, closed
 forms for members of other lives at their own ages, and the draws."""
 
-from math import comb
+from itertools import product
+from math import comb, exp
 
 import numpy as np
 import pytest
@@ -12,7 +13,9 @@ from repyability import (
     AlphaFactor,
     BetaFactor,
     CCFGroup,
+    MissionPhase,
     NonRepairableRBD,
+    PhasedMission,
     Shocks,
     shock_nodes,
 )
@@ -352,3 +355,75 @@ def test_a_fault_tree_refuses_a_shocks_group():
             {"a": 0.1, "b": 0.1},
             ccf_groups=[CCFGroup(["a", "b"], Shocks(1e-5))],
         )
+
+
+@pytest.mark.parametrize("p", [0.3, 1.0])
+def test_a_member_drawn_in_two_places_is_struck_in_both(p):
+    """``a`` in series with ``x``, beside ``b`` in series with ``a``
+    again: the system works while ``a`` does and one of ``x`` and ``b``.
+    Against every state of the members' own failures and the shocks'
+    causes counted, whichever of ``a``'s places the diagram names."""
+    own = {"a": 1e-4, "b": 2e-4, "x": 3e-4}
+    rate, t = 5e-4, 1000.0
+    causes = [({n}, r) for n, r in own.items()] + [
+        ({"a"}, rate * p * (1 - p)),
+        ({"b"}, rate * p * (1 - p)),
+        ({"a", "b"}, rate * p * p),
+    ]
+    right = 0.0
+    for struck in product([False, True], repeat=len(causes)):
+        chance, down = 1.0, set()
+        for hit, (who, r) in zip(struck, causes):
+            q = -np.expm1(-r * t)
+            chance *= q if hit else 1.0 - q
+            down |= who if hit else set()
+        if "a" not in down and not {"x", "b"} <= down:
+            right += chance
+    lives = {n: surv.Exponential.from_params([r]) for n, r in own.items()}
+    for first, second in (("a", "again"), ("again", "a")):
+        rbd = NonRepairableRBD(
+            [("s", first), (first, "x"), ("x", "t")]
+            + [("s", "b"), ("b", second), (second, "t")],
+            {**lives, "again": "a"},
+            ccf_groups=[CCFGroup(["a", "b"], Shocks(rate, p=p))],
+        )
+        assert rbd.sf(t) == pytest.approx(right, rel=1e-12)
+
+
+def shocked_line(p=0.5):
+    """Three units in a line that only shocks fail (their own lives next to
+    nothing), at 0.01 an hour, each unit with probability ``p``."""
+    life = surv.Exponential.from_params([1e-12])
+    line = ["s", *"abc", "t"]
+    return NonRepairableRBD(
+        list(zip(line, line[1:])),
+        dict.fromkeys("abc", life),
+        ccf_groups=[CCFGroup(list("abc"), Shocks(0.01, p))],
+    )
+
+
+@pytest.mark.parametrize("unneeded", ["a", "b", "c", "ab", "bc"])
+def test_a_phase_does_not_mind_shocks_to_a_unit_it_does_not_need(unneeded):
+    # Shocks fail one of the units a phase needs at 0.01 (1 - 0.5**n) an
+    # hour, n of them needed: what fails only the others is nothing to it.
+    needed = 3 - len(unneeded)
+    settings = dict.fromkeys(unneeded, "not_needed")
+    first = MissionPhase("first", 10.0)
+    second = MissionPhase("second", 20.0, blocks=settings)
+    mission = PhasedMission.from_diagram(shocked_line(), [first, second])
+    want = 0.01 * (1 - 0.5**3) * 10.0 + 0.01 * (1 - 0.5**needed) * 20.0
+    assert mission.reliability() == pytest.approx(exp(-want), rel=1e-9)
+    # A later phase that needs them all again finds what struck meanwhile.
+    again = MissionPhase("third", 5.0)
+    mission = PhasedMission.from_diagram(
+        shocked_line(), [first, second, again]
+    )
+    want = 0.01 * (1 - 0.5**3) * 35.0
+    assert mission.reliability() == pytest.approx(exp(-want), rel=1e-9)
+
+
+def test_a_phase_cannot_guarantee_a_unit_that_shocks_fail():
+    # The mission's own groups are held to the same.
+    phases = [MissionPhase("only", 10.0, blocks={"a": "guaranteed"})]
+    with pytest.raises(ValueError, match="a member of a common-cause group"):
+        PhasedMission.from_diagram(shocked_line(), phases)

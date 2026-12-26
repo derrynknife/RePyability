@@ -100,6 +100,17 @@ def test_no_effect_is_exact_and_needs_no_plan():
     assert answered(spelt)["result"] == answer["result"]
 
 
+def test_a_restoration_is_worked_out():
+    # UC-112: with no runs asked for, nothing is drawn, and no seed is kept.
+    effect = Restoration(q=0.6)
+    answer = answered(ask(effect))
+    assert answer["route"]["route"] == "numerical"
+    assert "seed" not in answer["request"]["inputs"]
+    assert answer["result"] == direct(effect)
+    assert answer["result"]["method"] == "exact"
+    assert answer["result"]["total"]["value"] == pytest.approx(3260.03, abs=1)
+
+
 def test_a_restoration_is_the_simulated_method_s():
     effect = Restoration(q=0.5)
     answer = answered(ask(effect, seed=3, mc_samples=300))
@@ -109,11 +120,20 @@ def test_a_restoration_is_the_simulated_method_s():
     assert answer["result"]["seed"] == 3
 
 
-def test_a_seed_is_drawn_and_kept_for_a_stated_effect():
-    answer = answered(ask(Restoration(q=0.0), mc_samples=200))
+@pytest.mark.parametrize(
+    "effect, inputs",
+    [
+        (Restoration(q=0.0), {"mc_samples": 200}),
+        # One that is not worked out is simulated unasked.
+        (Restoration(q=0.6, replace_every=2), {}),
+    ],
+)
+def test_a_seed_is_drawn_and_kept_for_a_stated_effect(effect, inputs):
+    answer = answered(ask(effect, age=0.0, **inputs))
     seed = answer["request"]["inputs"]["seed"]
     assert isinstance(seed, int)
     assert answer["result"]["seed"] == seed
+    assert answer["route"]["route"] == "simulated"
 
 
 def test_a_factor_of_one_is_exact_as_no_effect():

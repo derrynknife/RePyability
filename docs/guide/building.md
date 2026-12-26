@@ -47,7 +47,7 @@ A node model is anything that exposes `sf(t)` and `ff(t)`:
 | A surpyval parametric distribution (`Weibull`, `Exponential`, `LogNormal`, …) | An ordinary component with a fitted lifetime. |
 | A surpyval `MixtureModel` | A population of failure modes (infant mortality and wear-out). |
 | A surpyval Bayesian fit (`fit_bayes`, a `BayesianParametric`) | A component whose life is known with uncertainty: the life is the fit's posterior predictive (see [below](#a-bayesian-fit-as-a-life)). |
-| A surpyval `WienerProcess` or `GammaProcess` fit | A component that fails when its degradation reaches a threshold: its life is the time to the threshold (see [Costs](system-maintenance.md#replacing-on-the-measured-level) for replacing it on the measured level). |
+| A surpyval `WienerProcess` or `GammaProcess` fit | A component that fails when its degradation reaches a threshold: its life is the time to the threshold (see [Maintaining a system](system-maintenance.md#replacing-on-the-measured-level) for replacing it on the measured level). |
 | A surpyval non-parametric fit (`KaplanMeier`, `NelsonAalen`, …) | Refused (`ValueError`): its curve ends at the data, and says nothing beyond it. Fit a parametric distribution in surpyval instead. |
 | `surpyval.FixedEventProbability` | A component with a fixed probability of failure (a demand, a mission). |
 | [`PerfectReliability`][repyability.PerfectReliability] / [`PerfectUnreliability`][repyability.PerfectUnreliability] | A node that never fails / has always failed (a junction, a placeholder). |
@@ -149,7 +149,7 @@ round(lower, 3), round(upper, 3)             # (0.483, 0.847)
 ```
 
 Against the closed form: the Gamma(5, 1250) quantiles give `(0.475,
-0.845)` (times the valve's 0.9978); the 4000 draws the fit is made of are
+0.845)` (with the valve's 0.9889 multiplied in); the 4000 draws the fit is made of are
 that posterior to within their own sampling error.
 
 By default every fitted block is drawn: the Bayesian ones from their
@@ -157,8 +157,10 @@ posteriors, the ones fitted by maximum likelihood from their covariance.
 A band over both is `"mixed"`: each draw takes every block's draw, so it
 holds both kinds of uncertainty at once, and is neither a confidence band
 nor a credible band alone. `UncertaintyResult.band` says which it is:
-`"credible"` (Bayesian blocks only), `"confidence"` (covariance-based fits
-only), `"given"` (distributions or lists of models given) or `"mixed"`.
+`"credible"` (Bayesian blocks only), `"confidence"` (fits by maximum
+likelihood only, drawn from their covariance, or an offset fit from
+surpyval's refits to resampled data), `"given"` (distributions or lists
+of models given) or `"mixed"`.
 
 Blocks given the same fit object are one population, as blocks given one
 ordinary fit are: they share one draw of the posterior in every draw (the
@@ -184,9 +186,9 @@ distribution is refused: it is of a count, not a life.
 ## A life on two clocks: hours and starts
 
 Some parts wear by running hours *and* by starts: a gas turbine's hot
-parts, a pump that cycles. surpyval's `Equivalence` (from surpyval 0.28)
-fits the combined clock `hours + k starts`, where `k` is what one start is
-worth in hours, and `model.at_usage(rate)` gives the life of a unit making
+parts, a pump that cycles. surpyval's `Equivalence` fits the combined
+clock `hours + k starts`, where `k` is what one start is worth in hours,
+and `model.at_usage(rate)` gives the life of a unit making
 `rate` starts per running hour, in hours. That life is a block as it is:
 give it to a diagram, a [`NonRepairable`][repyability.NonRepairable] or a
 `RepairableRBD`'s component, and the diagram answers in hours.
@@ -198,7 +200,6 @@ hour) age 1.2 times as fast as running alone would, and a peaking unit
 (0.3 starts an hour) 7 times as fast.
 
 ```python
-# Needs surpyval's LifeAtUsage (0.28)
 # Fitted in surpyval to the fleet's hours and starts:
 # surv.WeibullEquivalence.fit(hours, starts, c=c, clocks=("hours", "starts"))
 model = surv.WeibullEquivalence.from_params(
@@ -218,7 +219,6 @@ another rate. Here each extra start per ten running hours takes about
 0.19 off the plant's reliability at 2,000 hours (to first order):
 
 ```python
-# Needs surpyval's LifeAtUsage (0.28)
 plant.parameter_sensitivity(2000)["turbine"]["rate"]       # -> -1.943
 plant.with_levers({("turbine", "rate"): 0.1}).sf(2000)     # -> 0.9519
 ```
@@ -230,9 +230,8 @@ time is divided by `1 + k rate`, so a Weibull on the combined clock is a
 Weibull in hours with its scale divided by it. The spec keeps the life at
 the rate, for its lever and for saving. A `"duty"` (the share of the
 calendar it runs) applies on top, the rate being per running hour. A
-diagram saves the model and the rate, and needs surpyval 0.28 or later to
-load them. The model on two clocks itself is refused as a block, saying to
-give `model.at_usage(rate)`.
+diagram saves the model and the rate. The model on two clocks itself is
+refused as a block, saying to give `model.at_usage(rate)`.
 
 ## k-out-of-n nodes
 
@@ -285,8 +284,9 @@ shared_supply.sf()        # -> 0.9405   = 0.95 × (1 − 0.1²)
 shared_supply.repeated    # {'ps2': 'ps'}
 ```
 
-Treating the two supply nodes as independent would give `(1 − 0.05 · 0.1)² =
-0.99`, a large over-estimate. Each appearance keeps its place in the diagram,
+Treating the two supply nodes as independent would give two branches that
+each work with probability `0.95 × 0.9 = 0.855`, and `1 − (1 − 0.855)² = 0.979`,
+a large over-estimate. Each appearance keeps its place in the diagram,
 its edges and its own `k`, so the paths are exactly as drawn, and every
 calculation treats the appearances as the one component: the result is
 exact however they are arranged. A repeated node cannot be forced working or
@@ -294,6 +294,10 @@ broken on its own (force the component it repeats), and cannot be a member
 of a common-cause group. This is different from
 [`RepeatedNode`][repyability.RepeatedNode], which models *n distinct,
 identical* copies.
+
+A supply that others only *need* need not be drawn at all: say what it
+feeds with a `FunctionalDependency`, once, wherever its loads are drawn
+([Components that depend on others](dependencies.md)).
 
 ## Nested RBDs
 
@@ -428,12 +432,10 @@ use `"warn"`/`"ignore"` to diagnose a diagram, not to analyse it.
 ## Path sets, cut sets and irrelevant nodes
 
 ```python
-two_of_three.get_min_path_sets(include_in_out_nodes=False)
-# {frozenset({'a', 'b', 'v'}), frozenset({'a', 'c', 'v'}),
-#  frozenset({'b', 'c', 'v'})}
-two_of_three.get_min_cut_sets()
-# {frozenset({'a', 'b'}), frozenset({'a', 'c'}),
-#  frozenset({'b', 'c'}), frozenset({'v'})}
+paths = two_of_three.get_min_path_sets(include_in_out_nodes=False)
+sorted(sorted(path) for path in paths)   # [['a', 'b'], ['a', 'c'], ['b', 'c']]
+cuts = two_of_three.get_min_cut_sets()
+sorted(sorted(cut) for cut in cuts)      # [['a', 'b'], ['a', 'c'], ['b', 'c']]
 ```
 
 - `get_min_path_sets(include_in_out_nodes=True)` returns the minimal path
@@ -471,8 +473,8 @@ series-parallel.
 
 ```python
 info = two_of_three.structure_summary()
-info.n_components, info.series_parallel   # -> (4, True)
-info.n_path_sets, info.n_cut_sets         # -> (3, 4)
+info.n_components, info.series_parallel   # -> (3, True)
+info.n_path_sets, info.n_cut_sets         # -> (3, 3)
 ```
 
 The summary also gives how deeply the modules nest (`module_depth`), how
@@ -506,7 +508,7 @@ from repyability import StandbyModel
 spare = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")], {"sb": StandbyModel([unit, unit])}
 )
-spare.is_analytically_solvable()            # True: a numerical convolution
+spare.is_analytically_solvable()            # True: worked out numerically
 two_of_three = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")],
     {"sb": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
@@ -529,6 +531,11 @@ custom analyses.
   same length), it returns the probability the system works. It reduces the
   series, parallel and *k*-out-of-*n* parts to closed forms and decomposes
   only the rest (see [Concepts](../concepts.md#how-the-system-quantity-is-computed)).
+- `importance(measure, node_probabilities)` gives any of the six importance
+  measures at the same probabilities (see
+  [Importance](importance.md)), and `held_probabilities` holds nodes
+  working or broken in them, as `working_nodes` and `broken_nodes` do
+  elsewhere.
 - `path_set_probabilities(node_probabilities)` returns an array holding, for
   each minimal path set, the product of its members' probabilities. The
   entries are not labelled and come in no fixed order; pair them with the
@@ -537,5 +544,9 @@ custom analyses.
 ```python
 status = {"pump1": False, "pump2": True, "valve": True}
 rbd.is_system_working(status, "p")                                  # True
-rbd.system_probability({"pump1": 0.9, "pump2": 0.9, "valve": 0.95})  # array([0.9405])
+p = {"pump1": 0.9, "pump2": 0.9, "valve": 0.95}
+rbd.system_probability(p)                                           # array([0.9405])
+rbd.importance("birnbaum_importance", p)["valve"]                   # 0.99   how often it is critical
+one_down = rbd.held_probabilities(p, broken_nodes=["pump1"])
+rbd.importance("birnbaum_importance", one_down)["valve"]            # 0.9
 ```

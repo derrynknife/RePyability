@@ -2,7 +2,9 @@
 the maintenance README): ``RepairableRBD.least_spend_for_downtime`` and
 the money module's risk measures (``repyability.value._risk``)."""
 
+import itertools
 import math
+from functools import partial
 
 import numpy as np
 import pytest
@@ -11,6 +13,7 @@ from scipy import optimize, stats
 
 from repyability import RepairableRBD
 from repyability.maintenance import Prices, UnitPlan
+from repyability.rbd import _downtime_risk
 from repyability.value import _risk
 
 E = surv.Exponential.from_params
@@ -695,3 +698,110 @@ def test_a_unit_more_in_a_group_is_the_group_with_it():
     assert abs(down.mean() - YEAR / 121) < 4 * se + 1.0
     with pytest.raises(ValueError, match="not a group of units"):
         pump().least_spend_for_downtime(YEAR, 1.0, units={"p": {"price": 1.0}})
+
+
+# -- copies beside each other, and the cheapest of all designs ---------------
+
+UNIT = {"reliability": E([1 / 1000]), "repairability": E([1 / 100])}
+#: The share of the time that one is down in the long run.
+OFF = 1 / 11
+
+
+def _copied(rbd, **copies):
+    """The diagram that the search makes with so many copies more."""
+    levers = [
+        _downtime_risk._Lever("copies", node, price=1.0) for node in copies
+    ]
+    return _downtime_risk._design(rbd, levers, tuple(copies.values()))
+
+
+def test_copies_of_nodes_side_by_side_feed_each_other():
+    line = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")],
+        dict.fromkeys("abc", UNIT),
+    )
+    for a, b, c in [(1, 1, 0), (2, 1, 1), (1, 0, 1)]:
+        up = math.prod(1 - OFF ** (n + 1) for n in (a, b, c))
+        found = _copied(line, a=a, b=b, c=c)
+        assert found.mean_availability() == pytest.approx(up, rel=1e-12)
+
+
+def test_a_copy_beside_a_vote_has_a_vote_of_its_own():
+    votes = RepairableRBD(
+        [("s", n) for n in "abc"] + [(n, "t") for n in "abc"],
+        dict.fromkeys("abc", UNIT),
+        k={"t": 2},
+    )
+    few = sum(
+        math.comb(4, up) * (1 - OFF) ** up * OFF ** (4 - up) for up in (0, 1)
+    )
+    found = _copied(votes, a=1)
+    assert found.mean_unavailability() == pytest.approx(few, rel=1e-12)
+
+
+def test_a_limit_kept_to_where_the_estimate_is_already_nothing():
+    # A unit fails in a year with chance 0.045: its bad year at 95% has no
+    # time down, but its bound has. A second unit is down with it hardly
+    # ever.
+    rbd = RepairableRBD(
+        [("s", "unit"), ("unit", "t")],
+        {
+            "unit": {
+                "reliability": E([1 / (21.5 * 8760)]),
+                "repairability": E([1 / 50]),
+            }
+        },
+    )
+    found = rbd.least_spend_for_downtime(
+        8760.0, 1.0, redundancy={"unit": 1000.0}, seed=1
+    )
+    assert found.met and found.design.copies == {"unit": 1}
+    assert found.design.spend == 1000.0 and found.cheapest
+    assert found.design in found.frontier
+
+
+@pytest.mark.parametrize("seed", [22, 51, 176])
+def test_the_design_is_the_cheapest_of_them_all(seed, monkeypatch):
+    # Every design in the caps run by itself, on the same seed.
+    rng = np.random.default_rng(seed)
+    names = "ab"
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            n: {
+                "reliability": E([1 / float(rng.uniform(500, 2000))]),
+                "repairability": E([1 / float(rng.uniform(20, 300))]),
+            }
+            for n in names
+        },
+    )
+    price = {n: float(rng.integers(100, 1000)) for n in names}
+    how = {"mc_samples": 300, "seed": 3, "level": 0.8}
+    runs = {}
+    for ways in itertools.product(range(3), repeat=2):
+        design = _copied(rbd, **dict(zip(names, ways)))
+        alone = design.least_spend_for_downtime(2000.0, 1e6, **how).design
+        runs[ways] = (
+            sum(n * price[k] for k, n in zip(names, ways)),
+            alone.bound,
+        )
+    for limit in np.quantile([b for _, b in runs.values()], [0.2, 0.5, 0.8]):
+        limit = float(max(limit, 1.0))
+        ask = partial(
+            rbd.least_spend_for_downtime,
+            2000.0,
+            limit,
+            redundancy=price,
+            max_units=dict.fromkeys(names, 2),
+            **how,
+        )
+        kept = [cost for cost, bound in runs.values() if bound <= limit]
+        found = ask()
+        assert found.met == bool(kept) and found.cheapest
+        if kept:
+            assert found.design.spend == min(kept)
+            assert found.design in found.frontier
+        # Too many to try them all, it says so.
+        with monkeypatch.context() as patch:
+            patch.setattr(_downtime_risk, "MAX_CHEAPER", 0)
+            assert not ask().cheapest

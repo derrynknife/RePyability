@@ -388,6 +388,21 @@ def test_any_day_false_allows_no_other_day():
 # ------------------------------------------------------------ the helper
 
 
+def test_units_dead_on_arrival_cost_what_they_do_by_age():
+    # With a replacement on any day and no opportunities, the policy is the
+    # part's own by age.
+    prices = {"planned_cost": 1.0, "unplanned_cost": 5.0}
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, 2.5], f0=0.3), **prices
+    )
+    policy = part.optimal_opportunity_policy(Opportunities())
+    by_age = part.optimal_replacement_policy()
+    assert policy.cost_rate == pytest.approx(by_age.cost_rate, rel=1e-6)
+    assert policy.next_replacement(age=1.0).time == pytest.approx(
+        by_age.interval - 1.0, rel=1e-3
+    )
+
+
 def test_the_helper_s_prices_by_hand():
     site = Opportunities(
         [
@@ -577,3 +592,33 @@ def test_prices_go_through_json():
         "failure",
     ]
     assert np.isfinite(data["cost_rate"])
+
+
+def test_a_stop_with_several_dates_in_the_cycle_is_one_kind():
+    # 1 March comes 365 or 366 days after the last, so the policy's cycle
+    # holds several of them; the costs name them all "shut".
+    part = NonRepairable(
+        surv.Weibull.from_params([730.0, 2.0]),
+        planned_cost=100.0,
+        unplanned_cost=400.0,
+    )
+    site = Opportunities(
+        [Opportunity("shut", Recurrence.yearly(month="March", day=1))],
+        any_day=False,
+    )
+    policy = part.optimal_opportunity_policy(
+        site, now="2026-01-01", age=200.0, unit="days"
+    )
+    dates = ["2026-12-31", "2027-12-31"]
+    for options in ({}, {"method": "simulate", "mc_samples": 50, "seed": 1}):
+        costs = part.cost_by_window(dates, policy=policy, **options)
+        counts = part.counts_by_window(dates, policy=policy, **options)
+        for cost, count in zip(costs.windows, counts.windows):
+            assert cost.kinds == ("shut",)
+            expected = sum(
+                o["probability"] * o["planned"]["shut"]
+                for o in cost.outcomes()
+            )
+            assert count.expected_by_kind == {
+                "shut": pytest.approx(expected, rel=1e-6)
+            }

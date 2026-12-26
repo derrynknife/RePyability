@@ -4,10 +4,12 @@
 
 import json
 import math
+import warnings
 
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.special import gamma, gammainc
 
 from repyability import (
     MaintenancePolicy,
@@ -378,3 +380,213 @@ def test_a_life_with_no_closed_form_is_refused():
     unit = NonRepairable(estimate, planned_cost=150.0, unplanned_cost=400.0)
     with pytest.raises(NotImplementedError, match="closed form"):
         unit.optimal_next_replacement(100.0)
+
+
+# -- lives of any length and shape: sums written out -------------------------
+
+
+class Modes:
+    """Weibull modes by their shares, with a share ``dead`` on arrival: the
+    survival, and its integral by the incomplete gamma function."""
+
+    def __init__(self, *modes, dead=0.0):
+        self.modes, self.dead = modes, dead
+
+    def lasts(self, t):
+        later = sum(p * np.exp(-((t / a) ** b)) for p, a, b in self.modes)
+        return (1.0 - self.dead) * later
+
+    def served(self, t):
+        later = sum(
+            p * a * gamma(1 + 1 / b) * gammainc(1 / b, (t / a) ** b)
+            for p, a, b in self.modes
+        )
+        return (1.0 - self.dead) * later
+
+    def cost(self, age, until, price, failure, rate):
+        """Keeping a part ``age`` old to the age ``until``."""
+        held = self.lasts(age) if age else 1.0
+        kept = self.lasts(until) / held
+        served = (self.served(until) - self.served(age)) / held
+        return price * kept + failure * (1.0 - kept) - rate * served
+
+    def least(self, age, price, failure, rate):
+        """The least cost of all the ages past ``age``, and of its
+        failure."""
+        later = age + np.geomspace(1e-3, 1e6, 400_001)
+        return self.cost(age, later, price, failure, rate).min()
+
+
+LONG = Modes((1.0, 20_000.0, 4.0))
+TWO = Modes((0.3, 100.0, 3.0), (0.7, 20_000.0, 4.0))
+DEAD = Modes((1.0, 1000.0, 2.0), dead=0.3)
+WRITTEN = {
+    "a long life": (LONG, surv.Weibull.from_params([20_000.0, 4.0])),
+    "two modes": (
+        TWO,
+        surv.MixtureModel.from_params(
+            surv.Weibull, [[100.0, 3.0], [20_000.0, 4.0]], [0.3, 0.7]
+        ),
+    ),
+    "dead on arrival": (
+        DEAD,
+        surv.Weibull.from_params([1000.0, 2.0], f0=0.3),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WRITTEN)
+@pytest.mark.parametrize("planned", [1.0, 100.0, 900.0])
+@pytest.mark.parametrize("age", [0.0, 50.0, 300.0, 1500.0])
+def test_each_choice_is_its_sum_written_out(name, planned, age):
+    # Of two modes, the best age to wait for is another once the first is
+    # past; run to failure is worked out to the end of a life of any length.
+    life, model = WRITTEN[name]
+    part = NonRepairable(model, planned_cost=planned, unplanned_cost=1000.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = part.optimal_next_replacement(
+            age, scheduled_outages=[(700.0, 0.5 * planned)]
+        )
+    rate = found.cost_rate
+    outage, best, failure = found.choices[1:]
+    size = 1e-6 * (1000.0 + rate * life.served(1e9))
+    assert outage.cost == pytest.approx(
+        life.cost(age, age + 700.0, 0.5 * planned, 1000.0, rate), abs=size
+    )
+    assert failure.cost == pytest.approx(
+        life.cost(age, 1e9, 0.0, 1000.0, rate), abs=size
+    )
+    # (Where nothing later is under the price, it is replacing now.)
+    least = min(life.least(age, planned, 1000.0, rate), planned)
+    assert best.cost == pytest.approx(least, abs=size)
+    if 0.0 < best.time < math.inf:
+        assert life.cost(
+            age, age + best.time, planned, 1000.0, rate
+        ) == pytest.approx(least, abs=size)
+    # Just before a break-even age each choice costs less than now, and at
+    # it no less.
+    for choice, (until, price) in (
+        (outage, (700.0, 0.5 * planned)),
+        (failure, (1e9, 0.0)),
+    ):
+        ages = np.linspace(1e-6, 2000.0, 41)
+        costs = [
+            life.cost(a, a + until, price, 1000.0, rate)
+            for a in [
+                *ages[ages < choice.break_even_age],
+                choice.break_even_age,
+            ]
+            if a < math.inf and life.lasts(a) > 1e-3
+        ]
+        if math.isfinite(choice.break_even_age) and choice.break_even_age:
+            assert costs[-1] == pytest.approx(planned, abs=size)
+            costs = costs[:-1]
+        elif choice.break_even_age == 0.0:
+            continue
+        assert all(cost < planned + size for cost in costs)
+
+
+def test_a_new_part_costs_what_the_policy_does_and_a_working_one_less():
+    # At the policy's own cost rate a new part, dead on arrival or not,
+    # planned at its best costs nothing; one that is known to work what is
+    # left when the dead ones' failures are taken out.
+    part = NonRepairable(
+        WRITTEN["dead on arrival"][1], planned_cost=100.0, unplanned_cost=1000
+    )
+    new, working = (
+        by_kind(part.optimal_next_replacement(age))["planned", None]
+        for age in (0.0, 1e-9)
+    )
+    assert new.cost == pytest.approx(0.0, abs=1e-6)
+    assert working.cost == pytest.approx(-0.3 * 1000 / 0.7, rel=1e-9)
+    assert working.time == pytest.approx(new.time, rel=1e-6)
+
+
+# -- units that never fail ---------------------------------------------------
+
+EVER, FAILS = 0.4, 1e-3
+SOME = NonRepairable(
+    surv.Exponential.from_params([FAILS], lfp_p=EVER),
+    planned_cost=100.0,
+    unplanned_cost=1000.0,
+)
+
+
+def ever_from(age):
+    """The chance that one ``age`` old fails at all."""
+    left = EVER * math.exp(-FAILS * age)
+    return left / (1.0 - EVER + left)
+
+
+@pytest.mark.parametrize("age", [0.0, 400.0, 3000.0])
+def test_some_never_fail_discounted(age):
+    # Those that will fail do at a constant rate, and the others serve for
+    # ever: each choice in closed form, at the cost rate of running to
+    # failure.
+    r = 2e-4
+    ends = FAILS / (FAILS + r)  # a failure to come, discounted
+    policy = SOME.optimal_replacement_policy(discount_rate=r)
+    paid = 1000.0 * EVER * ends
+    assert policy.eac == pytest.approx(r * paid / (1.0 - EVER * ends))
+    found = SOME.optimal_next_replacement(
+        age, policy=policy, scheduled_outages=[(500.0, 30.0)]
+    )
+    ever = ever_from(age)
+
+    def cost(until, price):
+        left = math.exp(-(FAILS + r) * until)
+        kept = ever * left + (1.0 - ever) * math.exp(-r * until)
+        failed = ever * ends * (1.0 - left)
+        served = (1.0 - kept - failed) / r
+        return price * kept + 1000.0 * failed - policy.eac * served
+
+    choices = by_kind(found)
+    assert choices["outage", 500.0].cost == pytest.approx(cost(500.0, 30.0))
+    assert choices["failure", None].cost == pytest.approx(
+        cost(math.inf, 0.0), abs=1e-6
+    )
+    # Its failures only get rarer: a planned replacement never pays.
+    assert found.best.kind == "failure"
+    assert choices["planned", None].time == math.inf
+    assert found.replace_from_age == math.inf
+
+
+@pytest.mark.parametrize("age", [0.0, 400.0, 3000.0])
+def test_some_never_fail_undiscounted(age):
+    # Unit by unit: each costs 1,000 and is followed by a new one, up to
+    # the first that never fails. A new part costs that in all; this one's
+    # costs start with its own failure, if it has one.
+    in_all = math.fsum(1000.0 * EVER**k for k in range(1, 200))
+    found = SOME.optimal_next_replacement(age, scheduled_outages=[(500, 30)])
+    choices = by_kind(found)
+    assert found.cost_rate == 0.0
+    ever = ever_from(age)
+    assert choices["failure", None].cost == pytest.approx(
+        ever * (1000.0 + in_all) - in_all, abs=1e-9
+    )
+    fails = ever * -math.expm1(-FAILS * 500.0)
+    assert choices["outage", 500.0].cost == pytest.approx(
+        1000.0 * fails + 30.0 * (1.0 - fails)
+    )
+    assert found.best.kind == "failure"
+    assert found.replace_from_age == math.inf
+    # The same as at a discount next to nothing.
+    slow = SOME.optimal_replacement_policy(discount_rate=1e-10)
+    for near, exact in zip(
+        SOME.optimal_next_replacement(
+            age, policy=slow, scheduled_outages=[(500, 30)]
+        ).choices,
+        found.choices,
+    ):
+        assert near.cost == pytest.approx(exact.cost, abs=1e-3)
+
+
+def test_a_unit_that_never_fails_is_worth_any_cost_to_a_policy_for_ever():
+    # A policy that goes on costing 0.1 a unit of time: undiscounted, a
+    # unit that serves for ever saves more than any cost.
+    found = SOME.optimal_next_replacement(
+        10.0, policy=MaintenancePolicy(500.0, 0.1)
+    )
+    assert found.best.cost == -math.inf and found.best.kind == "failure"
+    assert found.replace_from_age == math.inf

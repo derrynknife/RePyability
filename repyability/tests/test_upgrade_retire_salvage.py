@@ -217,7 +217,7 @@ def test_what_an_upgrade_is_not_taken_with_says_what_to_run():
         assert routes[name].route == "numerical"
     for name in ("availability", "cost", "npv_distribution", "compare_npv"):
         assert routes[name].route == "simulated"
-    with pytest.raises(NotImplementedError, match="expected_events"):
+    with pytest.raises(NotImplementedError, match="method='simulate'"):
         rbd.spares_demand(100.0)
 
 

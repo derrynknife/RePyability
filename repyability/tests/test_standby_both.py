@@ -87,6 +87,37 @@ def test_exponential_repairs_by_hand(life, mean):
     assert found.unit_failure_frequency == pytest.approx(1 / step, rel=1e-7)
 
 
+@pytest.mark.parametrize(
+    "dead, start, mean, repair",
+    [(0.1, 60.0, 200.0, 50.0), (0.3, 400.0, 100.0, 300.0)],
+)
+def test_units_dead_on_arrival_repaired_in_a_fixed_time_by_hand(
+    dead, start, mean, repair
+):
+    # A life that ends at once (dead on arrival) or outlasts the repair,
+    # of mean m if it does. From one unit switched in as the other fails to
+    # the next so: a live one (1 - p) runs its life, and the other is back;
+    # a dead one (p) leaves the pair down for a repair, after which both
+    # are back together, the first put in first: alive (1 - p), it runs its
+    # life, or dead (p) it fails before the other is in (a failure of no
+    # length), which is then switched in.
+    m = start + mean
+    life = E([1.0 / mean], gamma=start, f0=dead)
+    hours = dead * repair + (1.0 - dead**2) * m
+    found = _standby_both.long_run(
+        life, surv.ExactEventTime.from_params([repair])
+    )
+    assert found.unavailability == pytest.approx(
+        dead * repair / hours, rel=1e-8
+    )
+    assert found.failure_frequency == pytest.approx(
+        (dead + dead**2) / hours, rel=1e-8
+    )
+    assert found.unit_failure_frequency == pytest.approx(
+        (1.0 + dead) / hours, rel=1e-8
+    )
+
+
 def test_a_second_crew_is_never_worse():
     life, repair = W([1000.0, 2.5]), W([300.0, 1.5])
     one = _standby_cycle.long_run(life, repair)
@@ -229,15 +260,6 @@ def test_lives_too_short_for_the_grid_are_refused(monkeypatch):
 @pytest.mark.parametrize(
     "words, rbd",
     [
-        (
-            "warm spare",
-            pair(
-                W([1000.0, 2.5]),
-                E([0.01]),
-                dormancy_factor=0.5,
-                switching_probability=0.9,
-            ),
-        ),
         (
             "3 units",
             pair(W([1000.0, 2.5]), E([0.01]), units=3),

@@ -65,6 +65,7 @@ from repyability.rbd._processes import (
     is_renewal_process,
     is_surpyval_model,
 )
+from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import numpy_seed, outside_level
 
@@ -319,6 +320,35 @@ class Repairable:
         """
         return not self._analytic
 
+    def analysis_routes(self) -> AnalysisRoutes:
+        """How each analysis of this unit is worked out, found without
+        running it: exactly, numerically, by simulation, or not at all.
+
+        It depends on the failure process (minimal repair's expected
+        failures are known; imperfect repair's are simulated) and on the
+        costs. A refusal's reason is the message the method raises.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        >>> from surpyval.recurrent import CrowAMSAA
+        >>> from repyability import Repairable
+        >>> unit = Repairable(CrowAMSAA.from_params([100.0, 1.5]))
+        >>> routes = unit.analysis_routes()
+        >>> routes["expected_time_to_nth_failure"].route
+        'exact'
+        >>> routes["cost_rate"].route  # no costs are set
+        'refused'
+        """
+        from repyability.maintenance._part_routes import unit_routes
+
+        return unit_routes(self)
+
     def set_repair_and_overhaul_costs(self, cr: float, co: float) -> None:
         """Set the repair cost ``cr`` and overhaul/replacement cost ``co``.
 
@@ -352,7 +382,7 @@ class Repairable:
 
     def _require_costs(self) -> None:
         if not hasattr(self, "cr"):
-            raise ValueError(
+            raise Refused(
                 "costs not set: call set_repair_and_overhaul_costs(cr, co) "
                 "first"
             )
@@ -791,6 +821,9 @@ class Repairable:
         seed: Optional[int] = None,
         mc_samples: Optional[int] = None,
         max_interval: Optional[float] = None,
+        *,
+        uncertainty=None,
+        n_draws: int = 1000,
     ) -> MaintenancePolicy:
         """The optimal overhaul/replacement policy as a typed result.
 
@@ -798,11 +831,18 @@ class Repairable:
         for the method, its limits and the parameters) and also reports the
         long-run cost rate at the optimum.
 
+        The interval is only as sure as the failure process it is worked
+        out from. With ``uncertainty="fit"`` the policy comes with its
+        spread (``policy.uncertainty``) over processes that the data
+        behind the fit allow, each asked the same question by the same
+        search.
+
         Parameters
         ----------
         seed : int, optional
             Seed for a reproducible simulation (simulation-backed models
-            only). ``None`` (the default) draws from numpy's global RNG.
+            only) and, with ``uncertainty``, for the draws. ``None`` (the
+            default) draws from numpy's global RNG.
         mc_samples : int, optional
             Number of simulated histories used to estimate ``E[N(t)]``
             (default 1000; simulation-backed models only).
@@ -810,6 +850,17 @@ class Repairable:
             The search horizon (simulation-backed models only), shortened if
             the simulation cannot resolve it; see
             ``find_optimal_overhaul_interval()``.
+        uncertainty : str or list, optional
+            What is known of how sure the failure process is: ``"fit"``
+            draws its parameters together from what its fit knows (their
+            covariance), and a list of models is drawn from. The costs
+            are held as given. By default None: the policy alone.
+        n_draws : int, optional
+            With ``uncertainty``, the number of draws, by default 1000. A
+            simulation-backed model is simulated for each, all with one
+            seed, so that the spread is the parameters' as far as it can
+            be; but its interval, found on a flat cost, moves with the
+            simulation too (raise ``mc_samples`` to see less of that).
 
         Returns
         -------
@@ -820,18 +871,23 @@ class Repairable:
             far end of the search grid, which approximates the limiting
             rate of repairs alone, ``cr * E[N(t)] / t`` as ``t`` grows. For
             a simulation-backed model, ``cost_rate`` is the simulated
-            estimate at the chosen interval.
+            estimate at the chosen interval. With ``uncertainty``, the
+            spread of both as ``uncertainty``.
 
         Raises
         ------
         ValueError
-            If the costs have not been set.
+            If the costs have not been set. If the ``uncertainty`` cannot
+            be drawn: ``"fit"``, of a process with no parameter covariance
+            (one built with ``from_params``).
 
         Warns
         -----
         UserWarning
             As ``find_optimal_overhaul_interval()``: the cost rate is still
-            falling at a simulated search's horizon.
+            falling at a simulated search's horizon. With
+            ``uncertainty``, once more for the draws, with how many of
+            them it happens to.
 
         Examples
         --------
@@ -851,13 +907,76 @@ class Repairable:
         >>> policy = unit.optimal_overhaul_policy()
         >>> policy.interval, round(policy.cost_rate, 3)
         (inf, 0.02)
+
+        How sure the interval is, with eight failures behind the process,
+        and the share of the processes the data allow for which overhauls
+        never pay:
+
+        >>> import numpy as np
+        >>> unit = Repairable(
+        ...     CrowAMSAA.fit([245, 512, 703, 863, 1004, 1133, 1252, 1363])
+        ... )
+        >>> unit.set_repair_and_overhaul_costs(cr=1.0, co=5.0)
+        >>> policy = unit.optimal_overhaul_policy(uncertainty="fit", seed=1)
+        >>> spread = policy.uncertainty["interval"]
+        >>> lower, upper = spread.interval(0.5)
+        >>> round(lower), round(policy.interval), round(upper)
+        (1036, 1172, 1849)
+        >>> round(float(np.mean(np.isinf(spread.samples))), 3)
+        0.035
         """
         n_simulations = _samples(mc_samples)
+        if uncertainty is None:
+            return self._overhaul_policy(seed, n_simulations, max_interval)
+        from repyability.maintenance._uncertainty import with_uncertainty
 
+        if seed is None:
+            # One seed for the answer and every draw, from the same stream
+            # as an unseeded simulation's.
+            with numpy_seed(None):
+                seed = int(np.random.randint(2**32, dtype=np.int64))
+
+        def solve(model) -> MaintenancePolicy:
+            unit = Repairable(model)
+            unit.set_repair_and_overhaul_costs(self.cr, self.co)
+            return unit._overhaul_policy(seed, n_simulations, max_interval)
+
+        return with_uncertainty(
+            self._overhaul_policy(seed, n_simulations, max_interval),
+            ["interval", "cost_rate"],
+            solve,
+            self.model,
+            uncertainty,
+            label="The failure process",
+            n_draws=n_draws,
+            seed=seed,
+            needs=("cif", "mcf"),
+        )
+
+    def _overhaul_policy(
+        self,
+        seed: Optional[int],
+        n_simulations: int,
+        max_interval: Optional[float],
+    ) -> MaintenancePolicy:
+        """The policy of ``optimal_overhaul_policy``, alone."""
         interval, rate = self._optimise(seed, n_simulations, max_interval)
         return MaintenancePolicy(interval=interval, cost_rate=rate)
 
     # -- Replace-at-N-th-failure policy ------------------------------------
+
+    def _power_law(self) -> Optional[tuple]:
+        """``(alpha, beta)`` of a process whose expected failures by ``t``
+        are ``(t / alpha) ** beta`` (Crow-AMSAA, Duane, HPP), or None."""
+        from repyability.rbd import _minimal_cycle
+        from repyability.rbd._processes import _translated
+
+        if not is_poisson_process(self.model):
+            return None
+        translated = _translated(self.model)
+        if translated is None:
+            return None
+        return _minimal_cycle.power_law(translated[0])
 
     def _exact_times_to_failures(self, max_failures: int) -> np.ndarray:
         """``[E[T_1], ..., E[T_max_failures]]`` for an analytic (``cif``)
@@ -867,16 +986,8 @@ class Repairable:
         power law (Crow-AMSAA, Duane, HPP), by quadrature for any other
         (Cox-Lewis, say)."""
         from repyability.rbd import _minimal_cycle
-        from repyability.rbd._processes import _translated
 
-        translated = (
-            _translated(self.model) if is_poisson_process(self.model) else None
-        )
-        power = (
-            None
-            if translated is None
-            else _minimal_cycle.power_law(translated[0])
-        )
+        power = self._power_law()
 
         def hazard(t: float) -> float:
             with np.errstate(over="ignore"):
@@ -890,9 +1001,10 @@ class Repairable:
                 ]
             )
         except NotImplementedError as error:
-            raise ValueError(
+            raise Refused(
                 "the expected time to a failure is infinite for this "
-                f"model: {error}"
+                f"model: {error}. Ask for "
+                "optimal_overhaul_policy, which does not need it."
             ) from None
 
     def _expected_times_to_failures(

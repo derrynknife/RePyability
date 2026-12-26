@@ -257,6 +257,40 @@ def test_from_a_state():
     assert later["b"] == pytest.approx(float(expected[0]))
 
 
+def test_pairs_and_the_whole_table_from_a_state():
+    # Two of three: the joint importance of a and b is 1 - 2 A(c), and c
+    # is down at 0, so up t later with chance (1 - exp(-0.11 t)) / 1.1.
+    edges = [("s", n) for n in "abc"] + [(n, "v") for n in "abc"]
+    rbd = RepairableRBD(
+        [*edges, ("v", "t")],
+        {**{n: unit() for n in "abc"}, "v": PerfectReliability},
+        k={"v": 2},
+    )
+    state = {"a": NodeState(age=5.0), "c": NodeState(alive=False)}
+    x = np.array([0.0, 5.0, 50.0])
+    c = -np.expm1(-0.11 * x) / 1.1
+    joint = rbd.joint_importance(x=x, state=state)
+    np.testing.assert_allclose(joint["a", "b"], 1.0 - 2.0 * c, atol=1e-12)
+    # A pair with the member that is down is conditioned on it all the
+    # same: 1 - 2 A(a), a up at 0.
+    a = 1.0 - (-np.expm1(-0.11 * x) / 11.0)
+    np.testing.assert_allclose(joint["b", "c"], 1.0 - 2.0 * a, atol=1e-12)
+    # The table is each measure's own, the shares of the failures over a
+    # window from the state, and in the long run at a time.
+    table = rbd.importances(x=x, state=state).measures
+    np.testing.assert_array_equal(
+        table["joint_importance"]["a", "b"], joint["a", "b"]
+    )
+    long_run = rbd.barlow_proschan_importance()
+    assert table["barlow_proschan_importance"] == long_run
+    table = rbd.importances(window=50.0, state=state).measures
+    shares = rbd.barlow_proschan_importance(window=50.0, state=state)
+    assert table["barlow_proschan_importance"] == shares != long_run
+    # A state for a node the caller holds is still refused.
+    with pytest.raises(ValueError, match="'c' is held working or broken"):
+        rbd.joint_importance(working_nodes=["c"], x=x, state=state)
+
+
 def test_held_nodes_over_time():
     rbd = bridge()
     values = rbd.birnbaum_importance(x=[3.0, 30.0], working_nodes=["c"])

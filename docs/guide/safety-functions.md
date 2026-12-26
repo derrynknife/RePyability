@@ -10,14 +10,15 @@ numbers of it:
 - the **PFH**, the average frequency of its dangerous failure, for one
   demanded often or all the time (high demand, continuous);
 - the **spurious-trip rate**: how often it acts with no demand;
-- the **SIL**, the band the PFDavg or the PFH falls in.
+- the **SIL**, the band the PFDavg or the PFH falls in, and no higher
+  than the function's architecture allows.
 
 [`SafetyFunction`][repyability.SafetyFunction] gives all four from the
 channels' failure rates, repairs and proof tests. It draws two
 [`RepairableRBD`][repyability.RepairableRBD]s and takes each number from a
-method they already have, so the values are exact (or numerical to a
-stated accuracy), not the standards' first-order formulas. Those formulas
-are there too, to set beside them.
+method they already have, so the values are exact (or numerical, to the
+[accuracy standard](../accuracy.md)), not the standards' first-order formulas.
+Those formulas are there too, to set beside them.
 
 ## A channel
 
@@ -35,6 +36,7 @@ transmitter = SafetyChannel(
     safe=5e-6,
     repair=8.0,                  # mean time to restoration, hours
     proof_test_interval=8760.0,  # yearly
+    element_type="B",            # it has a processor in it (IEC 61508-2)
 )
 transmitter.safe_failure_fraction   # -> 0.8   (5 + 3) / 10
 transmitter.diagnostic_coverage     # -> 0.6   3 / (2 + 3)
@@ -85,10 +87,9 @@ The PFH's bands are per hour. For channels whose rates are in another
 unit, say how many hours it is: `function.sil("high_demand",
 hours_per_unit=8760)` for rates per year.
 
-`result.safe_failure_fraction` gives each channel's as a number. The
-architectural constraints it is read against (IEC 61508-2's hardware fault
-tolerance tables) are a judgement of the records behind the rates, and are
-not made here.
+`result.safe_failure_fraction` gives each channel's as a number.
+[The SIL the architecture allows](#the-sil-the-architecture-allows) reads
+it.
 
 ## What is computed
 
@@ -145,7 +146,7 @@ a detected failure has it voting to trip, which is conservative: each
 channel's chance of being dangerous is high by the factor `1 + λDD
 MTTR`, the PFDavg of a vote one or two failures from the function's
 (1oo1, 1oo2) by exactly `(1 + λDD MTTR)^(N - M + 1)` without common
-cause, here `1.00024` and `1.00048`.
+cause, here `1.000024` and `1.000048`.
 
 ### Votes in series
 
@@ -156,7 +157,9 @@ diagram, so votes tested at the same times are not treated as independent
 on average.
 
 ```python
-valve = SafetyChannel(5e-6, safe=2e-6, repair=24.0, proof_test_interval=8760.0)
+valve = SafetyChannel(
+    5e-6, safe=2e-6, repair=24.0, proof_test_interval=8760.0, element_type="A",
+)
 valves = SafetyFunction({"v1": valve, "v2": valve}, k=1, beta=0.05)
 whole = SafetyFunction.series(function, valves)
 whole.pfd_avg()   # -> 2.7774e-03
@@ -185,16 +188,182 @@ four.pfd_avg()                # -> 4.4284e-04   the 2oo4 vote
 four.spurious_trip_rate()     # -> 2.3996e-09
 ```
 
-IEC 61508-6's 1oo2D (two channels voting 2oo2 that degrade to the
-channel without a detected fault, and go to the safe state on faults in
-both or a discrepancy no diagnostic places) is not one of these, and is
-not built: the annex's formulas weigh the detected failures by a factor
-`K` that no openly available text defines.
+### The 1oo2D vote
+
+Two channels voted 1oo2 are safe, and trip whenever either fails safe.
+Voted 2oo2 they seldom trip, and either one's dangerous failure stops
+them. In IEC 61508-6's **1oo2D** (B.3.2.2.4) the diagnostics choose
+between the two. While they find no fault, both channels must demand the
+function for it to act. Once they find one in a channel, the output
+follows the other channel. It goes to the safe state when both channels
+have a detected fault, or when the channels disagree and the diagnostics
+cannot say which is wrong. `switching_efficiency` makes two channels this
+vote. It is the standard's `K`: the chance that a detected dangerous
+failure is acted on.
+
+```python
+both = {"a": transmitter, "b": transmitter}
+causes = {"beta": 0.1, "beta_detected": 0.05, "beta_safe": 0.1}
+degrading = SafetyFunction(both, k=1, switching_efficiency=0.98, **causes)
+degrading                        # SafetyFunction(1oo2D; channels=['a', 'b'])
+degrading.pfd_avg()              # -> 9.5977e-04
+degrading.pfh()                  # -> 4.3013e-07
+degrading.spurious_trip_rate()   # -> 4.2474e-06
+```
+
+| Vote of these transmitters | PFDavg | PFH | A spurious trip every |
+|---|---|---|---|
+| 1oo2 | 9.59e-04 | 4.22e-07 | 12 years |
+| 1oo2D, K = 0.98 | 9.60e-04 | 4.30e-07 | 27 years |
+| 2oo2 | 1.65e-02 | 9.49e-06 | 228 years |
+| 2oo3 | 1.12e-03 | 5.65e-07 | 228 years |
+
+The vote cannot act while
+
+- both channels hold an undetected dangerous failure;
+- one holds an undetected one and the other is out for repair with a
+  detected failure, dangerous or safe, so the output follows the wrong
+  channel;
+- a detected dangerous failure is not acted on (a share `1 − K` of them),
+  so the vote still needs the channel that cannot demand.
+
+It trips with no demand
+
+- on a safe failure the diagnostics miss, in either channel: the channels
+  disagree;
+- on detected failures in both channels.
+
+The two lists are the two diagrams, so this vote takes what any other
+does: votes in series and votes of votes, staggered tests, fitted lives,
+levers. A channel has two more components in `function.dangerous`, `(name,
+"SD")` for its detected safe failures and `(name, "DD unswitched")` for
+the detected dangerous ones not acted on.
+[`SafetyChannel`][repyability.SafetyChannel]'s `safe_diagnostic_coverage`
+is the share of the safe failures detected, by default the diagnostic
+coverage of the dangerous ones, as the annex has it.
+
+The annex leaves some of this to its reader. These are the readings taken:
+
+- **A failure not acted on is still detected**, so it lasts its repair (the
+  MTTR). The annex's formula gives it the channel's mean down time, which
+  is mostly the wait for a proof test, and so is much higher where `K` is
+  low (below). If nobody is told of such a failure either, count it in
+  `dangerous_undetected`.
+- **`K` is for dangerous failures alone**, as in the annex's formulas: a
+  detected safe failure is always acted on.
+- **A detected failure that both channels share trips the vote.** It is in
+  the spurious-trip rate, and no part of the PFDavg.
+- **An undetected failure is counted while both channels are out** for
+  repair, though the vote has tripped by then. That is on the safe side,
+  by less than a share `λ MTTR` of the PFDavg or the PFH, `λ` a channel's
+  rate of detected failures: 5 parts in 100,000 here.
+- **Its hardware fault tolerance is 1**, as a 1oo2's: no undetected
+  failure of one channel stops it.
+
+## The SIL the architecture allows
+
+Rates low enough reach any SIL on paper, so the standards also limit what
+a vote may claim from its structure alone. Its **hardware fault
+tolerance** (HFT) is how many dangerous failures it is sure to survive:
+N − M for an M-out-of-N vote, so 0 for one channel, 1 for 1oo2, 1oo2D
+and 2oo3.
+Diagnostics do not add to it. A table then gives the highest SIL, by one
+of three routes.
+
+**Route 1H** (`"1H"`; IEC 61508-2, clause 7.4.4.2, Tables 2 and 3) reads
+the channels' safe failure fraction and element type. Type A is a simple
+element: its failure modes are defined, its behaviour under fault is
+known and its failure data are dependable. Anything else is type B.
+
+| Safe failure fraction | A, HFT 0 | A, 1 | A, 2 | B, HFT 0 | B, 1 | B, 2 |
+|---|---|---|---|---|---|---|
+| below 60% | 1 | 2 | 3 | none | 1 | 2 |
+| 60% to below 90% | 2 | 3 | 4 | 1 | 2 | 3 |
+| 90% to below 99% | 3 | 4 | 4 | 2 | 3 | 4 |
+| 99% and above | 3 | 4 | 4 | 3 | 4 | 4 |
+
+**Route 2H** (`"2H"`; IEC 61508-2, clause 7.4.4.3) and **IEC 61511-1:2016's
+Table 6** (`"61511"`; clause 11.4, as corrigendum 1 of 2016 prints it)
+read the HFT and the demand mode alone:
+
+| Demand mode | HFT 0 | 1 | 2 |
+|---|---|---|---|
+| low | 2 | 3 | 4 |
+| high or continuous | 1 | 3 | 4 |
+
+`architectural_sil` reads one cell, and a function's
+`architectural_constraints(route, mode)` reads one for each of its votes
+in series. The SIL claimed is the lowest of those and of the SIL the
+PFDavg or the PFH reaches:
+
+```python
+from repyability import architectural_sil
+
+architectural_sil(1, "1H", element_type="B", safe_failure_fraction=0.8)   # -> 2
+
+claim = whole.architectural_constraints("1H", "low_demand")
+claim.hardware_fault_tolerance   # {('a', 'b', 'c'): 1, ('v1', 'v2'): 1}
+claim.sil_allowed                # {('a', 'b', 'c'): 2, ('v1', 'v2'): 2}
+claim.sil_reached.sil, claim.sil_claimed   # -> (2, 2)
+```
+
+It matters most where there is no redundancy. One of these transmitters
+tested monthly reaches SIL 3 by its PFDavg, and may claim SIL 1:
+
+```python
+from dataclasses import replace
+
+single = SafetyFunction({"a": replace(transmitter, proof_test_interval=730.0)}, 1)
+single.pfd_avg()   # -> 7.6959e-04
+claim = single.architectural_constraints("1H", "low_demand")
+claim.sil_reached.sil, claim.sil_claimed   # -> (3, 1)
+```
+
+**Channels that differ.** IEC 61508-2 gives elements in series the lowest
+SIL among them, and elements in parallel the highest SIL among them plus
+the HFT. A vote is read the same way however it is put together: every
+set of channels that takes it down by failing together is read by its best
+channel at the set's own tolerance, and the vote takes the least. Four type
+B devices in three channels voted 1oo3, one channel of two devices in
+series (safe failure fractions of 75% and 95%) and two of one (85% and
+92%), may claim SIL 4, and SIL 2 without the third channel (the worked
+example of M. A. Lundteigen's compendium for TTK4175, NTNU, chapter 9,
+section 9.7.1.4):
+
+```python
+def device(name, fraction):
+    unit = SafetyChannel(
+        (1 - fraction) * 1e-7, safe=fraction * 1e-7, repair=8.0,
+        proof_test_interval=8760.0, element_type="B",
+    )
+    return SafetyFunction({name: unit}, 1)
+
+first = SafetyFunction.series(device("1", 0.75), device("4", 0.95))
+three = SafetyFunction.vote(1, first, device("2", 0.85), device("3", 0.92))
+three.architectural_constraints("1H", "low_demand").sil_claimed   # -> 4
+two = SafetyFunction.vote(1, first, device("2", 0.85))
+two.architectural_constraints("1H", "low_demand").sil_claimed     # -> 2
+```
+
+**What it does not judge.** The answer is a table's, read with the numbers
+given. It says nothing of what an assessor also asks:
+
+- the *systematic capability* of each element (how it was specified,
+  designed, made and programmed), which caps the claim by itself;
+- whether an element is of the type given, and whether every failure
+  counted in `safe` is a safe one: a failure with no effect is not;
+- the data. Route 2H wants field data collected to a standard, with the
+  failure rates' uncertainty carried to a 90% confidence that the target is
+  met, and IEC 61511 wants evidence of prior use or a certified device;
+- the diagnostic coverage of a programmable device in IEC 61511, at least
+  60%: no channel says that it is one. The same condition on Route 2H's type
+  B elements (clause 7.4.4.3.4) is checked, and a channel below it refused;
+- the cases where a standard lets a lower tolerance be argued for.
 
 ## The simplified formulas, beside the exact values
 
-IEC 61508-6 Annex B gives formulas for 1oo1, 1oo2, 2oo2, 2oo3 and 1oo3
-votes (B.3.2.2 for the PFDavg, B.3.3.2 for the PFH).
+IEC 61508-6 Annex B gives formulas for 1oo1, 1oo2, 2oo2, 2oo3, 1oo3 and
+1oo2D votes (B.3.2.2 for the PFDavg, B.3.3.2 for the PFH).
 `simplified_formulas()` evaluates them for the function's vote. With
 `λD = λDU + λDD`, the channel's and the group's mean down times are
 
@@ -260,9 +429,9 @@ hour, `T1 = 8760 h`, `MTTR = MRT = 8 h`), without common cause and with
 | 2oo2 | 0 | 1.740e-02 | 1.760e-02 | +1.2% | 9.826e-06 | 3.930e-06 | 4.000e-06 | +1.8% |
 | 2oo3 | 0 | 3.019e-04 | 3.105e-04 | +2.8% | 2.564e-07 | 1.026e-07 | 1.056e-07 | +3.0% |
 | 1oo3 | 0 | 1.325e-06 | 1.372e-06 | +3.5% | 1.503e-09 | 6.012e-10 | 6.209e-10 | +3.3% |
-| 1oo2 | 10% | 9.591e-04 | 9.683e-04 | +1.0% | 4.221e-07 | 2.279e-07 | 2.295e-07 | +0.7% |
+| 1oo2 | 10% | 9.591e-04 | 9.683e-04 | +1.0% | 4.221e-07 | 2.278e-07 | 2.295e-07 | +0.7% |
 | 2oo2 | 10% | 1.654e-02 | 1.760e-02 | +6.4% | 9.490e-06 | 3.737e-06 | 4.000e-06 | +7.0% |
-| 2oo3 | 10% | 1.123e-03 | 1.147e-03 | +2.2% | 5.647e-07 | 2.830e-07 | 2.884e-07 | +1.9% |
+| 2oo3 | 10% | 1.123e-03 | 1.147e-03 | +2.2% | 5.646e-07 | 2.830e-07 | 2.884e-07 | +1.9% |
 | 1oo3 | 10% | 8.773e-04 | 8.799e-04 | +0.3% | 3.508e-07 | 2.003e-07 | 2.005e-07 | +0.1% |
 
 At these rates (`λDU T1 = 0.0175`) the formulas are a few percent high,
@@ -276,6 +445,82 @@ voted.pfd_avg()                       # -> 2.4808e-02
 voted.simplified_formulas().pfd_avg   # -> 3.0835e-02   24% high
 voted.pfh()                           # -> 7.9104e-06
 voted.simplified_formulas().pfh       # -> 1.0531e-05   33% high
+```
+
+### The 1oo2D's formulas
+
+For the 1oo2D (B.3.2.2.4 and B.3.3.2.4) the annex's 2010 edition has, with
+`λSD` a channel's detected safe failures,
+
+```text
+t_CE' = (λDU (T1/2 + MRT) + (λDD + λSD) MTTR) / (λDU + λDD + λSD)
+t_GE' = T1/3 + MRT
+
+PFDavg = 2 (1-β) λDU ((1-β) λDU + (1-βD) λDD + λSD) t_CE' t_GE'
+         + 2 (1-K) λDD t_CE' + β λDU (T1/2 + MRT)
+PFH    = 2 (1-β) λDU ((1-β) λDU + (1-βD) λDD + λSD) t_CE'
+         + 2 (1-K) λDD + β λDU
+```
+
+D. Schepers, S. Schwarzer, J. Hernández Cosío and M. Z. Flores López
+("The hidden gem of IEC 61508: unveiling the advantages of the 1oo2D
+structure in embedded systems", ESREL SRA-E 2025, pp. 1782-1788) quote
+them (p. 1787) and work a smoke detector through them: a channel of 401
+failures in 10⁹ hours, half of them dangerous (as its safe failure
+fraction needs), DC and K of 60%, `β = βD = 5%`, an MTTR of 1008 h, an MRT
+of 336 h and `T1` of 20 years.
+
+```python
+detector = SafetyChannel.from_rate(
+    401e-9, dangerous_fraction=0.5, diagnostic_coverage=0.6, repair=1008.0,
+    undetected_repair=336.0, proof_test_interval=20 * 8760.0, element_type="B",
+)
+smoke = SafetyFunction(
+    {"1": detector, "2": detector}, k=1, beta=0.05, beta_detected=0.05,
+    switching_efficiency=0.6,
+)
+formulas = smoke.simplified_formulas()
+formulas.pfh       # -> 1.0133e-07
+formulas.pfd_avg   # -> 2.6044e-03
+smoke.pfh()        # -> 1.0133e-07
+smoke.pfd_avg()    # -> 5.0903e-04
+```
+
+They print a PFH of 1.01e-07 per hour, as here, a safe failure fraction of
+80%, and SIL 2 by the architecture (Table 3 of IEC 61508-2, so a tolerance
+of 1), which `architectural_constraints` gives too. They print a PFDavg of
+2.24e-03, which their formula does not give with the inputs they print. The
+exact PFDavg is a fifth of the formula's, and a SIL better: four fifths of
+the formula's is `2 (1-K) λDD t_CE'`, the detected failures not acted on,
+at a mean down time of 22,740 hours where their repair takes 1008.
+
+The formulas can be low too:
+
+- **The PFH leaves out a way to fail.** A channel's detected failure hands
+  the output to the other channel, which may hold an undetected one. H.
+  Omeiri, F. Innal and Y. Liu ("Consistency checking of the IEC 61508 PFH
+  formulas and new formulas proposal based on the Markovian approach",
+  Journal Européen des Systèmes Automatisés 54(6), 2021, pp. 871-879)
+  show it on a 1oo2 that shuts down once both channels have a detected
+  fault, whose block diagram (figure 7) is that of a 1oo2D with `K = 1`.
+  At 5 dangerous failures in 10⁶ hours, 90% of them detected, repairs of
+  8 h and a test every 4380 h, their Table 3 has 1.135e-09 per hour by the
+  annex and 1.096e-08 by a multi-phase Markov model (over the first test
+  interval, from new).
+- **The PFDavg waits too short.** An undetected failure beside a channel
+  out for repair has waited `T1/2` on average, and `t_GE'` gives it `T1/3`.
+  With 99% of the failures detected and no common cause the formula is 11%
+  low; a `β` of 2% hides it.
+
+```python
+unit = SafetyChannel(
+    5e-7, dangerous_detected=4.5e-6, repair=8.0, proof_test_interval=4380.0
+)
+shutdown = SafetyFunction({"1": unit, "2": unit}, k=1, switching_efficiency=1.0)
+shutdown.simplified_formulas().pfh   # -> 1.1350e-09
+shutdown.pfh()                       # -> 1.1001e-08
+first = shutdown.dangerous.expected_events(4380.0).system_failures / 4380.0
+first                                # -> 1.0962e-08
 ```
 
 ### A published worked example
@@ -299,7 +544,7 @@ state, and T2 as 10 years for slide 21, which reproduces all five):
 | Output modules, 1oo2 | 6.68e-07 | 6.6846e-07 | 6.3313e-07 | 7.76e-07 | 7.7642e-07 | 7.4092e-07 |
 | Valve assemblies, 1oo2 | 1.05e-03 | 1.0488e-03 | 1.0261e-03 | 2.71e-03 | 2.7138e-03 | 2.5979e-03 |
 
-The exact values are 0.2% to 11% below the formulas. The processors' gap
+The exact values are 0.2% to 10% below the formulas. The processors' gap
 is the third way above: their detected failures' common cause is a fifth
 of the value, and the formula counts a whole MTTR where the vote is back
 at the first of two repairs. The slides give no PFH; the PFH formulas
@@ -322,12 +567,14 @@ the exact values it holds as far as the substitution does:
 - **Two other channels down at once** (the PFDavg of 1oo2, the PFH of
   1oo3), the formula takes the square of the average wait where the
   exact value averages the square of the wait, which is longer after a
-  missed failure: the formulas are high by `T_eff² / (3 E[w²])` however
-  small the rate, 10.1% for PTC = 90% and T2 = 5 T1.
+  missed failure. However small the rate, the formulas are
+  `T_eff² / (3 E[w²])` times the exact values, with `T_eff` the time that
+  takes the place of `T1` and `w` the wait: 10.1% high for PTC = 90% and
+  T2 = 5 T1.
 
 The spurious-trip rate's rare-event form (`N λS` for 1ooN, `2 λS² MTTR`
 for 2oo2, `6 λS² MTTR` for 2oo3, plus `βS λS` where two failures are
-needed) is within 0.01% of the exact rate here without common cause. With
+needed) is within 0.02% of the exact rate here without common cause. With
 it, a 1ooN vote's exact rate is lower, as a shared cause trips once where
 `N λS` counts it N times: 9.50e-06 against 1.00e-05 for 1oo2.
 
@@ -360,7 +607,8 @@ result.interval(0.9)    # -> (3.300e-04, 3.019e-03)
 A vote's common-cause fractions are drawn too, under the tuple of the
 vote's channels (`levers()` lists the votes): `{("a", "b", "c"):
 {"beta": stats.beta(2, 18)}}`. A beta drawn takes the channels beneath
-it alike, so their rates are drawn as one population or not at all.
+it alike, so their rates are drawn as one population or not at all. A
+1oo2D's `switching_efficiency` is drawn the same way.
 
 ## Levers
 
@@ -368,9 +616,10 @@ it alike, so their rates are drawn as one population or not at all.
 and range: each channel's rates, repairs and proof test (keyed by the
 channel, or by the tuple of channels sharing a cause, which move
 together), a model's parameters in place of a rate, and each vote's
-betas (keyed by the tuple of its channels). `with_levers` builds the
-function with them moved; a proof test interval takes the full test with
-it, every so many tests as before.
+betas and a 1oo2D's `switching_efficiency` (keyed by the tuple of the
+vote's channels). `with_levers` builds the function with them moved; a
+proof test interval takes the full test with it, every so many tests as
+before.
 
 ```python
 tests = (("a", "b", "c"), "proof_test_interval")

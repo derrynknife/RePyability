@@ -8,7 +8,15 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NonRepairable, NonRepairableRBD, RepairableRBD
+from repyability import (
+    Campaign,
+    Leg,
+    NodeState,
+    NonRepairable,
+    NonRepairableRBD,
+    PhasedMission,
+    RepairableRBD,
+)
 from repyability.maintenance import AgePolicy, Prices, UnitPlan
 from repyability.rbd import routes
 from repyability.rbd.serialisation import rbd_from_json, rbd_to_json
@@ -138,3 +146,44 @@ def test_a_diagram_is_a_life_wherever_a_life_is():
     )
     route = spec.analysis_routes()["mean_availability"]
     assert route.route in (routes.EXACT, routes.NUMERICAL)
+
+
+def test_a_diagram_some_of_whose_units_never_fail_is_simulated():
+    # A diagram of one part is that part's own life, and so are its draws:
+    # new, from an age and in a campaign.
+    life = surv.Weibull.from_params([500.0, 1.5], lfp_p=0.6)
+    one = [("s", "a"), ("a", "t")]
+    whole = NonRepairableRBD(one, {"a": life})
+    with pytest.raises(ValueError, match="too many never fail"):
+        whole.qf(0.7)
+    options = {
+        "mc_samples": 200,
+        "seed": 3,
+        "control_variate": False,
+        "conditional": False,
+    }
+    for state in (None, {"a": NodeState(age=300.0)}):
+        runs = [
+            RepairableRBD(
+                one, {"a": {"reliability": model, "repairability": REPAIR}}
+            ).availability(2000.0, state=state, **options)
+            for model in (life, whole)
+        ]
+        assert runs[0].system_failures > 100
+        assert runs[0].system_failures == runs[1].system_failures
+        np.testing.assert_allclose(runs[0].uptimes, runs[1].uptimes, 1e-9)
+
+    flown = [
+        Campaign(
+            [
+                Leg(
+                    "week",
+                    PhasedMission([("run", 100.0, NonRepairableRBD(one, m))]),
+                    count=8,
+                )
+            ],
+            members={"one": {"a": 300.0}},
+        ).missions_completed(method="simulate", mc_samples=2000, seed=1)
+        for m in ({"a": life}, {"a": whole})
+    ]
+    np.testing.assert_allclose(flown[0].every, flown[1].every, 1e-12)

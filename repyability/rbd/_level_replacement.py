@@ -60,10 +60,13 @@ in the rates of failure and replacement, and up to about 1e-4 in the
 availability just after an inspection when the replacement level is close
 to the failure threshold (the units kept just short of it fail at once,
 within the cell). The grid over an interval adds its own error, as for
-replacement on condition by age (``_block_replacement._grid``).
+replacement on condition by age (``_block_replacement``); what bends within
+its steps, just after an inspection, is read as there, and a unit put into
+service at a time known is at a level drawn from ``y0`` over just the time
+since.
 
 From new, the first interval starts with the unit put into service at
-``y0``. Started from a state (``LevelHead``), the unit's own curve takes it
+``y0``. Started from a state (``BlockHead``), the unit's own curve takes it
 to its first inspection (the time left to it on its calendar), as for
 replacement on condition by age: the unit in service then, if up, is at a
 level measured now (or at ``y0``, new) and its level at the inspection
@@ -75,26 +78,31 @@ from new. In the long-run state, the settled interval from its phase on.
 """
 
 import math
-from typing import Callable, NamedTuple, Optional, Tuple
+from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from ._block_replacement import (
-    _MAX_VALUES,
-    _SETTLED,
     _UNSUPPORTED,
     BlockAvailability,
+    BlockCycle,
     BlockHead,
-    _carry,
+    _availability,
+    _begun_before,
+    _Down,
     _Duration,
-    _grid,
+    _failing,
     _Grid,
     _head_start,
-    _masses,
+    _Interval,
+    _long_run,
+    _put_in_since,
     _steps,
+    _unchanged,
+    _until,
 )
-from ._condition_replacement import ConditionCycle
-from ._degradation import _kinds, level_below
+from ._condition_replacement import _the_rest
+from ._degradation import _kinds, failed_within, level_below
 
 #: Cells of the level grid per spread (standard deviation) of the level's
 #: change over one inspection interval; at least, and at most, so many.
@@ -172,9 +180,9 @@ def check_models(life, repair, duration, level: float, interval, node):
             f"their levels have no long-run spread to follow. {_UNSUPPORTED}"
         )
     _Duration(repair, "repair", node)
-    _Duration(duration, "replacement", node)
+    replace = _Duration(duration, "replacement", node)
     cells = len(_edges(life, level, float(interval), node)) - 1
-    steps = _steps(life, float(interval))
+    steps = _steps(life, float(interval), replace)
     if cells * (steps + 1) > _MAX_SURVIVAL:
         raise NotImplementedError(
             _WHY.format(node=node)
@@ -190,15 +198,15 @@ class _Levels(NamedTuple):
     last the level itself); ``kernel`` (``n`` by ``n + 1``), the
     probability that a unit in each cell is unfailed an interval later
     and in each cell, or at or past the replacement level (the last
-    column); ``survival`` (``n`` by the interval's grid), that a unit in
-    each cell is unfailed by each time of the grid; and ``fresh`` (the
+    column); ``failed`` (``n`` by the interval's grid), that a unit in
+    each cell has failed by each time of the grid; and ``fresh`` (the
     grid by ``n + 1``), that a unit put into service at ``y0`` is
     unfailed after each time of the grid and in each cell, or at or past
     the level."""
 
     edges: np.ndarray
     kernel: np.ndarray
-    survival: np.ndarray
+    failed: np.ndarray
     fresh: np.ndarray
 
 
@@ -216,7 +224,7 @@ def _landed(life, edges: np.ndarray, start, t) -> np.ndarray:
 def _levels(life, level: float, g: _Grid, node) -> _Levels:
     """The level grid of a unit replaced at ``level``, and its transfers
     (see ``_Levels``), from ``level_below``."""
-    threshold, y0 = float(life.threshold), float(life.y0)
+    y0 = float(life.y0)
     T = g.interval
     edges = _edges(life, level, T, node)
     n = len(edges) - 1
@@ -230,13 +238,13 @@ def _levels(life, level: float, g: _Grid, node) -> _Levels:
         return _landed(life, edges, start, t)
 
     kernel = np.einsum("ijk,j->ik", counted(points, T), weights)
-    # The survival from each cell over the grid, Gauss point by point
-    # (``level_below`` at the threshold), and at 0 surely.
-    survival = np.ones((n, g.steps + 1))
+    # The failures from each cell over the grid, Gauss point by point, and
+    # none at 0.
+    failed = np.zeros((n, g.steps + 1))
     if n:
         times = g.grid[1:]
-        survival[:, 1:] = sum(
-            w * level_below(life, points[:, j, None], times, threshold)
+        failed[:, 1:] = sum(
+            w * failed_within(life, points[:, j, None], times)
             for j, w in enumerate(weights)
         )
     # From y0, over each time of the grid: at 0, at y0 itself.
@@ -247,29 +255,12 @@ def _levels(life, level: float, g: _Grid, node) -> _Levels:
     else:
         cell = int(np.searchsorted(edges, y0, side="right")) - 1
         fresh[0, min(cell, n - 1)] = 1.0
-    return _Levels(edges, kernel, survival, fresh)
-
-
-class LevelHead(NamedTuple):
-    """How a unit replaced on condition by its level and started from a
-    state reaches its first inspection, ``length`` after the start (see
-    ``_block_replacement.BlockHead``): up there with probability ``up``;
-    ``failures(u)``, its expected failures before each ``u`` up to it;
-    ``down_sf``, the survival function of what is left of the repair or
-    replacement it was in at the start (None if it was up); and
-    ``level``, if it was up, the level of the unit in service at the
-    start (measured now, or ``y0`` if new)."""
-
-    length: float
-    up: float
-    failures: Callable[[np.ndarray], np.ndarray]
-    down_sf: Optional[Callable[[np.ndarray], np.ndarray]] = None
-    level: Optional[float] = None
+    return _Levels(edges, kernel, failed, fresh)
 
 
 class LevelModel:
     """A component replaced on condition by its level, ready to follow:
-    the interval's grid (``_block_replacement._grid``) and the level
+    the interval's grid (``_block_replacement._Grid``) and the level
     grid's transfers (``_Levels``), built once and kept with the diagram
     (see ``level_model``)."""
 
@@ -277,61 +268,70 @@ class LevelModel:
         self.node = node
         self.life = life
         check_models(life, repair, duration, level, interval, node)
-        self.g = _grid(
-            life,
-            repair,
-            duration,
-            interval,
-            node,
-            starts=True,
-            life_checked=False,
-        )
+        self.g = _Grid(life, repair, duration, interval, node)
         self.levels = _levels(life, float(level), self.g, node)
-        self._cycle: Optional[ConditionCycle] = None
+        self._cycle: Optional[BlockCycle] = None
 
-    def _head_levels(self, head: LevelHead) -> np.ndarray:
-        """The units up at the first inspection after ``head``, by level
-        on the grid (the last at or past the replacement level): the one
-        in service at the start, from its level over ``head.length``;
-        and those put into service since, one after each repair (of the
-        failures before the inspection, in cells of the grid's step back
-        from it, each repair integrated exactly over its cell) and after
-        the repair or replacement going on at the start, from ``y0`` over
-        the time since (half of each cell's starts at each of its ends),
-        scaled to the probability that such a unit is up there."""
-        from scipy.signal import fftconvolve
-
+    def _head_levels(self, head: BlockHead, up: float) -> np.ndarray:
+        """The units up at the first inspection after ``head``, at which
+        the unit is up with probability ``up``, by level on the grid (the
+        last at or past the replacement level): ``head.first``, from its
+        level then; and those put into service since the start, from ``y0``
+        over the time since, scaled to the probability that such a unit is
+        up there."""
         g, lv = self.g, self.levels
-        assert g.done is not None  # starts=True
-        h = g.h
         first = np.zeros(len(lv.edges))
-        if head.level is not None:
-            first = _landed(self.life, lv.edges, head.level, head.length)
-        cells = max(1, int(np.ceil(head.length / h - 1e-9)))
-        cells = min(cells, g.steps)
-        edges = np.maximum(head.length - h * np.arange(cells + 1), 0.0)
-        counts = np.asarray(head.failures(edges), dtype=float)
-        late = np.maximum(counts[:-1] - counts[1:], 0.0) / h
-        ending = np.diff(g.done)[:cells]
-        started = np.zeros(cells + 1)
-        started[:cells] = fftconvolve(late, ending[::-1])[
-            cells - 1 : 2 * cells - 1  # noqa: E203
-        ]
-        if head.down_sf is not None:
-            started += 1.0 - np.asarray(head.down_sf(edges), dtype=float)
-        within = np.maximum(started[:-1] - started[1:], 0.0)
-        masses = np.zeros(cells + 1)
-        masses[:-1] += 0.5 * within
-        masses[1:] += 0.5 * within
-        since = masses @ lv.fresh[: cells + 1]
-        wanted = float(head.up) - float(first.sum())
-        total = float(since.sum())
-        if wanted <= 0.0 or total <= 0.0:
-            return first
-        return first + since * (wanted / total)
+        if head.first is not None:
+            first = _landed(self.life, lv.edges, *head.first)
+        since = _put_in_since(head, g, self.node)[: g.steps + 1]
+        since = since @ lv.fresh[: len(since)]
+        share = _the_rest(float(since.sum()), up - float(first.sum()))
+        return first + share * since
+
+    def _followed(self, head: Optional[BlockHead] = None):
+        """The unit followed from one inspection to the next, from new or
+        after ``head`` (see the module docstring), as
+        ``_condition_replacement._followed`` follows one by age: each
+        interval as an ``_Interval``, with what its starting inspection
+        found, on which all that follows depends: the repairs and
+        replacements going on, and the units up, by level."""
+        g, lv = self.g, self.levels
+        # The units up at each interval's starting inspection, by level (the
+        # last at or past the replacement level), and what the unit is in if
+        # it is down: from new, none, and nothing.
+        by_level = np.zeros(len(lv.edges))
+        down = _Down.new(g)
+        if head is not None:
+            down = _head_start(head, g)
+            by_level = self._head_levels(head, 1.0 - down.chance())
+        while True:
+            found = down.at(g), np.cumsum(by_level)
+            # The inspection: those at or past the level are replaced.
+            inspected = float(found[1][-1])
+            replaced, kept = float(by_level[-1]), by_level[:-1]
+            down = down.replaced(replaced, g.replace)
+            # The units kept, by level, by their failures in each cell.
+            passed = g.follow(down, _failing(kept @ lv.failed))
+            yield (
+                _Interval.of(g, passed, replaced, inspected=inspected),
+                found,
+            )
+            # The units up at the inspection that ends the interval, by
+            # level: those put into service in it, from y0 over the time
+            # since, and those kept, an interval on.
+            put_in, known = g.put_in(down, passed)
+            since = put_in[::-1] @ lv.fresh
+            for chance, after in known.T:
+                y0, by = float(self.life.y0), g.interval - after
+                since += chance * _landed(self.life, lv.edges, y0, by)
+            down = down.later(g, passed.fails)
+            survivors = kept @ lv.kernel
+            up = 1.0 - down.chance() - float(survivors.sum())
+            share = _the_rest(float(since.sum()), up)
+            by_level = survivors + share * since
 
     def availability(
-        self, horizon: float, head: Optional[LevelHead] = None
+        self, horizon: float, head: Optional[BlockHead] = None
     ) -> BlockAvailability:
         """The unit's point availability from new (or after ``head``,
         from a state) over ``[0, horizon]`` (from the first inspection,
@@ -340,7 +340,8 @@ class LevelModel:
         interval (see the module docstring): a ``BlockAvailability`` with
         ``inspected``, the probability that the unit is up at the
         inspection that starts each interval, and ``replaced``, that it
-        is replaced there.
+        is replaced there. It repeats once an inspection finds what the last
+        did.
 
         Raises
         ------
@@ -348,173 +349,35 @@ class LevelModel:
             If the availability has not settled into repeating within the
             intervals the grid can keep.
         """
-        from scipy.signal import fftconvolve
+        intervals, settled = self._until(horizon, head)
+        return _availability(intervals, settled, _begun_before(head))
 
-        g, lv, node = self.g, self.levels, self.node
-        steps, h, T = g.steps, g.h, g.interval
-        assert g.renewals is not None and g.done is not None
-        most = max(3, _MAX_VALUES // (steps + 1))
-        count = (
-            int(np.floor(horizon / T)) + 1
-            if np.isfinite(horizon)
-            else most + 1
-        )
-        # The units put into service: the one put in, and one after each
-        # repair (half of each cell's renewals at each of its ends).
-        renewals = np.diff(g.renewals)
-        put_in = np.zeros(steps + 1)
-        put_in[0] = 1.0
-        put_in[:-1] += 0.5 * renewals
-        put_in[1:] += 0.5 * renewals
-        ending = np.diff(g.done)
-        start_P = g.replace.cdf(g.rho)
-        start_C = g.rho - g.replace.in_progress(g.rho)
-        down = 1.0 - g.A
-
-        if head is None:
-            # The first interval: put into service new at 0, no
-            # inspection.
-            P = np.ones(g.length + 1)
-            C = g.rho.copy()
-            other = np.zeros(g.length + 1)
-            replaced, inspected = 1.0, 0.0
-            kept = np.zeros(len(lv.edges) - 1)
-        else:
-            # The first inspection after the head: the repairs going on
-            # carry on; those up at or past the level are replaced.
-            other, C, _ = _head_start(
-                BlockHead(head.length, head.up, head.failures, head.down_sf),
-                g,
-            )
-            by_level = self._head_levels(head)
-            inspected = float(by_level.sum())
-            replaced = float(by_level[-1])
-            kept = by_level[:-1]
-            P = other + replaced * start_P
-            C = C + replaced * start_C
-        rows: list = []
-        probabilities: list = []
-        failing: list = []
-        looked: list = []
-        settled = False
-        for k in range(count):
-            # The units kept at the inspection, by level: up, and their
-            # failures in each cell of the interval, whose repairs put new
-            # units into service.
-            kept_up = kept @ lv.survival
-            kept_cells = np.maximum(kept_up[:-1] - kept_up[1:], 0.0)
-            if kept_cells.any():
-                started = np.zeros(g.length + 1)
-                started[1:] = fftconvolve(kept_cells / h, ending)[: g.length]
-                started = np.clip(started, 0.0, None)
-                P = P + started
-                other = other + started
-                C = C + np.concatenate(
-                    [[0.0], np.cumsum(0.5 * h * (started[1:] + started[:-1]))]
-                )
-            w = _masses(P, C, steps, h)
-            row = (
-                other[: steps + 1]
-                - fftconvolve(w, down)[: steps + 1]
-                + kept_up
-            )
-            density = np.diff(fftconvolve(w, g.N)[: steps + 1]) / h
-            failures = np.concatenate(
-                [[0.0], np.cumsum(density * h + kept_cells)]
-            )
-            if (
-                k >= 2
-                and abs(replaced - probabilities[-1]) < _SETTLED
-                and abs(inspected - looked[-1]) < _SETTLED
-                and np.max(np.abs(row - rows[-1])) < _SETTLED
-                and np.max(np.abs(failures - failing[-1])) < _SETTLED
-            ):
-                settled = True
-                break
-            if len(rows) == most:
-                raise NotImplementedError(
-                    _WHY.format(node=node)
-                    + f"and its availability has not settled after {most} "
-                    "inspection intervals, as far as the grid can follow "
-                    f"it. {_UNSUPPORTED}"
-                )
-            rows.append(row)
-            probabilities.append(replaced)
-            failing.append(failures)
-            looked.append(inspected)
-            # The units up at the inspection that ends the interval, by
-            # level: those put into service in it, from y0 over the time
-            # since (scaled to the probability that such a unit is up,
-            # so that none is lost), and those kept, an interval on.
-            ages = fftconvolve(w, put_in)[steps::-1].copy()  # by age
-            since = ages @ lv.fresh
-            total, wanted = float(since.sum()), float(w @ g.A[::-1])
-            if total > 0.0:
-                since *= wanted / total
-            by_level = since + kept @ lv.kernel
-            other, C, _ = _carry(P, C, density, g)
-            # The inspection: those at or past the level are replaced.
-            inspected = float(by_level.sum())
-            replaced = float(by_level[-1])
-            kept = by_level[:-1]
-            P = other + replaced * start_P
-            C = C + replaced * start_C
-        return BlockAvailability(
-            T,
-            g.grid,
-            np.array(rows),
-            np.array(probabilities),
-            g.replace,
-            settled,
-            np.array(failing),
-            head is None,
-            np.array(looked),
+    def _until(self, horizon: float, head: Optional[BlockHead] = None):
+        """The unit's intervals over ``[0, horizon]``, or until they repeat,
+        and whether they do (see ``_block_replacement._until``)."""
+        return _until(
+            self._followed(head),
+            lambda now, last: all(map(_unchanged, now, last)),
+            horizon,
+            self.g,
+            _WHY.format(node=self.node) + "and its availability",
         )
 
-    def cycle(self) -> ConditionCycle:
+    def cycle(self) -> BlockCycle:
         """The unit's long-run values: those of the interval its
-        availability from new settles into (see the module docstring),
-        as a ``ConditionCycle`` over one inspection interval (its
-        ``length``), with ``replaced`` the probability that the
-        inspection replaces the unit, so that each mean over the
-        interval's length is a long-run rate.
+        availability from new settles into (see the module docstring), as a
+        ``BlockCycle`` of one inspection interval, with ``replaced`` the
+        probability that the inspection replaces the unit, so that each mean
+        over the interval's length is a long-run rate.
 
         Raises
         ------
         NotImplementedError
             As ``availability`` does.
         """
-        if self._cycle is not None:
-            return self._cycle
-        result = self.availability(np.inf)
-        g = self.g
-        h, T = g.h, g.interval
-        replaced = float(result.replaced[-1])
-        assert result.inspected is not None  # inspected at each interval
-        before = float(result.inspected[-1])
-        # The replacement at the interval's start, back in service by each
-        # time (its CDF), averaged over each cell; the rest is linear
-        # on the grid.
-        done = g.grid - g.replace.in_progress(g.grid)
-        row = result.smooth[-1]
-        availability = np.clip(
-            0.5 * (row[1:] + row[:-1]) + replaced * np.diff(done) / h,
-            0.0,
-            1.0,
-        )
-        failures = result.failures[-1]
-        out_for = 1.0 - float(g.replace.cdf(np.zeros(1))[0])
-        self._cycle = ConditionCycle(
-            float(h * availability.sum()),
-            T,
-            float(failures[-1]),
-            g.grid,
-            availability,
-            np.maximum(np.diff(failures) / h, 0.0),
-            before,
-            max(0.0, before - replaced * out_for),
-            replaced,
-        )
+        if self._cycle is None:
+            row = self._until(np.inf)[0][-1]
+            self._cycle = _long_run(row, self.g.interval, row.replaced)
         return self._cycle
 
 

@@ -179,9 +179,9 @@ NO_RELIABILITY = [
     ),
     (
         lambda: StandbyModel(
-            [W([100, 2]), W([80, 1.5]), W([100, 2]), W([90, 3])], k=3
+            [W([100, 2])] * 3 + [W([80, 1.5]), W([90, 3])], k=3
         ),
-        "cold standby with 3 different units operating",
+        "cold standby with 3 units operating and different spares",
     ),
     (
         lambda: LoadSharingModel(
@@ -190,7 +190,7 @@ NO_RELIABILITY = [
         "units that are different",
     ),
 ]
-IDS = ["warm, two operating", "cold, three different", "load sharing"]
+IDS = ["warm, two operating", "cold, different spares", "load sharing"]
 
 
 @pytest.mark.parametrize("build, case", NO_RELIABILITY, ids=IDS)
@@ -266,6 +266,8 @@ def test_exact_and_numerical_models_are_unchanged():
         lambda: StandbyModel([W([100, 2]), W([80, 1.5])], dormancy_factor=1),
         lambda: StandbyModel([W([100, 2])] * 3, k=2),
         lambda: StandbyModel([W([100, 2]), W([80, 1.5]), E([0.01])], k=2),
+        lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=2),
+        lambda: StandbyModel([W([100, 2]), W([80, 1.5])] * 2, k=3),
         lambda: LoadSharingModel([aft("exponential")] * 2, load=2.0),
         lambda: LoadSharingModel([aft("weibull")] * 2, load=2.0),
     ):

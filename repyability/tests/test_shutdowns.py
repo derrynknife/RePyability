@@ -213,6 +213,52 @@ def test_a_block_renewed_at_each_shut_fails_only_between_them():
     assert rbd.expected_cost_rate() == pytest.approx((3.0 + 5.0) / P, 1e-7)
 
 
+@pytest.mark.parametrize("duration", [72.0, 71.37, 8.0])
+def test_the_long_run_of_parts_renewed_at_a_shut_is_a_settled_year_s(
+    duration,
+):
+    # Shut once a year, wherever the shut ends on the grid over the year:
+    # parts that all but never fail are down for the shut alone, as
+    # planned; and a line of a pump and a motor that do fail is, once it
+    # has settled, down every year as the long run says.
+    year = 8760.0
+
+    def line(**lives):
+        path = ["s", *lives, "t"]
+        parts = {
+            name: {
+                "reliability": life,
+                "repairability": E([1 / 24.0]),
+                "preventive": {"shutdown": "line"},
+            }
+            for name, life in lives.items()
+        }
+        return RepairableRBD(
+            list(zip(path[:-1], path[1:])),
+            parts,
+            shutdowns={"line": {"period": year, "duration": duration}},
+        )
+
+    never = line(a=E([1e-15]), b=E([1e-15]))
+    assert never.mean_unavailability() * year == pytest.approx(duration, 1e-8)
+    effect = never.maintenance_effect()
+    assert effect.system_planned_downtime * year == pytest.approx(
+        duration, 1e-8
+    )
+    assert effect.system_unplanned_downtime == pytest.approx(0, abs=1e-12)
+
+    both = line(pump=W([30000.0, 2.0]), motor=W([60000.0, 1.5]))
+    effect = both.maintenance_effect()
+    years = both.expected_events([9 * year, 10 * year])
+    for part in ("system_planned_downtime", "system_unplanned_downtime"):
+        (tenth,) = np.diff(getattr(years, part))
+        assert getattr(effect, part) * year == pytest.approx(tenth, 1e-7)
+    (failures,) = np.diff(years.system_failures)
+    assert both.system_failure_frequency() * year == pytest.approx(
+        failures, 2e-6
+    )
+
+
 def test_a_paused_block_is_its_own_process_shifted_by_the_shuts():
     rbd = one(shutdown=shut(idle_ageing=False))
     a = MU / (LAM + MU)
@@ -303,6 +349,149 @@ def test_the_npv_discounts_each_shut_at_its_time():
     )
     rows = [r for r in npv.cash_flows if r["category"] == "shutdown"]
     assert [r["undiscounted"] for r in rows] == [-25.0, -25.0]
+
+
+# -- units dead on arrival, put in as a shut ends -----------------------------
+
+#: How often ``a`` fails, the share of its units that are dead on arrival, and
+#: how many of those are put in for each that works: it is repaired in no time.
+FAILS, DEAD = 1 / 200.0, 0.3
+ODDS = DEAD / (1 - DEAD)
+IN_LINE = [("s", "a"), ("a", "b"), ("b", "t")]
+BESIDE = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+
+
+def held_together(kind, first, b=None, period=P, offset=OFFSET, duration=D):
+    """``a`` in line with ``b`` (or beside it), which is ``one``'s block but
+    for its keys ``b``, held by a shut that ``a`` is put in at the end of."""
+    calendar = {"period": period, "offset": offset}
+    task, bound = "preventive", {"shutdown": "line"}
+    if kind == "at given times":
+        calendar = {"times": [50.0, 130.0, 300.0]}
+    elif kind == "by its own calendar":
+        # The shuts hold b alone, and a is out for as long at the same times.
+        calendar = {"period": period, "scope": ["b"]}
+        bound = {
+            "policy": "block",
+            "interval": period,
+            "duration": FIXED([duration]),
+        }
+    elif kind == "tested":
+        task = "inspection"
+    units = {
+        "a": {
+            "reliability": E([FAILS], f0=DEAD),
+            "repairability": "instant",
+            task: bound,
+        },
+        "b": {"reliability": E([LAM]), "repairability": E([MU]), **(b or {})},
+    }
+    rbd = RepairableRBD(
+        BESIDE if kind == "in parallel" else IN_LINE,
+        {name: units[name] for name in sorted(units, reverse=first == "b")},
+        shutdowns={"line": {**calendar, "duration": duration}},
+    )
+    return rbd, rbd._shutdowns["line"].starts(1000.0)
+
+
+def up_over(start, stop, rate=0.0):
+    """The integral of ``own`` from ``start`` to ``stop``, of what is left
+    of something that goes at ``rate`` from ``start``."""
+    total, length = LAM + MU, stop - start
+
+    def left(rate):
+        return -math.expm1(-rate * length) / rate if rate else length
+
+    later = LAM * math.exp(-total * start) * left(rate + total)
+    return (MU * left(rate) + later) / total
+
+
+def failures_by(x, kind, shuts):
+    """The system's failures before ``x``: on line, ``a``'s while ``b`` is
+    up and ``b``'s while ``a`` is (in parallel, ``a``'s while ``b`` is down),
+    and as each shut ends those of the dead ones put in, which find ``b`` as
+    it is on its own, let go."""
+    tested, parallel = kind == "tested", kind == "in parallel"
+    up = 1 - DEAD if tested else 1.0
+    count = DEAD if tested else 0.0 if parallel else ODDS
+    back = 0.0
+    for start in [*shuts, math.inf]:
+        stop = min(start, x)
+        if parallel:
+            on_line = stop - back - up_over(back, stop)
+            count += FAILS * (1 + ODDS) * on_line
+        elif tested:  # failed, it stays so until the next test
+            count += (FAILS + LAM) * up * up_over(back, stop, FAILS)
+            up *= math.exp(-FAILS * (stop - back))
+        else:
+            count += (FAILS * (1 + ODDS) + LAM) * up_over(back, stop)
+        back = start + D
+        if back >= x:
+            return count
+        found = 1 - own(back) if parallel else own(back)
+        count += ((1 - up) * DEAD if tested else ODDS) * found
+        up += (1 - up) * (1 - DEAD)
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "renewed",
+        "at given times",
+        "by its own calendar",
+        "in parallel",
+        "tested",
+    ],
+)
+def test_a_shut_lets_go_before_the_units_put_in_as_it_ends(kind, first):
+    rbd, shuts = held_together(kind, first)
+    about = np.add.outer(shuts[:3], [-1.0, 5.0, D, D + 1e-4, 40.0])
+    x = np.append(about.ravel(), [5.0, 395.0])
+    right = [failures_by(t, kind, shuts) for t in x]
+    np.testing.assert_allclose(rbd.expected_failures(x), right, rtol=1e-7)
+
+
+@pytest.mark.parametrize("first", ["a", "b"])
+@pytest.mark.parametrize(
+    "period, offset, duration",
+    # (In the last two, the end of a's test, worked out on its own calendar,
+    # rounds to just before the shut's.)
+    [(P, OFFSET, D), (1.0, 0.1, 0.1), (100.1, 10.01, 7.007)],
+)
+@pytest.mark.parametrize("kind", ["renewed", "in parallel", "tested"])
+def test_the_units_put_in_as_a_shut_ends_in_the_long_run(
+    kind, period, offset, duration, first
+):
+    rbd, _ = held_together(kind, first, None, period, offset, duration)
+    a, on_line = MU / (LAM + MU), period - duration
+    if kind == "renewed":
+        right = (FAILS * (1 + ODDS) + LAM) * a * on_line + ODDS * a
+    elif kind == "in parallel":
+        right = (FAILS * (1 + ODDS) * on_line + ODDS) * (1 - a)
+    else:
+        lost = -math.expm1(-FAILS * on_line)
+        up = (1 - DEAD) / (1 - (1 - lost) * DEAD)
+        right = (FAILS + LAM) * a * up * lost / FAILS
+        right += (1 - up * (1 - lost)) * DEAD * a
+    assert rbd.system_failure_frequency() == pytest.approx(
+        right / period, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("first, seen", [("a", 2), ("b", 5)])
+def test_a_block_out_at_a_shut_is_back_in_its_turn(first, seen):
+    # b does not fail. The first shut (at 20 h) does not renew it, and those
+    # at 120, 220 and 320 h do (120 h and then 90 h old): a's units are put
+    # in before it is back, or after, as the diagram lists them.
+    b = {
+        "reliability": E([1e-15]),
+        "repairability": "instant",
+        "preventive": {"shutdown": "line", "older_than": 60.0},
+    }
+    rbd, _ = held_together("renewed", first, b)
+    right = ODDS * seen + FAILS * (1 + ODDS) * (365.0 - 4 * D)
+    assert rbd.expected_failures(365.0) == pytest.approx(right, rel=1e-8)
 
 
 # -- routes and engines -------------------------------------------------------
