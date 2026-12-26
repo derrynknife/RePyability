@@ -71,19 +71,19 @@ Condition-based state (`NodeState`) is not part of the RBD and is not saved.
 
 A `FaultTree` saves the same way (`to_dict`, `to_json`, `from_dict`,
 `from_json`: its gates, events (a repaired event's spec as a diagram's
-component's), common-cause groups and the uncertainty it carries, whose
-distributions must be surpyval's; a tree that carries one saves as version 2
-of the form, which RePyability 0.22 and earlier load without it), and so
-does a
+component's), common-cause groups, repair crews and the uncertainty it
+carries, whose distributions must be surpyval's; a tree with an uncertainty
+or with crews saves as a later version of the form, which RePyability 0.21
+and earlier load without them), and so does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under
 `"type": "Network"` (one with a node's capacity, or an element at several
-levels, is version 2 of the form, which RePyability 0.22 and earlier do not
+levels, is version 2 of the form, which RePyability 0.21 and earlier do not
 read). An `EventTree` saves its initiating event, its
 headings (each fault tree as a `FaultTree` saves), its paths with their
 outcomes, the outcomes' consequences and the uncertainty it was given (with
-either of these two as version 2 of the form, which RePyability 0.22 and
+either of these two as version 2 of the form, which RePyability 0.21 and
 earlier load without them). A model given as a probability is saved as the
 `FixedEventProbability` it is taken as; one that is not surpyval's cannot
 be saved. A `PhasedMission` saves under `"type": "PhasedMission"`: each

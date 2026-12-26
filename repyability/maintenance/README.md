@@ -5707,7 +5707,7 @@ coarsest grid's refusal.
   - *A unit dead on arrival* (a life with `f0`) is found by the next
     test, and lies failed until then, however long a test takes: UC-18's
     sum starts at 1, not at `R(0)`, and the `F` of a device renewed at
-    every test starts at `f0`. (0.22 had a test in no time find it as it
+    every test starts at `f0`. (0.21 had a test in no time find it as it
     was put in, as a diagram's simulation then did and its worked-out
     values did not: 22.0% for the 29.7% of a Weibull life of 1,000 hours,
     shape 2, 2 in 10 dead on arrival, tested every 500 hours.)

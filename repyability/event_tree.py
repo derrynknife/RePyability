@@ -1983,7 +1983,7 @@ class EventTree:
             ``to_dict()``), the paths with their outcomes, and the
             outcomes' consequences and the ``uncertainty`` the event tree
             was given, where there are any (saved as ``"version": 2``, which
-            releases up to 0.22 do not check: they read such a tree without
+            releases up to 0.21 do not check: they read such a tree without
             them). An uncertainty's distributions must be surpyval's.
         """
         from repyability._version import __version__

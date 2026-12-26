@@ -1574,18 +1574,16 @@ and tested against).
   `test_auto_refuses_a_cycle_too_long_with_a_ready_horizon` in
   `test_exact_or_horizon.py`). Tests written in the removed forms
   check the solvers' numbers through `tests/_priced.py`, which lays them
-  on the public forms. 0.21 and 0.22 deprecate nothing, so 0.22 and
-  0.23 remove nothing (`NEXT_REMOVAL`, which
+  on the public forms. 0.21 deprecated nothing, so 0.22 removes
+  nothing. 0.22 deprecates, for 0.23 to refuse (`NEXT_REMOVAL`, which
   `test_what_0_22_deprecates_goes_in_0_23` in `test_api_consistency.py`
-  reminds). 0.23 deprecates, for 0.24 to refuse (`REMOVED_IN_0_24`,
-  `test_what_0_23_deprecates_goes_in_0_24`), a life's times taken as
-  hours at stops on dates where it names no unit of time and no plan
-  runs it (`_shutdowns._Layout`), and a forecast's `calendar=` timed
-  from another day or plan than the forecast
-  (`_site_policy.on_a_forecast`). A new
-  deprecation warns through `deprecation.renamed`, `renamed_attribute`,
-  `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
-  that fails once the version reaches its removal.
+  reminds), a life's times taken as hours at stops on dates where it
+  names no unit of time and no plan runs it (`_shutdowns._Layout`), and
+  a forecast's `calendar=` timed from another day or plan than the
+  forecast (`_site_policy.on_a_forecast`). A new deprecation warns
+  through `deprecation.renamed`, `renamed_attribute`, `called`,
+  `ignored`, `moved`, `replaced` or `refuses_from`, with a test that
+  fails once the version reaches its removal.
 - **A life starts at 0.** surpyval keeps what a model puts below 0 (a
   negative offset, a Normal), and draws and averages it as it is; a unit
   cannot fail before it is put in, so that share is dead on arrival, and
@@ -1650,7 +1648,7 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.35 is the minimum (0.33 was 0.22's): a joint model's
+surpyval 0.35 is the minimum (0.31 was 0.21's): a joint model's
 prediction is right where the marker acts strongly on the life (#2234),
 the density of a gamma process's life and of a destructive test's keeps
 its digits to the end (#2276), and so do the quantiles of a small hazard

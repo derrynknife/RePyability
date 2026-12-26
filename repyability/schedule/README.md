@@ -1021,7 +1021,7 @@ on an operating schedule) is answered by the same code: its three dates
 - **What was wrong:** one `last_done_reading` was taken as the reading of
   whichever meter a limit went by. With `last_done_reading=11_990` the
   compressor's starts were due at 12,020 starts, years off, and its first
-  date came out as 3 February, with no word of it (0.18 to 0.22).
+  date came out as 3 February, with no word of it (0.18 to 0.21).
 - **Decisions (defaults):**
   - One number is the reading of the one meter the limits go by. With
     limits on two meters it is refused, asking for each meter's; but 0,

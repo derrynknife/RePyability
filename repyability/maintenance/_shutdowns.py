@@ -26,7 +26,7 @@ import numpy as np
 from repyability.maintenance._calendar import ANYTIME, _common_multiple
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
-from repyability.utils.deprecation import REMOVED_IN_0_24, refuses_from
+from repyability.utils.deprecation import NEXT_REMOVAL, refuses_from
 
 #: Hours in a plain period's units: a month is a twelfth of a year of
 #: 365.25 days. A plain period (``every="30 days"``) is a fixed length of
@@ -1401,7 +1401,7 @@ class _Layout:
                     if self.unit is None
                     else "; or plan=, how the equipment runs."
                 ),
-                REMOVED_IN_0_24,
+                NEXT_REMOVAL,
             )
         if part is not None and plan is not None and self.unit is None:
             self.notes.append(
@@ -1731,7 +1731,7 @@ class _Layout:
 
     def pace_on_dates(self) -> float:
         """``pace``, a clock that has none taken as hours (which warns, and
-        0.24 refuses)."""
+        0.23 refuses)."""
         return self.pace() or 24.0 * 365.25
 
     def years_at(self, model_times: np.ndarray) -> np.ndarray:

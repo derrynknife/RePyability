@@ -29,7 +29,7 @@ from repyability._version import __version__
 from repyability.rbd.ccf import with_parameters
 from repyability.rbd.uncertainty import draw_ccf_models
 from repyability.utils import deprecation
-from repyability.utils.deprecation import NEXT_REMOVAL, REMOVED_IN_0_24
+from repyability.utils.deprecation import NEXT_REMOVAL
 
 W, E = surv.Weibull.from_params, surv.Exponential.from_params
 F = FixedEventProbability.from_params
@@ -196,25 +196,19 @@ def test_the_spares_demand_values_are_properties():
 
 def test_what_0_22_deprecates_goes_in_0_23():
     # What 0.20 deprecated went in 0.21 (test_removed_in_0_21.py). 0.21
-    # deprecated nothing, so 0.22 removes nothing, and 0.22 deprecates
-    # nothing, so 0.23 removes nothing (NEXT_REMOVAL); a deprecation in
-    # 0.23's development goes in REMOVED_IN_0_24 (the test below). This fails
-    # as a reminder once the version reaches the next removal.
+    # deprecated nothing, so 0.22 removes nothing. 0.22 deprecates two
+    # things, for 0.23 to refuse (NEXT_REMOVAL): a life's times taken as
+    # hours, at stops on dates, where it names no unit of time and there is
+    # no plan (_shutdowns._Layout: refuse there with require_calendar); and
+    # a forecast's policy timed from another day or plan
+    # (_site_policy.on_a_forecast). This fails as a reminder once the version
+    # reaches the next removal.
     version = tuple(map(int, __version__.split(".")))
     assert version < tuple(map(int, NEXT_REMOVAL.split(".")))
-    assert NEXT_REMOVAL == "0.23" and REMOVED_IN_0_24 == "0.24"
-
-
-def test_what_0_23_deprecates_goes_in_0_24():
-    # A life's times taken as hours, at stops on dates, where it names no
-    # unit of time and there is no plan (_shutdowns._Layout: refuse there with
-    # require_calendar); and a forecast's policy timed from another day or
-    # plan (_site_policy.on_a_forecast). Fails as a reminder.
-    version = tuple(map(int, __version__.split(".")))
-    assert version < tuple(map(int, REMOVED_IN_0_24.split(".")))
+    assert NEXT_REMOVAL == "0.23"
     part = NonRepairable(W([1000, 2.5]), planned_cost=1.0, unplanned_cost=5.0)
     with pytest.warns(
-        FutureWarning, match="From 0.24 this refuses: give unit"
+        FutureWarning, match="From 0.23 this refuses: give unit"
     ):
         part.optimal_opportunity_policy(Opportunities(), now="2027-01-01")
 

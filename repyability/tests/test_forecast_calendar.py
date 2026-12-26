@@ -73,7 +73,7 @@ def test_the_policy_at_opportunities_by_year(stops, asked):
     )
 
 
-def test_a_policy_timed_from_another_day_or_plan_warns_until_0_24():
+def test_a_policy_timed_from_another_day_or_plan_warns_until_0_23():
     shut = Opportunities([Opportunity("shut", every="2000 h")])
     for asked in (
         {"now": "2027-02-01"},
@@ -84,7 +84,7 @@ def test_a_policy_timed_from_another_day_or_plan_warns_until_0_24():
         },
     ):
         policy = PART.optimal_opportunity_policy(shut, unit="hours", **asked)
-        with pytest.warns(FutureWarning, match="0.24 this refuses: work"):
+        with pytest.warns(FutureWarning, match="0.23 this refuses: work"):
             found = failures_by_period(
                 PART, TWO_YEARS, "year", calendar=policy, unit="hours"
             )

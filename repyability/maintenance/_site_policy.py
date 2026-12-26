@@ -54,7 +54,7 @@ from repyability.maintenance._shutdowns import (
 )
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
-from repyability.utils.deprecation import REMOVED_IN_0_24, refuses_from
+from repyability.utils.deprecation import NEXT_REMOVAL, refuses_from
 from repyability.utils.wrappers import outside_level
 
 #: How a planned replacement on any other day is named in results.
@@ -2048,7 +2048,7 @@ def on_a_forecast(calendar, usage, seconds, ends, age: float):
                 "work the policy out with now= the forecast's start and "
                 "plan= its duty plan (optimal_opportunity_policy), or "
                 "forecast from the policy's day on its plan.",
-                REMOVED_IN_0_24,
+                NEXT_REMOVAL,
             )
     grid, _, age = on_dates(
         calendar,

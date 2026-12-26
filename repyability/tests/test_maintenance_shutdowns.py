@@ -795,7 +795,7 @@ UNPLACED = {
 
 
 @pytest.mark.parametrize("kind", UNPLACED)
-def test_a_life_with_no_unit_is_in_hours_on_every_route_until_0_24(kind):
+def test_a_life_with_no_unit_is_in_hours_on_every_route_until_0_23(kind):
     site, asked = UNPLACED[kind]
     asked = {"now": NOW, **asked}
     part = NonRepairable(
