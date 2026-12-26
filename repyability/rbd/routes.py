@@ -11,13 +11,15 @@ An analysis is computed in one of four ways:
 - **simulated**: Monte Carlo, reproducible with a seed;
 - **refused**: the method raises.
 
-``NonRepairableRBD.analysis_routes`` and ``RepairableRBD.analysis_routes``
-give the route of each of their analyses. They take refusals from the
-checks the methods themselves run, so the report and the methods agree.
+``analysis_routes()`` gives the route of each analysis of a diagram
+(``NonRepairableRBD``, ``RepairableRBD``), of the other kinds of system, of
+a single part and of a life that RePyability works out. It takes refusals
+from the checks the methods themselves run, so the report and the methods
+agree.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Dict, Hashable, Optional, Tuple
+from typing import Any, Callable, Dict, Hashable, Optional, Tuple
 
 EXACT, NUMERICAL, SIMULATED, REFUSED = (
     "exact",
@@ -30,7 +32,7 @@ _RANK = {EXACT: 0, NUMERICAL: 1, SIMULATED: 2, REFUSED: 3}
 
 @dataclass(frozen=True)
 class AnalysisRoute:
-    """How one analysis of an RBD is computed.
+    """How one analysis of a diagram, a part or a life is computed.
 
     Attributes
     ----------
@@ -66,7 +68,7 @@ class AnalysisRoute:
         ``RepairableRBD``: ``"series"`` (a product of the components'
         survival functions), ``"chain"`` (the Markov chain of exponential
         components) or ``"phases"`` (the chain with the other lives and
-        repairs followed as phases, which takes the longest). "" where
+        repairs followed over time, which takes the longest). "" where
         there is one way.
     """
 
@@ -108,7 +110,7 @@ class AnalysisRoute:
 
 
 class AnalysisRoutes(dict):
-    """The routes of a diagram's analyses, as ``analysis_routes()`` gives
+    """The routes of an object's analyses, as ``analysis_routes()`` gives
     them: a dict of [`AnalysisRoute`][repyability.AnalysisRoute] by method
     name, which prints one method a line, ``name: route -- reason`` (the
     reason's first sentence).
@@ -126,7 +128,7 @@ class AnalysisRoutes(dict):
     'numerical'
     >>> print(routes)  # doctest: +ELLIPSIS
     Hf: exact -- The structure function over the node reliabilities, exactly.
-    allocate_redundancy: exact -- ...
+    agree_allocation: exact -- ...
     ...
     unreliability_interval: simulated -- ...
     """
@@ -161,8 +163,9 @@ def _first_sentence(reason: str) -> str:
 
 
 class Refused(ValueError):
-    """An analysis refused because the diagram has nothing it works on (no
-    capacities, no component under age replacement, nothing priced, ...).
+    """An analysis refused because what it is asked of has nothing it works
+    on (no capacities, no component under age replacement, nothing priced,
+    ...).
     A ``ValueError``, as these always were; refusals of what an analysis
     cannot work out are ``NotImplementedError``."""
 
@@ -177,6 +180,27 @@ def refusal(check: Callable[[], object]) -> Optional[str]:
         return str(error)
     return None
 
+
+def checked(
+    route: str,
+    reason: str,
+    *checks: Callable[[], object],
+    may_refuse: str = "",
+) -> AnalysisRoute:
+    """An analysis worked out by ``route``, or refused as the first of its
+    ``checks`` that refuses does."""
+    for check in checks:
+        message = refusal(check)
+        if message:
+            return refused(message)
+    return AnalysisRoute(route, reason, may_refuse=may_refuse)
+
+
+#: The route of the allocations that share a series system's target out by
+#: numbers given for each node.
+SHARED_OUT = AnalysisRoute(
+    EXACT, "A closed form in the numbers given (not the node models)."
+)
 
 #: How a Bayesian fit's posterior predictive's reliability is worked out.
 PREDICTIVE_HOW = (
@@ -201,8 +225,9 @@ def model_route(model) -> Tuple[str, str]:
     from .helper_classes import PerfectReliability, PerfectUnreliability
     from .joint_node import JointNode
     from .load_sharing_node import LoadSharingModel
+    from .markov_node import MarkovComponent
     from .non_repairable_rbd import NonRepairableRBD
-    from .numerical_convolution import ConvolvedSurvival
+    from .regression_node import RegressionNode
     from .repeated_node import RepeatedNode
     from .repeated_standby_node import RepeatedStandbyNode
     from .standby_node import StandbyModel
@@ -214,15 +239,13 @@ def model_route(model) -> Tuple[str, str]:
     if isinstance(model, (StandbyModel, LoadSharingModel)):
         if model.is_simulated:
             return REFUSED, str(model._no_reliability())
-        if isinstance(model._sf_model, ConvolvedSurvival):
-            return NUMERICAL, "a numerical convolution of its units' lives"
         how = getattr(model._sf_model, "how", None)
-        if how is not None:
-            route = getattr(model._sf_model, "route", NUMERICAL)
-            return (EXACT if route == "exact" else NUMERICAL), how
-        return EXACT, "a closed form"
+        if how is None:
+            return EXACT, "a closed form"
+        route = getattr(model._sf_model, "route", NUMERICAL)
+        return _of_units(route, how, _units(model))
     if isinstance(model, RepeatedStandbyNode):
-        return NUMERICAL, "a numerical convolution of its copies' lives"
+        return _of_units(NUMERICAL, model._sf_model.how, _units(model))
     if isinstance(model, RepeatedNode):
         return model_route(model.model)
     if isinstance(model, NonRepairableRBD):
@@ -243,7 +266,48 @@ def model_route(model) -> Tuple[str, str]:
         return NUMERICAL, JOINT_HOW
     if isinstance(model, PosteriorPredictive):
         return EXACT, PREDICTIVE_HOW
+    if isinstance(model, MarkovComponent):
+        return EXACT, "the Markov chain of its states"
+    if isinstance(model, RegressionNode):
+        if model.schedule is None or hasattr(model.schedule, "edges"):
+            return EXACT, "its regression model at its covariates"
+        return NUMERICAL, "its hazard integrated along its covariates' path"
     return EXACT, "its own sf"
+
+
+def _units(model) -> list:
+    """The lives a node model is made of (none for a life of its own)."""
+    from .load_sharing_node import LoadSharingModel
+    from .non_repairable_rbd import NonRepairableRBD
+    from .repeated_node import RepeatedNode
+    from .repeated_standby_node import RepeatedStandbyNode
+    from .standby_node import StandbyModel
+
+    if isinstance(model, StandbyModel):
+        return list(model.reliabilities)
+    if isinstance(model, NonRepairableRBD):
+        return list(model.reliabilities.values())
+    if isinstance(model, LoadSharingModel):
+        return list(model._baselines)
+    if isinstance(model, (RepeatedNode, RepeatedStandbyNode)):
+        return [model.model]
+    return []
+
+
+def _of_units(
+    route: str, how: str, units, unit_route=model_route
+) -> Tuple[str, str]:
+    """How a life made of ``units``' lives by a method of ``route`` is
+    obtained: as they are where one of them has no such value
+    (``unit_route``) or is worked out less exactly."""
+    of_units = [unit_route(unit) for unit in units]
+    for refusing in of_units:
+        if refusing[0] == REFUSED:
+            return refusing
+    worst = max(of_units, key=lambda unit: _RANK[unit[0]], default=(EXACT, ""))
+    if _RANK[worst[0]] > _RANK[route]:
+        return worst[0], f"{how}, some of them {worst[0]} ({worst[1]})"
+    return route, how
 
 
 def mean_route(model) -> Tuple[str, str]:
@@ -257,6 +321,7 @@ def mean_route(model) -> Tuple[str, str]:
     from .non_repairable_rbd import NonRepairableRBD
     from .regression_node import RegressionNode
     from .repeated_node import RepeatedNode
+    from .repeated_standby_node import RepeatedStandbyNode
     from .standby_node import StandbyModel
 
     if isinstance(model, ClockLife):
@@ -273,25 +338,63 @@ def mean_route(model) -> Tuple[str, str]:
             return NUMERICAL, "the area under its exact reliability"
         return route, f"the area under its reliability, from {how}"
     if isinstance(model, DegradingNode):
-        return EXACT, "the sum of its stages' mean times"
+        return _of_units(
+            EXACT,
+            "the sum of its stages' mean times",
+            _units(model),
+            mean_route,
+        )
     if isinstance(model, (StandbyModel, LoadSharingModel)):
         if model.is_simulated:
             return REFUSED, str(model._no_reliability("mean life"))
-        sf_model = model._sf_model
-        if getattr(sf_model, "route", None) == EXACT:
-            return (
-                NUMERICAL,
-                "the area under its exact reliability "
-                f"({getattr(sf_model, 'how', '')})",
-            )
+        route, how = model_route(model)
+        if route == EXACT and getattr(model._sf_model, "how", None):
+            return NUMERICAL, f"the area under its exact reliability ({how})"
+        return route, how
+    if isinstance(model, RepeatedStandbyNode):
         return model_route(model)
     if isinstance(model, RegressionNode):
-        return NUMERICAL, "the mean of its survival function on a grid"
+        improper = refusal(model._require_proper)
+        if improper:
+            return REFUSED, improper
+        return NUMERICAL, "the area under its survival function"
     if isinstance(model, JointNode):
         return NUMERICAL, "the area under its prediction's survival"
     if isinstance(model, PosteriorPredictive):
         return EXACT, "its posterior points' means, averaged"
     return EXACT, "its model's mean"
+
+
+def _may_jump(model) -> bool:
+    """Whether a node model, or a life it is made of, has a chance of
+    ending at one given instant after 0."""
+    from ._dependent_lifetimes import jumps
+    from ._mean_lifetime import model_breaks
+
+    units = _units(model)
+    if units:
+        return any(_may_jump(unit) for unit in units)
+    return jumps(model, model_breaks(model))
+
+
+def life_density_route(model) -> AnalysisRoute:
+    """How a node model's density (its ``df``) is obtained: as its
+    reliability is, and it may be refused where a life it is made of has a
+    chance of ending at one given instant after 0."""
+    route, how = model_route(model)
+    if route == REFUSED:
+        return refused(how)
+    return AnalysisRoute(
+        route,
+        f"From what gives its reliability, not a difference of it: {how}.",
+        may_refuse=(
+            "where it may fail at one given instant (a life it is made of "
+            "is always of the same length, say), as it has no density "
+            "there: ask for ff instead."
+            if _may_jump(model)
+            else ""
+        ),
+    )
 
 
 def with_nodes(
@@ -319,6 +422,30 @@ def with_nodes(
                 tuple(which),
             )
     return AnalysisRoute(route, reason)
+
+
+def density_route(
+    element: str, models: Dict[Hashable, Any], grouped: bool = False
+) -> Tuple[str, str]:
+    """How a system's failure density is worked out from those of its
+    elements (each an ``element``, with the ``models``), as
+    ``_measures.rate_parts`` does, and why: exactly, but for an element whose
+    own is by differences."""
+    from repyability.rbd._measures import differenced
+
+    by_differences = differenced(models)
+    reason = (
+        f"Each {element}'s Birnbaum importance times its failure density, "
+        "its model's own"
+    )
+    if by_differences:
+        reason += (
+            " (differences of the probability of failing for "
+            f"{by_differences})"
+        )
+    if grouped:
+        reason += ", a common-cause group's part through each of its causes"
+    return NUMERICAL if by_differences else EXACT, reason + ", added up."
 
 
 def refused(message: str, nodes=()) -> AnalysisRoute:

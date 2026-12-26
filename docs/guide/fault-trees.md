@@ -11,7 +11,8 @@ failing) and works down, through **gates**, to the **basic events** that
 cause it (component failures). Safety and risk analyses are usually written
 this way. [`FaultTree`][repyability.FaultTree] evaluates static fault trees
 exactly, with the same engine as the diagrams, and converts them to and from
-`NonRepairableRBD`s. It also takes [NOT gates](#not-gates-non-coherent-trees)
+`NonRepairableRBD`s. It also takes [NOT gates](#not-gates-non-coherent-trees),
+[components that wear before they fail](#components-that-wear-before-they-fail)
 and the [dynamic gates](#dynamic-gates) (priority AND, spares, sequences and
 functional dependencies), and writes and reads the
 [Open-PSA](#exporting-to-open-psa) exchange format.
@@ -92,16 +93,55 @@ tree allows, and a cut set of one event is a single point of failure:
 cooling.minimal_cut_sets()
 # [frozenset({'valve'}), frozenset({'pump 1', 'pump 2'})]
 cooling.ranked_cut_sets()           # most likely first
-# [(frozenset({'valve'}), 0.05), (frozenset({'pump 1', 'pump 2'}), 0.01)]
-timed.ranked_cut_sets(5000)         # at 5000 h the pumps dominate
-# [(frozenset({'pump 1', 'pump 2'}), 0.1217), (frozenset({'valve'}), 0.1175)]
+# [RankedCutSet({'valve'}, probability=0.05, share=0.840336),
+#  RankedCutSet({'pump 1', 'pump 2'}, probability=0.01, share=0.168067)]
+for events, p in timed.ranked_cut_sets(5000):   # at 5000 h the pumps dominate
+    print(sorted(events), round(p, 4))
+# ['pump 1', 'pump 2'] 0.1217
+# ['valve'] 0.1175
 ```
 
-A cut set's probability is the product of its events' (with
+A cut set's `probability` is the product of its events' (with
 [common causes](#common-causes), that of its events occurring together).
-`minimal_path_sets()` gives the dual: the smallest sets of events whose not occurring keeps the top
-event from occurring. `occurs(events)` evaluates the tree's logic for one
-combination: whether the top event occurs when exactly `events` have.
+Its `share` is what a report's table of dominant cut sets calls its
+contribution, or its Fussell-Vesely importance: its probability over the top
+event's, which is the probability that this cut set has occurred, given that
+the top event has. Two things follow from the top event's probability being
+exact:
+
+- the shares of all the cut sets add up to 1 or a little more (here 1.0084),
+  as two cut sets can have occurred at once. Codes that take the sum of the
+  cut sets' probabilities for the top event's make them add up to 1, and
+  their shares are lower by as much as that sum is too large;
+- an event's `fussell_vesely` [importance](#importance-measures) is the same
+  thing for all the cut sets that hold it: the probability that at least one
+  of them has occurred, given the top event.
+
+A large tree has more cut sets than anyone reads, and often more than can be
+listed. `count=` keeps the most likely, once all of them have been listed.
+`max_order=` lists those of at most so many events (a cut set's *order*), here
+and in `minimal_cut_sets`. The larger ones are then dropped while they are being
+put together, so the small ones come at once from a tree whose cut sets cannot
+all be listed, as here, with a million million and one:
+
+```python
+trains = [f"train {i}" for i in range(12)]
+station = FaultTree(
+    {
+        "no flow": ("or", ["suction valve", "no train"]),
+        "no train": ("and", trains),
+        **{x: ("or", [f"{x}, part {j}" for j in range(10)]) for x in trains},
+    },
+    {"suction valve": 1e-5, **{f"{x}, part {j}": 0.04 for x in trains for j in range(10)}},
+)
+station.minimal_cut_sets(max_order=2)   # [frozenset({'suction valve'})]
+station.ranked_cut_sets(max_order=2)[0].share   # -> 0.8327   the others together make up the rest
+```
+
+`minimal_path_sets()` gives the dual: the smallest sets of events whose not
+occurring keeps the top event from occurring. `occurs(events)` evaluates the
+tree's logic for one combination: whether the top event occurs when exactly
+`events` have.
 
 ## Repeated events
 
@@ -138,14 +178,34 @@ million nodes (`repyability.fault_tree.DIAGRAM_LIMIT`) is refused, with the
 advice to convert it with `to_rbd()` and simulate the diagram. There is no
 rare-event or min-cut upper-bound approximation.
 
+## Every gate's probability
+
+A report's drawing of the tree has a probability beside each gate, not the
+top event's alone. `gate_probabilities()` gives them all, each worked out
+exactly as the top event of what is below it, with whatever is repeated there:
+
+```python
+shared.gate_probabilities()
+# {'no output': 0.0199, 'channel A': 0.109, 'channel B': 0.109}
+timed.gate_probabilities(5000)["no flow"]   # -> 0.1217
+```
+
+They cannot be combined further up: the channels' `0.109 × 0.109 = 0.0119` is
+not the probability that both have failed, as they share the supply. A tree
+of any kind gives them: with [common causes](#common-causes), with
+[repaired and tested events](#repaired-and-tested-events) (the probability
+that the gate is in effect at `t`), with NOT gates and with
+[dynamic gates](#dynamic-gates) (`method="simulate"` where they cannot be
+integrated).
+
 ## Common causes
 
-Redundant pumps of one design, in one room, also fail together: from one
-flood, one bad batch of seals, one maintenance error. `ccf_groups` (#184)
-declares such groups over basic events, with the
-[common-cause models](common-cause.md) a block diagram takes: a
-`BetaFactor` or `MGL` model splits each member's probability into the part
-that is its own and the shared causes that fail several members at once.
+Redundant pumps of one design, in one room, also fail together: from one flood,
+one bad batch of seals, one maintenance error. `ccf_groups` declares such
+groups over basic events, with the [common-cause models](common-cause.md) a
+block diagram takes: a `BetaFactor` or `MGL` model splits each member's
+probability into the part that is its own and the shared causes that fail
+several members at once.
 
 ```python
 from repyability import BetaFactor, CCFGroup
@@ -158,7 +218,8 @@ grouped = FaultTree(
 )
 grouped.top_event_probability()   # -> 0.0671   against 0.0595 independent
 grouped.ranked_cut_sets()
-# [(frozenset({'valve'}), 0.05), (frozenset({'pump 1', 'pump 2'}), 0.0180)]
+# [RankedCutSet({'valve'}, probability=0.05, share=0.744956),
+#  RankedCutSet({'pump 1', 'pump 2'}, probability=0.018019, share=0.268467)]
 grouped.criticality_importance()
 # {'pump 1': 0.255, 'pump 2': 0.255, 'valve': 0.7315}
 ```
@@ -187,9 +248,9 @@ members, as the [models](common-cause.md#what-each-model-assigns) assign.
   `basis="rate"` splits the failure rate over a lifetime
   ([Over a lifetime](common-cause.md#over-a-lifetime)).
 - **Conversions keep them**: `to_rbd()` passes the groups to the diagram
-  and `from_rbd` takes the diagram's, refusing a group with a member that
-  cannot affect the system (it is no event of the tree, but the group's
-  shocks would still strike it) and dropping one whose members none can.
+  and `from_rbd` takes the diagram's, but for a group none of whose members
+  can affect the system. Where only some of them can, the others stay in the
+  tree as events, for the group's shared causes to strike.
 
 ## Importance measures
 
@@ -207,7 +268,7 @@ array), with `Q` the top event probability and `q_e` the event's:
 | `structural_importance()` | The fraction of the other events' states in which `e` is pivotal: the Birnbaum importance with every event at 1/2, from the gates alone. |
 | `differential_importance(t)` | Each event's share of a change in `Q` when every event's probability moves ([DIM](importance.md#shares-of-a-change-differential-importance)). |
 | `joint_importance(t)` | Whether preventing two events together is worth more than preventing each ([second order](importance.md#pairs-joint-importance)). |
-| `barlow_proschan_importance(t)` | The probability that the event's occurring is what brings the top event about, by `t` or ever: `I_B(e)` times the event's density, integrated, over the sum. |
+| `barlow_proschan_importance(t)` | The probability that the event's occurring is what brings the top event about, by `t` or ever: `I_B(e)` integrated over the rise of the event's own probability, as a share of the sum. |
 
 ```python
 cooling.criticality_importance()
@@ -224,18 +285,91 @@ timed.barlow_proschan_importance()          # which event brings cooling down, o
 They are the same measures, with the same definitions, as the
 [importance measures](importance.md) of a `NonRepairableRBD`: a tree and the
 diagram of the same system give the same values. The Barlow–Proschan
-importance needs the events' models (an event given as a probability has
-no density, so no share), and is integrated numerically, to about `1e-9`.
+importance needs the events' models: an event given as a probability occurs
+at the start or never, so it has no share.
+
+## Error factors: how sure the numbers are
+
+Risk assessments give an event's probability with an **error factor**: the
+number is uncertain, lognormal, and its 95th percentile is the error factor
+times its median (its 5th, the median over the error factor).
+`error_factor(ef, mean=...)`, or `median=...`, is that distribution. Give
+it to the tree as `uncertainty=`, under the event and its parameter's name
+(a probability's is `p`), and
+`top_event_probability_uncertainty` gives the top event probability's mean
+and its 5th and 95th percentiles:
+
+```python
+from repyability import error_factor
+
+supply = FaultTree(
+    {"no flow": ("or", ["supply", "pumps"]),
+     "pumps": ("and", ["pump 1", "pump 2"])},
+    {"supply": 1e-4, "pump 1": 1e-2, "pump 2": 1e-2},
+    uncertainty={
+        "supply": {"p": error_factor(10, mean=1e-4)},
+        ("pump 1", "pump 2"): {"p": error_factor(3, mean=1e-2)},
+    },
+)
+band = supply.top_event_probability_uncertainty(
+    n_draws=2**12, seed=1, sampling="sobol"
+)
+band.nominal                        # -> 0.0002    at the events' own values
+band.mean                           # -> 0.000256  over what is known of them
+band.interval(0.9)                  # (2.6e-05, 0.00083)
+```
+
+- **Events of one type go together**, in a tuple. The two pumps' probability
+  is one number, estimated once: if it is higher than thought, it is higher
+  for both. The mean of its square is `exp(σ²)` = 1.56 times the square of
+  its mean (`σ = ln(EF) / 1.645`), so the mean of the top event probability is
+  above its value at the events' means. Given one by one, `"pump 1"` and
+  `"pump 2"`, they are drawn apart, and the mean is 0.0002.
+- **How good the mean is.** `band.mean_se` is its standard error, which falls
+  as the root of `n_draws`, and `sampling="sobol"` usually does better. With
+  wide error factors the mean rests on the few draws that come out large: the
+  square of a number with an error factor of 10 is known only to 10% after a
+  quarter of a million. A warning says when too few draws carry it. The median
+  and the percentiles settle far sooner.
+- **An event's own value** stays what you give it, and every other method
+  works at it. Risk assessments work at the means; from a table of medians,
+  the mean is `error_factor(3, median=1e-3).mean()`.
+- **A failure rate** takes one the same way, under its parameter's name:
+  `{"failure_rate": error_factor(3, median=2e-6)}` for an exponential life.
+- **A wide error factor about a large probability** reaches past 1 (a human
+  error of 0.1 with an error factor of 10 does in one draw of a hundred).
+  Such draws are refused, with their number, and not cut to 1, which would
+  move the mean: give the event a distribution that stays within 0 and 1,
+  `surv.Beta.from_params([a, b])` of the same mean.
+
+What the tree carries is what every `*_uncertainty` method draws from unless it
+is given another; it is saved with the tree and [written to
+Open-PSA](#exporting-to-open-psa) (a distribution of surpyval's, as
+`error_factor` gives, is; one of SciPy's can be drawn from, but not saved), and
+`with_levers` keeps it but for the events it moves. A data table becomes both
+in two lines:
+
+```python
+table = {"valve": (3e-4, 3), "switch": (1e-3, 10)}      # mean, error factor
+events = {e: mean for e, (mean, ef) in table.items()}
+known = {e: {"p": error_factor(ef, mean=mean)} for e, (mean, ef) in table.items()}
+FaultTree({"top": ("or", list(table))}, events, uncertainty=known).uncertainty.keys()
+# dict_keys(['valve', 'switch'])
+```
+
+A diagram's and a network's `sf_uncertainty` take the same distributions.
 
 ## Over a lifetime
 
 With lifetime models the top event has a time, and the tree gives what a
 diagram gives of its lifetime (see [Reliability of a
 system](reliability.md)), worked out on the tree's own evaluation: the mean
-time to the top event, the area under `sf` (to about `1e-10`); the time at
-which `sf` falls to a reliability, or by which the top event has occurred
+time to the top event, the area under `sf`; the first
+time by which `sf` is down to a reliability, or the top event has occurred
 in `x` percent of systems, by root-finding; and the density, hazard and
-cumulative hazard, the first two by differences of the exact probability.
+cumulative hazard. The density is each event's own, times the probability
+that the top event waits for that event alone, added up, so a small one keeps
+its precision.
 
 ```python
 timed.mean()                        # -> 8014.98   the mean time to loss of cooling
@@ -254,11 +388,11 @@ runs to 1): split the failure rate instead (`basis="rate"`).
 ### Sensitivities and levers
 
 `parameter_sensitivity(t)` gives how far `sf(t)` moves with each parameter
-of each event's model, the event's Birnbaum importance times its model's
-parameter derivative (an event given as a probability has the one lever
-`p`; a common-cause group's parameters, and its model's `ccf_beta`, ...,
-are reported once under the tuple of its members, by differences of the
-exact probability). `levers()` lists the parameters, with their values and
+of each event's model, the event's Birnbaum importance times the slope of its
+own probability ([how a slope is taken](greeks.md#how-a-slope-is-taken); an
+event given as a probability has the one lever `p`; a common-cause group's
+parameters, and its model's `ccf_beta`, ..., are reported once under the
+tuple of its members). `levers()` lists the parameters, with their values and
 ranges, and `with_levers` builds the tree with some moved, as a diagram's
 do ([Sensitivities: the Greeks](greeks.md)):
 
@@ -273,9 +407,11 @@ timed.with_levers({("valve", "alpha"): 40000.0}).mean()   # -> 8850.3   a valve 
 ### Uncertainty from fitted event models
 
 `sf_uncertainty` and `mean_uncertainty` draw plausible models for the
-uncertain events, from their surpyval fits' covariance by default, or from
+uncertain events, from [what the tree carries](#error-factors-how-sure-the-numbers-are)
+and the other events' surpyval fits' covariance by default, or from
 distributions over named parameters, or a list of models, and work the
-top event probability, or the mean time to it, out exactly for each draw,
+probability that the top event has not occurred (`sf`), or the mean time to
+it, out exactly for each draw,
 as a diagram's [`sf_uncertainty`](reliability.md#uncertainty-in-the-component-models)
 does; the draws are those of the tree's diagram (`to_rbd()`, converted
 once), so events of one population go together in a tuple, and a group's
@@ -323,7 +459,10 @@ ISO/TR 12489, each event new at 0:
 - `failure_frequency(t)`, the top event's expected occurrences per unit
   time at `t`, `w(t) = Σ I_B^i(t) w_i(t)`, each event's failure intensity
   where it is critical; `expected_failures(t)`, its integral; and
-  `system_failure_frequency()`, its long-run value.
+  `system_failure_frequency()`, its long-run value;
+- `vesely_rate(t)`, the same given that the top event is not in effect at
+  `t`, `w(t) / (1 - Q(t))` (the conditional failure intensity), and with
+  `t` left out its long-run value.
 
 Here the pumps fail once in 1000 h and take 10 h to repair, and the
 valve's failures are hidden until its monthly test:
@@ -348,24 +487,58 @@ plant.mean_unavailability()         # -> 0.007263  in the long run
 plant.failure_frequency(700.0)      # -> 3.905e-05 occurrences per hour then
 plant.expected_failures(8760.0)     # -> 0.3443    in the first year
 plant.system_failure_frequency()    # -> 3.932e-05 in the long run
+plant.vesely_rate(700.0)            # -> 3.961e-05 of the plants with cooling at 700 h
+plant.vesely_rate()                 # -> 3.961e-05 in the long run
 ```
 
 Each event's probability of being down at `t` is worked out as a
-`RepairableRBD`'s component's is (in closed form for an exponential life
-and repair, otherwise from its renewal or test cycle's curve, to about
-`1e-7`), and the top event's from the tree's own decision diagram, so
-repeated events, VOTE and NOT gates stay exact; a small `Q` keeps its
-digits. The importance measures at `t` read the same probabilities:
+`RepairableRBD`'s component's is (in closed form for an exponential life and
+repair, otherwise from its renewal or test cycle's curve;
+[Accuracy](../accuracy.md) says how close), and the top event's from the tree's
+own decision diagram, so repeated events, VOTE and NOT gates stay exact; a
+small `Q` keeps its digits. The importance measures at `t` read the same
+probabilities:
 
 ```python
 plant.birnbaum_importance(700.0)    # {'pump 1': 0.0098, 'pump 2': 0.0098, 'valve': 0.9999}
 ```
 
+These are the three numbers that Vesely and Narum's code KITT printed for a
+tree of repaired events (*PREP and KITT: Computer Codes for the Automatic
+Evaluation of a Fault Tree*, IN-1349, 1970). In its sample problem two sets of
+three parts fail and are repaired in exactly 100 hours, and the top event is
+two of either set down. At 100 hours page F26 gives 3.6739041e-5,
+7.3265025e-7 and 7.3267716e-7:
+
+```python
+def part(rate):
+    return {"reliability": E([rate]), "repairability": surv.ExactEventTime.from_params(100.0)}
+
+kitt = FaultTree(
+    {"top": ("or", ["first", "second"]),
+     "first": ("vote", 2, ["a", "b", "c"]),
+     "second": ("vote", 2, ["d", "e", "f"])},
+    {**dict.fromkeys("abc", part(3.5e-5)), **dict.fromkeys("def", part(2.6e-6))},
+)
+kitt.point_unavailability(100.0)    # -> 3.6739e-05
+kitt.failure_frequency(100.0)       # -> 7.3265e-07
+kitt.vesely_rate(100.0)             # -> 7.3268e-07
+```
+
+For how the Vesely rate differs from a hazard rate, and the names IEC 61703
+gives these, see [Repairable
+systems](repairable.md#how-often-it-fails-at-a-time-and-while-it-is-up-exact).
+
 The time to the top event (`sf`, `mean`, `bx_life`, ...) refuses such a
 tree: the top event does not stay. A tree with NOT gates gives `Q(t)` and
 its averages, and refuses the frequencies (a non-coherent top event can
-also start when an event is repaired). An event takes those three keys
-only; dynamic gates are refused.
+also start when an event is repaired). An event takes those three keys,
+and a `"priority"` where the events share
+[repair crews](#repair-crews); it may also be a
+[`MarkovComponent`](repairable.md#markov-components) restored by its own transitions.
+[Dynamic gates](#dynamic-gates-over-repaired-events) take repaired events
+too. `availability(t)` simulates the tree's history, whatever its events'
+lives and repair times.
 
 Repaired events can sit beside fixed probabilities (a failure on demand,
 a human error) and lives that are not repaired over the mission. A fixed
@@ -418,7 +591,9 @@ failure. Its series blocks become OR gates, parallel blocks AND gates, and
 `k`-out-of-`n` blocks VOTE gates on `n − k + 1` failures; a part that is not
 series-parallel (a bridge) becomes an OR gate over its minimal cut sets. The
 nodes' models become the events', and nodes that can never fail
-(`PerfectReliability` junctions) or never matter are left out:
+(`PerfectReliability` junctions) or never matter are left out. A supply that
+the diagram names among its [dependencies](dependencies.md) is an event
+beside each component it feeds, repeated for each:
 
 ```python
 from repyability import NonRepairableRBD
@@ -503,6 +678,111 @@ alarm.birnbaum_importance()["bypass"]   # -> -0.0495   the bypass helps
   each refuses, saying so, and `analysis_routes()` says which.
 - Common-cause groups are not taken with NOT gates.
 
+## Components that wear before they fail
+
+A pump may give all of its flow, 60% of it or none. Those are three
+**levels** of one component, which is at one of them at a time. A level
+gate, `("level", 60, ["pump"])`, is in effect while the pump is at 60 or
+worse, so that one part of a tree can ask whether the pump has worn and
+another whether it has failed:
+
+```python
+plant = FaultTree(
+    {
+        "no cooling": ("or", ["too little", "pump", "valve"]),
+        "too little": ("and", ["pump worn", "hot day"]),
+        "pump worn": ("level", 60, ["pump"]),
+    },
+    {
+        "pump": {100: 0.9, 60: 0.07, 0: 0.03},  # the chance of each level
+        "hot day": 0.2,
+        "valve": 0.01,
+    },
+)
+plant.top_event_probability()       # -> 0.05356
+```
+
+To any other gate the pump has occurred once it has failed, at level 0 (as
+an FDEP gate that forces it makes it). By hand, the pump loses the cooling with a chance of 0.03 + 0.07 × 0.2 = 0.044,
+and the pump or the valve with 1 − 0.99 × 0.956 = 0.05356. Two independent
+events, worn (0.1) and failed (0.03), would give 0.0589: they count a pump
+that has failed as one that may not have worn.
+
+**Over time**, the levels are those of the component's model:
+
+- a [`DegradingNode`](capacity.md#components-with-several-levels) wears
+  through its stages, each with a capacity, its level, and then fails. As the
+  `"reliability"` of a component spec, it is repaired once it has failed;
+- a [`MarkovComponent`](repairable.md#markov-components) with a `capacity`
+  for each state may also be mended while it is worn, or fail from any state.
+
+```python
+from repyability import DegradingNode, MarkovComponent
+
+rate = surv.Exponential.from_params
+new = surv.Weibull.from_params([2000, 2.5])
+pump = {
+    "reliability": DegradingNode([(100, new), (60, rate([1 / 500]))]),
+    "repairability": rate([1 / 24]),
+}
+left = FaultTree(plant.gates, {**plant.events, "pump": pump})
+left.mean_unavailability()          # -> 0.06341   left until it fails
+
+pump = MarkovComponent(
+    ["good", "worn", "failed"],
+    {
+        ("good", "worn"): 1 / 1775,
+        ("worn", "good"): 1 / 100,          # found and mended while worn
+        ("worn", "failed"): 1 / 500,
+        ("failed", "good"): 1 / 24,
+    },
+    capacity={"good": 100, "worn": 60, "failed": 0},
+)
+kept = FaultTree(plant.gates, {**plant.events, "pump": pump})
+kept.mean_unavailability()          # -> 0.02099
+```
+
+**What each level does.** The cut sets and the importance measures name the
+component at a level or worse as `(component, level)`, for each level that
+the tree asks about:
+
+```python
+plant.minimal_cut_sets()
+# [frozenset({('pump', 0.0)}), frozenset({'valve'}), frozenset({('pump', 60.0), 'hot day'})]
+plant.birnbaum_importance()
+# {('pump', 60.0): 0.198, ('pump', 0.0): 0.792, 'hot day': 0.0693, 'valve': 0.956}
+plant.criticality_importance()
+# {('pump', 60.0): 0.3697, ('pump', 0.0): 0.4436, 'hot day': 0.2588, 'valve': 0.1785}
+```
+
+| Measures | What they compare |
+|---|---|
+| `birnbaum_importance`, `joint_importance`, `structural_importance`, and those made of the first (`criticality_importance`, `differential_importance`) | The component exactly at the level, and one level better, of those the tree asks about (Griffith). The pump's wearing costs 0.99 × 0.2 = 0.198, and its failing once worn 0.99 × 0.8 = 0.792. |
+| `conditional_probabilities`, `risk_achievement_worth`, `risk_reduction_worth`, `improvement_potential` | The component known to be at the level or worse, and known to be better than it: at the levels it can still be at, in proportion to their chances (Levitin, Podofillini and Zio). |
+| `fussell_vesely` | The cut sets that hold the component at the level or worse. |
+
+A component's criticality importances add up to the share of the top event's
+probability that would go if it never wore: here 0.3697 + 0.4436 = 0.8133.
+
+**How it is worked out.** The levels asked about are steps: at 60 or worse,
+and then failed, given that. The decision diagram over the steps and the
+other events is worked out as any tree's, so the levels exclude each other
+exactly, and a rare one keeps its digits. Over time the values are as exact
+as the component's own: a `MarkovComponent`'s, or a `DegradingNode`'s with its
+stages and repair added up.
+
+**What such a tree does not take**: dynamic gates, common-cause groups,
+`repair_crews`, an `uncertainty` or a tested component. Nor does it give path
+sets, prime implicants, `random`, `availability`, a diagram or an Open-PSA
+file, all of which are of events that have occurred or have not; and it is no
+heading of an event tree. Each refusal names the way round.
+
+The measures are those of W. Griffith (*Multistate reliability models*,
+Journal of Applied Probability 17, 1980, pages 735 to 744) and of G. Levitin,
+L. Podofillini and E. Zio (*Generalised importance measures for multi-state
+elements based on performance level restrictions*, Reliability Engineering &
+System Safety 82, 2003, pages 287 to 298).
+
 ## Dynamic gates
 
 A dynamic gate's output depends on the order in which things fail, so a
@@ -535,11 +815,13 @@ standby pumps' gates drawing on one spare motor, say). When a gate's
 working unit fails it takes the first spare in its own list that has
 neither failed in reserve nor been taken by another gate of the pool; a
 spare once taken serves that gate alone, and gates whose working units
-fail at one instant take spares in the order the gates are listed. The
-gates of a pool share one dormancy factor, and a primary may not depend on
-a gate or spare of its own pool; both are refused, saying so. Gates that
-share spares are not independent modules, so they are simulated
-(`method="simulate"`), as below. A **warm** spare ages at `dormancy` units of age per unit of
+fail at one instant take a spare each, in the order the gates are listed.
+The gates of a pool share one dormancy factor, and a primary may not
+depend on a gate or spare of its own pool; both are refused, saying so.
+Gates that share spares are not independent modules, so they are simulated
+(`method="simulate"`), as below. A cold spare that is dead on arrival is
+found so when it is switched in, and another gate it feeds sees it down
+from then on. A **warm** spare ages at `dormancy` units of age per unit of
 time in reserve, and from its age then once at work:
 
 ```python
@@ -573,16 +855,13 @@ plant.analysis_routes()["ff"].route        # 'numerical'
 ```
 
 **How it is worked out.** Each dynamic gate that is an independent module
-(nothing below it is shared with the rest of the tree, and its inputs
-share nothing with each other) is integrated over its inputs'
-distributions, as in the table: on a grid fine at every scale below `t`,
-halved until two Richardson-extrapolated passes, and the spline between
-their points, agree (to about `1e-9` for smooth lives, `1e-7` or so for a
-spare whose life has an unbounded density at 0, a Weibull shape below 1;
-a warning says if a grid reached its limit first). Its inputs'
-distributions are the events' models or an independent gate's own; the
-static gates around the dynamic ones are exact, by the tree's own engine,
-the dynamic gates its events.
+(nothing below it is shared with the rest of the tree, and its inputs share
+nothing with each other) is integrated over its inputs' distributions, as in
+the table: on a grid fine at every scale below `t`, halved until two
+Richardson-extrapolated passes, and the spline between their points, agree (a
+warning says if a grid reached its limit first). Its inputs' distributions are
+the events' models or an independent gate's own; the static gates around the
+dynamic ones are exact, by the tree's own engine, the dynamic gates its events.
 
 A dynamic gate that shares events with the rest of the tree (here the duty
 pump also feeds the PAND) is not a module, and cannot be integrated: the
@@ -626,12 +905,156 @@ powered.minimal_cut_sets()
 ```
 
 A tree with PAND, SPARE or SEQ gates gives the probability of its top event
-over time (`top_event_probability`, `ff`, `sf`) and simulated times to it
-(`random`); its other analyses (cut sequences, importance, the mean time to
-the top event, the conversion to a block diagram) are not available yet,
-and refuse, saying so. NOT gates and dynamic gates in one tree, and
-common-cause groups with dynamic gates, are refused. For repairable
-standby and load sharing, see [Redundancy models](redundancy-models.md).
+over time (`top_event_probability`, `ff`, `sf`, and `tornado` with each
+parameter moved) and of every gate (`gate_probabilities`), and simulated times
+to the top event (`random`, and `compare` for the difference of two trees' mean
+times, with `quantity="mean"` and `method="simulate"`); its other analyses (cut
+sequences, importance, the mean time to the top event, the conversion to a
+block diagram) are not available yet, and refuse, saying so. NOT gates and
+dynamic gates in one tree, and common-cause groups with dynamic gates, are
+refused.
+
+## Dynamic gates over repaired events
+
+Where the events are repaired, a dynamic gate comes and goes with them. A
+standby pump keeps the water flowing while the duty pump is repaired, and
+goes back to reserve once it is:
+
+```python
+def mended(life, repair):
+    return {"reliability": E([1 / life]), "repairability": E([1 / repair])}
+
+flow = FaultTree(
+    {"no flow": ("spare", ["duty", "standby"])},
+    {"duty": mended(1000, 50), "standby": mended(1000, 50)},
+)
+flow.mean_unavailability()          # -> 0.001189   no pump, of all the time
+flow.system_failure_frequency()     # -> 4.756e-05  how often that begins, an hour
+flow.point_unavailability(24.0)     # -> 0.000179   a day after both were new
+flow.expected_failures(8760.0)      # -> 0.4143     in the first year
+```
+
+By hand, with `r = 50 / 1000` and a repairer for each pump, none is down,
+one is, or both are in the proportions `1 : r : r² / 2`, so both are down
+`0.00125 / 1.05125` of the time.
+
+What a repair does to each gate is a rule, not a consequence of the logic,
+and the published ones differ. Here:
+
+| Gate | In effect while | When a repair ends |
+|---|---|---|
+| PAND | every input is down, and went down in order, left to right (at one instant is in order) | the first repair of any input ends it. An input that fails again counts from that failure, so it is then the last |
+| SPARE | the primary and every spare are down, or serving another gate | a repaired primary takes over again at once, and so does a repaired spare listed before the one at work. The spare relieved goes back to reserve, with the age it has |
+| SEQ | every input is down | an input ages only while the one before it is down. Once that one is repaired, its clock stands still at the age it has |
+| FDEP | (no output) | a dependent is back with its trigger, unless it has failed on its own meanwhile: it ages, and is repaired, as if the trigger were not there |
+
+- Each event is repaired on its own, from the moment it goes down: a spare
+  that fails in reserve too.
+- A spare that several SPARE gates want goes, once it is free, to the one
+  listed first. No gate takes a spare that another is using.
+- At one instant, the failures come first, all of them together, and then
+  the repairs that end, one at a time in the events' order: a unit that
+  comes back dead on arrival fails before the next one is back.
+- A unit that is dead on arrival is found so once it ages: a warm or hot
+  spare at once, a cold one only when a gate calls on it (and a SEQ's input
+  when its turn comes). Until then it is up as an event, though dead.
+- An event given as a probability is down for good from the start, or never
+  is; in a SEQ, from when its turn comes.
+
+These are the rules of G. Manno and others (*Conception of Repairable
+Dynamic Fault Trees and resolution by the use of RAATSS*, Reliability
+Engineering & System Safety 121, 2014, sections 2.1 to 2.4), but for a
+spare that several gates want at once, which they draw at random. Others
+count a PAND's inputs from their *first* failures (D. Codetta-Raiteri,
+*Extended Fault Trees Analysis supported by Stochastic Petri Nets*, thesis,
+University of Turin, 2005, section 6.1.4) or keep it in effect until its
+*last* input is repaired (R. Monti, P. D'Argenio and C. Budde, *A
+compositional semantics for Repairable Fault Trees with general
+distributions*, LPAR-23, 2020). Manno's degrading sequence, which one repair
+renews as a whole, is not a SEQ gate here: give it as one event, a
+[`MarkovComponent`](repairable.md#markov-components).
+
+**PAND**: an overspeed does harm if the guard was already out. If the guard
+fails while the machine is overspeeding, it has done its work:
+
+```python
+harm = FaultTree(
+    {"harm": ("pand", ["guard", "overspeed"])},
+    {"guard": mended(2000, 50), "overspeed": mended(500, 10)},
+)
+harm.system_failure_frequency()     # -> 4.782e-05   (1 / 510) × (50 / 2050)
+harm.mean_unavailability()          # -> 0.0003985   for 1 / (1/50 + 1/10) hours each time
+```
+
+An overspeed begins once in 510 hours, and the guard is out 50 hours of
+each 2050. An AND gate would give 5.739e-05, the failures in the wrong
+order among them.
+
+**How it is worked out.** With exponential lives and repairs (or instant
+ones), and fixed probabilities beside them, nothing is simulated: the
+events under the smallest independent part of the tree with a dynamic gate
+are followed together, as a Markov chain of which are down, in what order,
+and which unit each SPARE gate runs on. The static gates above take that
+part as one event. The values over time and in the long run are those of
+[repaired and tested events](#repaired-and-tested-events), and
+`gate_probabilities` gives every gate. A chain of more than 15,000 states
+is refused.
+
+### Other lives: simulated
+
+With any other life or repair time the exact values refuse, and the tree is
+simulated: `availability(t)` plays histories out over a window, and
+`top_event_probability(t, method="simulate")` (or `gate_probabilities`)
+gives the chance at a time:
+
+```python
+worn = {
+    "reliability": surv.Weibull.from_params([1100, 2.5]),
+    "repairability": surv.LogNormal.from_params([3.5, 0.8]),
+}
+wearing = FaultTree(flow.gates, {"duty": worn, "standby": worn})
+wearing.analysis_routes()["mean_unavailability"].route     # 'refused'
+year = wearing.availability(8760.0, mc_samples=20_000, seed=1)
+1 - year.sample_mean_availability                          # ~> 0.000199
+year.system_failures / year.n_simulations                  # ~> 0.0768   in a year
+wearing.top_event_probability(8760.0, method="simulate", mc_samples=20_000, seed=1)
+```
+
+The result is a diagram's
+[`AvailabilityResult`][repyability.AvailabilityResult], with its standard
+error; a probability `Q` simulated `n` times is known to about
+`sqrt(Q (1 − Q) / n)`. Each event's lives and repair times are drawn from
+its models, a share dead on arrival or that never fails included. A life
+that is not repaired is taken too, and so are tests that take no time and
+find every failure, but not of a SPARE's units (the gate would run on a
+unit whose failure nobody has seen).
+
+### Repair crews
+
+`repair_crews` limits how many events are under repair at once, in a static
+tree or a dynamic one. A failed event waits for a crew by its `"priority"`
+(the highest first), then in the order they failed, as a
+[`RepairableRBD`'s components](repairable.md) do:
+
+```python
+alone = FaultTree(flow.gates, flow.events, repair_crews=1)
+alone.mean_unavailability()         # -> 0.002375   r² / (1 + r + r²): twice as much
+```
+
+One waiting event can hold up any other, so with fewer crews than repaired
+events the whole tree is one chain of the events and the repair queue, and
+the measures that take the events as independent (importance, cut-set
+probabilities) refuse.
+
+### What such a tree does not give
+
+The time to the *first* top event is not worked out: `expected_failures(t)`
+is at least the probability that it has occurred by `t`, and close to it
+where that is small. Importance measures, sensitivities, uncertainty and
+the conversion to a diagram refuse a dynamic tree. A stock of spare parts,
+a [`MarkovComponent`](repairable.md#markov-components) under a dynamic gate, and one beside events
+that wait for a crew, are not taken. For standby units with a switch that
+can fail, and load sharing, see [Redundancy models](redundancy-models.md).
 
 ## Exporting to Open-PSA
 
@@ -666,6 +1089,21 @@ print(cooling.to_open_psa().splitlines()[3])
 # <define-gate name="no_cooling"><label>no cooling</label><or><gate name="no_flow"/><basic-event name="valve"/></or></define-gate>
 ```
 
+The [uncertainty the tree carries](#error-factors-how-sure-the-numbers-are) is
+written as the format's random deviates, in the place of each uncertain
+number: a `LogNormal` as `lognormal-deviate` (its mean, its error factor and
+0.95), a `Normal`, `Uniform`, `Gamma` or `Beta` as the deviate of its name.
+Events drawn together are written over one parameter, which the format draws
+once. The format's value of a deviate is its mean, so an event whose own value
+is not its distribution's mean is refused; so are a fit (`"fit"`), a list of
+models, any other distribution, and an `AlphaFactor`'s. `to_open_psa(t)`
+writes each event as a number alone.
+
+```python
+print(supply.to_open_psa().splitlines()[8].strip())
+# <define-basic-event name="supply"><lognormal-deviate><float value="0.0001"/>...
+```
+
 ## Reading Open-PSA
 
 `FaultTree.from_open_psa(source)` reads a tree back from an MEF document,
@@ -683,7 +1121,14 @@ more members with `shocks="independent"`, as the format means them. A
 `phi-factor` group, whose factors are each specific set's share of `Q`,
 is the staggered `AlphaFactor` of the same shares where a member's sets
 add up to `Q`, as every model here has them, and refused, saying so,
-where they do not. A `GLM` or
+where they do not. A random deviate (`lognormal-deviate`, `normal-deviate`, `uniform-deviate`,
+`gamma-deviate`, `beta-deviate`) is read as its mean, the format's value of
+it, and the tree carries the distribution as its
+[uncertainty](#error-factors-how-sure-the-numbers-are): an event's whole
+probability, a parameter of its life or a rate of its repair, and a
+beta-factor or MGL group's factor. Events that use one parameter are drawn
+together, as the format draws it once; events with a deviate each, apart.
+A `GLM` or
 `periodic-test` of the mission time is a repaired or tested event's
 component spec, where it is one: a `GLM` with no failure on demand
 (`gamma` 0), and a `periodic-test` whose first test falls within its first
@@ -705,29 +1150,41 @@ path = Path(tempfile.mkdtemp()) / "model.xml"
 path.write_text(cooling.to_open_psa(name="FT-1"))
 from_file = FaultTree.from_open_psa(path, tree="FT-1", mission_time=8760.0)
 from_file.gates == cooling.gates                   # True
+
+with_factors = FaultTree.from_open_psa(supply.to_open_psa())
+again = with_factors.top_event_probability_uncertainty(
+    n_draws=2**12, seed=1, sampling="sobol"
+)
+again.mean == band.mean                            # True
 ```
 
 A document with several fault trees needs `tree=`, and one with several
 gates that are no gate's input `top=`. A document that declares a document
 type or an entity is refused before it is parsed (an entity can expand
 without bound or read a file). What the reader does not take is refused by
-its element name, saying what to do: a `GLM` or `periodic-test` inside
-another expression, the `iff`, `imply` and `cardinality` formulas,
-uncertainty deviates, and event trees.
+its element name, saying what to do: a `GLM`, a `periodic-test` or a random
+deviate inside another expression, the `iff`, `imply` and `cardinality`
+formulas, a `histogram`, and event trees, which
+[`EventTree.from_open_psa`](event-trees.md#saving-and-other-tools-files)
+reads.
 
 ## The model and its limits
 
-- **Gates.** OR, AND, VOTE and NOT, exactly; PAND, SPARE and SEQ over
-  time, integrated where each is an independent module and simulated
-  otherwise; FDEP as its static equivalent. Spares shared between SPARE
-  gates are simulated. An event shared with a SEQ gate, and a SPARE's
-  spare or a SEQ's member forced by an FDEP, are not supported; for
-  standby and load sharing with repair, see
-  [Redundancy models](redundancy-models.md).
-- **Independent basic events,** but for the events they share and their
-  [common causes](#common-causes).
+- **Gates.** OR, AND, VOTE, NOT and [level
+  gates](#components-that-wear-before-they-fail), exactly; PAND, SPARE and SEQ
+  over time, integrated where each is an independent module and simulated
+  otherwise; FDEP as its static equivalent. Spares shared between SPARE gates
+  are simulated. Over [repaired events](#dynamic-gates-over-repaired-events)
+  they come and go, exactly for exponential lives and repairs and simulated for
+  others. A member of a SEQ gate that is also in another SEQ gate or a SPARE's
+  spare, and a SPARE's spare or a SEQ's member forced by an FDEP, are not
+  supported.
+- **Independent basic events,** but for the events they share, their
+  [common causes](#common-causes) and the [repair crews](#repair-crews) they
+  wait for.
 - **Repair.** A tree of lifetime models gives the probability that the
   top event has occurred by `t`; a tree of [repaired and tested
   events](#repaired-and-tested-events) gives its unavailability and
-  failure frequency over time. For costs, crews and maintenance, draw it
-  as a [`RepairableRBD`](repairable.md) (`to_repairable_rbd()`).
+  failure frequency over time, with too few [repair crews](#repair-crews)
+  for them too. For costs, stocks of spares and maintenance, draw it as a
+  [`RepairableRBD`](repairable.md) (`to_repairable_rbd()`).

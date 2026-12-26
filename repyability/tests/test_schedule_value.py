@@ -6,6 +6,7 @@ replacement in model time), a constant rate's closed form, and a
 simulation of both plans written out plainly here.
 """
 
+import dataclasses
 import json
 import math
 from datetime import date
@@ -233,6 +234,45 @@ def test_wear_out_against_a_simulation():
     assert abs(difference.mean() - worth.total["value"]) < (
         4.0 * se + worth.precision
     )
+
+
+def test_a_part_dead_on_arrival_fails_the_day_it_is_put_in():
+    """Three parts in ten are dead on arrival, so 3 for each 7 that work, and
+    those next to never fail. The plant runs from Monday to Friday; the part
+    is new on Saturday 1 May 2027, and changed twice on the next weekend."""
+    part = NonRepairable(
+        surv.Weibull.from_params([1e12, 2.0], f0=0.3), unplanned_cost=10.0
+    )
+    plant = DutyPlan(Shifts("Mon-Fri", "08:00", "16:00")).forecast(
+        "2027-05-01", "2027-05-15"
+    )
+    change = Task("change", every=Recurrence.on(["2027-05-08", "2027-05-09"]))
+    put_in = np.zeros(14)
+    put_in[[0, 7, 8]] = 1.0
+    first = np.r_[1.0, np.zeros(13)]
+    dead, worth = 3.0 / 7.0, 1.2 ** -(np.arange(14) / 365.25)
+    asked = {"discount": 0.2, "period": "day"}
+
+    found = task_value(
+        dataclasses.replace(change, cost=1.0), Replaces(part), plant, **asked
+    )
+    each = 10.0 * dead
+    for given, right in (
+        (found.failures_with, dead * put_in),
+        (found.failures_without, dead * first),
+        (found.with_task, (each * put_in + put_in - first) * worth),
+        (found.without_task, each * first),
+        (found.cost_with, each * put_in + put_in - first),
+    ):
+        np.testing.assert_allclose(given, right, rtol=1e-12, atol=1e-12)
+
+    # (Of the parts that work, some 1e-21 fail in the two weeks.)
+    alone = failures_by_period(part, plant, age=0.0, **asked)
+    np.testing.assert_allclose(
+        alone.expected_failures, dead * first, atol=1e-15
+    )
+    np.testing.assert_allclose(alone.expected_npv, each * first, atol=1e-15)
+    np.testing.assert_allclose(alone.probability, 0.3)
 
 
 def test_periods_add_up(pump):

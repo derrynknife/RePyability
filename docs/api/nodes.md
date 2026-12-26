@@ -54,6 +54,12 @@ models provided here (see [Building an RBD](../guide/building.md) and
 
 ::: repyability.shock_nodes
 
+## Components that depend on others
+
+::: repyability.FunctionalDependency
+
+::: repyability.Cascade
+
 ## Condition-based evaluation
 
 ::: repyability.NodeState

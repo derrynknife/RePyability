@@ -10,7 +10,8 @@ it needs. How a block behaves in a phase is read through one function,
 
 Every block has its own running clock (its age) and a budget of
 cumulative hazard, an ``Exp(1)`` draw. While it runs on the model ``M``
-from age ``a`` to ``a + d`` it spends ``H_M(a, a + d)``; on standby,
+from age ``a`` to ``a + d`` it spends ``H_M(a, a + d)``, and the first time
+that it runs ``H_M(0)`` too, more than a unit dead on arrival has; on standby,
 idle, it ages at its setting's ``dormancy_factor`` (a fraction of the clock: 0,
 cold standby, by default, it neither ages nor spends; between 0 and 1,
 warm standby, it ages and spends as it would running for that fraction of
@@ -38,6 +39,7 @@ import dataclasses
 import math
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     List,
@@ -50,8 +52,13 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd._sampling import RowSampler
+from repyability.rbd._model_utils import (
+    from_age,
+    is_fixed_probability,
+    model_hazard,
+    require_told,
+)
+from repyability.rbd._sampling import RowSampler, age_by_hazard, lives_left
 from repyability.utils.checks import (
     is_number,
     no_distribution,
@@ -93,7 +100,8 @@ class BlockSetting:
         ``dormancy_factor`` (by default not at all, cold standby), and called
         on, it starts with ``start_probability`` (by default
         surely), at once. ``"guaranteed"``:
-        running and ageing, but unable to fail in the phase.
+        running and ageing, but unable to fail in the phase (nor dead on
+        arrival, if no earlier phase has run it).
         ``"not_needed"``: the phase's structure takes it as working,
         whatever its condition, while it runs, ages and can fail.
     covariates : array_like, optional
@@ -111,11 +119,12 @@ class BlockSetting:
     start_probability : float, optional
         On standby only: the probability that the block starts when the
         phase calls on it, by default 1. A block that fails to start has
-        failed (a failure on demand), for the rest of the mission, and
-        the next block on standby is called on, as for a
-        ``StandbyModel``'s ``start_probability``. One outcome per block
-        and phase: a block that started and was stood down at once (see
-        the guide's rule) starts again if called on later in the phase.
+        failed (a failure on demand), for the rest of the mission or until
+        it is repaired, and the next block on standby is called on, as for
+        a ``StandbyModel``'s ``start_probability``. One outcome per block
+        and phase (and repair): a block that started and was stood down at
+        once (see the guide's rule) starts again if called on later in the
+        phase.
         (A ``StandbyModel``'s ``switching_probability``, a failed switch
         that ends the arrangement, has no setting here: draw a switch
         that can fail as a block of its own.)
@@ -536,13 +545,10 @@ class Clock:
         the phase: past the phase's end if it does not in it."""
         return readings
 
-    def fails(
-        self, life: np.ndarray, after: Optional[np.ndarray] = None
-    ) -> np.ndarray:
-        """When a unit put into service at the mission's start, or at its
-        times ``after``, has run for its ``life`` (past the mission's end
-        if it does not in it)."""
-        return life if after is None else after + life
+    def fails(self, life: np.ndarray) -> np.ndarray:
+        """When a block that runs from the mission's start has run for its
+        ``life`` (past the mission's end if it does not in it)."""
+        return life
 
 
 class DemandClock(Clock):
@@ -615,27 +621,17 @@ class DemandClock(Clock):
             out[here] = self._reached(phase, readings[here])
         return out
 
-    def fails(
-        self, life: np.ndarray, after: Optional[np.ndarray] = None
-    ) -> np.ndarray:
-        if after is None:
-            after = began = np.zeros(life.shape)
-        else:
-            under_way = np.searchsorted(self.bounds[:-1], after, "right") - 1
-            began = self.read(under_way, after)
-        due = began + life
+    def fails(self, life: np.ndarray) -> np.ndarray:
         # In the first phase by whose end it has run that far; a unit dead
-        # on arrival, in the next to use it at all.
+        # on arrival, in the first to use it at all.
         phase = np.where(
-            due > began,
-            np.searchsorted(self.readings[1:], due, "left"),
-            np.searchsorted(self.readings[1:], due, "right"),
+            life > 0.0,
+            np.searchsorted(self.readings[1:], life, "left"),
+            np.searchsorted(self.readings[1:], life, "right"),
         )
         out = np.full(life.shape, np.inf)
         here = phase < len(self.uses)
-        out[here] = np.maximum(
-            self._reached(phase[here], due[here]), after[here]
-        )
+        out[here] = self._reached(phase[here], life[here])
         return out
 
 
@@ -695,29 +691,15 @@ def instant_demands(phases: List[MissionPhase]) -> Optional[MissionPhase]:
     return None
 
 
-def _hazard(model, x) -> np.ndarray:
-    """The cumulative hazard of the life ``model`` at the ages ``x``."""
-    from repyability.rbd.regression_node import RegressionNode
-
-    x = np.asarray(x, dtype=float)
-    with np.errstate(all="ignore"):
-        if isinstance(model, RegressionNode):
-            if model.schedule is not None:
-                out = model.model.Hf_tvc(x, model.schedule)
-            else:
-                out = model.model.Hf(x, model._Z(x.size))
-        elif callable(getattr(model, "Hf", None)):
-            out = model.Hf(x)
-        else:
-            out = -np.log(np.clip(np.asarray(model.sf(x), float), 0, 1))
-    return np.reshape(np.asarray(out, dtype=float), x.shape)
-
-
-def _inverse(model, target: np.ndarray) -> np.ndarray:
-    """The ages at which the life ``model`` has spent ``target``."""
-    from repyability.rbd.regression_node import _inverse_hazard
-
-    return _inverse_hazard(lambda t: _hazard(model, t), target)
+def _jump(model, ages: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The cumulative hazard of the life ``model`` just before each of the
+    ``ages``, and at it: 0 before a unit is put to work, and all that there
+    is at ``inf``, by which every unit has failed."""
+    just_before = np.maximum(np.nextafter(ages, -np.inf), 0.0)
+    return (
+        np.where(ages > 0.0, model_hazard(model, just_before), 0.0),
+        np.where(ages < np.inf, model_hazard(model, ages), np.inf),
+    )
 
 
 def _time_ratio(before, after) -> Optional[float]:
@@ -808,71 +790,60 @@ class PhasedLife:
     phase's model ``M_j``, entered at the age ``e_j`` on its clock
     (carried from the phase before, see ``_carried``) with ``S_j`` spent
     before, so that its cumulative hazard at ``t`` is ``S_j + H_j(e_j + t
-    - s_j) - H_j(e_j)``. After the last phase it runs on the last phase's
-    model."""
+    - s_j) - H_j(e_j)``. The first of the models is that of the mission's
+    phase number ``first``, the first to use the block, and its is
+    ``H_0(t)``: a unit may be dead on arrival. After the last phase it
+    runs on the last phase's model. One that a phase puts on a life that
+    has ended by its age fails as the phase begins, just past ``s_j``."""
 
     def __init__(
         self,
         models: List[Any],
         starts: Sequence[float],
         durations: Sequence[float],
+        first: int = 0,
     ):
-        self.models = list(models)
+        self.models, self.first = list(models), first
         self.starts = np.asarray(starts, dtype=float)
-        entered, spent = [0.0], [0.0]
-        base = [float(_hazard(self.models[0], 0.0))]
+        self._entered, self._spent, self._base = [0.0], [0.0], [0.0]
         for j in range(1, len(self.models)):
             before, after = self.models[j - 1], self.models[j]
-            left = entered[-1] + durations[j - 1]
-            spent.append(spent[-1] + float(_hazard(before, left)) - base[-1])
-            entered.append(_carried(before, after, left))
-            base.append(float(_hazard(after, entered[-1])))
-        self._entered, self._spent, self._base = entered, spent, base
+            left = self._entered[-1] + durations[j - 1]
+            self._spent.append(float(self._by(j - 1, left)))
+            self._entered.append(_carried(before, after, left))
+            self._base.append(float(model_hazard(after, self._entered[-1])))
+
+    def _by(self, j: int, ages) -> np.ndarray:
+        """The hazard spent by the ``ages`` on its model number ``j``."""
+        if np.isposinf(self._base[j]):
+            return np.full(np.shape(ages), np.inf)
+        spent = model_hazard(self.models[j], ages) - self._base[j]
+        return self._spent[j] + spent
+
+    def _ages(self, j: int, x) -> np.ndarray:
+        """The ages on its model number ``j`` at the clock's ``x``."""
+        return self._entered[j] + (x - self.starts[j])
+
+    def on(self, phase: int, *readings) -> Tuple[Any, ...]:
+        """The model of the mission's ``phase``, and the ages on it at the
+        clock's ``readings``: one that never works, where all of its life is
+        spent as the phase begins."""
+        from repyability.rbd.helper_classes import PerfectUnreliability
+
+        j = max(phase - self.first, 0)
+        ended = np.isposinf(self._spent[j])
+        model = PerfectUnreliability if ended else self.models[j]
+        return (model, *(self._ages(j, x) for x in readings))
 
     def Hf(self, x) -> np.ndarray:
         x = np.asarray(x, dtype=float)
-        phase = np.searchsorted(self.starts, x, side="right") - 1
+        phase = np.searchsorted(self.starts, x, side="left") - 1
         phase = np.clip(phase, 0, len(self.models) - 1)
         out = np.empty(x.shape)
         for j in np.unique(phase):
             at = phase == j
-            ages = self._entered[j] + (x[at] - self.starts[j])
-            out[at] = (
-                self._spent[j] + _hazard(self.models[j], ages) - self._base[j]
-            )
+            out[at] = self._by(j, self._ages(j, x[at]))
         return out
-
-    def sf(self, x) -> np.ndarray:
-        with np.errstate(over="ignore"):
-            return np.exp(-self.Hf(x))
-
-    def df(self, x) -> np.ndarray:
-        """The density at ``x``: the hazard of the phase under way then
-        (the latest to start by then, as the mission reads a time at a
-        boundary), its model's density over its survival at the age it
-        is at, times the survival."""
-        from repyability.rbd import _measures
-
-        x = np.asarray(x, dtype=float)
-        phase = np.searchsorted(self.starts, x, side="right") - 1
-        phase = np.clip(phase, 0, len(self.models) - 1)
-        rate = np.empty(x.shape)
-        for j in np.unique(phase):
-            at = phase == j
-            ages = self._entered[j] + (x[at] - self.starts[j])
-            model = self.models[j]
-            with np.errstate(all="ignore"):
-                alive = np.asarray(model.sf(ages), dtype=float).reshape(
-                    ages.shape
-                )
-                rate[at] = np.where(
-                    alive > 0.0, _measures.density(model, ages) / alive, 0.0
-                )
-        return rate * self.sf(x)
-
-    def ff(self, x) -> np.ndarray:
-        with np.errstate(over="ignore"):
-            return -np.expm1(-self.Hf(x))
 
     def _draw(self, u: np.ndarray) -> np.ndarray:
         """The lifetimes of the uniforms ``u``: the times at which the
@@ -907,37 +878,79 @@ class Life(NamedTuple):
     per_phase: Optional[List[Any]] = None
     clock: Clock = Clock()
 
-    def outcomes(
-        self, phase: np.ndarray, times: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        """The probabilities that the block, running from the mission's
-        start, works and has failed at the mission's ``times``, each in
-        the phase numbered in ``phase`` (each in its own right, so a small
-        one keeps its precision). Before the first phase to use it, it has
-        not failed: a unit dead on arrival is found so there."""
-        at = self.clock.read(phase, times)
-        with np.errstate(all="ignore"):
-            sf = np.clip(np.ravel(self.model.sf(at)).astype(float), 0, 1)
-            ff = np.clip(np.ravel(self.model.ff(at)).astype(float), 0, 1)
-        begun = self.clock.begun(phase)
-        return np.where(begun, sf, 1.0), np.where(begun, ff, 0.0)
+    def new(self, phase):
+        """Whether no phase before ``phase`` has used the block, which it
+        may then find dead on arrival."""
+        before = np.maximum(np.asarray(phase) - 1, 0)
+        return (np.asarray(phase) == 0) | ~np.asarray(self.clock.begun(before))
 
-    def density(self, phase: np.ndarray, times: np.ndarray) -> np.ndarray:
-        """The density of its failure there: its model's at what its clock
-        reads, at the clock's pace."""
-        from repyability.rbd import _measures
+    def _aged(self, phase, *readings) -> Tuple[Any, ...]:
+        """The model of ``phase``, and the ages on it of a block that has run
+        from the start at the clock's ``readings``."""
+        if isinstance(self.model, PhasedLife):
+            return self.model.on(phase, *readings)
+        return (self.at(phase), *readings)
+
+    def during(self, phase, start, end, times):
+        """The probabilities that the block, which runs and works as
+        ``phase`` begins, still works at ``times`` in it, and that it has
+        failed by then, each worked out as itself (``from_age``); the phase
+        from ``start`` to ``end`` of the mission's time. ``phase`` may be
+        an array of phases, each with its start, end and time."""
+        if isinstance(self.model, PhasedLife) and np.ndim(phase):
+            each = [self.during(*of) for of in zip(phase, start, end, times)]
+            return tuple(np.array(chances) for chances in zip(*each))
+        begun, _ = self.clock.span(phase, start, end)
+        now = self.clock.read(phase, times)
+        return from_age(*self._aged(phase, begun, now), new=self.new(phase))
+
+    def density(
+        self, phase: int, start: float, end: float, times: np.ndarray
+    ) -> np.ndarray:
+        """The density of the block's failure at ``times`` in ``phase``, for
+        one that works as it begins (as ``during`` takes them): its model's
+        at what its clock reads, at the clock's pace."""
+        from repyability.rbd._measures import density_from
 
         pace = self.clock.pace(phase)
-        found = _measures.density(self.model, self.clock.read(phase, times))
-        with np.errstate(invalid="ignore"):
-            return np.where(pace > 0.0, pace * found, 0.0)
+        if not pace > 0.0:
+            return np.zeros(times.shape)
+        begun, _ = self.clock.span(phase, start, end)
+        now = self.clock.read(phase, times)
+        model, age, by = self._aged(phase, begun, now)
+        new = bool(self.new(phase))
+        return pace * density_from(model, age, by, new=new)
+
+    def require_told(self, who: str, sure: Sequence[bool], starts) -> None:
+        """Refuse a block (``who`` names it) that a phase in which it is
+        ``sure`` to survive takes to an age at which what it has left cannot
+        be told (``_model_utils.require_told``), if a later one uses it; the
+        phases start, and the last ends, at ``starts`` of the mission's
+        time."""
+        for j in range(len(sure)):
+            if not sure[j] or all(sure[j:]) or not self.clock.used(j):
+                continue
+            span = self.clock.span(j, starts[j], starts[j + 1])
+            model, first, age = self._aged(j, *span)
+            require_told(model, first, age, who)
 
     def knots(self) -> np.ndarray:
         """The mission's times at which to split an integral of its
         values: those of its models' knots."""
         from repyability.rbd._mean_lifetime import model_knots
 
-        found = [model_knots(model) for model in self.models()]
+        return self._times_of(model_knots)
+
+    def kinks(self) -> np.ndarray:
+        """Those of ``knots`` at which its values may bend or jump."""
+        from repyability.rbd._mean_lifetime import model_kinks
+
+        return self._times_of(model_kinks)
+
+    def _times_of(self, ages: Callable[[Any], np.ndarray]) -> np.ndarray:
+        """When the block, run from the mission's start, comes to the
+        ``ages`` of each of its models."""
+        found = [ages(model) for model in self.models()]
         return self.clock.fails(np.concatenate([np.empty(0), *found]))
 
     def at(self, phase: int):
@@ -953,14 +966,69 @@ class Life(NamedTuple):
             return self.model.models
         return [self.model]
 
-    def hazard(self, phase: int, x: np.ndarray) -> np.ndarray:
-        return _hazard(self.at(phase), x)
+    def spent(
+        self, phase: int, age: np.ndarray, fresh: np.ndarray
+    ) -> np.ndarray:
+        """The hazard that the block has spent by its ``age`` on the model of
+        ``phase``: none where it is ``fresh``, no phase having run it."""
+        return np.where(fresh, 0.0, model_hazard(self.at(phase), age))
 
-    def inverse(self, phase: int, target: np.ndarray) -> np.ndarray:
-        return _inverse(self.at(phase), target)
+    def through(
+        self, phase: int, first: np.ndarray, last: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The probabilities that the block, working at each of the ages
+        ``first``, still works at ``last`` on the model of ``phase``, and
+        that it has failed by then (``from_age``)."""
+        return from_age(self.at(phase), first, last)
+
+    def fails_at(self, age: float, u: np.ndarray) -> np.ndarray:
+        """The ages at which blocks that work at ``age``, on the model of the
+        first phase, fail, from uniforms ``u`` in [0, 1) (``lives_left``)."""
+        return age + lives_left(self.at(0), age, 1.0 - u)
+
+    def budget(
+        self, phase: int, end: np.ndarray, place: Optional[np.ndarray] = None
+    ) -> np.ndarray:
+        """The hazard on the model of ``phase`` at which a block that fails
+        at the age ``end`` has spent its budget. Where many units fail at
+        that one age (``shared``), the hazard jumps there, and ``place``, a
+        uniform, says where in the jump the budget ends."""
+        before, reached = _jump(self.at(phase), end)
+        if place is None:
+            return reached
+        with np.errstate(invalid="ignore"):
+            within = np.log1p(place * np.expm1(before - reached))
+        return np.where(before < reached, before - within, reached)
+
+    def shared(self, never: bool) -> bool:
+        """Whether many units of the block may fail at one age: at 0, dead
+        on arrival, at the end of a life that is fixed, or, if ``never`` is
+        asked after too, never."""
+        from repyability.rbd._mean_lifetime import model_kinks
+
+        ends = [0.0, np.inf] if never else [0.0]
+        for model in self.models():
+            before, reached = _jump(model, np.append(model_kinks(model), ends))
+            if (np.exp(-before) > np.exp(-reached)).any():
+                return True
+        return False
+
+    def carried(self, phase: int) -> bool:
+        """Whether the hazard that the block has left to spend is carried from
+        the model of the phase before to another in ``phase`` (``carry``):
+        in the first phase, from the last of the mission before."""
+        if self.per_phase is None:
+            return False
+        before, after = self.at(phase - 1), self.at(phase)
+        return before is not after and _time_ratio(before, after) is None
 
     def carry(
-        self, phase: int, age: np.ndarray, end: np.ndarray
+        self,
+        phase: int,
+        age: np.ndarray,
+        end: np.ndarray,
+        fresh: np.ndarray,
+        place: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, np.ndarray]:
         """The block's age and the age at which it fails, in phase
         ``phase - 1``'s model, carried to phase ``phase``'s: rescaled by
@@ -968,19 +1036,51 @@ class Life(NamedTuple):
         regression model whose covariates rescale time or one
         equivalent-scale model at two usage rates (see ``_time_ratio``),
         and otherwise the same age, with the hazard left to spend carried
-        over."""
+        over (``fresh`` and ``place`` as ``spent`` and ``budget`` take
+        them)."""
         before, after = self.at(phase - 1), self.at(phase)
         if before is after:
             return age, end
         ratio = _time_ratio(before, after)
         if ratio is not None:
             return age * ratio, end * ratio
-        left = _hazard(before, end) - _hazard(before, age)
-        return age, np.where(
-            np.isfinite(end),
-            _inverse(after, _hazard(after, age) + left),
-            end,
-        )
+        used, base = (self.spent(j, age, fresh) for j in (phase - 1, phase))
+        with np.errstate(invalid="ignore"):
+            left = self.budget(phase - 1, end, place) - used
+        # (One past the end of its life on either fails at once.)
+        ended = np.isposinf(used) | np.isposinf(base)
+        ends = age_by_hazard(after, np.where(ended, 0.0, base + left))
+        return age, np.where(ended, age, ends)
+
+    def spare(
+        self,
+        phase: int,
+        ages: Tuple[np.ndarray, np.ndarray],
+        end: np.ndarray,
+        fresh: np.ndarray,
+        place: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """The age at which a block that would fail at ``end`` does, once
+        ``phase``, which takes it from the first of the ``ages`` to the
+        second, has guaranteed it: what it spends there does not count
+        (``fresh`` and ``place`` as ``spent`` and ``budget`` take them). One
+        past the end of all its life fails as the phase is over."""
+        first, last = ages
+        begun = self.spent(phase, first, fresh)
+        over = model_hazard(self.at(phase), last)
+        moved = np.isfinite(end) & (over > begun)
+        out = end.copy()
+        if moved.any():
+            uniform = None if place is None else place[moved]
+            target = self.budget(phase, end[moved], uniform)
+            target += over[moved] - begun[moved]
+            # Not before the phase's end: rounding cannot fail it in it.
+            out[moved] = np.where(
+                np.isfinite(over[moved]),
+                np.maximum(age_by_hazard(self.at(phase), target), last[moved]),
+                last[moved],
+            )
+        return out
 
 
 def phase_model(node: Hashable, model: Any, phase: MissionPhase) -> Any:
@@ -1088,5 +1188,9 @@ def life_of(
         except ValueError as error:
             raise ValueError(f"Block {node!r}: {error}") from None
     if not any(behaviour(p.setting(node)).standby for p in phases):
-        return Life(PhasedLife(models, starts, durations), clock=clock)
+        first = next((j for j in range(len(phases)) if clock.used(j)), 0)
+        whole = PhasedLife(
+            models[first:], starts[first:], durations[first:], first
+        )
+        return Life(whole, clock=clock)
     return Life(models[0], models, clock)

@@ -15,14 +15,13 @@ sums two by two; all the states are worked out on one grid, so that they
 share the cycles of new parts.
 
 **What is kept.** A convolution by FFT is rounded by about 1e-16 of the
-largest chances everywhere in its table: nothing to a chance that
+largest chances, at most, everywhere in its table: nothing to a chance that
 matters, everything to a tail's own digits. So after each convolution the
-counts at either end of the failures, and of the planned replacements,
-whose chance is together below ``_TAIL`` (1e-13, far above that rounding)
-are left out. A table is then as large as the counts vary, not as the
-counts are large, and ``failures`` and ``planned`` say which counts its
-rows and columns stand for. The expected numbers are the units' own,
-added up, from before anything is left out.
+numbers of failures, and of planned replacements, at either end whose chance
+is no more than ``_ROUNDING`` are left out. A table is then as
+large as the counts vary, not as the counts are large, and ``failures`` and
+``planned`` say which counts its rows and columns stand for. The expected
+numbers are the units' own, added up, from before anything is left out.
 
 **Precision.** The units' counts are worked out on a grid and on one twice
 as coarse, and both are put together: ``precision`` is the largest change
@@ -37,9 +36,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from repyability.maintenance._site_policy import _PART
 from repyability.maintenance._window_cost import (
-    _TAIL,
     LEVELS,
     _check_part,
     _Counted,
@@ -51,10 +48,15 @@ from repyability.maintenance._window_cost import (
     counted,
     histories,
     repeated,
+    replacement_chances,
     shares,
+    windows,
 )
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+
+#: Chances of a fleet's counts no larger than this are rounding's.
+_ROUNDING = 5e-17
 
 
 @dataclass
@@ -66,8 +68,8 @@ class CountDistribution(_ResultMapping):
     ``probabilities[r, c]`` is the chance of exactly ``failures[r]``
     failures and ``planned[c]`` planned replacements. Every failure is met
     by a replacement, so ``replacements``, the two together, is how many
-    units are used. Counts left out, at either end, have a chance together
-    below 1e-13 each time units are added up (it is in ``precision``).
+    units are used. Counts left out, at either end, have a chance below 1e-16
+    each (it is in ``precision``).
 
     Attributes
     ----------
@@ -178,7 +180,7 @@ class WindowCounts(_ResultMapping):
         Each window's end.
     policy : str
         ``"run to failure"``, ``"age replacement"``, ``"block
-        replacement"`` or ``"calendar"``.
+        replacement"``, ``"calendar"`` or ``"on condition"``.
     units : int
         The number of units in the fleet (1 for a part).
     method : str
@@ -250,7 +252,7 @@ def _for_each(value, name: str, groups: int) -> list:
 
 
 def _fleet(
-    part, every, resets, age, units, since_renewal, calendar
+    part, every, resets, age, units, since_renewal, calendar, at
 ) -> List[Tuple[_Plan, int]]:
     """The states the units are in, each once, with how many are in it."""
     ages = [age]
@@ -271,7 +273,7 @@ def _fleet(
     plans: Dict[Tuple[float, float], _Plan] = {}
     inside: Dict[Tuple[float, float], int] = {}
     for one_age, since, number in zip(ages, sinces, numbers):
-        plan = _plan(part, every, resets, one_age, since, calendar, False)
+        plan = _plan(part, every, resets, one_age, since, calendar, False, at)
         state = (plan.age, plan.since or 0.0)
         plans[state] = plan
         inside[state] = inside.get(state, 0) + number
@@ -292,15 +294,11 @@ class _Table(NamedTuple):
 
 
 def _cut(table: _Table) -> _Table:
-    """``table`` without the counts at its ends whose chance is together
-    below ``_TAIL`` at each."""
+    """``table`` without the numbers of failures, and of planned
+    replacements, at its ends whose chance is only ``_ROUNDING``."""
     P = table.chances[0]
-    kept = []
-    for chances in (P.sum(axis=1), P.sum(axis=0)):
-        low = np.searchsorted(np.cumsum(chances), _TAIL)
-        high = np.searchsorted(np.cumsum(chances[::-1]), _TAIL)
-        kept.append(slice(int(low), len(chances) - int(high)))
-    rows, columns = kept
+    seen = (np.flatnonzero(P.sum(axis=k) > _ROUNDING) for k in (1, 0))
+    rows, columns = (slice(int(n[0]), int(n[-1]) + 1) for n in seen)
     first = (table.first[0] + rows.start, table.first[1] + columns.start)
     return _Table(table.chances[:, rows, columns], first)
 
@@ -311,7 +309,7 @@ def _together(a: _Table, b: _Table) -> _Table:
 
     chances = fftconvolve(a.chances, b.chances, axes=(1, 2))
     first = (a.first[0] + b.first[0], a.first[1] + b.first[1])
-    return _cut(_Table(np.maximum(chances, 0.0), first))
+    return _cut(_Table(chances, first))
 
 
 def _added_up(found: List[_Counted], numbers: List[int]) -> _Table:
@@ -319,7 +317,7 @@ def _added_up(found: List[_Counted], numbers: List[int]) -> _Table:
     ``found``, all independent."""
     none = _Table(np.ones((2, 1, 1)))
     tables = [
-        repeated(_Table(c.on_both_grids()), number, _together, none)
+        repeated(_cut(_Table(c.on_both_grids())), number, _together, none)
         for c, number in zip(found, numbers)
     ]
     while len(tables) > 1:
@@ -344,18 +342,10 @@ class _Found(NamedTuple):
     precision: Optional[float] = None
 
 
-def _add(by_kind: dict, kind: str, expected) -> None:
-    """Add to the expected number of a kind of planned replacement, under
-    its opportunity's own name (to a policy on real dates, one with several
-    shuts in its cycle is several)."""
-    name = kind.split(_PART)[0]
-    by_kind[name] = by_kind.get(name, 0.0) + expected
-
-
-def _numerical(part, fleet, pairs) -> List[_Found]:
+def _numerical(part, fleet, edges) -> List[_Found]:
     numbers = [number for _, number in fleet]
     out = []
-    for found in counted(part, [plan for plan, _ in fleet], pairs):
+    for found in counted(part, [plan for plan, _ in fleet], edges, True):
         failures, planned, dropped = 0.0, 0.0, 0.0
         by_kind: Dict[str, float] = {}
         for number, c in zip(numbers, found):
@@ -364,9 +354,9 @@ def _numerical(part, fleet, pairs) -> List[_Found]:
             planned += number * float(np.arange(columns) @ c.P.sum(axis=0))
             dropped += number * c.dropped
             for kind, mean in c.expected_by_kind().items():
-                _add(by_kind, kind, number * mean)
+                by_kind[kind] = by_kind.get(kind, 0.0) + number * mean
         table = _added_up(found, numbers)
-        fine, coarse = table.chances
+        fine, coarse = np.maximum(table.chances, 0.0)
         precision = _Counted(fine, coarse, dropped).precision
         expected = (failures, planned)
         out.append(_Found(fine, table.first, expected, by_kind, precision))
@@ -382,7 +372,8 @@ def _simulated(part, fleet, edges, n: int, seed) -> List[_Found]:
             f, j, kinds = histories(part, plan, edges, n, rng, True)
             failures, planned = failures + f, planned + j
             for kind, (_, counts) in (kinds or {}).items():
-                _add(by_kind, kind, counts.mean(axis=1))
+                mean = counts.mean(axis=1)
+                by_kind[kind] = by_kind.get(kind, 0.0) + mean
     out = []
     for w, (f, j) in enumerate(zip(failures, planned)):
         first = (int(f.min()), int(j.min()))
@@ -405,8 +396,7 @@ def _distribution(start, end, units, found: _Found, levels, kinds):
     failures = first[0] + np.arange(P.shape[0])
     planned = first[1] + np.arange(P.shape[1])
     by_failures, by_planned = P.sum(axis=1), P.sum(axis=0)
-    together = np.add.outer(np.arange(P.shape[0]), np.arange(P.shape[1]))
-    by_total = np.bincount(together.ravel(), weights=P.ravel())
+    by_total = replacement_chances(P)
     replacements = sum(first) + np.arange(len(by_total))
 
     def percentiles(counts, chances):
@@ -448,6 +438,7 @@ def counts_by_window(
     units=1,
     since_renewal=None,
     calendar=None,
+    at=None,
     levels=LEVELS,
     method: str = "exact",
     mc_samples=None,
@@ -458,12 +449,13 @@ def counts_by_window(
 
     edges = np.concatenate([[0.0], window_ends(ends, width, count)])
     _check_part(part, priced=False)
-    fleet = _fleet(part, every, resets, age, units, since_renewal, calendar)
+    fleet = _fleet(
+        part, every, resets, age, units, since_renewal, calendar, at
+    )
     levels = tuple(_level(q) for q in np.atleast_1d(levels))
     n, seed = _route(method, mc_samples, seed)
-    pairs = list(zip(edges[:-1], edges[1:])) + [(0.0, edges[-1])]
     if n is None:
-        found = _numerical(part, fleet, pairs)
+        found = _numerical(part, fleet, edges)
     else:
         found = _simulated(part, fleet, edges, n, seed)
     # (A dict keeps the kinds in the order the windows meet them.)
@@ -471,9 +463,9 @@ def counts_by_window(
     if calendar is not None:
         kinds = list(dict.fromkeys(k for f in found for k in f.by_kind or ()))
     in_all = sum(number for _, number in fleet)
-    *windows, total = (
+    *each, total = (
         _distribution(a, b, in_all, f, levels, kinds)
-        for (a, b), f in zip(pairs, found)
+        for (a, b), f in zip(windows(edges, True), found)
     )
     precisions = [f.precision for f in found if f.precision is not None]
     return WindowCounts(
@@ -482,14 +474,14 @@ def counts_by_window(
         fleet[0][0].policy,
         in_all,
         "numerical" if n is None else "simulated",
-        windows,
-        np.array([w.expected_failures for w in windows]),
-        np.array([w.expected_planned for w in windows]),
-        np.array([w.expected_replacements for w in windows]),
+        each,
+        np.array([w.expected_failures for w in each]),
+        np.array([w.expected_planned for w in each]),
+        np.array([w.expected_replacements for w in each]),
         levels,
-        np.array([w.failure_percentiles for w in windows]),
-        np.array([w.planned_percentiles for w in windows]),
-        np.array([w.replacement_percentiles for w in windows]),
+        np.array([w.failure_percentiles for w in each]),
+        np.array([w.planned_percentiles for w in each]),
+        np.array([w.replacement_percentiles for w in each]),
         total,
         max(precisions) if precisions else None,
         n,

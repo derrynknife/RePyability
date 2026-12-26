@@ -69,9 +69,13 @@ rbd.hf(50)   # -> 0.007373   hazard rate h(t) = f(t) / R(t)
 rbd.Hf(50)   # -> 0.1752     cumulative hazard H(t) = −ln R(t)
 ```
 
-`Hf` is exact. `df` (and so `hf`) differentiates the exact reliability by a
-central finite difference with relative step `dx` (default `1e-6`); the step
-never crosses below zero. `hf` and `Hf` are infinite where the reliability has
+`Hf` is exact, and so are `df` and `hf`: the density is each component's own,
+times the probability that the system waits for that component alone, added
+up, so a small one keeps its precision (where a component's model gives no
+density, a life at covariates say, that component's is a finite difference
+with relative step `dx`, by default `1e-6`). Units dead on arrival, and lives
+that are always the same length, fail with a probability at one instant, which
+is no part of a density. `hf` and `Hf` are infinite where the reliability has
 reached zero.
 
 ## Conditional survival
@@ -97,9 +101,9 @@ rbd.node_mttf()       # {'pump1': 88.62, 'pump2': 88.62, 'valve': 180.55}
 `node_sf` and `node_ff` include the input and output nodes (always 1 and 0).
 `node_mttf` excludes them. It takes each model's own mean, without
 simulating: a nested RBD's or repeated node's is the area under its
-reliability, and a standby or load-sharing node's is exact where it has a
-closed form or convolution, and otherwise the mean of the lifetimes its
-reliability was fitted to. A fixed-probability node, which has no lifetime,
+reliability, and so is a standby or load-sharing node's, unless it has no
+reliability of its own and is simulated (`mean` then refuses). A
+fixed-probability node, which has no lifetime,
 gets 0.
 
 ## Forcing nodes working or failed
@@ -137,12 +141,12 @@ lifetime; the system fails when its last working path is broken.
 rbd.random(5, seed=1)   # array([ 0.47, 42.19, 65.11, 87.97, 18.34])
 ```
 
-The mean time to failure is exact: the area under the system reliability,
-`MTTF = ∫ R(t) dt`, which is integrated numerically to about `1e-10`.
-`mean` and `mean_time_to_failure` are the same. `method="simulate"`
-estimates it instead, as the mean of `mc_samples` such lifetimes (default
-100 000), and `mean_time_to_failure_interval` gives that estimate with its
-sampling uncertainty, as a
+The mean time to failure is exact: the area under the system reliability, `MTTF
+= ∫ R(t) dt`, which is integrated numerically ([Accuracy](../accuracy.md) says
+how closely). `mean` and `mean_time_to_failure` are the same.
+`method="simulate"` estimates it instead, as the mean of `mc_samples` such
+lifetimes (default 100 000), and `mean_time_to_failure_interval` gives that
+estimate with its sampling uncertainty, as a
 [`ConfidenceInterval`][repyability.ConfidenceInterval]:
 
 ```python
@@ -172,8 +176,10 @@ design's MTTF is than another's, with common random numbers: see
 
 ## From a target reliability to a time
 
-`time_to_reliability(target)` solves `R(t) = target`; `bx_life(x)` is the time
-by which `x` percent have failed, `time_to_reliability(1 − x/100)`.
+`time_to_reliability(target)` is the first time by which the reliability is
+down to `target`, and `bx_life(x)` the first by which `x` percent have failed,
+`time_to_reliability(1 − x/100)`. For a very small share ask for its `x`,
+which keeps its digits: `1 − x/100` rounds it.
 
 ```python
 rbd.time_to_reliability(0.9)                           # -> 38.84
@@ -181,10 +187,13 @@ rbd.bx_life(10)                                        # -> 38.84   the B10 life
 rbd.time_to_reliability(0.9, working_nodes=["pump1"])  # -> 44.62
 ```
 
-Both accept the `sf` arguments (`working_nodes`, `broken_nodes`, `method`) and
+Both accept the `sf` arguments (`working_nodes`, `broken_nodes`, `method`), as
+the exact `mean` does the first two, and
 `upper_bound` to bound the search (found automatically otherwise). They raise
 `ValueError` if the target is not in (0, 1), if it is above the reliability at
-time zero, or if the RBD is fixed-probability (time plays no part).
+time zero, or if the RBD is fixed-probability (time plays no part). For the
+mean and the B-lives of a system from today, its parts at ages of their own,
+see [Condition-based reliability](condition-based.md#remaining-useful-life).
 
 ## Uncertainty in the component models
 
@@ -230,13 +239,12 @@ gamma degradation process, a mixture, a Royston-Parmar model, and, as a
 generalised renewal process (its restoration factor drawn too). These
 are drawn from the fit's covariance and rebuilt by surpyval's
 `with_params`, each parameter on its own scale so that every draw is
-valid and none is cut off. surpyval does not yet say each parameter's
-range for these models, so RePyability reads it from what `with_params`
-refuses (the others at their estimates): a parameter refused just below
-0 (a scale, a shape, a rate) is drawn on the log scale, one also refused
-just above 1, and a renewal process's restoration factor (which a
-diagram takes in [0, 1]), on the logit scale, and any other (a
-regression coefficient, a location) as it is. A mixture's weights are
+valid and none is cut off. The scale follows from the parameter's range,
+which the fitted model gives (surpyval's `parameter_bounds`): a parameter
+that must be above 0 (a scale, a shape, a rate) is drawn on the log scale,
+one that must lie between 0 and 1, and a renewal process's restoration
+factor (which a diagram takes in [0, 1]), on the logit scale, and any other
+(a regression coefficient, a location) as it is. A mixture's weights are
 drawn as their log-ratios to the last. The covariance is carried to
 those scales by the delta method. A draw surpyval still refuses (where
 parameters are tied together, as a spline's are) is drawn again and
@@ -299,7 +307,8 @@ a reliability: `mean_uncertainty(uncertainty)`,
 `bx_life_uncertainty(x, uncertainty)` and
 `time_to_reliability_uncertainty(target, uncertainty)` work each draw's value
 out exactly, as `mean` and `time_to_reliability` do, and return an
-`UncertaintyResult` like `sf_uncertainty`'s. The MTTF's interval from the
+`UncertaintyResult` like `sf_uncertainty`'s (from today too:
+[How sure the life left is](condition-based.md#how-sure-the-life-left-is)). The MTTF's interval from the
 fit is far wider than its simulation error, which is all
 `mean_time_to_failure_interval` reports:
 
@@ -349,9 +358,9 @@ The pumps' fit accounts for 60% of the reliability's variance at 50 h, but
 81% of the MTTF's. `of` picks the quantity: `"sf"` (at the times `x`),
 `"mean"`, `"bx_life"` (`x` the percentage) or `"time_to_reliability"` (`x`
 the reliability). By default it is worked out by the delta method: the
-quantity's derivative in each input's parameters (central differences of the
-exact value) with their covariance (the fit's `covariance()`, or the variances
-of the distributions given). The inputs are independent, so each input's
+quantity's slope in each input's parameters ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)) with their covariance (the fit's
+`covariance()`, or the variances of the distributions given). The inputs are independent, so each input's
 part is its own term, and the shares add up to 1.
 
 `method="sobol"` draws the inputs as `sf_uncertainty` does and estimates the

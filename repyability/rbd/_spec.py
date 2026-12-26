@@ -23,7 +23,9 @@ from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._degradation import (
     is_degradation,
 )
+from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import is_mixture
+from repyability.rbd._repair_delay import fixed_time
 
 if TYPE_CHECKING:
     pass
@@ -39,7 +41,10 @@ from repyability.rbd._events import (
 )
 from repyability.utils.checks import (
     is_number,
+    no_distribution,
     number_or_nan,
+    one_of,
+    positive,
     real_array,
     unfitted_distribution,
     whole_number,
@@ -54,7 +59,7 @@ PER_FAILURE_COST_KEYS = ("repair_cost", "replace_cost")
 
 #: Every key a component spec dict may carry.
 COMPONENT_SPEC_KEYS = (
-    ("reliability", "repairability")
+    ("reliability", "repairability", "repair_delay")
     + COST_KEYS
     + (
         "preventive",
@@ -299,7 +304,7 @@ def _validate_imperfect(rbd, node, spec: dict) -> Optional[_Imperfect]:
         raise ValueError(
             f"Component {node!r} is a standby group, whose units are "
             "renewed by their repairs, so it cannot be repaired "
-            "imperfectly."
+            "imperfectly: leave its 'repair' out."
         )
     preventive = spec.get("preventive")
     if isinstance(preventive, dict) and preventive.get("policy") == (
@@ -307,7 +312,8 @@ def _validate_imperfect(rbd, node, spec: dict) -> Optional[_Imperfect]:
     ):
         raise ValueError(
             f"Component {node!r} is replaced on condition, judged by its "
-            "age as new, so it cannot be repaired imperfectly."
+            "age as new, so it cannot be repaired imperfectly: leave its "
+            "'repair' out, or replace it at an age ('policy': 'age')."
         )
     life = spec["reliability"]
     if process is not None:
@@ -538,7 +544,8 @@ def _validate_restoration(
     if spec.get("standby") is not None:
         raise ValueError(
             f"Component {node!r} is a standby group, whose units are "
-            "renewed by their tasks, so its task cannot restore it partly."
+            "renewed by their tasks, so its task cannot restore it partly: "
+            "leave its 'restoration' (or 'restore_to') out."
         )
     if schedule is None or (
         q == 0.0 and (model == "kijima2" or imperfect is None)
@@ -565,7 +572,8 @@ def _validate_groups(
 ) -> Dict[Hashable, _MaintenanceGroup]:
     """The maintenance groups (#108), from the components' ``"group"``
     and the options given for each, checked; and the members that can
-    be renewed early (``_early_members``)."""
+    be renewed early (``_early_members``: those with an opportunity, but
+    not one alone in its group, which has no stop but its own)."""
     members: Dict[Hashable, list] = {}
     for node, group in rbd._member_group.items():
         try:
@@ -582,15 +590,15 @@ def _validate_groups(
             if node in getattr(rbd, spec_key):
                 raise ValueError(
                     f"Component {node!r} has {what}, so it cannot be in "
-                    "a maintenance group."
+                    "a maintenance group: leave its 'group' out."
                 )
         members.setdefault(group, []).append(node)
-    rbd._early_members = {
+    early = [
         node
         for node, schedule in rbd._preventive.items()
         if schedule.opportunity < schedule.interval
-    }
-    for node in rbd._early_members:
+    ]
+    for node in early:
         if node not in rbd._member_group:
             raise ValueError(
                 f"Component {node!r} has an opportunity, but no "
@@ -624,6 +632,11 @@ def _validate_groups(
                 f"or False, got {system_down!r}."
             )
         out[group] = _MaintenanceGroup(tuple(nodes), setup, system_down)
+    rbd._early_members = set()
+    for node in early:
+        group = out[rbd._member_group[node]]
+        if len(group.members) > 1 or group.system_down:
+            rbd._early_members.add(node)
     return out
 
 
@@ -944,7 +957,7 @@ def _validate_preventive(
             )
         opportunity = float(opportunity)
     duration = _duration(
-        node, "preventive", "time-to-maintain", spec.get("duration")
+        node, "preventive duration", "time-to-maintain", spec.get("duration")
     )
     costs = []
     for key, name in (
@@ -1124,7 +1137,7 @@ def _validate_upgrade(node, spec: dict) -> _Upgrade:
             "positive, finite number, in the diagram's time from 0, got "
             f"{upgrade['at']!r}."
         )
-    life = upgrade["reliability"]
+    life = from_zero(upgrade["reliability"])
     no_distribution(life, f"Component {node!r}: the upgrade's reliability")
     if not (hasattr(life, "sf") and hasattr(life, "ff")):
         raise ValueError(
@@ -1204,10 +1217,15 @@ def _validate_units_group(node, spec: dict) -> Optional[Tuple[_Standby, Any]]:
     for refused, words in _NOT_FOR_UNITS:
         if spec.get(refused) is not None:
             raise ValueError(
-                f"Component {node!r} is {what}, which takes no {words} "
-                f"({refused!r}) yet."
+                f"Component {node!r} is {what}, which does not take {words} "
+                f"({refused!r}) yet: leave it out"
+                + (
+                    ", or draw each unit as a component of its own."
+                    if key == "identical"
+                    else "."
+                )
             )
-    if isinstance(spec["repairability"], str):
+    if _repaired_at_once(node, spec):
         raise ValueError(
             f"Component {node!r} is {what}, whose units need a repair "
             "time: repaired instantly, its units would never be down."
@@ -1298,7 +1316,7 @@ def _validate_standby(node, spec: dict) -> _Standby:
                 f"Component {node!r} is a standby group, which takes no "
                 f"{key!r} schedule."
             )
-    if isinstance(spec["repairability"], str):
+    if _repaired_at_once(node, spec):
         raise ValueError(
             f"Component {node!r} is a standby group, whose units need a "
             "repair time: repaired instantly, a spare would never be "
@@ -1361,28 +1379,6 @@ def _validate_markov(node, component) -> None:
 MARKOV_SPEC_KEYS = ("reliability",) + COST_KEYS + ("acquisition_cost",)
 
 
-def _refuse_life_capacities(node, spec: dict, capacity) -> None:
-    """Raise if a spec's life is a Markov component with a capacity in
-    each state and the node has no capacity of its own: its states are
-    not followed through its repairs."""
-    from repyability.rbd.markov_node import MarkovComponent
-
-    life = spec.get("reliability")
-    if (
-        isinstance(life, MarkovComponent)
-        and life.capacity is not None
-        and node not in (capacity or {})
-    ):
-        raise ValueError(
-            f"Component {node!r}: its life is a Markov component with a "
-            "capacity in each state, which is not followed through the "
-            "repairs of a spec's 'repairability'. Give the node a "
-            "capacity (capacity={node: level}), or write the repair into "
-            "the chain (a transition back from its failed states) and "
-            "give it as the component."
-        )
-
-
 def _markov_spec(component) -> bool:
     """Whether a component is a spec dict of a repairable Markov
     component (``{"reliability": MarkovComponent(...), ...}``): the
@@ -1443,13 +1439,19 @@ def _validate_inspection(
             f"Component {node!r}: an inspection spec needs an interval."
         ) from None
     if not (interval > 0.0 and np.isfinite(interval)):
+        why = "A hidden failure is found only by an inspection."
+        if interval == np.inf:
+            why = (
+                "Never tested, a component is failed for good in the long "
+                "run: ask for the values with it among the broken_nodes. "
+                "Over a window, give an interval longer than the window."
+            )
         raise ValueError(
             f"Component {node!r}: the inspection interval must be a "
-            f"positive, finite number, got {spec['interval']!r}. (A "
-            "hidden failure is found only by an inspection.)"
+            f"positive, finite number, got {spec['interval']!r}. ({why})"
         )
     duration = _duration(
-        node, "inspection", "time-to-test", spec.get("duration")
+        node, "inspection duration", "time-to-test", spec.get("duration")
     )
     cost = spec.get("cost")
     if cost is not None:
@@ -1505,10 +1507,11 @@ def _validate_inspection(
     return schedule, cost
 
 
-def _duration(node, task: str, model: str, duration):
-    """A preventive or inspection task's ``duration``: ``None`` for
-    ``'instant'`` (the default) or 0, a fixed time for a number (a point
-    mass, surpyval's ``ExactEventTime``), else a model of the time."""
+def _duration(node, what: str, model: str, duration):
+    """A time given as ``what`` (a preventive or inspection task's
+    duration, or the delay before a repair): ``None`` for ``'instant'``
+    (the default) or 0, a fixed time for a number (a point mass,
+    surpyval's ``ExactEventTime``), else a model of the time."""
     if duration is None or (
         isinstance(duration, str) and duration == "instant"
     ):
@@ -1519,22 +1522,30 @@ def _duration(node, task: str, model: str, duration):
         value = float(duration)
         if not (math.isfinite(value) and value >= 0.0):
             raise ValueError(
-                f"Component {node!r}: the {task} duration must be a time "
-                f"0 or more (a fixed time in the models' unit), a {model} "
-                f"model, or 'instant'; got {duration!r}."
+                f"Component {node!r}: the {what} must be a time 0 or more "
+                f"(a fixed time in the models' unit), a {model} model, or "
+                f"'instant'; got {duration!r}."
             )
-        if value == 0.0:
-            return None
-        from surpyval import ExactEventTime
-
-        return ExactEventTime.from_params([value])
+        return fixed_time(value) if value else None
     if not hasattr(duration, "random"):
         raise ValueError(
-            f"Component {node!r}: the {task} duration must be a {model} "
-            "model (such as a fitted surpyval distribution), a fixed time "
-            f"(a number), or 'instant', got {duration!r}."
+            f"Component {node!r}: the {what} must be a {model} model (such "
+            "as a fitted surpyval distribution), a fixed time (a number), "
+            f"or 'instant', got {duration!r}."
         )
-    return duration
+    return from_zero(duration)
+
+
+def _repair_delay(node, spec: dict):
+    """A component's ``"repair_delay"``, as ``_duration`` gives it."""
+    return _duration(node, "repair_delay", "delay", spec.get("repair_delay"))
+
+
+def _repaired_at_once(node, spec: dict) -> bool:
+    """Whether a component is back as soon as it fails: repaired
+    ``"instant"``ly, and with no delay before."""
+    instant = isinstance(spec["repairability"], str)
+    return instant and _repair_delay(node, spec) is None
 
 
 def _validate_valuation(node, spec: dict) -> Dict[str, Any]:
@@ -1612,24 +1623,173 @@ def _validate_crew_cost(value, crews: Optional[int]) -> float:
     return rate
 
 
+#: The keys of a ``crew_delay`` and of ``crew_hours``, and what a delay is
+#: taken by (see ``RepairableRBD``).
+CREW_DELAY_KEYS = ("time", "per")
+CREW_HOURS_KEYS = ("period", "on", "run_over")
+DELAY_PER = ("job", "call")
+
+
+class _CrewDelay(NamedTuple):
+    """The delay before a crew starts work on a repair: its time (a
+    number for a fixed one, or a model), and whether it comes with every
+    job (``"job"``) or only with a call to an idle crew (``"call"``)."""
+
+    time: Any
+    per: str
+
+
+def _crew_time(value, name: str):
+    """A crew's delay, given as ``name``: a fixed time, as a float, or a
+    model of the time, as given."""
+    if isinstance(value, (str, bool, np.bool_)) or not (
+        is_number(value) or hasattr(value, "random")
+    ):
+        raise ValueError(
+            f"{name} must be a time 0 or more (a fixed time in the models' "
+            "unit) or a model of the time (such as a fitted surpyval "
+            f"distribution); got {value!r}."
+        )
+    if not is_number(value):
+        no_distribution(value, name)
+        return from_zero(value)
+    if not (math.isfinite(value) and value >= 0.0):
+        raise ValueError(
+            f"{name} must be a time 0 or more and finite; got {value!r}."
+        )
+    return float(value)
+
+
+def _time_model(time):
+    """A crew's delay as a model of the time: a fixed one's a point
+    mass (surpyval's ``ExactEventTime``)."""
+    if not isinstance(time, float):
+        return time
+    from surpyval import ExactEventTime
+
+    return ExactEventTime.from_params([time])
+
+
+def _validate_crew_delay(value, crews: Optional[int]) -> Optional[_CrewDelay]:
+    """``crew_delay``, validated: None (or 0) for none, a time (a number
+    or a model), or a dict with the ``"time"`` and what it is ``"per"``,
+    given with a number of ``crews``."""
+    if value is None:
+        return None
+    per = DELAY_PER[0]
+    if isinstance(value, dict):
+        unknown = [key for key in value if key not in CREW_DELAY_KEYS]
+        if unknown or "time" not in value:
+            raise ValueError(
+                "crew_delay takes a time, or a dict with 'time' (a number "
+                "or a model of it) and optionally 'per' ('job' or 'call'); "
+                f"got the keys {sorted(map(str, value))}."
+            )
+        per = value.get("per", per)
+        one_of("crew_delay's 'per'", per, DELAY_PER)
+        value = value["time"]
+    time = _crew_time(value, "crew_delay")
+    if isinstance(time, float) and time == 0.0:
+        return None
+    if crews is None:
+        raise ValueError(
+            "crew_delay is the time before one of the repair_crews crews "
+            "starts work, but repair_crews is None: as many crews as are "
+            "needed. Give repair_crews, or leave crew_delay out and count "
+            "the delay in each component's repairability."
+        )
+    return _CrewDelay(time, per)
+
+
+class _CrewHours(NamedTuple):
+    """The crews' working hours: the shifts ``on``, each a start and an
+    end in ``[0, period]``, repeating every ``period`` from the diagram's
+    0, and whether work under way at a shift's end runs over it."""
+
+    period: float
+    on: Tuple[Tuple[float, float], ...]
+    run_over: bool
+
+
+def _validate_crew_hours(value, crews: Optional[int]) -> Optional[_CrewHours]:
+    """``crew_hours``, validated: None, or a dict with the ``"period"``,
+    the shifts ``"on"`` and optionally ``"run_over"``, given with a
+    number of ``crews``."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(
+            "crew_hours must be a dict with the keys "
+            f"{', '.join(map(repr, CREW_HOURS_KEYS))}, or None; got "
+            f"{value!r}."
+        )
+    unknown = [key for key in value if key not in CREW_HOURS_KEYS]
+    if unknown or "period" not in value or "on" not in value:
+        raise ValueError(
+            "crew_hours takes 'period' (when the pattern repeats: 24 for a "
+            "day in hours), 'on' (the shifts in it, each a start and an "
+            "end) and optionally 'run_over'; got the keys "
+            f"{sorted(map(str, value))}."
+        )
+    period = positive(value["period"], "crew_hours' 'period'")
+    try:
+        on = tuple(
+            (number_or_nan(start), number_or_nan(end))
+            for start, end in value["on"]
+        )
+    except (TypeError, ValueError):
+        on = ()
+    ends = [0.0, *(edge for shift in on for edge in shift), period]
+    if (
+        not on
+        or not all(start < end for start, end in on)
+        or not all(a <= b for a, b in zip(ends, ends[1:]))
+    ):
+        raise ValueError(
+            "crew_hours' 'on' must list the shifts in order, each a start "
+            f"and a later end between 0 and the period ({period:g}), none "
+            "starting before the one before it ends (a night shift is two: "
+            "(0, 6) and (22, 24) in a day of 24 hours); got "
+            f"{value['on']!r}."
+        )
+    run_over = value.get("run_over", False)
+    if not isinstance(run_over, (bool, np.bool_)):
+        raise ValueError(
+            "crew_hours' 'run_over' must be True (work under way at the "
+            "end of a shift goes on until it is done) or False (it stops, "
+            f"and goes on in the next shift); got {run_over!r}."
+        )
+    if crews is None:
+        raise ValueError(
+            "crew_hours are the working hours of the repair_crews crews, "
+            "but repair_crews is None: as many crews as are needed, at any "
+            "hour. Give repair_crews (as many as there are components, if "
+            "none waits for another), or leave crew_hours out."
+        )
+    return _CrewHours(period, on, bool(run_over))
+
+
 #: The keys of a ``call_out`` (see ``RepairableRBD``).
-CALL_OUT_KEYS = ("when_waiting", "fee", "rate")
+CALL_OUT_KEYS = ("when_waiting", "fee", "rate", "delay")
 
 
 class _CallOut(NamedTuple):
     """A call-out crew: how many waiting jobs call it, its fee each time
-    it comes and its cost per unit time while engaged."""
+    it comes, its cost per unit time while engaged, and how long it takes
+    to come (None: as the crews do, see ``_CrewDelay``)."""
 
     when_waiting: int
     fee: float
     rate: float
+    delay: Any = None
 
 
 def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
     """``call_out``, validated: None, or a dict with ``"when_waiting"``
     (a whole number of jobs, 1 or more) and optionally a ``"fee"`` and a
-    ``"rate"`` (finite, non-negative numbers), given with a number of
-    ``crews`` for jobs to wait for."""
+    ``"rate"`` (finite, non-negative numbers) and a ``"delay"`` (a time,
+    or a model of it), given with a number of ``crews`` for jobs to wait
+    for."""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -1641,7 +1801,7 @@ def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
     if unknown or "when_waiting" not in value:
         raise ValueError(
             "call_out takes 'when_waiting' (how many waiting jobs call the "
-            "crew) and optionally 'fee' and 'rate'; got the keys "
+            "crew) and optionally 'fee', 'rate' and 'delay'; got the keys "
             f"{sorted(map(str, value))}."
         )
     when = whole_number(value["when_waiting"], "call_out's 'when_waiting'")
@@ -1649,6 +1809,9 @@ def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
     rate = _validate_cost(
         "<system>", "call_out's 'rate'", value.get("rate", 0.0)
     )
+    delay = value.get("delay")
+    if delay is not None:
+        delay = _crew_time(delay, "call_out's 'delay'")
     if crews is None:
         raise ValueError(
             "call_out brings a crew more when jobs wait for the "
@@ -1656,7 +1819,7 @@ def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
             "as are needed, so that no job waits. Give repair_crews, or "
             "leave call_out out."
         )
-    return _CallOut(when, fee, rate)
+    return _CallOut(when, fee, rate, delay)
 
 
 def _validate_component_cost(node, key: str, value):

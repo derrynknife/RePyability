@@ -186,6 +186,71 @@ def test_npv_from_allowed_intervals_is_the_best_expected_npv():
     assert plan.offsets == {"v1": 0.0, "v2": 0.0}
 
 
+def test_npv_is_searched_between_the_tests_at_the_horizon():
+    # A test that falls on the horizon is not made, so along the interval
+    # the value jumps at the horizon over every whole number. From the long
+    # run's best, 74 h, the search ran past the best, 75 h, to 85.7 h, 3
+    # dearer. The reference: an exponential unit's costs added up.
+    horizon, lam, test, found, down = 3000.0, 1e-3, 5.0, 100.0, 2.0
+
+    def cost(tau):
+        tests = math.ceil(horizon / tau) - 1
+        left = horizon - tests * tau
+
+        def failed_for(time):
+            return time + math.expm1(-lam * time) / lam
+
+        per_test = test - found * math.expm1(-lam * tau)
+        hours = tests * failed_for(tau) + failed_for(left)
+        return tests * per_test + down * hours
+
+    system = RepairableRBD(
+        [("s", "v"), ("v", "t")],
+        {
+            "v": {
+                "reliability": surv.Exponential.from_params([lam]),
+                "repairability": "instant",
+                "replace_cost": found,
+                "downtime_cost": down,
+                "inspection": {"interval": 500.0, "cost": test},
+            }
+        },
+    )
+    plan = system.optimal_inspection_intervals(
+        objective="npv", horizon=horizon
+    )
+    whole = horizon / np.arange(1, 300)
+    least = min(map(cost, np.union1d(whole, np.geomspace(10, 1e4, 3000))))
+    assert -plan.objective_value == pytest.approx(
+        cost(plan.intervals["v"]), rel=1e-9
+    )
+    assert -plan.objective_value <= least * (1.0 + 1e-6)
+    assert plan.intervals["v"] == pytest.approx(75.0, rel=1e-3)
+
+
+def test_tests_not_worth_making_within_the_horizon():
+    # A test costs more than all the downtime it could save: none is made,
+    # and the unit is down from its first failure on.
+    horizon, lam = 3000.0, 1e-3
+    system = RepairableRBD(
+        [("s", "v"), ("v", "t")],
+        {
+            "v": {
+                "reliability": surv.Exponential.from_params([lam]),
+                "repairability": "instant",
+                "downtime_cost": 2.0,
+                "inspection": {"interval": 500.0, "cost": 9000.0},
+            }
+        },
+    )
+    plan = system.optimal_inspection_intervals(
+        objective="npv", horizon=horizon
+    )
+    assert plan.intervals == {"v": math.inf}
+    hours = horizon + math.expm1(-lam * horizon) / lam
+    assert plan.objective_value == pytest.approx(-2.0 * hours, rel=1e-9)
+
+
 def test_offsets_are_chosen_with_the_objective():
     system = pair()
     plan = system.optimal_inspection_intervals(

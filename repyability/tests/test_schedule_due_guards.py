@@ -173,7 +173,7 @@ def test_two_limits_due_at_one_moment_are_both_met():
         "s",
         every=Usage(0.05, "hours"),
         also=Usage(2.0, "km"),
-        last_done_reading=1000,
+        last_done_reading={"hours": 1000, "km": 40000},
         resets=False,
     )
     due = task.due("2027-03-03", "2027-03-04", usage=usage)

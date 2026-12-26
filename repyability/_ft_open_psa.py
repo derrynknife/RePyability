@@ -11,6 +11,11 @@ no dynamic gates, so a tree with PAND, SPARE or SEQ gates is refused; an
 FDEP gate is exported as its static equivalent (each event it forces an OR
 of the event and its triggers), which is exact.
 
+A number that is uncertain is written as a random deviate (``_DEVIATES``),
+whose value is its mean: a tree's ``uncertainty`` is written and read as
+them. The format draws a parameter once for every use of it, so the events
+that share a draw are written over one parameter, and read back together.
+
 Names in the MEF are identifiers (letters, digits, ``-`` and ``_``,
 starting with a letter): a name that is not one is made one, and the name
 as given is kept as the element's ``label``.
@@ -18,6 +23,8 @@ as given is kept as the element's ``label``.
 
 import os
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 from math import comb
 from typing import (
     Any,
@@ -32,6 +39,7 @@ from typing import (
 from xml.sax.saxutils import quoteattr
 
 import numpy as np
+from scipy.special import ndtri
 
 #: The prefix of a common-cause group's attribute that keeps the name of
 #: a member that had to be made an identifier.
@@ -44,17 +52,27 @@ class _Group(NamedTuple):
     place: int
 
 
+class _Shared(NamedTuple):
+    """An uncertain number of an event that others share, to name the
+    document's parameter for it by."""
+
+    event: Hashable
+    role: str
+    name: str
+
+
 def _identifiers(names: List[Hashable]) -> Dict[Hashable, str]:
     """An MEF identifier for each name, unique (case-insensitively, as
     some tools compare them)."""
     out: Dict[Hashable, str] = {}
     taken: set = set()
     for name in names:
-        base = _base(
-            f"ccf-group-{name.place + 1}"
-            if isinstance(name, _Group)
-            else str(name)
-        )
+        if isinstance(name, _Group):
+            base = f"ccf-group-{name.place + 1}"
+        elif isinstance(name, _Shared):
+            base = _base(f"{name.event}-{name.name}")
+        else:
+            base = _base(str(name))
         candidate, n = base, 1
         while candidate.lower() in taken:
             n += 1
@@ -74,55 +92,268 @@ def _number(x: float) -> str:
     return quoteattr(repr(float(x)))
 
 
-def _expression(event: Hashable, model, t: Optional[float]) -> str:
+def _float(x: float) -> str:
+    return f"<float value={_number(x)}/>"
+
+
+#: The confidence level the lognormal's error factor is written at.
+_LEVEL = 0.95
+
+
+class _Deviate(NamedTuple):
+    """One of the format's random deviates: the numbers of arguments it
+    takes, its mean and its distribution (surpyval's; None for one that
+    does not spread, a certain number) from them, and the arguments that
+    give a distribution of that name, from its mean and its parameters."""
+
+    takes: Tuple[int, ...]
+    read: Callable[..., Tuple[float, Any]]
+    distribution: str
+    written: Callable[..., Tuple[float, ...]]
+
+
+def _uniform(lower: float, upper: float) -> Tuple[float, Any]:
+    from surpyval import Uniform
+
+    spreads = lower != upper
+    return (lower + upper) / 2.0, (
+        Uniform.from_params([lower, upper]) if spreads else None
+    )
+
+
+def _normal(mean: float, sd: float) -> Tuple[float, Any]:
+    from surpyval import Normal
+
+    return mean, Normal.from_params([mean, sd]) if sd != 0.0 else None
+
+
+def _lognormal(*args: float) -> Tuple[float, Any]:
+    """From its mean, its error factor and the factor's confidence level,
+    or from the mean and the standard deviation of its logarithm."""
+    from surpyval import LogNormal
+
+    from repyability.rbd.uncertainty import error_factor
+
+    if len(args) == 3:
+        mean, ef, level = args
+        spread = (
+            None if ef == 1.0 else error_factor(ef, mean=mean, level=level)
+        )
+        return mean, spread
+    mu, sigma = args
+    return float(np.exp(mu + sigma**2 / 2.0)), (
+        LogNormal.from_params([mu, sigma]) if sigma != 0.0 else None
+    )
+
+
+def _gamma(shape: float, scale: float) -> Tuple[float, Any]:
+    from surpyval import Gamma
+
+    return shape * scale, Gamma.from_params([shape, 1.0 / scale])
+
+
+def _beta(alpha: float, beta: float) -> Tuple[float, Any]:
+    from surpyval import Beta
+
+    return alpha / (alpha + beta), Beta.from_params([alpha, beta])
+
+
+_DEVIATES: Dict[str, _Deviate] = {
+    "uniform-deviate": _Deviate(
+        (2,), _uniform, "Uniform", lambda mean, a, b: (a, b)
+    ),
+    "normal-deviate": _Deviate(
+        (2,), _normal, "Normal", lambda mean, mu, sigma: (mu, sigma)
+    ),
+    "lognormal-deviate": _Deviate(
+        (2, 3),
+        _lognormal,
+        "LogNormal",
+        lambda mean, mu, sigma: (
+            mean,
+            float(np.exp(ndtri(_LEVEL) * sigma)),
+            _LEVEL,
+        ),
+    ),
+    "gamma-deviate": _Deviate(
+        (2,), _gamma, "Gamma", lambda mean, shape, rate: (shape, 1.0 / rate)
+    ),
+    "beta-deviate": _Deviate(
+        (2,), _beta, "Beta", lambda mean, alpha, beta: (alpha, beta)
+    ),
+}
+
+
+#: What to do with an uncertainty the format cannot hold.
+_WITHOUT = (
+    "or pass t to write every event's probability at that time as a "
+    "number alone, without its uncertainty"
+)
+
+
+def _deviate_text(distribution, value: float, what: str) -> str:
+    """The MEF deviate of ``distribution``, that of ``what``, whose own
+    ``value`` must be its mean: the format gives an uncertain number no
+    other value."""
+    from repyability.rbd._model_utils import parametric_spec
+
+    spec = parametric_spec(distribution)
+    written = {d.distribution: (tag, d) for tag, d in _DEVIATES.items()}
+    if spec is None or spec.extras or spec.cls.name not in written:
+        shown = type(distribution).__name__ if spec is None else spec.cls.name
+        raise NotImplementedError(
+            f"{what} is drawn from a distribution ({shown}) the format has "
+            f"no deviate for: give it one of surpyval's {', '.join(written)}"
+            f" (with no offset), {_WITHOUT}."
+        )
+    mean = float(distribution.mean())
+    if not np.isclose(value, mean, rtol=1e-9, atol=0.0):
+        raise NotImplementedError(
+            f"{what} is {value!r}, and the mean of its distribution is "
+            f"{mean!r}: the format gives an uncertain number its mean as its "
+            "value. Build the tree with the distribution's mean() as the "
+            f"number, {_WITHOUT}."
+        )
+    tag, deviate = written[spec.cls.name]
+    numbers = deviate.written(value, *spec.params)
+    return f"<{tag}>{''.join(_float(x) for x in numbers)}</{tag}>"
+
+
+class _Numbers:
+    """How the numbers of a tree's events and common-cause groups are
+    written: as their values, or, where the tree carries the uncertainty
+    of one, as its deviate, given once as a parameter of the document
+    where events (or groups) share its draws."""
+
+    def __init__(self, tree):
+        #: The shared numbers' names, for ``ids`` to be made of.
+        self.shared: List[_Shared] = []
+        self.ids: Dict[Hashable, str] = {}
+        #: The definitions of those used, by name.
+        self.parameters: Dict[_Shared, str] = {}
+        self._drawn: Dict[Tuple[Hashable, str, str], Tuple[Any, Any]] = {}
+        self._factors: Dict[int, Dict[str, Any]] = {}
+        if tree is None:
+            return
+        events, groups = tree._uncertain_inputs()
+        group_of = {
+            m: i for i, g in enumerate(tree.ccf_groups) for m in g.members
+        }
+        for members, specs in events:
+            # A group's members have one distribution in the document.
+            places = {group_of.get(m, (m,)) for m in members}
+            for role, spec in specs.items():
+                self._require_distributions(spec, f"Event {members[0]!r}")
+                for name, distribution in spec.items():
+                    shared = None
+                    if len(places) > 1:
+                        shared = _Shared(members[0], role, name)
+                        self.shared.append(shared)
+                    for m in members:
+                        self._drawn[m, role, name] = (distribution, shared)
+        for i, spec in groups.items():
+            where = f"Common-cause group {list(tree.ccf_groups[i].members)}"
+            self._require_distributions(spec, where)
+            self._factors[i] = dict(spec)
+
+    @staticmethod
+    def _require_distributions(spec, what: str) -> None:
+        if not isinstance(spec, Mapping):
+            given = (
+                "its fit ('fit')"
+                if isinstance(spec, str)
+                else "a list of models"
+            )
+            raise NotImplementedError(
+                f"{what} is drawn from {given}, and the format gives an "
+                "uncertain number a distribution of its own: give "
+                "distributions over the parameters, {parameter name: "
+                f"distribution}}, {_WITHOUT}."
+            )
+
+    def event(self, event: Hashable, role: str, name: str, value: float):
+        """The expression of an event's number ``name``, of its model in
+        ``role``."""
+        if (event, role, name) not in self._drawn:
+            return _float(value)
+        distribution, shared = self._drawn[event, role, name]
+        what = f"The {name} of event {event!r}"
+        if shared is None:
+            return _deviate_text(distribution, value, what)
+        if shared not in self.parameters:
+            self.parameters[shared] = _deviate_text(distribution, value, what)
+        return f"<parameter name={quoteattr(self.ids[shared])}/>"
+
+    def factor(self, group: int, name: Optional[str], value: float) -> str:
+        """The expression of the factor ``name`` of a common-cause
+        group's model (None for one the format scales)."""
+        given = self._factors.get(group, {})
+        if name is None and given:
+            raise NotImplementedError(
+                "The uncertainty of an AlphaFactor cannot be written: the "
+                "format draws every alpha factor and scales them to sum to "
+                "1, where alpha_1 here takes what the others leave. Give "
+                f"the group as an MGL, {_WITHOUT}."
+            )
+        if name not in given:
+            return _float(value)
+        return _deviate_text(given[name], value, f"The common-cause {name}")
+
+    def definitions(self) -> List[str]:
+        """The ``<define-parameter>`` of each number that events share, of
+        those written so far, a line each."""
+        return [
+            f"    <define-parameter name={quoteattr(self.ids[shared])}>"
+            f"{deviate}</define-parameter>"
+            for shared, deviate in self.parameters.items()
+        ]
+
+
+def _expression(
+    event: Hashable, model, t: Optional[float], numbers: _Numbers
+) -> str:
     """The MEF expression of an event's probability (of a repaired or
-    tested event, its unavailability)."""
+    tested event, its unavailability), its ``numbers`` written as they
+    say."""
     from surpyval import Weibull
 
     from repyability.rbd._model_utils import life_parameters, parametric_spec
 
     if isinstance(model, float):
-        return f"<float value={_number(model)}/>"
+        return numbers.event(event, "reliability", "p", model)
     if isinstance(model, dict):
-        return _repaired_expression(event, model)
+        return _repaired_expression(event, model, numbers)
     if t is not None:
-        value = float(np.ravel(model.ff(t))[0])
-        return f"<float value={_number(value)}/>"
+        return _float(float(np.ravel(model.ff(t))[0]))
     spec = parametric_spec(model)
     if spec is not None and spec.names == ["p"]:
-        return f"<float value={_number(spec.params[0])}/>"
+        return numbers.event(event, "reliability", "p", spec.params[0])
     # A life's rate or scale, a hazard ratio folded in (life_parameters).
     plain = life_parameters(model)
     if plain is not None and plain[0] == "Exponential":
-        return (
-            f"<exponential><float value={_number(plain[1][0])}/>"
-            "<system-mission-time/></exponential>"
-        )
+        rate = numbers.event(event, "reliability", "failure_rate", plain[1][0])
+        return f"<exponential>{rate}<system-mission-time/></exponential>"
+    offset = None
     if plain is not None and plain[0] == "Weibull":
-        alpha, beta = plain[1]
-        return _weibull_text(alpha, beta, 0.0)
-    if (
+        (alpha, beta), offset = plain[1], 0.0
+    elif (
         spec is not None
         and spec.cls is Weibull
         and set(spec.extras) == {"gamma"}
     ):
         # A Weibull with an offset (and no ratio), from its offset.
-        alpha, beta = spec.params
-        return _weibull_text(alpha, beta, spec.extras["gamma"])
+        (alpha, beta), offset = spec.params, spec.extras["gamma"]
+    if offset is not None:
+        return (
+            f"<Weibull>{numbers.event(event, 'reliability', 'alpha', alpha)}"
+            f"{numbers.event(event, 'reliability', 'beta', beta)}"
+            f"{_float(offset)}<system-mission-time/></Weibull>"
+        )
     raise NotImplementedError(
         f"The model of event {event!r} has no Open-PSA expression (the "
         "format writes probabilities, and exponential and Weibull lives "
         "over the mission time): pass t to export every event's "
         "probability at that time."
-    )
-
-
-def _weibull_text(alpha: float, beta: float, t0: float) -> str:
-    """The MEF expression of a Weibull life over the mission time."""
-    return (
-        f"<Weibull><float value={_number(alpha)}/>"
-        f"<float value={_number(beta)}/><float value={_number(t0)}/>"
-        "<system-mission-time/></Weibull>"
     )
 
 
@@ -147,21 +378,37 @@ def _rate(event: Hashable, model, what: str) -> float:
     return plain[1][0]
 
 
-def _repaired_expression(event: Hashable, spec: dict) -> str:
+def _repaired_expression(
+    event: Hashable, spec: dict, numbers: _Numbers
+) -> str:
     """The MEF expression of a repaired or tested event's unavailability
     over the mission time: ``GLM`` for one repaired as it fails, and
     ``periodic-test`` for a hidden failure found by tests (4 arguments
     with an instant repair, 5 with an exponential one, and 11 for tests
     that take a fixed time)."""
-    lam = _rate(event, spec["reliability"], "life")
+    lam = numbers.event(
+        event,
+        "reliability",
+        "failure_rate",
+        _rate(event, spec["reliability"], "life"),
+    )
     repair = spec["repairability"]
     instant = isinstance(repair, str) and repair == "instant"
-    mu = None if instant else _rate(event, repair, "repair time")
+    mu = (
+        None
+        if instant
+        else numbers.event(
+            event,
+            "repairability",
+            "failure_rate",
+            _rate(event, repair, "repair time"),
+        )
+    )
     test = spec.get("inspection")
     time = "<system-mission-time/>"
 
     def floats(*values: float) -> str:
-        return "".join(f"<float value={_number(v)}/>" for v in values)
+        return "".join(_float(v) for v in values)
 
     if test is None:
         if mu is None:
@@ -170,7 +417,7 @@ def _repaired_expression(event: Hashable, spec: dict) -> str:
                 "never down: the format's GLM takes a repair rate. Give "
                 "it an exponential repair time, or leave it out."
             )
-        return f"<GLM>{floats(0.0, lam, mu)}{time}</GLM>"
+        return f"<GLM>{floats(0.0)}{lam}{mu}{time}</GLM>"
     from repyability.rbd._spec import _validate_inspection
 
     extra = sorted(map(str, set(test) - set(_TEST_KEYS)))
@@ -188,9 +435,8 @@ def _repaired_expression(event: Hashable, spec: dict) -> str:
     duration = test.get("duration")
     if schedule.duration is None:
         # The 4 arguments with an instant repair, else the 5.
-        rates = (lam,) if mu is None else (lam, mu)
         return (
-            f"<periodic-test>{floats(*rates, tau, theta)}{time}"
+            f"<periodic-test>{lam}{mu or ''}{floats(tau, theta)}{time}"
             "</periodic-test>"
         )
     if not isinstance(duration, (int, float, np.number)) or isinstance(
@@ -215,7 +461,7 @@ def _repaired_expression(event: Hashable, spec: dict) -> str:
     # x (off line in the test), sigma (every failure found), omega (no
     # bad restart) and the time.
     return (
-        f"<periodic-test>{floats(lam, 0.0, mu, tau, theta, 0.0)}"
+        f"<periodic-test>{lam}{floats(0.0)}{mu}{floats(tau, theta, 0.0)}"
         f'{floats(float(duration))}<bool value="false"/>{floats(1.0, 0.0)}'
         f"{time}</periodic-test>"
     )
@@ -269,61 +515,28 @@ def _ccf_model(group) -> Tuple[str, List[Tuple[int, float]]]:
     raise NotImplementedError(
         f"{where}: its model {model!r} has no common-cause model in the "
         "format, which has the beta-factor, MGL and alpha-factor models "
-        "splitting a probability (BetaFactor, MGL and AlphaFactor here)."
+        "splitting a probability (BetaFactor, MGL and AlphaFactor here): "
+        "give the group one of those, or export the tree without it."
     )
 
 
-def to_open_psa(tree, t: Optional[float], name: str) -> str:
-    """The MEF document of ``tree`` (see ``FaultTree.to_open_psa``)."""
+def _label(x: Hashable, ids: Dict[Hashable, str], text: str = "") -> str:
+    """The ``<label>`` of ``x``: the ``text``, or else its name where that
+    had to be made an identifier."""
+    text = text or (str(x) if ids[x] != str(x) else "")
+    return f"<label>{_escape(text)}</label>" if text else ""
+
+
+def _gate_definitions(gates: dict, ids: Dict[Hashable, str]) -> List[str]:
+    """The ``<define-gate>`` of each of a tree's ``gates``, a line each,
+    its gates and events by their identifiers ``ids``."""
     from repyability.fault_tree import Forced
-
-    if tree.is_dynamic:
-        kinds = sorted(
-            {g.kind.upper() for g in tree._gates.values()}
-            & {"PAND", "SPARE", "SEQ"}
-        )
-        raise NotImplementedError(
-            "The Open-PSA Model Exchange Format has no dynamic gates, and "
-            f"this tree has {', '.join(kinds)} gate(s): it cannot be "
-            "exported. (An FDEP gate alone is, as its static equivalent.)"
-        )
-    if tree.is_repairable and tree.ccf_groups:
-        raise NotImplementedError(
-            "The Open-PSA Model Exchange Format's common-cause groups "
-            "split their members' probabilities, and this tree's groups "
-            "over repaired events split their failure rates, which the "
-            "format cannot hold: convert the tree with "
-            "to_repairable_rbd(), or export it without its groups."
-        )
-    members = {}
-    models = [_ccf_model(group) for group in tree.ccf_groups]
-    for i, group in enumerate(tree.ccf_groups):
-        for m in group.members:
-            members[m] = i
-    events = dict(tree.events)
-    if tree.is_repairable and t is not None:
-        # Each event's unavailability at t, worked out in its own right
-        # (a fixed probability's, its own).
-        _, down = tree._event_probabilities(np.array([t]))
-        events = {e: float(np.ravel(down[e])[0]) for e in events}
-    gates = tree._gates
-    groups = [_Group(i) for i in range(len(tree.ccf_groups))]
-    ids = _identifiers([name] + list(gates) + list(tree.events) + groups)
-    tree_id = ids[name]
-
-    def label(x: Hashable, extra: str = "") -> str:
-        text = extra or (str(x) if ids[x] != str(x) else "")
-        return f"<label>{_escape(text)}</label>" if text else ""
 
     def reference(x: Hashable) -> str:
         kind = "gate" if x in gates else "basic-event"
         return f"<{kind} name={quoteattr(ids[x])}/>"
 
-    lines = [
-        '<?xml version="1.0" encoding="UTF-8"?>',
-        "<opsa-mef>",
-        f"  <define-fault-tree name={quoteattr(tree_id)}>",
-    ]
+    lines = []
     for g, gate in gates.items():
         inputs = "".join(reference(x) for x in gate.inputs)
         n = len(gate.inputs)
@@ -344,8 +557,67 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
         )
         lines.append(
             f"    <define-gate name={quoteattr(ids[g])}>"
-            f"{label(g, note)}{formula}</define-gate>"
+            f"{_label(g, ids, note)}{formula}</define-gate>"
         )
+    return lines
+
+
+def to_open_psa(tree, t: Optional[float], name: str) -> str:
+    """The MEF document of ``tree`` (see ``FaultTree.to_open_psa``)."""
+    from repyability.rbd.ccf import AlphaFactor, parameters
+
+    if tree.is_dynamic:
+        kinds = sorted(
+            {g.kind.upper() for g in tree._gates.values()}
+            & {"PAND", "SPARE", "SEQ"}
+        )
+        raise NotImplementedError(
+            "The Open-PSA Model Exchange Format has no dynamic gates, and "
+            f"this tree has {', '.join(kinds)} gate(s): it cannot be "
+            "exported. (An FDEP gate alone is, as its static equivalent.) "
+            "to_json() saves it for RePyability to read."
+        )
+    if tree._levels:
+        tree._refuse("to_open_psa")
+    if tree.is_repairable and tree.ccf_groups:
+        raise NotImplementedError(
+            "The Open-PSA Model Exchange Format's common-cause groups "
+            "split their members' probabilities, and this tree's groups "
+            "over repaired events split their failure rates, which the "
+            "format cannot hold: convert the tree with "
+            "to_repairable_rbd(), or export it without its groups."
+        )
+    if tree._repairs is not None:
+        raise NotImplementedError(
+            "The Open-PSA Model Exchange Format has no repair crews: its "
+            "events are repaired independently, and this tree's can wait "
+            f"for its {tree.repair_crews} crew(s). Export it without "
+            "repair_crews."
+        )
+    members = {}
+    models = [_ccf_model(group) for group in tree.ccf_groups]
+    for i, group in enumerate(tree.ccf_groups):
+        for m in group.members:
+            members[m] = i
+    events = dict(tree._leaves)
+    if tree.is_repairable and t is not None:
+        # Each event's unavailability at t, worked out in its own right
+        # (a fixed probability's, its own).
+        _, down = tree._event_probabilities(np.array([t]))
+        events = {e: float(np.ravel(down[e])[0]) for e in events}
+    gates = tree._gates
+    groups = [_Group(i) for i in range(len(tree.ccf_groups))]
+    # At a time, each event is a number alone.
+    numbers = _Numbers(tree if t is None else None)
+    ids = numbers.ids = _identifiers(
+        [name] + list(gates) + list(tree.events) + groups + numbers.shared
+    )
+    tree_id = ids[name]
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<opsa-mef>",
+        f"  <define-fault-tree name={quoteattr(tree_id)}>",
+    ] + _gate_definitions(gates, ids)
     for i, group in enumerate(tree.ccf_groups):
         first = group.members[0]
         refs = "".join(
@@ -360,17 +632,23 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
             if ids[m] != str(m)
         )
         model, factors = models[i]
+        letters: List[Optional[str]] = (
+            [None] * len(factors)
+            if isinstance(group.model, AlphaFactor)
+            else list(parameters(group.model))
+        )
         written = "".join(
-            f'<factor level="{level}"><float value={_number(value)}/>'
+            f'<factor level="{level}">{numbers.factor(i, letter, value)}'
             "</factor>"
-            for level, value in factors
+            for letter, (level, value) in zip(letters, factors)
         )
         lines.append(
             f"    <define-CCF-group name={quoteattr(ids[groups[i]])} "
             f'model="{model}">'
             + (f"<attributes>{kept}</attributes>" if kept else "")
             + f"<members>{refs}</members>"
-            f"<distribution>{_expression(first, tree.events[first], t)}"
+            "<distribution>"
+            f"{_expression(first, tree._leaves[first], t, numbers)}"
             "</distribution>"
             + (
                 written
@@ -381,13 +659,15 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
         )
     lines.append("  </define-fault-tree>")
     lines.append("  <model-data>")
-    for e, model in events.items():
-        if e in members:
-            continue
-        lines.append(
-            f"    <define-basic-event name={quoteattr(ids[e])}>"
-            f"{label(e)}{_expression(e, model, t)}</define-basic-event>"
-        )
+    defined = [
+        f"    <define-basic-event name={quoteattr(ids[e])}>"
+        f"{_label(e, ids)}{_expression(e, model, t, numbers)}"
+        "</define-basic-event>"
+        for e, model in events.items()
+        if e not in members
+    ]
+    lines.extend(numbers.definitions())
+    lines.extend(defined)
     lines.append("  </model-data>")
     lines.append("</opsa-mef>")
     return "\n".join(lines) + "\n"
@@ -414,18 +694,17 @@ _REFUSED = {
         "xor: write the formula with them",
     ),
     **dict.fromkeys(
-        (
-            "uniform-deviate",
-            "normal-deviate",
-            "lognormal-deviate",
-            "gamma-deviate",
-            "beta-deviate",
-            "histogram",
-        ),
-        "the reader takes point values, not uncertainty deviates: give the "
-        "value (the deviate's mean, say) as a float, and the uncertainty "
-        "through a fitted model or sf_uncertainty",
+        _DEVIATES,
+        "a deviate is read as the whole of an event's probability, as a "
+        "parameter of its <exponential> or <Weibull> life or a rate of its "
+        "<GLM> or <periodic-test> over <system-mission-time/>, or as a "
+        "beta-factor or MGL group's <factor>, for the uncertainty methods "
+        "to draw; nowhere else. Write the expression as one of these, or "
+        "give the deviate's mean as a float",
     ),
+    "histogram": "it is a distribution of values worked out elsewhere, "
+    "which has none here: give a deviate the reader takes "
+    f"({', '.join(_DEVIATES)}), or its mean as a float",
     **dict.fromkeys(
         (
             "define-event-tree",
@@ -439,8 +718,8 @@ _REFUSED = {
             "define-rule",
             "define-substitution",
         ),
-        "a FaultTree is one fault tree, not an event tree's model: read "
-        "each fault tree on its own (tree=)",
+        "a FaultTree is one fault tree: read an event tree's model with "
+        "EventTree.from_open_psa, whose headings are its fault trees",
     ),
     **dict.fromkeys(
         ("define-extern-function", "extern-function"),
@@ -481,6 +760,23 @@ class _Expression(NamedTuple):
 
     at: Any  # Callable[[Optional[float]], float]
     timed: bool
+
+
+@dataclass(eq=False)
+class _Uncertain:
+    """An uncertain number of the document, a random deviate: drawn once
+    for everything that uses it, so one object for one element."""
+
+    distribution: Any
+    where: str
+
+
+#: Where the failure rate and the repair rate are among the constants of a
+#: repaired or tested event's expression, by how many it has.
+_RATES: Dict[str, Dict[int, Tuple[int, ...]]] = {
+    "GLM": {3: (1, 2)},
+    "periodic-test": {3: (0,), 4: (0, 1), 10: (0, 2)},
+}
 
 
 def _document(source) -> str:
@@ -628,6 +924,13 @@ class _Reader:
             )
         self.values: Dict[str, _Expression] = {}
         self._resolving: List[str] = []
+        #: The deviates' means and what is drawn from each, by element.
+        self.deviates: Dict[Any, Tuple[float, Optional[_Uncertain]]] = {}
+        #: What is drawn for each event's model (its role, where it is a
+        #: repaired event's), by the model's parameter.
+        self.drawn: Dict[
+            Tuple[Hashable, Optional[str]], Dict[str, _Uncertain]
+        ] = {}
 
     @staticmethod
     def _unknown(tag: str, where: str) -> None:
@@ -760,6 +1063,61 @@ class _Reader:
         self.values[name] = value
         return value
 
+    def _uncertain(
+        self, element, where: str
+    ) -> Tuple[float, Optional[_Uncertain]]:
+        """The value of an expression that must be a constant, and what it
+        is drawn from where it is a deviate (its value is then the
+        deviate's mean, as the format has it)."""
+        element = self._through(element)
+        if element.tag not in _DEVIATES:
+            return self._constant(element, where), None
+        if element not in self.deviates:
+            tag = element.tag
+            args = [
+                self._constant(a, f"{where}, its <{tag}>")
+                for a in element
+                if a.tag not in ("label", "attributes")
+            ]
+            takes, read = _DEVIATES[tag].takes, _DEVIATES[tag].read
+            if len(args) not in takes:
+                raise ValueError(
+                    f"{where}: <{tag}> takes {' or '.join(map(str, takes))} "
+                    f"arguments, got {len(args)}."
+                )
+            try:
+                mean, spread = read(*args)
+            except (TypeError, ValueError, ZeroDivisionError) as error:
+                raise ValueError(
+                    f"{where}: the numbers {args} of its <{tag}> are not "
+                    f"valid: {error}"
+                ) from None
+            self.deviates[element] = float(mean), (
+                None if spread is None else _Uncertain(spread, where)
+            )
+        return self.deviates[element]
+
+    def _parameters(
+        self, name: Hashable, role: Optional[str], named: Dict[str, Any], where
+    ) -> List[float]:
+        """The values of the parameters of an event's model (in ``role``),
+        ``named`` giving each one's expression; what those that are
+        uncertain are drawn from is kept (``drawn``)."""
+        values = []
+        for parameter, element in named.items():
+            value, uncertain = self._uncertain(element, where)
+            values.append(value)
+            if uncertain is not None:
+                drawn = self.drawn.setdefault((name, role), {})
+                drawn[parameter] = uncertain
+        return values
+
+    def _timed(self, element, where: str) -> bool:
+        """Whether an expression depends on the mission time."""
+        if self._through(element).tag in _DEVIATES:
+            return False
+        return self._expression(element, where).timed
+
     def _constant(self, element, where: str) -> float:
         value = self._expression(element, where)
         if value.timed:
@@ -816,23 +1174,29 @@ class _Reader:
             if a.tag not in ("label", "attributes")
         ]
         if expression.tag in ("GLM", "periodic-test"):
-            return self._repaired(expression, args, where)
+            return self._repaired(expression, args, name, where)
+        if expression.tag in _DEVIATES:
+            return self._parameters(name, None, {"p": expression}, where)[0]
         life = {"exponential": 2, "Weibull": 4}.get(expression.tag)
         if (
             life == len(args)
             and args[-1].tag == "system-mission-time"
-            and not any(self._expression(a, where).timed for a in args[:-1])
+            and not any(self._timed(a, where) for a in args[:-1])
         ):
-            params = [self._constant(a, where) for a in args[:-1]]
+            names = ("failure_rate",) if life == 2 else ("alpha", "beta")
+            params = self._parameters(
+                name, None, dict(zip(names, args)), where
+            )
+            t0 = 0.0 if life == 2 else self._constant(args[2], where)
             try:
                 if life == 2:
                     return surv.Exponential.from_params(params)
-                alpha, beta, t0 = params
                 extras = {"gamma": t0} if t0 != 0.0 else {}
-                return surv.Weibull.from_params([alpha, beta], **extras)
+                return surv.Weibull.from_params(params, **extras)
             except (ValueError, TypeError) as error:
+                given = params if life == 2 else params + [t0]
                 raise ValueError(
-                    f"{where}: its {expression.tag} parameters {params} "
+                    f"{where}: its {expression.tag} parameters {given} "
                     f"are not a valid life: {error}"
                 ) from None
         value = self._expression(body[0], where)
@@ -844,27 +1208,38 @@ class _Reader:
             )
         return float(value.at(self.mission_time))
 
-    def _repaired(self, expression, args: list, where: str) -> dict:
+    def _repaired(
+        self, expression, args: list, name: Hashable, where: str
+    ) -> Any:
         """The component spec of a repaired event (``GLM``) or a tested
         one (``periodic-test``), where the expression is one: refused,
-        saying why, where it is not."""
+        saying why, where it is not. (One never repaired is the life.)"""
         import surpyval as surv
 
         tag = expression.tag
         if not (
             args
             and args[-1].tag == "system-mission-time"
-            and not any(self._expression(a, where).timed for a in args[:-1])
+            and not any(self._timed(a, where) for a in args[:-1])
         ):
             _refuse(tag, where)
-        values = [self._constant(a, where) for a in args[:-1]]
-        counts = (3,) if tag == "GLM" else (3, 4, 10)
-        if len(values) not in counts:
+        if len(args) - 1 not in _RATES[tag]:
             raise ValueError(
                 f"{where}: <{tag}> takes "
-                f"{' or '.join(str(n + 1) for n in counts)} arguments, "
+                f"{' or '.join(str(n + 1) for n in _RATES[tag])} arguments, "
                 f"got {len(args)}."
             )
+        rates = dict(
+            zip(_RATES[tag][len(args) - 1], ("reliability", "repairability"))
+        )
+        values = [
+            (
+                self._parameters(name, rates[i], {"failure_rate": a}, where)[0]
+                if i in rates
+                else self._constant(a, where)
+            )
+            for i, a in enumerate(args[:-1])
+        ]
 
         def rate(value: float, what: str):
             if not (np.isfinite(value) and value > 0.0):
@@ -885,6 +1260,9 @@ class _Reader:
                 )
             if repair == 0.0:
                 # Never repaired: the exponential life itself.
+                if (name, "reliability") in self.drawn:
+                    life = self.drawn.pop((name, "reliability"))
+                    self.drawn[name, None] = life
                 return rate(failure, "failure rate")
             return {
                 "reliability": rate(failure, "failure rate"),
@@ -975,8 +1353,8 @@ class _Reader:
     # -- formulas ---------------------------------------------------------
 
     def tree(self, top: Optional[str]):
-        """The gates, events, top and common-cause groups to build the
-        ``FaultTree`` with."""
+        """The gates, events, top, common-cause groups and uncertainty to
+        build the ``FaultTree`` with."""
         from repyability.rbd.ccf import BetaFactor, CCFGroup
 
         names = _restored({**self.labels})
@@ -1091,6 +1469,7 @@ class _Reader:
             if names[e] in below and e in used
         }
         groups = []
+        letters: Dict[CCFGroup, Dict[str, _Uncertain]] = {}
         for members, model, factors, where in self.groups:
             kept = [names[m] for m in members if names[m] in events]
             if model == "beta-factor":
@@ -1100,8 +1479,10 @@ class _Reader:
                         f"beta-factor model has, has {len(factors)}."
                     )
                 if len(kept) > 1:
-                    beta = self._factor(factors[0], where)
+                    beta, drawn = self._factor(factors[0], where)
                     groups.append(CCFGroup(kept, BetaFactor(beta)))
+                    if drawn is not None:
+                        letters[groups[-1]] = {"beta": drawn}
                 continue
             if not kept:
                 continue
@@ -1114,33 +1495,103 @@ class _Reader:
                     "alone does not hold: read the tree from a top event "
                     "above every member (top=)."
                 )
-            groups.append(
-                CCFGroup(
-                    kept, self._ccf_model(model, factors, len(kept), where)
+            found, uncertain = self._ccf_model(
+                model, factors, len(kept), where
+            )
+            groups.append(CCFGroup(kept, found))
+            if uncertain:
+                letters[groups[-1]] = uncertain
+        return (
+            gates,
+            events,
+            top_name,
+            groups,
+            self._uncertainty(letters, events),
+        )
+
+    def _uncertainty(self, letters: dict, events=None) -> Dict[Hashable, Any]:
+        """What the models of the ``events`` (by default all those read,
+        and the initiating event, None, of an event tree) and the
+        common-cause groups' (their ``letters``) are drawn from, as the
+        uncertainty methods take it: the events that rest on the same
+        deviates together, as the format draws a deviate once for
+        everything that uses it. Refused where something else uses one
+        too, in another way, for the methods would draw it again for
+        that."""
+        together: Dict[tuple, list] = {}
+        for (event, role), named in self.drawn.items():
+            if events is None or event in events:
+                key = (role, tuple(named.items()))
+                together.setdefault(key, []).append(event)
+        out: Dict[Hashable, Any] = {}
+        users: Dict[_Uncertain, str] = {}
+
+        def use(uncertain: _Uncertain, user: str) -> Any:
+            if uncertain in users:
+                raise NotImplementedError(
+                    f"{uncertain.where} has a deviate that {users[uncertain]} "
+                    f"and {user} use in different ways: the format draws it "
+                    "once for both, and the uncertainty methods draw a "
+                    "number together only for events that have the same "
+                    "model of it. Give each a deviate of its own, which "
+                    "draws them apart, or a float."
+                )
+            users[uncertain] = user
+            return uncertain.distribution
+
+        for (role, named), sharing in together.items():
+            user = (
+                f"events {sharing!r}"
+                if len(sharing) > 1
+                else (
+                    "the initiating event"
+                    if sharing == [None]
+                    else f"event {sharing[0]!r}"
                 )
             )
-        return gates, events, top_name, groups
+            spec: Any = {name: use(u, user) for name, u in named}
+            key = sharing[0] if len(sharing) == 1 else tuple(sharing)
+            if role is None:
+                out[key] = spec
+            else:
+                out.setdefault(key, {})[role] = spec
+        for group, uncertain in letters.items():
+            user = f"the common-cause group of {list(group.members)}"
+            out[group] = {name: use(u, user) for name, u in uncertain.items()}
+        return out
 
-    def _factor(self, element, where: str) -> float:
-        """The value of a ``<factor>``: its one expression, a constant."""
+    def _factor(
+        self, element, where: str
+    ) -> Tuple[float, Optional[_Uncertain]]:
+        """The value of a ``<factor>``, its one expression, a constant, and
+        what it is drawn from where it is a deviate."""
         body = [e for e in element if e.tag not in ("label", "attributes")]
         if len(body) != 1:
             raise ValueError(
                 f"{where}: a <factor> needs one expression, has {len(body)}."
             )
-        return self._constant(body[0], where)
+        return self._uncertain(body[0], where)
 
-    def _ccf_model(self, model: str, factors: list, n: int, where: str):
+    def _ccf_model(
+        self, model: str, factors: list, n: int, where: str
+    ) -> Tuple[Any, Dict[str, _Uncertain]]:
         """The MGL, alpha-factor or phi-factor group's model in
-        ``repyability.rbd.ccf``: each specific set of ``k`` of the ``n``
+        ``repyability.rbd.ccf``, and what an MGL's letters are drawn from:
+        each specific set of ``k`` of the ``n``
         members fails, as an independent basic event, with the format's
         ``Q_k``, which ``MGL`` and ``AlphaFactor`` with
         ``shocks="independent"`` give (the default for two members, whose
         one shared cause makes them the same)."""
-        from repyability.rbd.ccf import ALPHA_TOLERANCE, MGL, AlphaFactor
+        from repyability.rbd.ccf import (
+            ALPHA_TOLERANCE,
+            MGL,
+            AlphaFactor,
+            parameters,
+        )
 
         first = 2 if model == "MGL" else 1
         levels: Dict[int, float] = {}
+        drawn: Dict[int, _Uncertain] = {}
         level = first - 1
         for element in factors:
             given = element.get("level")
@@ -1158,7 +1609,16 @@ class _Reader:
                     f"{where} gives the factor of level {level} twice: "
                     "keep one."
                 )
-            levels[level] = self._factor(element, where)
+            levels[level], uncertain = self._factor(element, where)
+            if uncertain is not None:
+                drawn[level] = uncertain
+        if drawn and model != "MGL":
+            raise NotImplementedError(
+                f"{where}: the factors of an {model} group are read as "
+                "numbers, not deviates: the format scales the ones it draws "
+                "to sum to 1, where an AlphaFactor's alpha_1 takes what the "
+                "others leave. Give each its mean as a float."
+            )
         wanted = list(range(first, n + 1))
         if sorted(levels) != wanted:
             raise ValueError(
@@ -1168,7 +1628,9 @@ class _Reader:
         values = [levels[k] for k in wanted]
         shocks = "independent" if n > 2 else None
         if model == "MGL":
-            return MGL(*values, shocks=shocks)
+            mgl = MGL(*values, shocks=shocks)
+            names = dict(zip(wanted, parameters(mgl)))
+            return mgl, {names[level]: u for level, u in drawn.items()}
         total = float(np.sum(values))
         if model == "alpha-factor":
             if not total > 0.0:
@@ -1178,10 +1640,10 @@ class _Reader:
                 )
             # Q_k is k alpha_k / sum(i alpha_i) / C(n-1, k-1) Q, the same
             # for the factors scaled to sum to 1: the non-staggered model.
-            return AlphaFactor(
-                [v / total for v in values],
-                testing="non-staggered",
-                shocks=shocks,
+            scaled = [v / total for v in values]
+            return (
+                AlphaFactor(scaled, testing="non-staggered", shocks=shocks),
+                {},
             )
         # phi-factor: Q_k = phi_k Q for each specific set of k members, so
         # a member fails through sets of every size with sum_k C(n-1, k-1)
@@ -1198,7 +1660,7 @@ class _Reader:
                 "here (MGL, AlphaFactor) keep: give the group as an MGL or "
                 "alpha-factor model."
             )
-        return AlphaFactor(alphas, shocks=shocks)
+        return AlphaFactor(alphas, shocks=shocks), {}
 
     def _top(self, gates: dict, top) -> Hashable:
         """The top gate: ``top``, or the one gate no gate takes as an
@@ -1270,21 +1732,34 @@ def _weibull(alpha: float, beta: float, t0: float, t: float) -> float:
     return 0.0 if t <= t0 else float(-np.expm1(-(((t - t0) / alpha) ** beta)))
 
 
+def _checked_time(mission_time) -> Optional[float]:
+    """The mission time to read a document at, or None: a finite time, 0 or
+    more."""
+    from repyability.utils.checks import number_or_nan
+
+    if mission_time is None:
+        return None
+    value = number_or_nan(mission_time)
+    if not (np.isfinite(value) and value >= 0.0):
+        raise ValueError(
+            "mission_time must be a finite time, 0 or more, got "
+            f"{mission_time!r}."
+        )
+    return value
+
+
 def from_open_psa(cls, source, tree, mission_time, top):
     """The ``FaultTree`` of an MEF document (see
     ``FaultTree.from_open_psa``)."""
     if tree is not None and not isinstance(tree, str):
         raise TypeError(f"tree must be a fault tree's name, got {tree!r}.")
-    if mission_time is not None:
-        from repyability.utils.checks import number_or_nan
-
-        value = number_or_nan(mission_time)
-        if not (np.isfinite(value) and value >= 0.0):
-            raise ValueError(
-                "mission_time must be a finite time, 0 or more, got "
-                f"{mission_time!r}."
-            )
-        mission_time = value
+    mission_time = _checked_time(mission_time)
     reader = _Reader(_parsed(_document(source)), tree, mission_time)
-    gates, events, top, groups = reader.tree(top)
-    return cls(gates, events, top=top, ccf_groups=groups or None)
+    gates, events, top, groups, uncertainty = reader.tree(top)
+    return cls(
+        gates,
+        events,
+        top=top,
+        ccf_groups=groups or None,
+        uncertainty=uncertainty or None,
+    )

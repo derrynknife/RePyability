@@ -44,6 +44,15 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from repyability.utils.vectors import ROUNDED, WITHIN
+
+#: Just before a time, and just after it, by more than the time that a
+#: value is read at, or that a window ends at, is moved (``vectors``).
+_BEFORE, _AFTER = 1.0 - 3.0 * ROUNDED, 1.0 + 3.0 * ROUNDED
+
+#: No times.
+_NO_TIMES = np.empty(0)
+
 #: The steps of a conditional run's curve without ``curve_points``.
 CURVE = 1000
 
@@ -88,14 +97,19 @@ class Paths:
         return np.unique(np.concatenate([self.segment_state, self.before]))
 
 
-def paths(histories: List[Any], n: int, end: float) -> Paths:
+def paths(
+    histories: List[Any], n: int, end: float, breaks: np.ndarray = _NO_TIMES
+) -> Paths:
     """The modules' joint histories from each module's (``_Data``, one
     history per simulation, see ``repyability.timelines``). Changes of
     several modules at one instant are taken as the event loop takes them
     (the rule of ``_events._EventQueue``) failures first, then
     planned outages (a maintenance group's stop follows the failure that
     opens it), then restorations, by module in the diagram's order, a
-    module's own changes at one instant together and in their order."""
+    module's own changes at one instant together and in their order. A
+    change that only rounding tells from one of the other nodes' own
+    ``breaks`` (sorted) is at it, and so before what they do there, as
+    ``Given.before`` takes it."""
     sims, times, modules, downs, planned, ranks = [], [], [], [], [], []
     start = np.zeros(n, dtype=np.int64)
     for j, data in enumerate(histories):
@@ -108,7 +122,7 @@ def paths(histories: List[Any], n: int, end: float) -> Paths:
         # A history's changes alternate, from its state at 0.
         down = np.where(up, place % 2 == 0, place % 2 == 1)
         plan = np.asarray(data.planned, dtype=bool)
-        at = np.asarray(data.times, dtype=float)
+        at = _on_breaks(np.asarray(data.times, dtype=float), breaks)
         # Its changes at one instant take the rank of the first of them.
         rank = np.where(down, np.where(plan, 1, 0), 2)
         first = np.ones(at.size, dtype=bool)
@@ -181,6 +195,17 @@ def paths(histories: List[Any], n: int, end: float) -> Paths:
     )
 
 
+def _on_breaks(times: np.ndarray, breaks: np.ndarray) -> np.ndarray:
+    """``times``, each within ``ROUNDED`` of one of ``breaks`` (sorted) at
+    it: at the first of them, where several are one instant."""
+    if not breaks.size:
+        return times
+    first = np.searchsorted(breaks, times / WITHIN, side="left")
+    found = breaks[np.minimum(first, breaks.size - 1)]
+    near = np.abs(times - found) <= ROUNDED * times
+    return np.where(near, found, times)
+
+
 def _in_order(
     sim: np.ndarray, time: np.ndarray, rank: np.ndarray, end: float
 ) -> np.ndarray:
@@ -238,15 +263,15 @@ def grid(end: float, breaks: List[np.ndarray]) -> np.ndarray:
     marks = [
         np.linspace(0.0, end, _STEPS + 1),
         end * np.geomspace(_FIRST, 1.0 / 16.0, _START_STEPS),
-        np.array([np.nextafter(end, -math.inf)]),
+        np.array([end * _BEFORE]),
     ]
     for times in breaks:
         times = np.asarray(times, dtype=float)
         times = times[(times > 0.0) & (times < end)]
         marks += [
-            np.nextafter(times, -math.inf),
+            times * _BEFORE,
             times,
-            np.nextafter(times, math.inf),
+            times * _AFTER,
         ]
     return np.unique(np.concatenate(marks))
 
@@ -271,17 +296,18 @@ class Given:
         other nodes' changes at them (a scheduled replacement, a unit dead
         on arrival), which the grid holds the instant before of."""
         t = np.asarray(t, dtype=float)
-        just = np.interp(np.nextafter(t, -math.inf), self.x, self.up)
+        just = np.interp(t * _BEFORE, self.x, self.up)
         return np.where(t > 0.0, just, self.start)
 
     def at(self, name: str, t) -> np.ndarray:
         """``name`` at the times ``t``: the up time by the cubic through
         its values and slopes at the ends of their steps (its slope the
         point availability, from just after each time), the others
-        linearly."""
+        linearly, just before ``t`` (as ``before``), so that what the other
+        nodes do at ``t`` is counted after it."""
         t = np.asarray(t, dtype=float)
         if name != "uptime":
-            return np.interp(t, self.x, getattr(self, name))
+            return np.interp(t * _BEFORE, self.x, getattr(self, name))
         x = self.x
         i = np.clip(np.searchsorted(x, t, side="right") - 1, 0, x.size - 2)
         h = x[i + 1] - x[i]
@@ -354,7 +380,7 @@ def values(p: Paths, given: Dict[int, Given], curve_x: np.ndarray) -> Values:
                 p.sim[rows][~unplanned], weights=jump[~unplanned], minlength=n
             )
         # Down at the end: an outage not restored in the window (whose
-        # changes at its end are past it).
+        # changes at its end, or a rounding before it, are past it).
         closing = inside[p.last[inside]]
         ending[p.segment_sim[closing]] = 1.0 - state.before(p.end)
         # How many simulations are in the state at each of the curve's

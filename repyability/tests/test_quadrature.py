@@ -10,11 +10,13 @@ mission on many components against the millions there were. The system's
 downtime is worked out as itself, to its own size (#689).
 """
 
+import warnings
+
 import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _curves, _quadrature
 from repyability.rbd._point_availability import ChainDips
 from repyability.tests import catalogue
@@ -418,17 +420,101 @@ def test_refining_finds_a_bend_between_the_breaks():
     assert values["f"].sum() == pytest.approx(1e-12 * exact, rel=1e-8)
 
 
+def test_pieces_are_halved_no_further_than_a_probability_s_digits():
+    # The chance that a unit of 300 h fails within a time as short as this is
+    # a difference, known to some 1e-17: halves never agree more closely, and
+    # were halved again without end.
+    life = W([1100.0, 1.5])
+    failed, left = float(life.ff(300.0)), float(life.sf(300.0))
+
+    def tiny(a, b):
+        x, half = _quadrature.points(a, b)
+        soon = (life.ff(300.0 + x) - failed) / left
+        return {"f": _quadrature.summed(soon, half)}
+
+    end = 1e-5
+    edges = np.linspace(0.0, end, 129)
+    edges, values = _quadrature.refined(
+        tiny, edges, np.full(128, end / 1024.0), 10**4, relative={"f"}
+    )
+    right = 0.5 * float(life.hf(300.0)) * end**2
+    assert values["f"].sum() == pytest.approx(right, rel=1e-6)
+
+    unit = {"reliability": life, "repairability": E([0.05])}
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    events = rbd.expected_events(end, state={"a": NodeState(age=300.0)})
+    assert events.system_downtime == pytest.approx(right, rel=1e-6)
+
+
 def test_the_chained_maintenance_counts_do_not_dip():
     # The sums of the maintenance times of the units that each reach their
     # age: an exponential time's density jumps at 0, where their running
     # sums, and the cubic between them, once undershot below 0, and the
     # counts dipped by 1e-4 (#164). The cubic may still wiggle by its own
     # accuracy.
-    chain = ChainDips(
-        200.0, 0.6, E([1.0]).sf, [0.0, 1.0, 5.0, 20.0, 40.0], 3, cdfs=True
-    )
-    for start, step, cdf, mass in chain.cdfs:
-        assert cdf.min() >= 0.0 and cdf.max() <= mass
+    chain = ChainDips(200.0, 0.6, E([1.0]).sf, [0.0, 1.0, 5.0, 20.0, 40.0], 3)
+    for total in [chain.sum_of(n, 0).by for n in range(1, 5)]:
+        cdf = total.at(np.linspace(0.0, total.end, 20001))
+        assert cdf.min() >= 0.0 and cdf.max() <= 1.0
     x = np.linspace(380.0, 660.0, 20001)
-    counts = chain.before(x)
+    counts = chain.maintenance.before(x)
     assert np.diff(counts).min() > -1e-6
+
+
+@pytest.mark.parametrize("threshold", [0.0, 300.0])
+@pytest.mark.parametrize("end", [0.99, 20.0, 400.0, 990.0])
+def test_two_units_that_fail_without_bound_as_they_start(end, threshold):
+    # Neither unit's repair is over by the end, so the pair in parallel
+    # fails where both have: at a rate with no bound at the start, in which
+    # one unit's failures and its chance of being down rise together. (By a
+    # last digit past 300 both have failed with a chance of 1.5e-4.)
+    lives = {
+        name: surv.Gamma.from_params([0.111, 0.111 / mean], gamma=threshold)
+        for name, mean in (("a", 1000.0), ("b", 3000.0))
+    }
+    repair = surv.ExactEventTime.from_params(1000.0)
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            name: {"reliability": life, "repairability": repair}
+            for name, life in lives.items()
+        },
+    )
+    right = float(lives["a"].ff(end) * lives["b"].ff(end))
+    assert rbd.expected_events(end).system_failures == pytest.approx(
+        right, rel=2e-4 if threshold else 2e-5
+    )
+
+
+def test_pieces_shorter_than_the_last_digit_of_a_time():
+    """A unit that may be dead on arrival, replaced at an age and upgraded to
+    one just as uncertain, has breaks closer together than its steps, and
+    steps shorter than the last digit of the time: a piece of no length is
+    none, and numpy has nothing to say."""
+    life = {"at": 300.0, "reliability": W([900.0, 2.0], f0=0.15)}
+    kept = {"policy": "age", "interval": 200.0, "duration": X([2.0])}
+    plant = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": unit(
+                W([500.0, 1.5], f0=0.15),
+                E([0.5]),
+                preventive=kept,
+                upgrade=life,
+            )
+        },
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        found = plant.expected_events([90.0, 700.0])
+    # (Up to the first replacement: the failures of one unit after another.)
+    failures = found.node_failures["a"]
+    apart = plant.expected_events([90.0]).node_failures["a"]
+    assert failures[0] == pytest.approx(apart[0], rel=1e-9)
+    down = found.node_planned_downtime["a"]
+    assert down[0] == pytest.approx(0.0, abs=1e-10)
+    assert 0.0 < down[1] < 2.0 * 4
+    edges, finest = _quadrature.pieces(
+        [_Curve([], [(1e-15, np.inf, 1.0)])], np.empty(0), 1.0 + 1e-14, 10**6
+    )
+    assert np.all(np.diff(edges) > 0.0) and len(finest) == len(edges) - 1

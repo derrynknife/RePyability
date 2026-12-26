@@ -9,6 +9,7 @@ order stated.
 """
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -17,13 +18,14 @@ from scipy.linalg import expm
 
 from repyability import (
     BetaFactor,
+    BlockSetting,
     CCFGroup,
     MissionPhase,
     NonRepairableRBD,
     PhasedMission,
     RepairableRBD,
 )
-from repyability.rbd import _mission_chain, _mission_repairs, _mission_runs
+from repyability.rbd import _mission_chain, _mission_runs
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.tests._recorded import as_recorded
 from repyability.tests.catalogue import mission_kinds
@@ -425,7 +427,7 @@ def played(mission, lives, repairs):
     its repairs) and repairs as given: the phase it fails in (``None``
     for none) and when."""
     first = {node: np.array([life[0]]) for node, life in lives.items()}
-    runs = _mission_repairs.play(mission, first, 1, Given(lives, repairs))
+    runs = _mission_runs.play(mission, first, 1, source=Given(lives, repairs))
     phase = int(runs.phase[0])
     return (
         None if phase == len(mission.phases) else mission.phases[phase].name
@@ -567,19 +569,15 @@ def test_a_repaired_block_is_in_no_group():
         )
 
 
-def test_repairs_take_no_block_on_standby_and_plain_repaired_blocks():
-    with pytest.raises(ValueError, match="no block on standby"):
-        PhasedMission.from_diagram(
-            PAIR,
-            [MissionPhase("up", 30.0, blocks={"b": "standby"})],
-            repairability={"a": E(MA)},
-        )
-    with pytest.raises(ValueError, match="which is repaired"):
-        PhasedMission.from_diagram(
-            PAIR,
-            [MissionPhase("up", 30.0, blocks={"a": "guaranteed"})],
-            repairability={"a": E(MA)},
-        )
+def test_a_repaired_block_keeps_its_node_s_life():
+    own = BlockSetting(model=E(LA))
+    for setting in ("guaranteed", own, BlockSetting(covariates=[1.0])):
+        with pytest.raises(ValueError, match="which is repaired"):
+            PhasedMission.from_diagram(
+                PAIR,
+                [MissionPhase("up", 30.0, blocks={"a": setting})],
+                repairability={"a": E(MA)},
+            )
     # Another block may be set, and a repaired one not needed.
     mission = PhasedMission.from_diagram(
         BOTH,
@@ -593,3 +591,31 @@ def test_repairs_take_no_block_on_standby_and_plain_repaired_blocks():
         math.exp(-LA * 30.0) * math.exp(-LB * 20.0), rel=1e-12
     )
     within_four_errors(mission, 12)
+
+
+def test_repairs_too_quick_for_the_chain_are_refused_with_what_to_give():
+    # The chain would take minutes and more to be carried through a phase
+    # with time for so many repairs. The mean repair time it says to give is
+    # long enough for every phase.
+    phases = [("first", 10.0, PAIR), ("then", 20.0, PAIR)]
+
+    def mission(rate):
+        repairs = {"a": E(rate), "b": E(rate)}
+        return PhasedMission(phases, repairability=repairs)
+
+    quick = mission(1e6)
+    with pytest.raises(NotImplementedError, match="too quick") as refused:
+        quick.reliability()
+    assert quick.analysis_routes()["reliability"].route == "refused"
+    assert "method='simulate'" in str(refused.value)
+    assert quick.reliability(method="simulate", seed=1) == 1.0
+    given = float(re.search(r"time of (\S+) or more", str(refused.value))[1])
+    slowest = mission(1.0 / given)
+    for phase in slowest.phases:
+        assert phase.duration / given <= _mission_chain.MAX_MOVES
+    # One a hundred times slower takes no time to work out: a mission fails
+    # as a block does with the other in its repair, of a mean d.
+    d = 100.0 * given
+    assert mission(1.0 / d).unreliability() == pytest.approx(
+        2.0 * LA * LB * d * 30.0, rel=1e-3
+    )

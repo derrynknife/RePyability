@@ -13,6 +13,9 @@
   values: an interval search's evaluations are ten times faster.
 - A tested unit's walk convolves directly or by FFT without scipy's
   choosing each time.
+- A slope in a lever of a component outside a common-cause group takes the
+  group's states as the diagram has worked them out, and the curve of a
+  component replaced on a calendar is made once for its cycle.
 - Of interval plans as good, the search keeps the first it tried, and of
   plans that cost the same the most available, whatever the last bits of
   their values: identical members' plans no longer turn on them.
@@ -23,6 +26,9 @@
   rates it discounts them at, and a unit's curve its counts and downtime
   at a time off its grid's points once, however often it is asked
   (#697): the same values.
+- The Barlow-Proschan importance of a diagram asks its lives for some
+  thousands of values, whatever their shapes and however many times it is
+  asked by.
 """
 
 import contextlib
@@ -47,7 +53,9 @@ from repyability.rbd import (
     _intervals,
     _long_run,
     _ordered_bdd,
+    _point_availability,
     _windows,
+    repairable_rbd,
 )
 from repyability.rbd._mean_lifetime import (
     mean_lifetime,
@@ -148,7 +156,7 @@ def test_a_numerical_curve_s_grid_starts_pieces():
 
     unit = W([100.0, 2.0])
     standby = StandbyModel([unit, unit], k=1)
-    assert model_kinks(standby).size > 10  # its convolution's grid
+    assert model_kinks(standby).size > 10  # its table's cells
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": standby})
     assert rbd.mean() == pytest.approx(2 * 100 * math.gamma(1.5), rel=1e-6)
 
@@ -294,6 +302,60 @@ def test_a_plan_keeps_its_groups_tables_and_its_copies_do_not():
     assert other.mean_availability() != pytest.approx(availability, rel=1e-6)
 
 
+def test_a_lever_of_another_component_leaves_a_group_s_states_as_they_are(
+    monkeypatch,
+):
+    group = two_out_of_three()
+    args = {**group._init_args}
+    args["edges"] = [("s", "d")] + [
+        ("d" if u == "s" else u, v) for u, v in args["edges"]
+    ]
+    pump = {"reliability": E([1e-3]), "repairability": E([0.1])}
+    args["components"] = {**args["components"], "d": pump}
+    rbd = RepairableRBD(**args)
+    worked_out = []
+    states = _ccf_groups._group_states
+    monkeypatch.setattr(
+        _ccf_groups,
+        "_group_states",
+        lambda *a, **k: worked_out.append(1) or states(*a, **k),
+    )
+    slopes = rbd.parameter_sensitivity()
+    assert worked_out
+    worked_out.clear()
+    lever = {("d", "reliability.failure_rate"): 1.0}
+    alone = rbd.parameter_sensitivity(unit_costs=lever)
+    assert not worked_out  # the diagram's own are kept
+    slope = alone["d"]["reliability.failure_rate"]
+    assert slope == slopes["d"]["reliability.failure_rate"]
+    # In series with the group: A (1 / (1 + l / m)), l its rate.
+    works = rbd.mean_availability()
+    assert slope == pytest.approx(-works / (0.1 + 1e-3), rel=1e-6)
+
+
+def test_a_settled_curve_is_made_once_for_its_cycle():
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params([500, 1.5]),
+                "repairability": E([0.5]),
+                "preventive": {
+                    "interval": 300.0,
+                    "policy": "block",
+                    "duration": E([1.0]),
+                },
+            }
+        },
+    )
+    curve = _long_run._settled_curve(rbd, "a")
+    assert _long_run._settled_curve(rbd, "a") is curve
+    times = np.linspace(0.0, 300.0, 50, endpoint=False)
+    up, down = _long_run._states_at(rbd, times)
+    np.testing.assert_array_equal(down["a"], curve.down_at(times))
+    np.testing.assert_array_equal(up["a"], curve.at(times))
+
+
 @pytest.mark.parametrize("n, m", [(3, 9), (64, 500), (65, 500), (400, 900)])
 def test_the_walk_s_convolutions_are_scipy_s(n, m):
     rng = np.random.default_rng(n + m)
@@ -382,13 +444,14 @@ def three_units() -> RepairableRBD:
 
 #: Analyses over time that rebuild the diagram, and the curves each
 #: builds: the diagram's three, and one for each value a lever is moved
-#: to (four levers a unit, each moved two ways).
+#: to (four levers a unit, each moved two ways, and for a slope at two
+#: steps, the least that can agree: ``_slopes.settled_slope``).
 LEVER_ANALYSES = {
     "tornado(x)": (lambda r: r.tornado(x=30.0), 3 + 2 * 12),
     "tornado(window)": (lambda r: r.tornado(window=30.0), 3 + 2 * 12),
     "parameter_sensitivity(x)": (
         lambda r: r.parameter_sensitivity(x=30.0),
-        3 + 2 * 12,
+        3 + 2 * 2 * 12,
     ),
     "importances(x)": (lambda r: r.importances(x=30.0), 3),
     "point_availability_uncertainty": (
@@ -424,6 +487,49 @@ def test_a_unit_left_as_it_is_has_its_curve_built_once(name, monkeypatch):
     apart = plain(call(three_units()))
     assert len(built) > curves
     assert kept == apart
+
+
+def test_a_repair_s_time_is_worked_out_once_for_every_lever_of_the_life(
+    monkeypatch,
+):
+    # The life's levers moved leave the repair the model it was: its chances
+    # at the grids' points and over their cells are worked out for the first
+    # curve (and for the repair's own levers), and kept for the call alone.
+    repair = surv.Gamma.from_params([2.5, 0.4])
+    asked = []
+    lasting = _curves._lasting
+
+    def counted(model, x):
+        if model is repair:
+            asked.append(np.size(x))
+        return lasting(model, x)
+
+    def moved():
+        asked.clear()
+        rbd = RepairableRBD(
+            [("s", "pump"), ("pump", "t")],
+            {
+                "pump": {
+                    "reliability": surv.Weibull.from_params([90.0, 1.8]),
+                    "repairability": repair,
+                }
+            },
+        )
+        before = sum(asked)
+        slopes = rbd.parameter_sensitivity(x=40.0)
+        return plain(slopes), sum(asked) - before
+
+    monkeypatch.setattr(_curves, "_lasting", counted)
+    kept, points = moved()
+    # Nothing is kept from one call to the next, or once it is over.
+    assert _point_availability._TIMES.get() is None
+    assert moved() == (kept, points)
+    monkeypatch.setattr(
+        repairable_rbd, "keeping_times", contextlib.nullcontext
+    )
+    apart, every = moved()
+    assert kept == apart
+    assert points < 0.35 * every
 
 
 def _as_json(call, rbd) -> str:
@@ -572,3 +678,104 @@ def _apart(*args, **options):
     """``_windows._discounted_cost`` keeping nothing across rates."""
     options.pop("undiscounted", None)
     return _DISCOUNTED_COST(*args, **options)
+
+
+@pytest.mark.parametrize("shape", [0.4, 1.5, 12.0])
+def test_barlow_proschan_asks_little_of_the_lives(shape):
+    model = W([100.0, shape])
+    sf, points = counted(model.sf)
+
+    class Life:
+        ff, qf = model.ff, model.qf
+
+    Life.sf = staticmethod(sf)
+    names = "abcde"
+    rbd = NonRepairableRBD(
+        [("s", n) for n in names]
+        + [(n, "vote") for n in names]
+        + [("vote", "t")],
+        {**dict.fromkeys(names, Life()), "vote": E([0.001])},
+        k={"vote": 3},
+    )
+    shares = rbd.barlow_proschan_importance(np.linspace(1.0, 200.0, 50))
+    np.testing.assert_allclose(shares["a"], shares["e"], rtol=1e-12)
+    np.testing.assert_allclose(sum(shares.values()), 1.0, rtol=1e-12)
+    assert sum(points) / len(names) < 20_000
+
+
+def test_a_life_that_mostly_ends_at_once_takes_no_finer_a_grid(monkeypatch):
+    # A Gamma of shape 0.11: half its units have failed by 12 hours, and a
+    # tenth last past 2,900. The grid's steps are of the second, and the
+    # early grids follow the first: at a thousand steps of the median it had
+    # four million, and what they held ran a machine out of memory.
+    from repyability.rbd import _point_availability
+
+    sizes = []
+    followed = _point_availability._grid_curve
+
+    def grid_curve(*args, **kwargs):
+        sizes.append(args[5])
+        return followed(*args, **kwargs)
+
+    monkeypatch.setattr(_point_availability, "_grid_curve", grid_curve)
+
+    def rbd(life):
+        repair = surv.LogNormal.from_params([0.1, 1.5])
+        spec = {"reliability": life, "repairability": repair}
+        return RepairableRBD([("s", "p"), ("p", "t")], {"p": spec})
+
+    shape, rate = 0.11, 1e-4
+    steep = rbd(surv.Gamma.from_params([shape, rate]))
+    t = np.array([0.3, 60.0, 9e4])
+    down = steep.point_unavailability(t)
+    assert max(sizes) < 600_000
+    # Long in service it is down for its repairs' share of the time.
+    mttr = math.exp(0.1 + 1.5**2 / 2)
+    share = mttr / (shape / rate + mttr)
+    assert down[-1] == pytest.approx(share, rel=1e-4)
+    # So many units dead on arrival that the median is one of the first to
+    # fail of the rest.
+    sizes.clear()
+    dead = surv.Weibull.from_params([270.0, 0.54], f0=0.49)
+    rbd(dead).point_unavailability(8e3)
+    assert max(sizes) < 600_000
+
+
+def test_a_life_that_is_not_steep_keeps_its_steps():
+    # One that wears out, one no steeper than an exponential's, one with a
+    # guaranteed time and one of which most are dead on arrival.
+    for life in (
+        W([1000.0, 2.0]),
+        surv.Weibull.from_params([1000.0, 0.2], gamma=50.0),
+        surv.Weibull.from_params([1000.0, 3.0], f0=0.6),
+    ):
+        assert _curves._steep_scale(life) == 0.0
+    slow = W([1000.0, 0.9])
+    assert (
+        0.0 < _curves._steep_scale(slow) / 16.0 < _curves._up_scale(slow, None)
+    )
+
+
+def test_reading_before_each_point_takes_its_rows_in_turn(monkeypatch):
+    # Of the starts of a standby pair's cycle, a row for each of hundreds of
+    # cells at hundreds of thousands of times, a score of copies at once
+    # took all the memory. The same values, to the last bit, however many
+    # rows are read at once.
+    from repyability.rbd import _lagged
+
+    rng = np.random.default_rng(5)
+    ends = np.append(0.0, np.geomspace(0.02, 9.0, 40))
+    values = np.cumsum(rng.random((40, 801)), axis=1)
+    whole = _lagged.While(values, ends, 0.01)
+    rows = []
+    read = _lagged._before
+    monkeypatch.setattr(
+        _lagged,
+        "_before",
+        lambda some, *args: rows.append(len(some)) or read(some, *args),
+    )
+    monkeypatch.setattr(_lagged, "TOGETHER", 3 * 801)
+    parts = _lagged.While(values, ends, 0.01)
+    assert max(rows) == 3
+    np.testing.assert_array_equal(parts.over, whole.over)
+    np.testing.assert_array_equal(parts.adds(ends), whole.adds(ends))

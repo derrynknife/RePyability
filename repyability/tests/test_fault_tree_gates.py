@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ElementTree
 import numpy as np
 import pytest
 import scipy.integrate as integrate
+import scipy.stats
 import surpyval as surv
 
 from repyability import BetaFactor, CCFGroup, FaultTree, PrimeImplicant
@@ -296,6 +297,49 @@ def test_two_cold_spares_and_a_sequence_are_an_erlang():
     sequence = FaultTree({"top": ("seq", ["a", "b", "c"])}, events)
     assert np.allclose(spare.ff(T), erlang, rtol=0, atol=1e-8)
     assert np.allclose(sequence.ff(T), erlang, rtol=0, atol=1e-8)
+
+
+@pytest.mark.parametrize("dormancy", [0.0, 0.3, 1.0])
+def test_late_a_spare_s_chance_of_not_having_occurred_keeps_its_digits(
+    dormancy,
+):
+    """Down to 1e-22: the primary has not failed, or the spare has not,
+    switched in at ``s`` with the age ``a s``, in closed form."""
+    rate, t = 1e-3, np.array([1e2, 1e3, 1e4, 3e4, 5e4])
+    tree = FaultTree(
+        {"top": ("spare", dormancy, ["a", "b"])},
+        dict.fromkeys("ab", surv.Exponential.from_params([rate])),
+    )
+    x = rate * t
+    switched = -np.expm1(-dormancy * x) / dormancy if dormancy else x
+    right = np.exp(-x) * (1.0 + switched)
+    assert right[-1] < 1e-19
+    np.testing.assert_allclose(tree.sf(t), right, rtol=1e-6)
+    np.testing.assert_allclose(tree.ff(t), 1.0 - right, rtol=1e-6)
+
+
+def test_late_a_sequence_s_and_a_priority_and_s_chances_keep_their_digits():
+    """A SEQ of three alike is an Erlang; a PAND has not occurred while its
+    second input has not, or where that came first."""
+    t = np.array([10.0, 1e3, 1e4, 4e4])
+    alike = dict.fromkeys("abc", surv.Exponential.from_params([1e-3]))
+    line = FaultTree({"top": ("seq", ["a", "b", "c"])}, alike)
+    np.testing.assert_allclose(
+        line.sf(t), scipy.stats.gamma.sf(t, 3, scale=1e3), rtol=1e-6
+    )
+    first, second = 1.0, 1e-6
+    ordered = FaultTree(
+        {"top": ("pand", ["a", "b"])},
+        {
+            "a": surv.Exponential.from_params([first]),
+            "b": surv.Exponential.from_params([second]),
+        },
+    )
+    t = np.array([1.0, 1e5, 1e7, 1e8])
+    both = first + second
+    right = np.exp(-second * t) - second / both * np.expm1(-both * t)
+    assert right[-1] < 1.1e-6
+    np.testing.assert_allclose(ordered.sf(t), right, rtol=1e-6)
 
 
 def warm_pair():
@@ -638,6 +682,65 @@ def test_a_gate_takes_its_own_spares_in_order_past_a_taken_one():
     exact = (1 - np.exp(-M * times)) * (1 - np.exp(-L1 * times))
     error = np.sqrt(exact * (1 - exact) / n)
     assert np.all(np.abs(estimate - exact) <= 4 * error)
+
+
+def test_at_one_instant_each_gate_has_a_spare_before_one_is_found_dead():
+    # a and b fail at the start: s1 takes c and s2 takes d. If c is dead on
+    # arrival s1 has none left then: each fails with the spare it took.
+    dead, t, n = 0.3, np.array([0.0, 20.0, 100.0]), 50_000
+    spare = E([M], f0=dead)
+    tree = FaultTree(
+        {
+            "top": ("and", ["s1", "s2"]),
+            "s1": ("spare", ["a", "c", "d"]),
+            "s2": ("spare", ["b", "c", "d"]),
+        },
+        {"a": 1.0, "b": 1.0, "c": spare, "d": spare},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    exact = dead - (1 - dead) * np.expm1(-M * t)
+    error = np.sqrt(exact * (1 - exact) / n)
+    for gate in "s1", "s2":
+        assert np.all(np.abs(found[gate] - exact) <= 4 * error)
+
+
+def test_a_cold_spare_dead_on_arrival_occurs_once_it_is_switched_in():
+    # So it always comes after the primary, and in the PAND's order.
+    dead, t, n = 0.3, np.array([20.0, 100.0]), 50_000
+    tree = FaultTree(
+        {
+            "top": ("or", ["none", "ordered"]),
+            "none": ("spare", ["a", "c"]),
+            "ordered": ("pand", ["a", "c"]),
+        },
+        {"a": E([M]), "c": E([M], f0=dead)},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    x = M * t
+    exact = 1 - np.exp(-x) * (1 + (1 - dead) * x)
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(found["none"] - exact) <= 4 * error)
+    np.testing.assert_array_equal(found["ordered"], found["none"])
+
+
+def test_a_spare_given_as_a_probability_is_down_from_the_start():
+    # Whatever the dormancy: so it comes before the primary, not after it.
+    down, t, n = 0.3, np.array([20.0, 100.0]), 50_000
+    tree = FaultTree(
+        {
+            "top": ("or", ["none", "after", "before"]),
+            "none": ("spare", ["a", "c"]),
+            "after": ("pand", ["a", "c"]),
+            "before": ("pand", ["c", "a"]),
+        },
+        {"a": E([M]), "c": down},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    exact = -down * np.expm1(-M * t)
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(found["none"] - exact) <= 4 * error)
+    np.testing.assert_array_equal(found["before"], found["none"])
+    np.testing.assert_array_equal(found["after"], 0.0)
 
 
 def test_what_a_spare_pool_refuses():

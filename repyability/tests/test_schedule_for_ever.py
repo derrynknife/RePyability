@@ -14,10 +14,14 @@ from repyability.schedule import (
     Continuous,
     DutyPlan,
     Rate,
+    Recurrence,
+    Replaces,
     Runs,
     Shifts,
+    Task,
     UsageForecast,
     failures_by_period,
+    task_value,
 )
 from repyability.schedule._beyond import run_to_failure_beyond
 
@@ -85,22 +89,39 @@ def test_the_wait_with_units_dead_on_arrival(age):
     assert error < 1e-4 * exact
 
 
+def test_parts_dead_on_arrival_for_ever_fail_on_their_dates():
+    """Changed every Saturday, when the plant stands, by parts of which 3 in
+    10 are dead on arrival and the others next to never fail."""
+    part = NonRepairable(
+        surv.Weibull.from_params([1e15, 2.0], f0=0.3), unplanned_cost=10.0
+    )
+    plant = DutyPlan(Shifts("Mon-Fri", "08:00", "16:00")).forecast(
+        "2027-05-01", "2027-06-01"
+    )
+    change = Task(
+        "change", every=Recurrence.every(7, "days", "2027-05-08"), cost=1.0
+    )
+    total = task_value(
+        change, Replaces(part), plant, discount=0.2, for_ever=True
+    ).total
+    a_week, dead = 1.2 ** -(7.0 / 365.25), 10.0 * 3.0 / 7.0
+    right = dead + (dead + 1.0) * a_week / (1.0 - a_week)
+    assert total["with_task_for_ever"] == pytest.approx(right, rel=1e-9)
+    assert total["without_task_for_ever"] == pytest.approx(dead, rel=1e-9)
+
+
 def test_uc87_the_ring_for_ever(pump, ring):
     result = failures_by_period(
         ring, pump, age=AGE, discount=0.07, for_ever=True
     )
     total = result.total
     assert result.npv == pytest.approx(2882.74, abs=0.02)
-    assert total["npv_beyond"] == pytest.approx(34_603.31, abs=0.5)
-    assert total["npv_for_ever"] == pytest.approx(37_486.05, abs=0.5)
+    assert total["npv_beyond"] == pytest.approx(34_604.06, abs=0.05)
+    assert total["npv_for_ever"] == pytest.approx(37_486.80, abs=0.05)
     assert total["npv_for_ever"] == total["npv_beyond"] + result.npv
     assert 0.0 < total["npv_precision_for_ever"] < 0.001 * 37_486
     # The exact integral over the real shifts for 300 years (worked out
-    # by a review on the weekly map): within the precision.
-    assert (
-        abs(total["npv_for_ever"] - 37_486.80)
-        < total["npv_precision_for_ever"]
-    )
+    # by a review on the weekly map) is 37,486.80 too.
 
 
 def test_uc87_against_a_simulation_on_the_shifts(ring):

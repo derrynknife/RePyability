@@ -11,11 +11,12 @@ fitted in calendar time.
 """
 
 import math
-from typing import Any, Union
+from typing import Any, Callable, Union
 
 import numpy as np
 
-from repyability.utils.checks import is_number
+from repyability.utils.checks import number_or_nan
+from repyability.utils.vectors import ROUNDED, WITHIN, running
 
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
@@ -24,8 +25,6 @@ from ._model_utils import distribution_name, is_fixed_probability
 def duty_fraction(node, value) -> float:
     """A node's duty, checked: the fraction of the time it operates, in
     ``(0, 1]``."""
-    from repyability.utils.checks import number_or_nan
-
     d = number_or_nan(value)
     if not 0.0 < d <= 1.0:
         raise ValueError(
@@ -112,6 +111,14 @@ def duty_value(node, value) -> Union[float, Any]:
     return value
 
 
+def _on_the_second(at, hours: float):
+    """The time ``at`` on a clock whose unit is so many ``hours``, or the
+    whole second of it that only rounding tells it from (written as the
+    calendar gives its moments: ``CalendarContext.model_time``)."""
+    second = np.rint(at * 3600.0 * hours) / 3600.0 / hours
+    return np.where(np.abs(at - second) <= ROUNDED * at, second, at)
+
+
 class PlannedLife(ClockLife):
     """A unit's life in operating time on a duty plan that changes over
     time: from ``times[k]`` of the diagram's clock it operates the share
@@ -140,6 +147,8 @@ class PlannedLife(ClockLife):
     aged = "whose operating time runs at a pace that changes"
 
     def __init__(self, model: Any, plan: Any, node: Any = None):
+        from repyability.schedule._meters import UNITS
+
         self.model = model
         self.plan = plan
         self.node = node
@@ -150,11 +159,12 @@ class PlannedLife(ClockLife):
             self.aged = "whose demands come at a pace that changes"
         self._times = np.asarray(plan.times, dtype=float)
         self._shares = np.asarray(plan.shares, dtype=float)
-        hours = np.concatenate(
-            ([0.0], np.cumsum(self._shares[:-1] * np.diff(self._times)))
-        )
+        #: The hours in a unit of its clock (nan for one that is no time).
+        self._hours_a_unit = UNITS.get(plan.unit, math.nan)
         #: D at each time of the plan.
-        self._hours = hours
+        self._hours = np.concatenate(
+            ([0.0], running(self._shares[:-1] * np.diff(self._times)))
+        )
 
     def operating(self, t):
         """``D(t)``: the operating time from the diagram's 0 to ``t``.
@@ -177,29 +187,40 @@ class PlannedLife(ClockLife):
     def inverse(self, y: float) -> float:
         """``D⁻¹(y)``: the first time the operating time reaches ``y``
         (``inf`` if it never does; ``y`` itself before 0, see
-        ``operating``)."""
+        ``operating``). One that only rounding (``ROUNDED``) tells from the
+        operating time a run ends at is reached as it ends, and a time that
+        only rounding tells from a whole second of the clock is that second:
+        a task due at midnight is due as the day ends, and with whatever else
+        falls then."""
         y = float(y)
         if not y > 0.0:
             return y
         if math.isinf(y):
             return math.inf
-        k = int(np.searchsorted(self._hours, y, side="left")) - 1
+        before = y * (1.0 - ROUNDED)
+        k = int(np.searchsorted(self._hours, before, side="left")) - 1
         share = float(self._shares[k])
         if share == 0.0:
             return math.inf  # the last share is 0: it never gets there
-        return float(self._times[k] + (y - self._hours[k]) / share)
+        at = float(self._times[k] + (y - self._hours[k]) / share)
+        if k + 1 < self._times.size:
+            at = min(at, float(self._times[k + 1]))
+        return float(_on_the_second(at, self._hours_a_unit))
 
     def inverses(self, y) -> np.ndarray:
         """``D⁻¹`` at each operating time ``y`` (see ``inverse``)."""
         y = np.asarray(y, dtype=float)
+        before = y * (1.0 - ROUNDED)
         k = np.clip(
-            np.searchsorted(self._hours, y, side="left") - 1,
+            np.searchsorted(self._hours, before, side="left") - 1,
             0,
             self._times.size - 1,
         )
         share = self._shares[k]
+        ends = np.append(self._times[1:], np.inf)[k]
         with np.errstate(divide="ignore", invalid="ignore"):
             out = self._times[k] + (y - self._hours[k]) / share
+            out = _on_the_second(np.minimum(out, ends), self._hours_a_unit)
         out = np.where(share > 0.0, out, np.inf)
         out = np.where(np.isinf(y), np.inf, out)
         return np.where(y > 0.0, out, y)
@@ -231,8 +252,18 @@ class PlannedLife(ClockLife):
 
     def run_on(self, t0: float, life: float) -> float:
         """The time on the diagram's clock from ``t0`` until the plan has
-        run ``life`` of operating time on from ``D(t0)``."""
-        return self.inverse(self.operating(t0) + life) - t0
+        run ``life`` of operating time on from ``D(t0)``: none for a life of
+        none, though ``D`` stands still then and got there before."""
+        return max(self.inverse(self.operating(t0) + life) - t0, 0.0)
+
+    def next_due(self, due: Callable[[float], float], t: float) -> float:
+        """When what falls due in operating time, ``due(y)`` the first of it
+        after ``y``, next does after ``t``. What fell due at ``t`` itself, or
+        as the run before it ended, is not it, whichever side of its operating
+        time ``D(t)`` rounds to."""
+        at = due(float(self.operating(t)))
+        found = self.inverse(at)
+        return found if found > t * WITHIN else self.inverse(due(at))
 
     def operated_between(self, t0: float, t1: float) -> float:
         """``D(t1) - D(t0)``: the operating time run from ``t0`` to
@@ -297,24 +328,6 @@ def on_calendar(node, model, d: float):
     )
 
 
-def _clocked_task(node, key: str, task: dict) -> None:
-    """Refuse a task counted in operating time on a duty plan that
-    changes over time that the simulation does not place on it: an age
-    from which a shutdown renews the unit (a task at a shutdown is on the
-    calendar, so it is refused there too)."""
-    lead = (
-        f"Component {node!r} runs on a duty plan that changes over time, "
-        f"and its {key} is counted in operating time"
-    )
-    for name in ("older_than",):
-        if task.get(name) is not None:
-            raise NotImplementedError(
-                f"{lead}, with an age for the stops ({name!r}), which is "
-                "not placed on a plan that changes yet: drop it, or give "
-                "the duty as one share."
-            )
-
-
 #: What a task's times (``"basis"``) are counted in: the diagram's clock,
 #: the calendar (the default), or the block's operating time.
 BASES = ("calendar", "operating")
@@ -335,16 +348,25 @@ def tasks_on_calendar(node, spec: dict, d):
     changes over time (``d`` a ``PlannedLife``) a preventive task keeps
     its times in operating time, for its ``_Preventive``'s ``clock`` to
     place, and an inspection for its ``_Inspection``'s; with no duty,
-    the diagram's clock is the block's operating time. Return the spec
-    and whether a task was counted in operating time; refuse a basis
-    other than ``BASES``, and one in operating time at a shutdown or
-    under a ``"calendar"`` policy."""
+    the diagram's clock is the block's operating time. The age a task
+    leaves the unit at (``"restore_to"``) is the life's own, so it goes
+    onto the calendar with the life, whatever the task is counted in. At a
+    shutdown, which is on the calendar, the age it replaces the unit from
+    (``"older_than"``) is all that can be counted in operating time. Return
+    the spec and whether a task was counted in operating time; refuse a
+    basis other than ``BASES``, and one in operating time with nothing to
+    count so (at a shutdown, or under a ``"calendar"`` policy)."""
     from repyability.utils.checks import one_of
 
     out = spec
+    task = spec.get("preventive")
+    if isinstance(d, float) and isinstance(task, dict):
+        age = number_or_nan(task.get("restore_to"))
+        if age > 0.0:  # (its own check says what else it cannot be)
+            out = {**spec, "preventive": {**task, "restore_to": age / d}}
     operating = False
     for key, times in _TASK_TIMES.items():
-        task = spec.get(key)
+        task = out.get(key)
         if not isinstance(task, dict) or "basis" not in task:
             continue
         basis = task["basis"]
@@ -352,11 +374,16 @@ def tasks_on_calendar(node, spec: dict, d):
         if basis is not None:
             one_of(f"Component {node!r}: the {key} basis", basis, BASES)
         if basis == "operating":
-            if task.get("shutdown") is not None:
+            if (
+                task.get("shutdown") is not None
+                and task.get("older_than") is None
+            ):
                 raise ValueError(
                     f"Component {node!r}: a {key} task at a shutdown is "
                     "on the calendar, as the shut is, so it cannot be "
-                    "counted in operating time: drop its basis."
+                    "counted in operating time (only the age that a "
+                    "'preventive' one replaces the unit from, older_than, "
+                    "can): drop its basis."
                 )
             if key == "preventive" and task.get("policy") == "calendar":
                 raise ValueError(
@@ -371,15 +398,14 @@ def tasks_on_calendar(node, spec: dict, d):
                 d = 1.0
             operating = True
             if isinstance(d, PlannedLife):
-                _clocked_task(node, key, task)
                 out = {**out, key: task}
                 continue
             for name in times:
-                value = task.get(name)
-                if value is not None and is_number(value):
-                    # Not refused here if not a number: the task's own
-                    # checks say what it must be.
-                    task[name] = float(value) / d
+                value = number_or_nan(task.get(name))
+                if value > 0.0:
+                    # Anything else is as given: the task's own checks say
+                    # what it must be.
+                    task[name] = value / d
             plan = task.get("replace_at") if key == "preventive" else None
             if plan is not None:
                 try:
@@ -408,6 +434,21 @@ def planned_life(rbd, node) -> Any:
     return life if isinstance(life, PlannedLife) else None
 
 
+def share_of(rbd, node) -> float:
+    """What takes an age of ``node``'s unit on the diagram's clock to its
+    life's own: its duty's share of the time (or its rate of a unit of use),
+    1 with no duty. On a plan that changes over time it is 1 too, as the
+    unit's ages are kept in operating time there (``PlannedLife``)."""
+    from repyability.rbd._spec import on_demand
+
+    spec = rbd._init_args["components"].get(node)
+    if not isinstance(spec, dict):
+        return 1.0
+    duty = on_demand({node: spec})[node].get("duty")
+    d = None if duty is None else duty_value(node, duty)
+    return d if isinstance(d, float) else 1.0
+
+
 def time_change_blocker(rbd, node) -> Any:
     """Why a component on a duty plan that changes over time is not its
     operating-time process seen through its plan ``D`` (see
@@ -429,6 +470,11 @@ def time_change_blocker(rbd, node) -> Any:
         return "it is in a maintenance group"
     schedule = rbd._preventive.get(node)
     if schedule is not None:
+        if schedule.shutdown is not None:
+            return (
+                "its preventive task is done at a shutdown, which is on the "
+                "calendar"
+            )
         if schedule.clock is not plan:
             return (
                 "its preventive task is counted in calendar time, not in "

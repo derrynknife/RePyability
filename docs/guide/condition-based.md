@@ -88,6 +88,71 @@ rbd.remaining_life(0.9, {})      # -> 38.84   a new system (= time_to_reliabilit
 The wear on pump1 and the valve has cut the time to 90% reliability almost in
 half. `upper_bound=` limits the search, as for `time_to_reliability`.
 
+The mean of what is left is `mean_residual_life(state)`, the area under
+`sf_given_state` (`inf` if some systems never fail). `qf(p, state=...)` is the
+time by which a share `p` have failed, and keeps its precision for a very
+small share, which `1 - p` would round off; `bx_life(x, state=...)` takes a
+percentage:
+
+```python
+rbd.mean()                       # -> 93.82   a new system
+rbd.mean_residual_life(state)    # -> 69.88   from today
+rbd.qf(0.1, state=state)         # -> 20.99
+rbd.bx_life(10, state=state)     # -> 20.99   the same
+rbd.qf(1e-9, state=state)        # -> 2.981e-07
+```
+
+A component that works or has failed for good is given in `working_nodes` or
+`broken_nodes`, with or without a state for the others. They take any node, a
+standby group or a nested diagram too, which take no state:
+
+```python
+rbd.mean(broken_nodes=["pump1"])   # -> 75.22   pump2 and the valve, new
+rbd.mean_residual_life(
+    {"pump2": 10, "valve": 40}, broken_nodes=["pump1"]
+)                                  # -> 63.39   and as they are today
+```
+
+A component held in `working_nodes` never fails. One that works today and goes
+on ageing is given by its state.
+
+## How sure the life left is
+
+When the lives are fitted, the mean and the B-lives from today are only as
+sure as the fits. `mean_uncertainty`, `bx_life_uncertainty` and
+`time_to_reliability_uncertainty` take the same `state`, `working_nodes` and
+`broken_nodes`, and work each [plausible draw](reliability.md#uncertainty-in-the-component-models)
+of the lives out as the values above are, from the components' ages:
+
+```python
+import numpy as np
+
+seen = surv.Weibull.from_params([100, 2]).qf(np.linspace(0.025, 0.975, 20))
+pump = surv.Weibull.fit(seen)      # fitted to 20 failures
+fitted = NonRepairableRBD(
+    [("s", "pump1"), ("s", "pump2"),
+     ("pump1", "valve"), ("pump2", "valve"),
+     ("valve", "t")],
+    {"pump1": pump, "pump2": pump, "valve": surv.Weibull.from_params([200, 1.5])},
+)
+today = {"state": {"pump2": 10, "valve": 40}, "broken_nodes": ["pump1"]}
+draws = {"n_draws": 1000, "seed": 0}
+left = fitted.mean_uncertainty({("pump1", "pump2"): "fit"}, **today, **draws)
+left.nominal                       # -> 63.40
+left.mean, left.std                # (63.86, 6.39)
+left.interval(0.9)                 # (53.96, 75.43)
+b_lives = fitted.bx_life_uncertainty([5, 10], {("pump1", "pump2"): "fit"}, **today, **draws)
+b_lives.nominal                    # array([ 8.4 , 15.25])
+lower, upper = b_lives.interval(0.9)
+lower[1], upper[1]                 # (10.71, 20.46)   around a B10 of 15.25
+```
+
+The same seed gives the same draws, so row `i` of `b_lives.samples` and
+`left.samples[i]` are of the same lives. A draw in which some systems never
+fail has an infinite mean, which the interval keeps (the standard deviation is
+then `nan`). A unit's own `model` in a state is refused here, as nothing says
+how sure it is: give it as the node's own model instead.
+
 ## Importance from now
 
 `importances_given_state(x, state)` evaluates the Birnbaum and criticality
@@ -215,16 +280,17 @@ pumps.sf_given_state(2000, mine)   # -> 0.9785   pump 1 refitted to itself
 **Where they are taken.** A `NonRepairableRBD`'s `sf_given_state`,
 `remaining_life`, `mean_residual_life` and `importances_given_state`; a
 `RepairableRBD`'s exact analyses from a state (`point_availability`,
-`mission_availability`, `expected_failures`, `expected_cost`,
-`expected_npv`, ...) and its simulations from a state (`availability`,
+`mission_availability`, `expected_failures`, `failure_frequency`,
+`expected_cost`, `expected_npv`, ...) and its simulations from a state (`availability`,
 `cost`, `simulate_timelines`, ..., in the Python engine, as every start
 from a state is), for a unit on its own or on age or block replacement.
 A common-cause group's members start from their states too (see
 [Common cause](common-cause.md#from-the-members-current-states)). A unit
 tested for hidden failures, repaired imperfectly, run part of the
-time (a `"duty"`), in a standby group or replaced on
-condition starts its units its own way, and refuses them as not worked out
-yet; so does the Markov chain of limited repair crews (simulate them) and
+time (a `"duty"`), in a standby group or replaced on condition by its age
+starts its units its own way, and refuses them as not worked out yet (one
+[replaced on its measured level](system-maintenance.md#replacing-on-the-measured-level)
+takes its `level`); so does the Markov chain of limited repair crews (simulate them) and
 of the first system failure of a structure that is not a series.
 
 ## What can take a state
@@ -243,9 +309,11 @@ of the first system failure of a structure that is not a series.
   reliability `1 − q`. So for such a component a `NodeState()` is *not* the
   same as leaving it out.
 - Standby, repeated-standby, load-sharing and repeated nodes and nested RBDs
-  raise `ValueError` if given a state.
-- The methods raise `NotImplementedError` on an RBD with common-cause groups,
-  and `TypeError`/`ValueError` for a malformed state (not a dict, a value
+  raise `ValueError` if given a state. One that has failed is given in
+  `broken_nodes`.
+- The methods raise `NotImplementedError` for a common-cause group that
+  splits a probability, or whose members are not in one state (see
+  [Common cause](common-cause.md#what-honours-a-ccf-group)), and `TypeError`/`ValueError` for a malformed state (not a dict, a value
   that is not a `NodeState`, an unknown node, the input or output node, or a
   negative age).
 
@@ -527,6 +595,13 @@ line.sf_given_state(20, {"valve": NodeState(age=30)})   # -> 0.6048
   5e-9), so `JointNode(pump).mean()` is `inf`, as the mean of such a
   model is. The reliability, the B-lives and a system whose other parts
   wear out (`line` above) are not affected.
+- **A marker that acts very strongly.** surpyval averages over a few values
+  of what varies between units' marker paths. Where that leaves units'
+  hazards too far apart (a spread of more than about 1.65 in the logarithm
+  of the cumulative hazard, given the unit's readings, with one or two
+  parameters that vary), the prediction is more than 0.1% off, and the node
+  warns, saying from which age. More readings narrow the unit's path. It
+  checks a model whose hazard follows one marker's value.
 - **Parameter uncertainty** (`sf_uncertainty` and the others) draws the
   joint model's parameters from its fit's covariance (surpyval rebuilds
   a prediction at other parameters), the pump's

@@ -23,7 +23,16 @@ for a system of tens of components over years, and many times the cost of
 the curves themselves.
 """
 
-from typing import Callable, Dict, Hashable, List, Optional, Tuple
+from typing import (
+    Callable,
+    Collection,
+    Dict,
+    Hashable,
+    List,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
@@ -40,6 +49,10 @@ TOLERANCE = 1e-8
 #: The most halvings of a piece: to about 1e-12 of the window, where the
 #: quadrature's differences are rounding.
 MAX_ROUNDS = 40
+#: The last digits of a probability (of many units'): one worked out as a
+#: difference (a unit's of failing within a moment, at an age) has no others
+#: to agree in, however short the pieces.
+LAST_DIGITS = 2.0**-48
 #: Pieces whose integrands are worked out at once.
 BLOCK = 25_000
 
@@ -111,7 +124,10 @@ def pieces(
     width = np.repeat(gaps / count, count)
     offset = np.arange(int(total)) - np.repeat(np.cumsum(count) - count, count)
     cut = np.repeat(edges[:-1], count) + offset * width
-    return np.append(cut, edges[-1]), np.repeat(finest, count)
+    # (A step may be shorter than the last digit of a time: some of the pieces
+    # have then no length.)
+    some = np.diff(cut, append=edges[-1]) > 0.0
+    return np.append(cut[some], edges[-1]), np.repeat(finest, count)[some]
 
 
 def points(a: np.ndarray, b: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -175,8 +191,8 @@ def refined(
     edges: np.ndarray,
     finest: np.ndarray,
     limit: int,
-    relative=(),
-    counts=(),
+    relative: Union[bool, Collection[Hashable]] = (),
+    counts: Collection[Hashable] = (),
 ) -> Tuple[np.ndarray, Dict[Hashable, np.ndarray]]:
     """The pieces between ``edges`` (from ``pieces``, with the ``finest``
     grid step in each) halved until ``estimate`` (the integrals of some
@@ -184,19 +200,25 @@ def refined(
     agrees with the sum on its halves, to ``TOLERANCE`` times its length,
     for every key: in the integrand's own units (a probability); or for the
     keys in ``relative`` (an unavailability, which can be far below the 1 an
-    availability is held to) and ``counts`` (expected events), relative to
-    the piece's own integral (or a millionth of their mean over all the
-    pieces, where it is next to 0), and for the ``counts`` only until the
-    piece is that step long. Returns
-    the edges of the pieces kept and the integrals on them, by key: the sums
-    on their halves, the closer. Raise ``TooMany`` if that is more than
-    ``limit`` pieces."""
+    availability is held to; True for all of them) and ``counts`` (expected
+    events), relative to the piece's own integral (or a millionth of their
+    mean over all the pieces, where it is next to 0): for the ``relative``, a
+    probability's, only until halving a piece no longer brings them closer,
+    within its ``LAST_DIGITS``, and for the ``counts`` only until the piece is
+    that step long. Returns the edges of the pieces kept and the integrals on
+    them, by key: the sums on their halves, the closer. Raise ``TooMany`` if
+    that is more than ``limit`` pieces."""
+    everywhere = relative is True
+    if isinstance(relative, bool):
+        relative = ()
     edges = np.asarray(edges, dtype=float)
     if len(edges) < 2:
         return edges, {}
     a, b = edges[:-1], edges[1:]
     finest = np.asarray(finest, dtype=float)
     whole = in_blocks(estimate, a, b)
+    # How far apart the piece that each is a half of was, by key.
+    before: Dict[Hashable, np.ndarray] = {}
     span = float(edges[-1] - edges[0])
     scale = {}
     for key, values in whole.items():
@@ -220,18 +242,24 @@ def refined(
         coarse = length > finest
         failing = np.zeros(n, dtype=bool)
         halves = {}
+        now = {}
         for key in keys:
             pair = both.get(key, np.zeros(2 * n))
             halves[key] = (pair[:n], pair[n:])
             together = pair[:n] + pair[n:]
             difference = np.abs(together - whole.get(key, np.zeros(n)))
-            if key in relative or key in counts:
+            a_chance = everywhere or key in relative
+            if a_chance or key in counts:
                 # Relative to the piece's own integral (to a millionth of
                 # the mean's, where it has next to none), so that a
                 # window's is as close as the whole's.
                 floor = 1e-6 * scale.get(key, 1.0) * length
                 bound = TOLERANCE * np.maximum(np.abs(together), floor)
                 over = difference > bound
+                if a_chance:
+                    now[key] = difference / length
+                    closer = now[key] < 0.5 * before.get(key, np.inf)
+                    over &= closer | (now[key] > LAST_DIGITS)
                 failing |= over & coarse if key in counts else over
             else:
                 failing |= difference > TOLERANCE * length
@@ -250,6 +278,7 @@ def refined(
         a = np.concatenate([a[split], mid[split]])
         b = np.concatenate([mid[split], b[split]])
         finest = np.concatenate([finest[split], finest[split]])
+        before = {key: np.tile(each[split], 2) for key, each in now.items()}
         whole = {
             key: np.concatenate([left[split], right[split]])
             for key, (left, right) in halves.items()

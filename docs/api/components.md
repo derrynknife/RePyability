@@ -12,6 +12,8 @@
 
 ::: repyability.Opportunities
 
+::: repyability.InspectionRounds
+
 ::: repyability.SlowSolverWarning
 
 ::: repyability.optimal_layered_visits

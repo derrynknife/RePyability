@@ -73,11 +73,11 @@ PLANS = _plans()
 
 def outcome(call):
     """``call()``'s result, or the refusal it raised (its type and
-    message)."""
+    message, but for how a plan names its diagram's own methods)."""
     try:
         return call()
     except (NotImplementedError, ValueError) as error:
-        return (type(error), str(error))
+        return (type(error), str(error).replace("diagram().", ""))
 
 
 def same_npv(a, b) -> None:
@@ -130,6 +130,23 @@ def test_a_plan_says_how_it_is_valued_as_its_diagram_does(name):
     assert mine["expected_npv"].route == theirs["expected_npv"].route
     assert mine["cash_flows"] == mine["expected_npv"]
     assert mine["npv_distribution"].route == theirs["npv_distribution"].route
+
+
+def test_a_plan_says_when_its_events_are_counted_in_simulations():
+    # Replaced on block dates, units that may be dead on arrival are not
+    # worked out exactly: their events are counted in the runs' histories.
+    dead = surv.Weibull.from_params([200.0, 2.5], f0=0.1)
+    task = BlockPolicy(interval=200.0, cost=2.0, duration=REPAIR)
+    for life, route in ((W, "numerical"), (dead, "simulated")):
+        plan = UnitPlan(life, REPAIR, tasks=(task,), prices=Prices(repair=5))
+        routes = plan.analysis_routes()
+        exact = routes["expected_npv"].route == "numerical"
+        assert exact == (route == "numerical")
+        for name in ("events_by_period", "failures_by_period"):
+            assert routes[name].route == route
+            weeks = getattr(plan, name)(FRAME, "week", mc_samples=5, seed=1)
+            simulated = any("histories" in note for note in weeks.notes)
+            assert simulated == (route == "simulated")
 
 
 # -- on a calendar -----------------------------------------------------------
@@ -408,3 +425,51 @@ def test_the_exact_npv_is_the_mean_of_the_runs():
     )
     error = np.std(runs.samples, ddof=1) / math.sqrt(runs.samples.size)
     assert abs(runs.mean - exact) <= 4.0 * error
+
+
+def test_a_refusal_names_what_a_plan_has():
+    # Its diagram's words name the diagram's own methods: from the plan they
+    # are the diagram's, and what they say to do works from there.
+    plan = UnitPlan(
+        surv.ExactEventTime.from_params(400.0),
+        REPAIR,
+        tasks=(Inspection(interval=150.0, cost=1.0),),
+        prices=Prices(repair=10.0),
+    )
+    said = {}
+    with pytest.raises(NotImplementedError) as refused:
+        plan.expected_cost_rate()
+    said["expected_cost_rate"] = str(refused.value)
+    with pytest.raises(NotImplementedError) as refused:
+        plan.optimal_inspection_interval()
+    said["optimal_inspection_interval"] = str(refused.value)
+    for name, reason in said.items():
+        assert plan.analysis_routes()[name].reason == reason
+        assert "with diagram().availability() or diagram().cost()" in reason
+    assert plan.diagram().cost(300.0, mc_samples=10, seed=1).mean > 0.0
+
+
+@pytest.mark.parametrize("kind", [BlockPolicy, AgePolicy])
+def test_a_refusal_by_the_runs_gives_a_way_that_works(kind):
+    # The runs do not record a replacement in no time, and the refusal says
+    # what does price it: the simulated cost, and a task that takes a time.
+    def plan(**lasts):
+        return UnitPlan(
+            surv.Weibull.from_params([100.0, 2.0], f0=0.1),
+            "instant",
+            tasks=(kind(interval=60.0, cost=1.0, **lasts),),
+            prices=Prices(replace=5.0),
+        )
+
+    with pytest.raises(NotImplementedError) as refused:
+        plan().npv_distribution(300.0, mc_samples=10, seed=1)
+    said = str(refused.value)
+    assert "Give its planned replacements a duration" in said
+    assert "diagram().cost() simulates the undiscounted cost" in said
+    cost = plan().diagram().cost(300.0, mc_samples=4000, seed=1)
+    short = surv.ExactEventTime.from_params(1e-6)
+    runs = plan(duration=short).npv_distribution(
+        300.0, mc_samples=4000, seed=2
+    )
+    off = 5.0 * math.hypot(cost.mean_se, runs.std / math.sqrt(4000.0))
+    assert abs(cost.mean + runs.mean) < off

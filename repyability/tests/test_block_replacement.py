@@ -252,6 +252,35 @@ def test_the_profiles_average_to_the_cycle():
     assert 0.9 < cycle.before < 1.0
 
 
+@pytest.mark.parametrize("mean", [0.05, 0.5, 2.0])
+@pytest.mark.parametrize("shape", [0.7, 1.5, 2.5])
+def test_failures_while_those_replaced_are_still_out(shape, mean):
+    """Until a replacement is over, a unit that fails was in a repair at the
+    block time, and is back from it since: after a repair that has no memory,
+    at the rate ``exp(-u / mean) / mean``, ``u`` after the block time,
+    however short the repair is beside a cell of the interval."""
+    life = W([500.0, shape])
+    spec = component(life, E([1.0 / mean]), 300.0, FIXED([5.0]))
+    cycle = alone(spec).replacement_cycle("c")
+    ends = cycle.phase[:4]
+    x, weights = np.polynomial.legendre.leggauss(60)
+    v = 0.5 * (x + 1.0)
+    failed = [0.0]
+    for t in ends[1:]:
+        # (Closer and closer to either end of the time to ``t``.)
+        since = 0.5 * t * v**8
+        each = [
+            np.exp(-u / mean) / mean * life.ff(t - u)
+            for u in (since, t - since)
+        ]
+        failed.append(float(2.0 * t * v**7 * weights @ sum(each)))
+    right = (1.0 - cycle.before) * np.diff(failed) / np.diff(ends)
+    # (But for those of the units that fail again so soon.)
+    again = life.ff(ends[1:])
+    off = np.abs(cycle.failure_rate[:3] / right - 1.0)
+    assert np.all(off < 1e-4 + again)
+
+
 def test_one_component_matches_the_simulation():
     spec = component(
         W([100, 2.5]),
@@ -437,3 +466,23 @@ def test_a_nested_rbd_on_the_same_calendar():
     )
     with pytest.raises(NotImplementedError, match="block replacement"):
         outer.mean_availability()
+
+
+def test_repairs_under_way_at_a_date_end_all_through_a_step():
+    # A unit with no memory, mended in about 100 h and replaced in no time
+    # every 14,508 h: a step of the grid is 7 h, in which its repairs do not
+    # end at the grid's points alone. It is down as one never replaced is.
+    fails, mends, every = 0.00048, 0.00979, 14_508.0
+    unit = {
+        "reliability": surv.Exponential.from_params([fails]),
+        "repairability": surv.Exponential.from_params([mends]),
+        "preventive": {
+            "policy": "block",
+            "interval": every,
+            "duration": "instant",
+        },
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    t = every + np.array([20.0, 50.0, 100.0, 200.0, 400.0, 1000.0])
+    never = fails / (fails + mends) * -np.expm1(-(fails + mends) * t)
+    np.testing.assert_allclose(rbd.point_unavailability(t), never, rtol=5e-7)

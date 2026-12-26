@@ -13,71 +13,48 @@ budget. An event at exactly ``W`` falls in the next window, as for
 ``_window_counts`` gives the counts themselves, for a part or a fleet
 (UC-98): ``counted`` works them out for both, and prices come after.
 
-**Cycles.** The policies renew the part, so its history is a run of
-cycles, each ending in a failure or a planned replacement. Under age
-replacement at ``T`` a new part's cycle ends in a failure before ``T``
-(sub-distribution ``G(x) = F(min(x, T))``, mass ``q = F(T)``) or in a
-planned replacement at exactly ``T`` (chance ``p = R(T)``). The part in
-now, ``a`` old, has a first cycle of its own: a failure before ``tau =
-T - a``, ``G_1(x) = 1 - S(min(x, tau))`` with ``S(u) = R(a + u) /
-R(a)``, or a planned replacement at ``tau`` (chance ``p_1 = S(tau)``; a
-part at or past ``T`` is replaced at once, ``tau = 0``). Run to failure is
-``T`` infinite: no planned replacement.
+**The counts.** Run to failure, and replaced at an age, the part's history
+is a run of cycles, each ending in a failure or a planned replacement:
+``_window_cycles`` works out the chance of each number of each. Under block
+replacement every ``T``, the planned replacements fall at fixed times, so
+``N_p`` is known, and the part runs to failure between them, from new after
+each: ``N_f`` is the sum of independent counts, one for each stretch between
+planned replacements (the first from the part's age), each from run to
+failure, and its distribution their convolution. The times need not be even
+(``ReplacementsAt``: a service's dates on the part's clock).
 
-**The counts.** A planned cycle has a fixed length, so the time taken by
-``i`` failure cycles and ``j`` planned ones is the failure cycles' total
-plus ``j T``, whatever their order: the ``C(i + j - 1, j)`` orders of the
-later cycles share one distribution. With ``A_i`` the distribution
-function of the first failure cycle plus ``i - 1`` new ones, and ``B_i``
-of ``i`` new failure cycles (both sub-distributions), the chance that a
-total ``U`` of cycles ends before ``y`` and the next cycle runs past it is
-``Q[K](y) = K(y) - K'(y) - p K(y - T)``, ``K'`` the next of the sequence,
-and::
-
-    P(0, 0)     = S(W)                                   (W <= tau)
-    P(0, j)     = p_1 p^(j-1) R(z)                       (0 < z <= T)
-    P(i, j)    += C(i - 1 + j, j) p^j Q[A_i](W - j T)     (i >= 1)
-    P(i, j)    += C(i + j - 1, i) p_1 p^(j-1) Q[B_i](z)   (i, j >= 1)
-
-with ``z = W - tau - (j - 1) T``. Under block replacement every ``T``, the
-planned replacements fall at fixed times, so ``N_p`` is known, and the
-part runs to failure between them, from new after each: ``N_f`` is the
-sum of independent counts, one for each stretch between planned
-replacements (the first from the part's age), each from run to failure,
-and its distribution their convolution.
-
-**Numerically.** ``A_i`` and ``B_i`` are worked out on a grid of step
-``h`` sized from the lives (``_STEPS_PER_SPREAD`` steps per interquartile
-range of the life new and of the part's life left, at least
-``_MIN_STEPS`` over the span and at most ``_MAX_STEPS``; never in
-absolute time): ``K_(i+1)(x) = integral of K_i(x - u) dG(u)``, with the
-exact increments of ``G`` over each cell and ``K_i`` averaged over the
-cell (the trapezoidal rule in the measure), whose error falls as ``h **
-2``; each step is one convolution by FFT. ``A_1`` and ``B_1`` are taken
-exactly, and the others between grid points linearly. The sequences stop
-when what is left is below ``_TAIL``. The same is worked out with a step
-of ``2 h``, and ``precision`` is the largest difference of a probability
-between the two (about three times the error at ``h``), plus the mass
-the counts leave out.
-
-**Many intervals.** With thousands of the policy's intervals in the span,
-a failure can come after any of thousands of planned replacements: a tail
-too small to follow counts once for every order, and the chance ``q`` of
-a failure in one interval may itself be tiny. So with more than
-``_INTERVALS`` of them the grid is the interval's own: a whole number of
-steps an interval (``_STEPS_PER_SPREAD`` at least), so that every planned
-replacement falls on it, over as long as the failure cycles' totals last
-(``i`` of them never more than ``i T``). ``A_i`` and ``B_i`` are kept
-divided by ``q ** i``, their whole chance, which would underflow, and
-followed until the chance of ``i`` failures, over every order, is below
-``_TAIL``; orders whose totals have all ended are a binomial's tail
-(``_New.more``, ``_Cycles.renewals``). The work then goes with the
-failures there can be, not with the planned replacements.
+**The grid.** Its first step is sized from the lives (``_STEPS_PER_SPREAD``
+steps per interquartile range of the life new and of the part's life left, at
+least ``_MIN_STEPS`` over the span; never in absolute time), and has some
+chances to follow that turn on a short time: of a year, a part replaced 364
+days old leaves a day and a quarter, in which all the failures come of those
+that have one planned replacement in it too. The first step goes a few times
+into the shortest such time (``_IN_SHORTEST``, ``Cycles.shortest``), and is
+then halved. With as many planned replacements as the window has room for,
+though, its failures all come in what those leave of it, which may be a
+moment: from now on, these chances are worked out on a grid over that time
+alone (``_most_planned``). The error of a chance falls as the square of the
+step: each chance is taken from two grids by Richardson's step, until two such
+differ by no more than ``CLOSE`` of it (``in_the_limit``). Where the
+finest grid there is (``_MAX_STEPS``) leaves some chance unsure, the call says
+so (``TOLD``).
+``precision`` is the largest difference of a chance between the last two,
+plus what the chances lack of 1 or have too much.
 
 **A calendar policy** (a ``CalendarPolicy``: at each opportunity, replace
 the part if it is at least that time's threshold age) prices its planned
 replacements by kind of opportunity and starts each cycle at a time of
-its own: ``_window_calendar`` works it out.
+its own: ``_window_calendar`` works it out, from the policy's own step on.
+One that replaces nothing by the last window's end runs the part to failure.
+
+**On condition** (``InspectionRounds``: inspections at given times find a
+warning that comes a given time before a failure, and the part is changed
+then): what a part meets depends on when it was put in, so no two cycles
+share a distribution: ``_inspection_counts`` works it out.
+
+**Serviced** (``ServicesAt``: services at given times take some of the
+unit's age away and replace nothing): so too, and a failure can then be one
+repaired in place, which renews nothing: ``_serviced_counts``.
 
 **Simulated** (``method="simulate"``): the part's cycles drawn, seeded,
 from its life (the part's life left from its age first), as a check, with
@@ -85,8 +62,10 @@ each probability's share of the simulations.
 """
 
 import math
+import warnings
+from collections import Counter
 from dataclasses import dataclass
-from functools import cached_property
+from functools import partial
 from typing import (
     Any,
     Callable,
@@ -99,27 +78,47 @@ from typing import (
 )
 
 import numpy as np
-from scipy.special import betainc, gammaln
 
+from repyability.maintenance._at_times import AtTimes, in_windows
+from repyability.maintenance._dead_on_arrival import (
+    dead_share,
+    or_one_more,
+    with_dead,
+    working,
+)
+from repyability.maintenance._decisions import _survival_at
+from repyability.maintenance._options import require_life
+from repyability.maintenance._window_cycles import Cut, Cycles, orders
+from repyability.rbd._model_utils import reached, require_told
+from repyability.rbd._sampling import lives_left, stream_sampler
 from repyability.rbd.results import _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
+from repyability.utils.vectors import ROUNDED
+from repyability.utils.wrappers import outside_level
 
-#: Grid steps per interquartile range of a life, at least over the span,
-#: and at most (see the module's docstring).
-_STEPS_PER_SPREAD = 200
-_MIN_STEPS = 2_000
-_MAX_STEPS = 2**16
-#: The sequences of counts stop when the chance of more is below this.
+#: Grid steps per interquartile range of a life, at least over the span and
+#: in the shortest time that a chance turns on; and the most, on the first grid
+#: and on the last.
+_STEPS_PER_SPREAD = 100
+_MIN_STEPS = 500
+_IN_SHORTEST = 4
+#: The first grid's steps at least over what the most planned replacements that
+#: there is room for leave of a window.
+_STEPS_LEFT = 2**10
+_FIRST_STEPS, _MAX_STEPS = 2**14, 2**18
+#: The grid is halved until the last step changes a chance by no more than
+#: this share of itself, or of ``SMALL``.
+CLOSE = 1e-4
+SMALL = 1e-11
+#: A chance the last step changes by more than this share of itself, or of
+#: ``LEAST``, on the finest grid there is, is unsure: the call warns.
+TOLD = 1e-3
+LEAST = 1e-12
+#: Chances that together are below this are left out.
 _TAIL = 1e-13
-#: The most failures in a window the numerical route follows.
-_MAX_COUNT = 5_000
-#: With more of the policy's intervals than this in the span, the grid is
-#: the interval's own (see the module's docstring).
+#: The most of the policy's intervals the grid is as long as.
 _INTERVALS = 30
-#: A planned replacement within this share of its interval of a window's
-#: edge is at the edge: the two times are sums and multiples of their own,
-#: each rounded.
-_ROUND = 1e-7
 #: The simulations by default.
 _SIMULATIONS = 10_000
 #: The percentiles reported by default.
@@ -129,6 +128,8 @@ RUN_TO_FAILURE = "run to failure"
 AGE = "age replacement"
 BLOCK = "block replacement"
 CALENDAR = "calendar"
+ON_CONDITION = "on condition"
+SERVICED = "serviced"
 
 
 @dataclass
@@ -154,11 +155,14 @@ class CostDistribution(_ResultMapping):
         The window's length.
     policy : str
         ``"run to failure"``, ``"age replacement"``, ``"block
-        replacement"`` or ``"calendar"`` (a
-        [`CalendarPolicy`][repyability.CalendarPolicy]).
+        replacement"``, ``"calendar"`` (a
+        [`CalendarPolicy`][repyability.CalendarPolicy]) or ``"on
+        condition"`` (changed when one of the
+        [`InspectionRounds`][repyability.InspectionRounds] finds its
+        warning).
     every : float or None
-        The policy's interval (None for run to failure and a calendar
-        policy).
+        The interval of age or block replacement (None otherwise, block
+        replacement at given times included).
     age : float
         The part's age now.
     since_renewal : float or None
@@ -166,9 +170,9 @@ class CostDistribution(_ResultMapping):
     unplanned_cost : float
         What a failure costs.
     planned_cost : float or None
-        What a planned replacement costs (None for run to failure, and for
-        a calendar policy, whose price depends on the opportunity:
-        ``kind_prices``).
+        What a planned replacement costs, on condition one on a warning
+        (None for run to failure, and for a calendar policy, whose price
+        depends on the opportunity: ``kind_prices``).
     method : str
         ``"numerical"`` (worked out on a grid, to ``precision``) or
         ``"simulated"``.
@@ -332,19 +336,45 @@ class _Plan(NamedTuple):
     """The policy and the part's state, checked."""
 
     policy: str
-    every: float  # inf for run to failure and a calendar policy
+    every: float  # inf but for age and block replacement
     age: float
     since: Optional[float]  # block replacement only
     calendar: Any = None  # a calendar policy's CalendarPolicy
+    # What is done at given times: the inspections on condition, a serviced
+    # unit's services, or block replacement's replacements where they are
+    # not every ``every``.
+    at: Optional[AtTimes] = None
+    # What a planned replacement costs, where the policy has them at one
+    # price (a calendar policy's depends on the opportunity) and it is asked.
+    price: Optional[float] = None
+    # At which of the windows' edges the part's clock has stood since before
+    # the window's end: what falls at one is in the window that ends there,
+    # where at any other (None: at every edge) it is in the one that starts.
+    stood: Optional[np.ndarray] = None
 
 
 def _plan(
-    part, every, resets, age, since_renewal, calendar=None, priced=True
+    part,
+    every,
+    resets,
+    age,
+    since_renewal,
+    calendar=None,
+    priced=True,
+    at: Optional[AtTimes] = None,
 ) -> _Plan:
     """The policy from ``every`` and ``resets`` (as ``renewal_forecast``
-    takes them) or ``calendar``, and the part's state, checked; ``priced``
-    where the planned replacements are to be priced."""
+    takes them), ``calendar`` or ``at``, and the part's state, checked;
+    ``priced`` where the planned replacements are to be priced."""
     age = _number(age, "age")
+    if at is not None:
+        others = (every, resets, since_renewal, calendar)
+        if any(given is not None for given in others):
+            raise ValueError(at._ALONE)
+        if at._POLICY == SERVICED:
+            require_told(part.reliability, 0.0, age, "The unit")
+        price = at._price(part) if priced else None
+        return _Plan(at._POLICY, math.inf, age, None, at=at, price=price)
     if calendar is not None:
         from repyability.maintenance._window_calendar import check_policy
 
@@ -376,6 +406,7 @@ def _plan(
             "A policy with planned replacements needs the part's "
             "planned_cost: give NonRepairable(..., planned_cost=...)."
         )
+    price = float(part.cp) if priced else None
     if resets:
         if since_renewal is not None:
             raise ValueError(
@@ -383,7 +414,7 @@ def _plan(
                 "replacement, which is the part's age: give no "
                 "since_renewal."
             )
-        return _Plan(AGE, every, age, None)
+        return _Plan(AGE, every, age, None, price=price)
     since = age if since_renewal is None else since_renewal
     since = _number(since, "since_renewal")
     if since >= every:
@@ -392,35 +423,24 @@ def _plan(
             "planned replacement is due now or past. Give a time into the "
             "interval less than every."
         )
-    return _Plan(BLOCK, every, age, since)
+    return _Plan(BLOCK, every, age, since, price=price)
 
 
 def _check_part(part, priced: bool = True) -> None:
-    """The part's life must have a survival function in closed form and
-    no failures at age 0, and it must be replaced in no time; ``priced``
-    where its failures are to be priced."""
+    """The part's life must have a survival function, in closed form or, a
+    standby arrangement's, worked out, and it must be replaced in no time;
+    ``priced`` where its failures are to be priced."""
     if priced and not hasattr(part, "cu"):
-        raise ValueError(
+        raise Refused(
             "The cost over a window needs the part's unplanned_cost: give "
             "NonRepairable(..., unplanned_cost=...)."
         )
-    if part.model_parameterization not in ("parametric", "degradation"):
-        raise NotImplementedError(
-            "The counts over a window need a life with a survival function "
-            "in closed form (a surpyval parametric distribution, mixture or "
-            "degradation process); this part's is "
-            f"{part.model_parameterization}."
-        )
-    if float(np.ravel(part.reliability_function(0.0))[0]) < 1.0:
-        raise ValueError(
-            "The part's life fails at age 0 with a chance above 0 (a "
-            "zero-inflated life): a new part could fail at once, again and "
-            "again, so the counts have no distribution. Give a life with "
-            "no failures at age 0."
-        )
+    arrangement = part.model_parameterization == "standby"
+    if not arrangement or part.reliability.is_simulated:
+        require_life(part, "The counts over a window need")
     replace = float(np.ravel(part.time_to_replace.mean())[0])
     if replace != 0.0:
-        raise ValueError(
+        raise Refused(
             "The counts over a window take a replacement as done in no "
             f"time, and this part takes {replace:g} on average: give a part "
             "replaced in no time (time_to_replace None or 'instant')."
@@ -431,14 +451,15 @@ def _check_part(part, priced: bool = True) -> None:
 
 
 class _Life:
-    """The part's survival function, new and from its age now."""
+    """The part's survival function, new and from its age now, of one that
+    works as it is put in (``_dead_on_arrival``)."""
 
     def __init__(self, part, age: float):
         self.part = part
-        self.sf = part.reliability_function
+        self.sf = partial(_survival_at, working(part.reliability))
         self.age = age
         self.base = float(np.ravel(self.sf(age))[0])
-        if not self.base > 0.0:
+        if not reached(self.base):
             raise ValueError(
                 f"The life gives no chance of a part working at age {age:g}."
             )
@@ -487,473 +508,180 @@ def _spread(survival, start: float) -> Optional[float]:
     return upper - lower
 
 
-class _Mesh(NamedTuple):
-    """The grid the failure cycles' totals are worked out on: its step
-    and, where the span holds ``many`` of the policy's intervals, the span
-    and how far the totals are followed."""
-
-    h: float
-    span: float = math.inf
-    reach: float = math.inf
-
-    @property
-    def many(self) -> bool:
-        return math.isfinite(self.reach)
-
-
-def _mesh(life: _Life, part, T: float, span: float, cache: dict) -> _Mesh:
-    """The grid for windows over ``span`` under age replacement at ``T``
-    (``inf``: run to failure): ``_STEPS_PER_SPREAD`` steps per
-    interquartile range of the life new and of the part's life left, from
-    ``_MIN_STEPS`` to ``_MAX_STEPS`` steps over the span. With more than
-    ``_INTERVALS`` intervals in the span, as many steps an interval at
-    least, and only to where the totals of the most failures there can be
-    have all ended. (``cache`` keeps the new life's range.)"""
+def _step(life: _Life, part, length: float, cache: dict) -> float:
+    """The step to start from, for a grid of ``length``: so many to the
+    interquartile range of the life new and of the part's life left, and at
+    least so many over the whole. (``cache`` keeps the new life's range.)"""
     from repyability.rbd._model_utils import failure_time_scale
 
     scale = failure_time_scale(part.reliability)
     if not (math.isfinite(scale) and scale > 0.0):
-        scale = span
+        scale = length
     if "spread" not in cache:
         cache["spread"] = _spread(life.R, scale)
-    spreads = [cache["spread"], _spread(life.S, scale), span]
-    step = min(s for s in spreads if s is not None) / _STEPS_PER_SPREAD
-    if span <= _INTERVALS * T:
-        return _Mesh(min(max(step, span / _MAX_STEPS), span / _MIN_STEPS))
-    # The chance of ``i`` failures or more is at most that of ``i`` before
-    # one more planned replacement than the span has room for.
-    i = np.arange(1, _MAX_COUNT + 1)
-    rare = betainc(i, span // T + 1, 1.0 - float(life.R(T))) < _TAIL
-    reach = min(span, (float(i[rare][0]) + 3) * T) if rare.any() else span
-    steps = min(T / min(step, T / _STEPS_PER_SPREAD), _MAX_STEPS * T / reach)
-    # (An even number an interval: it ends on the coarser grid too.)
-    return _Mesh(T / (2 * math.ceil(steps / 2)), span, reach)
+    spreads = [cache["spread"], _spread(life.S, scale)]
+    step = min(s for s in [*spreads, length] if s is not None)
+    step = min(step / _STEPS_PER_SPREAD, length / _MIN_STEPS)
+    return max(step, length / _FIRST_STEPS)
 
 
-class _Grid:
-    """A grid ``0, h, ..., n h`` covering a span, and the convolutions of
-    distribution functions on it."""
-
-    def __init__(self, h: float, span: float):
-        self.h = h
-        self.n = int(math.ceil(span / h - 1e-9))
-        self.x = h * np.arange(self.n + 1)
-        self.size = 1 << int(math.ceil(math.log2(2 * (self.n + 1))))
-
-    def kernel(self, G: np.ndarray) -> np.ndarray:
-        """The transform of the cell weights for ``K -> integral of
-        K(x - u) dG(u)``: each cell's exact increment of ``G``, ``K``
-        averaged over the cell (``c_k = (dG_k + dG_(k-1)) / 2``)."""
-        dG = np.diff(G)
-        c = np.zeros(self.n + 1)
-        c[:-1] += 0.5 * dG
-        c[1:] += 0.5 * dG
-        return np.fft.rfft(c, self.size)
-
-    def convolve(self, K: np.ndarray, kernel: np.ndarray) -> np.ndarray:
-        """``integral of K(x - u) dG(u)`` at the grid points, for a ``K``
-        that is 0 at 0."""
-        out = np.fft.irfft(np.fft.rfft(K, self.size) * kernel, self.size)
-        return np.clip(out[: self.n + 1], 0.0, None)
-
-    def at(self, K: np.ndarray, y) -> np.ndarray:
-        """``K`` at the times ``y``, linearly between grid points, 0 before
-        0."""
-        return np.interp(y, self.x, K, left=0.0, right=K[-1])
+# -- when a plan's replacements fall due --------------------------------------
 
 
-def _powers(
-    grid: _Grid,
-    first: np.ndarray,
-    kernel: np.ndarray,
-    count: Optional[int] = None,
-) -> list:
-    """``first``, then each convolved once more: ``count`` of them or, by
-    default, until the last is below ``_TAIL``."""
-    out = [first]
-    while len(out) < count if count else out[-1][-1] >= _TAIL:
-        if len(out) > _MAX_COUNT:
-            raise _too_many()
-        out.append(grid.convolve(out[-1], kernel))
-    return out
+class Due(NamedTuple):
+    """A plan's replacements of parts that do not fail, which are known
+    beforehand (block replacement's, whatever fails), in the windows between
+    ``edges``: the ``times`` they fall due at, the time from each to the next
+    (``gaps``), and how many come ``before`` each edge. One at an edge where
+    the clock has ``stood`` is done, and before it; at any other it is after.
+    An edge that only rounding tells from one of the times is at it, so that
+    a part put in then has run nothing by it."""
+
+    edges: np.ndarray
+    stood: np.ndarray
+    before: np.ndarray
+    times: np.ndarray
+    gaps: np.ndarray
+
+    @classmethod
+    def of(cls, plan: _Plan, edges) -> "Due":
+        edges = np.asarray(edges, dtype=float)
+        stood = np.zeros(edges.size, dtype=bool)
+        if plan.stood is not None:
+            stood = np.asarray(plan.stood, dtype=bool)
+        T = plan.every
+        if plan.at is not None:
+            before = plan.at._before(edges)
+            times = np.array(plan.at.times[: before[-1]], dtype=float)
+            gaps = np.diff(times, append=edges[-1])
+            return cls(edges, stood, before, times, gaps)
+        if math.isinf(T):
+            before = np.zeros(edges.size, dtype=int)
+            return cls(edges, stood, before, np.empty(0), np.empty(0))
+        # (Age replacement: a part past the age is due now.)
+        since = min(plan.age, T) if plan.since is None else plan.since
+        first = T - since
+        k = np.rint((edges - first) / T)
+        own = first + T * k
+        at = (k >= 0.0) & (np.abs(edges - own) <= ROUNDED * (edges + T))
+        before = np.where(at, k + stood, np.ceil((edges - first) / T))
+        before = np.maximum(before, 0.0).astype(int)
+        times = first + T * np.arange(before[-1])
+        gaps = np.full(times.size, T)
+        return cls(np.where(at, own, edges), stood, before, times, gaps)
+
+    @property
+    def runs(self) -> np.ndarray:
+        """How long the part in now runs to the first of the times (or to the
+        last edge, with none), and each one put in at them to the next."""
+        first = self.times[:1] if self.times.size else self.edges[-1:]
+        return np.append(first, self.gaps)
+
+    def cut(self, age: float, i: int, j: int, beside: float = 0.0) -> Cut:
+        """The window from the ``i``-th of the edges to the ``j``-th, of a
+        part ``age`` old now: each edge but the first, which is now, taken so
+        far ``beside`` it, past what is done at it or short of what is not."""
+        aside = np.where(self.stood, beside, -beside)
+        aside[0] = 0.0
+        start, end = (float(self.edges[e] + aside[e]) for e in (i, j))
+        these = slice(int(self.before[i]), int(self.before[j]))
+        inside = self.times[these]
+        lengths = np.minimum(self.gaps[these], end - inside)
+        put_in = 0.0
+        if self.before[i]:
+            age, put_in = 0.0, float(self.times[self.before[i] - 1])
+        out = float(inside[0]) if len(inside) else end
+        return Cut(age, start - put_in, out - put_in, lengths)
 
 
-def _too_many() -> NotImplementedError:
-    return NotImplementedError(
-        f"More than {_MAX_COUNT} failures in the window are likely: the "
-        "numerical route stops there. Use method='simulate'."
-    )
-
-
-def _weight(m, k, p: float, extra: float = 1.0, log_more: float = 0.0):
-    """``C(m, k) p^(m - k) extra exp(log_more)``, for arrays ``m``, ``k``
-    (from logs)."""
-    m = np.asarray(m, dtype=float)
-    k = np.asarray(k, dtype=float)
-    j = m - k
-    if p == 0.0:
-        return np.where(j == 0, extra, 0.0)
-    log = gammaln(m + 1) - gammaln(k + 1) - gammaln(j + 1) + j * math.log(p)
-    return extra * np.exp(log + log_more)
-
-
-def _planned_before(edge: float, first: float, T: float) -> int:
-    """How many of the planned replacements at ``first``, ``first + T``,
-    ... come before ``edge``: one at the edge falls after it."""
-    if math.isinf(T):
-        return 0
-    return max(int(math.ceil((edge - first) / T - _ROUND)), 0)
-
-
-# -- run to failure and age replacement ---------------------------------------
-
-
-class _New:
-    """New parts' failure cycles under age replacement at ``T`` (``inf``:
-    run to failure), whatever the age of the part in now: the chance ``p``
-    that a cycle ends in a planned replacement instead, and ``B[i - 1]``,
-    the distribution function of ``i`` of them on ``grid``, over ``[0,
-    horizon]``, divided by ``unit ** i`` (their whole chance, ``q ** i``,
-    with many intervals in the span; 1 otherwise)."""
-
-    def __init__(self, life: _Life, T: float, mesh: _Mesh, horizon: float):
-        self.R, self.T, self.mesh, self.horizon = life.R, T, mesh, horizon
-        self.p = 0.0 if math.isinf(T) else float(life.R(T))
-        self.q = 1.0 - self.p
-        self.unit = self.q if mesh.many and self.q > 0.0 else 1.0
-        self.grid = _Grid(mesh.h, horizon)
-        first = self.G(self.grid.x) / self.unit
-        self.kernel = self.grid.kernel(first)
-        if not mesh.many:
-            self.B = _powers(self.grid, first, self.kernel)
-            return
-        self.B = [first]
-        while self.more(len(self.B), mesh.span) >= _TAIL:
-            if len(self.B) > _MAX_COUNT:
-                raise _too_many()
-            self.B.append(self.grid.convolve(self.B[-1], self.kernel))
-
-    def G(self, x) -> np.ndarray:
-        """A new part's failure cycle: ``F(min(x, T))``."""
-        return 1.0 - self.R(np.minimum(x, self.T))
-
-    def total(self, sequence: list, exact, i: int, y) -> np.ndarray:
-        """The ``i``-th of ``sequence`` at the times ``y``: the first
-        exactly, the others from the grid (0 past the sequence's end)."""
-        y = np.asarray(y, dtype=float)
-        if i == 1:
-            first = exact(np.maximum(y, 0.0)) / self.unit
-            return np.where(y > 0.0, first, 0.0)
-        if i > len(sequence):
-            return np.zeros(y.shape)
-        return self.grid.at(sequence[i - 1], y)
-
-    def of(self, i: int, y) -> np.ndarray:
-        """``B_i(y) / unit ** i``."""
-        return self.total(self.B, self.G, i, y)
-
-    def weight(self, m, k, i, extra: float = 1.0) -> np.ndarray:
-        """``_weight`` of the orders, times ``unit ** i``."""
-        return _weight(m, k, self.p, extra, i * math.log(self.unit))
-
-    def more(self, i: int, end: float) -> float:
-        """The chance of ``i`` failures or more by ``end``, from new: the
-        ``i``-th comes after ``j`` planned replacements, whatever their
-        order. While ``end - j T`` is past ``i T`` it is sure to be in
-        time, and those ``j`` are a binomial's tail."""
-        planned = int(end // self.T)
-        sure = max(planned - i, 0)
-        j = np.arange(sure, planned + 1)
-        in_time = self.of(i, end - j * self.T)
-        chance = float(self.weight(i - 1 + j, i - 1, i) @ in_time)
-        return chance + (float(betainc(i, sure, self.q)) if sure else 0.0)
-
-    def most(self, end: float) -> int:
-        """The failures by ``end``, from new, with a chance below
-        ``_TAIL``."""
-        i = 1
-        while self.more(i, end) >= _TAIL:
-            i += 1
-        return i
-
-
-def _new_parts(
-    life: _Life, T: float, mesh: _Mesh, horizon: float, cache: dict
-) -> _New:
-    """New parts' cycles over ``[0, horizon]``, the last worked out on
-    each grid kept in ``cache``: parts of different ages share them, a
-    window at a time."""
-    new = cache.get(("new", mesh.h))
-    if new is None or new.horizon != horizon:
-        new = cache[("new", mesh.h)] = _New(life, T, mesh, horizon)
-    return new
-
-
-class _Cycles:
-    """The part's cycles under age replacement at ``T`` (``inf``: run to
-    failure) from its age, over ``new``'s: the time ``tau`` to its own
-    planned replacement and the chance ``p1`` of reaching it, and ``A[i -
-    1]``, the distribution function of its own failure cycle and ``i - 1``
-    new ones, kept as ``new.B`` is."""
-
-    def __init__(self, life: _Life, new: _New):
-        self.life, self.new = life, new
-        self.T, self.h, self.p = new.T, new.mesh.h, new.p
-        self.tau = max(new.T - life.age, 0.0)
-        if self.tau == 0.0:
-            self.p1 = 1.0  # at or past the age: replaced at once
-        elif math.isinf(self.tau):
-            self.p1 = 0.0
-        else:
-            self.p1 = float(life.S(self.tau))
-
-    @cached_property
-    def A(self) -> list:
-        """(Needed only for a window that starts later.)"""
-        new = self.new
-        first = self.G1(new.grid.x) / new.unit
-        count = len(new.B) + 1 if new.mesh.many else None
-        return _powers(new.grid, first, new.kernel, count)
-
-    def G1(self, x) -> np.ndarray:
-        """The failure cycle of the part in now: ``1 - S(min(x, tau))``."""
-        if self.tau == 0.0:
-            return np.zeros(np.shape(x))
-        return 1.0 - self.life.S(np.minimum(x, self.tau))
-
-    def renewals(self, s) -> np.ndarray:
-        """``M_c(s)``: the expected number of renewals in ``[0, s]`` after
-        at least one failure (the others are the planned replacements'
-        chain from now, at ``tau + k T``)."""
-        s = np.asarray(s, dtype=float)
-        new, T = self.new, self.T
-        A, B = self.A, new.B
-        planned = 0 if math.isinf(T) else int(s.max() // T) + 2
-        # With this many planned or fewer, every total has ended by ``s``:
-        # those are binomials' tails.
-        sure = int(max(s.min() - new.mesh.reach, 0.0) // T)
-        j = np.arange(sure, planned + 1)
-        later = j > 0
-        n = j[later]
-        from_now = s - (j * T if planned else np.zeros(1))[:, None]
-        from_chain = s - (self.tau + (n - 1) * T)[:, None]
-        counts = np.arange(1, max(len(A), len(B)) + 1)[:, None]
-        own = new.weight(counts - 1 + j, counts - 1, counts)
-        chain = new.weight(counts + n - 1, counts, counts, self.p1)
-        out = np.zeros(s.shape)
-        for i in range(1, len(counts) + 1):
-            if sure:
-                out += betainc(i, sure, new.q) * A[i - 1][-1]
-            if sure > 1 and i <= len(B):
-                tail = betainc(i + 1, sure - 1, new.q) * B[i - 1][-1]
-                out += self.p1 / new.unit * tail
-            rows = np.zeros((len(j), 2, len(s)))
-            total = new.total(A, self.G1, i, from_now)
-            rows[:, 0] = own[i - 1][:, None] * total
-            if self.p1 > 0.0:
-                total = new.total(B, new.G, i, from_chain)
-                rows[later, 1] = chain[i - 1][:, None] * total
-            for row in rows.reshape(-1, len(s)):
-                out += row
-        return out
-
-
-class _First:
-    """The first event at or after ``start``: its time from ``start`` as a
-    failure (``exact_failed(x)`` and, from a renewal after a failure,
-    ``later_failed(grid)``: sub-distribution functions) or a planned
-    replacement (``atoms``, each time and chance, and ``planned(x)``, the
-    rest, continuous)."""
-
-    def __init__(self, cycles: _Cycles, start: float):
-        c, e = cycles, start
-        life, T = c.life, c.T
-        self.cycles, self.start = c, e
-        self.pieces = []  # (chance, age at start, cap): exact failures
-        self.atoms = []  # (time from start, chance)
-        self.before = _planned_before(e, c.tau, T)  # of the chain from now
-        if self.before == 0:  # the part in now, never renewed
-            end = life.age + c.tau
-            self.pieces.append((1.0 / life.base, min(life.age + e, end), end))
-            if not math.isinf(c.tau):
-                self.atoms.append((max(c.tau - e, 0.0), c.p1))
-        else:  # the last of the planned chain from now
-            k = self.before - 1
-            u = min(e - (c.tau + k * T), T)
-            chance = c.p1 * c.p**k
-            self.pieces.append((chance, u, T))
-            self.atoms.append((T - u, chance * c.p))
-        # Renewals after a failure, by the age ``u`` they leave at start:
-        # cells of the grid, each at its middle.
-        reach = min(T, e)
-        self.cells = None
-        if reach > 0.0:
-            n = int(math.ceil(reach / c.h - 1e-9))
-            u = np.minimum(c.h * np.arange(n + 1), reach)
-            M = c.renewals(np.append(e - u, max(e - T, 0.0)))
-            M, self.low = M[:-1], float(M[-1])
-            self.mass = np.maximum(M[:-1] - M[1:], 0.0)
-            self.middle = c.h * (np.arange(n) + 0.5)
-            self.cells = n
-
-    def exact_failed(self, x) -> np.ndarray:
-        x = np.asarray(x, dtype=float)
-        R = self.cycles.life.R
-        out = np.zeros(x.shape)
-        for chance, u, cap in self.pieces:
-            out += chance * (R(u) - R(np.minimum(u + x, cap)))
-        return out
-
-    def later_failed(self, grid: _Grid) -> np.ndarray:
-        """The failures from the renewals after a failure, at the grid's
-        points, by FFT (each cell's mass at its middle age)."""
-        if not self.cells:
-            return np.zeros(grid.n + 1)
-        c = self.cycles
-        R = c.life.R
-        n = self.cells
-        ages = c.h * (np.arange(n + grid.n + 1) + 0.5)
-        curve = R(np.minimum(ages, c.T))
-        size = 1 << int(math.ceil(math.log2(len(ages) + n)))
-        spectrum = np.fft.rfft(self.mass[::-1], size) * np.fft.rfft(
-            curve, size
-        )
-        later = np.fft.irfft(spectrum, size)[n - 1 : n - 1 + grid.n + 1]
-        return float(self.mass @ R(np.minimum(self.middle, c.T))) - later
-
-    def planned(self, *times) -> List[np.ndarray]:
-        """The renewals' planned replacements by each of ``times`` (arrays,
-        worked out together): those with an age at start of ``T - x`` or
-        more, each surviving to ``T``."""
-        c = self.cycles
-        x = np.concatenate(times)
-        out = np.zeros(x.shape)
-        if self.cells is not None and not math.isinf(c.T):
-            # (One value stands for every ``x`` past ``T``.)
-            s, back = np.unique(
-                self.start - c.T + np.clip(x, 0.0, c.T), return_inverse=True
-            )
-            M = np.where(s > 0.0, c.renewals(np.maximum(s, 0.0)), 0.0)[back]
-            later = c.p * np.maximum(M - self.low, 0.0)
-            out = np.where(x > 0.0, later, 0.0)
-        return np.split(out, np.cumsum([len(t) for t in times])[:-1])
-
-
-def _cycles_window(cycles: _Cycles, start: float, window: float) -> np.ndarray:
-    """``P[i, j]``: the chance of ``i`` failures and ``j`` planned
-    replacements in ``[start, start + window)`` under age replacement (or
-    run to failure) from the part's age now."""
-    new, first = cycles.new, _First(cycles, start)
-    w, p, T, unit, mesh = window, new.p, new.T, new.unit, new.mesh
-    grid = _Grid(mesh.h, min(w, mesh.reach))
-    kernel = grid.kernel(new.G(grid.x) / unit)
-    # The planned replacements ``j`` there can be: with fewer, every total
-    # and the cycle after it would have ended before the window does.
-    planned = 0 if math.isinf(T) else int(math.ceil(w / T)) + 1
-    j = np.arange(int(max(w - mesh.reach, 0.0) // T), planned + 1)
-    later = j[j > 0]
-    left = w - (later - 1) * T if planned else np.zeros(0)
-    # The first event, a failure or a planned replacement, on the grid and
-    # at the times the counts ask for; ``i`` failure cycles after either.
-    exact = first.exact_failed(grid.x)
-    failed = np.maximum(exact + first.later_failed(grid), 0.0)
-    later_failed = failed - exact
-    D_first, D_end, D_left, D_less = first.planned(
-        grid.x, np.array([w]), left, left - T
-    )
-    count = new.most(w) if mesh.many else None
-    A = _powers(grid, failed / unit, kernel, count)
-    D = _powers(grid, D_first, kernel, count and count + 1)
-    count = count or max(len(A), len(D), len(new.B))
-    for sequence in (A, D):  # one more, which ``Q`` takes off the last
-        sequence.append(grid.convolve(sequence[-1], kernel))
-
-    def failed_by(y):
-        exact = first.exact_failed(np.maximum(y, 0.0))
-        return np.where(y > 0.0, exact + grid.at(later_failed, y), 0.0)
-
-    def A_at(i, y):
-        return failed_by(y) / unit if i == 1 else grid.at(A[i - 1], y)
-
-    def Q(ended, next_too, by_less, y):
-        # P(the cycles end before y and the next runs past it).
-        out = ended - unit * next_too
-        if p > 0.0:
-            out = out - p * by_less
-        return np.where(y > 0.0, np.maximum(out, 0.0), 0.0)
-
-    # Those of the planned chain from now in the window, if none fails.
-    chain = _planned_before(start + w, cycles.tau, T) - first.before
-    counts = np.arange(count + 1)[:, None]
-    orders = new.weight(counts + later - 1, counts, counts)
-    P = np.zeros((count + 1, planned + 1))
-    after = P[:, planned + 1 - len(later) :]  # the columns ``later``
-    events = float(failed_by(np.array([w]))[0])
-    events += float(D_end[0])
-    events += sum(chance for _, chance in first.atoms if chain)
-    if j[0] == 0:  # (past that, something is sure to happen)
-        P[0, 0] = max(1.0 - events, 0.0)
-    for x0, chance in first.atoms:
-        if chance == 0.0:
-            continue
-        z = w - x0 - (later - 1) * T
-        alive = np.where(later == chain, new.R(np.clip(z, 0.0, T)), 0.0)
-        after[0] += chance * np.power(p, later - 1) * alive
-        for i in range(1, min(count, len(new.B)) + 1):
-            ended = Q(new.of(i, z), new.of(i + 1, z), new.of(i, z - T), z)
-            after[i] += chance * orders[i] * ended
-    for i in range(len(D) - 1) if planned else ():
-        next_too = grid.at(D[i + 1], left)
-        after[i] += orders[i] * Q(D_left, next_too, D_less, left)
-        D_left, D_less = next_too, grid.at(D[i + 1], left - T)
-    y = w - j * T if planned else np.array([w])
-    for i in range(1, len(A)):
-        ended = Q(A_at(i, y), A_at(i + 1, y), A_at(i, y - T), y)
-        P[i, j[0] :] += new.weight(i - 1 + j, i - 1, i) * ended
-    return P
+def planned_times(plan: _Plan, span: float, stood: bool = False) -> np.ndarray:
+    """When, before ``span`` from now (or at it, if the clock has ``stood``
+    there), the policy can replace many parts at once, the one in now if it
+    does not fail among them: the times the expected cost jumps at, in
+    order."""
+    if plan.policy == CALENDAR:
+        within = np.nextafter(span, math.inf) if stood else span
+        found = [at for at, *_ in plan.calendar.schedule(until=within)]
+        # (That leaves out what is replaced on any other day.)
+        put_in = -plan.age
+        while put_in < within:
+            put_in, *_ = plan.calendar._next_planned(put_in, max(put_in, 0.0))
+            found.append(put_in)
+        return np.unique([at for at in found if at < within])
+    plan = plan._replace(stood=np.array([False, stood]))
+    return Due.of(plan, [0.0, span]).times
 
 
 # -- block replacement --------------------------------------------------------
 
 
-def _block_window(life: _Life, plan: _Plan, start, window, h, cache: dict):
-    """``P[i, j]`` in ``[start, start + window)`` under block replacement:
-    the planned replacements fall at fixed times, so ``j`` is known, and
-    the failures are the sum of each stretch's, run to failure (the first
-    from the part in service at ``start``, the others from new)."""
-    T = plan.every
-    tau = T - float(plan.since or 0.0)
-    end = start + window
-    blocks = tau + T * np.arange(_planned_before(end, tau, T))
-    before, inside = np.split(blocks, [_planned_before(start, tau, T)])
-    origin = float(before[-1]) if len(before) else 0.0
-    stretch = (float(inside[0]) if len(inside) else end) - start
-    new = life.new()
-    in_now = life if origin == 0.0 else new
-    pmf = _failures(in_now, start - origin, stretch, h, cache)
-    lengths = np.minimum(T, end - inside)
-    full = int(np.sum(lengths >= T))
-    if full:
-        pmf = np.convolve(pmf, _power(_failures(new, 0.0, T, h, cache), full))
-    for length in lengths[lengths < T]:
-        pmf = np.convolve(pmf, _failures(new, 0.0, float(length), h, cache))
-    P = np.zeros((len(pmf), len(inside) + 1))
-    P[:, len(inside)] = pmf
+def _stretches(cut: Cut, beside: float = 0.0) -> List[Cut]:
+    """A window under block replacement as what each part has of it, run to
+    failure: all but the last to so far ``beside`` its replacement, as at one
+    instant a failure comes first."""
+    first = cut._replace(lengths=np.empty(0))
+    ends = np.append(first.end, cut.lengths)
+    ends[:-1] += beside
+    first = first._replace(end=float(ends[0]))
+    return [first, *(Cut(0.0, 0.0, end) for end in ends[1:].tolist())]
+
+
+def _block_window(cycles: Cycles, stretches: List[Cut], h: float):
+    """``P[i, j]`` in a window under block replacement, on the grid of step
+    ``h``: the planned replacements fall at fixed times, so their number is
+    known, and the failures are the sum of each stretch's."""
+    first, *others = stretches
+    pmf = _failures(cycles, first, h)
+    # The stretches of one length are alike: worked out once.
+    for length, alike in Counter(each.end for each in others).items():
+        each = _failures(cycles, Cut(0.0, 0.0, length), h)
+        pmf = np.convolve(pmf, _power(each, alike))
+    P = np.zeros((len(pmf), len(others) + 1))
+    P[:, len(others)] = pmf
     return P
 
 
-def _failures(life: _Life, start, length, h, cache: dict) -> np.ndarray:
-    """The chance of each number of failures in ``[start, start +
-    length)`` of a part run to failure from ``life``'s age, kept in
-    ``cache`` (the windows have the same stretches, and once replaced
-    every part is new)."""
-    if length <= 0.0:
+def _most_planned(run: Cycles, new: Cycles, cut: Cut, h: float) -> np.ndarray:
+    """In a window from now, under age replacement: the chance of each number
+    of failures with as many planned replacements as there is room for. The
+    parts that fail then have together what those replacements leave of the
+    window, less the age of the part in now if it is one of them, as if they
+    were ``run`` to failure: whichever of the replacements they come between,
+    on a grid of step ``h`` over that time alone."""
+    left, planned = float(cut.lengths[-1]), len(cut.lengths)
+    life = new.new(new.every)  # (On one cell: its chances are the life's.)
+    # The part in now is replaced: ``planned - 1`` more to place.
+    lasts = float(life.lasts(max(cut.age, new.every)))
+    lasts /= float(life.aged.lasts(cut.age))
+
+    def ways(i):
+        return lasts * orders(i + planned - 1, i, life.p, 0.0)
+
+    fails = run.counts(Cut(0.0, 0.0, left), h, ways=ways)[:, 0]
+    out = ways(np.arange(len(fails))) * fails
+    if left > cut.age:
+        # It fails: they are all after it.
+        def after(i):
+            i = np.maximum(i, 1)
+            return orders(i - 1 + planned, i - 1, life.p, 0.0)
+
+        own = Cut(cut.age, 0.0, left - cut.age)
+        fails = run.counts(own, h, ways=after)[:, 0]
+        fails[0] = 0.0
+        first = after(np.arange(len(fails))) * fails
+        out, first = _padded(out[:, None], first[:, None])
+        out = (out + first)[:, 0]
+    return out
+
+
+def _failures(cycles: Cycles, stretch: Cut, h: float) -> np.ndarray:
+    """The chance of each number of failures in a ``stretch`` of a part run
+    to failure."""
+    age, start, end, _ = stretch
+    if end <= start:
         return np.ones(1)
-    key = ("failures", life.age, start, length, h)
-    if key not in cache:
-        new = _new_parts(life, math.inf, _Mesh(h), start + length, cache)
-        cache[key] = _cycles_window(_Cycles(life, new), start, length)[:, 0]
-    return cache[key]
+    so_far = Cut(age, 0.0, start) if start > 0.0 else None
+    return cycles.counts(stretch, h, so_far)[:, 0]
 
 
 def _power(pmf: np.ndarray, k: int) -> np.ndarray:
@@ -984,8 +712,6 @@ def _trim(pmf: np.ndarray) -> np.ndarray:
 
 
 def _sampler(part):
-    from repyability.rbd._sampling import stream_sampler
-
     quantile = stream_sampler(part.reliability)
     if quantile is None:
         raise NotImplementedError(
@@ -995,13 +721,39 @@ def _sampler(part):
     return quantile
 
 
-def _on_edges(when: np.ndarray, edges: np.ndarray, near: float) -> np.ndarray:
-    """Planned replacements' times, one less than ``near`` before a
-    window's edge put at it (they differ by rounding, and it falls in the
-    window after)."""
-    after = np.searchsorted(edges, when, "right")
-    edge = edges[np.minimum(after, len(edges) - 1)]
-    return np.where((edge > when) & (edge - when <= near), edge, when)
+class _Within:
+    """Which of the windows between ``edges`` what happens at a time is in,
+    under a plan. (A time and an edge that only rounding tells apart, of the
+    plan's interval too, are one.)"""
+
+    def __init__(self, plan: _Plan, edges: np.ndarray):
+        every = plan.every if math.isfinite(plan.every) else 0.0
+        self.near = ROUNDED * (float(edges[-1]) + every)
+        self.starts = self.ends = edges - self.near
+        if plan.stood is not None:
+            after = np.nextafter(edges + self.near, math.inf)
+            self.ends = np.where(plan.stood, after, self.starts)
+
+    def __call__(self, when, since=None) -> np.ndarray:
+        """That of each of ``when``, or of the failure then of a part put in
+        at ``since``: however soon it fails, it has to run first, which one
+        put in as the clock stands does in the next window."""
+        rows = np.searchsorted(self.ends, when, "right") - 1
+        if since is None:
+            return rows
+        runs = np.searchsorted(self.starts, since, "right") - 1
+        return np.maximum(rows, runs)
+
+
+def _fails_first(lasts, gap, near, after=0.0) -> np.ndarray:
+    """Whether parts that would each last for ``lasts`` fail before a planned
+    replacement at the end of a ``gap``, put in so long ``after`` its start.
+    One that would do both at an instant (``near``, by rounding) fails, and
+    then what is due is done; but not one put in at that instant, which has
+    run nothing."""
+    with np.errstate(invalid="ignore"):  # (never the one, nor the other)
+        late = lasts - gap + after
+    return (late <= near) & (gap - after > near)
 
 
 def _simulate(
@@ -1010,82 +762,149 @@ def _simulate(
     edges: np.ndarray,
     mc_samples: int,
     seed,
-    factor: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    factor: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None,
 ):
     """The failures and planned replacements of ``mc_samples`` seeded
     histories of the part in each window between ``edges`` (from 0):
     two arrays of shape ``(windows, mc_samples)``; for a calendar policy,
     the planned replacements by kind too, ``{kind: (price, array)}``.
 
-    With ``factor`` (the discount factor at each of an array of times),
-    each history's cost in each window as a present value too, last: each
-    failure's ``cu`` and each planned replacement's price times the
-    factor at its time. Nothing else here needs the part's prices."""
+    With ``factor`` (the discount factor at each of an array of times, in
+    each of an array of the windows), each history's cost in each window as a
+    present value too, last: each failure's ``cu`` and each planned
+    replacement's price times the factor at its time. Nothing else here needs
+    the part's prices."""
     rng = np.random.default_rng(seed)
     cu = getattr(part, "cu", 0.0)
-    quantile = _sampler(part)
-    life = _Life(part, plan.age)
-    used = 1.0 - life.base  # F(age)
-    horizon = float(edges[-1])
+    quantile, model = _sampler(part), part.reliability
+    if plan.policy != SERVICED:  # (told by its hazard, at any age)
+        _Life(part, plan.age)  # refuses an age that next to none gets to
+    dead = dead_share(model)
+    T, within = plan.every, _Within(plan, edges)
     windows = len(edges) - 1
     failures = np.zeros((windows, mc_samples), dtype=int)
     planned = np.zeros((windows, mc_samples), dtype=int)
     worth = np.zeros((windows, mc_samples))
-    planned_price = getattr(part, "cp", 0.0)
+    cp = plan.price or 0.0
 
     def draw(n: int, aged: bool) -> np.ndarray:
+        if n == 0:  # (a regression's quantiles take one share or more)
+            return np.empty(0)
         u = rng.random(n)
-        if aged:
-            return np.asarray(quantile(used + u * life.base)) - plan.age
+        age = plan.age if aged else 0.0
+        if age > 0.0 or dead:  # those that work at it
+            return lives_left(model, age, 1.0 - u)
         return np.asarray(quantile(u), dtype=float)
 
-    def tally(counts, who, when, price: float):
-        rows = np.searchsorted(edges, when, "right") - 1
+    def put_in(counts, who, when, rows=None, at=None):
+        # The parts dead on arrival before each that works, put in then.
+        if not dead:
+            return
+        many = rng.geometric(1.0 - dead, len(who)) - 1
+        each = [
+            None if one is None else np.repeat(one, many) for one in (rows, at)
+        ]
+        tally(counts, np.repeat(who, many), np.repeat(when, many), cu, *each)
+
+    def tally(counts, who, when, price: float, rows=None, at=None):
+        # ``rows``, the windows they are in, where their times do not say
+        # it, and ``at``, which of the plan's given times they are at.
+        if rows is None:
+            rows = within(when)
         np.add.at(counts, (rows, who), 1)
         if factor is not None:
-            np.add.at(worth, (rows, who), price * factor(when))
+            each = factor(when, rows) if at is None else at_times[at]
+            np.add.at(worth, (rows, who), price * each)
 
     def found(*out):
         return out + (worth,) if factor is not None else out
 
     if plan.policy == CALENDAR:
         return found(
-            *_simulate_calendar(plan, edges, draw, tally, mc_samples, cu)
+            *_simulate_calendar(
+                plan, within, windows, draw, tally, put_in, mc_samples, cu
+            )
         )
-    T = plan.every
+    if factor is not None and plan.at is not None:
+        at_times = plan.at._worth()
+    if plan.policy == ON_CONDITION:
+        from repyability.maintenance._inspection_counts import (
+            simulated_inspected,
+        )
+
+        return found(
+            *simulated_inspected(
+                plan, edges, draw, tally, put_in, mc_samples, cu, cp, rng
+            )
+        )
+    if plan.policy == SERVICED:
+        from repyability.maintenance._serviced_counts import (
+            simulated_serviced,
+        )
+
+        failures = simulated_serviced(
+            part, plan, edges, tally, put_in, mc_samples, cu, rng
+        )
+        return found(failures, planned)
     if plan.policy == BLOCK:
-        tau = T - float(plan.since or 0.0)
-        blocks = _on_edges(np.arange(tau, horizon, T), edges, _ROUND * T)
-        blocks = blocks[blocks < horizon]
-        for b in blocks:
-            row = np.searchsorted(edges, b, "right") - 1
-            planned[row] += 1
-            if factor is not None:
-                worth[row] += planned_price * float(factor(np.array([b]))[0])
-        starts = [0.0] + list(blocks)
-        for k, start in enumerate(starts):
-            end = starts[k + 1] if k + 1 < len(starts) else horizon
-            t = start + draw(mc_samples, k == 0)
-            active = np.flatnonzero(t < end)
-            while len(active):
-                tally(failures, active, t[active], cu)
-                t[active] += draw(len(active), False)
-                active = active[t[active] < end]
+        due = Due.of(plan, edges)
+        rows = in_windows(due.before)
+        np.add.at(planned, rows, 1)
+        if factor is not None:
+            if plan.at is None:
+                at_times = factor(due.times, rows)
+            np.add.at(worth, rows, cp * np.asarray(at_times)[:, None])
+        starts, everyone = [0.0, *due.times], np.arange(mc_samples)
+        if plan.age == 0.0:
+            at_start = np.zeros(mc_samples, dtype=int)
+            put_in(failures, everyone, np.zeros(mc_samples), at_start)
+        for k, (start, gap) in enumerate(zip(starts, due.runs)):
+            if k:
+                put_in(
+                    failures,
+                    everyone,
+                    np.full(mc_samples, start),
+                    np.full(mc_samples, rows[k - 1]),
+                    None if plan.at is None else np.full(mc_samples, k - 1),
+                )
+            # How long after the start each part was put in: a sum of lives,
+            # which rounds by a share of itself. Many of a steep life fail so
+            # soon that no clock from now would tell the next one's from it.
+            after, active = np.zeros(mc_samples), everyone
+            lasts, near = draw(mc_samples, k == 0), ROUNDED * (gap + plan.age)
+            while True:
+                fails = _fails_first(lasts, gap, near, after[active])
+                active, lasts = active[fails], lasts[fails]
+                since = start + after[active]
+                after[active] += lasts
+                when = start + after[active]
+                its = within(when, since)
+                inside = its < windows
+                active, when, its = active[inside], when[inside], its[inside]
+                if not len(active):
+                    break
+                tally(failures, active, when, cu, its)
+                put_in(failures, active, when, its)
+                lasts, near = draw(len(active), False), ROUNDED * after[active]
         return found(failures, planned)
     # Run to failure and age replacement: cycle by cycle.
     t = np.zeros(mc_samples)
     age = np.full(mc_samples, plan.age)
     life_left = draw(mc_samples, True)
     active = np.arange(mc_samples)
+    if plan.age == 0.0:
+        put_in(failures, active, t, np.zeros(mc_samples, dtype=int))
     while len(active):
         until = np.maximum(T - age[active], 0.0)
-        failed = life_left[active] < until
+        failed = _fails_first(life_left[active], until, within.near)
         ends = t[active] + np.where(failed, life_left[active], until)
-        ends[~failed] = _on_edges(ends[~failed], edges, _ROUND * T)
-        inside = ends < horizon
-        active, failed, ends = active[inside], failed[inside], ends[inside]
-        tally(failures, active[failed], ends[failed], cu)
-        tally(planned, active[~failed], ends[~failed], planned_price)
+        rows = np.where(failed, within(ends, t[active]), within(ends))
+        inside = rows < windows
+        active, failed = active[inside], failed[inside]
+        ends, rows = ends[inside], rows[inside]
+        tally(failures, active[failed], ends[failed], cu, rows[failed])
+        tally(planned, active[~failed], ends[~failed], cp, rows[~failed])
+        put_in(failures, active, ends, rows)
         t[active] = ends
         age[active] = 0.0
         life_left[active] = draw(len(active), False)
@@ -1093,36 +912,40 @@ def _simulate(
 
 
 def _simulate_calendar(
-    plan: _Plan, edges, draw, tally, mc_samples: int, cu: float
+    plan: _Plan,
+    within: _Within,
+    windows: int,
+    draw: Callable,
+    tally: Callable,
+    with_dead: Callable,
+    mc_samples: int,
+    cu: float,
 ):
     """``_simulate`` under a calendar policy: each cycle ends in a failure
     or at the planned replacement the policy fixes for a unit put in when
     the cycle starts (the part in now: put in ``age`` before 0)."""
     policy = plan.calendar
-    horizon = float(edges[-1])
-    windows = len(edges) - 1
     failures = np.zeros((windows, mc_samples), dtype=int)
     by_kind: dict = {}
     t = np.zeros(mc_samples)
     put_in = np.full(mc_samples, -plan.age)
     life_left = draw(mc_samples, True)
     active = np.arange(mc_samples)
+    if plan.age == 0.0:
+        with_dead(failures, active, t, np.zeros(mc_samples, dtype=int))
     while len(active):
         due = [
             policy._next_planned(put_in[r], max(put_in[r], 0.0))
             for r in active
         ]
-        until = np.array([d[0] for d in due]) - t[active]
-        failed = life_left[active] < until
-        ends = t[active] + np.where(failed, life_left[active], until)
-        ends[~failed] = _on_edges(ends[~failed], edges, 1e-12 * horizon)
-        inside = ends < horizon
-        tally(
-            failures,
-            active[failed & inside],
-            ends[failed & inside],
-            cu,
-        )
+        planned_at = np.array([d[0] for d in due])
+        lasts, gap = life_left[active], planned_at - t[active]
+        failed = _fails_first(lasts, gap, within.near)
+        ends = np.where(failed, t[active] + lasts, planned_at)
+        rows = np.where(failed, within(ends, t[active]), within(ends))
+        inside = rows < windows
+        its = failed & inside
+        tally(failures, active[its], ends[its], cu, rows[its])
         for k in np.flatnonzero(~failed & inside):
             _, price, kind = due[k]
             if kind not in by_kind:
@@ -1130,8 +953,10 @@ def _simulate_calendar(
                     float(price),
                     np.zeros((windows, mc_samples), dtype=int),
                 )
-            tally(by_kind[kind][1], active[k : k + 1], ends[k : k + 1], price)
-        active, ends = active[inside], ends[inside]
+            one = slice(k, k + 1)
+            tally(by_kind[kind][1], active[one], ends[one], price, rows[one])
+        active, ends, rows = active[inside], ends[inside], rows[inside]
+        with_dead(failures, active, ends, rows)
         t[active] = ends
         put_in[active] = ends
         life_left[active] = draw(len(active), False)
@@ -1213,23 +1038,21 @@ class _ByKind(NamedTuple):
 
 class _Counted(NamedTuple):
     """A window's counts, worked out: ``P[i, j]`` the chance of ``i``
-    failures and ``j`` planned replacements, the same on a grid twice as
-    coarse, any chance dropped on the way and, for a calendar policy, the
-    counts by kind."""
+    failures and ``j`` planned replacements, the same from grids twice as
+    coarse, any chance dropped on the way, for a calendar policy the counts
+    by kind and, where the finest grid there is leaves some chance unsure
+    (``TOLD``), the likeliest such and the share of it that it may be off
+    by."""
 
     P: np.ndarray
     coarse: np.ndarray
     dropped: float = 0.0
     by_kind: Optional[_ByKind] = None
+    unsure: Optional[Tuple[float, float]] = None
 
     def on_both_grids(self) -> np.ndarray:
         """``P`` and ``coarse``, stacked, each as large as the larger."""
-        tables = (self.P, self.coarse)
-        rows, columns = np.max([P.shape for P in tables], axis=0)
-        out = np.zeros((2, rows, columns))
-        for into, P in zip(out, tables):
-            into[: P.shape[0], : P.shape[1]] = P
-        return out
+        return _padded(self.P, self.coarse)
 
     def expected_by_kind(self) -> Dict[str, float]:
         """The expected number of planned replacements of each kind, under
@@ -1245,88 +1068,368 @@ class _Counted(NamedTuple):
     @property
     def precision(self) -> float:
         """The largest change of a probability from the coarser grid, plus
-        the chance left out."""
+        what the chances lack of 1, or have too much, and any left out."""
         fine, coarse = self.on_both_grids()
-        missing = max(0.0, 1.0 - float(self.P.sum())) + self.dropped
+        missing = abs(1.0 - float(self.P.sum())) + self.dropped
         return float(np.abs(fine - coarse).max()) + missing
+
+
+def in_the_limit(
+    tables: Callable[[int], List[np.ndarray]],
+    finest: Callable[[int], bool],
+    powers: Tuple[float, ...] = (2.0,),
+) -> List[_Counted]:
+    """The tables of chances that ``tables(m)`` works out on a grid halved
+    ``m`` times, as its step goes to 0.
+
+    From each grid and the one before it, Richardson's step takes off an
+    error that falls as the step to each of ``powers``, one after another.
+    The grid is halved until two tables found so agree on every chance, to
+    ``CLOSE`` of it or of ``SMALL``, or until ``finest(m)`` says that the
+    next would be too fine. (They are compared as they are: where a grid is
+    too coarse for a chance the step can overshoot 0, and two such, cut
+    there, would seem to agree.)"""
+    m = 0
+    last: List[List[np.ndarray]] = []
+    while True:
+        new = [tables(m)]
+        for power, coarse in zip(powers, last):
+            pairs = [_padded(f, c) for f, c in zip(new[-1], coarse)]
+            new.append([f + (f - c) / (2.0**power - 1.0) for f, c in pairs])
+        if last:
+            pairs = [_padded(f, c) for f, c in zip(new[-1], last[-1])]
+            settled = len(last) > len(powers) and all(
+                (abs(f - c) <= CLOSE * np.maximum(f, SMALL)).all()
+                for f, c in pairs
+            )
+            if settled or finest(m):
+                return [_found(f, c) for f, c in pairs]
+        m, last = m + 1, new
+
+
+def _padded(P: np.ndarray, other: np.ndarray) -> np.ndarray:
+    """Two tables of chances, stacked, each as large as the larger."""
+    out = np.zeros((2, *np.maximum(P.shape, other.shape)))
+    for into, table in zip(out, (P, other)):
+        into[: table.shape[0], : table.shape[1]] = table
+    return out
+
+
+def _padded_rows(P: np.ndarray, column: np.ndarray, planned: int) -> tuple:
+    """``P`` with its first ``planned`` columns, and the ``column`` after
+    them, of as many rows as the longer has."""
+    rows = max(len(P), len(column))
+    out = np.zeros((rows, planned)), np.zeros((rows, 1))
+    out[0][: P.shape[0], : P.shape[1]] = P
+    out[1][: len(column)] = column
+    return out
+
+
+def _that_add_up(P: np.ndarray) -> Tuple[np.ndarray, float]:
+    """The chances ``P``, worked out on grids of their own, with the likeliest
+    as what the others leave of 1, and by how much they did not add up."""
+    lack = 1.0 - float(P.sum())
+    P.flat[np.argmax(P)] += lack
+    return P, abs(lack)
+
+
+def _found(P: np.ndarray, last: np.ndarray) -> _Counted:
+    """The chances ``P``, and those before them, with what is unsure of
+    them. One below 0, by no more than the two are apart, is next to none,
+    and 0 is nearer it."""
+    apart = np.abs(P - last)
+    far = apart > TOLD * np.maximum(P, LEAST)
+    unsure = None
+    if far.any():
+        size = np.maximum(np.maximum(np.abs(P), np.abs(last)), LEAST)
+        at = np.argmax(np.where(far, size, 0.0))
+        unsure = float(size.flat[at]), float((apart / size).flat[at])
+    P, last = np.maximum(P, 0.0), np.maximum(last, 0.0)
+    return _Counted(P, last, unsure=unsure)
+
+
+def _warn_unsure(unsure: List[Tuple[float, float, float, float]]) -> None:
+    """Says, once, how sure the chances in windows are that the finest grid
+    leaves unsure: each the likeliest such, the share of it that it may be
+    off by, and the window's start and end."""
+    chance, share, start, end = max(unsure)
+    others = f" (and in {len(unsure) - 1} more)" if unsure[1:] else ""
+    warnings.warn(
+        f"Not every chance of a number of failures between {start:g} and "
+        f"{end:g}{others} is sure to {TOLD:.1%} of itself, on the finest "
+        f"grid there is: the likeliest that is not, {chance:.2g}, may be "
+        f"{share:.1%} off. Those that are likelier are sure. Ask for a "
+        "shorter window, or for method='simulate' and its standard errors.",
+        stacklevel=outside_level(),
+    )
+
+
+def _all_failed(
+    counts: _Counted, new: bool, dead: float, in_place: bool
+) -> _Counted:
+    """``counts`` of the parts that worked as they were put in, with those
+    dead on arrival: ``new`` where one is put in as the window starts, and
+    ``in_place`` where that is the only one, repaired where it is."""
+    if not dead:
+        return counts
+
+    def more(P: np.ndarray, planned: np.ndarray) -> np.ndarray:
+        if in_place:
+            return or_one_more(P, dead) if new else P
+        return with_dead(P, planned, int(new), dead)
+
+    P, coarse = (
+        more(P, np.arange(P.shape[1])) for P in (counts.P, counts.coarse)
+    )
+    by_kind = counts.by_kind
+    if by_kind is not None:
+        by_vector = {
+            vector: more(column[:, None], np.array([sum(vector)]))[:, 0]
+            for vector, column in by_kind.by_vector.items()
+        }
+        by_kind = by_kind._replace(by_vector=by_vector)
+    return counts._replace(P=P, coarse=coarse, by_kind=by_kind)
 
 
 class _Counter:
     """The counts of a part on ``plan`` in windows of ``[0, span)``, each
-    worked out by a call on the grid ``mesh`` (``cache`` keeps what the
-    calls share, a fleet's too)."""
+    worked out by a call, on a grid of about ``step`` at first (``cache``
+    keeps what the calls share, a fleet's too)."""
 
-    def __init__(self, part, plan: _Plan, span: float, cache: dict):
-        self.plan, self.cache = plan, cache
+    def __init__(self, part, plan: _Plan, edges: np.ndarray, cache: dict):
+        self.plan, self.edges, self.cache = plan, edges, cache
         self.life = _Life(part, plan.age)
+        span = float(edges[-1])
+        self.due, every = Due.of(plan, edges), plan.every
         if plan.policy == CALENDAR:
             from repyability.maintenance._window_calendar import grid_step
 
-            self.mesh = _Mesh(grid_step(plan.calendar) / 2.0)
-        elif plan.policy == BLOCK:
-            tau = plan.every - float(plan.since or 0.0)
-            span = max(min(tau, span), min(plan.every, span))
-            self.mesh = _mesh(self.life, part, math.inf, span, cache)
-        else:
-            self.mesh = _mesh(self.life, part, plan.every, span, cache)
-        self.cycles: Dict[float, _Cycles] = {}
+            self.step = grid_step(plan.calendar)
+            return
+        if plan.policy == BLOCK:
+            every, span = math.inf, min(float(np.max(self.due.runs)), span)
+        if "cycles" not in cache:
+            cache["cycles"] = Cycles(part.reliability, every)
+        self.cycles = cache["cycles"]
+        self.cycles.span = max(self.cycles.span, span)
+        # What the grid is as long as at most: the span or, with many
+        # intervals in it, some of them.
+        self.length = min(span, _INTERVALS * every)
+        self.step = _step(self.life, part, self.length, cache)
 
-    def __call__(self, start: float, end: float) -> _Counted:
+    def __call__(self, i: int, j: int) -> _Counted:
+        """The counts from the ``i``-th edge to the ``j``-th."""
+        age, edges, stood = self.plan.age, self.due.edges, self.due.stood
+        at_once = edges[i] == edges[j]
+        if at_once and stood[i] == stood[j]:
+            return self._at_once(i, j)
         if self.plan.policy == CALENDAR:
-            return self._by_calendar(start, end)
-        h = self.mesh.h
-        fine = self._on(h, start, end)
-        return _Counted(fine, self._on(2 * h, start, end))
+            return self._by_calendar(i, j)
+        cycles = self.cycles
+        jumps = cycles.jumps.size > 0 and edges[j] > 0.0
+        if at_once and not jumps:
+            return self._at_once(i, j)
 
-    def _on(self, h: float, start: float, end: float) -> np.ndarray:
-        """The counts in the window on a grid of step ``h``."""
-        cache = self.cache
+        def cuts(beside: float) -> List[Cut]:
+            cut = self.due.cut(age, i, j, beside)
+            if self.plan.policy == BLOCK:
+                return _stretches(cut, beside)
+            return [cut]
+
+        def table(h: float) -> np.ndarray:
+            # (Where many fail at once, the grid has that instant and the
+            # edges in the middle of its cells and on their ends.)
+            beside = 0.5 * h if jumps else 0.0
+            if self.plan.policy == BLOCK:
+                return _block_window(cycles, cuts(beside), h)
+            so_far = self.due.cut(age, 0, i, beside) if i else None
+            return cycles.counts(*cuts(beside), h, so_far)
+
+        runs, times = cuts(0.0), [age, edges[i], edges[j]]
         if self.plan.policy == BLOCK:
-            plan, window = self.plan, end - start
-            return _block_window(self.life, plan, start, window, h, cache)
-        # With many intervals in the span, every window's cycles are on
-        # the one grid, and are worked out once.
-        mesh = self.mesh._replace(h=h)
-        horizon = mesh.reach if mesh.many else start + (end - start)
-        cycles = self.cycles.get(h)
-        if cycles is None or cycles.new.horizon != horizon:
-            new = _new_parts(self.life, self.plan.every, mesh, horizon, cache)
-            cycles = self.cycles[h] = _Cycles(self.life, new)
-        return _cycles_window(cycles, start, end - start)
+            times = []
+        # (With room for the three grids that a chance takes to settle.)
+        finest = 8.0 * self.length / _MAX_STEPS
+        h = cycles.step(2.0 * self.step, times, finest)
+        least = min(cycles.shortest(run) for run in runs)
+        while _IN_SHORTEST * h > least and h >= finest:
+            h *= 0.5
 
-    def _by_calendar(self, start: float, end: float) -> _Counted:
-        """Under a calendar policy: on grids of half the policy's step and
-        of its step (``_window_calendar``)."""
-        from repyability.maintenance._window_calendar import window_counts
+        def too_fine(m: int) -> bool:
+            return 2.0 ** (m + 1) * self.length > _MAX_STEPS * h
 
-        (fine, by_vector, dropped), (coarse, _, _) = (
-            window_counts(
-                self.life, self.plan.calendar, start, end, h, self.cache
+        (cut, *_), most = cuts(0.0), int(self.due.before[j])
+        if (
+            jumps
+            or self.plan.policy == BLOCK
+            or i > 0
+            or not (most and cut.lengths[-1] > 0.0)
+        ):
+            (found,) = in_the_limit(
+                lambda m: [table(0.5**m * h)],
+                too_fine,
+                (2.0, 1.0) if jumps else (2.0,),
             )
-            for h in (self.mesh.h, 2 * self.mesh.h)
+            return found
+
+        # The most planned replacements there is room for: a grid of its own.
+        run, left = Cycles(cycles.model, math.inf), float(cut.lengths[-1])
+        run.span = left
+        own = run.step(min(h, left / _STEPS_LEFT))
+
+        def tables(m: int) -> List[np.ndarray]:
+            fewer = table(0.5**m * h)[:, :most]
+            return [
+                fewer,
+                _most_planned(run, cycles, cut, 0.5**m * own)[:, None],
+            ]
+
+        fewer, last = in_the_limit(tables, too_fine)
+        (P, lack), (coarse, _) = (
+            _that_add_up(np.hstack(_padded_rows(a, b, most)))
+            for a, b in ((fewer.P, last.P), (fewer.coarse, last.coarse))
         )
-        kinds = self.cache["kinds"]
-        by_kind = _ByKind(
-            tuple(kinds.names),
-            tuple(kinds.prices),
-            {kinds.full(v): c for v, c in by_vector.items()},
+        unsure = max(filter(None, (fewer.unsure, last.unsure)), default=None)
+        return _Counted(P, coarse, dropped=lack, unsure=unsure)
+
+    def _at_once(self, i: int, j: int) -> _Counted:
+        """The counts from an edge to one at the same instant: what is due
+        then, if the part known then has lasted (or, under block replacement,
+        whatever has failed)."""
+        made = int(self.due.before[j] - self.due.before[i])
+        P = np.zeros((1, made + 1))
+        lasted = 1.0
+        if made and self.plan.policy == AGE:
+            cut = self.due.cut(self.plan.age, 0, j)
+            lasted = float(self.life.S(cut.end))
+            lasted *= float(self.life.R(self.plan.every)) ** (
+                len(cut.lengths) - 1
+            )
+        P[0, 0], P[0, made] = 1.0 - lasted, lasted
+        return _Counted(P, P)
+
+    def _by_calendar(self, i: int, j: int) -> _Counted:
+        """Under a calendar policy (``_window_calendar``): from its own grid
+        on, by the vector of planned replacements of each kind."""
+        from repyability.maintenance._window_calendar import (
+            Kinds,
+            Planned,
+            window_counts,
         )
-        return _Counted(fine, coarse, dropped, by_kind)
+
+        first, last = (
+            (float(self.edges[e]), bool(self.due.stood[e])) for e in (i, j)
+        )
+        kinds = self.cache.setdefault("kinds", Kinds())
+        # Each vector's column, in the order they are met, and the chance
+        # that the last grid left out.
+        columns: Dict[Tuple[int, ...], int] = {}
+        dropped = [0.0]
+
+        def table(h: float) -> np.ndarray:
+            if h not in self.cache:
+                policy, span = self.plan.calendar, float(self.edges[-1])
+                self.cache[h] = Planned(policy, h, kinds, span)
+            by_vector, dropped[0] = window_counts(
+                self.life, self.cache[h], first, last
+            )
+            for vector in by_vector:
+                columns.setdefault(vector, len(columns))
+            rows = max(column.size for column in by_vector.values())
+            P = np.zeros((rows, len(columns)))
+            for vector, column in by_vector.items():
+                P[:, columns[vector]] = column
+            return P
+
+        (found,) = in_the_limit(
+            lambda m: [table(0.5**m * self.step)],
+            lambda m: 2.0 ** (m + 1) * last[0] > _MAX_STEPS * self.step,
+        )
+        by_vector = {kinds.full(v): found.P[:, c] for v, c in columns.items()}
+        # ``P[i, j]``, of ``j`` planned replacements of any kind.
+        planned = np.array([sum(v) for v in columns])
+        fine, coarse = np.zeros((2, len(found.P), 1 + int(planned.max())))
+        for c, number in enumerate(planned):
+            fine[:, number] += found.P[:, c]
+            coarse[:, number] += found.coarse[:, c]
+        by_kind = _ByKind(tuple(kinds.names), tuple(kinds.prices), by_vector)
+        return _Counted(fine, coarse, dropped[0], by_kind, found.unsure)
 
 
-def counted(part, plans: List[_Plan], pairs) -> Iterator[List[_Counted]]:
-    """The counts in each window ``(start, end)`` of ``pairs``, the last
-    ending last: for each, those of a part on each of ``plans`` (one
-    policy, from different states). All are on one grid, the finest any
-    of them needs, so that they share the cycles of new parts."""
+def windows(edges, whole: bool) -> list:
+    """The windows between ``edges``, each its start and end; with
+    ``whole``, all of them as one, last."""
+    out = list(zip(edges[:-1], edges[1:]))
+    return out + [(edges[0], edges[-1])] if whole else out
+
+
+def counted(
+    part, plans: List[_Plan], edges: np.ndarray, whole: bool
+) -> Iterator[List[_Counted]]:
+    """The counts in each of the ``windows``: for each, those of a part on
+    each of ``plans`` (one policy, from different states), those dead on
+    arrival included."""
+    dead = dead_share(part.reliability)
+    new = [plan.age == 0.0 for plan in plans]
+    in_place = getattr(plans[0].at, "in_place", False)
+    unsure = []
+    for (i, j), each in zip(
+        windows(range(len(edges)), whole), _counted(part, plans, edges, whole)
+    ):
+        window = float(edges[i]), float(edges[j])
+        unsure += [(*c.unsure, *window) for c in each if c.unsure]
+        yield [
+            _all_failed(c, one and i == 0, dead, in_place)
+            for c, one in zip(each, new)
+        ]
+    if unsure:
+        _warn_unsure(unsure)
+
+
+def _counted(
+    part, plans: List[_Plan], edges: np.ndarray, whole: bool
+) -> Iterator[List[_Counted]]:
+    """``counted``, of the parts that work as they are put in. All are on
+    one grid, the finest any of them needs, so that they share the cycles of
+    new parts."""
+    if plans[0].policy == ON_CONDITION:
+        from repyability.maintenance._inspection_counts import (
+            counted_inspected,
+        )
+
+        yield from counted_inspected(part, plans, edges, whole)
+        return
+    if plans[0].policy == SERVICED:
+        from repyability.maintenance._serviced_counts import counted_serviced
+
+        yield from counted_serviced(part, plans, edges, whole)
+        return
+    idle = plans[0].policy == CALENDAR and not _replaces(plans, edges)
+    if idle:
+        plans = [plan._replace(policy=RUN_TO_FAILURE) for plan in plans]
     cache: dict = {}
-    span = float(pairs[-1][1])
-    counters = [_Counter(part, plan, span, cache) for plan in plans]
-    mesh = min((c.mesh for c in counters), key=lambda m: m.h)
+    counters = [_Counter(part, plan, edges, cache) for plan in plans]
+    step = min(counter.step for counter in counters)
     for counter in counters:
-        counter.mesh = mesh
-    for a, b in pairs:
-        yield [counter(float(a), float(b)) for counter in counters]
+        counter.step = step
+    for i, j in windows(range(len(edges)), whole):
+        found = [counter(i, j) for counter in counters]
+        if idle:  # (No planned replacement of any kind.)
+            found = [
+                c._replace(by_kind=_ByKind((), (), {(): c.P[:, 0]}))
+                for c in found
+            ]
+        yield found
+
+
+def _replaces(plans: List[_Plan], edges: np.ndarray) -> bool:
+    """Whether a calendar policy replaces a part on any of ``plans`` in the
+    windows between ``edges``: where it does not, it runs them to failure."""
+    from repyability.maintenance._window_calendar import replaces
+
+    stood = plans[0].stood
+    last = float(edges[-1]), stood is not None and bool(stood[-1])
+    return any(replaces(plan.calendar, plan.age, last) for plan in plans)
 
 
 def histories(part, plan: _Plan, edges, n: int, seed, whole: bool):
@@ -1356,18 +1459,36 @@ def shares(f: np.ndarray, j: np.ndarray, first=(0, 0)) -> np.ndarray:
     return P
 
 
+def replacement_chances(P: np.ndarray) -> np.ndarray:
+    """The chance of each number of replacements, failures and planned
+    ones together, from ``P[i, j]``, that of ``i`` and ``j`` of them."""
+    in_all = np.add.outer(np.arange(P.shape[0]), np.arange(P.shape[1]))
+    return np.bincount(in_all.ravel(), weights=P.ravel())
+
+
+def used_by(part, every: float, resets: bool, time: float) -> np.ndarray:
+    """The chance of each number of replacements of a new part by ``time``,
+    each in no time: at its failures, and planned at an age of ``every`` (inf
+    for none) or, if a failure does not start that again (``resets``), on the
+    fixed times a multiple of ``every``."""
+    plan = _Plan(RUN_TO_FAILURE, every, 0.0, None)
+    if math.isfinite(every):
+        plan = plan._replace(policy=AGE if resets else BLOCK)
+    ((found,),) = counted(part, [plan], np.array([0.0, time]), False)
+    return replacement_chances(found.P)
+
+
 def _simulated(part, plan: _Plan, edges, n: int, seed, whole: bool) -> list:
     """Each window's share of the simulations with each count, each
     simulation's cost in it and, for a calendar policy, the shares by
     kind; with ``whole``, the whole span's last, from the same
     histories."""
     failures, planned, by_kind = histories(part, plan, edges, n, seed, whole)
-    cu = float(part.cu)
+    cu, cp = float(part.cu), plan.price or 0.0
     out: List[Tuple[np.ndarray, np.ndarray, Optional[_ByKind]]] = []
     for w, (f, j) in enumerate(zip(failures, planned)):
         P = shares(f, j)
         if by_kind is None:
-            cp = 0.0 if plan.policy == RUN_TO_FAILURE else float(part.cp)
             out.append((P, cu * f + cp * j, None))
             continue
         names = tuple(by_kind)
@@ -1415,9 +1536,7 @@ def _distribution(
     ``(P, precision or each simulation's cost, by kind)``."""
     P, extra, by_kind = found
     precision, costs_each = (None, extra) if simulated else (extra, None)
-    cu = float(part.cu)
-    priced = plan.policy in (AGE, BLOCK)
-    cp = float(part.cp) if priced else 0.0
+    cu, cp = float(part.cu), plan.price or 0.0
     if by_kind is None:
         costs, cost_probabilities = _by_cost(P, cu, cp)
     else:
@@ -1437,11 +1556,11 @@ def _distribution(
         float(start),
         float(end - start),
         plan.policy,
-        plan.every if priced else None,
+        plan.every if math.isfinite(plan.every) else None,
         plan.age,
         plan.since,
         cu,
-        cp if priced else None,
+        plan.price,
         "simulated" if simulated else "numerical",
         P,
         by_failures,
@@ -1479,30 +1598,32 @@ def distributions(
     seed,
     whole: bool = False,
     calendar=None,
+    at=None,
+    stood: Optional[np.ndarray] = None,
 ) -> list:
     """A ``CostDistribution`` for each window between ``edges`` (from 0),
     the inputs checked (the work of ``cost_distribution`` and
-    ``cost_by_window``); with ``whole``, the whole span's last."""
+    ``cost_by_window``); with ``whole``, the whole span's last. What falls at
+    an edge is in the window that starts there, or that ends there where the
+    clock has ``stood`` at it."""
     _check_part(part)
-    plan = _plan(part, every, resets, age, since_renewal, calendar)
+    plan = _plan(part, every, resets, age, since_renewal, calendar, at=at)
+    plan = plan._replace(stood=stood)
     levels = tuple(_level(q) for q in np.atleast_1d(levels))
     if budget is not None:
         budget = _budget(budget)
     n, seed = _route(method, mc_samples, seed)
     edges = np.asarray(edges, dtype=float)
-    pairs = list(zip(edges[:-1], edges[1:]))
-    if whole:
-        pairs.append((0.0, edges[-1]))
     if n is None:
         found = [
             (c.P, c.precision, c.by_kind)
-            for (c,) in counted(part, [plan], pairs)
+            for (c,) in counted(part, [plan], edges, whole)
         ]
     else:
         found = _simulated(part, plan, edges, n, seed, whole)
     return [
         _distribution(part, plan, a, b, f, levels, budget, n is not None)
-        for (a, b), f in zip(pairs, found)
+        for (a, b), f in zip(windows(edges, whole), found)
     ]
 
 
@@ -1515,6 +1636,7 @@ def cost_distribution(
     age=0.0,
     since_renewal=None,
     calendar=None,
+    at=None,
     budget=None,
     levels=LEVELS,
     method: str = "exact",
@@ -1536,4 +1658,5 @@ def cost_distribution(
         mc_samples,
         seed,
         calendar=calendar,
+        at=at,
     )[0]

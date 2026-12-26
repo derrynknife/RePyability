@@ -645,3 +645,33 @@ def test_an_event_tree_with_a_repaired_heading_beside_a_layer():
     assert probabilities[("success", "success")] == pytest.approx(
         (1.0 - alarm) * (1.0 - q), rel=1e-12
     )
+
+
+def test_a_life_not_repaired_fails_at_its_exact_times():
+    # Dead on arrival: a (never repaired) with 0.3 and b (repaired) with
+    # 0.2, so that the top event starts at 0 with 1 - 0.7 x 0.8 under an OR,
+    # and with 0.3 x 0.2 under an AND; and not before it.
+    b = {
+        "reliability": W([1000.0, 2.0], f0=0.2),
+        "repairability": W([50.0, 1.5]),
+    }
+    a = W([1000.0, 2.0], f0=0.3)
+    for gate, right in (("or", 0.44), ("and", 0.06)):
+        tree = FaultTree({"top": (gate, ["a", "b"])}, {"a": a, "b": b})
+        assert tree.expected_failures([0.0, 1e-6]) == pytest.approx(
+            [0.0, right], abs=1e-8
+        )
+    # Two lives of the same fixed length end together: the top event starts
+    # once, unless it is under way already.
+    fixed = surv.ExactEventTime.from_params([100.0])
+    r = {"reliability": E([1e-3]), "repairability": E([0.1])}
+    for gate in ("or", "and"):
+        tree = FaultTree(
+            {"top": ("or", ["both", "r"]), "both": (gate, ["a", "b"])},
+            {"a": fixed, "b": fixed, "r": r},
+        )
+        before = tree.expected_failures(100.0)
+        down = tree.point_unavailability(100.0 - 1e-9)
+        assert tree.expected_failures(200.0) == pytest.approx(
+            before + 1.0 - down, rel=1e-9
+        )

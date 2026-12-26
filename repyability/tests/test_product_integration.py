@@ -19,6 +19,7 @@ from repyability.rbd._point_availability import (
     _lag_kernels,
     _sf_moments,
     _survival_weights,
+    knots,
 )
 
 W, E = surv.Weibull.from_params, surv.Exponential.from_params
@@ -242,33 +243,30 @@ def test_the_cells_downtimes_are_the_representation_s(uniform_unit):
 
 
 def test_a_chain_s_integral_is_its_reading_s():
-    # A maintenance of a varying time (a Weibull's, shape 3): each dip's
-    # reading is a cubic on each cell of its fine grid, so two Gauss
+    # A maintenance of a varying time (a Weibull's, shape 3): each dip is
+    # the chance that the sum of the times before it is over and the next is
+    # not, each read as a cubic on each cell of its fine grids, so two Gauss
     # points a cell integrate it exactly; both sums are of at most n of
     # the cells' parts, each a few roundings off: within 4 n ulps of the
     # sum of the values' absolute parts.
     maintenance = W([2.0, 3.0])
-    chain = ChainDips(
-        10.0,
-        0.5,
-        maintenance.sf,
-        maintenance.qf(np.linspace(0.001, 0.999, 99)),
-        3,
-    )
+    chain = ChainDips(10.0, 0.5, maintenance.sf, knots(maintenance), 3)
     assert chain.fixed is None
-    n = sum(len(window[2]) + 1 for window in chain.windows)
-    size = sum(
-        chain._due(k + 1)[1] * window[1] * np.abs(window[2]).sum()
-        for k, window in enumerate(chain.windows)
-    )
+    # The points of each sum's grids, and its chance to be over by each.
+    each = [chain.sum_of(m, 0).by for m in range(1, 5)]
+    sums = [(by.points(), by.at(by.points())) for by in each]
+    n = sum(len(points) for points, _ in sums)
     for x in [11.0, 22.5, 31.7, 40.0, 60.0]:
-        edges = [0.0, x]
-        for k, (start, step, values) in enumerate(chain.windows):
-            due, _ = chain._due(k + 1)
-            fine = due + start + step * np.arange(-1, len(values) + 1)
-            edges += list(fine[fine <= x])
-        want = gauss(chain.at, np.array(edges))
-        got = chain.integral(np.array([x]))[0]
+        edges, size = [0.0, x], 0.0
+        for k in range(1, 4):
+            due, weight = chain.due(k)
+            for m in (k, k + 1):
+                points, over = sums[m - 1]
+                fine = due + m * chain.least + points
+                edges += list(fine[fine <= x])
+                size += weight * np.sum(np.diff(points) * over[1:])
+        want = gauss(chain.maintenance.at, np.array(edges))
+        got = chain.maintenance.integral(np.array([x]))[0]
         assert abs(got - want) <= 4 * n * EPS * size
     # A fixed time: each dip is the probability of its maintenance over
     # its span, n d to (n + 1) d after its due time.
@@ -277,9 +275,10 @@ def test_a_chain_s_integral_is_its_reading_s():
     x = np.array([5.0, 21.0, 23.0, 33.0, 50.0])
     want = np.zeros(len(x))
     for k in (1, 2, 3):
-        due, weight = fixed._due(k)
+        due, weight = fixed.due(k)
         want += weight * np.clip(x - due - 2.0 * k, 0.0, 2.0)
-    np.testing.assert_allclose(fixed.integral(x), want, rtol=4 * EPS, atol=0)
+    got = fixed.maintenance.integral(x)
+    np.testing.assert_allclose(got, want, rtol=4 * EPS, atol=0)
 
 
 def test_a_short_repair_s_downtime_within_its_span():

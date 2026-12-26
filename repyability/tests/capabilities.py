@@ -23,6 +23,8 @@ from repyability import (
     Campaign,
     EventTree,
     FaultTree,
+    MarkovModel,
+    MissionProgramme,
     Network,
     NonRepairableRBD,
     PhasedMission,
@@ -41,6 +43,7 @@ MODELS = {
     "Network": Network,
     "PhasedMission": PhasedMission,
     "EventTree": EventTree,
+    "MarkovModel": MarkovModel,
 }
 
 #: The classes that build a model type's diagrams and take their results
@@ -49,6 +52,7 @@ MODELS = {
 BUILDERS = {
     "SafetyFunction": (SafetyFunction, "RepairableRBD"),
     "Campaign": (Campaign, "PhasedMission"),
+    "MissionProgramme": (MissionProgramme, "PhasedMission"),
 }
 
 #: Each capability, by section: for each model type, the methods that give
@@ -77,6 +81,7 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Random lifetimes", ("random", "random_block")),
             ("Top event probability", ("top_event_probability",)),
+            ("Every gate's probability", ("gate_probabilities",)),
             (
                 "Each phase's failure probability",
                 ("phase_failure_probabilities",),
@@ -96,12 +101,17 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "Reliability and mean time to the first failure",
                 (
                     "first_failure_sf",
+                    "first_failure_ff",
                     "mean_time_to_first_failure",
                     "first_failure_bounds",
                     "mean_time_to_first_failure_bound",
                 ),
             ),
             ("Long-run availability", ("mean_availability",)),
+            (
+                "Inherent, achieved and operational availability",
+                ("availability_kinds",),
+            ),
             ("Each node's availability", ("node_availability",)),
             (
                 "Availability over time",
@@ -114,13 +124,18 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Unavailability (precise when small)", ("mean_unavailability",)),
             (
                 "Failure frequency, MTBF",
-                (
-                    "system_failure_frequency",
-                    "failure_frequency",
-                    "mean_time_between_failures",
-                ),
+                ("system_failure_frequency", "mean_time_between_failures"),
+            ),
+            ("Failure frequency at a time", ("failure_frequency",)),
+            (
+                "Vesely rate (conditional failure intensity)",
+                ("vesely_rate",),
             ),
             ("Mean up and down times", ("mean_up_time", "mean_down_time")),
+            (
+                "Each state's probability, time in it and visits to it",
+                ("state_probabilities", "steady_state", "expected_visits"),
+            ),
             (
                 "Expected failures and events in a window",
                 (
@@ -158,6 +173,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Expected net present value", ("expected_npv",)),
             ("A plan against what happened", ("plan_vs_actual",)),
             (
+                "What a plan is worth now, and what each event did to it",
+                ("value_now",),
+            ),
+            (
+                "What each next planned replacement is worth now",
+                ("next_actions",),
+            ),
+            (
                 "Simulated net present value (distribution)",
                 ("npv_distribution",),
             ),
@@ -193,6 +216,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "Repairable spares over bases and a depot",
                 ("spares_front", "spares_allocation"),
             ),
+            (
+                "Where each part is best repaired, or thrown away",
+                ("repair_levels",),
+            ),
         ],
     ),
     (
@@ -215,7 +242,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("prime_implicants",),
             ),
             ("Each path set's probability", ("path_set_probabilities",)),
-            ("Cut sets ranked by probability", ("ranked_cut_sets",)),
+            (
+                "Cut sets ranked by probability, with their shares",
+                ("ranked_cut_sets",),
+            ),
             ("Irrelevant components", ("find_irrelevant_components",)),
             (
                 "Structure sizes (counts, depth, core)",
@@ -236,6 +266,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("capacity_distribution", "system_capacity"),
             ),
             ("Capacity over time", ("point_capacity", "mission_capacity")),
+            (
+                "What each loss of capacity does to a demand",
+                ("capacity_importance",),
+            ),
+            (
+                "Delivered against a demand that varies over time",
+                ("delivery",),
+            ),
             (
                 "How each analysis is computed",
                 (
@@ -262,6 +300,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Each outcome's frequency", ("outcome_frequencies",)),
             (
+                "Expected consequence (total risk), each outcome's share",
+                ("expected_consequence",),
+            ),
+            (
+                "Frequency of a consequence of N or more (F-N curve)",
+                ("exceedance_frequencies",),
+            ),
+            (
                 "Each sequence as one fault tree (its prime implicants)",
                 ("sequence_tree",),
             ),
@@ -282,6 +328,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             (
                 "SIL band, safe failure fraction",
                 ("SafetyFunction.sil", "SafetyFunction.safe_failure_fraction"),
+            ),
+            (
+                "Architectural constraints: the SIL that may be claimed",
+                ("SafetyFunction.architectural_constraints",),
             ),
             (
                 "Every result in one call, votes in series",
@@ -334,10 +384,40 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("Campaign.failures",),
             ),
             (
+                "How sure each is, from the fits of the lives",
+                (
+                    "Campaign.completion_uncertainty",
+                    "Campaign.missions_completed_uncertainty",
+                    "Campaign.failures_uncertainty",
+                ),
+            ),
+            (
                 "The state at each leg's end, and handed on",
                 ("Campaign.states", "Campaign.hand_off"),
             ),
             ("How each result is computed", ("Campaign.analysis_routes",)),
+        ],
+    ),
+    (
+        "Mission programmes (a fleet's missions over time, its ground work "
+        "and spares)",
+        [
+            (
+                "Missions flown, completed and lost, and time fit to fly",
+                ("MissionProgramme.simulate",),
+            ),
+            (
+                "Parts used by period, every mission flown",
+                ("MissionProgramme.spares_demand",),
+            ),
+            (
+                "Spares to hold for a share flown, completed or fit",
+                ("MissionProgramme.spares_stock",),
+            ),
+            (
+                "How each result is computed",
+                ("MissionProgramme.analysis_routes",),
+            ),
         ],
     ),
     (
@@ -374,7 +454,12 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             (
                 "Parameter sensitivity, levers",
-                ("parameter_sensitivity", "levers", "with_levers"),
+                (
+                    "parameter_sensitivity",
+                    "levers",
+                    "with_levers",
+                    "with_rates",
+                ),
             ),
             (
                 "Tornado data (each lever at its low and high)",
@@ -397,12 +482,35 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ),
             ),
             (
+                "Of the top event probability",
+                ("top_event_probability_uncertainty",),
+            ),
+            (
                 "Of the MTTF",
-                ("mean_uncertainty", "mean_time_to_failure_interval"),
+                (
+                    "mean_uncertainty",
+                    "mean_time_to_failure_uncertainty",
+                    "mean_time_to_failure_interval",
+                ),
             ),
             (
                 "Of the B-life",
                 ("bx_life_uncertainty", "time_to_reliability_uncertainty"),
+            ),
+            (
+                "Of each phase's failure probability",
+                ("phase_failure_probabilities_uncertainty",),
+            ),
+            (
+                "Of the expected time a mission runs",
+                ("expected_mission_time_uncertainty",),
+            ),
+            (
+                "Of each sequence's and outcome's frequency",
+                (
+                    "sequence_frequencies_uncertainty",
+                    "outcome_frequencies_uncertainty",
+                ),
             ),
             ("Of the cost rate", ("expected_cost_rate_uncertainty",)),
             (
@@ -422,6 +530,8 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                     "cost_based_allocation",
                     "improvement_allocation",
                     "minimum_effort_allocation",
+                    "agree_allocation",
+                    "feasibility_allocation",
                 ),
             ),
             (
@@ -542,11 +652,54 @@ FAMILIES: Dict[str, List[Tuple[str, Tuple[str, ...]]]] = {
         ("Capacity", ("capacity_distribution", "point_capacity")),
         ("Simulation", ("availability", "cost", "simulate_timelines")),
     ],
+    "NonRepairable": [
+        ("Failures over a window", ("failures",)),
+        ("Long-run availability", ("mean_availability", "failure_frequency")),
+        (
+            "Best age, and its cost",
+            (
+                "optimal_replacement_policy",
+                "cost_rate",
+                "age_replacement_value",
+            ),
+        ),
+        (
+            "The next replacement",
+            (
+                "optimal_next_replacement",
+                "skip_next_replacement",
+                "compare_replacement_options",
+                "delay_effect",
+                "slack_effect",
+                "renewal_forecast",
+            ),
+        ),
+        (
+            "Counts and costs by window",
+            ("cost_distribution", "cost_by_window", "counts_by_window"),
+        ),
+        (
+            "Policies on opportunities",
+            ("optimal_opportunity_policy", "opportunity_policy_cost"),
+        ),
+    ],
 }
 
 #: The node tables' rows: a kind of node or component, and the catalogue's
 #: diagram with one.
 NODES: Dict[str, List[Tuple[str, str]]] = {
+    "NonRepairable": [
+        ("A surpyval model that wears out", "wearing"),
+        ("An exponential life", "constant rate"),
+        ("A life some units of which never fail", "some never fail"),
+        ("A life with units dead on arrival", "some dead on arrival"),
+        ("A fitted degradation process", "a degradation process"),
+        ("A non-parametric estimate", "an estimate"),
+        ("A nested RBD (a subassembly)", "a subassembly"),
+        ("A standby or degrading life", "standby"),
+        ("A standby life, only simulated", "standby, only simulated"),
+        ("Replaced over a time, not at once", "replaced over a time"),
+    ],
     "NonRepairableRBD": [
         ("A surpyval model", "plain"),
         ("A fitted model (with its covariance)", "fitted"),
@@ -557,7 +710,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A joint model's unit, given its readings", "joint"),
         ("A degrading node", "degrading"),
         ("A fitted degradation process", "degradation process"),
-        ("Cold standby (convolved)", "convolved standby"),
+        ("Cold standby, units not exponential", "convolved standby"),
         ("Standby with no reliability of its own", "simulated standby"),
         ("A Markov component with a lifetime", "Markov life"),
         ("Load sharing", "load sharing"),
@@ -568,6 +721,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A beta-factor common-cause group", "common cause"),
         ("An MGL common-cause group", "common cause, MGL"),
         ("An alpha-factor common-cause group", "common cause, alpha factor"),
+        ("Components that need others", "dependencies"),
         ("Capacities", "capacities"),
         ("A structure too meshed to work out", "too meshed"),
     ],
@@ -597,6 +751,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "A standby or load-sharing life, simulated",
             "simulated standby life",
         ),
+        ("A delay before the repair", "a delay before the repair"),
         ("k-out-of-n", "koon"),
         ("A nested RBD", "nested_one_level"),
         ("A junction", "junction, bought"),
@@ -647,7 +802,41 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "minimal repair, repairs that take time",
         ),
         ("Limited repair crews", "one repair crew"),
+        (
+            "Limited repair crews, asked for after a delay",
+            "a delay before a limited crew",
+        ),
+        (
+            "Repair crews with a delay before they start",
+            "a repair crew with a delay",
+        ),
+        ("Repair crews that work shifts", "repair crews on shifts"),
         ("A standby group", "standby group"),
+        ("Components that stop for want of others", "dependents that stop"),
+        (
+            "Components that fail with others, limited repair crews",
+            "dependents that fail, one repair crew",
+        ),
+        (
+            "Components that fail with others, not exponential",
+            "dependents that fail, Weibull",
+        ),
+        (
+            "Components that run on without what they need",
+            "dependents that run on",
+        ),
+        (
+            "Components that wear faster while others are down",
+            "failures that load others",
+        ),
+        (
+            "Those, limited repair crews",
+            "failures that load others, one repair crew",
+        ),
+        (
+            "Those, not exponential",
+            "failures that load others, Weibull",
+        ),
         ("A Markov component (states and rates)", "Markov component"),
         (
             "A Markov component with a capacity in each state",
@@ -717,18 +906,21 @@ def _gap_kind(call, rbd) -> bool:
 def _node_table(model: str) -> str:
     from repyability.tests.catalogue import (
         nonrepairable_kinds,
+        part_kinds,
         repairable_kinds,
     )
     from repyability.tests.test_analysis_routes import (
         NONREPAIRABLE_CALLS,
         REPAIRABLE_CALLS,
     )
+    from repyability.tests.test_part_routes import PART_CALLS
 
-    kinds, calls = (
-        (nonrepairable_kinds(), NONREPAIRABLE_CALLS)
-        if model == "NonRepairableRBD"
-        else (repairable_kinds(), REPAIRABLE_CALLS)
-    )
+    build, calls = {
+        "NonRepairableRBD": (nonrepairable_kinds, NONREPAIRABLE_CALLS),
+        "RepairableRBD": (repairable_kinds, REPAIRABLE_CALLS),
+        "NonRepairable": (part_kinds, PART_CALLS),
+    }[model]
+    kinds = build()
     families = FAMILIES[model]
     lines = [
         "| | " + " | ".join(name for name, _ in families) + " |",
@@ -768,6 +960,7 @@ def matrix() -> str:
         warnings.simplefilter("ignore")
         nonrepairable = _node_table("NonRepairableRBD")
         repairable = _node_table("RepairableRBD")
+        part = _node_table("NonRepairable")
     return "\n".join(
         [
             START,
@@ -796,6 +989,13 @@ def matrix() -> str:
             "</summary>",
             "",
             repairable,
+            "",
+            "</details>",
+            "",
+            "<details><summary><code>NonRepairable</code>, one part, by its "
+            "life</summary>",
+            "",
+            part,
             "",
             "</details>",
             "",

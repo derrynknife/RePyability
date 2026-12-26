@@ -155,12 +155,24 @@ in one stated order:
 
 So when a unit fails at the instant another's repair ends, the failure
 is taken first (if the system goes down between them, that is a system
-failure of no length, and counted), the members a cause strikes join the repair crews' queue in the
-diagram's order whatever order the group names them in (give them a
-`priority` to change who is repaired first), and a shutdown that ends as
-the work done in it does lets its nodes go before they are restored, so
-the restoration is theirs. The exact methods copy this order: the repair
-crews' chain takes a strike of any number of members.
+failure of no length, and counted), a unit is off line for its test before
+another's test at the same time restores that one (if the system is down
+between them, that is a planned outage of no length, and counted too), the
+members a cause strikes join the repair crews' queue in the diagram's order
+whatever order the group names them in (give them a `priority` to change who
+is repaired first), and a shutdown that ends as the work done in it does lets
+its nodes go before they are restored, so the restoration is theirs.
+
+Units put into service at one time are therefore put in one after another,
+in the diagram's order, and one that is dead on arrival fails before the next
+is in. Put in at a test, it waits for the next test to be found.
+
+The exact methods copy this order, over a window and in the long run: the
+repair crews' chain takes a strike of any number of members.
+
+Both take times that only a computer's rounding tells apart as one instant,
+whatever the unit of time: three intervals of 2,000 h and two of 3,000 h both
+end at 6,000 h, but added up in years they differ in their last digit.
 
 ## Simulating to a tolerance
 
@@ -261,8 +273,8 @@ antithetic run of `mc_samples` simulations is the first half of the run without
 pairs, each followed by its mirror image.
 
 Every component's draws must be replayable from uniform random numbers:
-surpyval parametric distributions, and the composite nodes built from them.
-Otherwise `antithetic=True` raises `NotImplementedError`.
+surpyval parametric distributions and mixtures, and the composite nodes built
+from the distributions. Otherwise `antithetic=True` raises `NotImplementedError`.
 
 ## An exact twin
 
@@ -309,7 +321,9 @@ of 6 000 for `tolerance=0.0005`.
 - **What the twin leaves out.** What ties the components together: a limit
   on repair crews, and maintenance groups. And, component by component,
   what the exact methods over time do not take: a standby group's switching
-  (unless its units are exponential, when its own chain follows it), whose
+  (unless its units are exponential, when its own chain follows it, or it
+  is a pair, cold or with a switch that never fails, which renewal
+  equations do), whose
   units then operate together; imperfect repair (but minimal repair,
   which the exact methods take, its repairs taking time or not); and
   inspections they do not take
@@ -343,7 +357,6 @@ comparison):
 | One crew, three pumps (MTTF ~900 h) | 0.996 | 109 | 46 | 189 | 2.0 |
 | Two crews, four pumps | 0.970 | 10.9 | 3.5 | 27.6 | 1.3 |
 | One crew, with age replacement | 0.980 | 3.5 | 1.3 | 5.5 | 1.6 |
-| Cold standby of two units (Weibull) | 0.987 | 4.6 | 1.1 | 4.0 | 2.3 |
 | Cold standby of three units (Weibull) | 0.987 | 81 | 18 | 6.3 | 2.4 |
 | Inspections that take time | 0.958 | 2.8 | 2.5 | 5.0 | 1.8 |
 | Imperfect repair (Kijima I, q = 0.5) | 0.946 | 1.4 | 1.0 | 1.2 | 1.5 |
@@ -358,8 +371,9 @@ instead, see [Conditional runs](#conditional-runs).)
 
 ## Conditional runs
 
-A system needs simulating when some of it does: a standby group of other
-lives, a nested RBD sharing a repair crew, a unit repaired imperfectly. The
+A system needs simulating when some of it does: a warm standby pair of
+units that wear and a switch that can fail, a nested RBD sharing a repair
+crew, a unit repaired imperfectly. The
 rest is usually independent components, whose point availabilities and
 expected events are exact, and whose randomness is most of a plain run's
 error. `conditional=True` simulates only the *modules*, the nodes the exact
@@ -367,8 +381,9 @@ methods over time do not take, and takes every other node exactly given
 their states: given the modules' states at `t`, the system is up with the
 probability its availability with them held so gives, and each simulation
 contributes its expected values given its modules' histories
-(Rao-Blackwell). Twelve units in a line and a cold-standby pair of Weibull
-pumps:
+(Rao-Blackwell). Twelve units in a line and a standby pair of Weibull
+pumps, whose spare ages a twentieth as fast while it waits, and is switched
+in 999 times in 1,000:
 
 ```python
 line = {
@@ -381,7 +396,7 @@ line = {
 pumps = {
     "reliability": surv.Weibull.from_params([800, 2.0]),
     "repairability": surv.Weibull.from_params([40, 1.5]),
-    "standby": {"units": 2},
+    "standby": {"units": 2, "dormancy_factor": 0.05, "switching_probability": 0.999},
 }
 names = list(line) + ["pumps"]
 line_plant = RepairableRBD(
@@ -393,13 +408,13 @@ line_plain = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed
 line_run = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1,
                                      conditional=True)
 line_run.conditional.modules                               # ('pumps',)
-line_plain.mean_availability_interval().standard_error    # -> 9.71e-05
-line_run.mean_availability_interval().standard_error      # -> 1.41e-05
-line_run.mean_availability_interval().estimate            # -> 0.98864
+line_plain.mean_availability_interval().standard_error    # -> 9.80e-05
+line_run.mean_availability_interval().standard_error      # -> 2.26e-05
+line_run.mean_availability_interval().estimate            # -> 0.98853
 ```
 
-The conditional run is worth 48 times as many plain simulations, in about
-the same time: it simulates the pumps alone, and the line's part of the
+The conditional run is worth 19 times as many plain simulations, in about
+twice the time: it simulates the pumps alone, and the line's part of the
 error is gone (by the law of total variance, what is left is the pumps').
 `analysis_routes()["availability"]` names the modules a conditional run
 would simulate.
@@ -415,12 +430,12 @@ own:
 
 ```python
 line_default = line_plant.availability(t_simulation=5000.0, mc_samples=2_000, seed=1)
-line_default.mean_availability_interval().standard_error   # -> 1.41e-05   the conditional run's
+line_default.mean_availability_interval().standard_error   # -> 2.26e-05   the conditional run's
 line_default.conditional.whole                             # True
 ```
 
-It costs a plain run, the modules' simulations and the exact part: here a
-quarter more time than a plain run, for a standard error 6.9 times smaller.
+It costs a plain run, the modules' simulations and the exact part: here about
+three times a plain run's time, for a standard error 4.3 times smaller.
 `conditional=False` keeps the simulations' own means; `conditional=True`
 leaves the rest of the simulation out, for the same means in less time,
 without the spread.
@@ -451,11 +466,10 @@ without the spread.
   `max_samples`. `conditional.states` counts the joint states met. Run
   more simulations to sample the outages.
 - **The exact part.** Each joint state of the modules the simulations meet
-  (each up or down) is worked out once: the system's expected up time,
-  failures and planned outages with the modules held so, on a grid of
-  some 1 300 times (finer near 0, and at the curves' breaks), read between
-  them to about 1e-8 of the window. It costs about what
-  `expected_events` does, per state met, whatever the number of
+  (each up or down) is worked out once: the system's expected up time, failures
+  and planned outages with the modules held so, on a grid of some 1 300 times
+  (finer near 0, and at the curves' breaks), read between them. It costs about
+  what `expected_events` does, per state met, whatever the number of
   simulations.
 - **What it needs.** The other nodes must be independent of the modules,
   and exact. Limited repair crews make every node they serve a module,
@@ -479,11 +493,13 @@ without the spread.
   imperfectly, whose stand-in, repaired as new, drifts from it).
 
 What it gains depends on how much of the error the independent part makes.
-On the line above, most: 43 times. On 150 units in a line with a standby
-pair and a nested two-out-of-three group sharing a crew, whose failures
-make most of the error, 2.8 times, worth 4 times the work at 40 000
-simulations against the compiled engine; on a few units, where the exact
-part's fixed cost is not repaid, nothing.
+On the line above, most: 19 times. Where the modules' own failures make
+nearly all of it, next to none: on 150 units in a line (Weibull lives of
+20,000 to 94,500 hours) with the same pair of pumps and a nested
+two-out-of-three group sharing a crew (lives of Weibull(400, 1.4), repairs
+of Weibull(25, 2)), 1.2 times over 5,000 hours, which takes some 40 000
+simulations to repay the exact part's time against the compiled engine.
+Nor is that fixed cost repaid on a few units.
 
 ## Parallel runs
 
@@ -694,9 +710,9 @@ lifetimes, some 4e10 for `p = 1e-8`. Where the unreliability is exact,
 `ff(x)` gives it at once, to full precision however small it is (it is
 worked out from the components' own failure probabilities, not as one less
 the reliability); through a numerical node, such as a cold-standby group of
-non-exponential units, only to that node's accuracy, about 1e-6. Where a
-node has no exact or numerical reliability (warm standby with two Weibull
-pumps operating, say), `ff` refuses, and
+non-exponential units, to the [accuracy standard](../accuracy.md), however
+small too. Where a node has no exact or numerical reliability (warm standby
+with two Weibull pumps operating, say), `ff` refuses, and
 `unreliability_interval(x)` estimates `P(T <= x)` by simulation, to a
 relative precision, with methods that find rare failures:
 
@@ -736,7 +752,7 @@ half-width is `relative_tolerance` (by default 0.1) of the estimate, or
   components that are distributions; else subset simulation.
 
 Measured on systems of Weibull units whose exact unreliability is known
-(a cold-standby group's by convolution), as how many plain lifetimes one
+(a cold-standby group's numerically), as how many plain lifetimes one
 lifetime of each method is worth at the same precision:
 
 | System (uniforms) | `p` | Sobol | Cross-entropy | Subset |
@@ -873,7 +889,7 @@ pip install "repyability[fast]"
 
 `engine="auto"`, the default of `availability`, `cost` and `compare`, then
 compiles a run when the compiled engine simulates the system and the run is
-long enough to repay loading it: about a third of a second from numba's
+long enough to repay loading it: under a second from numba's
 cache. The first time on a machine (and after numba or RePyability is
 upgraded) numba has to compile the loop, which takes a few minutes:
 `"auto"` never starts that. Until the loop is in the cache it keeps to
@@ -906,13 +922,17 @@ replacement, in zero time or taking time; hidden failures found by
 periodic tests, in zero time or taking time, staggered, and with a coverage
 below 1 (a failure a test misses waits for a full test); fewer repair
 crews than components, the jobs waiting by priority; standby groups,
-cold, warm or hot, with switches that can fail; nested RBDs of any size,
+cold, warm or hot, with switches that can fail; [Markov
+components](repairable.md#markov-components) that start in a state they work
+in; nested RBDs of any size,
 each stepped to its next change as in Python; and the system's
-capacity over time, on systems of up to 63 components. Replacement on
+capacity over time, on systems of up to 63 components (a Markov component
+with a capacity in each state counts for one more or a few). Replacement on
 condition, maintenance groups, imperfect repair, common-cause groups (whose
-shared causes the Python loop draws, see [repairable
-systems](common-cause.md#repairable-systems)), a run from the components'
-states with maintenance, tests or nested RBDs, and other models run in
+shared causes the Python loop draws, see [common-cause
+failures](common-cause.md#repairable-systems)), a run from the components'
+states with maintenance, tests or nested RBDs, or from a Markov component's
+state, and other models run in
 Python, which `"auto"` chooses by itself. With `n_jobs` it
 runs on that many threads, which start at once. Under age replacement (half
 the units maintained in zero time, half taking time), the compiled engine

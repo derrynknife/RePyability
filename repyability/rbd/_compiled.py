@@ -7,7 +7,7 @@ its draws come from its own streams (see ``_streams``) -- in any structure,
 with components held working or broken, antithetic pairs, common random
 numbers and costs, under age and block replacement, with hidden failures
 found by periodic tests, with fewer repair crews than components, with
-standby groups, with nested RBDs, and
+standby groups, with Markov components, with nested RBDs, and
 following the capacity of a system of up to ``MAX_TRACED`` components
 (#155). Anything else (replacement on condition, maintenance groups,
 imperfect repair, models whose draws cannot be streamed) runs in Python,
@@ -25,10 +25,10 @@ nothing when numba is not installed.
 Other packages can add compiled engines of their own (see ``engines``):
 ``engine="auto"`` runs the one of highest priority, numba's being 0, on
 what ``unsupported`` allows: plain components. Age and block
-replacement, inspections, repair crews, standby groups, nested RBDs and
-capacities are numba's own loop's (``unsupported(..., numba=True)``), so a
-system with them runs on numba, not on an engine of the interface's
-version.
+replacement, inspections, repair crews, standby groups, Markov components,
+nested RBDs and capacities are numba's own loop's (``unsupported(...,
+numba=True)``), so a system with them runs on numba, not on an engine of the
+interface's version.
 """
 
 import importlib.util
@@ -88,24 +88,32 @@ def unsupported(
     of the interface's version (see engines) simulates plain
     components; with numba, numba's own loop also simulates age and
     block replacement, inspections of hidden failures, repair crews,
-    standby groups, nested RBDs and the
-    capacity of a system of up to MAX_TRACED components, from new
-    for maintenance, inspections and nested RBDs (a run from the
-    components' states shifts their calendars)."""
+    standby groups, Markov components that start in a state they work in,
+    nested RBDs and the capacity of a system of up to MAX_TRACED
+    components, from new for maintenance, inspections and nested RBDs (a
+    run from the components' states shifts their calendars) and for a
+    Markov component whose state is named."""
     if capacity is not None:
         if not numba:
             return "capacities"
-        if len(rbd.components) > MAX_TRACED:
+        if len(rbd.components) + sum(_state_bits(rbd).values()) > MAX_TRACED:
             return (
-                f"capacities of more than {MAX_TRACED} components (the "
-                "states it follows are bits of 64)"
+                f"capacities of more than {MAX_TRACED} components and "
+                "Markov components' states (the states it follows are bits "
+                "of 64)"
             )
+    given = (states or {}).values()
     if any(kind == _streams.START for _, kind in plan.specs):
         return "components started from a state"
     if (
         numba
         and states
-        and (rbd._preventive or rbd._inspection or _nested(rbd))
+        and (
+            rbd._preventive
+            or rbd._inspection
+            or _nested(rbd)
+            or any(getattr(s, "state", None) is not None for s in given)
+        )
     ):
         return "components started from a state"
     return _unsupported_level(rbd, plan, numba, ())
@@ -121,6 +129,18 @@ def _nested(rbd) -> bool:
     )
 
 
+def _state_bits(rbd) -> dict:
+    """How many bits of a capacity trace's record the state of each Markov
+    component whose states have capacities takes (see ``_kernel._simulate``'s
+    tracing)."""
+    from . import _requirements
+
+    return {
+        node: (len(levels) - 1).bit_length()
+        for node, levels in _requirements._markov_levels(rbd).items()
+    }
+
+
 def _unsupported_level(
     rbd, plan: _streams.Plan, numba: bool, prefix: tuple
 ) -> Optional[str]:
@@ -131,6 +151,7 @@ def _unsupported_level(
 
     from . import _crews, _demands, _duty, _shelves
     from ._covariate_schedule import scheduled
+    from .markov_node import MarkovComponent
     from .modular import Decomposition
 
     if _shelves.of(rbd) is not None:
@@ -149,17 +170,40 @@ def _unsupported_level(
         return "an upgrade"
     if rbd.ccf_groups:
         return "common-cause groups"
+    if rbd._ties is not None:
+        # A life that others stop, end or speed up is the Python loop's
+        # alone (its _TiedLives).
+        return "components whose lives depend on others"
     if _crews._crews_limited(rbd) and not numba:
         return "repair crews"
+    if rbd._delays and (not numba or _crews._crews_limited(rbd)):
+        # Each such repair is drawn by two streams (Spec.before), which
+        # numba's loop reads as one; when its job then asks for a crew is
+        # the Python loop's alone.
+        return "a delay before a repair" + (
+            " and repair crews" if numba else ""
+        )
     if _crews._call_when(rbd):
         # The Python loop's queue has the call-out crew's rule alone.
         return "a call-out crew"
-    if any(a.key == "markov" for a in rbd._standby.values()):
-        # The Python loop's alone: its sojourns and moves.
-        return "Markov components"
+    if _crews._crews_limited(rbd) and rbd.crew_delay is not None:
+        # (As it has the crews' delays and hours.)
+        return "repair crews with a delay before they start"
+    if _crews._crews_limited(rbd) and rbd.crew_hours is not None:
+        return "repair crews with working hours"
     if rbd._standby and not numba:
-        return "standby groups"
-    for arrangement in rbd._standby.values():
+        return (
+            "Markov components"
+            if any(a.key == "markov" for a in rbd._standby.values())
+            else "standby groups"
+        )
+    for node, arrangement in rbd._standby.items():
+        if arrangement.key == "markov":
+            component = rbd.components[node]
+            if component._start @ component._down > 0.0:
+                # The compiled loop starts every component up.
+                return "a Markov component that may start failed"
+            continue
         if arrangement.rates is not None:
             # The compiled loop has standby groups' rules alone.
             return {
@@ -213,6 +257,8 @@ def _unsupported_level(
             if reason is not None:
                 return reason
             continue
+        if type(component) is MarkovComponent:
+            continue  # its draws are always streamed
         if type(component) is not NonRepairable:
             return f"the {type(component).__name__} of node {name!r}"
         clocked = scheduled(component)
@@ -540,12 +586,13 @@ class _System:
         #: number, in all the groups' units), how many operate, the dormant
         #: rate and the switches' chance and stream (-1 for none drawn);
         #: and each unit's streams of lives and repairs, and its group.
+        chains = _chains(rbd, everything, active, stream)
         group_of = np.full(n_all, -1, np.int64)
         groups: list = []
         units: list = []
         for c, (here, name, path, _) in enumerate(everything):
             arrangement = here._standby.get(name)
-            if arrangement is None or not active[c]:
+            if arrangement is None or not active[c] or chains[0][c, 0] >= 0:
                 continue
             group_of[c] = len(groups)
             p = float(arrangement.switching_probability)
@@ -804,6 +851,8 @@ class _System:
             joined("_times"),
             joined("_shares"),
             joined("_hours"),
+            np.array([life._hours_a_unit for life in knots], float),
+            chains,
         )
         initial_up = rbd.is_system_working(
             {node: bool(start[c]) for c, node in enumerate(nodes)}, method
@@ -832,18 +881,26 @@ class _System:
         self.n = n
         # Room for a simulation's system changes: two for each failure it
         # is expected to have (a failure and the restoration after it), and
-        # for each maintenance or test that takes time.
+        # for each maintenance or test that takes time (and two for each of a
+        # Markov component's moves, which its capacity's trace takes one
+        # each of).
         self.room = (
             2
             * sum(
                 (
-                    int(plan.specs[(path, _streams.FAILURE)].rows)
-                    if group_of[c] < 0
-                    else sum(
-                        int(
-                            plan.specs[(path + (unit,), _streams.FAILURE)].rows
+                    int(plan.specs[(path, _streams.SOJOURN)].rows)
+                    if chains[0][c, 0] >= 0
+                    else (
+                        int(plan.specs[(path, _streams.FAILURE)].rows)
+                        if group_of[c] < 0
+                        else sum(
+                            int(
+                                plan.specs[
+                                    (path + (unit,), _streams.FAILURE)
+                                ].rows
+                            )
+                            for unit in range(here._standby[name].units)
                         )
-                        for unit in range(here._standby[name].units)
                     )
                 )
                 + (
@@ -856,6 +913,71 @@ class _System:
             )
             + 2
         )
+
+
+def _chains(rbd, everything: list, active, stream) -> tuple:
+    """The Markov components for numba's own loop (see
+    ``_kernel._next_move``), as ``_events._MarkovUnit`` has them. A row a
+    component (its first column -1 for one of another kind): its first
+    state's place among all the states, the streams of its times in each
+    state, its moves and its state at 0 (-1 for a sure one), the states it
+    may start in, as moves (from, to), and the lowest of its state's bits in
+    the capacity trace (-1 for one with no capacity by state). A row a state:
+    its moves (from, to), and whether the component works in it. Each state's
+    rate out; and each move's state, and the shares of the moves up to it."""
+    from ._events import _shares
+
+    rows = np.full((len(everything), 7), -1, np.int64)
+    states: list = []
+    out: list = []
+    targets: list = []
+    shares: list = []
+
+    def moves(first: int, weights) -> tuple:
+        """The moves to the states of ``weights`` above 0, and where they
+        are."""
+        to = [j for j, weight in enumerate(weights) if weight > 0.0]
+        begin = len(targets)
+        targets.extend(first + j for j in to)
+        shares.extend(_shares([float(weights[j]) for j in to]))
+        return begin, len(targets)
+
+    bits = _state_bits(rbd)
+    free = len(rbd.components)
+    for c, (here, name, path, level) in enumerate(everything):
+        arrangement = here._standby.get(name)
+        if arrangement is None or arrangement.key != "markov" or not active[c]:
+            continue
+        component = here.components[name]
+        first = len(states)
+        begin, stop = moves(first, component._start)
+        shift = -1
+        if level == 0 and name in bits:
+            shift = free
+            free += bits[name]
+        rows[c] = (
+            first,
+            stream((path, _streams.SOJOURN)),
+            stream((path, _streams.MOVE)),
+            (
+                stream((path, _streams.MARKOV_START))
+                if stop - begin > 1
+                else -1
+            ),
+            begin,
+            stop,
+            shift,
+        )
+        for i, rates in enumerate(component._between):
+            states.append((*moves(first, rates), int(component._up[i])))
+            out.append(-float(component._generator[i, i]))
+    return (
+        rows,
+        np.array(states, np.int64).reshape(-1, 3),
+        np.array(out, float),
+        np.array(targets, np.int64),
+        np.array(shares, float),
+    )
 
 
 def _structure(rbd, index: dict) -> tuple:
@@ -1108,6 +1230,7 @@ class Runner:
 
         self._kernel = _kernel
         self._capacity = capacity
+        self._rbd = rbd
         self._nodes = list(rbd.components)
         #: The capacity states met so far, by the components up in them as
         #: bits: their indices into ``_table`` (see ``_kernel.
@@ -1381,12 +1504,8 @@ class Runner:
         known = self._states
         new = [mask for mask in masks.tolist() if mask not in known]
         if new:
-            bits = np.arange(len(self._nodes))
-            up = (np.array(new, dtype=np.int64)[:, None] >> bits) & 1
             columns, levels = self._columns, self._levels
-            for mask, state in zip(
-                new, self._capacity.evaluate(self._nodes, up)
-            ):
+            for mask, state in zip(new, self._evaluated(new)):
                 known[mask] = len(columns[0])
                 columns[0].append(state.finite_mean)
                 columns[1].append(state.unlimited)
@@ -1400,6 +1519,36 @@ class Runner:
                 columns[6].extend(state.probabilities)
             self._table = None
         return np.array([known[mask] for mask in masks.tolist()], np.int64)
+
+    def _evaluated(self, masks: list) -> list:
+        """The capacity states that ``masks``' bits say."""
+        from ._tally import _InState
+
+        held = np.array(masks, dtype=np.int64)[:, None]
+        up = (held >> np.arange(len(self._nodes))) & 1
+        if not self._capacity.markov:
+            return self._capacity.evaluate(self._nodes, up)
+        # Some of the bits say which state a Markov component is in.
+        followed = {
+            node: (int(row[6]), bits)
+            for node, row in zip(self._nodes, self._model.upkeep[-1][0])
+            for bits in [_state_bits(self._rbd).get(node)]
+            if bits is not None and row[6] >= 0
+        }
+        return self._capacity.states(
+            [
+                frozenset(
+                    node
+                    for node, works in zip(self._nodes, row)
+                    if not works and node not in followed
+                )
+                | {
+                    _InState(node, mask >> shift & (1 << bits) - 1)
+                    for node, (shift, bits) in followed.items()
+                }
+                for mask, row in zip(masks, up)
+            ]
+        )
 
     def _capacity_into(self, tally, starts, counts, times, masks) -> None:
         """Follow the capacity of a batch's simulations from what the loop

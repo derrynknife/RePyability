@@ -15,12 +15,13 @@ mean replacement.
 
 Put into service as new within a block interval, a unit is an alternating
 renewal process of lives and repairs up to the next block time. Its
-expected number of failures ``N(x)`` and probability of being up ``A(x)``,
-a time ``x`` after it was put into service, solve renewal equations whose
-renewal distribution ``H`` is that of a life plus a repair. A repair still
-going on at a block time carries the unit into the next interval, where it
-starts as new once the repair is done. The cycle ends at the first block
-time at which the unit is up.
+expected failures ``N(x)`` and probability of being in a repair ``D(x)``, a
+time ``x`` after it was put into service, are those of a unit that nothing
+maintains, read from that unit's curve (``_curves._new_unit_curve``), and
+the units put into service after a repair by then are ``N(x) - D(x)``. A
+repair still going on at a block time carries the unit into the next
+interval, where it starts as new once the repair is done. The cycle ends at
+the first block time at which the unit is up.
 
 Over time and through a cycle the unit is followed by the same steps, from
 one block time to the next (``_followed``): over time a block time at which
@@ -28,6 +29,12 @@ it is up starts its replacement; through a cycle it ends the cycle, and what
 follows is given that the cycle goes on. Each of its long-run values over an
 interval is the sum of the cycle's intervals' over their mean number, which
 gives the interval that repeats in the long run too (``BlockCycle.settled``).
+
+A unit put into service may be dead on arrival. Where repairs take no time
+the next is put in at once, until one works, so all of this is of the units
+that work as they are put in, by the life they have (``_from_zero.working``).
+The others are counted as the events are read (``BlockCurve.events``): as
+many for each unit that works, on average, as their odds.
 
 A small probability of being down keeps its digits: it is worked out as
 itself, never as one less the probability of being up. A unit is down if it
@@ -38,25 +45,64 @@ Everything is computed on a grid of step ``h``. An integral against a
 distribution uses the distribution's exact increments over each grid cell
 (from its CDF, or from the integral of its survival function), so atoms
 (instant or fixed-length repairs and replacements) and densities that are
-infinite at 0 are handled. The renewal equations are solved by the midpoint
-rule, and where the unit is put into service within an interval is kept as
-masses on the grid points, each spread over the two nearest so that its
-mean is kept. The error falls as ``h ** 2``.
+infinite at 0 are handled. Where units are put into service within an
+interval, at times that vary, is kept as masses on the grid points, each
+spread over the two nearest so that its mean is kept, and their failures as
+a mass in each cell and how it leans across it (``_failing``). The error
+falls as ``h ** 2``.
+
+What happens within a step is not lost: a repair may take far less than one,
+so the values bend sharply just after a block time, as the repairs under way
+at it end and the units replaced at it (or a known time after) start to
+fail. Those bends are known apart from the grid (``_point_availability.
+Bends``): the units put into service at a time known go by their own curve,
+fine from its start, and what is left of the repairs by their own
+distribution. Between the grid's points only the rest is read on a parabola
+(``BlockCurve``).
 """
 
 import math
+from functools import cached_property
 from itertools import repeat
-from typing import Any, Callable, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    Union,
+)
 
 import numpy as np
 
+from ._common import _cdf_from
+from ._from_zero import some_dead, working
 from ._model_utils import (
     MODEL_ERRORS,
+    before_nudge,
     distribution_name,
+    is_mixture,
     model_mean,
     never_fails,
 )
-from ._point_availability import _cell_integrals, knots, on_grid
+from ._point_availability import (
+    Bends,
+    BlockCurve,
+    First,
+    Lasting,
+    Own,
+    Remaining,
+    Survival,
+    _cell_integrals,
+    _cell_means,
+    _survival_weights,
+    _time_range,
+    block_place,
+    knots,
+    on_grid,
+)
 
 _GAUSS = np.polynomial.legendre.leggauss(8)
 
@@ -89,11 +135,10 @@ def _values(function, x) -> np.ndarray:
     return np.asarray(values, dtype=float).reshape(x.shape)
 
 
-def _running(values: np.ndarray, h: float) -> np.ndarray:
-    """The integral of ``values``, linear between points ``h`` apart, from
-    the first to each."""
-    cells = 0.5 * h * (values[1:] + values[:-1])
-    return np.concatenate([[0.0], np.cumsum(cells)])
+def _over_cells(values: np.ndarray, h: float) -> np.ndarray:
+    """The integral of ``values``, on points ``h`` apart, over each cell
+    between them, read there as a ``BlockCurve`` reads them."""
+    return h * _cell_means(values)
 
 
 def _cumulative(function, edges: np.ndarray) -> np.ndarray:
@@ -118,7 +163,7 @@ class _Duration:
             self.fixed = 0.0
         elif distribution_name(model) == "ExactEventTime":
             self.fixed = float(np.ravel(model.params)[0])
-        elif distribution_name(model) is None:
+        elif distribution_name(model) is None and not is_mixture(model):
             raise NotImplementedError(
                 f"Component {node!r}: its {what} model is not a surpyval "
                 "parametric model, which the exact block-replacement values "
@@ -130,6 +175,18 @@ class _Duration:
                 "so it would end up down for good under block replacement. "
                 f"{_UNSUPPORTED}"
             )
+
+    @cached_property
+    def law(self) -> Survival:
+        """Its survival function, with its CDF worked out as itself."""
+        return Survival(self.sf, self.cdf)
+
+    @cached_property
+    def least(self) -> float:
+        """The least time that it takes (0, if some are over at once)."""
+        if self.fixed is not None:
+            return self.fixed
+        return _time_range(self.law, knots(self.model))[0]
 
     def mean(self) -> float:
         return self.fixed if self.fixed is not None else model_mean(self.model)
@@ -170,18 +227,18 @@ class _Duration:
         return self.sf(x)
 
     def in_progress(self, edges: np.ndarray) -> np.ndarray:
-        """The integral of ``P(duration > v)`` from the first of the grid
-        ``edges`` to each (from 0, the expected time it has run, of the
-        first ``x``; up to a constant, for one of a fixed length): each
-        cell split at the duration's quantiles, as it may be far shorter
-        than a cell."""
+        """The integral of ``P(duration > v)``, the time it is expected to
+        run, over each cell of the grid ``edges``: each split at the
+        duration's quantiles, as it may be far shorter than a cell."""
         if self.fixed is not None:
-            return np.minimum(edges, self.fixed)
-        cells = _cell_integrals(self.sf, edges, knots(self.model))
-        return np.concatenate([[0.0], np.cumsum(cells)])
+            return np.diff(np.minimum(edges, self.fixed))
+        return _cell_integrals(self.sf, edges, knots(self.model))
 
 
-def _check_life(life, node) -> None:
+def live_units(life, repair, node, interval: float) -> Tuple[Any, float]:
+    """The life of a component's units that work as they are put in, and the
+    share of the others, dead on arrival, which the values are worked out
+    from; or raise, if they do not cover its ``life``, with its ``repair``."""
     name = distribution_name(life)
     if name is None or name in (
         "ExactEventTime",
@@ -193,232 +250,71 @@ def _check_life(life, node) -> None:
             "surpyval parametric lifetime with a density; its reliability "
             f"model is not one. {_UNSUPPORTED}"
         )
-    if float(getattr(life, "f0", 0.0) or 0.0) > 0.0:
+    if _Duration(repair, "repair", node).fixed == 0.0:
+        return working(life)
+    if some_dead(life, interval):
         raise NotImplementedError(
             f"Component {node!r}: some of its units are dead on arrival "
-            "(f0 > 0), which the exact block-replacement values do not "
-            f"cover. {_UNSUPPORTED}"
+            "(f0 > 0, or lives that would end before 0), which the exact "
+            "block-replacement values do not cover where a repair takes "
+            f"time. {_UNSUPPORTED}"
         )
+    return life, 0.0
 
 
-def _steps(life, interval: float, replace: Optional[_Duration] = None) -> int:
-    """Grid steps per block interval: enough to resolve the lives, and so
-    that a replacement of a fixed length (``replace``) ends at one of the
-    grid's points, where the units put into service then start, if it and
-    the interval are whole multiples of a time that long (``on_grid``)."""
+def _steps(
+    life,
+    interval: float,
+    replace: Optional[_Duration] = None,
+    longest: float = math.inf,
+) -> int:
+    """Grid steps per block interval: enough to resolve the lives, none
+    longer than ``longest``, and so that a replacement of a fixed length
+    (``replace``) ends at one of the grid's points, where the units put into
+    service then start, if it and the interval are whole multiples of a time
+    that long (``on_grid``)."""
+    life, _ = working(before_nudge(life))
     p = 1.0 - never_fails(life)
     quartiles = np.ravel(life.qf(np.array([0.25 * p, 0.75 * p])))
     spread = float(quartiles[1] - quartiles[0])
     if not np.isfinite(spread) or spread <= 0.0:
         steps = _MAX_STEPS
     else:
-        wanted = int(np.ceil(_STEPS_PER_SPREAD * interval / spread))
-        steps = int(np.clip(wanted, _MIN_STEPS, _MAX_STEPS))
+        step = min(spread / _STEPS_PER_SPREAD, longest)
+        steps = int(np.clip(np.ceil(interval / step), _MIN_STEPS, _MAX_STEPS))
     end = math.fmod(replace.fixed or 0.0, interval) if replace else 0.0
     aligned = interval / on_grid(interval / steps, end, interval)
     whole = round(aligned)
     return whole if abs(aligned - whole) <= 1e-9 * whole else steps
 
 
-def _renewal(H: np.ndarray, rhs: np.ndarray) -> np.ndarray:
-    """Solve ``X(x) = b(x) + integral_0^x X(x - s) dH(s)`` on the grid for
-    each row ``b`` of ``rhs``, by the midpoint rule: ``X`` at the middle of
-    each cell of ``s`` is the mean of its values at the cell's ends."""
-    steps = len(H) - 1
-    # c[j] = dH_j / 2 for the j-th cell (c[0] and c[steps + 1] are 0);
-    # X[i - k] weighs e[k - 1] = c[k] + c[k + 1], and X[0] weighs c[i].
-    c = np.concatenate([[0.0], 0.5 * np.diff(H), [0.0]])
-    e = c[1:-1] + c[2:]
-    X = np.empty_like(rhs)
-    X[:, 0] = rhs[:, 0]
-    denominator = 1.0 - c[1]
-    # The rows of X in reverse order, so that X[i - 1], ..., X[1] is a
-    # contiguous slice.
-    backwards = np.zeros_like(rhs)
-    last = steps  # backwards[:, last] is X[:, 0]
-    backwards[:, last] = X[:, 0]
-    for i in range(1, steps + 1):
-        total = rhs[:, i] + c[i] * X[:, 0]
-        if i > 1:
-            start = last - i + 1  # X[i - 1] ... X[1]
-            total = total + backwards[:, start:last] @ e[: i - 1]
-        X[:, i] = total / denominator
-        backwards[:, last - i] = X[:, i]
-    return X
-
-
 def _masses(
-    total: float, wait: np.ndarray, held: np.ndarray, steps: int, h: float
-):
-    """Where a unit is put into service in a block interval, as masses on
-    the interval's grid points: ``total``, the probability that it is, from
-    the interval's start on; ``wait``, the probability on the grid that it
-    is still to be; and ``held``, the integral of ``wait``. Each part of the
-    distribution goes to the two nearest grid points, so its mean is kept;
-    at the interval's end only the part before it counts (the rest belongs
-    to the next interval)."""
+    total: float, still: np.ndarray, held: np.ndarray, steps: int, h: float
+) -> np.ndarray:
+    """Where a unit is put into service in a block interval, as masses on the
+    interval's grid points: ``total`` is the probability that it is to be,
+    ``still`` that on the grid that it still is, and ``held`` the integral of
+    ``still`` over each cell. Each part of the distribution goes to the two
+    nearest grid points, so its mean is kept; at the interval's end only the
+    part before it counts (the rest belongs to the next interval)."""
     w = np.empty(steps + 1)
-    w[0] = total - held[1] / h
-    w[1:steps] = -np.diff(held[: steps + 1], 2) / h
-    w[steps] = (held[steps] - held[steps - 1]) / h - wait[steps]
+    w[0] = total - held[0] / h
+    w[1:steps] = -np.diff(held[:steps]) / h
+    w[steps] = held[steps - 1] / h - still[steps]
     return w
 
 
-def _failing(w: np.ndarray, N: np.ndarray, h: float) -> np.ndarray:
-    """The failures in each cell of an interval, per unit time, of the units
-    put into service in it (``w``, masses on its points), each with ``N``
-    expected failures by each time after: from ``N``'s own increments, so
-    that a cell with few keeps its digits."""
-    from scipy.signal import fftconvolve
-
-    return fftconvolve(w[:-1], np.diff(N))[: len(N) - 1] / h
-
-
-class _Grid(NamedTuple):
-    """What a unit under block replacement is followed on: the grid over a
-    block interval (step ``h``) and the ``length + 1`` points ``rho`` after
-    its start that a repair or replacement can reach; for a unit put into
-    service as new at the interval's start, over the interval, its expected
-    failures ``N``, and its probability of being down ``D`` (in a repair)
-    and of being up ``A``, one less it; ``in_repair``, the integral of the
-    repair's survival function over each cell; and the repair and the
-    replacement."""
-
-    interval: float
-    steps: int
-    h: float
-    grid: np.ndarray
-    length: int
-    rho: np.ndarray
-    N: np.ndarray
-    D: np.ndarray
-    A: np.ndarray
-    in_repair: np.ndarray
-    fix: _Duration
-    replace: _Duration
-    #: With ``starts``: the expected number of units put into service after
-    #: a repair by each grid time, ``M`` (the renewal function of a life
-    #: and a repair); and ``integral_0^x G``, ``G`` the repair's CDF, on the
-    #: long grid.
-    renewals: Optional[np.ndarray] = None
-    done: Optional[np.ndarray] = None
-    #: With ``starts``: ``H``, the CDF of a life plus a repair, on the
-    #: grid (from one unit put into service to the next, after a repair).
-    H: Optional[np.ndarray] = None
-
-
-def _grid(
-    life,
-    repair,
-    duration,
-    interval: float,
-    node,
-    starts: bool = False,
-    life_checked: bool = True,
-    steps: Optional[int] = None,
-) -> _Grid:
-    """The grid and renewal functions of a unit under block replacement
-    (see ``block_cycle`` for the arguments; ``starts``: with the renewal
-    function of the units put into service, for replacement on
-    condition; ``life_checked=False``: the life is a degradation
-    process, which ``_level_replacement`` checks itself; ``steps``: the
-    grid's steps over the interval, by default ``_steps``)."""
-    from scipy.signal import fftconvolve
-
-    if life_checked:
-        _check_life(life, node)
-    fix = _Duration(repair, "repair", node)
-    replace = _Duration(duration, "replacement", node)
-    T = float(interval)
-    if steps is None:
-        steps = _steps(life, T, replace)
-    h = T / steps
-    grid = h * np.arange(steps + 1)
-
-    F = np.clip(_values(life.ff, grid), 0.0, 1.0)  # a life's CDF
-    F[0] = 0.0
-
-    # How far the repairs and replacements that carry a unit from one
-    # interval into the next can reach.
-    reach = max(fix.tail(), replace.tail())
-    length = int(np.ceil(reach / h)) + steps + 2
-    if length + steps > _MAX_GRID or not np.isfinite(reach):
-        raise NotImplementedError(
-            f"Component {node!r}: its repairs or replacements can take far "
-            "longer than its block interval, too long to follow on the grid "
-            f"of the exact block-replacement values. {_UNSUPPORTED}"
-        )
-    long_grid = h * np.arange(length + steps + 1)
-    # The block times on it to the last bit, so that a time that ends at one
-    # does (see ``_Duration.lasts``).
-    long_grid[::steps] = T * np.arange(len(long_grid[::steps]))
-
-    # A life plus a repair, H = F * G, with each cell's life taken at a
-    # constant density and the repair integrated exactly over it.
-    repaired = fix.in_progress(long_grid)
-    done = long_grid - repaired  # integral_0^x G, G the repair CDF
-    ended = np.diff(F) / h
-    H = np.zeros(steps + 1)
-    H[1:] = fftconvolve(ended, np.diff(done[: steps + 1]))[:steps]
-    H = np.clip(H, 0.0, 1.0)
-    # The repair still going on at a block time, for a failure in each cell
-    # before it: its integral over the cell, from the end of the interval.
-    in_repair = np.diff(repaired)
-    # In the repair after its first failure: F - H, as itself.
-    first = np.zeros(steps + 1)
-    first[1:] = fftconvolve(ended, in_repair[:steps])[:steps]
-
-    rows = [F, np.maximum(first, 0.0)] + ([H] if starts else [])
-    solved = _renewal(H, np.vstack(rows))
-    N, D = solved[0], solved[1]
-    return _Grid(
-        T,
-        steps,
-        h,
-        grid,
-        length,
-        long_grid[: length + 1],
-        N,
-        D,
-        1.0 - D,
-        in_repair,
-        fix,
-        replace,
-        solved[2] if starts else None,
-        done if starts else None,
-        H if starts else None,
-    )
-
-
-def _later(values: np.ndarray, g: _Grid) -> np.ndarray:
-    """``values`` on ``g.rho`` from an interval's start, on ``g.rho`` from
-    its end (none past the last of them)."""
-    steps = g.steps
-    return np.concatenate([values[steps:], np.zeros(steps)])
-
-
-def _carry(wait: np.ndarray, held: np.ndarray, density: np.ndarray, g: _Grid):
-    """Into the next interval: the probability that the unit is still to be
-    put into service a time after this interval's end, on ``g.rho`` from
-    that end, and its integral. That is what was still to be by then (from
-    ``wait``, that probability from this interval's start, and ``held``,
-    its integral; whatever is left at the end of ``g.rho`` is put into
-    service there), and the repairs still going on, of the failures in each
-    of this interval's cells (``density``, per unit time)."""
-    from scipy.signal import fftconvolve
-
-    steps, h, length = g.steps, g.h, g.length
-    rest = held[steps:] - held[steps]
-    wait = _later(wait, g)
-    held = np.concatenate([rest, np.full(steps, rest[-1])])
-    if g.fix.fixed != 0.0:
-        ongoing = fftconvolve(
-            g.in_repair[: steps + length], density, mode="valid"
-        )[: length + 1]
-        ongoing = np.maximum(ongoing, 0.0)
-        wait = wait + ongoing
-        held = held + _running(ongoing, h)
-    return wait, held
+def _failing(counts: np.ndarray) -> np.ndarray:
+    """The failures in each cell of a grid, by the expected number of them by
+    each of its points (``counts``), and how they lean across it, a row each:
+    their density in a cell is ``rise + lean (2 x - 1)`` a step, ``x`` of the
+    way across it, with the slope the cells either side give it (never below
+    0)."""
+    rise = np.maximum(np.diff(counts), 0.0)
+    if len(rise) < 3:
+        return np.array([rise, np.zeros(len(rise))])
+    lean = 0.5 * np.gradient(rise, edge_order=2)
+    return np.array([rise, np.clip(lean, -rise, rise)])
 
 
 class Begun(NamedTuple):
@@ -442,18 +338,479 @@ class Begun(NamedTuple):
         after the start, as what is due then finds it."""
         return self.chance * self.time.lasts(self.since + s)
 
+    def left(self) -> float:
+        """The probability that it is still going on at the start."""
+        return float(self.lasts(np.zeros(1))[0])
+
     def over(self) -> bool:
         """Whether it is all but surely over at the start: still going on
         with no more than 1e-12 of the chance that it was begun (for one
         known to be going on then, that it is)."""
-        left = float(self.lasts(np.zeros(1))[0])
-        return left <= 1e-12 * min(self.chance, 1.0)
+        return self.left() <= 1e-12 * min(self.chance, 1.0)
 
     def in_progress(self, s: np.ndarray) -> np.ndarray:
-        """How long it is expected to go on by each time of ``s``, a grid
+        """How long it is expected to go on in each cell of ``s``, a grid
         from the start."""
-        gone = self.time.in_progress(self.since + s)
-        return self.chance * (gone - gone[0])
+        return self.chance * self.time.in_progress(self.since + s)
+
+
+#: A unit put into service as new at the start: as one is that has just been
+#: replaced in no time, which a block time then finds down.
+_NEW = Begun(1.0, 0.0, _Duration(None, "replacement", None), True)
+
+
+class _Down(NamedTuple):
+    """What a unit that is down as a block time is taken is in, on which all
+    that follows depends. On the points ``rho`` of a ``_Grid``, from the block
+    time: ``wait``, the probability that it is still in a repair after a
+    failure before it; ``going``, in a repair or a replacement of a varying
+    length begun at an exact time before the last; and ``held``, the integral
+    of the two over each cell between the points (not from the first to each:
+    where a unit is put into service is told by the cells' differences, which
+    the rounding of a long repair's running total would drown). ``rate`` is the
+    rate of its failures just before the block time and the slope of it there
+    (see ``Bends``), and ``begun`` what else began at an exact time: at the
+    last, or of a length known. ``lasting`` is the part of ``wait`` that ends
+    faster than the grid may follow, where the interval before had a finer
+    one."""
+
+    wait: np.ndarray
+    going: np.ndarray
+    held: np.ndarray
+    rate: np.ndarray
+    begun: Tuple[Begun, ...] = ()
+    lasting: Optional[Lasting] = None
+
+    @classmethod
+    def none(cls, g: "_Grid") -> "_Down":
+        """A unit that is not down."""
+        nothing = np.zeros(g.length + 1)
+        return cls(nothing, nothing, nothing[1:], np.zeros(2))
+
+    @classmethod
+    def new(cls, g: "_Grid") -> "_Down":
+        """A unit put into service as new at the block time."""
+        return cls.none(g)._replace(begun=(_NEW,))
+
+    def chance(self) -> float:
+        """The probability that it is down as the block time is taken."""
+        left = sum(one.left() for one in self.begun)
+        return float(self.wait[0] + self.going[0]) + left
+
+    def given(self, chance: float) -> "_Down":
+        """The same, given what has ``chance``."""
+        begun = (o._replace(chance=o.chance / chance) for o in self.begun)
+        wait, going, held, rate = (values / chance for values in self[:4])
+        return _Down(wait, going, held, rate, tuple(begun))
+
+    def replaced(self, chance: float, time: _Duration) -> "_Down":
+        """The same, once the block time has been taken: replaced there with
+        probability ``chance``, which takes ``time``."""
+        if chance <= 0.0:
+            return self
+        now = Begun(chance, 0.0, time, True)
+        return self._replace(begun=self.begun + (now,))
+
+    def at(self, g: "_Grid") -> np.ndarray:
+        """The probability that it is in a repair after a failure, and in what
+        began at an exact time, at each of ``g.rho``: a row for each."""
+        begun = sum((g.going_on(one)[0] for one in self.begun), self.going)
+        return np.array([self.wait, begun])
+
+    def later(self, g: "_Grid", fails: np.ndarray) -> "_Down":
+        """What it is in at the end of the interval of ``g``, from this just
+        after its start: with the repairs of the failures in each of its
+        cells, ``fails`` (see ``_failing``)."""
+        wait, held, rate = g.under_repair(fails)
+        wait = wait + _later(self.wait, g)
+        held = held + _later(self.held, g)
+        going, begun = _later(self.going, g), []
+        for one in self.begun:
+            one = one.later(g.interval)
+            if one.over():
+                continue
+            if one.time.fixed is not None:
+                begun.append(one)
+                continue
+            lasts, its_time = g.going_on(one)
+            going, held = going + lasts, held + its_time
+        return _Down(wait, going, held, rate, tuple(begun))
+
+    def onto(self, g: "_Grid", other: "_Grid") -> "_Down":
+        """The same on the points of the grid ``other``, from those of ``g``:
+        between them linear, but for what bends there (see ``Bends``), and
+        past the last none left. On a coarser one it may end faster than
+        the points tell, so what is on the finer goes with it
+        (``Lasting``)."""
+        if other is g:
+            return self
+        bent, its_time = g.ending(self.rate)
+        rest = self.wait - bent
+        its_rest = np.append(0.0, np.cumsum(self.held - its_time))
+        wait = np.interp(other.rho, g.rho, rest, right=0.0)
+        held = np.diff(np.interp(other.rho, g.rho, its_rest))
+        lasting = None
+        still = self.wait + self.going
+        if other.h > g.h and still[0] > 0.0:
+            lasting = Lasting(g.rho, rest, still)
+        bent, its_time = other.ending(self.rate)
+        return self._replace(
+            wait=wait + bent,
+            going=np.interp(other.rho, g.rho, self.going, right=0.0),
+            held=held + its_time,
+            lasting=lasting,
+        )
+
+
+class _Passed(NamedTuple):
+    """A unit's block interval, from what it was in at its start: the
+    probability that it is in a repair after a failure (``failed``, at the
+    points of the grid) and its expected failures in each cell between them
+    (``fails``, see ``_failing``); the units put into service at exact times,
+    with their chances (``starts``), and just before the interval the rate,
+    and its slope, of the failures there are no more of in it (``rate``),
+    which bend its values between the points (see ``Bends``); and ``put_in``,
+    the masses on the points of the units put into service as all else it was
+    in ends."""
+
+    failed: np.ndarray
+    fails: np.ndarray
+    starts: Dict[Union[Own, Lasting], float]
+    rate: np.ndarray
+    put_in: np.ndarray
+
+
+class _Grid:
+    """What a unit under block replacement is followed on: the grid over a
+    block interval (``steps`` of ``h``) and the ``length + 1`` points ``rho``
+    after its start that a repair or replacement can reach.
+
+    ``new`` is the curve of a unit put into service as new
+    (``_curves._new_unit_curve``; by default worked out over the interval):
+    ``D`` is its probability of being in a repair at the grid's points,
+    ``fails`` its failures in each cell (see ``_failing``), and ``renewals``
+    the units put into service in each cell after its repairs.
+    ``under_way`` is the chance that the repair of a failure in a cell, so
+    many cells before, is under way: of one at a constant density in the
+    cell, and what a lean across it adds, a row each. ``left`` is what is left
+    of a repair from each time on (``Remaining``).
+
+    ``life`` is that of the units that work as they are put in, and ``dead``
+    the share of the others (see ``live_units``).
+
+    ``switch``, ``(at, other)``: the units put into service from ``at`` after
+    the interval's start have the life of the grid ``other``, on the same
+    points. Its step is ``longest`` at most, unless its ``steps`` are
+    given."""
+
+    def __init__(
+        self,
+        life,
+        repair,
+        duration,
+        interval: float,
+        node=None,
+        dead: float = 0.0,
+        steps: Optional[int] = None,
+        new=None,
+        longest: float = math.inf,
+    ):
+        self.life, self.node, self.dead = life, node, dead
+        self.switch: Optional[Tuple[float, "_Grid"]] = None
+        self.fix = fix = _Duration(repair, "repair", node)
+        self.replace = replace = _Duration(duration, "replacement", node)
+        self.interval = T = float(interval)
+        self.steps = steps = steps or _steps(life, T, replace, longest)
+        self.h = h = T / steps
+        self.grid = h * np.arange(steps + 1)
+        self.grid[-1] = T
+        # How far the repairs and replacements that carry a unit from one
+        # interval into the next can reach.
+        reach = max(fix.tail(), replace.tail())
+        length = int(np.ceil(reach / h)) + steps + 2 if reach < np.inf else 0
+        if not 0 < length + steps <= _MAX_GRID:
+            raise NotImplementedError(
+                f"Component {node!r}: its repairs or replacements can take "
+                "far longer than its block interval, too long to follow on "
+                "the grid of the exact block-replacement values. "
+                f"{_UNSUPPORTED}"
+            )
+        self.length = length
+        long_grid = h * np.arange(length + steps + 1)
+        # The block times on it to the last bit, so that a time that ends at
+        # one does (see ``_Duration.lasts``).
+        long_grid[::steps] = T * np.arange(len(long_grid[::steps]))
+        self.rho = long_grid[: length + 1]
+        splits = knots(fix.model)
+        self.left = Remaining(fix.sf, splits)
+        # Integrated finely enough that the repairs under way at a block time
+        # are those ``left`` gives to rounding: what is left of them long
+        # after it is a small part of them.
+        fine = np.linspace(splits[:-1], splits[1:], 4, endpoint=False)
+        splits = np.union1d(splits, fine)
+        flat, slope, _ = _survival_weights(fix.sf, long_grid, splits)
+        self.under_way = np.array([flat, 2.0 * slope])
+        self._left_at_rho = self.left(self.rho)
+        self.new = self._unit(T) if new is None else new
+        failures = self.new.events(self.grid)["failures"]
+        self.D = self.new.failed_at(self.grid)
+        self.fails = _failing(failures)
+        # How far the means of the two over each cell are from those of the
+        # lines between the points.
+        ends = np.array([self.D, failures])
+        inside = 0.5 + np.array([[-0.5], [0.5]]) / math.sqrt(3.0)
+        inside = (self.grid[:-1] + h * inside).ravel()
+        means = np.array(
+            [self.new.failed_at(inside), self.new.events(inside)["failures"]]
+        )
+        means = means.reshape(2, 2, steps).mean(axis=1)
+        self.bent = means - 0.5 * (ends[:, 1:] + ends[:, :-1])
+        self.renewals = np.diff(failures - self.D)
+        self._own: dict = {}
+        self._going_on: dict = {}
+
+    @property
+    def odds(self) -> Tuple[Tuple[float, float], ...]:
+        """How many units are dead on arrival for each that works, of those
+        put in from each time after the interval's start: ``(time,
+        odds)``."""
+        own = ((0.0, self.dead / (1.0 - self.dead)),)
+        if self.switch is None:
+            return own
+        at, other = self.switch
+        return own + ((at, other.dead / (1.0 - other.dead)),)
+
+    def _unit(self, length: float, after: float = 0.0, first=None):
+        """The curve over ``length`` of a unit put into service as new
+        ``after`` the interval's start, or that is ``first`` there."""
+        from ._curves import _new_unit_curve
+
+        life, switch = self.life, None
+        if self.switch is not None:
+            at, other = self.switch
+            if at <= after:
+                life = other.life
+            else:
+                switch = at - after, other.life
+        return _new_unit_curve(
+            life, self.fix.model, length, self.node, first, switch
+        )
+
+    def own(self, one: Begun) -> Tuple[float, Own, np.ndarray, np.ndarray]:
+        """The units put into service in the interval once ``one`` is over:
+        the chance of them, themselves, and of each one the probability of
+        being in a repair at the grid's points and the failures in each cell.
+        After a time known, they start then; after one that varies, their
+        curve starts with what is left of it."""
+        time, since = one.time, one.since
+        if (time, since) not in self._own:
+            left = 1.0
+            if time.fixed is not None:
+                after = time.fixed - since
+                curve = self.new
+                if self.switch is not None:
+                    curve = self._unit(self.interval, after)
+                own = Own(after, curve)
+            else:
+                if since > 0.0:
+                    left = float(time.sf(np.array([since]))[0])
+                splits = knots(time.model) - since
+                first = First(
+                    down_sf=Survival(
+                        lambda s: time.sf(since + s) / left,
+                        _cdf_from(time.model, since, new=since == 0.0),
+                    ),
+                    down_splits=splits[splits > 0.0],
+                    maintenance=True,
+                )
+                own = Own(0.0, self._unit(self.interval, first=first))
+            self._own[time, since] = (
+                left,
+                own,
+                own.failed(self.grid),
+                _failing(own.failures(self.grid)),
+            )
+        left, own, failed, fails = self._own[time, since]
+        return one.chance * left, own, failed, fails
+
+    def going_on(self, one: Begun) -> Tuple[np.ndarray, np.ndarray]:
+        """The probability that ``one`` is still going on at each of ``rho``
+        after the interval's start, as what is due then finds it, and its
+        integral over each cell between them."""
+        key = one.time, one.since
+        if key not in self._going_on:
+            whole = one._replace(chance=1.0)
+            self._going_on[key] = (
+                whole.lasts(self.rho),
+                whole.in_progress(self.rho),
+            )
+        lasts, its_time = self._going_on[key]
+        return one.chance * lasts, one.chance * its_time
+
+    def repairing(self, fails: np.ndarray) -> np.ndarray:
+        """The probability that the repair of a failure is under way, of the
+        failures ``fails`` in each cell of a step (see ``_failing``), at the
+        grid's points from the first cell's start on, as far as one can last
+        past the last."""
+        from scipy.signal import fftconvolve
+
+        out = np.zeros(fails.shape[1] + self.length + 1)
+        if self.fix.fixed != 0.0 and fails.any():
+            going = fftconvolve(self.under_way, fails, axes=1).sum(axis=0)
+            out[1:] = np.maximum(going[: len(out) - 1], 0.0)
+        return out
+
+    def ending(self, rate: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Of failures at a ``rate`` (and its slope) before a block time: the
+        probability that the repair of one is under way at each of ``rho``
+        after it, and its integral over each cell between them (see
+        ``Bends``)."""
+        first, second, third = self._left_at_rho
+        return (
+            rate[0] * first - rate[1] * second,
+            rate[1] * np.diff(third) - rate[0] * np.diff(second),
+        )
+
+    def under_repair(self, fails: np.ndarray):
+        """Of the failures ``fails`` in each cell of a step up to a block time
+        (see ``_failing``): the probability that the repair of one is under
+        way at each of ``rho`` after it, its integral over each cell between
+        them, and the rate of the failures just before the block time, with
+        its slope there."""
+        wait, held = np.zeros(self.length + 1), np.zeros(self.length)
+        rate = np.zeros(2)
+        cells = fails.shape[1]
+        if self.fix.fixed != 0.0 and cells:
+            wait = self.repairing(fails)[cells:]
+            rate = _rate(fails, -1, self.h)
+            bent, bent_time = self.ending(rate)
+            held = bent_time + _over_cells(wait - bent, self.h)
+        return wait, held, rate
+
+    def follow(
+        self, down: _Down, kept: Optional[np.ndarray] = None
+    ) -> _Passed:
+        """A unit's interval, from ``down``, what it is in just after its
+        start, a replacement there included; or it is up there and stays in
+        service, its failures ``kept`` in each cell of the interval (see
+        ``_failing``).
+
+        The units put into service at exact times, or after what began at one
+        and takes a varying time, each have their own curve (``own``). All
+        others follow the repairs under way at the start and those of the
+        units kept: masses on the grid's points, each with a new unit's values
+        from then."""
+        from scipy.signal import fftconvolve
+
+        steps, h = self.steps, self.h
+        failed = down.wait[: steps + 1]
+        still = failed + down.going[: steps + 1]
+        fails, rate = np.zeros((2, steps)), down.rate
+        put_in = _masses(still[0], still, down.held, steps, h)
+        coming = still[:-1] - still[1:]
+        starts: Dict[Union[Own, Lasting], float] = {}
+        # Those in what ends faster than the grid may follow, on their own.
+        spread = put_in
+        if down.lasting is not None:
+            spread, coming = np.zeros(steps + 1), np.zeros(steps)
+            chance = float(down.lasting.still[0])
+            own = Own(
+                0.0, self._unit(self.interval, first=down.lasting.first())
+            )
+            starts = {down.lasting: 1.0, own: chance}
+            failed = failed + chance * own.failed(self.grid)
+            fails = fails + chance * _failing(own.failures(self.grid))
+        if kept is not None and kept.any():
+            mending = self.repairing(kept)[: steps + 1]
+            back = np.append(0.0, np.cumsum(kept[0])) - mending
+            failed = failed + mending
+            after = _masses(0.0, -back, -_over_cells(back, h), steps, h)
+            put_in, spread = put_in + after, spread + after
+            coming = coming + np.diff(back)
+            # The failures of those kept go on past the start.
+            fails, rate = fails + kept, rate - _rate(kept, 0, h)
+
+        def add(masses: np.ndarray, D: np.ndarray, each: np.ndarray) -> None:
+            nonlocal failed, fails
+            if masses.any():
+                failed = failed + fftconvolve(masses, D)[: steps + 1]
+                theirs = fftconvolve(masses[None, :-1], each, axes=1)
+                fails = fails + theirs[:, :steps]
+
+        add(spread, self.D, self.fails)
+        if coming.any():
+            # (As masses on the points, they have a new unit's values on a
+            # line across each cell: they come all through it.)
+            bent = fftconvolve(coming[None], self.bent, axes=1)[:, :steps]
+            failed = failed + np.append(0.0, bent[0])
+            fails = fails + [np.diff(bent[1], prepend=0.0), np.zeros(steps)]
+        if self.switch is not None:
+            at, other = self.switch
+            later = _switched_starts(spread, self, at)
+            add(later, other.D - self.D, other.fails - self.fails)
+        for one in down.begun:
+            fixed = one.time.fixed
+            if fixed is not None and fixed - one.since >= self.interval:
+                continue
+            chance, own, its_failed, its_fails = self.own(one)
+            failed = failed + chance * its_failed
+            fails = fails + chance * its_fails
+            starts[own] = starts.get(own, 0.0) + chance
+        fails[0] = np.maximum(fails[0], 0.0)
+        return _Passed(failed, fails, starts, rate, put_in)
+
+    def put_in(
+        self, down: _Down, passed: _Passed
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The units put into service in an interval: as masses on the grid's
+        points, but for those put in at exact times, as what ``down`` had
+        begun ends, whose chances and times after the interval's start are
+        given, a row each."""
+        spread, exact = passed.put_in, np.zeros(self.steps + 1)
+        known: List[Tuple[float, float]] = []
+        for one in down.begun:
+            total = one.chance if one.since == 0.0 else one.left()
+            still, held = self.going_on(one)
+            masses = _masses(total, still, held, self.steps, self.h)
+            if one.time.fixed is None:
+                spread = spread + masses
+            elif one.time.fixed - one.since < self.interval:
+                exact = exact + masses
+                known.append((one.chance, one.time.fixed - one.since))
+        masses = spread + self.renewed(spread + exact)
+        return masses, np.array(known).reshape(-1, 2).T
+
+    def renewed(self, w: np.ndarray) -> np.ndarray:
+        """The units put into service in the interval after the repairs of
+        those put in as ``w``, masses on the grid's points, and of those that
+        take their place, as such masses too."""
+        from scipy.signal import fftconvolve
+
+        return _halves(fftconvolve(w[:-1], self.renewals)[: self.steps])
+
+
+def _halves(cells: np.ndarray) -> np.ndarray:
+    """Masses in each cell of a grid, half of each put on each of its ends."""
+    out = np.zeros(len(cells) + 1)
+    out[:-1] += 0.5 * cells
+    out[1:] += 0.5 * cells
+    return out
+
+
+def _rate(fails: np.ndarray, cell: int, h: float) -> np.ndarray:
+    """The rate of the failures ``fails`` in each cell of a step ``h`` (see
+    ``_failing``), and its slope, at the start of the first ``cell`` (0) or
+    the end of the last (-1)."""
+    rise, lean = fails[:, cell]
+    end = lean if cell else -lean
+    return np.array([rise + end, 2.0 * lean / h]) / h
+
+
+def _later(values: np.ndarray, g: _Grid) -> np.ndarray:
+    """``values`` on ``g.rho`` (or its cells) from an interval's start, on
+    those from its end (none past the last of them)."""
+    steps = g.steps
+    return np.concatenate([values[steps:], np.zeros(steps)])
 
 
 class BlockAvailability(NamedTuple):
@@ -465,10 +822,13 @@ class BlockAvailability(NamedTuple):
     where it starts new); each replacement is still going on a time ``u``
     after it began with probability ``replace.sf(u)``. A time ``s`` after the
     interval's start, the unit is in a repair after a failure with
-    probability ``failed[k]`` (on ``grid``, linear between its points).
-    ``failures[k]`` is its expected number of failures in the interval by
-    each point of ``grid``. If ``settled``, every later interval repeats the
-    last one."""
+    probability ``failed[k]``, and ``failures[k]`` is its expected number of
+    failures in the interval by then: on ``grid``, and between its points
+    linear but for ``weights[k]`` of ``bends``. If ``settled``, every later
+    interval repeats the last one. The failures are those of the units that
+    work as they are put in, and ``odds`` how many are dead on arrival for
+    each: that ``(time, odds)`` for those put in from each time after an
+    interval's start."""
 
     interval: float
     grid: np.ndarray
@@ -477,6 +837,8 @@ class BlockAvailability(NamedTuple):
     replace: _Duration
     settled: bool
     failures: np.ndarray
+    bends: Bends
+    weights: np.ndarray
     #: What was begun before the start of the first interval and may still be
     #: going on: the repair or replacement the unit started in (see
     #: ``BlockHead``), and, for a stretch of a plan, the replacements before
@@ -487,12 +849,15 @@ class BlockAvailability(NamedTuple):
     #: interval (an inspection, charged, whether it replaces the unit or
     #: not); None under block replacement, which has no inspections.
     inspected: Optional[np.ndarray] = None
+    odds: Tuple[Tuple[float, float], ...] = ((0.0, 0.0),)
 
 
 class _Interval(NamedTuple):
     """One interval of a unit followed from one block time to the next, on
-    the grid ``g``: its row of a ``BlockAvailability``. Through a cycle, its
-    values are given that the cycle goes on (``replaced``, the probability
+    the grid ``g``: its row of a ``BlockAvailability``, with the units put
+    into service at exact times in it and the rate of the failures it has no
+    more of, which weight its ``Bends`` (see ``_Passed``). Through a cycle,
+    its values are given that the cycle goes on (``replaced``, the probability
     that the block time at its start ends it, that it goes on to there), as
     it does past its start with probability ``going``."""
 
@@ -500,8 +865,24 @@ class _Interval(NamedTuple):
     failed: np.ndarray
     replaced: float
     failures: np.ndarray
+    starts: Dict[Union[Own, Lasting], float]
+    rate: np.ndarray
     inspected: Optional[float] = None
     going: float = 1.0
+
+    @classmethod
+    def of(cls, g: _Grid, passed: _Passed, replaced: float, **others):
+        """The interval of a unit that ``passed`` it so."""
+        failures = np.append(0.0, np.cumsum(passed.fails[0]))
+        return cls(
+            g,
+            passed.failed,
+            replaced,
+            failures,
+            passed.starts,
+            passed.rate,
+            **others,
+        )
 
 
 def _availability(
@@ -512,6 +893,14 @@ def _availability(
     inspected = None
     if intervals[0].inspected is not None:
         inspected = np.array([each.inspected for each in intervals])
+    # The units put into service at exact times: of each interval its own.
+    own = list(dict.fromkeys(one for each in intervals for one in each.starts))
+    weights = np.array(
+        [
+            [*(each.starts.get(one, 0.0) for one in own), *each.rate]
+            for each in intervals
+        ]
+    )
     return BlockAvailability(
         g.interval,
         g.grid,
@@ -520,8 +909,11 @@ def _availability(
         g.replace,
         settled,
         np.array([each.failures for each in intervals]),
+        Bends(tuple(own), g.left),
+        weights,
         begun,
         inspected,
+        g.odds,
     )
 
 
@@ -538,7 +930,8 @@ class BlockCycle(NamedTuple):
     ``availability`` and ``failure_rate`` the means over each cell between
     its points of the probability that the unit is up, and of its failures
     per unit time. ``before`` and ``after`` are the probabilities that it is
-    up just before and just after a block time."""
+    up just before and just after a block time. ``g`` is what it was followed
+    on."""
 
     up: float
     length: float
@@ -546,6 +939,7 @@ class BlockCycle(NamedTuple):
     replaced: float
     settled: BlockAvailability
     down_before: float
+    g: _Grid
 
     @property
     def phase(self) -> np.ndarray:
@@ -553,19 +947,51 @@ class BlockCycle(NamedTuple):
 
     @property
     def availability(self) -> np.ndarray:
-        replace, T = self.settled.replace, self.settled.interval
+        settled, T = self.settled, self.settled.interval
         replacing = sum(
-            np.diff(replace.in_progress(self.phase + back * T))
-            for back in range(replace.past(T) + 1)
-        ) / np.diff(self.phase)
-        (failed,), (replaced,) = self.settled.failed, self.settled.replaced
-        down = 0.5 * (failed[1:] + failed[:-1]) + replaced * replacing
-        return np.clip(1.0 - down, 0.0, 1.0)
+            settled.replace.in_progress(self.phase + back * T)
+            for back in range(settled.replace.past(T) + 1)
+        )
+        down = BlockCurve(settled).failed_cells()
+        down = down + settled.replaced[0] * replacing
+        return np.clip(1.0 - down / np.diff(self.phase), 0.0, 1.0)
 
     @property
     def failure_rate(self) -> np.ndarray:
-        (failures,) = self.settled.failures
-        return np.maximum(np.diff(failures) / np.diff(self.phase), 0.0)
+        # (What falls on the next block time is the next interval's.)
+        ends = np.minimum(self.phase, self.settled.interval)
+        failures = BlockCurve(self.settled).events(ends)["failures"]
+        failures = np.diff(failures) + self._soon_back()
+        return np.maximum(failures / np.diff(self.phase), 0.0)
+
+    def _soon_back(self) -> np.ndarray:
+        """What the failures in each cell gain once the units in a repair as
+        the interval starts are followed by themselves. With the others, they
+        are taken to be back evenly across each cell, as those of a quick
+        repair are not, and until a replacement is over no others fail."""
+        g = self.g
+        fails, down = _failing(self.settled.failures[0]), _Down.none(g)
+        for _ in range(g.fix.past(g.interval) + 1):
+            down = down.later(g, fails)
+        chance = float(down.wait[0])
+        if chance <= 0.0:
+            return np.zeros(g.steps)
+        rest = down.wait - g.ending(down.rate)[0]
+
+        def lasts(s: np.ndarray) -> np.ndarray:
+            first, second, _ = g.left(s)
+            going = np.interp(s, g.rho, rest, right=0.0)
+            return (down.rate @ [first, -second] + going) / chance
+
+        splits = g.left.splits
+        first = First(down_sf=lasts, down_splits=splits[1:], maintenance=True)
+        own = Own(0.0, g._unit(g.interval, first=first))
+        gained = (
+            chance * np.diff(own.failures(g.grid)) - g.follow(down).fails[0]
+        )
+        # (Dead ones among them are found as they are put in.)
+        ((_, odds),) = g.odds
+        return (1.0 + odds) * gained
 
     @property
     def before(self) -> float:
@@ -595,21 +1021,26 @@ def _long_run(
     # Down as a block time is taken: in a repair, or in a replacement begun
     # at an earlier one.
     going_on = g.replace.lasts(T * np.arange(1.0, past + 2.0)).sum()
-    down = min(1.0, float(row.failed[-1] + row.replaced * going_on))
+    down = min(1.0, float(row.failed[0] + row.replaced * going_on))
     if row.inspected is not None:
         row = row._replace(inspected=1.0 - down)
     begun = tuple(
-        Begun(row.replaced, back * T, g.replace, True)
-        for back in range(1, past + 1)
+        one
+        for back in range(1, past + 2)
+        if not (one := Begun(row.replaced, back * T, g.replace, True)).over()
     )
     failures = float(row.failures[-1]) * length / T
+    # One that works is put in for each, and for each replacement.
+    ((_, odds),) = g.odds
+    dead = odds * (failures + replaced)
     return BlockCycle(
         length - failures * g.fix.mean() - replaced * g.replace.mean(),
         length,
-        failures,
+        failures + dead,
         replaced,
         _availability([row], True, begun),
         down,
+        g,
     )
 
 
@@ -624,47 +1055,53 @@ def _over_a_cycle(following, repeats: Callable, why: str) -> BlockCycle:
     is carried into each): so do all after it, each as likely to be followed
     by another, and the rest is a geometric series."""
     total: Any = 0.0
+    starts: Dict[Union[Own, Lasting], float] = {}
+    rate = np.zeros(2)
     last = None
     for count, (each, carried) in enumerate(following):
-        adds = each.going * np.concatenate([[1.0], each.failed, each.failures])
         rest = last is not None and repeats(carried, last)
         if count == _MAX_INTERVALS or (rest and each.replaced <= 0.0):
             raise NotImplementedError(
                 f"{why} that a cycle could not be followed to its end. "
                 f"{_UNSUPPORTED}"
             )
-        if rest:
-            adds /= each.replaced
+        going = each.going / each.replaced if rest else each.going
+        adds = going * np.concatenate([[1.0], each.failed, each.failures])
         total = total + adds
+        for own, chance in each.starts.items():
+            starts[own] = starts.get(own, 0.0) + going * chance
+        rate = rate + going * each.rate
         if rest or np.all(adds <= _TAIL * total):
             break
         last = carried
     intervals = float(total[0])
     failed, failures = np.split(total[1:] / intervals, 2)
     row = each._replace(
-        failed=failed, failures=failures, replaced=1.0 / intervals
+        failed=failed,
+        failures=failures,
+        replaced=1.0 / intervals,
+        starts={own: chance / intervals for own, chance in starts.items()},
+        rate=rate / intervals,
     )
     return _long_run(row, intervals * each.g.interval)
 
 
-def _over_time(
-    following, repeats: Callable, horizon: float, g: _Grid, head, why: str
-) -> BlockAvailability:
-    """A unit's values over ``[0, horizon]`` (from the end of its ``head``,
-    if it has one), from its intervals on the grid ``g``, which
-    ``following`` yields with what was carried into each (see
-    ``_followed``); or until they repeat: once one starts as the last did
-    (``repeats``, of what is carried into each), which is all that the rest
-    depends on (``horizon`` ``inf``: until they do)."""
+def _until(
+    following, repeats: Callable, horizon: float, g: _Grid, why: str
+) -> Tuple[List[_Interval], bool]:
+    """A unit's intervals on the grid ``g``, up to the one that the curve
+    reads ``horizon`` in (``block_place``), which ``following`` yields with
+    what was carried into each (see ``_followed``); or until they repeat, and
+    whether they do: once one starts as the last did (``repeats``, of what is
+    carried into each), which is all that the rest depends on (``horizon``
+    ``inf``: until they do)."""
     most = max(3, _MAX_VALUES // (g.steps + 1))
-    ends = horizon / g.interval
+    ends = float(block_place(np.array(horizon), g.interval))
     intervals: List[_Interval] = []
-    settled = False
     last = None
     for each, carried in following:
         if len(intervals) >= 2 and repeats(carried, last):
-            settled = True
-            break
+            return intervals, True
         if len(intervals) == most:
             raise NotImplementedError(
                 f"{why} has not settled after {most} intervals, as far as "
@@ -674,6 +1111,15 @@ def _over_time(
         last = carried
         if len(intervals) > ends:
             break
+    return intervals, False
+
+
+def _over_time(
+    following, repeats: Callable, horizon: float, g: _Grid, head, why: str
+) -> BlockAvailability:
+    """A unit's values over ``[0, horizon]`` (from the end of its ``head``,
+    if it has one), from its intervals on the grid ``g`` (see ``_until``)."""
+    intervals, settled = _until(following, repeats, horizon, g, why)
     return _availability(intervals, settled, _begun_before(head))
 
 
@@ -694,95 +1140,99 @@ def _stretches(following, head) -> List[BlockAvailability]:
 
 
 class BlockHead(NamedTuple):
-    """How a unit started from a state reaches its first block time,
-    ``length`` after the start (see ``block_availability``):
-    ``failures(u)``, its expected failures before each ``u`` up to it; and
-    ``under_way``, the repair or replacement it was in at the start (None if
-    it was up), which may carry on past the block time."""
+    """How a unit reaches its first block time or inspection, ``length``
+    after the start (see ``block_availability``): by its ``curve`` up to
+    there. ``under_way`` is the repair or replacement it was in at the start
+    (None if it was up), which may carry on past the block time.
+
+    Replaced on condition, ``first`` is what an inspection judges the unit in
+    service at the start by, or the one put into service since, as what it
+    was in ended, at a time known (None if there is none by the inspection):
+    the probability that it is still there, unfailed, at the inspection, and
+    its age then; or, judged by its level, the level it had and how long that
+    is before the inspection."""
 
     length: float
-    failures: Callable[[np.ndarray], np.ndarray]
+    curve: Any
     under_way: Optional[Begun] = None
+    first: Optional[Tuple[float, float]] = None
+
+    def failures(self, u: np.ndarray) -> np.ndarray:
+        """Its expected failures before each ``u``."""
+        return self.curve.events(u)["failures"]
 
 
 def _begun_before(head) -> Tuple[Begun, ...]:
-    """What a unit was in at its start, from the end of its ``head``."""
-    if head is None or head.under_way is None:
+    """What a unit was in at its start, from the end of its ``head`` (None:
+    from new)."""
+    if head is None:
+        return (_NEW,)
+    if head.under_way is None:
         return ()
     return (head.under_way.later(head.length),)
 
 
-def _late(head, h: float, most: int) -> Tuple[np.ndarray, np.ndarray]:
+def _late(head: BlockHead, h: float, most: int):
     """The points a step ``h`` apart back from the end of ``head`` to its
-    start (``most`` steps, at most), and the failures in each cell between
-    them, per unit time."""
+    start (``most`` steps, at most; the last back to the start itself, which
+    may be nearer), from the first of them on."""
     cells = min(max(1, int(np.ceil(head.length / h - 1e-9))), most)
-    back = np.maximum(head.length - h * np.arange(cells + 1), 0.0)
-    counts = np.asarray(head.failures(back), dtype=float)
-    return back, np.maximum(counts[:-1] - counts[1:], 0.0) / h
+    return np.maximum(head.length - h * np.arange(cells, -1, -1), 0.0)
 
 
-def _head_start(head, g: _Grid):
-    """What is carried into the first interval after ``head`` (see
-    ``block_availability``), as from one to the next (see ``_followed``):
-    the repairs going on at the block time, of the failures before it, in
-    cells of the grid's step back from it (each taken at a constant density,
-    the repair integrated exactly over the cell, as ``_carry`` takes them);
-    what the unit was in at the start; and the integral of the two."""
-    from scipy.signal import fftconvolve
+def _head_start(head: BlockHead, g: _Grid) -> _Down:
+    """What a unit is in at its first block time, after ``head``: in the
+    repairs of the failures before it, in cells of the grid's step back from
+    it (as ``_Down.later`` takes an interval's), or in what it was in at the
+    start."""
+    # As far back as a repair can still be going on.
+    back = _late(head, g.h, g.under_way.shape[1])
+    failures = head.failures(back)
+    # The first cell may be shorter, back to the start.
+    width = back[1] - back[0]
+    short = int(width < (1.0 - 1e-9) * g.h)
+    wait, held, rate = g.under_repair(_failing(failures[short:]))
+    if short and g.fix.fixed != 0.0:
+        # Its failures at a constant rate.
+        alone = max(failures[1] - failures[0], 0.0) / width
+        (far, far_time, _), (near, near_time, _) = (
+            g.left(g.rho + since) for since in head.length - back[:2]
+        )
+        under_way, its_time = near - far, near_time - far_time
+        wait = wait + alone * under_way
+        held = held - alone * np.diff(its_time)
+        if len(back) == 2:
+            rate = np.array([alone, 0.0])
+    begun = tuple(one for one in _begun_before(head) if not one.over())
+    return _Down(wait, np.zeros(g.length + 1), held, rate, begun)
 
-    h, length, rho = g.h, g.length, g.rho
-    wait = np.zeros(length + 1)
-    if g.fix.fixed != 0.0:
-        # As far back as a repair can still be going on.
-        _, late = _late(head, h, len(g.in_repair))
-        cells = len(late)
-        wait = fftconvolve(g.in_repair, late[::-1])
-        wait = np.clip(wait[cells - 1 : cells + length], 0.0, 1.0)  # noqa
-    begun, held = np.zeros(length + 1), _running(wait, h)
-    for one in _begun_before(head):
-        begun = begun + one.lasts(rho)
-        held = held + one.in_progress(rho)
-    return wait, begun, held
 
-
-def _put_in_since(head, g: _Grid, node) -> np.ndarray:
-    """The units put into service from the start of ``head`` to its end, by
-    how long before the end, on the grid (``0, h, 2h, ...``): one after each
-    repair of the failures before it (in cells of the grid's step back from
-    it, each repair integrated exactly over its cell), and after what was
-    going on at the start, if that takes a varying time (over at a time
-    known, its unit is ``head.first``). Half of each cell's go to each of
-    its ends."""
-    from scipy.signal import fftconvolve
-
-    assert g.done is not None  # starts=True
+def _put_in_since(head: BlockHead, g: _Grid, node) -> np.ndarray:
+    """The units put into service from the start of ``head`` to its end that
+    work as they are, by how long before the end, on the grid (``0, h, 2h,
+    ...``): of those after each failure whose repair is over, and after what
+    was going on at the start, if that takes a varying time (over at a time
+    known, its unit is ``head.first``). Half of each cell's go to each of its
+    ends."""
     if head.length > g.h * _MAX_GRID:
         raise NotImplementedError(
             f"Component {node!r}: it is inspected so soon after its first "
             "inspection, against the time to the first, that the ages of its "
             f"units there are too many to follow. {_UNSUPPORTED}"
         )
-    back, late = _late(head, g.h, _MAX_GRID)
-    cells = len(late)
-    # The repair's CDF, integrated over each cell of the time since a
-    # failure: over, past the grid.
-    over = np.full(cells, g.h)
-    known = np.diff(g.done)[:cells]
-    over[: len(known)] = known
-    # The units put in by each point back from the end.
-    put_in = np.zeros(cells + 1)
-    put_in[:cells] = fftconvolve(late, over[::-1])[
-        cells - 1 : 2 * cells - 1  # noqa: E203
-    ]
+    # (Those put in at the start are in just after it.)
+    back = np.maximum(_late(head, g.h, _MAX_GRID), np.nextafter(0.0, 1.0))
+    before = np.nextafter(back, 0.0)
+    # Those put in before each time: one for each failure by then, but what
+    # is waited for.
+    put_in = head.failures(back) - head.curve.down_at(before)
+    put_in = (1.0 - g.dead) * put_in
     one = head.under_way
-    if one is not None and one.time.fixed is None:
-        put_in += 1.0 - one.lasts(back)
-    within = np.maximum(put_in[:-1] - put_in[1:], 0.0)
-    masses = np.zeros(cells + 1)
-    masses[:-1] += 0.5 * within
-    masses[1:] += 0.5 * within
-    return masses
+    if one is not None and one.time.fixed is not None:
+        # Its unit is not among them: none are in until that is over, and
+        # the count is then what the dead ones before that unit make it.
+        put_in = np.maximum(put_in, g.dead)
+    return _halves(np.maximum(np.diff(put_in), 0.0))[::-1]
 
 
 def _unchanged(new: np.ndarray, old: np.ndarray) -> bool:
@@ -791,27 +1241,10 @@ def _unchanged(new: np.ndarray, old: np.ndarray) -> bool:
     return bool(np.max(np.abs(new - old)) <= _SETTLED * np.max(new))
 
 
-def _onto(wait, begun, held, g: _Grid, onto: _Grid):
-    """What is carried into an interval (see ``_followed``), on ``g.rho``,
-    put onto the points ``onto.rho`` of its grid, where its step differs:
-    linear between ``g``'s points (for ``held``, that is the masses put into
-    service at those points, each then spread over the two nearest points of
-    the new grid, so that its mean is kept), and past them as ``_carry``
-    extends them, none left."""
-    if onto is g:
-        return wait, begun, held
-    x = onto.rho
-    return (
-        np.interp(x, g.rho, wait, right=0.0),
-        np.interp(x, g.rho, begun, right=0.0),
-        np.interp(x, g.rho, held),
-    )
-
-
-def _hat_after(x: np.ndarray, at: float, h: float) -> np.ndarray:
+def _hat_after(x: np.ndarray, at: Any, h: float) -> np.ndarray:
     """The share of each grid point's hat (the triangle of width ``2 h``
-    over it, which a mass put on the point stands for) at or after
-    ``at``."""
+    over it, which a mass put on the point stands for) at or after ``at`` (a
+    time, or one for each point)."""
     u = (at - np.asarray(x, dtype=float)) / h
     return np.where(
         u <= -1.0,
@@ -830,112 +1263,62 @@ def _switched_starts(w: np.ndarray, g: _Grid, at: float) -> np.ndarray:
     upgrade, see ``plan_availability``'s ``switch``), that are not the
     renewals of a unit put in from ``at``: as masses on ``g``'s points.
 
-    The units put into service are those of ``w`` (the interval's own
-    starts, masses on its points) and their renewals after a repair, by
-    the old life (``g.renewals``; each cell's half to each of its ends).
+    The units put into service are those of ``w`` (starts of the interval,
+    masses on its points) and their renewals after a repair, by the old life.
     Of each point's mass, the share of its hat before ``at`` is the old
     life's; the next put-in of each of those, by ``u`` after ``at``, is
-    ``sum_i old_i (H(u - x_i) - H(at - x_i))``. These and the share of
-    ``w`` from ``at`` start the units of the new life, whose own renewals
-    follow from them."""
+    ``sum_i old_i (H(u - x_i) - H(at - x_i))``, ``H`` the distribution of a
+    life and its repair (of the units that have failed, all but those still in
+    it). These and the share of ``w`` from ``at`` start the units of the new
+    life, whose own renewals follow from them."""
     from scipy.signal import fftconvolve
 
     steps, x = g.steps, g.grid
-    assert g.renewals is not None and g.H is not None
+    fails = np.clip(_values(g.life.ff, x), 0.0, 1.0)
+    H = fails - g.repairing(_failing(fails))[: steps + 1]
     after = _hat_after(x, at, g.h)
-    renewed = np.diff(fftconvolve(w, g.renewals)[: steps + 1])
-    starts = w.copy()
-    starts[:-1] += 0.5 * renewed
-    starts[1:] += 0.5 * renewed
-    old = starts * (1.0 - after)
-    reached = fftconvolve(old, g.H)[: steps + 1]
-    by_then = float(old @ np.interp(at - x, x, g.H, left=0.0))
+    old = (w + g.renewed(w)) * (1.0 - after)
+    reached = fftconvolve(old, H)[: steps + 1]
+    by_then = float(old @ np.interp(at - x, x, H, left=0.0))
     carried = np.where(x >= at, np.maximum(reached - by_then, 0.0), 0.0)
-    cells = np.diff(carried)
-    out = w * after
-    out[:-1] += 0.5 * cells
-    out[1:] += 0.5 * cells
-    return out
+    return w * after + _halves(np.diff(carried))
 
 
-def _followed(
-    grids, head: Optional[BlockHead] = None, switch=None, cycle: bool = False
-):
+def _followed(grids, head: Optional[BlockHead] = None, cycle: bool = False):
     """A unit followed from one block time to the next (see
     ``block_availability``), each interval on its own grid of ``grids``
     (one grid again and again, on a period; one for each stretch between
     the times of a plan, ``plan_availability``): each as an ``_Interval``,
-    with what was carried into it, on which all that follows depends.
-
-    That is, on ``g.rho`` from the block time, the probability that the unit
-    is in a repair after a failure before it (``wait``), and that what began
-    at an exact time before it, a replacement or what the unit started in,
-    is still going on (``begun``, to which the replacement due at the block
-    time is added); ``held`` is the integral of the two. The unit is put
-    into service once they are over.
+    with what was carried into it, on which all that follows depends: what the
+    unit is in as the block time is taken (``_Down``), if it is not up. It is
+    put into service once that is over.
 
     ``cycle``: through one cycle, from a replacement at 0 to the next
     (``_over_a_cycle``). A block time at which the unit is up ends it: what
-    follows is given that it is down there.
-
-    ``switch``, ``(k, at, new)``: in the ``k``-th interval (whose grid
-    has its renewals, ``starts``) the units put into service from ``at``
-    after its start have the life of grid ``new`` (on the same points).
-    The interval's values are its own life's, less what the units of the
-    new life started from ``at`` (``_switched_starts``) would bring with
-    the old life, plus what they bring with the new: exact, the renewal
-    equations being linear in their starts, and nothing at all to the
-    same life."""
-    from scipy.signal import fftconvolve
-
-    due: dict = {}
-    previous = None
+    follows is given that it is down there."""
     going = 1.0
-    wait = begun = held = density = np.empty(0)
-    for index, g in enumerate(grids):
-        steps, h = g.steps, g.h
+    down: Any = None
+    previous: Any = None
+    for g in grids:
         if previous is not None:
-            wait, held = _carry(wait, held, density, previous)
-            begun = _later(begun, previous)
-            wait, begun, held = _onto(wait, begun, held, previous, g)
+            down = down.onto(previous, g)
         elif head is not None:
-            wait, begun, held = _head_start(head, g)
+            down = _head_start(head, g)
         else:
-            wait = begun = held = np.zeros(g.length + 1)
-        # Replaced if it is up at this block time (at 0, from new, it is put
-        # into service instead, or replaced, at the start of a cycle).
-        down = float(wait[0] + begun[0])
-        replaced = 1.0 - down
-        if previous is None and head is None and not cycle:
-            replaced = 0.0
-        begins = replaced
+            down = _Down.none(g) if cycle else _Down.new(g)
+        # Replaced if it is up at this block time.
+        left = down.chance()
+        replaced = begins = 1.0 - left
         if cycle and previous is not None:
-            begins = 0.0
-            going *= down
+            going *= left
             if going == 0.0:
                 return
-            wait, begun, held = wait / down, begun / down, held / down
-        carried = np.array([wait, begun])
-        if id(g) not in due:
-            # A replacement that starts at the interval's start: the
-            # probability that it is still going on, and its integral.
-            due[id(g)] = g.replace.lasts(g.rho), g.replace.in_progress(g.rho)
-        going_on, its_time = due[id(g)]
-        begun = begun + begins * going_on
-        held = held + begins * its_time
-        w = _masses(1.0, wait + begun, held, steps, h)
-        failed = wait[: steps + 1] + fftconvolve(w, g.D)[: steps + 1]
-        # Failures in each cell of this interval, from the units put into
-        # service in it, and their running count over the interval.
-        density = _failing(w, g.N, h)
-        if switch is not None and index == switch[0]:
-            _, at, new = switch
-            b = _switched_starts(w, g, at)
-            failed = failed + fftconvolve(b, new.D - g.D)[: steps + 1]
-            density = density + _failing(b, new.N - g.N, h)
-        failures = np.concatenate([[0.0], np.cumsum(density * h)])
-        yield _Interval(g, failed, replaced, failures, going=going), carried
-        previous = g
+            down, begins = down.given(left), 0.0
+        carried = down.at(g)
+        down = down.replaced(begins, g.replace)
+        passed = g.follow(down)
+        yield _Interval.of(g, passed, replaced, going=going), carried
+        down, previous = down.later(g, passed.fails), g
 
 
 def block_cycle(
@@ -947,8 +1330,9 @@ def block_cycle(
     Parameters
     ----------
     life : surpyval model
-        The time to failure: parametric, with a density (no dead-on-arrival
-        units), perhaps with units that never fail.
+        The time to failure: parametric, with a density, perhaps with units
+        that never fail, or (where repairs take no time) that are dead on
+        arrival.
     repair : surpyval model
         The time to repair (an ``ExactEventTime`` for a fixed time, at 0
         for instant repair). Every repair must end.
@@ -969,7 +1353,8 @@ def block_cycle(
         If a model is not one of those, or the repairs or replacements
         take too long, compared with the interval, for the grid.
     """
-    g = _grid(life, repair, duration, interval, node)
+    life, dead = live_units(life, repair, node, interval)
+    g = _Grid(life, repair, duration, interval, node, dead)
     return _over_a_cycle(
         _followed(repeat(g), cycle=True),
         _unchanged,
@@ -1000,7 +1385,7 @@ def plan_availability(
     theirs, so that equal stretches are block replacement on that period,
     to rounding), with what is carried from one into the next (the
     repairs and replacements still going on) put onto the next one's grid
-    (see ``_onto``). Every stretch but the first from new starts with the
+    (``_Down.onto``). Every stretch but the first from new starts with the
     replacement of the unit if it is up.
 
     Parameters
@@ -1037,47 +1422,43 @@ def plan_availability(
     NotImplementedError
         As ``block_cycle`` does, for a stretch.
     """
+    from ._curves import _new_unit_curve
+
     if lives is None:
         lives = [life] * len(lengths)
     if durations is None:
         durations = [duration] * len(lengths)
+    units: dict = {}
+
+    def grid(own, taken, length: float, **others) -> _Grid:
+        # Units of one life share their curve, over the longest stretch.
+        if id(own) not in units:
+            alive, dead = live_units(own, repair, node, length)
+            new = _new_unit_curve(alive, repair, max(lengths), node)
+            units[id(own)] = alive, dead, new
+        alive, dead, new = units[id(own)]
+        return _Grid(
+            alive, repair, taken, length, node, dead, new=new, **others
+        )
+
     made: dict = {}
-    keys: list = [
-        (length, id(own), id(taken))
-        for length, own, taken in zip(lengths, lives, durations)
-    ]
-    for k, (length, own) in enumerate(zip(lengths, lives)):
-        if keys[k] in made:
-            continue
-        steps = None
+    grids = []
+    for k, (length, own, taken) in enumerate(zip(lengths, lives, durations)):
+        steps, key = None, (length, id(own), id(taken))
         if last_like is not None and k == len(lengths) - 1:
             wanted = _steps(own, last_like) * length / last_like
             steps = int(np.clip(np.ceil(wanted), _MIN_STEPS, _MAX_LAST_STEPS))
-        made[keys[k]] = _grid(
-            own, repair, durations[k], length, node, steps=steps
-        )
-    switched = None
-    if switch is not None:
-        k, at, new_life = switch
-        # Its own grid, with the renewals the switch splits.
-        old = made[keys[k]]
-        grid = _grid(
-            lives[k],
-            repair,
-            durations[k],
-            lengths[k],
-            node,
-            True,
-            steps=old.steps,
-        )
-        new = _grid(
-            new_life, repair, durations[k], lengths[k], node, steps=old.steps
-        )
-        keys[k] = (keys[k], "switch")
-        made[keys[k]] = grid
-        switched = (k, float(at), new)
-    grids = (made[key] for key in keys)
-    return _stretches(_followed(grids, head, switched), head)
+        if switch is not None and k == switch[0]:
+            _, at, new_life = switch
+            g = grid(own, taken, length, steps=steps)
+            other = grid(new_life, taken, length, steps=g.steps)
+            g.switch = float(at), other
+        elif key in made:
+            g = made[key]
+        else:
+            g = made[key] = grid(own, taken, length, steps=steps)
+        grids.append(g)
+    return _stretches(_followed(grids, head), head)
 
 
 def block_availability(
@@ -1136,7 +1517,8 @@ def block_availability(
         As ``block_cycle`` does, or if the availability has not settled
         into repeating within the intervals the grid can keep.
     """
-    g = _grid(life, repair, duration, interval, node)
+    life, dead = live_units(life, repair, node, interval)
+    g = _Grid(life, repair, duration, interval, node, dead)
     return _over_time(
         _followed(repeat(g), head),
         _unchanged,

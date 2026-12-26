@@ -15,18 +15,19 @@ from typing import (
     Callable,
     Iterable,
     Optional,
-    Tuple,
 )
 
 import numpy as np
 
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    from_age,
     model_mean,
 )
 from repyability.utils.checks import (
     number_or_nan,
 )
+from repyability.utils.vectors import convolved
 from repyability.value import _rates
 
 # The discount checks are the money module's (``repyability.value``),
@@ -60,6 +61,13 @@ def _safe_mean(model) -> float:
 _CONSTANT_RATES: "weakref.WeakKeyDictionary[Any, Optional[float]]" = (
     weakref.WeakKeyDictionary()
 )
+
+
+def _old_enough(ages: np.ndarray, older_than: float) -> np.ndarray:
+    """Whether units of each of ``ages`` are ``older_than`` old or more, one
+    within rounding of it taken as it (put in at the last of two stops that
+    far apart, say)."""
+    return ages >= older_than * (1.0 - 1e-12)
 
 
 def _constant_rate(model) -> Optional[float]:
@@ -181,10 +189,10 @@ def _cdf(model) -> Callable[[np.ndarray], np.ndarray]:
 
 def _product(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The distribution of the sum of two independent counts, with ``a``
-    and ``b`` for ``0, 1, 2, ...``, its negligible tail cut."""
-    from scipy.signal import fftconvolve
-
-    out = np.maximum(fftconvolve(a, b), 0.0)
+    and ``b`` for ``0, 1, 2, ...``, its negligible tail cut. Summed term by
+    term, so that a small chance keeps its digits, and none stays none: by
+    FFT each would have the rounding of the largest."""
+    out = convolved(a, b)
     keep = np.nonzero(out > 1e-16)[0]
     return out[: keep[-1] + 1] if keep.size else np.ones(1)
 
@@ -257,9 +265,18 @@ def _horizon(horizon) -> float:
     return value
 
 
-#: How closely a discounted expected cost from new is worked out (#231):
-#: its integral by parts, to this share of itself.
+#: How closely a discounted expected cost is worked out (#231), as a share of
+#: what it is worth; and what it may lose to rounding besides, as a share of
+#: what all the windows are, or of what has accrued by then if that is less.
 _DISCOUNT_TOLERANCE = 1e-8
+_DISCOUNT_ROUNDING = 1e-13
+#: The same of each part of it (a category's, a component's), of itself.
+_DISCOUNT_PARTS = 1e-6
+#: The same where each window's is worked out as itself: what is too little
+#: for the standard to speak of.
+_DISCOUNT_LEAST = 1e-16
+#: What they may all have lost to rounding, stated with how far out they are.
+_DISCOUNT_LOST = 1e-12
 
 
 #: The most rounds of halving its pieces: a jump of the expected cost (a
@@ -286,97 +303,160 @@ def _crew_salaries_to(rbd, ends, rate: float = 0.0) -> np.ndarray:
     return paid * -np.expm1(-rate * ends) / rate
 
 
-def _discount_pieces(ends: np.ndarray, horizon: float):
-    """The first pieces of a discounted cost's integral (see
-    ``RepairableRBD._discounted_cost``): from 0 to ``horizon`` in 32,
-    and split at each window's end, as ``(starts, stops)``."""
-    edges = np.unique(
-        np.concatenate(([0.0], ends, np.linspace(0.0, horizon, 33)))
-    )
-    return edges[:-1], edges[1:]
-
-
 def _discounted_accrual(
-    values: Callable[[np.ndarray], np.ndarray],
+    values: Optional[Callable[[np.ndarray], np.ndarray]],
     ends: np.ndarray,
     rate: float,
-    pieces: Tuple[np.ndarray, np.ndarray],
     tolerance: float = _DISCOUNT_TOLERANCE,
+    jumps: np.ndarray = np.array([]),
+    bends: np.ndarray = np.array([]),
+    since: Optional[Callable[[np.ndarray, np.ndarray], np.ndarray]] = None,
 ):
     """The present value at 0, at the continuous ``rate``, of a cost that
-    accrues as ``C``, to each of ``ends``: ``exp(-r T) C(T) + r *
-    integral_0^T exp(-r s) C(s) ds``, the one design of an accrued
-    cost's present value, for a diagram's expected cost (#231) and a
-    schedule's forecast alike. ``values(times)`` is ``C`` at ``times``,
-    as rows (several costs at once). The integral is taken by the
-    Gauss-Kronrod (7, 15) rule on ``pieces`` (``(starts, stops)``, with
-    every one of ``ends`` among the stops), and the pieces whose two
-    rules differ most are halved until the first row's differences add
-    up to ``tolerance`` of its integral, for at most
-    ``_DISCOUNT_ROUNDS`` rounds: ``C`` may jump (at a scheduled event)
-    or bend, where a piece's error only shrinks with it. Returns the
-    present values (rows by ``ends``) and the first row's error, ``r``
-    times the rules' differences (a bound on the integral's error)."""
+    accrues as ``C``, in each of the windows that end at ``ends``, one after
+    another from 0: what falls in the window from ``a`` to ``b``, discounted
+    from when it does, is ``exp(-r b) (C(b) - C(a)) + r * integral_a^b
+    exp(-r s) (C(s) - C(a)) ds``. The one design of an accrued cost's present
+    value, for a diagram's expected cost (#231) and a schedule's forecast
+    alike. ``values(times)`` is ``C`` at ``times``, as rows (several costs at
+    once). Where what accrues in a window can be worked out as itself, and
+    not as a difference of ``C``, which loses the digits of a little after a
+    lot, ``since(times, window)`` gives it in place of ``values``: ``C(s) -
+    C(a)`` at each of the times, each in the ``window`` so numbered.
+
+    The integrals are taken by the Gauss-Kronrod (7, 15) rule on pieces (32
+    from 0 to the last end, cut at each window's), and the pieces of a window
+    furthest out are cut in two until how far they are out comes to within
+    ``tolerance`` of what the window is worth in the first row, and to within
+    ``_DISCOUNT_PARTS`` in each of the others (a cheap task's share of a
+    costly unit's), for at most ``_DISCOUNT_ROUNDS`` rounds. A piece is as far
+    out as its two rules differ. Where ``C`` jumps they can agree by chance
+    (two jumps' errors cancel), so where the times it may jump at are known,
+    in order (``jumps``), a piece with some inside is as far out as a jump of
+    the whole of its rise can put it, and is cut at the middle one; elsewhere
+    in halves. Nor do they say how far out they both are where the rate ``C``
+    rises at changes inside a piece, so the times known to be such (``bends``)
+    are pieces' ends from the start. A piece so short that money is worth the
+    same throughout it, to ``tolerance``, is short enough whatever ``C`` does
+    in it.
+
+    Returns the present values (rows by windows) and how far the first row's
+    can be out in all."""
     from ._mean_lifetime import _G7_W, _GK_W, _GK_X
 
-    at_ends = values(ends)
+    fall, lost = since, np.full((1, ends.size), np.inf)
+    if fall is None:
+        assert values is not None
+        by_end = values(ends)
+        by_start = np.hstack([np.zeros((len(by_end), 1)), by_end])[:, :-1]
+        # A difference of ``C`` is out by a share of ``C``, which is worth
+        # no more than at the window's dearer end.
+        worth = np.exp(-rate * np.array([np.append(0.0, ends[:-1]), ends]))
+        lost = _DISCOUNT_ROUNDING * np.abs(by_end) * worth.max(axis=0)
+
+        def fall(times, window):
+            return values(times) - by_start[:, window]
+
+    settled = np.exp(-rate * ends) * fall(ends, np.arange(ends.size))
+    # The rules' nodes, and a piece's ends, for its rise.
+    nodes = np.concatenate([[-1.0], _GK_X, [1.0]])
+    # The most of a jump between two of the Kronrod rule's nodes that its
+    # sum has on the wrong side of it.
+    misplaced = 0.5 * _GK_W.max()
+
+    def inside(a: np.ndarray, b: np.ndarray):
+        """The first of the jumps inside each piece, and the first past."""
+        return np.searchsorted(jumps, a, "right"), np.searchsorted(jumps, b)
 
     def rules(a: np.ndarray, b: np.ndarray):
-        """The pieces' integrals of ``exp(-r s) C(s)`` by the Kronrod
-        rule, as rows, and the first row's error, against the Gauss
-        rule."""
+        """The window each piece is in, the pieces' integrals, as rows, and
+        how far they can be out."""
+        window = np.searchsorted(ends, b)
         half = 0.5 * (b - a)
-        x = (0.5 * (a + b))[:, None] + half[:, None] * _GK_X
-        g = np.exp(-rate * x) * values(x.ravel()).reshape(-1, *x.shape)
-        kronrod = (g @ _GK_W) * half
-        return kronrod, np.abs(kronrod[0] - (g[0] @ _G7_W) * half)
+        x = (0.5 * (a + b))[:, None] + half[:, None] * nodes
+        fallen = fall(x.ravel(), np.repeat(window, x.shape[1]))
+        fallen = fallen.reshape(-1, *x.shape)
+        weight = rate * half[:, None] * np.exp(-rate * x)
+        g = (weight * fallen)[:, :, 1:-1]
+        found = g @ _GK_W
+        error = np.abs(found - g @ _G7_W)
+        first, last = inside(a, b)
+        rise = np.abs(weight[:, 0] * (fallen[:, :, -1] - fallen[:, :, 0]))
+        error = np.where(
+            last > first, np.maximum(error, misplaced * rise), error
+        )
+        return window, found, error
 
-    a, b = pieces
-    found, error = rules(a, b)
+    def in_windows(rows: np.ndarray) -> np.ndarray:
+        """The pieces' in each window, a row for each of ``rows``."""
+        return np.array([np.bincount(window, r, ends.size) for r in rows])
+
+    whole = np.linspace(0.0, ends.max(initial=0.0), 33)
+    bends = bends[(bends > 0.0) & (bends < whole[-1])]
+    edges = np.unique(np.concatenate([whole, ends, bends]))
+    a, b = edges[:-1], edges[1:]
+    window, found, error = rules(a, b)
+    # How closely each row is worked out.
+    each = np.full((len(found), 1), max(tolerance, _DISCOUNT_PARTS))
+    each[0] = tolerance
     for _ in range(_DISCOUNT_ROUNDS):
-        budget = tolerance * abs(float(found[0].sum()))
-        if error.sum() <= budget:
+        worth = np.abs(settled + in_windows(found))
+        little = _DISCOUNT_ROUNDING if since is None else _DISCOUNT_LEAST
+        rounded = np.minimum(lost, little * worth.sum(axis=1)[:, None])
+        allowed = each * worth + rounded
+        # Cut the pieces over their share of the error their window is
+        # allowed, where it has more.
+        share = allowed[:, window] / np.bincount(window)[window]
+        over = (in_windows(error) > allowed)[:, window] & (error > share)
+        split = over.any(axis=0)
+        split &= abs(rate) * (b - a) > tolerance
+        if not split.any():
             break
-        # Halve the pieces over their share of the error allowed.
-        split = error > budget / error.size
         middle = 0.5 * (a + b)[split]
-        halves, errors = rules(
+        first, last = inside(a[split], b[split])
+        middle[last > first] = jumps[((first + last) // 2)[last > first]]
+        halved = (
             np.concatenate([a[split], middle]),
             np.concatenate([middle, b[split]]),
         )
-        a = np.concatenate([a[~split], a[split], middle])
-        b = np.concatenate([b[~split], middle, b[split]])
+        more, halves, errors = rules(*halved)
+        a = np.concatenate([a[~split], halved[0]])
+        b = np.concatenate([b[~split], halved[1]])
+        window = np.concatenate([window[~split], more])
         found = np.concatenate([found[:, ~split], halves], axis=1)
-        error = np.concatenate([error[~split], errors])
-    order = np.argsort(b, kind="stable")
-    running = np.concatenate(
-        [np.zeros((len(at_ends), 1)), np.cumsum(found[:, order], axis=1)],
-        axis=1,
-    )
-    # Every end is a piece's end: the pieces up to it are within it.
-    upto = np.searchsorted(b[order], ends, side="right")
-    present = np.exp(-rate * ends) * at_ends + rate * running[:, upto]
-    return present, abs(rate) * float(error.sum())
+        error = np.concatenate([error[:, ~split], errors], axis=1)
+    present = settled + in_windows(found)
+    off = _DISCOUNT_LOST * float(np.abs(present[0]).sum())
+    return present, float(error[0].sum()) + off
+
+
+#: The most intervals of one schedule that a period common to several may
+#: hold, for the long-run values to be averaged over it.
+MOST_INTERVALS = 100_000
 
 
 def _common_period(intervals: Iterable[float]) -> float:
-    """The least common multiple of the inspection intervals: the period
-    after which the schedules repeat together."""
+    """The period after which schedules at these ``intervals`` repeat
+    together, their least common multiple: from each one's ratio to the
+    longest, so that it is the same in any unit of time."""
     intervals = sorted(set(intervals))
-    if len(intervals) == 1:
-        return intervals[0]
-    fractions = [Fraction(x).limit_denominator(10**6) for x in intervals]
+    longest = intervals[-1]
+    ratios = [
+        Fraction(x / longest).limit_denominator(MOST_INTERVALS)
+        for x in intervals
+    ]
     if any(
-        abs(float(f) - x) > 1e-12 * x for f, x in zip(fractions, intervals)
+        abs(float(ratio) * longest - x) > 1e-12 * x
+        for ratio, x in zip(ratios, intervals)
     ):
         raise NotImplementedError(
-            f"The inspection intervals {intervals} have no common period, "
-            "so the long-run values cannot be averaged over one: estimate "
-            "them by simulation, with availability() or cost()."
+            f"The intervals {intervals} have no common period within "
+            f"{MOST_INTERVALS:,} of the shortest, so the long-run values "
+            "cannot be averaged over one: give intervals that are simple "
+            "multiples of each other, or estimate the values by "
+            "simulation, with availability() or cost()."
         )
-    numerator = math.lcm(*(f.numerator for f in fractions))
-    denominator = math.gcd(*(f.denominator for f in fractions))
-    return numerator / denominator
+    return longest * math.lcm(*(ratio.numerator for ratio in ratios))
 
 
 def _sf_values(sf, x: np.ndarray) -> np.ndarray:
@@ -396,24 +476,15 @@ def _cdf_values(life, x: np.ndarray) -> np.ndarray:
         return 1.0 - _sf_values(life.sf, x)
 
 
-def _cdf_from(life, age: float) -> Callable:
-    """The CDF of what is left of a life at ``age``, ``(F(age + s) -
-    F(age)) / R(age)`` as a function of arrays ``s``, worked out as
-    itself (#237): from ``F`` where it is under a half (a small chance
-    keeps its digits), from ``R`` above (a large age keeps its)."""
-    survive = float(_sf_values(life.sf, np.array([age]))[0])
-    failed = float(_cdf_values(life, np.array([age]))[0])
+def _cdf_from(life, age: float, new: bool = False) -> Callable:
+    """The CDF of what is left of a life at ``age``, as a function of
+    arrays ``s`` of the time since, worked out as itself (#237; see
+    ``_model_utils.from_age``): of one that has not ended by then, or that is
+    ``new`` then, and may end at once."""
 
-    def cdf(s):
-        ends = age + np.asarray(s, dtype=float)
-        later = _cdf_values(life, ends)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(
-                later <= 0.5,
-                (later - failed) / survive,
-                1.0 - _sf_values(life.sf, ends) / survive,
-            )
-        return np.clip(values, 0.0, 1.0)
+    def cdf(s) -> np.ndarray:
+        later = age + np.asarray(s, dtype=float)
+        return from_age(life, age, later, new=new)[1]
 
     return cdf
 

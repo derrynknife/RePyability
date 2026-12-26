@@ -53,6 +53,7 @@ from itertools import combinations, product
 from typing import (
     Any,
     Callable,
+    Collection,
     Dict,
     Hashable,
     Iterable,
@@ -248,8 +249,16 @@ class Decomposition:
             self._core_plan = _shannon_plan(frozenset(s) for s in self.core)
         return self._core_plan
 
-    def core_cut_sets(self) -> List[tuple]:
-        """The core's minimal cut sets, over term positions."""
+    def core_cut_sets(self, max_order: Optional[int] = None) -> List[tuple]:
+        """The core's minimal cut sets, over term positions (with
+        ``max_order``, those of at most that many terms)."""
+        if max_order is not None:
+            return [
+                tuple(sorted(cut))
+                for cut in _minimal_cut_sets(
+                    self.core_plan(), max_order=max_order
+                )
+            ]
         if self._core_cut_sets is None:
             self._core_cut_sets = [
                 tuple(sorted(cut))
@@ -410,36 +419,57 @@ class Decomposition:
                 return 1.0, 0.0, {}
             return np.ones(shape), np.zeros(shape), {}
         R, Q = self._forward(p, q)
-        # None: a term the root does not reach.
-        adjoint: list = [None] * len(self.terms)
+        works, fails, slopes = self.from_the_top(R, Q, shape)
+        gradient, _ = self.slopes_under(slopes, R, Q)
+        return works, fails, gradient
+
+    def from_the_top(self, R, Q, shape=None) -> tuple[Any, Any, dict]:
+        """The probabilities that the system works and that it fails, from
+        its terms' probabilities of working ``R`` and of failing ``Q``, and
+        the derivative of the first with respect to the root's probability of
+        working, or to those of the core's terms (see ``value_and_gradient``;
+        one it does not depend on may be missing)."""
         if self.root is not None:
-            works, fails = R[self.root], Q[self.root]
-            adjoint[self.root] = 1.0
-        else:
-            works, d_works = self._core_gradient(R, Q, (0.0, 1.0), shape)
-            fails, d_fails = self._core_gradient(R, Q, (1.0, 0.0), shape)
-            # From whichever end is accurate: a difference of two values
-            # near 1 would cancel.
-            if np.ndim(works) == 0 and np.ndim(fails) == 0:
-                if works <= fails:
-                    for c, d in d_works.items():
-                        adjoint[c] = d
-                else:
-                    for c, d in d_fails.items():
-                        adjoint[c] = -d
-            else:
-                from_works = np.asarray(works) <= np.asarray(fails)
-                for c, d in d_works.items():
-                    adjoint[c] = np.where(from_works, d, -d_fails[c])
+            return R[self.root], Q[self.root], {self.root: 1.0}
+        works, d_works = self._core_gradient(R, Q, (0.0, 1.0), shape)
+        fails, d_fails = self._core_gradient(R, Q, (1.0, 0.0), shape)
+        # From whichever end is accurate: a difference of two values
+        # near 1 would cancel.
+        if np.ndim(works) == 0 and np.ndim(fails) == 0:
+            if works <= fails:
+                return works, fails, d_works
+            return works, fails, {c: -d for c, d in d_fails.items()}
+        from_works = np.asarray(works) <= np.asarray(fails)
+        return (
+            works,
+            fails,
+            {
+                c: np.where(from_works, d, -d_fails[c])
+                for c, d in d_works.items()
+            },
+        )
+
+    def slopes_under(
+        self, slopes: Dict[int, Any], R, Q, whole: Collection[int] = ()
+    ) -> tuple[Dict[Any, Any], Dict[int, Any]]:
+        """The derivative of a value with respect to the probability of
+        working of each node under the terms ``slopes``, from its derivatives
+        with respect to theirs: through the modules, products of their own
+        derivatives (the terms' probabilities of working ``R`` and of failing
+        ``Q``). It stops at the terms ``whole``, whose own are given beside,
+        by their positions."""
         gradient: Dict[Any, Any] = {}
-        for i in range(len(self.terms) - 1, -1, -1):
-            a = adjoint[i]
-            if a is None:
-                continue
+        stopped: Dict[int, Any] = {}
+        left = list(slopes.items())
+        while left:
+            i, slope = left.pop()
             term = self.terms[i]
             kind = term[0]
+            if i in whole:
+                stopped[i] = slope
+                continue
             if kind == NODE:
-                gradient[term[1]] = a
+                gradient[term[1]] = slope
                 continue
             children = term[1]
             if kind == SERIES:
@@ -450,9 +480,8 @@ class Decomposition:
                 partials = _koon_partials(
                     [R[c] for c in children], [Q[c] for c in children], term[2]
                 )
-            for c, d in zip(children, partials):
-                adjoint[c] = a * d
-        return works, fails, gradient
+            left += [(c, slope * d) for c, d in zip(children, partials)]
+        return gradient, stopped
 
     def _core_gradient(self, R: list, Q: list, terminals, shape) -> tuple:
         """The core's plan's value and its derivative with respect to each
@@ -735,10 +764,11 @@ class Decomposition:
 
     # -- path and cut sets -------------------------------------------------
 
-    def _families(self, paths: bool) -> list:
+    def _families(self, paths: bool, max_order: Optional[int] = None) -> list:
         """Every term's minimal path sets (or cut sets), over nodes. The
         members of a module share no node, so combining one minimal set of
-        each needed member gives a minimal set of the module."""
+        each needed member gives a minimal set of the module. With
+        ``max_order``, those of at most that many nodes."""
         families: list = [None] * len(self.terms)
         for i, term in enumerate(self.terms):
             kind = term[0]
@@ -749,30 +779,35 @@ class Decomposition:
             if kind == KOON:
                 # k working members, or n - k + 1 failed ones.
                 size = term[2] if paths else len(members) - term[2] + 1
+                if max_order is not None and size > max_order:
+                    families[i] = []
+                    continue
                 families[i] = [
                     s
                     for chosen in combinations(members, size)
-                    for s in _joint(chosen)
+                    for s in _joint(chosen, max_order)
                 ]
             elif (kind == SERIES) == paths:
                 # Every member is needed.
-                families[i] = _joint(members)
+                families[i] = _joint(members, max_order)
             else:
                 # Any one member will do.
                 families[i] = [s for family in members for s in family]
         return families
 
-    def _sets(self, paths: bool) -> set[frozenset]:
+    def _sets(
+        self, paths: bool, max_order: Optional[int] = None
+    ) -> set[frozenset]:
         if self.always_works:
             return {frozenset()} if paths else set()
-        families = self._families(paths)
+        families = self._families(paths, max_order)
         if self.root is not None:
             return set(families[self.root])
-        core = self.core if paths else self.core_cut_sets()
+        core = self.core if paths else self.core_cut_sets(max_order)
         return {
             s
             for chosen in core or []
-            for s in _joint([families[c] for c in chosen])
+            for s in _joint([families[c] for c in chosen], max_order)
         }
 
     def count_sets(self, paths: bool) -> int:
@@ -828,9 +863,12 @@ class Decomposition:
         """The minimal path sets, over nodes."""
         return self._sets(True)
 
-    def cut_sets(self) -> set[frozenset]:
-        """The minimal cut sets, over nodes."""
-        return self._sets(False)
+    def cut_sets(self, max_order: Optional[int] = None) -> set[frozenset]:
+        """The minimal cut sets, over nodes. With ``max_order``, those of
+        at most that many nodes, a larger one left at the module (or the
+        core's step) where it grows past it, so that what is worked out is
+        what is asked for."""
+        return self._sets(False, max_order)
 
 
 def _critical_closures(plan: tuple) -> tuple[list, list, list]:
@@ -950,9 +988,29 @@ def _minimal_sets(sets: Iterable[frozenset]) -> list:
     return kept
 
 
-def _joint(families: Sequence[Sequence[frozenset]]) -> list:
-    """One set from each family, joined, in every combination."""
-    return [frozenset().union(*chosen) for chosen in product(*families)]
+def _joint(
+    families: Sequence[Sequence[frozenset]], max_order: Optional[int] = None
+) -> list:
+    """One set from each family, joined, in every combination. With
+    ``max_order``, those of at most that many nodes (the families share
+    none): a combination is dropped as soon as the smallest sets of the
+    families still to join would take it past."""
+    if max_order is None:
+        return [frozenset().union(*chosen) for chosen in product(*families)]
+    if not all(families):
+        return []
+    smallest = [min(map(len, family)) for family in families]
+    to_come = sum(smallest)
+    joined: list = [frozenset()]
+    for family, least in zip(families, smallest):
+        to_come -= least
+        joined = [
+            s | more
+            for s in joined
+            for more in family
+            if len(s) + len(more) + to_come <= max_order
+        ]
+    return joined
 
 
 def _products_of_others(values: Sequence[Any]) -> list:

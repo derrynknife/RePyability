@@ -18,13 +18,20 @@ import pytest
 import surpyval as surv
 from scipy import integrate, special
 
-from repyability import FaultTree, RepairableRBD, StandbyModel
+from repyability import (
+    FaultTree,
+    NonRepairable,
+    RepairableRBD,
+    StandbyModel,
+)
+from repyability.maintenance import scheduled_replacement
 from repyability.rbd import _minimal_cycle
 from repyability.rbd._event_loop import _aged_life
 from repyability.rbd._model_utils import (
     failure_time_scale,
     hazard_ratio,
     life_parameters,
+    never_fails,
 )
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.stress_strength import stress_strength
@@ -143,13 +150,31 @@ def test_an_exponential_s_life_left_keeps_its_ratio(age, u):
 )
 @pytest.mark.parametrize("age", [0.0, 100.0, 300.0])
 def test_any_other_life_left_keeps_its_ratio(model, base, ratio, age):
-    # By surpyval's conditional_gaps, which leaves out a ratio itself
+    # By surpyval's conditional_gaps, which takes the ratio from 0.34 on
     # (SurPyval #1904): the gap of the base model at u ** (1 / ratio).
     for u in (0.1, 0.5, 0.9):
         left = _aged_life(model, age, u)
         assert after(base, ratio, age, left) == pytest.approx(u, rel=1e-8)
         if age == 0.0:
             assert left == pytest.approx(float(model.isf(u)), rel=1e-8)
+
+
+def test_a_life_left_at_a_ratio_whose_power_is_next_to_nothing():
+    # The survival of a Gamma of shape 2, ((1 + x) exp(-x)) ** 0.01 with x a
+    # hundredth of the time, falls to u where x is -100 log(u) + log(1 + x):
+    # there u ** 100 rounds to 0 (SurPyval #1910).
+    model, u = surv.Gamma.from_params([2.0, 0.01], hr=0.01), 5e-4
+    x = 0.0
+    for _ in range(50):
+        x = math.log1p(x) - 100.0 * math.log(u)
+    assert _aged_life(model, 0.0, u) == pytest.approx(100.0 * x, rel=1e-12)
+    assert float(model.isf(u)) == pytest.approx(100.0 * x, rel=1e-12)
+    # At an age, (1 + x) exp(-x) has fallen from what it was there.
+    x = age = 3.0
+    for _ in range(50):
+        x = math.log1p(x) - 100.0 * math.log(u) + age - math.log1p(age)
+    left = 100.0 * (x - age)
+    assert _aged_life(model, 300.0, u) == pytest.approx(left, rel=1e-12)
 
 
 def test_a_lognormal_with_a_ratio_minimally_repaired_fails_at_its_hazard():
@@ -416,3 +441,37 @@ def test_a_life_with_a_ratio_is_exported_as_its_plain_life(tested):
             1.0 - BASE.sf(t) ** RATIO * np.exp(-0.03 * t),
             rtol=1e-13,
         )
+
+
+def test_the_share_that_never_fails_is_to_the_power_of_the_ratio():
+    # surpyval's hr is of the whole survival, the share that never fails
+    # and the share that starts included.
+    for lfp_p, f0, ratio in (
+        (0.8, 0.0, 2.0),
+        (0.8, 0.1, 0.5),
+        (0.6, 0.0, 1.0),
+    ):
+        model = surv.Weibull.from_params(
+            [100.0, 2.0], lfp_p=lfp_p, f0=f0, hr=ratio
+        )
+        right = (1.0 - lfp_p) ** ratio
+        assert never_fails(model) == pytest.approx(right, rel=1e-12)
+        assert model.sf(np.array([1e9]))[0] == pytest.approx(right, rel=1e-12)
+    # The values that rest on it. By hand, F(t) = 1 - (1 - 0.8 F0(t)) ** 2:
+    # nine units in ten fail by the age where 0.8 F0 is 1 - 0.1 ** 0.5.
+    part = NonRepairable(
+        surv.Weibull.from_params([100.0, 2.0], lfp_p=0.8, hr=2.0),
+        surv.Exponential.from_params([0.5], lfp_p=0.7, hr=2.0),
+    )
+    part.set_costs_planned_and_unplanned(1.0, 5.0)
+    age = 100.0 * math.sqrt(-math.log1p(-(1.0 - 0.1**0.5) / 0.8))
+    window = part.failures(target_failure_probability=0.9).window
+    assert window == pytest.approx(age, rel=1e-9)
+    planned = scheduled_replacement(part, target_failure_probability=0.9)
+    assert planned.interval == pytest.approx(age, rel=1e-9)
+    # A unit ends up for good (0.2 ** 2) or down for good (0.3 ** 2 of its
+    # failures).
+    up, down = 0.2**2, 0.3**2
+    assert part.mean_availability() == pytest.approx(
+        up / (up + (1.0 - up) * down), rel=1e-12
+    )

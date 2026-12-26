@@ -10,7 +10,13 @@ import pytest
 import surpyval as surv
 from scipy.stats import norm
 
-from repyability import Campaign, Leg, NonRepairableRBD, StandbyModel
+from repyability import (
+    Campaign,
+    Leg,
+    NonRepairableRBD,
+    PhasedMission,
+    StandbyModel,
+)
 from repyability.tests.catalogue import campaign_kinds
 from repyability.tests.test_campaign import MODELS, fleet
 
@@ -118,6 +124,7 @@ def test_the_simulation_agrees_with_every_exact_value(name):
         "a part of its own in stock": 1,
         "repairs in their window": 1,
         "repairs that can overrun": 0,
+        "units dead on arrival": 1,
     }
     assert against_exact(campaign_kinds()[name]) == expected.get(name, 2)
 
@@ -316,14 +323,14 @@ def test_nothing_is_kept_between_calls():
 def test_a_far_tail_keeps_its_digits():
     # A unit that has all but certainly failed by its age: the life left
     # is drawn through isf(u R(age)), where qf(1 - u R(age)) is qf(1).
-    from repyability.rbd._campaign_runs import life_left
+    from repyability.rbd._sampling import lives_left
 
     rate, age = 1 / 10.0, 600.0
     unit = surv.Exponential.from_params([rate])
     assert float(unit.sf(age)) < 1e-25
     u = np.array([0.9, 0.5, 0.01])
     np.testing.assert_allclose(
-        life_left(unit, age, u), -np.log(u) / rate, rtol=1e-9
+        lives_left(unit, age, u), -np.log(u) / rate, rtol=1e-9
     )
 
 
@@ -407,6 +414,36 @@ def test_a_life_that_cannot_be_drawn_is_refused_by_name():
     assert 0.0 < campaign.completion().campaign["x"] < 1.0
 
 
+def test_units_most_of_which_never_fail_are_drawn():
+    """A life with no median, as six in ten units never fail, was refused as
+    one that cannot be drawn."""
+    life = surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.4)
+    rbd = NonRepairableRBD([("s", "x"), ("x", "t")], {"x": life})
+    leg = Leg("leg", PhasedMission([("fly", 500.0, rbd)]), count=2)
+    campaign = Campaign([leg], {"m": {}, "old": {"x": 1000.0}})
+    done = campaign.completion(method="simulate", mc_samples=RUNS, seed=SEED)
+    # Of the old one's kind, those that fail and have not yet: 0.4 / e.
+    left = 0.4 * np.exp(-1.0) / (0.4 * np.exp(-1.0) + 0.6)
+    right = {
+        "m": 1.0 - 0.4 * -np.expm1(-1.0),
+        "old": 1.0 - left * -np.expm1(-3.0),
+    }
+    for member, exact in right.items():
+        assert campaign.completion().campaign[member] == pytest.approx(exact)
+        chance_agrees(exact, done.campaign[member], RUNS, member)
+
+
+def test_units_that_all_last_as_long_are_drawn():
+    """A fixed life's own inverse survival function raises, and so did the
+    simulation."""
+    life = surv.ExactEventTime.from_params([10.0])
+    rbd = NonRepairableRBD([("s", "x"), ("x", "t")], {"x": life})
+    leg = Leg("leg", PhasedMission([("fly", 4.0, rbd)]), count=2)
+    campaign = Campaign([leg], {"new": {}, "old": {"x": 3.0}})
+    done = campaign.completion(method="simulate", mc_samples=50, seed=SEED)
+    assert done.campaign == {"new": 1.0, "old": 0.0}
+
+
 @pytest.mark.parametrize("c", [1e-6, 1e6])
 def test_the_simulation_does_not_depend_on_the_unit(c):
     kit = {"engine": 1, "generator": 2}
@@ -424,3 +461,16 @@ def test_the_simulation_does_not_depend_on_the_unit(c):
     np.testing.assert_allclose(
         at_scaled.age["A"]["g1"], at.age["A"]["g1"] * c, rtol=1e-3
     )
+
+
+def test_a_life_too_short_for_the_clock_is_not_dead_on_arrival():
+    """A repaired unit of a life so steep that some last less than the
+    clock's last digit: they fail in the next mission, not as they are
+    fitted, so the leg ends with every place filled."""
+    steep = surv.Gamma.from_params([0.1, 1e-3])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": steep})
+    mission = PhasedMission([("fly", 100.0, rbd)])
+    leg = Leg("leg", mission, count=1, every=300.0, repair_time=1.0)
+    campaign = Campaign([leg], {"one": {"a": 0.0}})
+    found = campaign.states(method="simulate", mc_samples=20_000, seed=1)
+    assert found.failed["one"]["a"][0] == 0.0

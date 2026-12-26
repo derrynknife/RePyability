@@ -29,6 +29,8 @@ from typing import Any, Optional
 import numpy as np
 from numpy.typing import ArrayLike
 
+from . import routes
+from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
 
 
@@ -43,13 +45,15 @@ def _is_semiparametric(model) -> bool:
 
 
 def _inverse_hazard(hazard, target: np.ndarray) -> np.ndarray:
-    """The times ``t`` with ``hazard(t) = target``, for a cumulative hazard
-    rising from 0: bracketed by doubling, then bisected until each bracket
-    is as narrow as floating point allows. ``inf`` where ``target`` is
-    (``u = 1``) or the hazard never reaches it; 0 where ``target`` is 0."""
+    """The first times ``t`` with ``hazard(t) >= target``, for a cumulative
+    hazard rising from ``t = 0``: bracketed by doubling, then bisected until
+    each bracket is as narrow as floating point allows. ``inf`` where
+    ``target`` is (``u = 1``) or the hazard never reaches it; 0 where it is
+    there at 0 (a unit dead on arrival)."""
     target = np.asarray(target, dtype=float)
     out = np.zeros(target.shape)
-    live = np.flatnonzero(target > 0.0)
+    there = hazard(np.zeros(target.shape)) >= target
+    live = np.flatnonzero((target > 0.0) & ~there)
     out[target == np.inf] = np.inf
     live = live[np.isfinite(target[live])]
     if not live.size:
@@ -112,11 +116,16 @@ def covariate_count(model: Any) -> Optional[int]:
     >>> covariate_count(surv.Weibull.from_params([1000.0, 2.0])) is None
     True
     """
-    from surpyval.univariate.regression.kinds import ACCELERATED_LIFE
+    from surpyval.univariate.regression.kinds import (
+        ACCELERATED_LIFE,
+        DISTRIBUTIONAL,
+    )
 
     # From the model's public attributes only: the columns of its fitted
     # data's ``Z`` where it has its data; an accelerated-life model's life
-    # model's stresses; else ``phi_param_map``, which names a
+    # model's stresses; the width that a distributional model (one with
+    # coefficients on several of its parameters: a mixture cure, a zero
+    # inflation) saves itself with; else ``phi_param_map``, which names a
     # proportional-hazards or accelerated-failure-time model's
     # coefficients, one each (but an accelerated-life model's life-stress
     # parameters, an Arrhenius model's ``a`` and ``b`` for one stress,
@@ -129,6 +138,8 @@ def covariate_count(model: Any) -> Optional[int]:
         stresses, int
     ):
         return stresses
+    if getattr(model, "kind", None) == DISTRIBUTIONAL:
+        return int(model.to_dict()["width"])
     fitted = getattr(model, "phi_param_map", None)
     return len(fitted) if isinstance(fitted, dict) else None
 
@@ -137,7 +148,7 @@ def covariate_count(model: Any) -> Optional[int]:
 _fitted_width = covariate_count
 
 
-class RegressionNode:
+class RegressionNode(LifeRoutes):
     """An RBD node backed by a fitted surpyval regression model.
 
     Pairs a fitted regression model (accelerated failure time,
@@ -154,7 +165,7 @@ class RegressionNode:
     ``sf`` and ``ff`` evaluate that curve directly, so the node takes part
     in system reliability, importance measures and the condition-based
     (``age``) methods with no special handling. ``mean`` integrates the
-    curve to a relative 1e-10, and ``random`` inverts it exactly (the
+    curve, and ``random`` inverts it exactly (the
     model's quantile at fixed covariates; the cumulative hazard along a
     schedule), which needs a proper parametric curve: a semiparametric
     model such as ``surpyval.CoxPH`` supports ``sf`` but not ``mean`` or
@@ -271,6 +282,12 @@ class RegressionNode:
             return np.asarray(self.model.sf_tvc(x, self.schedule), dtype=float)
         return np.asarray(self.model.sf(x, self._Z(len(x))), dtype=float)
 
+    def _Hf_at(self, x: np.ndarray) -> np.ndarray:
+        """The fitted model's cumulative hazard there."""
+        if self.schedule is not None:
+            return np.asarray(self.model.Hf_tvc(x, self.schedule), dtype=float)
+        return np.asarray(self.model.Hf(x, self._Z(len(x))), dtype=float)
+
     # -- Node reliability interface ---------------------------------------
 
     def sf(self, x: ArrayLike) -> np.ndarray:
@@ -318,23 +335,25 @@ class RegressionNode:
         scalar = np.ndim(x) == 0
         x = np.atleast_1d(np.asarray(x, dtype=float))
         if self.schedule is not None:
-            H = np.asarray(self.model.Hf_tvc(x, self.schedule), dtype=float)
-            out = -np.expm1(-H)
+            out = -np.expm1(-self._Hf_at(x))
         else:
             out = np.asarray(self.model.ff(x, self._Z(len(x))), dtype=float)
         return out[0] if scalar else out
 
     def _require_proper(self) -> None:
-        """Refuse a lifetime with no proper survival curve (starting at ~1):
-        a semiparametric baseline (e.g. surpyval's Cox) is defined only on
-        the observed range, with no tail, so its mean and draws are
-        undefined there, a clear error rather than a wrong number."""
+        """Refuse a lifetime with no proper survival curve: a semiparametric
+        baseline (e.g. surpyval's Cox) is defined only on the observed
+        range, with no tail, so its mean and draws are undefined there, a
+        clear error rather than a wrong number. A distributional model may
+        start below 1: a share of its units is dead on arrival."""
+        from surpyval.univariate.regression.kinds import DISTRIBUTIONAL
+
         if _is_semiparametric(self.model) or (
+            getattr(self.model, "kind", None) != DISTRIBUTIONAL
             # Just after 0, in any unit of time.
-            float(self._sf_at(np.array([np.finfo(float).tiny]))[0])
-            <= 0.99
+            and float(self._sf_at(np.array([np.finfo(float).tiny]))[0]) <= 0.99
         ):
-            raise ValueError(
+            raise routes.Refused(
                 "mean()/random() need a proper parametric survival curve "
                 "(sf(0+) ~ 1, decaying to 0), but this model's survival "
                 "is improper -- e.g. a semiparametric Cox baseline, "
@@ -394,7 +413,7 @@ class RegressionNode:
         """Mean time to failure at the stored covariates / along the schedule.
 
         For a non-negative lifetime ``E[T] = integral of R(t)``, integrated
-        to a relative accuracy of 1e-10 on pieces split at the model's
+        on pieces split at the model's
         quantiles (fixed covariates) or the schedule's change points, as
         an RBD's MTTF is: ``inf`` if some lifetimes never end.
 
@@ -408,7 +427,9 @@ class RegressionNode:
         ValueError
             If the model is semiparametric (a Cox model: its baseline is
             defined on the observed range only), or if the survival curve
-            is improper (``R(0+) <= 0.99``).
+            is improper (``R(0+) <= 0.99``, but for a model with a share
+            of units dead on arrival, such as surpyval's zero-inflated
+            regressions, whose lives of 0 are averaged in).
         """
         from ._mean_lifetime import mean_lifetime
 
@@ -451,6 +472,23 @@ class RegressionNode:
         return RowSampler(
             1, lambda u: self._draw(np.ascontiguousarray(u[:, 0]))
         )
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this life is worked out, found without
+        running it: exactly, numerically, by simulation, or not at all (a
+        model known only on its data's range has no mean and no draws).
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+        """
+        out = super().analysis_routes()
+        improper = routes.refusal(self._require_proper)
+        if improper:
+            out["random"] = routes.refused(improper)
+        return out
 
     # -- Serialisation ----------------------------------------------------
 

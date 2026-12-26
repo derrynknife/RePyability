@@ -388,6 +388,65 @@ def test_visits_on_one_date_are_one_stop():
     assert "sum of them" in " ".join(summed.notes)
 
 
+def test_a_task_s_own_hours_out_of_use():
+    """An hour to make the drive safe each month, then 3 hours for the
+    chain, with 2 for the belt every second month; and the yearly gearbox's 5
+    on the first visit's day."""
+
+    def drive(**gearbox):
+        return Strategy(
+            [
+                Package(
+                    "Monthly",
+                    every=Recurrence.monthly(day=1),
+                    downtime=1.0,
+                    tasks=[
+                        PackageTask("Chain", downtime=3.0),
+                        PackageTask(
+                            "Belt", downtime=2.0, every_nth=2, first=2
+                        ),
+                        PackageTask("Look"),
+                    ],
+                ),
+                Package(
+                    "Yearly",
+                    every=Recurrence.yearly(month=1, day=1),
+                    tasks=[PackageTask("Gearbox", downtime=5.0, **gearbox)],
+                ),
+            ]
+        )
+
+    period = "2027-01-01", "2027-03-31"
+    side_by_side = drive().visits(*period)
+    assert [s.downtime for s in side_by_side.stops] == [5.0, 4.0, 4.0]
+    assert side_by_side.separate.downtime == 4.0 + 5.0 + 4.0 + 4.0
+    assert "then the longest of its tasks'" in " ".join(side_by_side.notes)
+    in_turn = drive().visits(*period, downtime="sum")
+    assert [s.downtime for s in in_turn.stops] == [4.0 + 5.0, 6.0, 4.0]
+    assert "then the sum of its tasks'" in " ".join(in_turn.notes)
+    # The yearly package has none of its own, and is not named for it.
+    assert side_by_side.totals.no_downtime == ()
+    # A task that another covers is not done, and takes no time.
+    covered = drive(covers="Chain")
+    assert covered.visits(*period).stops[0].downtime == 5.0
+    assert covered.visits(*period, downtime="sum").stops[0].downtime == 6.0
+
+
+def test_a_task_s_hours_are_saved_as_a_later_version():
+    task = PackageTask("Chain", cost=9.0, downtime=3.0)
+    data = task.to_dict()
+    assert data["version"] == 2 and data["downtime"] == 3.0
+    assert PackageTask.from_dict(json.loads(json.dumps(data))) == task
+    assert "version" not in PackageTask("Chain", cost=9.0).to_dict()
+    strategy = Strategy(
+        [Package("A", every=Recurrence.monthly(day=1), tasks=[task])]
+    )
+    data = json.loads(json.dumps(strategy.to_dict()))
+    assert Strategy.from_dict(data) == strategy
+    with pytest.raises(ValueError, match="downtime must be a number"):
+        PackageTask("Chain", downtime=-1.0)
+
+
 def test_what_was_never_given_is_named_not_counted():
     a = Package(
         "A",
@@ -639,8 +698,8 @@ def test_refusals():
         )
     with pytest.raises(ValueError, match="covers itself"):
         Package("A", every=rule, covers="A")
-    for bad in ((-1, 0), (0, -2), (1.5, 0), (3,), 3):
-        with pytest.raises(ValueError, match="window must be two whole"):
+    for bad in ((-1, 0), (0, -2), (1.5, 0), (3,), "3"):
+        with pytest.raises(ValueError, match="window must be whole days"):
             Package("A", every=rule, window=bad)
     with pytest.raises(ValueError, match="names that differ"):
         Package("A", every=rule, tasks=[PackageTask("t"), PackageTask("t")])
@@ -664,10 +723,12 @@ def test_refusals():
         )
     with pytest.raises(ValueError, match="downtime must be 'longest'"):
         Strategy([a]).visits("2027-01-01", "2027-02-01", downtime="max")
-    with pytest.raises(TypeError, match="list of Package"):
-        Strategy(a)
+    for bad in (a, None, ["A"], {"A": a}):
+        with pytest.raises(TypeError, match="list of Package"):
+            Strategy(bad)
     with pytest.raises(ValueError, match="at least one package"):
         Strategy([])
+    assert Strategy(package for package in [a]) == Strategy([a])
     late = Package("L", every=rule, last_done="2028-01-01")
     with pytest.raises(ValueError, match="after the period ends"):
         Strategy([late]).visits("2027-01-01", "2027-12-31")

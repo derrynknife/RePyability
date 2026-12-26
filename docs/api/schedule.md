@@ -37,11 +37,19 @@ tasks on dates and failures, events and work by calendar period (see the
 
 ::: repyability.schedule.PackageSummary
 
+::: repyability.schedule.Change
+
 ::: repyability.schedule.StrategyByPeriod
 
 ::: repyability.schedule.Alignment
 
 ::: repyability.schedule.PairAlignment
+
+::: repyability.schedule.best_packages
+
+::: repyability.schedule.TaskChoice
+
+::: repyability.schedule.BestPackages
 
 ::: repyability.schedule.DutyPlan
 
@@ -94,5 +102,7 @@ tasks on dates and failures, events and work by calendar period (see the
 ::: repyability.schedule.Services
 
 ::: repyability.schedule.Condition
+
+::: repyability.schedule.HazardRatio
 
 ::: repyability.schedule.TaskValue

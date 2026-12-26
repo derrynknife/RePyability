@@ -318,7 +318,7 @@ def test_a_test_a_rounding_short_of_the_period_s_end_is_counted_once():
         [interval * np.arange(1.0, 21.0), offset + interval * np.arange(21.0)]
     )
     tests = np.sort(tests[tests < T])
-    before = rbd.point_availability(np.nextafter(tests, -np.inf))
+    before = rbd.point_availability(tests * (1.0 - 1e-11))
     falls = np.sum(before - rbd.point_availability(tests))
     events = rbd.expected_events(T)
     assert events.system_planned_outages == pytest.approx(falls, rel=1e-6)
@@ -690,19 +690,23 @@ def test_a_nested_rbd_counted_a_rounding_past_a_block_replacement():
     # period the counts repeat with, moved down to the replacement, and
     # the end, then past it, extended a negative number of periods (an
     # IndexError). It is counted as any other end: the replacement at 96
-    # falls before a window a rounding longer, and after one of 96.
+    # falls after a window of 96 or a rounding longer, and before one longer
+    # than that.
     line = RepairableRBD(
         SERIES,
         {"a": maintained_pair(), "b": maintained(60, 1.5)},
     )
-    T = np.array([96.0, np.nextafter(96.0, np.inf), 96.0 + 1e-7])
+    T = np.array(
+        [96.0, np.nextafter(96.0, np.inf), 96.0 * (1.0 + 1e-11), 96.0 + 1e-7]
+    )
     events = line.expected_events(T)
     for field in ("system_failures", "system_planned_outages"):
         values = getattr(events, field)
         assert np.all(np.isfinite(values))
-        assert values[1] == pytest.approx(values[2], rel=1e-6)
+        assert values[0] == pytest.approx(values[1], rel=1e-12)
+        assert values[2] == pytest.approx(values[3], rel=1e-6)
     for counts in (events.node_preventive["a"], events.system_planned_outages):
-        assert counts[0] < counts[1]
+        assert counts[1] < counts[2]
     # One end at a time, the end a rounding past the replacement the
     # last: as all together.
     for k, end in enumerate(T):
@@ -715,11 +719,13 @@ def test_a_nested_rbd_counted_a_rounding_past_a_block_replacement():
 def test_three_levels_deep_counted_at_and_a_rounding_past_their_tasks():
     # The pair, two levels down, is counted to the middle line's window
     # ends: at 96, a block replacement's time, it raised the IndexError
-    # too. Counted at 96 (where the replacement falls after the window)
-    # and a rounding past it (where it falls in it), every level's counts
-    # are as near those a little past it as the window's lengths are.
+    # too. Counted at 96 and a rounding past it (where the replacement falls
+    # after the window), and a little further (where it falls in it), every
+    # level's counts are as near each other's as the windows' lengths are.
     rbd = three_levels()
-    ends = np.array([96.0, np.nextafter(96.0, np.inf), 96.0 + 1e-7])
+    ends = np.array(
+        [96.0, np.nextafter(96.0, np.inf), 96.0 * (1.0 + 1e-11), 96.0 + 1e-7]
+    )
     events = rbd.expected_events(ends)
     for values in (
         events.system_failures,
@@ -728,5 +734,6 @@ def test_three_levels_deep_counted_at_and_a_rounding_past_their_tasks():
         events.node_preventive["a"],
     ):
         assert np.all(np.isfinite(values))
-        assert values[1] == pytest.approx(values[2], rel=1e-6)
-    assert events.node_preventive["a"][0] < events.node_preventive["a"][1]
+        assert values[0] == pytest.approx(values[1], rel=1e-12)
+        assert values[2] == pytest.approx(values[3], rel=1e-6)
+    assert events.node_preventive["a"][1] < events.node_preventive["a"][2]

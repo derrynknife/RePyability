@@ -39,55 +39,71 @@ intervals it repeats from one to the next, which is its long-run cycle: it
 does once an interval starts as the last did (``_Carried``), with the same
 repairs and replacements carried into it and units of the same ages. That
 its values are the last interval's is not enough: a unit may go through
-many inspections before the first that can replace it. Started from a
-state, the unit reaches its first inspection by its own curve; the unit in
-service at the start is followed at its exact age, so that the inspections
-decide on it at the age it has, and the units put into service since by
-their ages on the grid.
+many inspections before it can fail, or before the first that can replace
+it. Nor is it enough that all but a few of the units are of the same ages:
+those few may be all that are ever replaced (``_Carried.units``).
+
+Started from a state, the unit reaches its first inspection by its own
+curve. The unit in service at the start, and those put into service at a
+time known (at an inspection, or a replacement of a fixed length after it),
+are followed at the ages they have, so that an inspection decides on each at
+its own; the others by their ages on the grid, where a mass stands for the
+ages about its point: where the rule changes between two of them, an
+inspection replaces the share of it past that age (``_Ages.replace``).
 """
 
 import math
 from itertools import repeat
-from typing import Callable, NamedTuple, Optional, Tuple
+from typing import Any, Dict, NamedTuple, Optional
 
 import numpy as np
 
 from ._block_replacement import (
-    _MAX_INTERVALS,
-    _SETTLED,
+    _MAX_LAST_STEPS,
+    _MIN_STEPS,
     _TAIL,
     _UNSUPPORTED,
-    Begun,
     BlockAvailability,
     BlockCycle,
-    _carry,
+    BlockHead,
+    _Down,
     _failing,
-    _grid,
+    _Grid,
+    _hat_after,
     _head_start,
     _Interval,
-    _later,
     _long_run,
-    _masses,
-    _onto,
     _over_a_cycle,
     _over_time,
     _put_in_since,
-    _running,
+    _steps,
     _stretches,
     _unchanged,
     _values,
+    live_units,
 )
-from ._common import _cdf_from, _constant_rate
-from ._model_utils import model_mean, never_fails
+from ._common import _cdf_from, _constant_rate, _old_enough
+from ._model_utils import from_age, model_mean, never_fails
+
+#: Grid steps, at least, up to the age from which an inspection replaces a
+#: unit: those kept, put into service since the last, are of ages up to it.
+_KEPT_STEPS = 64
+
+#: The units in service of an age known: their chances, and those ages.
+_NO_UNITS = np.empty((2, 0))
+
+#: No unit gets to an age that it has no more than this chance of reaching
+#: (see ``_Ages.last_replaced``), which is looked for at so many ages.
+_NONE, _LOOKS = 1e-20, 2**16
 
 
 class _Ages:
     """A life on a grid of ages ``0, h, 2h, ...``, extended as needed: its
-    survival and CDF, its integrated survival, and whether an inspection
-    replaces a unit of each age: one more likely than ``threshold`` to
-    fail before the next, or, given ``older_than`` (at a shutdown, see
-    ``_shutdowns``), one at least that old. Either rule replaces every
-    unit older than the youngest it replaces."""
+    survival and CDF, and the share of the units about each age (spread over
+    the age's hat, see ``_block_replacement._hat_after``) that an inspection
+    replaces: those more likely than ``threshold`` to fail before the next,
+    or, given ``older_than`` (at a shutdown, see ``_shutdowns``), those at
+    least that old."""
 
     def __init__(
         self,
@@ -101,8 +117,11 @@ class _Ages:
         self.interval, self.threshold = interval, threshold
         self.older_than = older_than
         self.size = 0
-        self.R = self.F = np.empty(0)
-        self.replace = np.empty(0, dtype=bool)
+        self.R = self.F = self.replace = np.empty(0)
+        self._failing: Dict[float, np.ndarray] = {}
+        self._last_replaced: Optional[float] = None
+        #: The first age at which what an inspection does changes.
+        self.change = math.inf
         #: The index of the age from which age no longer matters: units of
         #: any age from it on have the same future and are treated alike.
         #: It is 0 for a constant failure rate (but for ``older_than``),
@@ -112,22 +131,8 @@ class _Ages:
 
     def likely(self, ages: np.ndarray) -> np.ndarray:
         """The chance that a unit of each age fails before the next
-        inspection, ``1 - R(a + T) / R(a)``: from the cumulative hazard
-        where the model gives one, which keeps a small one precise."""
-        later = ages + self.interval
-        Hf = getattr(self.life, "Hf", None)
-        out = np.full(ages.shape, np.nan)
-        if Hf is not None:
-            gained = _values(Hf, later) - _values(Hf, ages)
-            out = -np.expm1(-np.maximum(gained, 0.0))
-        missing = np.isnan(out)
-        if missing.any():
-            now = np.clip(_values(self.life.sf, ages[missing]), 0.0, 1.0)
-            then = np.clip(_values(self.life.sf, later[missing]), 0.0, 1.0)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                fails = np.where(now > 0.0, 1.0 - then / now, 1.0)
-            out[missing] = fails
-        return np.clip(np.nan_to_num(out, nan=1.0), 0.0, 1.0)
+        inspection."""
+        return from_age(self.life, ages, ages + self.interval)[1]
 
     def cover(self, last: int) -> None:
         """Extend the grid to cover the ages up to index ``last``."""
@@ -137,7 +142,7 @@ class _Ages:
         x = self.h * np.arange(size)
         self.R = np.clip(_values(self.life.sf, x), 0.0, 1.0)
         self.F = np.clip(_values(self.life.ff, x), 0.0, 1.0)
-        self.replace = self.replaces(x)
+        self.replace = self._shares(x)
         self.size = size
         self.alike = size
         if self.older_than is None:
@@ -150,89 +155,144 @@ class _Ages:
     def replaces(self, ages: np.ndarray) -> np.ndarray:
         """Whether an inspection replaces a unit of each of ``ages``."""
         if self.older_than is not None:
-            # A grid age within rounding of the rule's is at it.
-            return ages >= self.older_than * (1.0 - 1e-12)
+            return _old_enough(ages, self.older_than)
         return self.likely(ages) > self.threshold
 
+    def last_replaced(self) -> float:
+        """An age past which no inspection replaces a unit that has any
+        chance of getting there (``_NONE``); below 0 if none is ever
+        replaced."""
+        if self._last_replaced is None:
+            gone = never_fails(self.life)
+            gone = max(_NONE, gone + _TAIL * (gone > 0.0))
+            end = self.interval
+            while _values(self.life.sf, np.array([end]))[0] > gone:
+                end *= 2.0
+            x = np.geomspace(self.interval / _MIN_STEPS, end, _LOOKS)
+            x = np.concatenate([[-1.0, 0.0], x])
+            old = self.replaces(x[1:]) & (_values(self.life.sf, x[1:]) > gone)
+            last = np.flatnonzero(old).max(initial=-2) + 2
+            self._last_replaced = float(x[last])
+        return self._last_replaced
 
-def _never_replaced(ages: _Ages, steps: int) -> bool:
-    """Whether no inspection would ever replace a unit: none at an age the
-    unit has more than a negligible chance of reaching."""
-    last = steps
-    while True:
-        ages.cover(last)
-        reach = ages.R[: last + 1] > 1e-14
-        if ages.replace[: last + 1][reach].any():
-            return False
-        if not reach[-1]:
-            return True
-        if last > 64 * _MAX_INTERVALS:
-            return False
-        last *= 2
+    def _shares(self, x: np.ndarray) -> np.ndarray:
+        """The share of the units about each age of ``x``, the grid, that an
+        inspection replaces."""
+        old = self.replaces(x)
+        shares = old.astype(float)
+        # Where the rule changes between two ages, the age at which it does.
+        k = np.flatnonzero(old[1:] != old[:-1])
+        low, high = x[k], x[k + 1]
+        while True:
+            middle = 0.5 * (low + high)
+            if np.all((middle == low) | (middle == high)):
+                break
+            same = self.replaces(middle) == old[k]
+            low = np.where(same, middle, low)
+            high = np.where(same, high, middle)
+        self.change = float(high[0]) if len(high) else math.inf
+        change = np.where(old[k], -1.0, 1.0)
+        np.add.at(shares, k, change * _hat_after(x[k], high, self.h))
+        after = _hat_after(x[k + 1], high, self.h) - 1.0
+        np.add.at(shares, k + 1, change * after)
+        return shares
+
+    def left(self, units: np.ndarray, by) -> np.ndarray:
+        """Of the ``units`` of ages known, the chances that each is still in
+        service a time ``by`` later, and its age then."""
+        chances, ages = units
+        chances = chances * from_age(self.life, ages, ages + by)[0]
+        stay = chances > 0.0
+        return np.array([chances[stay], (ages + by)[stay]])
+
+    def failing(self, units: np.ndarray, grid: np.ndarray) -> np.ndarray:
+        """The failures of the ``units`` of ages known in each cell of
+        ``grid``, the interval's (see ``_block_replacement._failing``). An
+        age's are worked out once: ages recur from one inspection to the
+        next."""
+        out = np.zeros((2, len(grid) - 1))
+        for chance, age in units.T:
+            if age not in self._failing:
+                counts = _cdf_from(self.life, age)(grid)
+                self._failing[age] = _failing(counts)
+            out += chance * self._failing[age]
+        return out
+
+
+def _longest_step(
+    life, interval: float, threshold: float, older_than: Optional[float]
+) -> float:
+    """The longest step of a grid that follows the units an inspection
+    keeps, by age, where the next is an ``interval`` later (``inf`` for
+    none)."""
+    if older_than is not None:
+        return older_than / _KEPT_STEPS if older_than > 0.0 else math.inf
+    if interval == math.inf:
+        return math.inf  # none is kept
+    ages = _Ages(life, interval / _MIN_STEPS, interval, threshold)
+    ages.cover(_MIN_STEPS)
+    return ages.change / _KEPT_STEPS
 
 
 class _Carried(NamedTuple):
-    """What a unit's future depends on just after an inspection: ``down``,
-    the repairs and replacements still going on (their probabilities, see
-    ``_block_replacement._followed``); the units kept, ``aged`` by age on
-    the grid from index ``lo``; and the unit in service at the start, if
-    kept, ``first``: its probability and exact age."""
+    """What is carried into an interval, as its starting inspection finds it,
+    on which a unit's future depends: ``down``, the repairs and replacements
+    still going on (their probabilities, see
+    ``_block_replacement._followed``); and the units up, ``by_age`` on the
+    grid from index ``lo``, and ``exact``, those of ages known."""
 
     down: np.ndarray
     lo: int
-    aged: np.ndarray
-    first: Optional[Tuple[float, float]] = None
+    by_age: np.ndarray
+    exact: np.ndarray
 
-    def by_age(self, ages: _Ages, size: int) -> np.ndarray:
-        """The units kept of each of ``size`` ages on the grid or younger,
-        those of any age from ``ages.alike`` on counted at that age."""
+    def size(self, h: float) -> int:
+        """How many ages on the grid of step ``h`` its units take."""
+        oldest = float(self.exact[1].max(initial=0.0))
+        return max(self.lo + len(self.by_age), int(oldest / h) + 2)
+
+    def units(self, ages: _Ages, size: int) -> np.ndarray:
+        """The units up of each of ``size`` ages on the grid or younger, those
+        of any age from ``ages.alike`` on counted at that age; and, a second
+        row, all that were put into service with them, for each of an age at
+        which one may yet be replaced: so few may get there that they are
+        lost among the younger, but they are all that ever will be."""
         masses = np.zeros(size)
-        masses[self.lo : self.lo + len(self.aged)] = self.aged  # noqa: E203
-        if self.first is not None:
-            chance, age = self.first
-            masses[int(np.ceil(age / ages.h - 1e-9))] += chance
+        masses[self.lo : self.lo + len(self.by_age)] = self.by_age  # noqa
+        chances, exact = self.exact
+        last = np.ceil(exact / ages.h - 1e-9).astype(int)
+        np.add.at(masses, last, chances)
         if ages.alike < size:
             masses[ages.alike] = masses[ages.alike :].sum()  # noqa: E203
             masses[ages.alike + 1 :] = 0.0  # noqa: E203
-        return np.cumsum(masses)
+        put_in = np.zeros(size)
+        counted = ages.h * np.arange(size) <= ages.last_replaced()
+        np.divide(masses, ages.R[:size], put_in, where=counted & (masses > 0))
+        return np.cumsum([masses, put_in], axis=1)
 
     def repeats(self, last: "_Carried", ages: _Ages) -> bool:
-        """Whether it is what was carried past the inspection before,
-        ``last``: the same repairs and replacements still going on, and the
-        same units kept, by age."""
+        """Whether it is what the inspection before found, ``last``: the same
+        repairs and replacements still going on, and the same units up, by
+        age."""
         if not _unchanged(self.down, last.down):
             return False
-        size = max(self.lo + len(self.aged), last.lo + len(last.aged)) + 1
-        for carried in (self, last):
-            if carried.first is not None:
-                size = max(size, int(carried.first[1] / ages.h) + 2)
-        change = self.by_age(ages, size) - last.by_age(ages, size)
-        return bool(np.max(np.abs(change)) <= _SETTLED)
+        size = max(self.size(ages.h), last.size(ages.h))
+        # Whatever ages they have reached: a unit may have gone through many
+        # inspections, past the grid, with no chance of failing yet.
+        ages.cover(size)
+        new, old = self.units(ages, size), last.units(ages, size)
+        return all(map(_unchanged, new, old))
 
 
 def _kept_failing(ages: _Ages, lo: int, weight: np.ndarray, steps: int):
-    """The probability that a unit kept at an inspection fails in each of
-    the ``steps`` cells after it: ``weight``, by age from index ``lo``, the
-    probability that it was kept at that age over that of reaching it."""
+    """The failures of a unit kept at an inspection in each of the ``steps``
+    cells after it (see ``_block_replacement._failing``): ``weight``, by age
+    from index ``lo``, is the probability that it was kept at that age over
+    that of reaching it."""
     from scipy.signal import fftconvolve
 
-    ending = np.diff(ages.F[lo : lo + len(weight) + steps])  # noqa: E203
-    return np.maximum(fftconvolve(ending, weight[::-1], mode="valid"), 0.0)
-
-
-def _mended(cells: np.ndarray, g) -> Tuple[np.ndarray, np.ndarray]:
-    """The units kept at an inspection that fail after it, with probability
-    ``cells`` in each cell of the interval: by each of ``g.rho`` from it,
-    still in the repair, and back in service as new. Each repair is
-    integrated exactly over its cell."""
-    from scipy.signal import fftconvolve
-
-    mending, back = np.zeros((2, g.length + 1))
-    if cells.any():
-        rate, length = cells / g.h, g.length
-        mending[1:] = fftconvolve(rate, g.in_repair[:length])[:length]
-        back[1:] = fftconvolve(rate, np.diff(g.done)[:length])[:length]
-    return np.maximum(mending, 0.0), np.maximum(back, 0.0)
+    ending = _failing(ages.F[lo : lo + len(weight) + steps])  # noqa: E203
+    return fftconvolve(ending, weight[None, ::-1], mode="valid", axes=1)
 
 
 def _merge(lo_a: int, a: np.ndarray, lo_b: int, b: np.ndarray):
@@ -250,33 +310,17 @@ def _merge(lo_a: int, a: np.ndarray, lo_b: int, b: np.ndarray):
     return lo, out
 
 
-def _the_rest(masses: np.ndarray, up: float) -> np.ndarray:
-    """``masses``, the units put into service since the last inspection
-    that are up at this one (by age or by level), scaled to the probability
-    ``up`` of such a unit: what the units down then and those kept at the
-    last inspection leave, so that no probability is lost from one
-    inspection to the next."""
-    total = float(masses.sum())
-    return masses * (max(up, 0.0) / total) if total > 0.0 else masses
-
-
-class ConditionHead(NamedTuple):
-    """How a unit replaced on condition and started from a state reaches its
-    first inspection, ``length`` after the start (see ``BlockHead``):
-    ``failures(u)``, its expected failures before each ``u`` up to it;
-    ``under_way``, the repair or replacement it was in at the start; and
-    ``first``, the probability that the unit in service at the start (or put
-    into service since, as what it was in ended, at a time known) is still,
-    unfailed, at the inspection, and its age there."""
-
-    length: float
-    failures: Callable[[np.ndarray], np.ndarray]
-    under_way: Optional[Begun] = None
-    first: Optional[Tuple[float, float]] = None
+def _the_rest(total: float, up: float) -> float:
+    """What the chances of the units put into service since the last
+    inspection that are up at this one (by age or by level), ``total``
+    together, are to be taken times: to add up to ``up``, what the units down
+    then and those kept at the last inspection leave, so that no probability
+    is lost from one inspection to the next."""
+    return max(up, 0.0) / total if total > 0.0 else 1.0
 
 
 def _head_ages(
-    head: ConditionHead, g, ages: _Ages, up: float, node
+    head: BlockHead, g: _Grid, ages: _Ages, up: float, node
 ) -> np.ndarray:
     """The units put into service since the start (but for ``head.first``)
     that are up at the first inspection, with probability ``up``, by age on
@@ -284,7 +328,8 @@ def _head_ages(
     since, ``R(a)``."""
     masses = _put_in_since(head, g, node)
     ages.cover(len(masses))
-    return _the_rest(masses * ages.R[: len(masses)], up)
+    masses = masses * ages.R[: len(masses)]
+    return masses * _the_rest(float(masses.sum()), up)
 
 
 def _regrid(lo: int, masses: np.ndarray, h: float, onto: float):
@@ -307,115 +352,89 @@ class _Stretch(NamedTuple):
     """An interval from one inspection to the next: its grid, and the
     ages (on that grid's step) its starting inspection judges with."""
 
-    grid: object
+    grid: _Grid
     ages: _Ages
+
+
+def _inspect(ages: _Ages, lo_up: int, by_age: np.ndarray, exact: np.ndarray):
+    """An inspection: of the units up at it, ``by_age`` on the grid (from
+    ``lo_up``) and those of ages known (``exact``), the old enough are
+    replaced. Returns the probability replaced, that inspected, and the units
+    kept, by age and of ages known."""
+    ages.cover(lo_up + len(by_age))
+    old = ages.replace[lo_up : lo_up + len(by_age)]  # noqa: E203
+    due = ages.replaces(exact[1])
+    inspected = float(by_age.sum() + exact[0].sum())
+    replaced = float(by_age @ old + exact[0][due].sum())
+    kept = by_age * (1.0 - old)
+    nonzero = np.flatnonzero(kept > 0.0)
+    lo, aged = 0, np.empty(0)
+    if nonzero.size:
+        lo = lo_up + int(nonzero[0])
+        aged = kept[nonzero[0] : nonzero[-1] + 1]  # noqa: E203
+    return replaced, inspected, lo, aged, exact[:, ~due]
 
 
 def _followed(
     stretches,
-    life,
     node=None,
-    head: Optional[ConditionHead] = None,
+    head: Optional[BlockHead] = None,
     cycle: bool = False,
 ):
     """A unit replaced on condition followed from one inspection to the
     next (see ``condition_availability``), each interval on its own
     ``_Stretch``: the same again and again on a period, one for each
     stretch between given times. Yields each as an ``_Interval``, with the
-    probability up at its starting inspection, and what was carried past
-    that inspection (``_Carried``): the repairs and replacements still
-    going on, as in ``_block_replacement._followed``, and the units kept.
+    probability up at its starting inspection, and what was carried into it
+    (``_Carried``): what the unit is in if it is down, as in
+    ``_block_replacement._followed``, and the units up.
     ``cycle``, as there: through one cycle, from a replacement at 0 to the
     next."""
-    from scipy.signal import fftconvolve
-
-    made: dict = {}
-
-    def of(g):
-        """What a grid's intervals take, worked out once for each: the
-        units put into service after one is (itself, and one after each
-        repair), and the probability that a replacement at the interval's
-        start is still going on, with its integral."""
-        if id(g) not in made:
-            renewals = np.diff(g.renewals)
-            put_in = np.zeros(g.steps + 1)
-            put_in[0] = 1.0
-            put_in[:-1] += 0.5 * renewals
-            put_in[1:] += 0.5 * renewals
-            made[id(g)] = (
-                put_in,
-                g.replace.lasts(g.rho),
-                g.replace.in_progress(g.rho),
-            )
-        return made[id(g)]
-
-    def inspect(ages: _Ages, lo_up: int, by_age: np.ndarray, first):
-        """The inspection: the units up at it by age on the grid (from
-        ``lo_up``), and the first unit at its exact age; those old enough
-        are replaced. Returns the probability replaced, inspected, the
-        units kept by age, and the first unit if kept."""
-        ages.cover(lo_up + len(by_age))
-        old = ages.replace[lo_up : lo_up + len(by_age)]  # noqa: E203
-        inspected = float(by_age.sum())
-        replaced = float(by_age[old].sum())
-        kept = np.where(old, 0.0, by_age)
-        nonzero = np.flatnonzero(kept > 0.0)
-        lo, aged = 0, np.empty(0)
-        if nonzero.size:
-            lo = lo_up + int(nonzero[0])
-            aged = kept[nonzero[0] : nonzero[-1] + 1]  # noqa: E203
-        if first is not None:
-            chance, age = first
-            inspected += chance
-            if ages.replaces(np.array([age]))[0]:
-                replaced += chance
-                first = None
-            elif chance <= 0.0:
-                first = None
-        return replaced, inspected, lo, aged, first
-
-    previous = None
     going = 1.0
+    down: Any = None
+    previous: Any = None
+    # The units up at an inspection: by age on the grid from ``lo_up``, and
+    # those put into service at exact times, or in service at the start, by
+    # their own ages.
+    lo_up, by_age, exact = 0, np.empty(0), _NO_UNITS
     for stretch in stretches:
         g, ages = stretch.grid, stretch.ages
-        steps, h, T = g.steps, g.h, g.interval
-        put_in, going_on, its_time = of(g)
+        steps = g.steps
         if previous is None and head is None:
             # The first interval: put into service new at 0, no inspection
             # (or replaced at one, at the start of a cycle).
-            wait = begun = held = np.zeros(g.length + 1)
+            down = _Down.none(g) if cycle else _Down.new(g)
             replaced = inspected = float(cycle)
-            lo, aged, first = 0, np.empty(0), None
-        elif previous is None:
-            assert head is not None
-            wait, begun, held = _head_start(head, g)
-            up = 1.0 - float(wait[0] + begun[0])
-            up -= head.first[0] if head.first else 0.0
-            replaced, inspected, lo, aged, first = inspect(
-                ages, 0, _head_ages(head, g, ages, up, node), head.first
-            )
+            carried = _Carried(down.at(g), lo_up, by_age, exact)
+            lo, aged = 0, np.empty(0)
         else:
-            # The inspection that ends the last interval, judged on this
-            # one's grid of ages.
-            last, lo_up, by_age, after = previous
-            if last is not g:
-                lo_up, by_age = _regrid(lo_up, by_age, last.h, h)
-                wait, begun, held = _onto(wait, begun, held, last, g)
-            replaced, inspected, lo, aged, first = inspect(
-                ages, lo_up, by_age, after
+            if previous is None:
+                assert head is not None
+                down = _head_start(head, g)
+                if head.first is not None:
+                    exact = np.array(head.first)[:, None]
+                up = 1.0 - down.chance() - float(exact[0].sum())
+                by_age = _head_ages(head, g, ages, up, node)
+            else:
+                # The inspection that ends the last interval, judged on this
+                # one's grid of ages.
+                down = down.onto(previous, g)
+                lo_up, by_age = _regrid(lo_up, by_age, previous.h, g.h)
+            carried = _Carried(down.at(g), lo_up, by_age, exact)
+            replaced, inspected, lo, aged, exact = _inspect(
+                ages, lo_up, by_age, exact
             )
         begins = replaced
         if cycle and previous is not None:
             # The units down, and those kept, go on.
             begins = 0.0
-            left = float(wait[0] + begun[0] + aged.sum())
+            left = down.chance() + float(aged.sum() + exact[0].sum())
             going *= left
             if going == 0.0:
                 return
-            wait, begun, held = wait / left, begun / left, held / left
-            aged = aged / left
-        carried = _Carried(np.array([wait, begun]), lo, aged, first)
-        cells = np.zeros(steps)
+            down, aged = down.given(left), aged / left
+            exact = np.array([exact[0] / left, exact[1]])
+        kept = ages.failing(exact, g.grid)
         survivors = np.empty(0)
         if aged.size:
             # The units the inspection kept, by age.
@@ -423,58 +442,40 @@ def _followed(
             ages.cover(lo + n + steps)
             R_now = ages.R[lo : lo + n]  # noqa: E203
             weight = np.where(R_now > 0.0, aged / np.maximum(R_now, 1e-300), 0)
-            cells += _kept_failing(ages, lo, weight, steps)
+            kept += _kept_failing(ages, lo, weight, steps)
             survivors = weight * ages.R[lo + steps : lo + n + steps]  # noqa
-        after = None
-        if first is not None:
-            # The unit in service at the start, at its exact age.
-            chance, age = first
-            failed = chance * _cdf_from(life, age)(g.grid)
-            cells += np.maximum(np.diff(failed), 0.0)
-            alive = _values(life.sf, np.array([age, age + T]))
-            after = (chance * float(alive[1] / alive[0]), age + T)
-        mending, back = _mended(cells, g)
-        begun = begun + begins * going_on
-        held = held + begins * its_time
-        # Put into service in the interval: all but those kept.
-        kept = float(aged.sum()) + (first[0] if first else 0.0)
-        w = _masses(
-            1.0 - kept,
-            wait + begun - back,
-            held - _running(back, h),
-            steps,
-            h,
-        )
-        failed = (
-            wait[: steps + 1]
-            + mending[: steps + 1]
-            + fftconvolve(w, g.D)[: steps + 1]
-        )
-        density = _failing(w, g.N, h)
-        failures = np.concatenate([[0.0], np.cumsum(density * h + cells)])
+        kept[0] = np.maximum(kept[0], 0.0)
+        exact = ages.left(exact, g.interval)
+        down = down.replaced(begins, g.replace)
+        passed = g.follow(down, kept)
         yield (
-            _Interval(g, failed, replaced, failures, inspected, going),
+            _Interval.of(
+                g, passed, replaced, inspected=inspected, going=going
+            ),
             carried,
         )
-        wait, held = _carry(
-            wait + mending, held + _running(mending, h), density, g
-        )
-        begun = _later(begun, g)
         # The units up at the inspection that ends the interval, by age:
         # those put into service in it, as old as the time since, and those
         # kept, an interval older.
-        kept = float(survivors.sum()) + (after[0] if after else 0.0)
-        fresh = _the_rest(
-            fftconvolve(w, put_in)[: steps + 1] * ages.R[steps::-1],
-            1.0 - float(wait[0] + begun[0]) - kept,
-        )
-        lo_up, by_age = _merge(0, fresh[::-1], lo + steps, survivors)
-        previous = (g, lo_up, by_age, after)
+        put_in, known = g.put_in(down, passed)
+        fresh = (put_in * ages.R[steps::-1])[::-1]
+        chances, after = known
+        new = np.array([chances, np.zeros(len(chances))])
+        new = ages.left(new, g.interval - after)
+        down = down.later(g, passed.fails)
+        up = 1.0 - down.chance() - float(survivors.sum() + exact[0].sum())
+        share = _the_rest(float(fresh.sum() + new[0].sum()), up)
+        new[0] *= share
+        exact = np.concatenate([exact, new], axis=1)
+        lo_up, by_age = _merge(0, share * fresh, lo + steps, survivors)
+        previous = g
 
 
 def _on_period(life, repair, duration, interval, threshold, node, older_than):
     """The ``_Stretch`` of a unit inspected every ``interval``."""
-    g = _grid(life, repair, duration, interval, node, starts=True)
+    life, dead = live_units(life, repair, node, interval)
+    longest = _longest_step(life, interval, threshold, older_than)
+    g = _Grid(life, repair, duration, interval, node, dead, longest=longest)
     ages = _Ages(life, g.h, g.interval, threshold, older_than)
     ages.cover(g.steps)
     return _Stretch(g, ages)
@@ -520,23 +521,23 @@ def condition_cycle(
         life, repair, duration, interval, threshold, node, older_than
     )
     g, ages = stretch.grid, stretch.ages
-    if not _never_replaced(ages, g.steps):
+    if ages.last_replaced() >= 0.0:
         return _over_a_cycle(
-            _followed(repeat(stretch), life, node, cycle=True),
+            _followed(repeat(stretch), node, cycle=True),
             lambda now, last: now.repeats(last, ages),
             f"Component {node!r}: replaced on condition, it is so rarely "
             "replaced, for its failures and repairs (never, if some of its "
             "units neither fail nor are replaced),",
         )
     # Then a plain alternating renewal process of lives and repairs.
-    length = float(model_mean(life)) + g.fix.mean()
+    length = float(model_mean(g.life)) + g.fix.mean()
     if not (0.0 < length < math.inf):
         raise NotImplementedError(
             f"Component {node!r} is never replaced on condition, and its "
             f"life has no finite mean. {_UNSUPPORTED}"
         )
     down = np.full(g.steps + 1, g.fix.mean() / length)
-    row = _Interval(g, down, 0.0, g.grid / length, 1.0)
+    row = _Interval(g, down, 0.0, g.grid / length, {}, np.zeros(2), 1.0)
     return _long_run(row, length, 0.0)
 
 
@@ -548,7 +549,7 @@ def condition_availability(
     threshold: float,
     horizon: float,
     node=None,
-    head: Optional[ConditionHead] = None,
+    head: Optional[BlockHead] = None,
     older_than: Optional[float] = None,
 ) -> BlockAvailability:
     """The point availability of a component replaced on condition, new at
@@ -563,7 +564,7 @@ def condition_availability(
         The last time the availability is needed at (from the first
         inspection, after a ``head``); ``inf`` to follow it until it
         settles (into its long-run cycle).
-    head : ConditionHead, optional
+    head : BlockHead, optional
         How the unit reaches its first inspection, started from a state;
         by default None: new at 0.
     older_than : float, optional
@@ -586,7 +587,7 @@ def condition_availability(
         life, repair, duration, interval, threshold, node, older_than
     )
     return _over_time(
-        _followed(repeat(stretch), life, node, head),
+        _followed(repeat(stretch), node, head),
         lambda now, last: now.repeats(last, stretch.ages),
         horizon,
         stretch.grid,
@@ -602,7 +603,7 @@ def condition_plan_availability(
     lengths,
     threshold: float,
     node=None,
-    head: Optional[ConditionHead] = None,
+    head: Optional[BlockHead] = None,
     older_than: Optional[float] = None,
     last_like: Optional[float] = None,
 ) -> list:
@@ -616,8 +617,8 @@ def condition_plan_availability(
     stretch on a grid of its own length (stretches of one length share
     theirs, so that equal stretches are inspection on that period). What
     is carried from one stretch into the next is put onto the next one's
-    grid: the repairs and replacements still going on (``_onto``), and the
-    units the inspection kept, by age, each age's mass split between the
+    grid: the repairs and replacements still going on (``_Down.onto``), and
+    the units the inspection kept, by age, each age's mass split between the
     two nearest ages of the new grid (``_regrid``). An inspection judges a
     unit by the time to the next one (the stretch it starts), or, at the
     last, by none to come: a unit is then more likely than any threshold
@@ -639,27 +640,46 @@ def condition_plan_availability(
     -------
     list of BlockAvailability
     """
-    from ._block_replacement import _MAX_LAST_STEPS, _MIN_STEPS, _steps
+    from ._curves import _new_unit_curve
 
-    count = len(lengths)
-    open_end = last_like is not None
+    life, dead = live_units(life, repair, node, max(lengths))
+    # A new unit's curve, over the longest stretch.
+    new = _new_unit_curve(life, repair, max(lengths), node)
+    # The time each stretch's starting inspection looks ahead to: none at the
+    # plan's last.
+    aheads = [float(length) for length in lengths]
+    if last_like is not None:
+        aheads[-1] = math.inf
+    finest = {
+        ahead: _longest_step(life, ahead, threshold, older_than)
+        for ahead in set(aheads)
+    }
     made: dict = {}
     stretches = []
-    for k, length in enumerate(lengths):
+    for k, (length, ahead) in enumerate(zip(lengths, aheads)):
+        # Fine enough for the units kept at its start, and at its end.
+        longest = min(finest[at] for at in aheads[k : k + 2])  # noqa: E203
         steps = None
-        if last_like is not None and k == count - 1:
-            wanted = _steps(life, last_like) * length / last_like
-            steps = int(np.clip(np.ceil(wanted), _MIN_STEPS, _MAX_LAST_STEPS))
-        # The time its starting inspection looks ahead to: none at the
-        # plan's last.
-        ahead = np.inf if open_end and k == count - 1 else float(length)
-        key = (float(length), steps, ahead)
+        if ahead == math.inf:
+            assert last_like is not None
+            wanted = _steps(life, last_like, None, longest)
+            wanted = np.ceil(wanted * length / last_like)
+            steps = int(np.clip(wanted, _MIN_STEPS, _MAX_LAST_STEPS))
+        key = (float(length), steps, ahead, longest)
         if key not in made:
-            g = _grid(
-                life, repair, duration, length, node, starts=True, steps=steps
+            g = _Grid(
+                life,
+                repair,
+                duration,
+                length,
+                node,
+                dead,
+                steps=steps,
+                new=new,
+                longest=longest,
             )
             ages = _Ages(life, g.h, ahead, threshold, older_than)
             ages.cover(g.steps)
             made[key] = _Stretch(g, ages)
         stretches.append(made[key])
-    return _stretches(_followed(stretches, life, node, head), head)
+    return _stretches(_followed(stretches, node, head), head)

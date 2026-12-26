@@ -14,6 +14,7 @@ import copy
 import difflib
 import functools
 import inspect
+import math
 import warnings
 from collections import defaultdict
 from typing import (
@@ -42,10 +43,11 @@ from scipy.optimize import (
 )
 from scipy.sparse import diags
 from scipy.special import expit as sigmoid
-from scipy.special import logit, logsumexp, softmax
+from scipy.special import logit
 
-from repyability.rbd import bdd
+from repyability.rbd import _in_step, bdd
 from repyability.rbd import capacity as _capacity
+from repyability.rbd._least_cost import least_cost
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.modular import (
     NODE,
@@ -59,6 +61,7 @@ from repyability.rbd.rbd_graph import RBDGraph
 from repyability.rbd.results import (
     CapacityDistribution,
     CoreStructure,
+    ReliabilityAllocation,
     StructureSummary,
     _json_key,
     plain,
@@ -69,7 +72,14 @@ from repyability.rbd.shannon import (
     _minimal_cut_sets,
     _shannon_plan,
 )
-from repyability.utils.checks import is_whole, one_of, structure_method
+from repyability.utils.checks import (
+    fraction,
+    is_whole,
+    number_or_nan,
+    one_of,
+    positive,
+    structure_method,
+)
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import (
     check_probability,
@@ -501,53 +511,54 @@ def minimal_cut_sets_from_path_sets(
     return _minimal_cut_sets(_shannon_plan(path_sets))
 
 
-def _capacity_number(node, value: Any, what: str) -> float:
-    """A capacity level, checked: a positive number (``inf`` for no limit),
-    as a float."""
+def _capacity_number(node, value: Any, what: str, kind: str = "node") -> float:
+    """A capacity level of a ``node``, or another ``kind`` of element,
+    checked: a positive number (``inf`` for no limit), as a float."""
     if isinstance(value, (bool, np.bool_)) or not isinstance(
         value, (int, float, np.integer, np.floating)
     ):
         raise ValueError(
-            f"The {what} of node {node!r} must be a number, got {value!r}."
+            f"The {what} of {kind} {node!r} must be a number, got {value!r}."
         )
     value = float(value)
     if not value > 0.0:
         raise ValueError(
-            f"The {what} of node {node!r} must be positive (inf for no "
+            f"The {what} of {kind} {node!r} must be positive (inf for no "
             f"limit), got {value!r}."
         )
     return value
 
 
-def _capacity_levels(node, levels: dict) -> dict:
-    """A node's capacity levels while it works, ``{level: probability}``,
-    checked: positive levels and probabilities adding up to 1. Returned in
-    increasing order of level, scaled to add up to 1 exactly."""
+def _capacity_levels(node, levels: Mapping, kind: str = "node") -> dict:
+    """The capacity levels of a ``node``, or another ``kind`` of element,
+    while it works, ``{level: probability}``, checked: positive levels and
+    probabilities adding up to 1. Returned in increasing order of level,
+    scaled to add up to 1 exactly."""
     if not levels:
         raise ValueError(
-            f"The capacity levels of node {node!r} are empty: give at least "
+            f"The capacity levels of {kind} {node!r} are empty: give at least "
             "one {level: probability}."
         )
     out = {}
     for level, probability in levels.items():
-        level = _capacity_number(node, level, "capacity level")
+        level = _capacity_number(node, level, "capacity level", kind)
         if isinstance(probability, (bool, np.bool_)) or not isinstance(
             probability, (int, float, np.integer, np.floating)
         ):
             raise ValueError(
-                f"The probability of capacity {level!r} of node {node!r} "
+                f"The probability of capacity {level!r} of {kind} {node!r} "
                 f"must be a number, got {probability!r}."
             )
         if not 0.0 < float(probability) <= 1.0:
             raise ValueError(
-                f"The probability of capacity {level!r} of node {node!r} "
+                f"The probability of capacity {level!r} of {kind} {node!r} "
                 f"must be in (0, 1], got {probability!r}."
             )
         out[level] = float(probability)
     total = sum(out.values())
     if abs(total - 1.0) > 1e-9:
         raise ValueError(
-            f"The probabilities of the capacity levels of node {node!r} "
+            f"The probabilities of the capacity levels of {kind} {node!r} "
             f"must add up to 1 (they are the levels it works at), got "
             f"{total!r}."
         )
@@ -632,13 +643,18 @@ def _carry_unit(cls) -> None:
 
 def _with_unit(method):
     """``method``, its result stamped with the diagram's unit (see
-    ``_carry_unit``)."""
+    ``_carry_unit``), and one call for a warning given once a call (see
+    ``_in_step``)."""
 
     @functools.wraps(method)
     def wrap(self, *args, **kwargs):
-        return stamp_unit(
-            method(self, *args, **kwargs), self.__dict__.get("unit")
-        )
+        call = _in_step.begin()
+        try:
+            return stamp_unit(
+                method(self, *args, **kwargs), self.__dict__.get("unit")
+            )
+        finally:
+            _in_step.end(call)
 
     return wrap
 
@@ -647,18 +663,20 @@ class _Cache:
     """What a diagram has worked out and keeps between analyses, each made
     when it is first wanted (``kept``): its common-cause plans
     (``ccf_plans``), the renewal cycles of age and block replacement by
-    interval (``age_cycles``, ``block_cycles``), its minimally repaired
-    units' replacement cycles (``minimal_cycles``), its tested units' lives
-    and cycles (``tested_lives``, ``tested_units``), its repair crews'
-    chains (``crew_chains``) and its common-cause groups' long-run tables
-    (``ccf_tables``). A shallow copy of the diagram shares what is made
-    when it is taken, but for what it works out again for itself
-    (``RBD._shallow_copy``)."""
+    interval (``age_cycles``, ``block_cycles``, and the curves of the
+    second's, ``settled_curves``), its minimally repaired units' replacement
+    cycles (``minimal_cycles``), its tested units' lives and cycles
+    (``tested_lives``, ``tested_units``), its repair crews' chains
+    (``crew_chains``) and its common-cause groups' long-run tables
+    (``ccf_tables``, with the times they are at). A shallow copy of the
+    diagram shares what is made when it is taken, but for what it works out
+    again for itself (``RBD._shallow_copy``)."""
 
     __slots__ = (
         "ccf_plans",
         "age_cycles",
         "block_cycles",
+        "settled_curves",
         "minimal_cycles",
         "tested_lives",
         "tested_units",
@@ -695,7 +713,7 @@ class _Cache:
         return out
 
     def copied(self, *names: str) -> "_Cache":
-        """A cache with copies of this one's dictionaries ``names``, for a
+        """A cache with copies of what this one keeps as ``names``, for a
         diagram rebuilt with most of this one's models (a lever moved):
         what those keep is keyed by the models' identities (and a node's
         schedule), so the rebuilt diagram reuses what was worked out for
@@ -705,7 +723,7 @@ class _Cache:
         for name in names:
             kept = getattr(self, name)
             if kept is not None:
-                setattr(out, name, dict(kept))
+                setattr(out, name, copy.copy(kept))
         return out
 
 
@@ -1025,8 +1043,14 @@ class RBD:
         # surpyval's same_unit), None when none names one; a warning names
         # the blocks when they name different units (nothing is converted).
         args = getattr(self, "_init_args", {})
+        timed = args.get("reliabilities") or args.get("components") or {}
+        # (The repair crews' delays may be models too.)
+        crews = ("crew_delay", "call_out")
         self.unit: Optional[str] = diagram_unit(
-            args.get("reliabilities") or args.get("components") or {}
+            {
+                **timed,
+                **{key: args.get(key) for key in crews if key not in timed},
+            }
         )
 
         models = self._models_given
@@ -1558,7 +1582,13 @@ class RBD:
         False
         """
         method = structure_method(method)
-        return self._decomposition().works(component_status, method)
+        try:
+            return self._decomposition().works(component_status, method)
+        except KeyError as error:
+            raise KeyError(
+                f"component_status has no entry for {error.args[0]!r}: say of "
+                "every component whether it works (a junction always does)."
+            ) from None
 
     def system_timeline(self, timelines: Mapping) -> Any:
         """The system's up/down history from its components': the
@@ -1978,7 +2008,7 @@ class RBD:
         p, size = self._node_arrays(node_probabilities)
         if node_failures is None:
             return p, {node: 1.0 - value for node, value in p.items()}, size
-        q, length = self._node_arrays(node_failures)
+        q, length = self._node_arrays(node_failures, failures=True)
         if length != size:
             raise ValueError("Probability arrays must be same length")
         return p, q, size
@@ -2020,14 +2050,23 @@ class RBD:
         add to them, see ``_event_curves.Structured``)."""
         return self.nodes
 
-    def _node_arrays(self, node_probabilities: Dict) -> tuple[dict, int]:
-        """Each intermediate node's probability as a 1-d array, and their
-        common length."""
-        arrays: dict = {}
-        lengths = set()
-        for node in self._evaluated_nodes():
-            arrays[node] = np.atleast_1d(node_probabilities[node])
-            lengths.add(len(arrays[node]))
+    def _node_arrays(
+        self, node_probabilities: Dict, failures: bool = False
+    ) -> tuple[dict, int]:
+        """Each intermediate node's probability (of failing, where they are
+        ``failures``) as a 1-d array, and their common length."""
+        nodes = self._evaluated_nodes()
+        try:
+            arrays = {n: np.atleast_1d(node_probabilities[n]) for n in nodes}
+        except KeyError:
+            missing = [n for n in nodes if n not in node_probabilities]
+            given = "node_failures" if failures else "node_probabilities"
+            raise KeyError(
+                f"{given} has no entry for {missing}: give every component's, "
+                f"and {0 if failures else 1} for a junction, as it never "
+                "fails."
+            ) from None
+        lengths = {len(values) for values in arrays.values()}
         if len(lengths) > 1:
             raise ValueError("Probability arrays must be same length")
         return arrays, lengths.pop() if lengths else 1
@@ -2300,8 +2339,8 @@ class RBD:
         The pipe, not the pumps, limits the plant when both run.
         """
         self._require_numbered_capacities()
-        scalar = all(np.ndim(node_probabilities[n]) == 0 for n in self.nodes)
         arrays, size = self._node_arrays(node_probabilities)
+        scalar = all(np.ndim(node_probabilities[n]) == 0 for n in self.nodes)
         levels, probabilities = self._capacity_arrays(arrays, size)
         return CapacityDistribution(
             levels, probabilities[:, 0] if scalar else probabilities
@@ -2320,14 +2359,19 @@ class RBD:
             )
 
     def _capacity_arrays(
-        self, arrays: Dict, size: int, own: Optional[Dict] = None
+        self,
+        arrays: Dict,
+        size: int,
+        own: Optional[Dict] = None,
+        failures: Optional[Dict] = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """The exact distribution of the system's capacity (see
         ``capacity.py``), given each node's probability of working as an
         array of length ``size``: the levels, and one row of probabilities
-        per level. ``own`` holds the distributions (levels, and one row per
-        level of ``size`` probabilities) of the nodes whose models give
-        them."""
+        per level. ``failures`` gives each node's probability of failing (one
+        less, by default), so that a small one keeps its digits. ``own``
+        holds the distributions (levels, and one row per level of ``size``
+        probabilities) of the nodes whose models give them."""
         own = own or {}
         self._require_capacity()
         if not self.structure_check["is_valid"]:
@@ -2356,11 +2400,21 @@ class RBD:
                 works = np.ones(size)
             else:
                 works = np.asarray(arrays[name], dtype=float)
+            fails = 1.0 - works
+            if failures is not None and name in arrays:
+                fails = np.asarray(failures[name], dtype=float)
             return _capacity.node_distribution(
-                self.capacity.get(name, np.inf), works, 1.0 - works
+                self.capacity.get(name, np.inf), works, fails
             )
 
         return _capacity.system_distribution(flow, component, size)
+
+    def _capacity_in_states(
+        self, arrays: Dict, size: int, own: Optional[Dict] = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """``_capacity_arrays`` in ``size`` states: each node surely up or
+        down in each (1.0 or 0.0), as a simulation asks for it."""
+        return self._capacity_arrays(arrays, size, own)
 
     def _forced(
         self, distribution: tuple, node, working_nodes, broken_nodes
@@ -2771,11 +2825,29 @@ class RBD:
             for node in self.nodes
         }
 
+    def _node_values(self, name: str, mapping: Dict) -> Dict[Any, Any]:
+        """The value ``mapping`` gives every intermediate node, in the
+        diagram's order; the perfect junctions, which no allocation asks
+        anything of, need none."""
+        given = self._node_overrides(name, mapping)
+        nodes = [n for n in self.nodes if n not in self._junctions()]
+        missing = [n for n in nodes if n not in given]
+        if missing:
+            raise ValueError(
+                f"{name} needs an entry for every intermediate node; missing "
+                f"{missing}."
+            )
+        return {n: given[n] for n in nodes}
+
     def _node_overrides(self, name: str, mapping: Optional[Dict]) -> Dict:
         """A per-node option dict, checked to name intermediate nodes only
         (so a typo cannot fall back to the default unnoticed)."""
         if mapping is None:
             return {}
+        if not isinstance(mapping, Mapping):
+            raise TypeError(
+                f"{name} must be a dict of values by node, got {mapping!r}."
+            )
         nodes = set(self.nodes)
         unknown = [n for n in mapping if n not in nodes]
         if unknown:
@@ -2898,10 +2970,11 @@ class RBD:
 
     def _require_series(self) -> None:
         """A ValueError unless the diagram is a series system, as the
-        minimum-effort algorithm needs: in series, every node alone is a cut
-        set (and so is in the only path set). Each node is failed alone on
-        the graph itself, a pass apiece, so that ``analysis_routes`` can ask
-        of a diagram of any size, without its cut sets."""
+        minimum-effort, AGREE and feasibility-of-objectives allocations
+        need: in series, every node alone is a cut set (and so is in the
+        only path set). Each node is failed alone on the graph itself, a
+        pass apiece, so that ``analysis_routes`` can ask of a diagram of any
+        size, without its cut sets."""
         junctions = self._junctions()
         works = GraphStructure(
             self.G,
@@ -2920,10 +2993,261 @@ class RBD:
             status[node] = True
             if alone:
                 raise Refused(
-                    "the minimum-effort algorithm applies to a series system "
-                    "(a single path through every intermediate node); use "
-                    "cost_based_allocation for other structures."
+                    "This allocation applies to a series system (a single "
+                    "path through every intermediate node); for other "
+                    "structures use cost_based_allocation (from the current "
+                    "reliabilities) or simple_allocation (from the structure "
+                    "alone)."
                 )
+
+    @check_probability
+    def agree_allocation(
+        self,
+        target: float,
+        modules: Dict[Hashable, float],
+        mission_time: float,
+        importance: Optional[Dict[Hashable, float]] = None,
+        operating_times: Optional[Dict[Hashable, float]] = None,
+    ) -> ReliabilityAllocation:
+        """AGREE's allocation for a series system: each subsystem's
+        required reliability and MTTF from its number of modules, its
+        importance and its operating time.
+
+        The method of the Advisory Group on Reliability of Electronic
+        Equipment (AGREE, 1957), for a design whose subsystems are known by
+        what is in them and not yet by how they fail. A subsystem with
+        ``n_i`` of the system's ``N`` modules takes ``n_i / N`` of the
+        target,
+
+            1 - E_i * (1 - R_i) = target ** (n_i / N),
+
+        ``E_i`` being its importance: the probability that the system fails
+        if it does. So over the time ``t_i`` it operates in the mission it
+        needs the reliability
+
+            R_i = 1 - (1 - target ** (n_i / N)) / E_i,
+
+        which at a constant failure rate is an MTTF of ``-t_i / ln(R_i)``.
+        The system then reaches the target exactly. (The mean life is often
+        quoted to first order, as ``N * E_i * t_i / (n_i * -ln(target))``.)
+
+        A subsystem whose share is met even if it always fails (``E_i`` at
+        most ``1 - target ** (n_i / N)``) needs no reliability at all: 0,
+        and an MTTF of 0.
+
+        The diagram draws every subsystem as essential, so where an
+        importance is below 1 its own
+        [`system_probability`][repyability.RBD.system_probability] at these
+        reliabilities is below the target.
+
+        Parameters
+        ----------
+        target : float
+            The reliability the system must reach over the mission, in
+            [0, 1].
+        modules : dict
+            The number of modules in each intermediate node. A module is
+            any unit of complexity common to them all (a circuit, a number
+            of parts, a function): only the ratios matter.
+        mission_time : float
+            How long the mission lasts.
+        importance : dict, optional
+            The probability that the system fails if the node does, in
+            [0, 1]. A node without an entry gets 1: the system always fails
+            with it.
+        operating_times : dict, optional
+            How long the node operates during the mission, up to
+            ``mission_time``. A node without an entry operates throughout.
+
+        Returns
+        -------
+        ReliabilityAllocation
+            The ``reliability``, ``failure_rate`` and ``mttf`` each node
+            needs.
+
+        Raises
+        ------
+        ValueError
+            If ``target`` is above 1 or below 0; if the diagram is not a
+            series system (one path through every intermediate node); if a
+            node has no number of modules, or one that is not positive; if
+            an importance is outside [0, 1], or an operating time is not
+            above 0 and at most ``mission_time``; or if a dict names a node
+            that is not an intermediate node.
+
+        References
+        ----------
+        Advisory Group on Reliability of Electronic Equipment (AGREE),
+        "Reliability of Military Electronic Equipment", Office of the
+        Assistant Secretary of Defense (Research and Engineering),
+        Washington, D.C., 1957.
+
+        MIL-HDBK-338B, Electronic Reliability Design Handbook, 1998,
+        section 7.7.3.2: the formula above. MIL-HDBK-338-1A, 1988, section
+        6.3.3: to first order, with the example below.
+
+        Examples
+        --------
+        The handbook's system of four subsystems, needing a reliability of
+        0.9 over a mission of four hours:
+
+        >>> from repyability import RBD
+        >>> rbd = RBD([("s", 1), (1, 2), (2, 3), (3, 4), (4, "t")])
+        >>> need = rbd.agree_allocation(
+        ...     0.9,
+        ...     modules={1: 20, 2: 30, 3: 200, 4: 50},
+        ...     mission_time=4.0,
+        ...     importance={1: 0.7, 2: 0.5, 3: 0.8, 4: 0.2},
+        ... )
+        >>> {k: round(v, 3) for k, v in need.reliability.items()}
+        {1: 0.99, 2: 0.979, 3: 0.915, 4: 0.913}
+        >>> {k: round(v, 1) for k, v in need.mttf.items()}
+        {1: 398.0, 2: 188.8, 3: 45.1, 4: 43.9}
+        """
+        target = fraction(target, "target")
+        lasts = positive(mission_time, "mission_time")
+        shares = {
+            node: positive(value, f"modules[{node!r}]")
+            for node, value in self._node_values("modules", modules).items()
+        }
+        essential = {
+            node: fraction(value, f"importance[{node!r}]")
+            for node, value in self._node_overrides(
+                "importance", importance
+            ).items()
+        }
+        operates = {
+            node: positive(value, f"operating_times[{node!r}]")
+            for node, value in self._node_overrides(
+                "operating_times", operating_times
+            ).items()
+        }
+        for node, time in operates.items():
+            if time > lasts:
+                raise ValueError(
+                    f"operating_times[{node!r}] ({time}) is longer than the "
+                    f"mission ({lasts})."
+                )
+        self._require_series()
+        log_target = math.log(target) if target > 0.0 else -math.inf
+        total = math.fsum(shares.values())
+        need = ReliabilityAllocation({}, {}, {})
+        for node, count in shares.items():
+            # In logs, so that a reliability near 1 keeps its digits.
+            log_share = log_target * (count / total)
+            share, matters = -math.expm1(log_share), essential.get(node, 1.0)
+            if matters == 1.0:
+                log_need = log_share
+            elif share < matters:
+                log_need = math.log1p(-share / matters)
+            else:
+                log_need = -math.inf
+            time = operates.get(node, lasts)
+            need.reliability[node] = math.exp(log_need)
+            need.failure_rate[node] = abs(log_need) / time
+            need.mttf[node] = time / abs(log_need) if log_need else math.inf
+        return need
+
+    @check_probability
+    def feasibility_allocation(
+        self,
+        target: float,
+        ratings: Dict[Hashable, Tuple[float, float, float, float]],
+        mission_time: float,
+    ) -> ReliabilityAllocation:
+        """Feasibility-of-objectives allocation for a series system: each
+        subsystem's share of the failure rate, by how hard it is to make
+        reliable.
+
+        Each subsystem is rated from 1 to 10, by judgement, on its
+
+        1. intricacy: how many parts it has, and how intricately they are
+           put together (10 the most intricate);
+        2. state of the art: how developed its kind of design is (10 the
+           least developed);
+        3. performance time: how much of the mission it operates for (10
+           all of it);
+        4. environment: how harsh the conditions it operates in are (10 the
+           harshest).
+
+        The product of its four ratings, over the sum of every subsystem's,
+        is its share ``C_k`` of the failure rate the system may have,
+
+            rate_k = C_k * -ln(target) / mission_time,
+
+        so it needs a reliability of ``target ** C_k`` over the mission: the
+        harder it is to make reliable, the less is asked of it. The system
+        then reaches the target exactly. It is
+        [`agree_allocation`][repyability.RBD.agree_allocation] with the
+        products in place of the numbers of modules, and every subsystem
+        essential and operating throughout.
+
+        Parameters
+        ----------
+        target : float
+            The reliability the system must reach over the mission, in
+            [0, 1].
+        ratings : dict
+            Each intermediate node's four ratings, in the order above, each
+            from 1 to 10.
+        mission_time : float
+            How long the mission lasts.
+
+        Returns
+        -------
+        ReliabilityAllocation
+            The ``reliability``, ``failure_rate`` and ``mttf`` each node
+            needs.
+
+        Raises
+        ------
+        ValueError
+            If ``target`` is above 1 or below 0; if the diagram is not a
+            series system (one path through every intermediate node); if a
+            node has no ratings, or not four from 1 to 10; or if
+            ``ratings`` names a node that is not an intermediate node.
+
+        References
+        ----------
+        MIL-HDBK-338B, Electronic Reliability Design Handbook, 1998,
+        section 6.3.4, with the example below (Table 6.3-1).
+
+        Examples
+        --------
+        The handbook's mechanical-electrical system, needing a reliability
+        of 0.9 over 120 hours, and the failures it allows each subsystem in
+        a million hours:
+
+        >>> from repyability import RBD
+        >>> ratings = {
+        ...     "propulsion": (5, 6, 5, 5),
+        ...     "ordnance": (7, 6, 10, 2),
+        ...     "guidance": (10, 10, 5, 5),
+        ...     "flight control": (8, 8, 5, 7),
+        ...     "structures": (4, 2, 10, 8),
+        ...     "auxiliary power": (6, 5, 5, 5),
+        ... }
+        >>> names = ["s", *ratings, "t"]
+        >>> rbd = RBD(list(zip(names, names[1:])))
+        >>> need = rbd.feasibility_allocation(0.9, ratings, 120.0)
+        >>> [round(1e6 * rate) for rate in need.failure_rate.values()]
+        [85, 96, 284, 255, 73, 85]
+        """
+        products = {}
+        for node, given in self._node_values("ratings", ratings).items():
+            four = (
+                [number_or_nan(rating) for rating in given]
+                if isinstance(given, Iterable)
+                else []
+            )
+            if len(four) != 4 or not all(1.0 <= r <= 10.0 for r in four):
+                raise ValueError(
+                    f"ratings[{node!r}] must be four numbers from 1 to 10 "
+                    "(intricacy, state of the art, performance time, "
+                    f"environment), got {given!r}."
+                )
+            products[node] = math.prod(four)
+        return self.agree_allocation(target, products, mission_time)
 
     @leaves_out_junctions
     @check_probability
@@ -2954,14 +3278,21 @@ class RBD:
         importance, current value, maximum and feasibility.
 
         It is solved with ``scipy.optimize.minimize`` (SLSQP), from the
-        point where every node has closed the same fraction of its gap to
-        its maximum, using exact gradients. The system probability is
-        handled on the log-odds scale, computed from both ends of the exact
-        engine, and the cost as the log of its sum, so neither loses
-        precision nor overflows, however near 0 or 1 the probabilities are.
-        The allocation returned meets the target. The solver's result is
-        stored on the RBD as ``res``, replacing any earlier one; its ``fun``
-        is the log of the total cost of the nodes allowed to change.
+        point where every node costs the same, using exact gradients, and
+        then by Newton's method to where every node improved pays one price
+        for the last it adds to the system's log-odds, and a node left as it
+        is would pay no less. The system probability is handled on the
+        log-odds scale, computed from both ends of the exact engine, and the
+        cost on a scale that grows as evenly, so neither loses precision nor
+        overflows, however near 0 or 1 the probabilities are.
+
+        The allocation returned meets the target, and no small change of it
+        is cheaper. Where parts side by side seldom work, improving fewer of
+        them by more can cost less than some for each: such allocations are
+        tried too, for as long as one is found that costs less. The solver's
+        result is stored on the RBD as ``res``, replacing any earlier one;
+        its ``fun`` is the log of the total cost of the nodes allowed to
+        change.
 
         Parameters
         ----------
@@ -3001,7 +3332,7 @@ class RBD:
         Warns
         -----
         UserWarning
-            If the solver stops before converging; the allocation returned
+            If the search stops before converging; the allocation returned
             still meets the target, but may not be the cheapest.
 
         References
@@ -3067,9 +3398,9 @@ class RBD:
         def probabilities(v: np.ndarray) -> tuple[Dict, Dict]:
             p = dict(current)
             q = {n: 1.0 - current[n] for n in self.nodes}
-            shrunk = gap * np.exp(-v)
+            gained, shrunk = -gap * np.expm1(-v), gap * np.exp(-v)
             for i, n in enumerate(free):
-                p[n] = maximum[n] - shrunk[i]
+                p[n] = current[n] + gained[i]
                 q[n] = (1.0 - maximum[n]) + shrunk[i]
             return p, q
 
@@ -3102,48 +3433,10 @@ class RBD:
             dp = gap * np.exp(-v)
             return np.array([derivative[n] for n in free]) * dp
 
-        def log_total_cost(v: np.ndarray) -> tuple[float, np.ndarray]:
-            costs = steepness * np.expm1(v)
-            return float(logsumexp(costs)), softmax(
-                costs
-            ) * steepness * np.exp(v)
-
-        def common_shift(start: np.ndarray) -> np.ndarray:
-            """The start moved up by the least common v meeting the target
-            (it exists, as the target is below the reachable maximum)."""
-            high = 1.0
-            while shortfall(start + high) < 0.0 and high < 1e6:
-                high *= 2.0
-            return start + brentq(
-                lambda d: shortfall(start + d), 0.0, high, xtol=1e-14
-            )
-
-        res = minimize(
-            log_total_cost,
-            common_shift(np.zeros(len(free))),
-            jac=True,
-            method="SLSQP",
-            bounds=[(0.0, None)] * len(free),
-            constraints=[
-                {"type": "ineq", "fun": shortfall, "jac": shortfall_gradient}
-            ],
-            options={"ftol": 1e-12, "maxiter": 1000},
+        self.res = least_cost(
+            steepness, shortfall, shortfall_gradient, "allocation"
         )
-        v = np.maximum(res.x, 0.0)
-        if shortfall(v) < 0.0:
-            # Close the solver's last sliver of constraint tolerance.
-            v = common_shift(v)
-        res.x = v
-        res.fun = log_total_cost(v)[0]
-        self.res = res
-        if not res.success:
-            warnings.warn(
-                "the cost minimisation stopped before converging "
-                f"({res.message}); the allocation meets the target but may "
-                "not be the cheapest.",
-                stacklevel=outside_level(),
-            )
-        return {n: float(v) for n, v in probabilities(v)[0].items()}
+        return {n: float(p) for n, p in probabilities(self.res.x)[0].items()}
 
     def node_names(self) -> list[Hashable]:
         """Return the names of the intermediate (component) nodes.
@@ -3261,7 +3554,9 @@ class RBD:
         that wrote it, plus the constructor inputs as given: the edges, the
         node models (or components), the k-out-of-n values and capacities,
         the input and output nodes, ``on_infeasible_rbd``, and the
-        common-cause groups or the downtime cost rate.
+        common-cause groups or the downtime cost rate. The ``"type"`` of a
+        diagram with ``dependencies`` says so (``"RepairableRBD with
+        dependencies"``), so that a release that knows of none refuses it.
         [`from_dict`][repyability.RBD.from_dict] rebuilds the RBD by calling
         its constructor again, so the round trip is faithful even for
         repeated nodes. Node models are serialised structurally: surpyval's
@@ -3402,9 +3697,9 @@ class RBD:
         >>> round(restored.sf(50), 4) == round(rbd.sf(50), 4)
         True
         """
-        from repyability.rbd.serialisation import rbd_from_dict
+        from repyability.rbd.serialisation import rbd_from_dict, saved_class
 
-        kind = d.get("type") if isinstance(d, Mapping) else None
+        kind = saved_class(d) if isinstance(d, Mapping) else None
         if kind is None:
             raise ValueError(
                 f"{cls.__name__}.from_dict takes a diagram's to_dict() "

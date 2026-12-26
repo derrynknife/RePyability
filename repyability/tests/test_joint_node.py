@@ -8,6 +8,7 @@ are against those values worked out by hand, and the simulations against
 them within their sampling error."""
 
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -22,6 +23,7 @@ from repyability import (
 )
 from repyability.rbd import routes
 from repyability.rbd.serialisation import exactly, serialise_model
+from repyability.tests.accuracy.other_lives import fitted_together
 from repyability.tests.catalogue import PUMP, joint_model, joint_unit
 
 SERIES = [("in", "pump"), ("pump", "valve"), ("valve", "out")]
@@ -305,3 +307,31 @@ def test_measurements_are_refused_clearly(pred):
         JointNode(model, markers=PUMP["markers"], i="P-101", **given)
     with pytest.raises(TypeError, match="leave out markers"):
         JointNode(pred, markers=_fleet(), i="P-101")
+
+
+# -- a marker that acts strongly on the life ---------------------------------
+
+
+@pytest.mark.parametrize("effect", [1.0, 3.0, 10.0])
+def test_where_the_marker_acts_strongly(effect):
+    # A new unit of an accelerated joint model of scale 1000 and shape 3
+    # whose marker is level, 0.5 apart between units, against the average
+    # over the units written out. At an effect of 3 its chance of failing was
+    # up to 7% off, with surpyval before 0.35 (SurPyval #2234).
+    t = np.array([5.0, 50.0, 200.0, 500.0, 1000.0, 3000.0])
+    fit = fitted_together("AFT")
+    # The start and the slope, each with its shift by the load; their
+    # spreads and correlation; the noise; the life; and the two effects.
+    model = fit.with_params(
+        [fit.marker_reference, 0, 0, 0, 0.5, 1e-7, 0, 0.1, 1000, 3, 0, effect]
+    )
+    z, h = np.linspace(-12.0, 12.0, 4001, retstep=True)
+    weight = np.exp(-(z**2) / 2) / np.sqrt(2 * np.pi) * h
+    used = (t[:, None] / 1000) ** 3 * np.exp(3 * effect * 0.5 * z)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        node = JointNode(model, Z={"load": 0.0})
+        rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
+        failed, works = rbd.ff(t), rbd.sf(t)
+    np.testing.assert_allclose(failed, -np.expm1(-used) @ weight, rtol=1e-4)
+    np.testing.assert_allclose(works, np.exp(-used) @ weight, rtol=1e-4)

@@ -11,15 +11,22 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NonRepairable
+from repyability import (
+    ImperfectRepair,
+    NonRepairable,
+    Prices,
+    Restoration,
+    UnitPlan,
+)
 from repyability.schedule import (
     Continuous,
     DutyPlan,
-    Finds,
     Recurrence,
     Replaces,
+    Services,
     Shifts,
     Task,
+    UsageForecast,
     task_value,
 )
 
@@ -66,15 +73,46 @@ def test_an_exponential_part_gains_nothing_for_ever():
     )
 
 
+@pytest.mark.parametrize("every", [30, 90, 120, 150, 270, 300])
+def test_a_time_that_rounding_puts_past_its_year_is_in_it(every):
+    # Every service leaves the unit as new, so each stretch between two costs
+    # the same but for the discount: a geometric sum of one integral.
+    unit = UnitPlan(
+        surv.Weibull.from_params([1000.0, 2.0]),
+        "instant",
+        imperfect_repair=ImperfectRepair(q=1.0),
+        prices=Prices(repair=500.0),
+    )
+    value = task_value(
+        Task("s", every=Recurrence.every(every, "days", "2026-01-01"), cost=0),
+        Services(unit, Restoration(0.0)),
+        UsageForecast.calendar("2026-01-01", "2027-01-01"),
+        unit="days",
+        discount=0.1,
+        for_ever=True,
+    )
+    rate = math.log(1.1) / 365.25
+    x = rate * every
+    each = 500.0 * 2 * (1 - (1 + x) * math.exp(-x)) / (1000.0 * rate) ** 2
+    assert value.total["with_task_for_ever"] == pytest.approx(
+        each / -math.expm1(-x), rel=1e-4
+    )
+
+
 def test_uc88_the_six_monthly_ring(ring):
     value = task_value(
         SERVICE, Replaces(ring), _pump(), age=AGE, discount=0.07, for_ever=True
     )
     total = value.total
-    assert total["without_task_for_ever"] == pytest.approx(37_486.05, abs=0.5)
-    assert total["with_task_for_ever"] == pytest.approx(21_693.30, abs=0.05)
-    assert total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
-    assert total["npv_precision_for_ever"] < 12.0
+    assert total["without_task_for_ever"] == pytest.approx(37_486.80, abs=0.05)
+    assert total["with_task_for_ever"] == pytest.approx(21_693.38, abs=0.05)
+    assert total["value_for_ever"] == pytest.approx(15_793.42, abs=0.05)
+    assert total["npv_precision_for_ever"] < 0.5
+    # The steady amounts a year, without end, worth them.
+    for side in ("with_task", "without_task", "value"):
+        assert value.eac_for_ever[side] == pytest.approx(
+            total[f"{side}_for_ever"] * math.log(1.07)
+        )
 
 
 def test_uc88_against_a_simulation_on_the_shifts(ring):
@@ -131,23 +169,7 @@ def test_uc88_against_a_simulation_on_the_shifts(ring):
     )
 
 
-def test_refusals(ring):
-    with pytest.raises(ValueError, match="discount"):
-        task_value(SERVICE, Replaces(ring), _pump(), age=AGE, for_ever=True)
-    device = NonRepairable(surv.Exponential.from_params([1e-4]))
-    test = Task(
-        "test", every=Recurrence.every(6, "months", "2027-01-01"), cost=400.0
-    )
-    with pytest.raises(NotImplementedError, match="Replaces"):
-        task_value(
-            test,
-            Finds(
-                device, demand_rate=1e-4, consequence_cost=1e5, repair_cost=3e3
-            ),
-            _pump(),
-            discount=0.07,
-            for_ever=True,
-        )
+def test_dates_that_end_are_refused(ring):
     once = Task("once", every=Recurrence.on(["2027-01-04"]), cost=PRICE)
     with pytest.raises(ValueError, match="given dates"):
         task_value(
@@ -330,7 +352,7 @@ def test_a_task_with_no_cost_takes_the_part_s_planned_cost():
         SERVICE, Replaces(priced), usage, age=AGE, discount=0.07, for_ever=True
     )
     assert value.total == given.total
-    assert value.total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
+    assert value.total["value_for_ever"] == pytest.approx(15_793.42, abs=0.05)
     assert any("planned_cost, 600" in note for note in value.notes)
     # Neither priced: refused, naming both (as over the window).
     ring = NonRepairable(

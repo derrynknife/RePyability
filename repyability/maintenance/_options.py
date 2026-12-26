@@ -39,7 +39,9 @@ The delay adds ``cost(done_in) - cost(planned_in)`` and
 
 **A tolerance** (``slack_effect``). A task due at age ``T`` that may be
 done up to ``slack`` late: the age replacement's chance of a failure first
-and its long-run cost rate, at ``T`` and at ``T + slack``.
+and its long-run cost rate, at ``T`` and at ``T + slack``; and the cost
+rate with every replacement late by a time of its own, any up to ``slack``
+as likely: a cycle's mean cost over its mean length.
 
 **A part renewed at each service** (``renewal_forecast``). From the part's
 age and how far it is into the service interval, the chance it fails
@@ -54,59 +56,72 @@ from typing import List, Mapping, Optional
 
 import numpy as np
 
+from repyability.rbd._model_utils import from_age, reached
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
 
-def _number(value, name: str, low: float = 0.0, strict: bool = False):
-    ok = (
-        checks.is_number(value)
-        and math.isfinite(float(value))
-        and (float(value) > low if strict else float(value) >= low)
-    )
-    if not ok:
-        bound = "more than" if strict else "at least"
-        raise ValueError(
-            f"{name} must be a number, {bound} {low:g}; got {value!r}."
-        )
-    return float(value)
-
-
 def _require_closed_form(part, what: str) -> None:
     part._require_costs()
+    require_life(part, f"{what} needs")
+
+
+def require_life(part, needs: str) -> None:
+    """Refuse a part whose life has no survival function in closed form,
+    for what ``needs`` one (its name and its verb)."""
     if part.model_parameterization not in ("parametric", "degradation"):
         raise NotImplementedError(
-            f"{what} needs a life with a survival function in closed form "
+            f"{needs} a life with a survival function in closed form "
             "(a surpyval parametric distribution, mixture or degradation "
-            f"process); this part's is {part.model_parameterization}."
+            f"process); this part's is {part.model_parameterization}. "
+            + _instead(part)
         )
+
+
+def _instead(part) -> str:
+    """What to do with a part whose life has no survival function in closed
+    form."""
+    if part.model_parameterization == "non-parametric":
+        return (
+            "Fit a distribution to the same data in surpyval "
+            "(surpyval.Weibull.fit, say) and give that."
+        )
+    if getattr(part.reliability, "is_simulated", False):
+        return (
+            "Only simulations take this life: give it to a component of a "
+            "RepairableRBD, with the plan as its 'preventive', and ask "
+            "availability() or cost()."
+        )
+    return (
+        "Give the part a NonRepairableRBD with this life as its one node, "
+        "which is worked out as a distribution is."
+    )
 
 
 def _survival(part, age: float):
     """``S(u)``, the chance that a unit ``age`` old and working is still
     working ``u`` later, ``R(age + u) / R(age)``, as a function of arrays
     of times; a new one's is ``R(u)``, as it may be dead on arrival."""
-    from repyability.non_repairable import _from
+    from repyability.non_repairable import _life_of
 
-    sf = part.reliability_function
-    if not float(np.ravel(sf(age))[0]) > 0.0:
+    if not reached(part.reliability_function(age)):
         raise ValueError(
             f"The life gives no chance of a unit working at age {age:g}."
         )
-    surviving, _ = _from(part, age)
-
-    def lasting(u):
-        u = np.asarray(u, dtype=float)
-        return np.asarray(sf(age + u), dtype=float).reshape(u.shape) / (
-            surviving
-        )
-
-    return lasting
+    life = _life_of(part)
+    return lambda u: from_age(life, age, age + u, new=age == 0.0)[0]
 
 
 def _discounted_length(part, age: float, until: float, rate: float) -> float:
-    """``M(until)``: the integral of ``exp(-r x) S(x)`` to ``until``."""
-    from repyability.rbd._mean_lifetime import _integrate, model_knots
+    """``M(until)``: the integral of ``exp(-r x) S(x)`` to ``until``
+    (``inf``: over the whole life, endless where its mean is and nothing
+    is discounted)."""
+    from repyability.rbd._mean_lifetime import (
+        _integrate,
+        mean_lifetime,
+        model_kinks,
+        model_knots,
+    )
 
     survival = _survival(part, age)
 
@@ -116,6 +131,12 @@ def _discounted_length(part, age: float, until: float, rate: float) -> float:
     if until <= 0.0:
         return 0.0
     knots = model_knots(part.reliability) - age
+    if math.isinf(until):
+        return float(
+            mean_lifetime(
+                discounted, knots, model_kinks(part.reliability) - age
+            )
+        )
     inside = knots[(knots > 0.0) & (knots < until)]
     return float(
         _integrate(discounted, np.concatenate(([0.0], inside, [until])))
@@ -126,11 +147,8 @@ def _single_cycle_cost(part, age: float, until: float, rate: float) -> float:
     """The present value of one cycle: a planned replacement at ``until``
     (at its planned cost) unless the part fails first (at its unplanned
     cost)."""
-    from repyability.non_repairable import _failing_chance
-
-    kept = math.exp(-rate * until) * (1.0 - _failing_chance(part, age, until))
-    failed = 1.0 - kept - rate * _discounted_length(part, age, until, rate)
-    return part.cu * max(failed, 0.0) + part.cp * kept
+    kept, failed, _ = _cycle(part, until, rate, age)
+    return part.cu * failed + part.cp * kept
 
 
 def _unit(part, plan: Optional[dict] = None):
@@ -264,15 +282,15 @@ def compare_replacement_options(
 ) -> ReplacementComparison:
     """The work of ``NonRepairable.compare_replacement_options``."""
     _require_closed_form(part, "compare_replacement_options")
-    age = _number(age, "age")
-    every = _number(every, "every", strict=True)
-    due_in = _number(due_in, "due_in", strict=True)
+    age = checks.finite(age, "age")
+    every = checks.finite(every, "every", strict=True)
+    due_in = checks.finite(due_in, "due_in", strict=True)
     if due_in > every:
         raise ValueError(
             f"due_in ({due_in:g}) must be at most every ({every:g}): the "
             "next planned replacement is within one interval."
         )
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     horizon = due_in + every
     from repyability.maintenance._skip import _warn_discounted_away
 
@@ -291,8 +309,8 @@ def compare_replacement_options(
             ("defer", f"defer by {delay:g}", due_in + float(delay), part.cp)
         )
     for name, time, price in _shuts(shuts):
-        time = _number(time, f"The time of {name!r}")
-        price = _number(price, f"The price of {name!r}")
+        time = checks.finite(time, f"The time of {name!r}")
+        price = checks.finite(price, f"The price of {name!r}")
         if time > horizon:
             raise ValueError(
                 f"{name!r} is at {time:g}, past the following planned "
@@ -386,18 +404,18 @@ def delay_effect(
     from repyability.non_repairable import _failing_chance
 
     _require_closed_form(part, "delay_effect")
-    age = _number(age, "age")
-    planned_in = _number(planned_in, "planned_in")
-    done_in = _number(done_in, "done_in")
+    age = checks.finite(age, "age")
+    planned_in = checks.finite(planned_in, "planned_in")
+    done_in = checks.finite(done_in, "done_in")
     if done_in < planned_in:
         raise ValueError(
             f"done_in ({done_in:g}) must not be before planned_in "
             f"({planned_in:g}): a delay moves the work later."
         )
-    weight = _number(weight, "the weight")
+    weight = checks.finite(weight, "the weight")
     if weight > 1.0:
         raise ValueError(f"The weight is a probability; got {weight!r}.")
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     _survival(part, age)  # refuses an age the life cannot be working at
     fail_planned = float(_failing_chance(part, age, planned_in))
     fail_done = float(_failing_chance(part, age, done_in))
@@ -471,8 +489,8 @@ class SlackEffect(_ResultMapping):
         Their difference: the most the tolerance costs, if the work is
         always as late as allowed.
     mean_cost_rate_late : float
-        The long-run cost rate if the work is done a uniformly spread time
-        late, between 0 and the slack.
+        The long-run cost rate if each replacement is late by a time of its
+        own, any between 0 and the slack as likely.
     """
 
     interval: float
@@ -489,28 +507,16 @@ class SlackEffect(_ResultMapping):
 def slack_effect(part, interval, slack) -> SlackEffect:
     """The work of ``NonRepairable.slack_effect`` (see there)."""
     _require_closed_form(part, "slack_effect")
-    interval = _number(interval, "interval", strict=True)
-    slack = _number(slack, "slack")
+    interval = checks.finite(interval, "interval", strict=True)
+    slack = checks.finite(slack, "slack")
     sf = part.reliability_function
     risk_on = 1.0 - float(np.ravel(sf(interval))[0])
     risk_at = 1.0 - float(np.ravel(sf(interval + slack))[0])
     rate_on = float(part._cost_rate(interval))
     rate_at = float(part._cost_rate(interval + slack))
-    if slack > 0.0:
-        from scipy.integrate import quad
-
-        mean_late = (
-            quad(
-                lambda late: float(part._cost_rate(interval + late)),
-                0.0,
-                slack,
-                epsabs=0.0,
-                epsrel=1e-10,
-            )[0]
-            / slack
-        )
-    else:
-        mean_late = rate_on
+    mean_late = (
+        _cost_rate_when_late(part, interval, slack) if slack > 0.0 else rate_on
+    )
     return SlackEffect(
         interval,
         slack,
@@ -520,8 +526,35 @@ def slack_effect(part, interval, slack) -> SlackEffect:
         rate_on,
         rate_at,
         rate_at - rate_on,
-        float(mean_late),
+        mean_late,
     )
+
+
+def _cost_rate_when_late(part, interval: float, slack: float) -> float:
+    """The long-run cost rate of replacements due at ``interval``, each
+    late by a time of its own, any up to ``slack`` as likely: the mean cost
+    of a cycle over its mean length. A replacement is still to come
+    ``late`` after it was due with chance ``1 - late / slack``, and so much
+    of the life lived then counts towards the length."""
+    from repyability.non_repairable import _failing_chance
+    from repyability.rbd._mean_lifetime import _integrate, model_knots
+
+    survival = _survival(part, 0.0)
+    knots = model_knots(part.reliability) - interval
+    inside = knots[(knots > 0.0) & (knots < slack)]
+    edges = np.concatenate(([0.0], inside, [slack]))
+
+    def failed(late: np.ndarray) -> np.ndarray:
+        return np.ravel(_failing_chance(part, 0.0, interval + late))
+
+    def lived(late: np.ndarray) -> np.ndarray:
+        return (1.0 - late / slack) * np.ravel(survival(interval + late))
+
+    failing = float(_integrate(failed, edges)) / slack
+    length = _discounted_length(part, 0.0, interval, 0.0) + float(
+        _integrate(lived, edges)
+    )
+    return (part.cp * (1.0 - failing) + part.cu * failing) / length
 
 
 # -- a part renewed at each service (UC-11) ----------------------------------
@@ -600,9 +633,9 @@ def renewal_forecast(
     from repyability.rbd.node_state import NodeState
 
     _require_closed_form(part, "renewal_forecast")
-    window = _number(window, "window", strict=True)
-    every = _number(every, "every", strict=True)
-    age = _number(age, "age")
+    window = checks.finite(window, "window", strict=True)
+    every = checks.finite(every, "every", strict=True)
+    age = checks.finite(age, "age")
     if not isinstance(resets, bool):
         raise TypeError(
             "resets must be True (each interval starts at the last "
@@ -619,7 +652,7 @@ def renewal_forecast(
         since = age
     else:
         since = age if since_renewal is None else since_renewal
-        since = _number(since, "since_renewal")
+        since = checks.finite(since, "since_renewal")
     if since >= every:
         raise ValueError(
             f"The part is {since:g} into an interval of {every:g}: a "
@@ -638,21 +671,17 @@ def renewal_forecast(
     risks += [1.0 - float(np.ravel(part.reliability_function(every))[0])] * (
         max(len(services) - 1, 0)
     )
-    plan = {"interval": every, "cost": part.cp}
-    if not resets:
-        plan["policy"] = "block"
-    unit = _unit(part, plan)
-    state = {
-        "unit": (
-            NodeState(age=age)
-            if resets
-            else NodeState(age=age, since_scheduled=since)
-        )
-    }
-    events = unit.expected_events(window, state=state)
-    failures = float(events.node_failures["unit"])
-    renewals = float(events.node_preventive["unit"])
-    cost = float(unit.expected_cost(window, state=state).mean)
+    if resets:
+        unit = _unit(part, {"interval": every, "cost": part.cp})
+        state = {"unit": NodeState(age=age)}
+        events = unit.expected_events(window, state=state)
+        failures = float(events.node_failures["unit"])
+        renewals = float(events.node_preventive["unit"])
+        cost = float(unit.expected_cost(window, state=state).mean)
+    else:
+        failures = _between_services(part, age, services, window)
+        renewals = float(len(services))
+        cost = part.cp * renewals + part.cu * failures
     bare = part.failures(window, age=age)
     policy = part.optimal_replacement_policy()
     if resets:
@@ -680,6 +709,18 @@ def renewal_forecast(
         float(policy.cost_rate),
         bool(plan_rate < rtf),
     )
+
+
+def _between_services(part, age: float, services, window: float) -> float:
+    """The expected failures over ``window`` of a part ``age`` old, renewed
+    at the ``services`` whatever its age: from new after each, so those of
+    each stretch between them are a count of its own."""
+    lengths = np.diff(np.r_[0.0, services, window])
+    failures = float(part.failures(lengths[0], age=age).expected_failures)
+    if len(services):
+        new = part.failures(lengths[1:]).expected_failures
+        failures += float(np.sum(new))
+    return failures
 
 
 # -- an age replacement's present value (Fox, 1966) --------------------------
@@ -721,22 +762,24 @@ class AgeReplacementValue(_ResultMapping):
     cycle_cost: float
 
 
-def _cycle(part, age: float, rate: float):
-    """A new part's first cycle under replacement at ``age`` (``inf``:
-    run to failure), discounted at ``rate``: the chance of reaching the
-    planned replacement, discounted to then (``kept``), of failing before
-    it, discounted (``failed``: with ``M`` the discounted mean time up,
+def _cycle(part, until: float, rate: float, age: float = 0.0):
+    """A part ``age`` old (0: a new one, which may be dead on arrival)
+    kept to a planned replacement ``until`` from now (``inf``: run to
+    failure), discounted at ``rate``: the chance of reaching it,
+    discounted to then (``kept``), of failing before it, discounted to
+    when it does (``failed``: with ``M`` the discounted mean time up,
     ``1 - kept - rate * M``, by parts), and ``M`` itself."""
-    if math.isinf(age):
+    from repyability.non_repairable import _failing_chance
+
+    failing = float(_failing_chance(part, age, until))
+    length = _discounted_length(part, age, until, rate)
+    if math.isinf(until):
         kept = 0.0
-        length = _discounted_length(part, 0.0, _reach(part, rate), rate)
     else:
-        kept = math.exp(-rate * age) * float(
-            np.ravel(part.reliability_function(age))[0]
-        )
-        length = _discounted_length(part, 0.0, age, rate)
-    failed = max(1.0 - kept - rate * length, 0.0)
-    return kept, failed, length
+        kept = math.exp(-rate * until) * (1.0 - failing)
+    if rate == 0.0:
+        return kept, failing, length
+    return kept, max(1.0 - kept - rate * length, 0.0), length
 
 
 def _cycle_value(part, age: float, rate: float, cp: float, cu: float):
@@ -786,7 +829,7 @@ def age_replacement_value(
             f"age must be a finite number, more than 0; got {age!r}."
         )
     age = float(age)
-    rate = _number(discount_rate, "discount_rate")
+    rate = checks.finite(discount_rate, "discount_rate")
     cycle, length = _cycle_value(part, age, rate, part.cp, part.cu)
     if rate == 0.0:
         # Renewal reward: the cost of a cycle over its mean length.
@@ -811,7 +854,7 @@ FAILED_BY = 1e-12
 
 def discount_rate(value, name: str = "discount_rate") -> float:
     """A continuous discount rate per unit of time, at least 0."""
-    return _number(value, name)
+    return checks.finite(value, name)
 
 
 def _discounted_rates(cp, cu, ages, R, rate):
@@ -834,15 +877,26 @@ def _discounted_rates(cp, cu, ages, R, rate):
 
 
 def _scale(part) -> float:
-    from repyability.rbd._model_utils import MODEL_ERRORS, model_mean
+    from repyability.rbd._model_utils import MODEL_ERRORS, failure_time_scale
 
     try:
-        mean = float(model_mean(part.reliability))
+        scale = failure_time_scale(part.reliability)
     except MODEL_ERRORS:
-        mean = math.nan
-    if 0.0 < mean < math.inf:
-        return mean
+        scale = math.nan
+    if 0.0 < scale < math.inf:
+        return scale
     return 1.0
+
+
+def last_failure(part, chance: float, age: float = 0.0) -> float:
+    """How long from now a part ``age`` old has failed by, but for a
+    ``chance`` of the units that ever do."""
+    from repyability.rbd._point_availability import _inverted
+
+    lasting = _survival(part, age)
+    never = float(lasting(math.inf))
+    left = np.array([chance * (1.0 - never)])
+    return float(_inverted(lambda u: lasting(u) - never, left)[0])
 
 
 def _reach(part, rate: float) -> float:
@@ -903,34 +957,68 @@ def cheapest_age(part, rate: float, cp: float, cu: float, cost, to_failure):
 
     The cost may dip more than once, or lie flat far from its least, so it
     is scanned: on a grid of ages from the first a unit is at all likely to
-    fail by to the oldest that matters (``POINTS_A_DECADE`` a decade, over
-    ``DECADES`` decades at least, with the model's knots), the cycle's
+    fail by to the oldest that matters (``_ages_to_scan``), the cycle's
     length and failures by the trapezoidal rule. The cheapest is refined
     between its neighbours by a bounded search on ``cost`` itself."""
-    from scipy.optimize import minimize_scalar
-
-    from repyability.rbd._mean_lifetime import model_knots
-
-    upper = _reach(part, rate)
-    knots = model_knots(part.reliability)
-    knots = knots[(knots > 0.0) & (knots < upper)]
-    lower = min(upper * 10.0**-DECADES, knots.min(initial=upper))
-    points = math.ceil(POINTS_A_DECADE * math.log10(upper / lower)) + 1
-    ages = np.union1d(np.geomspace(lower, upper, points), knots)
-    offset = float(getattr(part.reliability, "gamma", 0) or 0)
-    kinked = getattr(part.reliability, "offset", False) and offset > 0.0
-    if kinked and offset < upper:
-        ages = np.union1d(ages, [offset])
-    ages = np.concatenate([[0.0], ages])
+    ages = _ages_to_scan(part, _reach(part, rate), POINTS_A_DECADE)
     with np.errstate(all="ignore"):
         R = np.ravel(np.asarray(part.reliability.sf(ages), dtype=float))
     R = np.clip(np.nan_to_num(R, nan=0.0), 0.0, 1.0)
     i = int(np.nanargmin(_discounted_rates(cp, cu, ages, R, rate)))
+    least, age, found = _refined(part, ages, i, cost)
+    if found is not None:
+        part.optimisation_results = found
+    if not least < to_failure * (1.0 - 1e-6):
+        return math.inf, to_failure
+    return age, least
 
-    # (An offset is a kink, which a bounded search can stop short of.)
+
+def _offset(part) -> float:
+    """The age before which no unit fails, where the life has one."""
+    model = part.reliability
+    if not getattr(model, "offset", False):
+        return 0.0
+    return max(float(getattr(model, "gamma", 0) or 0), 0.0)
+
+
+def spread_ages(part, upper: float, density: int) -> np.ndarray:
+    """Ages over a part's whole life up to ``upper``, ``density`` a decade
+    from the first a unit is at all likely to fail by (over ``DECADES``
+    decades at least), and its offset."""
+    from repyability.rbd._mean_lifetime import model_knots
+
+    knots = model_knots(part.reliability)
+    knots = knots[(knots > 0.0) & (knots < upper)]
+    lower = min(upper * 10.0**-DECADES, knots.min(initial=upper))
+    points = math.ceil(density * math.log10(upper / lower)) + 1
+    ages = np.geomspace(lower, upper, points)
+    offset = _offset(part)
+    return np.union1d(ages, [offset]) if 0.0 < offset < upper else ages
+
+
+def _ages_to_scan(part, upper: float, density: int) -> np.ndarray:
+    """The ages a search over a part's whole life looks at: 0, then
+    ``spread_ages``, with the model's knots."""
+    from repyability.rbd._mean_lifetime import model_knots
+
+    knots = model_knots(part.reliability)
+    knots = knots[(knots >= 0.0) & (knots < upper)]
+    ages = np.union1d(spread_ages(part, upper, density), knots)
+    return np.union1d(ages, [0.0])
+
+
+def _refined(part, ages: np.ndarray, i: int, cost) -> tuple:
+    """The least of ``cost`` about ``ages[i]``, the cheapest of the ages
+    looked at, and its age, by a bounded search between its neighbours
+    (and the search's own result, None where they are one). An offset
+    among them is tried itself: it is a kink, which the search can stop
+    short of."""
+    from scipy.optimize import minimize_scalar
+
     lo, hi = float(ages[max(i - 1, 1)]), float(ages[min(i + 1, ages.size - 1)])
-    tried = [float(ages[i])]
-    if kinked and lo <= offset <= hi:
+    tried, found = [float(ages[i])], None
+    offset = _offset(part)
+    if offset > 0.0 and lo <= offset <= hi:
         tried.append(offset)
     with np.errstate(all="ignore"):
         if hi > lo:
@@ -940,9 +1028,6 @@ def cheapest_age(part, rate: float, cp: float, cu: float, cost, to_failure):
                 method="bounded",
                 options={"xatol": 1e-10 * hi},
             )
-            part.optimisation_results = found
             tried.append(float(found.x))
         least, age = min((cost(t), t) for t in tried)
-    if not least < to_failure * (1.0 - 1e-6):
-        return math.inf, to_failure
-    return age, least
+    return least, age, found

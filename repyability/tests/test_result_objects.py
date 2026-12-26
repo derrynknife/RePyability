@@ -16,8 +16,10 @@ from repyability import (
     ConditionalRun,
     ControlVariate,
     FaultTree,
+    MarkovModel,
     NonRepairable,
     NonRepairableRBD,
+    PlanEvent,
     RepairableRBD,
     SparesDemand,
     Timeline,
@@ -96,12 +98,20 @@ def test_the_results_of_the_exact_methods_go_through_json(repairable):
             discount_rate=1e-3,
             value_rate=1.0,
         ),
+        repairable.value_now(
+            [PlanEvent(100.0, "failed", "a"), PlanEvent(110, "restored", "a")],
+            400.0,
+            1000.0,
+            discount_rate=1e-3,
+            value_rate=1.0,
+        ),
         repairable.maintenance_effect(),
         repairable.maintenance_effect(1000.0),
         repairable.maintenance_effect(
             1000.0, method="simulate", mc_samples=50
         ),
         repairable.expected_events_by_window(width=500.0, count=2),
+        repairable.availability_kinds(),
     ]
     for result in results:
         assert isinstance(result, _ResultMapping)
@@ -117,7 +127,12 @@ def test_a_safety_function_s_results_go_through_json():
     from repyability import SafetyChannel, SafetyFunction, sil_band
 
     channel = SafetyChannel(
-        2e-6, 3e-6, 5e-6, repair=8.0, proof_test_interval=8760.0
+        2e-6,
+        3e-6,
+        5e-6,
+        repair=8.0,
+        proof_test_interval=8760.0,
+        element_type="B",
     )
     function = SafetyFunction({"a": channel, "b": channel}, 1, beta=0.1)
     result = function.results("low_demand")
@@ -132,9 +147,45 @@ def test_a_safety_function_s_results_go_through_json():
     )
     formulas = as_json(function.simplified_formulas())
     assert len(formulas["down_times"]) == 2
+    claim = function.architectural_constraints("1H", "low_demand")
+    out = as_json(claim)
+    assert set(out) == fields_of(claim)
+    assert out["sil_reached"]["sil"] == 3 and out["sil_claimed"] == 2
+    assert out["sil_allowed"] == {"('a', 'b')": 2}
     assert set(function.analysis_routes().to_dict()) == set(
         function.analysis_routes()
     )
+
+
+def test_a_markov_model_s_results_go_through_json():
+    model = MarkovModel(
+        ["up", "down"],
+        {("up", "down"): 0.01, ("down", "up"): 0.5},
+        up=["up"],
+        cost_rates={"down": 100.0},
+        move_costs={("up", "down"): 20.0},
+    )
+    visits = model.expected_visits([0.0, 10.0])
+    out = as_json(visits)
+    assert set(out) >= fields_of(visits)
+    assert out["time"]["down"] == list(visits.time["down"])
+    assert out["moves"]["('up', 'down')"] == list(visits.moves["up", "down"])
+    cost = model.expected_cost(10.0)
+    assert set(as_json(cost)) >= fields_of(cost)
+    assert as_json(cost)["by_state"] == {"down": cost.by_state["down"]}
+    assert cost.cost_rate == cost.mean / 10.0
+
+
+def test_a_reliability_allocation_goes_through_json():
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": W([100, 2]), "b": W([90, 2])},
+    )
+    need = rbd.agree_allocation(0.9, {"a": 1, "b": 2}, 10.0)
+    out = as_json(need)
+    assert set(out) == fields_of(need)
+    assert out["reliability"] == need["reliability"] == need.reliability
+    assert set(out["mttf"]) == {"a", "b"}
 
 
 def test_the_single_unit_policies_go_through_json():

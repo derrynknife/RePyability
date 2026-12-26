@@ -4,6 +4,9 @@ in which crews take waiting jobs, and what the exact methods refuse. The
 exact long-run values for exponential components (#90) are tested in
 ``test_crew_chain.py``."""
 
+import math
+import re
+
 import numpy as np
 import pytest
 import surpyval as surv
@@ -266,3 +269,14 @@ def test_crews_and_priorities_are_checked_and_saved():
         == rbd.availability(**run).node_uptime
     )
     assert "repair_crews" not in system().to_dict()
+
+
+@pytest.mark.parametrize("crews", ["one", "2", 0, -1, 1.5, True, math.nan, []])
+def test_a_number_of_crews_that_is_none_is_refused_by_name(crews):
+    life = surv.Exponential.from_params([0.01])
+    spec = {"reliability": life, "repairability": life}
+    said = "repair_crews must be a whole number, 1 or more, or None; got "
+    with pytest.raises(ValueError, match=re.escape(said + repr(crews))):
+        RepairableRBD(
+            [("s", "a"), ("a", "t")], {"a": spec}, repair_crews=crews
+        )

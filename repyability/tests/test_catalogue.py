@@ -23,6 +23,7 @@ import pytest
 
 import repyability
 from repyability import (
+    Cascade,
     DegradingNode,
     JointNode,
     LoadSharingModel,
@@ -39,7 +40,7 @@ from repyability import (
     StandbyModel,
 )
 from repyability.maintenance import UnitPlan
-from repyability.rbd import routes
+from repyability.rbd import _spec, routes
 from repyability.rbd._bayesian_life import as_life
 from repyability.rbd._degradation import is_degradation
 from repyability.rbd._model_utils import (
@@ -49,6 +50,7 @@ from repyability.rbd._model_utils import (
     is_mixture,
 )
 from repyability.rbd._usage import is_life_at_usage
+from repyability.rbd.dependencies import EFFECTS
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.uncertainty import is_fit
 from repyability.tests import catalogue
@@ -67,6 +69,11 @@ NOT_NODES = {
     # A common-cause group's model: shocks at a rate of their own.
     "Shocks",
     "CCFGroup",
+    # What some of a diagram's components depend on: an argument of its own.
+    "FunctionalDependency",
+    "Cascade",
+    # A system given whole by its states.
+    "MarkovModel",
     # A safety function builds its own diagrams from its channels.
     "SafetyChannel",
     "SafetyFunction",
@@ -92,6 +99,11 @@ NOT_NODES = {
     "MissionSummary",
     "MissionPhaseSummary",
     "MissionDrivers",
+    # A fleet that repeats a mission, and its ground work.
+    "MissionProgramme",
+    "ProgrammeTask",
+    # One of the cut sets a fault tree ranks: a result.
+    "RankedCutSet",
     "RBD",
     # A warning that a policy worked out by quadrature will be slow.
     "SlowSolverWarning",
@@ -101,10 +113,21 @@ NOT_NODES = {
     "RepairOrReplace",
     # A part's maintenance plan, valued alone (#319).
     "ReplacementPlan",
+    # When a part is looked at for a warning (NonRepairable's forecasts).
+    "InspectionRounds",
     "SimulationChunk",
     "Timeline",
     "Timelines",
     "ValueSchedule",
+    # A fleet flying one mission again and again, and its tasks.
+    "MissionProgramme",
+    "ProgrammeTask",
+    # A whole system given as its states (a node is a MarkovComponent).
+    "MarkovModel",
+    # A fault tree's cut set with its probability: a result, as a pair.
+    "RankedCutSet",
+    # A demand on the system's capacity: what delivery() is asked against.
+    "DemandSchedule",
     # A maintenance plan's parts (the plan itself is a node).
     "AgePolicy",
     "AtShutdown",
@@ -252,6 +275,8 @@ def nonrepairable_kinds(rbd, models, options) -> set:
         found.add("a k-out-of-n vote")
     if options.get("capacity"):
         found.add("capacities")
+    if options.get("dependencies"):
+        found.add("dependencies")
     if rbd.structure_check["is_too_meshed"]:
         found.add("a structure too meshed to work out")
     return found | common_causes(options)
@@ -300,12 +325,21 @@ def repairable_kinds(rbd, components, options) -> set:
         found.add("downtime_cost_rate")
     if options.get("crew_cost_rate"):
         found.add("crew_cost_rate")
-    if options.get("call_out"):
-        found.add("call_out")
+    for key in ("call_out", "crew_delay", "crew_hours"):
+        given = options.get(key)
+        if given:
+            found.add(key)
+        if isinstance(given, dict):
+            found |= {f"{key} key {sub!r}" for sub in given}
     if options.get("repair_crews") is not None:
         found.add("repair crews")
         if any(isinstance(c, RepairableRBD) for c in components.values()):
             found.add("repair crews around a nested RepairableRBD")
+    for dependency in options.get("dependencies") or ():
+        if isinstance(dependency, Cascade):
+            found.add("a cascade")
+        else:
+            found.add(f"dependency effect {dependency.effect!r}")
     groups = options.get("ccf_groups") or ()
     if any(
         isinstance(components[m], dict) and components[m].get("inspection")
@@ -341,7 +375,12 @@ def required_repairable() -> set:
         | {"repairability 'instant'"}
         | {"a k-out-of-n vote", "capacities", "downtime_cost_rate"}
         | {"repair crews", "repair crews around a nested RepairableRBD"}
-        | {"crew_cost_rate", "call_out"}
+        | {"crew_cost_rate", "call_out", "crew_delay", "crew_hours"}
+        | {f"call_out key {key!r}" for key in _spec.CALL_OUT_KEYS}
+        | {f"crew_delay key {key!r}" for key in _spec.CREW_DELAY_KEYS}
+        | {f"crew_hours key {key!r}" for key in _spec.CREW_HOURS_KEYS}
+        | {f"dependency effect {effect!r}" for effect in EFFECTS}
+        | {"a cascade"}
         | {
             "BetaFactor common cause, probability basis",
             "MGL common cause, probability basis",
@@ -363,7 +402,7 @@ def required_nonrepairable() -> set:
         | {"surpyval MixtureModel", "surpyval regression model"}
         | {"surpyval model by its functions"}
         | {"surpyval degradation process"}
-        | {"a k-out-of-n vote", "capacities"}
+        | {"a k-out-of-n vote", "capacities", "dependencies"}
         | {
             "BetaFactor common cause, probability basis",
             "BetaFactor common cause, rate basis",

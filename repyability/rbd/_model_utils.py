@@ -9,10 +9,15 @@ small helpers keeps that coupling in one place (easy to audit and to cover
 with a compatibility test) and gives the call sites intention-revealing names.
 """
 
+import math
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import partial
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     List,
     NamedTuple,
@@ -21,6 +26,8 @@ from typing import (
 )
 
 import numpy as np
+
+from .routes import Refused
 
 if TYPE_CHECKING:
     from repyability.rbd.results import ModelParameters
@@ -43,6 +50,11 @@ MODEL_ERRORS = (
 #: a model's ``to_dict`` and ``json.dumps``).
 SAVE_ERRORS = (AttributeError, NotImplementedError, TypeError, ValueError)
 
+#: The cumulative hazard up to which a float tells a survival, ``exp(-H)``,
+#: to all of its digits: past it they go one by one, and from some 745 the
+#: survival is 0.
+TOLD_TO = -math.log(np.finfo(float).tiny)
+
 
 # surpyval distribution names whose event probability does not vary with time,
 # i.e. ``sf(t)`` is constant. These behave as fixed per-demand probabilities
@@ -50,6 +62,48 @@ SAVE_ERRORS = (AttributeError, NotImplementedError, TypeError, ValueError)
 FIXED_PROBABILITY_DIST_NAMES = frozenset(
     {"FixedEventProbability", "Bernoulli"}
 )
+
+
+#: Whether levers are being moved a little for a slope, and each model that
+#: one has made then, with the model it was.
+_NUDGING: ContextVar[bool] = ContextVar("nudging", default=False)
+_WAS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+
+@contextmanager
+def nudging():
+    """While a slope is taken: what a model with a lever moved was is kept,
+    for ``before_nudge``."""
+    token = _NUDGING.set(True)
+    try:
+        yield
+    finally:
+        _NUDGING.reset(token)
+
+
+def is_nudging() -> bool:
+    """Whether a slope is being taken."""
+    return _NUDGING.get()
+
+
+def nudged(moved, model):
+    """``moved``, which is the ``model`` with a lever moved."""
+    if _NUDGING.get():
+        try:
+            _WAS[moved] = model
+        except TypeError:  # not weakly referenced
+            pass
+    return moved
+
+
+def before_nudge(model):
+    """What a grid that follows the ``model`` is sized by: the model itself,
+    or what it was before a slope moved it a little. A slope is taken on one
+    grid, or the grid's own error would move with it."""
+    try:
+        return _WAS.get(model, model)
+    except TypeError:
+        return model
 
 
 def is_mixture(model) -> bool:
@@ -154,6 +208,17 @@ def is_markov_life(model) -> bool:
     return isinstance(model, MarkovComponent) and not model.repairable
 
 
+def is_repaired(model) -> bool:
+    """Whether the ``model`` of a tree's event or a network's element is of
+    one that is repaired (or tested): a component's spec, or a
+    ``MarkovComponent`` with a way back from its failed states."""
+    from .markov_node import MarkovComponent
+
+    return isinstance(model, dict) or (
+        isinstance(model, MarkovComponent) and model.repairable
+    )
+
+
 def by_functions(model) -> bool:
     """Whether ``model`` is a life taken by what it can do (#93): a
     surpyval model none of the kinds RePyability takes by its class (a
@@ -164,18 +229,20 @@ def by_functions(model) -> bool:
     destructive degradation model, and any other surpyval model with
     them. A ``NonRepairableRBD`` whose reliability changes with time is
     one too: a subassembly replaced whole at its failure, taken by its
-    functions (its ``qf`` inverting its ``ff``); and so is a life with a
-    demand mode beside it (``_demands.LifeWithDemands``)."""
+    functions (its ``qf`` inverting its ``ff``); and so are a life with a
+    demand mode beside it (``_demands.LifeWithDemands``) and a delay and
+    then a repair (``_repair_delay.DelayedRepair``)."""
     from surpyval import NonParametric, Parametric
 
     from ._degradation import is_degradation
     from ._demands import LifeWithDemands
+    from ._repair_delay import DelayedRepair
     from .joint_node import is_joint
 
     if (
         is_diagram_life(model)
         or is_markov_life(model)
-        or isinstance(model, LifeWithDemands)
+        or isinstance(model, (LifeWithDemands, DelayedRepair))
     ):
         return True
     if not type(model).__module__.startswith("surpyval."):
@@ -242,13 +309,25 @@ def lfp_p(model) -> Optional[float]:
     return getattr(model, "lfp_p", None)
 
 
+def has_density(model) -> bool:
+    """Whether a time has a density: one that is always the same length
+    (``ExactEventTime``), say, has none."""
+    try:
+        model.df(np.ones(1))
+    except MODEL_ERRORS:
+        return False
+    return True
+
+
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
-    limited-failure-population model; for a standby arrangement whose
-    survival function is a convolution (a sum of lifetimes, some of which
-    may never end), the probability that it never fails; for a Bayesian
-    fit's posterior predictive, or a model taken by its functions (see
-    ``life_functions``), the share its survival function levels off at;
+    limited-failure-population model, to the power of its hazard ratio;
+    those that do not fail at once, for a probability of failing;
+    for a life made of others (a standby arrangement, a degrading part),
+    some of which may never end, the probability that it never fails; for
+    a Bayesian fit's posterior predictive, or a model taken by its
+    functions (see ``life_functions``), the share its survival function
+    levels off at;
     0 for any other."""
     if distribution_name(model) is None:
         own = getattr(model, "never_fails", None)
@@ -260,10 +339,12 @@ def never_fails(model) -> float:
             return floor if 0.0 < floor <= 1.0 else 0.0
         survival = getattr(model, "_sf_model", None)
         return float(getattr(survival, "never_fails", 0.0) or 0.0)
+    if is_fixed_probability(model):
+        return float(np.ravel(model.sf(np.ones(1)))[0])
     p = lfp_p(model)
     if p is None:
         return 0.0
-    return max(0.0, 1.0 - float(p))
+    return max(0.0, 1.0 - float(p)) ** hazard_ratio(model)
 
 
 def always_works(model) -> bool:
@@ -334,8 +415,141 @@ def life_parameters(model) -> Optional[Tuple[str, Tuple[float, ...]]]:
 
 def model_mean(model) -> float:
     """The model's mean lifetime as a plain float: infinite for a
-    limited-failure-population model, some of whose units never fail."""
+    limited-failure-population model, some of whose units never fail, or a
+    probability of failing (whose own ``mean`` is the probability)."""
+    if is_fixed_probability(model):
+        return math.inf if never_fails(model) > 0.0 else 0.0
     return float(np.ravel(model.mean())[0])
+
+
+def model_ff(model, x, *args, **kwargs) -> Any:
+    """A model's probability of failing by ``x``: its own ``ff``, which
+    keeps a small one's precision where one less its reliability would
+    not; that, for a model without one."""
+    if hasattr(model, "ff"):
+        return model.ff(x, *args, **kwargs)
+    return 1.0 - np.asarray(model.sf(x, *args, **kwargs))
+
+
+def _at(function, x, *args, **kwargs) -> np.ndarray:
+    """A life's ``function`` at the ages ``x``, as floats in their shape."""
+    x = np.asarray(x, dtype=float)
+    with np.errstate(all="ignore"):
+        out = np.asarray(function(x.ravel(), *args, **kwargs), dtype=float)
+    return np.broadcast_to(out.ravel(), x.size).reshape(x.shape)
+
+
+def own_hazard(model) -> Optional[Callable]:
+    """The cumulative hazard function of a life that has one of its own:
+    surpyval's, a regression block's (its fitted model's), and what is made
+    of them. It goes on past the age by which the life's survival rounds to
+    0. None for a life that is known by its survival function alone (a
+    diagram, a Markov chain, a standby arrangement, ...)."""
+    if is_diagram_life(model) or is_markov_life(model):
+        return None
+    return getattr(model, "_Hf_at", getattr(model, "Hf", None))
+
+
+def model_hazard(model, x, *args, **kwargs) -> np.ndarray:
+    """The cumulative hazard of a life at the ages ``x``, as floats in their
+    shape: its own (``own_hazard``), or minus the log of its survival.
+    ``args`` and ``kwargs`` are its functions'."""
+    hazard = own_hazard(model)
+    if hazard is not None:
+        return _at(hazard, x, *args, **kwargs)
+    with np.errstate(divide="ignore"):
+        return -np.log(np.clip(_at(model.sf, x, *args, **kwargs), 0.0, 1.0))
+
+
+def dead_apart(model) -> Tuple[Any, float]:
+    """A model of a model's units that are not dead on arrival, and the
+    share that is: the model itself, and 0, where it has none, or the two
+    cannot be told apart (a Bayesian fit has a share for each draw)."""
+    if distribution_name(model) is None or has_none_of(model, ("f0",)):
+        return model, 0.0
+    dead, ever, given = float(model.f0), float(model.lfp_p), {}
+    if ever < 1.0:
+        given["lfp_p"] = (ever - dead) / (1.0 - dead)
+    live = model.with_params(model.params, f0=0.0, **given)
+    ratio = hazard_ratio(model)
+    # (A hazard ratio is of the share that is dead too. Those of a life that
+    # would end before 0 are not in it: they are among ``live``'s.)
+    return live, dead if ratio == 1.0 else 1.0 - (1.0 - dead) ** ratio
+
+
+def from_age(
+    model, age, later, *args, new: Any = False, **kwargs
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The chances that a unit of the life ``model`` that works at ``age``
+    still works at the age ``later``, and that it has failed by then
+    (arrays that broadcast together), each worked out as itself.
+
+    They are ``exp(-(H(later) - H(age)))`` and one less it, from the life's
+    cumulative hazard, which tells at any age, however few units get to it
+    (the survival there does not: ``TOLD_TO``). While no more than half of
+    all units have failed by ``later``, the second is ``(F(later) - F(age))
+    / (1 - F(age))``, so that a small one keeps its digits. A unit past the
+    end of every life fails at once: 0 and 1. One that is ``new`` at its age
+    may be dead on arrival: its are ``1 - F`` and ``F``. Of any other it is
+    known that it was not, and ``F`` is that of those that are not: beside a
+    share that is dead, what few fail later would lose their digits."""
+    live, dead = dead_apart(model)
+    if dead and not np.any(new):
+        model = live
+    elif dead and not np.all(new):
+        if_new, if_not = (
+            from_age(model, age, later, *args, new=each, **kwargs)
+            for each in (True, False)
+        )
+        works, fails = (np.where(new, a, b) for a, b in zip(if_new, if_not))
+        return works, fails
+    age, later = np.asarray(age, dtype=float), np.asarray(later, dtype=float)
+    # (Both at once: a life may take long to work out.)
+    x = np.concatenate([age.ravel(), later.ravel()])
+
+    def split(values: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        first, second = values[: age.size], values[age.size :]
+        first = np.where(new, 0.0, first.reshape(age.shape))
+        return first, second.reshape(later.shape)
+
+    gone, gone_by = split(_at(partial(model_ff, model), x, *args, **kwargs))
+    spent, spent_by = split(model_hazard(model, x, *args, **kwargs))
+    with np.errstate(all="ignore"):
+        works = np.minimum(np.exp(spent - spent_by), 1.0)
+        fails = np.where(
+            gone_by <= 0.5,
+            np.maximum(gone_by - gone, 0.0) / (1.0 - gone),
+            -np.expm1(np.minimum(spent - spent_by, 0.0)),
+        )
+    ended = np.isposinf(spent)
+    return np.where(ended, 0.0, works), np.where(ended, 1.0, fails)
+
+
+def reached(survival) -> bool:
+    """Whether any of a life's units get to an age that they have the chance
+    ``survival`` of getting to, as far as a float can tell (``TOLD_TO``):
+    below the smallest that it holds in full the digits go one by one, and
+    with them what is worked out over that chance."""
+    return bool(np.ravel(survival)[0] >= np.finfo(float).tiny)
+
+
+def require_told(model, first: float, age: float, who: str) -> None:
+    """Refuse to take a unit of the life ``model`` (``who`` names it) from
+    the age ``first`` to ``age`` working, if what is left of it there cannot
+    be told: where the life is known by its survival alone (``own_hazard``),
+    and next to no unit gets through to there (``TOLD_TO``)."""
+    if own_hazard(model) is not None:
+        return
+    before, by = model_hazard(model, [first, age])
+    if before <= TOLD_TO < by:
+        raise ValueError(
+            f"{who} is taken to work at the age {age:g}, which next to no "
+            "unit of its life gets to (its reliability there is under "
+            "1e-307): what is left there of a life worked out from others "
+            f"(a {type(model).__name__}) cannot be told. Check that its life "
+            "and the times are in one unit, or draw what its life is made of "
+            "as components of the diagram."
+        )
 
 
 def failure_time_scale(model) -> float:
@@ -344,23 +558,31 @@ def failure_time_scale(model) -> float:
     Its mean lifetime; or, when some of its units never fail (so that mean
     is infinite), the mean lifetime of the units that do fail: the same
     distribution with its offset and hazard ratio but without ``p`` and
-    ``f0``. NaN when neither is finite.
+    ``f0``, or, of any other model, their median. NaN when none is finite.
     """
+    from ._from_zero import from_zero
+
     mean = model_mean(model)
     if np.isfinite(mean):
         return mean
     if distribution_name(model) is not None and never_fails(model) > 0.0:
         kept = {k: v for k, v in model.extras.items() if k in ("gamma", "hr")}
         failing = model.dist.from_params(list(np.ravel(model.params)), **kept)
-        mean = model_mean(failing)
+        mean = model_mean(from_zero(failing))
         if np.isfinite(mean):
             return mean
     share = never_fails(model)
-    if 0.0 < share < 1.0 and callable(getattr(model, "qf", None)):
+    if 0.0 < share < 1.0:
         # The median life of the units that fail.
+        failed = 0.5 * (1.0 - share)
         try:
             with np.errstate(all="ignore"):
-                median = float(np.ravel(model.qf(0.5 * (1.0 - share)))[0])
+                if callable(getattr(model, "qf", None)):
+                    median = float(np.ravel(model.qf(failed))[0])
+                else:
+                    from ._measures import quantiles
+
+                    median = float(quantiles(model.sf, model.ff, failed))
         except MODEL_ERRORS:
             median = float("nan")
         if np.isfinite(median) and median > 0.0:
@@ -393,6 +615,28 @@ class ParametricSpec(NamedTuple):
             n: float(v) for n, v in zip(self.names, values) if n in shares
         }
         return self.cls.from_params(own, **{**self.extras, **given})
+
+    @property
+    def has_shares(self) -> bool:
+        """Whether some of the units are dead on arrival or never fail
+        (and no hazard ratio is on the whole of it, which would no longer
+        be a sum over the shares; see ``without_shares``)."""
+        return self.extras.get("hr", 1.0) == 1.0 and any(
+            share in self.names for _, share, _ in _SHARES
+        )
+
+    def without_shares(self) -> Tuple[Any, float, float]:
+        """The life of the units that are neither dead on arrival nor never
+        fail, and the shares ``p`` that ever fail and ``f0`` dead on
+        arrival: the model's ``F(t)`` is ``f0 (1 - F0(t)) + p F0(t)``, with
+        ``F0`` that life's."""
+        shares = {share: none for _, share, none in _SHARES}
+        life = self.cls.from_params(
+            [v for n, v in zip(self.names, self.params) if n not in shares],
+            **{k: v for k, v in self.extras.items() if k not in shares},
+        )
+        p, f0 = (float(self.extras.get(k, none)) for k, none in shares.items())
+        return life, p, f0
 
 
 def parametric_spec(model) -> Optional[ParametricSpec]:
@@ -656,7 +900,7 @@ def refuse_nonparametric(models) -> None:
     non-parametric fit."""
     nodes = nonparametric_nodes(models)
     if nodes:
-        raise ValueError(
+        raise Refused(
             f"Node(s) {nodes} use a non-parametric fit (Kaplan-Meier or "
             "similar) as a lifetime or repair time, which a diagram does "
             "not take: its curve ends at the data, so the MTTF, B-lives and "

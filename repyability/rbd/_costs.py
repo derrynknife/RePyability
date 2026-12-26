@@ -17,7 +17,13 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _crews, _long_run, _requirements, _shutdowns
+from repyability.rbd import (
+    _crews,
+    _long_run,
+    _requirements,
+    _shutdowns,
+    _tied_chain,
+)
 from repyability.rbd._common import (
     _crew_salaries,
     _discount_rate,
@@ -93,16 +99,15 @@ def _own_cost_rate(rbd, working_nodes, broken_nodes) -> float:
                 rbd.node_availability(), working_nodes, broken_nodes
             )
         )
+    held = working_nodes, broken_nodes
     for node in rbd.costs:
-        rate += _node_cost_rate(
-            rbd, node, node_availability[node], node in forced
-        )
+        rate += _node_cost_rate(rbd, node, node_availability[node], *held)
     # A maintenance group's set-up, at each failure and each preventive
     # replacement of a member (none is renewed early: that would have
     # been refused), a forced member making none.
     for group in setups:
         rate += group.setup_cost * sum(
-            sum(_node_actions(rbd, node, node_availability[node]))
+            sum(_node_actions(rbd, node, node_availability[node], *held))
             for node in group.members
             if node not in forced
         )
@@ -110,12 +115,14 @@ def _own_cost_rate(rbd, working_nodes, broken_nodes) -> float:
 
 
 def _node_cost_rate(
-    rbd, node, availability: float, forced: bool = False
+    rbd, node, availability: float, working=(), broken=()
 ) -> float:
     """A component's own running cost per unit time, in the long run:
     its corrective, preventive and inspection actions, and its own
-    downtime (``availability`` its long-run availability). A forced node
-    never changes state, so it incurs no actions."""
+    downtime (``availability`` its long-run availability), with the nodes
+    ``working`` and ``broken`` held. A node held never changes state, so it
+    incurs no actions."""
+    forced = node in working or node in broken
     node_costs = rbd.costs.get(node, {})
     rate = 0.0
     # Corrective actions, charged per failure, and preventive ones.
@@ -126,7 +133,9 @@ def _node_cost_rate(
     )
     preventive = node_costs.get("preventive_cost")
     if (per_action or preventive is not None) and not forced:
-        failures, maintained = _node_actions(rbd, node, availability)
+        failures, maintained = _node_actions(
+            rbd, node, availability, working, broken
+        )
         if node in rbd._imperfect:
             # Repaired minimally and replaced (#402): every failure is
             # charged its repair, and only the one that replaces it its
@@ -154,7 +163,9 @@ def _node_cost_rate(
         else:
             # One test per interval, but those that fall in a repair,
             # which are not done.
-            unit = _requirements._tested_unit(rbd, node)
+            unit = _requirements._tested_unit(
+                _long_run._shocked(rbd, node), node
+            )
             tests = (
                 1.0 / rbd._inspection[node].interval
                 if unit is None
@@ -169,17 +180,19 @@ def _node_cost_rate(
     return rate
 
 
-def _node_actions(rbd, node, availability: float) -> Tuple[float, float]:
+def _node_actions(
+    rbd, node, availability: float, working=(), broken=()
+) -> Tuple[float, float]:
     """A component's corrective and preventive actions per unit time,
-    in the long run (``availability`` its long-run availability)."""
+    in the long run (``availability`` its long-run availability), with the
+    nodes ``working`` and ``broken`` held."""
+    if rbd._crews_couple() and _tied_chain.group_of(rbd, node) is not None:
+        return _crews._crew_failures(rbd, node, working, broken), 0.0
     if rbd._crews_couple() and not _crews._markov(rbd, node):
         # Waiting for a crew, as while repaired, it cannot fail: it
         # fails at its constant rate while it is up. (A Markov component
         # takes no crew: its own chain's, below.)
-        # (A Shocks group's member fails at its shocks too.)
-        life = _crews._crew_chain_rates(rbd)[node][0]
-        life += _requirements._shock_rate(rbd, node)
-        return life * availability, 0.0
+        return _crews._crew_failure_rate(rbd, node) * availability, 0.0
     if node in rbd._standby:
         # Each of its units' failures is a repair.
         return (
@@ -229,7 +242,9 @@ def node_action_rates(
             # A nested RBD has crews of its own: its own frequencies.
             failures, maintained, _ = _long_run._node_frequencies(rbd, node)
         else:
-            failures, maintained = _node_actions(rbd, node, availability[node])
+            failures, maintained = _node_actions(
+                rbd, node, availability[node], working, broken
+            )
         out[node] = NodeActionRates(float(failures), float(maintained))
     return out
 

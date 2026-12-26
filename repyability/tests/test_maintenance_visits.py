@@ -158,6 +158,103 @@ def test_a_deeper_ratio_pays_when_the_deep_part_outlives_the_light_one():
     assert ratios[plan.ratio] < ratios[1]
 
 
+@pytest.mark.parametrize("planned", [70.0, 80.0])
+def test_visits_that_cost_more_than_running_to_failure_are_never_made(planned):
+    """A failure costs 100, and a renewal at a visit nearly as much: the
+    cost rate dips at some 0.8 of a life, but above that of running to
+    failure, a failure every mean life."""
+    pump = NonRepairable(
+        surv.Weibull.from_params([1000.0, 6.0]),
+        planned_cost=planned,
+        unplanned_cost=100.0,
+    )
+    never = 100.0 / (1000.0 * math.gamma(1 + 1 / 6))
+    dip = min(
+        layered_cost_rate(None, pump, t, 1) for t in np.arange(700, 900, 5.0)
+    )
+    assert never < dip < layered_cost_rate(None, pump, 1100.0, 1)
+    plan = optimal_layered_visits(None, pump)
+    assert plan.interval == plan.deep_interval == math.inf
+    assert plan.cost_rate == pytest.approx(never, rel=1e-9)
+    assert plan.deep_cost_rate == plan.cost_rate
+    assert plan.visit_cost_rate == plan.light_cost_rate == 0.0
+
+
+def test_a_dip_just_below_running_to_failure_is_visited_for():
+    """The same pump, a renewal costing less: the dip is now the lower."""
+    pump = NonRepairable(
+        surv.Weibull.from_params([1000.0, 6.0]),
+        planned_cost=60.0,
+        unplanned_cost=100.0,
+    )
+    t = np.arange(0.0, 1500.0, 0.5)
+    cdf = -np.expm1(-((t / 1000.0) ** 6.0))
+    m = np.zeros(t.size)
+    for i in range(1, t.size):
+        # (A failure within a step taken half way through it.)
+        m[i] = np.sum(
+            (1.0 + 0.5 * (m[i - 1 :: -1][:i] + m[i:0:-1])) * np.diff(cdf)[:i]
+        )
+    rates = (60.0 + 100.0 * m[1:]) / t[1:]
+    plan = optimal_layered_visits(None, pump)
+    assert plan.cost_rate == pytest.approx(rates.min(), rel=1e-4)
+    assert plan.cost_rate < 100.0 / (1000.0 * math.gamma(1 + 1 / 6))
+    assert plan.interval == pytest.approx(t[1:][rates.argmin()], rel=0.01)
+
+
+def test_a_part_some_of_whose_units_never_fail():
+    """Half the seals never wear out. Left alone, one of them is in sooner
+    or later, and there are no more failures; renewed at the visits that a
+    filter needs, their failures are counted as any others are."""
+
+    def seal(planned=20.0):
+        return NonRepairable(
+            surv.Weibull.from_params([300.0, 3.0], lfp_p=0.5),
+            planned_cost=planned,
+            unplanned_cost=500.0,
+        )
+
+    alone = optimal_layered_visits(seal(), None, visit_cost=5.0)
+    assert alone.interval == math.inf and alone.cost_rate == 0.0
+    # The seal deep, under a filter that pays for the visits.
+    step, horizon = 0.25, 1000.0
+    t = np.arange(0.0, horizon + step, step)
+    cdf = 0.5 * -np.expm1(-((t / 300.0) ** 3.0))
+    m = np.zeros(t.size)
+    for i in range(1, t.size):
+        m[i] = np.sum((1.0 + m[i - 1 :: -1][:i]) * np.diff(cdf)[:i])
+    tf, mf = renewal_function(FILTER, horizon, step)
+
+    def rate(interval, ratio):
+        i = int(round(ratio * interval / step))
+        deep = (20.0 + 500.0 * m[i]) / (ratio * interval)
+        return 5.0 / interval + block_rate(FILTER, tf, mf, interval) + deep
+
+    plan = optimal_layered_visits(
+        part(FILTER), seal(), visit_cost=5.0, max_ratio=6
+    )
+    for choice in plan.by_ratio:
+        scan = min(
+            rate(every, choice.ratio)
+            for every in np.arange(5.0, horizon / choice.ratio, step)
+        )
+        assert choice.cost_rate == pytest.approx(scan, rel=4e-3)
+    # Never visiting costs the filter's failures alone, and more.
+    never = 1000.0 / (90.0 * math.gamma(4 / 3))
+    assert plan.cost_rate < never
+    # With a filter whose renewal costs what its failure does, no visit.
+    filter_ = NonRepairable(
+        surv.Weibull.from_params([90.0, 3.0]),
+        planned_cost=999.0,
+        unplanned_cost=1000.0,
+    )
+    none = optimal_layered_visits(filter_, seal(), max_ratio=2)
+    assert none.interval == math.inf
+    assert none.cost_rate == pytest.approx(never, rel=1e-9)
+    assert none.light_cost_rate == none.cost_rate
+    assert none.deep_cost_rate == 0.0
+
+
 def test_layer_and_input_checks():
     with pytest.raises(ValueError, match="at least one layer"):
         optimal_layered_visits(None, None)
@@ -170,3 +267,38 @@ def test_layer_and_input_checks():
     unpriced = NonRepairable(surv.Weibull.from_params([90.0, 3.0]))
     with pytest.raises(ValueError):
         optimal_layered_visits(unpriced, None)
+
+
+def test_a_search_follows_each_part_once(monkeypatch):
+    """A part most of whose failures come at once, beside one that wears
+    out: its count of failures takes long to work out, so every interval
+    of every ratio is read from one, and each choice costs what its visits
+    do worked out alone."""
+    light = NonRepairable(
+        surv.Gamma.from_params([0.4, 0.4 / 400.0]),
+        planned_cost=0.05,
+        unplanned_cost=1.0,
+    )
+    followed = []
+    follow = NonRepairable._followed
+    monkeypatch.setattr(
+        NonRepairable,
+        "_followed",
+        lambda part, *args: followed.append(part) or follow(part, *args),
+    )
+    plan = optimal_layered_visits(light, part(PUMP), visit_cost=5.0)
+    # (Once to search with, and once for what the best plan costs.)
+    assert len(followed) == 4
+    assert len(plan.by_ratio) == 12
+    for choice in plan.by_ratio:
+        assert math.isfinite(choice.interval)
+        assert choice.cost_rate == pytest.approx(
+            layered_cost_rate(
+                light,
+                part(PUMP),
+                choice.interval,
+                choice.ratio,
+                visit_cost=5.0,
+            ),
+            rel=1e-5,
+        )

@@ -14,6 +14,8 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import trapezoid
+from scipy.optimize import brentq
 
 from repyability import (
     BetaFactor,
@@ -22,7 +24,7 @@ from repyability import (
     NodeState,
     RepairableRBD,
 )
-from repyability.rbd import _first_failure, routes
+from repyability.rbd import _curves, _first_failure, routes
 from repyability.rbd._phase_type import NotSettled
 from repyability.tests.catalogue import repairable_kinds
 
@@ -179,6 +181,84 @@ def test_from_a_state():
     assert rbd.mean_time_to_first_failure_bound(state=both) == 0.0
 
 
+def dead_on_arrival(lam, mu, dead):
+    """A unit that fails at lam and is mended at mu, a share ``dead`` of
+    those put in dead on arrival: Q' = lam (1 - Q) - mu (1 - dead) Q from
+    Q(0) = dead, and its failures W' = lam (1 - Q) + mu dead Q from W = dead
+    just after 0. W, and the area under it to a time."""
+    s = lam + mu * (1 - dead)
+    rate = lam + (mu * dead - lam) * lam / s
+    first = (mu * dead - lam) * (dead - lam / s) / s
+
+    def failures(t):
+        return dead + rate * t - first * np.expm1(-s * t)
+
+    def area(t):
+        return dead * t + rate * t**2 / 2 + first * (t + np.expm1(-s * t) / s)
+
+    return failures, area
+
+
+@pytest.mark.parametrize("dead", [0.05, 0.3, 0.6])
+def test_a_unit_dead_on_arrival_fails_once_at_0(dead):
+    failures, _ = dead_on_arrival(0.001, 0.05, dead)
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.001], f0=dead), E([0.05]))})
+    bounds = rbd.first_failure_bounds(TIMES)
+    right = np.maximum(1.0 - failures(TIMES), 0.0)
+    np.testing.assert_allclose(bounds.lower, right, atol=1e-7)
+    assert np.all(bounds.lower <= (1 - dead) * np.exp(-TIMES / 1000) + 1e-12)
+    # In line with another, both start with that chance.
+    two = [("s", "a"), ("a", "b"), ("b", "t")]
+    line = RepairableRBD(two, {n: unit(E([0.001], f0=dead)) for n in "ab"})
+    assert line.first_failure_bounds(0.0).lower == pytest.approx(
+        (1 - dead) ** 2, rel=1e-12
+    )
+
+
+def test_the_mean_s_bound_of_a_unit_dead_on_arrival():
+    # (More than half the time, where counting them twice left nothing.)
+    failures, area = dead_on_arrival(0.001, 0.05, 0.6)
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.001], f0=0.6), E([0.05]))})
+    end = brentq(lambda t: failures(t) - 1.0, 0.0, 1e6)
+    bound = rbd.mean_time_to_first_failure_bound()
+    assert bound == pytest.approx(end - area(end), rel=1e-6)
+    # (The exact one: those not dead on arrival, for a mean life.)
+    mean = rbd.mean_time_to_first_failure()
+    assert mean == pytest.approx(0.4 * 1000, rel=1e-12)
+    assert bound < mean
+
+
+def test_a_unit_mended_at_once_may_fail_at_0():
+    # Dead with chance f, and each that takes its place: f / (1 - f) failures
+    # at 0, where it is up again. The first failure has happened with chance
+    # f; and half of them dead, one failure is expected there.
+    rbd = RepairableRBD(ONE, {"a": unit(E([0.01], f0=0.2), "instant")})
+    bounds = rbd.first_failure_bounds([0.0, 10.0])
+    assert bounds.lower[0] == pytest.approx(0.75, rel=1e-12)
+    assert bounds.lower[1] < bounds.lower[0] < 0.8 < bounds.upper[0]
+    half = RepairableRBD(ONE, {"a": unit(E([0.01], f0=0.5), "instant")})
+    assert half.first_failure_bounds(0.0).lower == 0.0
+    assert half.mean_time_to_first_failure_bound() == 0.0
+
+
+def test_a_stop_due_at_the_start_is_no_failure():
+    # Taken down at 0 for a replacement that takes as long as a repair:
+    # Q(0) = 1, and its failures only once it is back.
+    lam, mu = 0.01, 0.1
+    s = lam + mu
+    task = {"policy": "block", "interval": 100.0, "duration": E([mu])}
+    rbd = RepairableRBD(ONE, {"a": unit(E([lam]), E([mu]), preventive=task)})
+    now = {"a": NodeState(age=100.0, since_scheduled=100.0)}
+    t = np.array([0.0, 1.0, 10.0, 90.0])
+    bounds = rbd.first_failure_bounds(t, state=now)
+    assert bounds.unavailability[0] == 1.0
+    failures = lam * mu / s * (t + np.expm1(-s * t) / s)
+    np.testing.assert_allclose(bounds.lower, 1.0 - failures, atol=1e-7)
+    # One that is down for it already has not started.
+    begun = {"a": NodeState(alive=False)}
+    assert rbd.first_failure_bounds(t, state=begun).lower.tolist() == [0.0] * 4
+
+
 def test_started_stationary():
     rbd = RepairableRBD(PAIR, {n: unit() for n in "ab"})
     bounds = rbd.first_failure_bounds(TIMES, state="stationary")
@@ -283,3 +363,78 @@ def test_a_system_that_never_fails_has_an_infinite_mean_bound():
     )
     # Instant repairs of a pair: the system never goes down.
     assert rbd.mean_time_to_first_failure_bound() == math.inf
+
+
+@pytest.mark.parametrize("tested", [False, True])
+def test_the_mean_of_the_bound_where_some_units_never_fail(tested):
+    # Three in ten never fail, so a component fails 0.7 / 0.3 times in all:
+    # alone, the first of them ends the bound; beside another, the pair has
+    # had all its failures long before one is expected.
+    life = surv.Weibull.from_params([500.0, 1.5], lfp_p=0.7)
+    fast = surv.Exponential.from_params([0.05])
+    unit = {"reliability": life, "repairability": fast}
+    if tested:
+        unit = {
+            "reliability": life,
+            "repairability": "instant",
+            "inspection": {"interval": 100.0},
+        }
+    other = {
+        "reliability": surv.Exponential.from_params([0.002]),
+        "repairability": fast,
+    }
+    pair = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": other},
+    )
+    assert pair.expected_events(1e6).system_failures < 0.4
+    for state in (None, {"a": NodeState(age=300.0)}):
+        assert pair.mean_time_to_first_failure_bound(state=state) == math.inf
+
+    alone = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    # Nothing has failed yet at first, which is not the end of it.
+    times = np.linspace(0.0, 1500.0, 1501)
+    left = 1.0 - alone.expected_events(times).system_failures
+    assert left[-1] < 0.0
+    assert alone.mean_time_to_first_failure_bound() == pytest.approx(
+        trapezoid(np.maximum(left, 0.0), times), rel=1e-4
+    )
+
+
+def test_a_standby_pair_s_mean_bound_where_some_units_never_fail():
+    # Its group's failures level off at a chance under 1, and how many more
+    # are to come is not known: it says so, and what to ask.
+    pair = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": W([500.0, 1.5], lfp_p=0.7),
+                "repairability": E([0.05]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    route = pair.analysis_routes()["mean_time_to_first_failure_bound"]
+    assert "first_failure_bounds(t)" in route.may_refuse
+    with pytest.raises(NotImplementedError, match="levelled off at 0.017"):
+        pair.mean_time_to_first_failure_bound()
+    assert pair.first_failure_bounds(1e5).lower > 0.98
+
+
+def test_the_mean_s_bound_works_each_curve_out_once(monkeypatch):
+    # The time at which the bound reaches 0 and the area under it are both
+    # read from the curves to the last time that it was looked for at.
+    built, node_curve = [], _curves._node_curve
+
+    def counted(rbd, node, component, horizon, *args):
+        built.append((node, horizon))
+        return node_curve(rbd, node, component, horizon, *args)
+
+    monkeypatch.setattr(_curves, "_node_curve", counted)
+    a, b = (unit(W([m, 1.7]), W([5.0, 1.5])) for m in (1000.0, 1300.0))
+    rbd = RepairableRBD(PAIR, {"a": a, "b": b})
+    mean = rbd.mean_time_to_first_failure_bound()
+    assert len(built) == len(set(built)) < 40
+    times = np.linspace(0.0, 2.0 * mean, 4001)
+    left = np.maximum(rbd.first_failure_bounds(times).lower, 0.0)
+    assert mean == pytest.approx(trapezoid(left, times), rel=1e-3)

@@ -241,6 +241,52 @@ def test_starts_and_stops():
     )
 
 
+@pytest.mark.parametrize(
+    "read_at, reading",  # and the reading as January starts
+    [("2027-01-01", 900), ("2026-12-31", 901), ("2027-03-01", 841)],
+)
+def test_a_run_that_starts_as_the_forecast_starts_or_ends(read_at, reading):
+    """On from midnight to 04:00 every day: 31 starts in January and 28 in
+    February, whenever the meter is read. A reading taken as a run starts
+    has it, the last one's too."""
+    plan = DutyPlan(Shifts("Mon-Sun", "00:00", "04:00"), per_run={"cycles": 3})
+    f = plan.forecast(
+        "2027-01-01", "2027-03-01", readings={"starts": 900}, read_at=read_at
+    )
+    months = f.by_period("month")
+    assert months.usage["starts"] == (31.0, 28.0)
+    assert months.usage["cycles"] == (93.0, 84.0)
+    assert f.rate("starts", per="hours") == 0.25
+    assert f.rate("starts", end="2027-02-01") == 0.25
+    assert f.at("2027-01-01")["starts"] == reading
+    assert f.at("2027-03-01")["starts"] == reading + 59
+    # (At a month's end: before the run that starts the next.)
+    assert months.at_end["starts"] == (reading + 30, reading + 58)
+    assert f.model_time("2027-03-01", "starts") == 59.0
+    assert f.when(starts=reading + 59).moment == datetime(2027, 3, 1)
+
+
+def test_due_just_as_the_forecast_ends():
+    """On starts as on hours and dates. On at midnight and at noon: the 62nd
+    start after 1 January's first is 1 February's first."""
+    each = [("Mon-Sun", "00:00", "04:00"), ("Mon-Sun", "12:00", "16:00")]
+    plan = DutyPlan(Shifts(each))
+    f = plan.forecast("2027-01-01", "2027-02-01", readings={"starts": 0})
+    task = Task("seal", every=Usage(62, "starts"), last_done_reading=0)
+    due = task.due("2027-01-01", "2027-02-01", usage=f)
+    assert due.dates == (date(2027, 2, 1),)
+    assert f.when(starts=63).moment is None  # noon, past the forecast
+
+
+def test_what_follows_a_forecasts_end_is_not_asked():
+    """All of January's 744 hours, though February has not as many."""
+    plan = DutyPlan(Rate(744, per="month"))
+    f = plan.forecast("2027-01-01", "2027-02-01")
+    assert f.at("2027-02-01")["hours"] == pytest.approx(744.0)
+    with pytest.raises(ValueError, match="more hours than the month"):
+        plan.forecast("2027-01-01", "2027-03-01")
+
+
 def test_overdue_and_not_reached():
     f = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(
         "2026-11-16", "2026-11-30", readings={"hours": 12_340}
@@ -423,3 +469,16 @@ def test_uc10_pump_every_500_hours():
         datetime(2026, 12, 8, 10),
         datetime(2027, 1, 20, 14),
     )
+
+
+def test_the_last_of_many_readings_is_not_lost():
+    # Due every 0.4 h run from 28,785.2 h, over the 280 h that 35 runs of 8 h
+    # come to: the 700th, at 29,065.2 h, as the last of them stops.
+    plan = DutyPlan(Shifts("Mon-Sun", "00:00", "08:00"))
+    usage = plan.forecast(
+        "2027-01-01", "2027-02-05", readings={"hours": 28_785.2}
+    )
+    due = usage.due(Usage(0.4, "hours"), 28_785.2)
+    assert due.count == 700
+    assert due.readings[-1] == pytest.approx(29_065.2, abs=1e-11)
+    assert str(due.moments[-1]) == "2027-02-04 08:00:00"

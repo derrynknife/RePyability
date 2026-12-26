@@ -88,6 +88,7 @@ import numpy as np
 
 from ..utils.vectors import dot
 from ._common import _sf_values
+from ._model_utils import from_age
 from ._point_availability import Atoms, _atoms, _density, _events, knots
 
 #: Grid steps over the life's typical up time (``_curves._up_scale``), and
@@ -262,9 +263,7 @@ class PlannedDemandsCurve:
         """The first unit's survival from 0, up at ``age``."""
         if not self.age:
             return self._life_sf(s)
-        s = np.asarray(s, dtype=float)
-        lived = float(self._life_sf(np.array([self.age]))[0])
-        return self._life_sf(self.age + s) / lived
+        return from_age(self.life.life, self.age, self.age + s)[0]
 
     def _expected(self, s: np.ndarray) -> np.ndarray:
         """The plan's expected demands ``Λ`` from 0 to each time."""
@@ -948,7 +947,7 @@ class PlannedDemandsCurve:
         times, chances = self.demands[keep], self.chances[keep]
         zero = np.zeros(times.size)
         takes_time = float(self._repair_sf(np.zeros(1))[0])
-        return Atoms(times, chances, zero, zero, chances * takes_time)
+        return Atoms(times, chances, zero, zero, chances * takes_time, zero)
 
 
 def curve(

@@ -78,8 +78,9 @@ refuse, the system's simulations draw its lifetimes, and
 `analysis_routes()` says how each analysis is computed, and why.
 
 The other time functions follow from the reliability: `F = 1 − R`, the
-cumulative hazard `H = −ln R` (exact), the density `f = −dR/dt` (a numerical
-derivative of the exact reliability) and the hazard `h = f / R`.
+cumulative hazard `H = −ln R` (exact), the density `f = −dR/dt` (each
+component's own density times its Birnbaum importance, added up) and the
+hazard `h = f / R`.
 
 ### Lifetimes by simulation
 
@@ -213,8 +214,7 @@ forced working/failed.
 | **Criticality** `criticality_importance` | Given that the system has failed, how likely is it that this node has failed and is critical? `I_B · (1 − R_i) / Q`, its share of the system failures (`kind="success"` gives `I_B · R_i / R`, which is 1 for every node in series) | Ranking the culprits, series nodes included, by how much each contributes to system failure; on a repairable system, its share of the downtime. |
 | **Fussell–Vesely** `fussell_vesely` | What fraction of system-failure probability involves this node? `P(some cut set C ∋ i has failed) / Q`, exactly (`method="rare_event"` gives the usual approximation `Σ_{cut sets C ∋ i} Π_{j ∈ C} (1 − R_j) / Q`) | A cut-set-based culprit ranking; standard in PRA/PSA. |
 
-Two more answer *design-time* and *data-targeting* questions rather than
-ranking at an operating point:
+The others answer other questions than how the components rank at one time:
 
 - **Structural importance** `structural_importance`: Birnbaum with every node
   at ½, which depends only on the diagram
@@ -342,14 +342,18 @@ reliability.
 
 **Cold standby.** With one unit operating, cold spares add their lifetimes
 ([Lesson 5](learn/dependence.md#cold-standby)), so the arrangement's
-survival function is the convolution of theirs. RePyability computes it by
-numerical convolution (deterministic, no sampling). For identical Exponential
-units the sum is Erlang, in closed form, for any `k` operating units.
+survival function is the convolution of theirs. RePyability works out when
+each unit is called on from when the one before it was, an integral over the
+life of the one between (deterministic, no sampling), and keeps the chance
+that it has been called on and the chance that it has not each to its own
+digits. For identical Exponential units the sum is Erlang, in closed form,
+for any `k` operating units.
 
 **Imperfect switching.** If each switch-over succeeds with probability `s`,
 the lifetime is the sum of the first `j` units' lifetimes with probability
 that exactly `j − 1` switches succeeded before one failed (or all succeeded):
-a mixture of partial sums, again computed by convolution.
+a mixture of partial sums. It is worked out as those are, a unit whose switch
+fails ending the arrangement when it is called on.
 
 **Warm and hot standby.** A warm spare ages at `κ` (the `dormancy_factor`)
 of the operating rate
@@ -360,17 +364,19 @@ exactly, each stage (from `j` to `j − 1` surviving units) exponential with
 rate `λ (k + (j − k) κ)`. Hot standby (`κ = 1`) is *k*-out-of-*n* active
 parallel, and is worked out so for any units. With one unit operating and
 any units, a spare switched in at `τ` has aged `κτ` and runs until its
-failure age, so the lifetime follows a recursion over the switch-ins, which is computed on a time grid; with two
-units, `R(t) = S₁(t) + ∫₀ᵗ f₁(u) S₂(t − (1 − κ)u) du`.
+failure age, so the lifetime follows from the switch-ins one after another,
+as in cold standby; with two units,
+`R(t) = S₁(t) + ∫₀ᵗ f₁(u) S₂(t − (1 − κ)u) du`.
 
-With `k ≥ 2` operating units, cold, each operating position runs a renewal
-process of the lives of the units put into it; for identical units these are
-independent, so the number of failures by `t` is a sum of `k` renewal counts,
-whose distributions come from the convolution, and the arrangement fails at
-the `n − k + 1`-th. With different units, which unit goes where depends on
-the order of failures. With two operating, after each failure the state is
-its time and when the other operating unit started (the newcomer starts
-new), a recursion on a grid of the two; with three or more, and warm with
+With `k ≥ 2` operating units, cold, each operating position runs the lives of
+the units put into it one after another. When the spares are all alike the
+positions are independent, so the number of failures by `t` is a sum of `k`
+counts, each from the sums of that position's lives, and the arrangement
+fails at the `n − k + 1`-th. When the spares differ, which one goes where
+depends on the order of failures. With two operating, all that matters of the
+unit still running when a spare is called on is how much longer it runs, so
+the chances from then on are a table of that and the time asked about, worked
+out from the last spare back to the first. With three or more, and warm with
 `k ≥ 2` (the spares' ages too), they are simulated.
 
 ## Dependent failures: load sharing
@@ -498,9 +504,10 @@ on its state through the shock outcomes (a node outside the groups is held
 working and failed, as without them); parameter sensitivity and parameter
 uncertainty take a group's members together, with its model's parameters;
 and a copy of a beta-factor group's member joins the group in a redundancy
-allocation. The condition-based methods would need members of different
-ages, and raise a clear error on a CCF RBD; `structural_importance`, being
-probability-free, is unaffected.
+allocation. The condition-based methods take a rate-split group whose
+members are given one age, as each cause's share of their hazard is then one
+hazard; they refuse members of different ages, and a group that splits a
+probability. `structural_importance`, being probability-free, is unaffected.
 
 A `RepairableRBD` takes `ccf_groups` too. There a member's failures are a
 rate, so the model splits the rate: each cause, a member's own or a shared
@@ -527,8 +534,8 @@ simulation is needed. An instantly repaired component (`MTTR = 0`) has
 **Availability over time.** From new, `point_availability` solves each
 component's renewal equation
 ([Lesson 6](learn/availability.md#a-new-component-starts-up)) numerically,
-on a grid of 1,000 steps over the component's typical up time (an error of
-about `4e-7`). Components that fail and are repaired
+on a grid of 1,000 steps over the component's typical up time, and finer ones
+near the start ([Accuracy](accuracy.md) says how close). Components that fail and are repaired
 independently are up or down independently at every time, so the system's
 `A(t)` is its system probability at the `A_i(t)`, and
 `mission_availability` is its mean over `[0, T]`. For a long mission that
@@ -550,8 +557,12 @@ function, which the renewal equation gives alongside `A_i(t)`.
 `expected_failures` and `expected_events` compute it, with the system's
 planned outages counted the same way and the expected downtimes as
 integrals of the unavailabilities; their long-run rates are `ω` and the
-like. Events at exact times (replacements due at the same age or block
-time) are taken together: they take the system down at most once.
+like. The integrand is the system's failure frequency at `t`, `w(t) =
+Σ_i I_B^i(t) w_i(t)`, `w_i` the rate of `M_i`, which `failure_frequency`
+gives; over the availability it is the Vesely rate, `λ_V(t) = w(t) / A(t)`
+(`vesely_rate`), the failures per unit of the time the system is up. Events
+at exact times (replacements due at the same age or block time) are taken
+together: they take the system down at most once.
 
 **From the present.** Given each component's current state, only its first
 period changes. A unit up at age `a` has a first life with survival
@@ -766,6 +777,14 @@ There are many allocations that meet a target; each rule picks one.
   `c_i'(R_i) / I_B(i) = λ` with `I_B(i)` its Birnbaum importance, and a
   component left unchanged would cost more than `λ` per unit: the
   improvement goes where it is cheapest per unit of system reliability.
+- *AGREE* (1957) is for a series system early in design. A subsystem with
+  `n_i` of the system's `N` modules, whose failure fails the system with
+  probability `E_i`, needs `1 − E_i (1 − R_i) = R*^{n_i/N}` over the time
+  `t_i` it operates: at a constant failure rate, an MTTF of `−t_i / ln R_i`.
+- *Feasibility of objectives* (MIL-HDBK-338B) shares the system's failure
+  rate over a mission `T` in proportion to `w_k`, the product of four ratings
+  from 1 to 10 (intricacy, state of the art, performance time, environment):
+  `λ_k = (w_k / Σ w) · (−ln R*) / T`.
 - The *smallest log-odds change* (not a named method) starts every
   component at 0.5 and minimises `Σ s_i² / w_i`, with `s_i` component *i*'s
   log-odds `log(p_i / (1 − p_i))` and `w_i` its weight, subject to the

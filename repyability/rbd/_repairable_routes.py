@@ -6,6 +6,7 @@ checks it against the methods on every catalogue diagram.
 """
 
 import dataclasses
+import math
 from functools import partial
 from typing import (
     Dict,
@@ -14,9 +15,11 @@ from typing import (
 )
 
 from repyability.rbd import (
+    _availability_kinds,
     _ccf_groups,
     _crews,
     _curves,
+    _delivery,
     _echelons,
     _event_loop,
     _first_failure,
@@ -26,6 +29,7 @@ from repyability.rbd import (
     _npv,
     _npv_runs,
     _plan_actual,
+    _repair_levels,
     _repairable_allocation,
     _repairable_capacity,
     _repairable_importance,
@@ -37,9 +41,8 @@ from repyability.rbd import (
     _switch_runs,
     _timeline_runs,
     _unplanned,
+    _value_now,
 )
-from repyability.rbd._bayesian_life import PosteriorPredictive
-from repyability.rbd._covariate_schedule import on_clock
 from repyability.rbd._importances import with_importances
 from repyability.rbd._runs import (  # noqa: E402,F401
     _UNSTREAMED,
@@ -76,7 +79,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     give(("mean_availability", "mean_unavailability"), long_run)
     out["node_availability"] = (
         _long_run._long_run_route(rbd, groups=False)
-        if rbd.ccf_groups
+        if rbd._joint_groups
         else long_run
     )
     frequencies = (
@@ -92,6 +95,18 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "mean_down_time",
         ),
         r.refused(frequencies) if frequencies else long_run,
+    )
+    frequency = out["system_failure_frequency"]
+    out["vesely_rate"] = (
+        frequency
+        if frequency.route == r.REFUSED
+        else dataclasses.replace(
+            frequency,
+            reason="The system's long-run failure frequency over its "
+            "availability (at times, x, failure_frequency over "
+            "point_availability, worked out or refused as they are). "
+            + frequency.reason,
+        )
     )
     give(
         ("barlow_proschan_importance",),
@@ -137,13 +152,22 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # limited repair crews make them not (the redundancy allocation works
     # each design out from the crews' chain); the common-cause groups'
     # chains take theirs in.
+    queued = _crews._with_copies(rbd, dict.fromkeys(rbd.components, math.inf))
     redundancy = (
         r.refusal(
-            partial(_repairable_allocation._require_crewed_redundancy, rbd)
+            partial(_repairable_allocation._require_crewed_redundancy, queued)
         )
         if rbd._crews_couple()
         else r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
     )
+    # Crews enough for the diagram as it is may be too few for its copies:
+    # where none of them is to spare, no copy is worked out without them.
+    queued_redundancy = queued._crews_couple() and not rbd._crews_couple()
+    unqueued = queued_redundancy and r.refusal(
+        partial(_repairable_allocation._require_crewed_copies, rbd, queued)
+    )
+    if unqueued and rbd.repair_crews <= len(_crews._crew_served(rbd)):
+        redundancy = unqueued
     allocation = r.refusal(
         partial(
             _crews._require_unlimited_crews,
@@ -152,13 +176,19 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     ) or r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
     conditioned = long_run
-    if rbd.ccf_groups and long_run.route != r.REFUSED:
+    if rbd._joint_groups and long_run.route != r.REFUSED:
         conditioned = dataclasses.replace(
             long_run,
             reason=long_run.reason
-            + " A common-cause group's member is conditioned on its "
-            "state at each time, as the shared causes tie the other "
-            "members' to it.",
+            + (
+                " A common-cause group's member is conditioned on its "
+                "state at each time, as the shared causes tie the other "
+                "members' to it."
+                if rbd.ccf_groups
+                else " A component tied to others by dependencies is "
+                "conditioned on its state at each time, which says "
+                "something of theirs."
+            ),
         )
     if rbd._crews_couple() and long_run.route != r.REFUSED:
         conditioned = dataclasses.replace(
@@ -189,8 +219,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 conditioned,
                 reason=(
                     "The system's availability given each of the pair up "
-                    "and down, a common-cause group's members conditioned "
-                    "on their states through the groups' chains. "
+                    "and down, the members of a group conditioned on "
+                    "their states through the groups' chains. "
                     if _ccf_groups._own_chains(rbd)
                     else "Each component's Birnbaum importance with the "
                     "other held up, less with it held down. "
@@ -227,9 +257,11 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         ("parameter_sensitivity",),
         from_long_run(
             r.NUMERICAL,
-            "Central differences of the long-run availability (or cost "
-            "rate) in each lever, the diagram rebuilt with the lever "
-            "moved; at times or over a window, of the values over time.",
+            "The slope of the long-run availability (or cost rate) in each "
+            "lever, by differences: a component's own times its Birnbaum "
+            "importance where it stands apart from the others, else the "
+            "whole diagram's, rebuilt with the lever moved; at times or "
+            "over a window, of the values over time.",
         ),
     )
     give(
@@ -336,18 +368,18 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             if rbd._crews_couple()
             else _curves._over_time(
                 rbd,
-                "Each component's renewal equation solved on a grid (to "
-                "about 1e-7) and differentiated on it, times its Birnbaum "
+                "Each component's renewal equation solved on a grid "
+                "and differentiated on it, times its Birnbaum "
                 "importance at the components' availabilities; the jumps "
                 "at scheduled events split along the path between the "
                 "values either side."
                 + (
-                    " A common-cause group's part is its chain's moves, "
+                    " A joint group's part is its chain's moves, "
                     "split by cause and by member repair, at the "
                     "system's availability with the group in each of "
                     "its states (exact); the jumps at a hidden group's "
                     "tests are split by the Shapley value of what jumps."
-                    if rbd.ccf_groups
+                    if rbd._joint_groups
                     else ""
                 ),
             )
@@ -361,8 +393,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             if over_time_capacity
             else _curves._over_time(
                 rbd,
-                "Each component's renewal equation solved on a grid (to "
-                "about 1e-7), a degrading component's stages through its "
+                "Each component's renewal equation solved on a "
+                "grid, a degrading component's stages through its "
                 "renewals too, and the system's capacity distribution "
                 "exactly at its components' at each time.",
                 kind="capacity",
@@ -372,31 +404,43 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     window = _curves._over_time(
         rbd,
         "Each component's expected events from its renewal equation, "
-        "solved on a grid (to about 1e-7), and the system's failures by "
+        "solved on a grid, and the system's failures by "
         "the time-dependent Birnbaum/Vesely formula.",
         kind="window",
     )
     give(("expected_failures", "expected_events"), window)
+    out["failure_frequency"] = _curves._over_time(
+        rbd,
+        "Each component's failures per unit of time (at its failure rate "
+        "while it works, or by its life's density and its later units' "
+        "failures from its renewal equation, on a grid), "
+        "times its Birnbaum importance at the components' "
+        "availabilities at each time.",
+        kind="frequency",
+    )
     # The first failure's bracket: the expected failures and the
     # unavailability, refused as either is.
     over_time = out["point_unavailability"]
-    give(
-        ("first_failure_bounds", "mean_time_to_first_failure_bound"),
-        (
-            window
-            if window.route == r.REFUSED
-            else (
-                over_time
-                if over_time.route == r.REFUSED
-                else dataclasses.replace(
-                    window,
-                    reason="Bounds on the first failure from the "
-                    "unavailability and the expected system failures: "
-                    + window.reason,
-                )
+    bounds = window
+    if window.route != r.REFUSED:
+        bounds = over_time
+    if bounds.route != r.REFUSED:
+        bounds = dataclasses.replace(
+            window,
+            reason="Bounds on the first failure from the unavailability and "
+            "the expected system failures: " + window.reason,
+        )
+    give(("first_failure_bounds", "mean_time_to_first_failure_bound"), bounds)
+    # Its mean looks ahead with no end.
+    unsettled = r.refusal(partial(_requirements._require_tested_settle, rbd))
+    if bounds.route != r.REFUSED:
+        out["mean_time_to_first_failure_bound"] = (
+            r.refused(unsettled)
+            if unsettled
+            else dataclasses.replace(
+                bounds, may_refuse=_first_failure.mean_bound_may_refuse(rbd)
             )
-        ),
-    )
+        )
     out["expected_cost"] = (
         r.refused(unpriced)
         if unpriced
@@ -427,6 +471,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     if unvalued is not None and out["expected_npv"].route != r.REFUSED:
         out["expected_npv"] = r.refused(unvalued)
     out["plan_vs_actual"] = _plan_actual.route(rbd, out["expected_npv"])
+    out.update(_value_now.routes(rbd, out["expected_npv"]))
     # A group's members' MTTF and MTTR are their group's: the
     # availability allocations hold them, and a member's copies join its
     # group.
@@ -434,6 +479,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         " A common-cause group's members keep their availability: "
         "their MTTF and MTTR are their group's."
         if rbd.ccf_groups
+        else ""
+    ) + (
+        " Components tied together by dependencies keep their availability."
+        if rbd._tied_groups
         else ""
     )
     out["allocate_redundancy"] = (
@@ -447,13 +496,30 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "the crews' Markov chain of its components and their "
                 "copies, which queue for the crews together."
                 if rbd._crews_couple()
-                else ""
+                else (
+                    " Where max_units lets the copies outnumber the "
+                    + (
+                        "repair crews, refused: with a crew for each, the "
+                        "components are independent."
+                        if unqueued
+                        else "repair crews, each candidate's come from the "
+                        "crews' Markov chain."
+                    )
+                    if queued_redundancy
+                    else ""
+                )
             )
             + (
                 " A common-cause group member's copies join its group, "
                 "whose chain takes them in: a BetaFactor group's (an MGL "
                 "or AlphaFactor group's member refuses)."
                 if rbd.ccf_groups
+                else ""
+            )
+            + (
+                " A component tied to others by dependencies is given no "
+                "copies (it refuses)."
+                if rbd._tied_groups
                 else ""
             ),
         )
@@ -594,25 +660,38 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             else r.AnalysisRoute(
                 r.NUMERICAL,
                 "Each component's replacements, a renewal process, "
-                "counted on a grid (to about 1e-6): under block "
-                + (
-                    "replacement, averaged over where the lead time "
-                    "falls in the block interval (with repairs or "
-                    "block replacements that take time, from a typical "
-                    "replacement, a failure at each phase of the "
-                    "interval or a block replacement, in the long run)"
-                    if long_run_count
-                    else "replacement, from one block interval to the " "next"
-                )
-                + "; with hidden failures, on its tests: exactly, tested "
+                "counted on a grid: under block replacement, from one "
+                "block interval to the next; with hidden failures, on its "
+                "tests: exactly, tested "
                 "and repaired in no time by tests that find every "
                 "failure, and otherwise from the cycle between the tests "
                 "that find failures, followed test by test (#159)."
                 + (
+                    " In a lead time, units block-replaced or tested on "
+                    "the same dates, as a fleet's are, are counted "
+                    "together, over where the lead time falls between "
+                    "the dates."
+                    if long_run_count
+                    else ""
+                )
+                + (
+                    " A Markov component's are counted along its own chain, "
+                    "beside its state."
+                    if any(_crews._markov(rbd, n) for n in rbd._standby)
+                    else ""
+                )
+                + (
+                    " The values for a stock are exact for units with one "
+                    "constant failure rate replaced in no time, and an "
+                    "approximation, which it warns of, for the others: "
+                    'method="simulate" runs the shelf.'
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "
-                    "runs instead (the result's method says so)."
+                    "runs instead (the result's method says so). With an "
+                    "emergency_time, exact for units with one constant "
+                    "failure rate replaced in no time; others are refused, "
+                    'and simulated with method="simulate".'
                     if long_run_count
                     else ""
                 )
@@ -639,7 +718,16 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "base's a negative binomial of its mean and variance "
                 '(VARI-METRIC; method="metric" a Poisson), and the stocks '
                 "by marginal analysis on each part's convex hull of "
-                "backorders against the count held"
+                "backorders against the count held (a part's modules "
+                "stocked with it: MOD-METRIC); a part with emergency "
+                "orders by Özkan, van Houtum and Serin's approximation "
+                "(each base an Erlang loss system, the depot a birth and "
+                "death process); a pool of bases that send each other a "
+                "part as one shelf, how often each has one of its own by "
+                "Axsäter's approximation; with cannibalise=True, the "
+                "systems that "
+                "a base's parts can make up, from the chances of each "
+                "part's holes"
                 + (
                     "."
                     if _echelons._every_part_needed(rbd)
@@ -648,6 +736,24 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     "each part's chance of a hole, the holes taken as "
                     "independent."
                 ),
+            )
+        ),
+    )
+    refusal = r.refusal(partial(_repair_levels.require, rbd))
+    give(
+        ("repair_levels",),
+        (
+            r.refused(refusal)
+            if refusal
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                "Each part's costs at each level from its components' "
+                "long-run replacement rates, its spares the stock that "
+                "costs the least with the waiting it leaves, by "
+                "spares_front's backorders (METRIC's approximation, or "
+                "VARI-METRIC's); the cheapest levels together, their "
+                "equipment shared. Both searches are exact (branch and "
+                "bound).",
             )
         ),
     )
@@ -735,8 +841,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             r.SIMULATED,
             "Each design's availability runs on one seed, its downtime per "
             "run (planned and unplanned) taken against the limit by an "
-            "upper bound on its risk measure; a greedy search over the "
-            "levers.",
+            "upper bound on its risk measure; a step-by-step search over "
+            "the levers, then every design that may be cheaper, where they "
+            "are few.",
             engine=out["availability"].engine,
             engine_reason=out["availability"].engine_reason,
         )
@@ -824,11 +931,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     else:
         out["compare"] = r.refused(_UNSTREAMED)
+    stepped = groups or r.refusal(partial(_crews.require_stepped, rbd))
     give(
         ("initialize_event_queue", "next_event"),
         (
-            r.refused(groups)
-            if groups
+            r.refused(stepped)
+            if stepped
             else r.AnalysisRoute(
                 r.SIMULATED,
                 "One simulation, stepped through event by event, drawing "
@@ -869,6 +977,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     out["minimum_effort_allocation"] = (
         r.refused(series) if series else allocation_by_probability
     )
+    give(
+        ("agree_allocation", "feasibility_allocation"),
+        r.refused(series) if series else r.SHARED_OUT,
+    )
     # Each component's own values, and the long-run costs but the
     # system's downtime, need no structure; nor the expected cost when
     # no running cost is priced.
@@ -878,6 +990,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "spares_stock",
         "spares_front",
         "spares_allocation",
+        "repair_levels",
     }
     if not rbd.downtime_cost_rate:
         free |= {"expected_cost_rate", "total_cost"}
@@ -900,61 +1013,30 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # A run of windows: the exact values over time (the window's own
     # route), and for the cost its spread simulated from one seeded run.
     out["expected_events_by_window"] = out["expected_events"]
-    if on_clock(rbd) and out["cost"].route == r.SIMULATED:
+    out["cost_by_window"] = out["cost"]
+    if out["cost"].route != r.REFUSED:
+        exact = meshed is None and out["expected_cost"].route in (
+            r.EXACT,
+            r.NUMERICAL,
+        )
         out["cost_by_window"] = dataclasses.replace(
             out["cost"],
-            reason="A life on the diagram's clock has no exact values: each "
-            "window's mean and spread come from the simulations cost runs, "
-            "one seeded set of histories cut at every window's end.",
+            reason=(
+                "Each window's mean is the difference of expected_cost "
+                "(exact); its spread comes"
+                if exact
+                else "expected_cost refuses the diagram, so each window's "
+                "mean and spread come"
+            )
+            + " from the simulations cost runs, one seeded set of histories "
+            "cut at every window's end.",
             twin="",
         )
-    elif out["expected_cost"].route not in (r.EXACT, r.NUMERICAL):
-        out["cost_by_window"] = out["expected_cost"]
-    elif out["cost"].route == r.REFUSED:
-        out["cost_by_window"] = out["cost"]
-    else:
-        out["cost_by_window"] = dataclasses.replace(
-            out["cost"],
-            reason="Each window's mean is the difference of expected_cost "
-            "(exact); its spread comes from the simulations cost runs, "
-            "one seeded set of histories cut at every window's end.",
-            twin="",
-        )
-    drawn = {"cost_by_window"} if rbd.has_costs else set()
-    out = rbd._meshed_routes(out, free, drawn)
+    out = rbd._meshed_routes(out, free)
     # Parameter uncertainty (#200): each draw's diagram rebuilt and its
     # value worked out as the diagram's own, so refused where that is
     # (a structure too meshed included).
-    # By default every fitted model is drawn: without one, the uncertain
-    # nodes must be given (a nested RBD's fits are not drawn here).
-    unfitted = r.refusal(partial(_repairable_uncertainty.require_fitted, rbd))
-    bayesian = [
-        node
-        for node in rbd.components
-        if any(
-            isinstance(model, PosteriorPredictive)
-            for model in _repairable_uncertainty._models(rbd, node).values()
-        )
-    ]
-    from .uncertainty import rebuilt_by_surpyval
-
-    rebuilt = [
-        node
-        for node in rbd.components
-        if any(
-            model is not None and rebuilt_by_surpyval(model)
-            for model in _repairable_uncertainty._models(
-                rbd, node, fit=True
-            ).values()
-        )
-    ]
-    posterior = (
-        f" The Bayesian fits (of {', '.join(map(repr, bayesian))}) are "
-        "drawn from their posteriors, a credible band, the nominal value "
-        "their posterior predictives'."
-        if bayesian
-        else ""
-    )
+    ranged, varied = _repairable_uncertainty.route_notes(rbd)
     for name, method in (
         ("mean_availability_uncertainty", "mean_availability"),
         ("point_availability_uncertainty", "point_availability"),
@@ -970,13 +1052,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 r.SIMULATED,
                 "The components' models drawn from their uncertainty, "
                 f"and each draw's diagram's {method} worked out as its "
-                f"own ({own.route})."
-                + posterior
-                + (
-                    f" Given no uncertainty, it refuses: {unfitted}"
-                    if unfitted
-                    else ""
-                ),
+                f"own ({own.route})." + ranged,
             )
         )
     sensitivity = out["parameter_sensitivity"]
@@ -988,22 +1064,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "The delta method: parameter_sensitivity's derivatives in "
             "each uncertain parameter, with their covariance "
             "(method='sobol' estimates Sobol indices from draws "
-            "instead)."
-            + (
-                " The delta method refuses a Bayesian fit, which has a "
-                "posterior, not one value of its parameters to move: "
-                "method='sobol' takes it."
-                if bayesian
-                else ""
-            )
-            + (
-                " The delta method refuses the fits drawn through "
-                f"surpyval's with_params (of {', '.join(map(repr, rebuilt))}"
-                "), whose parameters are not levers of "
-                "parameter_sensitivity: method='sobol' takes them."
-                if rebuilt
-                else ""
-            ),
+            "instead)." + varied,
         )
     )
     # Each component's actions per unit time: from its own long-run
@@ -1027,6 +1088,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             )
         )
     )
+    out["availability_kinds"] = _availability_kinds.route(rbd)
     coupling = r.refusal(partial(_crews._require_coupling_crews, rbd))
     out["crew_states"] = (
         r.refused(coupling) if coupling else _long_run._crew_chain_route(rbd)
@@ -1065,6 +1127,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # What the plan does (planned against unplanned, failures avoided):
     # from the routes above, the plan's and running to failure's.
     out["maintenance_effect"] = _unplanned.effect_route(rbd, out)
+    # What is delivered against a demand over time: from the time at each
+    # capacity, or the simulated histories.
+    out["delivery"] = _delivery.route(rbd, out)
     if rbd._upgrades:
         # The long run is the diagram's after its upgrades: its methods
         # are asked of it (see _long_run.follows_upgrades).

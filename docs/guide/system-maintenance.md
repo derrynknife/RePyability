@@ -20,7 +20,7 @@ between preventive and corrective maintenance:
 
 | Key | Meaning |
 |---|---|
-| `interval` | Required (but under `"calendar"`): the replacement interval `T` (`inf`: never). |
+| `interval` | Required (but under `"calendar"`): the replacement interval `T` (`inf`: never, but at the stops of an [`opportunity`](#opportunistic-maintenance)). |
 | `policy` | `"age"` (the default): `T` after the unit was last put into service as new, so a failure restarts the clock. `"block"`: at `T, 2T, 3T, …` whatever the unit's age, skipped while it is down. `"condition"`: inspected at `T, 2T, 3T, …`, and replaced if likely to fail before the next inspection (see [below](#replacement-on-condition)). `"calendar"`: at the first time the unit's age reaches a calendar policy's threshold (see [below](#replacement-on-a-calendar-policy)). |
 | `calendar` | Under `"calendar"`: the [`CalendarPolicy`][repyability.CalendarPolicy] of [`NonRepairable.optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]. |
 | `duration` | `"instant"` (the default): renewed in place, never down. Or a time-to-maintain model: the unit is down meanwhile, a *planned outage*. |
@@ -28,8 +28,8 @@ between preventive and corrective maintenance:
 | `restoration` | The task restores the unit only partly: Kijima's model and restoration factor `q` (see [below](#planned-maintenance-that-restores-partly)). Left out, each task renews the unit. |
 | `replace_every`, `replacement_cost` | With a `restoration`: every `N`-th task replaces the unit as new instead, at this cost (by default the task's `cost`). |
 | `shutdown` | The task is done at every shut of the diagram's shutdown of this name, whose calendar and duration it takes (no `interval` or `duration`; see [Shutdowns](#shutdowns)). |
-| `older_than` | With a `shutdown`: replaced at a shut only if its age then is at least this. |
-| `basis` | What the task's times are counted in: `"calendar"` (the default) or `"operating"`, the block's running hours, put on the calendar through its `"duty"` (see [Operating part of the time](repairable.md#operating-part-of-the-time)). |
+| `older_than` | With a `shutdown`: replaced at a shut only if its age then is at least this: the calendar time since it was put in or, with `"basis": "operating"`, its running hours since. |
+| `basis` | What the task's times are counted in: `"calendar"` (the default) or `"operating"`, the block's running hours, put on the calendar through its `"duty"` (see [Operating part of the time](repairable.md#operating-part-of-the-time)). A `shutdown` is on the calendar: there it says what `older_than` is counted in. |
 
 A replacement renews the unit, so the failure it was heading for never
 happens. A failure due at the same time as a replacement comes first.
@@ -91,6 +91,12 @@ planned stops cost production, so it is best replaced less often, at about
 pair is best replaced at about 500 h. Judged on its own, as `NonRepairable`
 judges it (`cp=1000`, `cu=5000`), the pump is best replaced at 493 h.
 
+The next replacement alone can be brought forward, put off or left out, with
+the policy as it is: that is `due_in` in the component's state
+([From the plant as it is now](repairable.md#from-the-plant-as-it-is-now)), and
+`next_actions` says what each choice is worth
+([A plan's value kept current](costs.md#a-plans-value-kept-current)).
+
 ### Choosing the intervals
 
 `optimal_replacement_intervals` finds the best interval of every component
@@ -118,11 +124,13 @@ plan.cost_rate          # -> 13.139  against 13.134
 
 It returns a [`MaintenancePlan`][repyability.MaintenancePlan]: the intervals
 (`inf` for a component better never replaced), and the system's cost rate
-and availability with them. The search starts from the intervals given, and
-from others around each component's mean life, and keeps the best; a target
-no intervals can meet raises `ValueError`, with the best they can do. The
-cost rate is usually flat near its minimum, so an interval some way from the
-one found costs almost the same.
+and availability with them. The cost rate can dip more than once along an
+interval (a pump some of whose units die early wears out later on), so the
+search looks along each component's whole range, and at never replacing it,
+before and after it moves all the intervals downhill together. A target no
+intervals can meet raises `ValueError`, with the best they can do. The cost
+rate is usually flat near its minimum, so an interval some way from the one
+found costs almost the same.
 
 Replacements are often made on a calendar. `allowed` gives the intervals to
 choose from (#230), one list for every component or a dict of a list each
@@ -172,10 +180,11 @@ plan.intervals["a"]     # -> 504.7   a rate 20 times as high
 over a `horizon` from new ([`expected_npv`][repyability.RepairableRBD.expected_npv]),
 which follows the system's availability over time, so nothing in it is
 approximate. It takes each plan's curves over the horizon, so it is much
-slower, and what a plan is worth over a horizon has a local best wherever a
-replacement falls just inside it or just outside: without `allowed` the
-search is a local one from the long run's best plan, and with `allowed`
-every combination is valued. The targets (`min_availability`,
+slower, and what a plan is worth over a horizon jumps wherever a replacement
+falls just inside it or just outside: without `allowed` the search starts
+from the long run's best plan and looks, one interval at a time, between the
+jumps on either side of it, and with `allowed` every combination is valued.
+The targets (`min_availability`,
 `max_cost_rate`) are kept with either objective: they bound the long-run
 values, and the objective is the best within them. A diagram with a priced
 component that has no renewal cycle of its own worked out (a standby group,
@@ -185,7 +194,7 @@ time) refuses `"eac"` at a discount rate, and names `"npv"`.
 With limited `repair_crews` a component can wait for a crew, and the exact
 long-run values the search uses no longer hold, so the choice is refused.
 `assume_unlimited_crews=True` (#184) chooses the intervals as if every repair
-started at once, and `with_intervals(plan)` gives the diagram with them, to
+started at once (without the crews' delay or hours either), and `with_intervals(plan)` gives the diagram with them, to
 simulate with its crews and see what the waiting costs:
 
 ```python
@@ -224,13 +233,13 @@ up: it is replaced there, and a replacement due while it is down is skipped.
 Between two of them it fails and is repaired as usual, and a repair can run
 over a block time. `expected_cost_rate` and the other long-run methods compute
 its mean up time, failures and length between renewals numerically, from the
-renewal equations of its lives and repairs within an interval, to about one
-part in a million. With instant repair and replacement the cost rate is
-`(c_p + c_u · M(T)) / T`, `M` the renewal function of the lives. Components
-replaced at the same block times go down together, so the system's long-run
-values average over the block interval (over the time the schedules take to
-repeat together, for different intervals), rather than combining each
-component's own average:
+renewal equations of its lives and repairs within an interval
+([Accuracy](../accuracy.md) says how closely). With instant repair and
+replacement the cost rate is `(c_p + c_u · M(T)) / T`, `M` the renewal function
+of the lives. Components replaced at the same block times go down together, so
+the system's long-run values average over the block interval (over the time the
+schedules take to repeat together, for different intervals), rather than
+combining each component's own average:
 
 ```python
 alone(580, "block").expected_cost_rate()          # -> 14.06   against 13.14 for age
@@ -239,8 +248,14 @@ with_standby(580).mean_availability()             # -> 0.9996
 ```
 
 The exact block-replacement values need a surpyval parametric lifetime with a
-density (no units dead on arrival), and repairs that always end; otherwise
-they raise `NotImplementedError`, and the simulation still applies.
+density, and repairs that always end; otherwise they raise
+`NotImplementedError`, and the simulation still applies. Units that may be
+dead on arrival (a life with `f0`, or one that could end before 0) are worked
+out where a repair takes no time, however long a replacement takes; where a
+repair takes time they are refused, and `availability` simulates them. That
+holds on condition and at given times ([below](#replacement-at-given-times))
+too: each unit put in comes after `f0 / (1 - f0)` dead ones on average, each a
+failure and a repair of its own.
 
 The simulation prices both policies. A replacement's cost is in
 `by_category["preventive"]` (the expected cost, exact here, as the cost's
@@ -299,7 +314,7 @@ planned.expected_cost(four_years).mean                      # -> 91650.6
 worth = planned.expected_npv(
     four_years, discount_rate=np.log(1.08) / hours, periods=4
 )
-worth.cost                                                  # -> 77679.1
+worth.cost                                                  # -> 77679.2
 ```
 
 The values over a horizon are worked out, not simulated
@@ -316,8 +331,9 @@ counted from now, and the unit's own curve runs to the first of them.
 A plan ends, so a diagram with one has no long run: `mean_availability`,
 `expected_cost_rate` and the other long-run methods refuse, saying to ask
 for a horizon or to give the component an interval, as do the spares
-counts and `plan_vs_actual` (whose rest from today would count the times
-again), each saying what to run instead. The simulations replace at the
+counts, and `plan_vs_actual`, `value_now` and `next_actions` (whose rest from
+today would count the times again), each saying what to run instead. The
+simulations replace at the
 times too (in Python: a compiled engine leaves a plan to it). Each time
 is a lever (`preventive.replace_at.0`, ...), between the times either
 side of it, so `parameter_sensitivity(window=...)` says what moving a
@@ -431,12 +447,12 @@ inspected = RepairableRBD([("s", "p"), ("p", "t")],
 inspected.expected_cost_rate()              # -> 13.37   per hour
 run = inspected.cost(200_000.0, mc_samples=20, seed=1)
 run.cost_rate                               # -> 13.36   exact over the window
-run.sample_mean / 200_000.0                 # -> 13.27   the 20 simulations', ± 0.2
+run.sample_mean / 200_000.0                 # -> 13.27   the 20 simulations', standard error 0.19
 ```
 
 | Threshold | 0.05 | 0.1 | 0.15 | 0.2 | 0.25 | 0.3 |
 |---|---|---|---|---|---|---|
-| Cost per hour | 22.10 | 15.98 | 13.47 | 13.37 | 14.02 | 14.34 |
+| Cost per hour | 22.08 | 15.98 | 13.47 | 13.37 | 14.02 | 14.34 |
 
 Judged on its age alone, a unit replaced on condition is replaced much as
 under age replacement (13.14 at the best age), but on the inspection
@@ -455,7 +471,7 @@ calendar. A low threshold replaces it too young; a high one lets it fail.
   units an inspection keeps on into the next interval by their ages. So the
   long-run values, the cost rate (the inspections charged at the unit's
   availability just before them) and the importance measures are
-  numerical, to about `1e-7`. A cycle in which the unit fails many times
+  numerical. A cycle in which the unit fails many times
   before an inspection replaces it is summed to its end as a geometric
   series once it falls at a steady rate.
 - **Numerical over time** (#161). The same recursion, followed from new
@@ -515,29 +531,26 @@ Run to failure, the liner costs about 402 over the 5000 hours. Replaced at
 a level of 7.5, 7, 6 or 5 it costs about 249, 134, 95 and 104: a lower
 level means fewer failures but more replacements.
 
-- **Numerical, from new and in the long run.** All a working unit's past
-  says about its future is its level now: between inspections the level
-  is a Markov process. So the unit is followed from one inspection to the
-  next by the *distribution* of its level, on a grid of levels below the
-  replacement level, as replacement on condition by age follows its ages.
-  Over an interval, a unit kept at level `y` fails with the process's
-  first-passage probability from `y` (and is repaired, and a new unit
-  starts at `y0`); units put into service in the interval run as an
-  alternating renewal process of lives and repairs, as under block
-  replacement; and at the inspection each unit still up is at a level
-  given that it has not failed, the law the simulation draws from. Those
-  at or past the level are replaced; the rest carry on. From new, this
-  gives the availability, failures, replacements and inspections over
-  time (`point_availability`, `expected_events`, `expected_cost`, the
-  NPV); once it repeats from one interval to the next, that interval is
-  the long run (`mean_availability`, `expected_cost_rate`, the importance
-  measures and sensitivities). The grid is sized from the process: 32
-  cells per standard deviation of the level's change over an interval
-  (at most 2,048 cells), the error falling as the square of the cells'
-  width: about 1e-8 in the availability and 1e-5 (relative) in the
-  rates of failure and replacement. `availability()` and `cost()` take
-  these values as their means by default, and their simulations (in
-  Python) give the spread.
+- **Numerical, from new and in the long run.** All a working unit's past says
+  about its future is its level now: between inspections the level is a Markov
+  process. So the unit is followed from one inspection to the next by the
+  *distribution* of its level, on a grid of levels below the replacement level,
+  as replacement on condition by age follows its ages. Over an interval, a unit
+  kept at level `y` fails with the process's first-passage probability from `y`
+  (and is repaired, and a new unit starts at `y0`); units put into service in
+  the interval run as an alternating renewal process of lives and repairs, as
+  under block replacement; and at the inspection each unit still up is at a
+  level given that it has not failed, the law the simulation draws from. Those
+  at or past the level are replaced; the rest carry on. From new, this gives
+  the availability, failures, replacements and inspections over time
+  (`point_availability`, `expected_events`, `expected_cost`, the NPV); once it
+  repeats from one interval to the next, that interval is the long run
+  (`mean_availability`, `expected_cost_rate`, the importance measures and
+  sensitivities). The grid is sized from the process: 32 cells per standard
+  deviation of the level's change over an interval (at most 2,048 cells), the
+  error falling as the square of the cells' width. `availability()` and
+  `cost()` take these values as their means by default, and their simulations
+  (in Python) give the spread.
 - **From a state.** Give the level measured now (`NodeState(level=...)`)
   and the time since the last inspection (`since_scheduled`): the unit goes
   on from that level, and its next inspection, the rest of an interval
@@ -567,8 +580,8 @@ liner(6.0).cost(500.0, mc_samples=400, seed=1, state=now).sample_mean  # -> 12.1
   failed by then: for a gamma process, a gamma increment truncated at the
   threshold; for a Wiener process, the path's level killed at the threshold
   (the method of images): surpyval's level given survival
-  (`level_at(..., given_survival=True)`, SurPyval#836), drawn by its
-  quantile function.
+  (`level_at(..., given_survival=True)`), drawn by its quantile
+  function.
 - **Without a level**, a degradation process is a life like any other, its
   first-passage time to the threshold, and every exact method takes it.
 
@@ -585,7 +598,7 @@ its own scheduled replacement would replace it:
 | Key | Meaning |
 |---|---|
 | `"group"` (component) | The component's maintenance group: any hashable name. |
-| `opportunity` (`"preventive"`, age or calendar policy) | The age, from 0 to `interval` (any age under a calendar policy), from which the unit is replaced early at a stop of its group. Left out, it never is. |
+| `opportunity` (`"preventive"`, age or calendar policy) | The age, from 0 to `interval` (any age under a calendar policy), from which the unit is replaced early at a stop of its group. Left out, it never is. With an `interval` of `inf` it is replaced at those stops alone. |
 | `setup_cost` (`maintenance_groups`) | Charged once per stop, however many members it renews. |
 | `system_down` (`maintenance_groups`) | `True`: every outage of the system is a stop of the group as well. |
 
@@ -626,11 +639,11 @@ run.opportunistic_renewals            # -> {'compressor': 3337, 'motor': 3502}
 
 | Opportunity age (h) | none | 500 | 400 | 300 | 200 | 100 |
 |---|---|---|---|---|---|---|
-| Cost per hour (± 0.15) | 33.00 | 29.99 | 26.82 | 23.48 | 23.20 | 23.18 |
+| Cost per hour (standard error about 0.15) | 33.00 | 29.99 | 26.82 | 23.48 | 23.20 | 23.18 |
 
 Grouping pays twice: the stops, and their set-ups, are fewer (5.64 an hour
-of set-ups against 10.33), and the units' outages overlap, so the train is
-down less (12.0 an hour of lost production against 16.7).
+of set-ups against 10.36), and the units' outages overlap, so the train is
+down less (12.0 an hour of lost production against 16.8).
 
 - **A stop is an instant.** Work started at one instant shares one set-up,
   and a member whose own failure or replacement falls due then keeps it, as
@@ -725,7 +738,7 @@ overhauled(4380.0).expected_cost(years).mean / 10   # -> 10851.0   as new: exact
 
 kijima = {"model": "kijima1", "q": 0.3}
 partly = overhauled(4380.0, kijima).cost(years, mc_samples=2000, seed=1)
-partly.mean / 10                                    # -> 18370.5   never replaced (± 70)
+partly.mean / 10                                    # -> 18370.5   never replaced (standard error 66)
 replaced = overhauled(4380.0, kijima, every=3).cost(years, mc_samples=2000, seed=1)
 replaced.mean / 10                                  # -> 17291.6   every third replaces
 replaced.by_category["repair"] / 20000 / 10         # -> 0.4987    failures a year
@@ -739,7 +752,7 @@ interval is chosen by simulating each, with one seed:
 
 | Overhaul every (months) | 3 | 4 | 6 | 9 | 12 |
 |---|---|---|---|---|---|
-| Cost a year (± about 70) | 21,550 | 18,574 | **17,292** | 18,176 | 18,961 |
+| Cost a year (standard error 50 to 70) | 21,550 | 18,574 | **17,292** | 18,176 | 18,961 |
 | Cost a year, if each renewed (exact) | 11,991 | **10,685** | 10,851 | 13,166 | 15,565 |
 
 - **When the task falls.** Under `"block"` on the calendar, as before.
@@ -753,8 +766,7 @@ interval is chosen by simulating each, with one seed:
   of the task (it does not age while down). A repair renews the unit
   unless it has a `"repair"` of its own, which keeps its virtual age too.
   `q = 0` under Kijima II is as new (as is Kijima I when the repairs
-  renew the unit), and is taken as no restoration, with today's exact
-  answers.
+  renew the unit), and is taken as no restoration, worked out exactly.
 - **Costs and spares.** Each task is charged its `cost`; the `N`-th its
   `replacement_cost`, and only that one uses a spare.
 - **Exact or simulated.** A task that restores partly does not renew the
@@ -786,9 +798,11 @@ fitted to the unit's history (surpyval's `GeneralizedRenewal` can find
 one above 1) or stated as an assumption. Its failures and cost rise with
 `q`, and [`compare_npv`][repyability.RepairableRBD.compare_npv] of the
 plan against the same plan without the task shows whether the task is
-worth stopping: in UC-62 of the maintenance use cases, a 250-hour
-service with Kijima II `q = 1.1` is worth about -919 over a year at 7%
-against no service, where one with `q = 0.5` is worth about +1,529.
+worth stopping. Take a pump of Weibull life (1,000 h, shape 2.5),
+replaced at each failure for 400, and a service every 250 hours of the
+calendar that takes 4 hours and costs 20. With Kijima II and `q = 1.1`
+the service is worth about -920 over a year at 7% against no service;
+with `q = 0.5` it is worth about +1,520.
 
 ## Hidden failures and inspection
 
@@ -958,8 +972,8 @@ over that cycle (over the cycles from each place in the full tests'
 period, with tests that miss), and from new, or from a state, the tests
 that find failures are a renewal process on the tests. When a test is
 over, and when a unit is back in service, are kept out of the grid, exact
-at any time; the rest is exact to the square of the grid's step, about
-1e-8. An exponential life needs no ages: its chain of states from test to
+at any time; the rest has an error that falls as the square of the grid's
+step. An exponential life needs no ages: its chain of states from test to
 test (working, failed, missed, in a repair) is followed instead.
 
 ```python
@@ -987,8 +1001,30 @@ valve(0.7).expected_events(10 * 8760.0).system_planned_outages   # -> 8.750
 `spares_demand` and `spares_stock` count such a valve's spares on the
 tests that find its failures (see [how spares are
 counted](spares.md#how-it-is-computed)). Only a test that can last as long
-as its interval stays simulated. A common-cause group's members' tests and
-repairs may take time too, of a fixed length or an exponential one (see
+as its interval stays simulated.
+
+The life may be a mixture, and some units may be dead on arrival (`f0`) or
+never fail (`lfp_p` below 1). A unit dead on arrival has failed as it is put
+into service, and the next test finds it. One that never fails is up but for
+its tests from when it is put in: over a window the values follow both, and
+in the long run the unit is one that never fails.
+
+```python
+fitted = surv.Weibull.from_params([150_000.0, 2.5], f0=0.02, lfp_p=0.9)
+some = RepairableRBD(
+    [("s", "v"), ("v", "t")],
+    {"v": {
+        "reliability": fitted,
+        "repairability": surv.ExactEventTime.from_params([24.0]),
+        "inspection": {"interval": 8760.0},
+    }},
+)
+some.mission_unavailability(87600.0)       # -> 0.01247   0.01016 with none dead on arrival
+some.spares_demand(87600.0)["v"].mean      # -> 0.1872
+some.mean_unavailability()                 # -> 0.0
+```
+
+A common-cause group's members' tests and repairs may take time too (see
 [below](#common-cause-staggered-tests-and-test-coverage)).
 
 ### Common cause, staggered tests and test coverage
@@ -1052,7 +1088,7 @@ group's members are a Markov chain of which of them are down, with each
 member found by its own tests, and a shared failure found alike by every
 test (the coverage is the group's), each member it struck restored by its
 own test, as in the simulations (#237). Their tests and repairs may take no
-time, a fixed time or an exponential one (#220): a working member is off
+time, or a time of any length (#220, #106): a working member is off
 line while it is tested, and neither ages nor fails meanwhile, a failure a
 test finds is repaired once the test is over, and a test that falls in a
 member's own test or repair is not done, as in the simulations. IEC
@@ -1066,9 +1102,8 @@ mrt = RepairableRBD(
 mrt.mean_unavailability()           # -> 5.300e-4   IEC 61508-6: 5.316e-4
 ```
 
-A test of an exponential length followed by a repair of a fixed one, or
-fixed lengths that run into the member's next test, are refused, saying
-so: estimate those by simulation.
+A test and repair that can run into the member's next test are refused,
+saying so: estimate those by simulation.
 The importance measures take the groups in, a member's conditioned on its
 state at each time, and so do the allocations, the values over time from
 new (the chain followed through the tests from every member up) and the
@@ -1195,6 +1230,31 @@ component, any interval can be chosen:
 pump(100.0).optimal_inspection_intervals().intervals["p"]   # -> 285.5   the formula gives 283
 ```
 
+Where the tests cost more than finding the failures saves, the interval is
+`inf`: the pump is better never tested, and in the end it has failed for
+good. Here is one whose failure costs 0.1 an hour, on average 1,000 over a
+life, less than a test:
+
+```python
+spare = RepairableRBD(
+    [("s", "p"), ("p", "t")],
+    {"p": {
+        "reliability": surv.Exponential.from_params([1e-4]),
+        "repairability": "instant",
+        "downtime_cost": 0.1,                                 # per hour failed
+        "inspection": {"interval": 1000.0, "cost": 2000.0},
+    }},
+)
+plan = spare.optimal_inspection_intervals()
+plan.intervals                                           # -> {'p': inf}
+plan.cost_rate                                           # -> 0.1
+spare.expected_cost_rate(broken_nodes=["p"])             # -> 0.1   the same
+```
+
+(An `"inspection"` needs a finite interval, and `with_intervals` too: in the
+long run an untested component is one of the `broken_nodes`, and over a
+window an interval longer than the window tests it never.)
+
 The tests can be chosen at a discount rate too, with the objectives of the
 [age-replacement intervals](#choosing-the-intervals): `objective="eac"` for
 the lowest equivalent annual cost in the long run, less a `value_rate`
@@ -1205,8 +1265,11 @@ each is paid for when it is made, the failure when it is found, and the
 unit's own downtime from the failure to that test, each discounted to when
 it falls. That holds for tests and repairs that take no time and find every
 failure; any other tested unit refuses `"eac"` at a discount rate and names
-`"npv"`. Tests cost now and hidden failures cost later, so a discount rate
-puts the tests a little further apart:
+`"npv"`. A [Markov component](repairable.md#markov-components) beside the
+parts whose intervals are chosen adds its own discounted costs: those of its
+time in each state for ever from its start, which one linear system gives.
+Tests cost now and hidden failures cost later, so a discount rate puts the
+tests a little further apart:
 
 ```python
 plan = pump(100.0).optimal_inspection_intervals(
@@ -1299,7 +1362,8 @@ production.
 
 **What is done in it.** A block whose `"preventive"` names the shut
 (`{"shutdown": "line"}`) is renewed at every shut; with `"older_than"`,
-only if its age then is at least that; with `"policy": "condition"` and a
+only if its age then is at least that (on the calendar, or in running hours
+with `"basis": "operating"`); with `"policy": "condition"` and a
 `"threshold"`, if it is more likely than that to fail before the next
 shut; with a `"restoration"`, restored partly. An `"inspection"` naming
 the shut tests a block with hidden failures at every shut. The work
@@ -1397,7 +1461,7 @@ planned_outages.mission_availability(four_years)      # -> 0.99238
 worth = planned_outages.expected_npv(
     four_years, discount_rate=np.log(1.08) / 8760.0, periods=4
 )
-worth.undiscounted_cost                               # -> 221291.9
+worth.undiscounted_cost                               # -> 221292
 worth.cost                                            # -> 193053.8
 worth.cost_by_category["shutdown"]                    # -> 26697.2
 ```
@@ -1435,17 +1499,17 @@ def shut_line(months, older_than=13140.0):
 annual = shut_line(12)
 annual.mean_availability()                        # -> 0.99062
 annual.mean_unavailability()                      # -> 0.009377   72 h a year is 0.00822 of it
-annual.expected_cost_rate() * 8760                # -> 65008   a year
+annual.expected_cost_rate() * 8760                # -> 65009   a year
 annual.system_failure_frequency() * 8760          # -> 0.4237   failures a year, between shuts
 ten = annual.expected_cost(87600.0)
 ten.by_category["shutdown"]                       # -> 90000.0   9 shuts
 annual.expected_events(87600.0).shutdowns         # -> 9.0
-shut_line(18).expected_cost_rate() * 8760         # -> 51776   every 18 months
+shut_line(18).expected_cost_rate() * 8760         # -> 51778   every 18 months
 ```
 
 The shut is 88% of the downtime and, with its lost production, 71% of
-the cost; shutting every 18 months is cheaper (51,776 a year against
-65,008, and 81,269 every 9 months), though the failures between shuts
+the cost; shutting every 18 months is cheaper (51,778 a year against
+65,009, and 81,270 every 9 months), though the failures between shuts
 rise by a third.
 
 - **Exact or simulated.** Shuts on a period are exact (and numerical
@@ -1476,7 +1540,7 @@ rise by a third.
   others, a diagram with shutdowns nested in another, and with
   shutdowns the importance measures, capacities, the first failure,
   spares, allocations, parameter uncertainty, the interval searches,
-  `plan_vs_actual` and the crews' chain.
+  `plan_vs_actual`, `value_now`, `next_actions` and the crews' chain.
 
 ## Planned and unplanned downtime
 
@@ -1519,10 +1583,10 @@ effect = annual.maintenance_effect()              # the long run, per hour
 effect.system_planned_downtime * 8760             # -> 71.94   hours a year down for the shut
 effect.system_unplanned_downtime * 8760           # -> 10.20   from failures
 effect.lost_production_planned * 8760             # -> 35969
-effect.lost_production_unplanned * 8760           # -> 5100
+effect.lost_production_unplanned * 8760           # -> 5101
 effect.system_failures * 8760                     # -> 0.4237   failures a year
 effect.system_failures_without * 8760             # -> 0.9791   running to failure
-effect.system_failures_avoided * 8760             # -> 0.5554
+effect.system_failures_avoided * 8760             # -> 0.5553
 effect.cost_saved * 8760                          # -> -33636   the plan costs more than it saves
 ```
 

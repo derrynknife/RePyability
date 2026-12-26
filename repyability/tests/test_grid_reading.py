@@ -8,7 +8,8 @@ values worked out with mpmath (40 digits, recorded here)."""
 import numpy as np
 import pytest
 import surpyval as surv
-from scipy.special import gammainc
+from scipy.integrate import quad
+from scipy.special import gammainc, gammaln
 
 from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.rbd import _curves
@@ -253,8 +254,11 @@ def test_the_reading_has_each_cell_s_own_integral(life, repair, end):
         # The first unit's failures across a cell are the life's own CDF,
         # whose integral the grid takes by four Gauss points. A cell's own
         # is the difference of two of a running sum's values, each rounded
-        # to an ulp of it.
+        # to an ulp of it. And that a unit has failed since the start is
+        # one of two chances, where some were dead then: as many units more or
+        # less, over the cell, as an ulp of those.
         rounding = 2.0 * np.finfo(float).eps * running[-1]
+        rounding += h * np.spacing(float(life.ff(np.zeros(1))[0]))
         np.testing.assert_allclose(
             read[1:], np.diff(running)[1:], rtol=1e-8, atol=rounding
         )
@@ -392,6 +396,26 @@ def test_a_window_that_ends_as_the_guarantee_does(due):
         assert events.system_downtime[0] < 1e-15
 
 
+@pytest.mark.parametrize("duration", [0.0, 6.0])
+def test_a_part_replaced_before_its_guaranteed_life_ends(duration):
+    # It cannot fail before 270, and is replaced at 100: every replacement
+    # falls on its date, those after 270 too, and it is up but for them.
+    spec = {"interval": 100.0}
+    if duration:
+        spec["duration"] = FIXED([duration])
+    rbd = one(W([250.0, 2.5], gamma=270.0), E([0.5]), preventive=spec)
+    cycle = 100.0 + duration
+    x = np.array([99.0, 101.0, 269.0, 271.0, 280.0, 299.0, 320.0, 555.0])
+    done = np.floor((x + duration) / cycle)
+    events = rbd.expected_events(x)
+    np.testing.assert_allclose(events.node_preventive["u"], done, atol=1e-12)
+    np.testing.assert_allclose(events.node_failures["u"], 0.0, atol=1e-12)
+    replaced = np.floor(x / cycle) * cycle + 100.0 <= x
+    np.testing.assert_allclose(
+        rbd.point_unavailability(x), replaced * (duration > 0.0), atol=1e-12
+    )
+
+
 def test_a_steep_life_is_down_as_its_failures_until_the_first_repair():
     # Repaired in exactly 24 hours, a unit is down until then if it has
     # failed: here as the fifth power of the time. A step's mean is then
@@ -476,6 +500,10 @@ def test_a_repair_that_takes_no_time_most_of_the_time():
     )
 
 
+#: A repair whose length varies.
+E_REPAIR = E([0.5])
+
+
 @pytest.mark.parametrize(
     "life",
     [
@@ -486,7 +514,7 @@ def test_a_repair_that_takes_no_time_most_of_the_time():
         W([100.0, 2.0], f0=0.3),
     ],
 )
-@pytest.mark.parametrize("repair", [E([0.5]), FIXED([3.0]), "instant"])
+@pytest.mark.parametrize("repair", [E_REPAIR, FIXED([3.0]), "instant"])
 @pytest.mark.parametrize("age", [None, 80.0])
 def test_expected_failures_never_fall(life, repair, age):
     # However narrow the life: at 20 times across each step of each grid.
@@ -497,8 +525,207 @@ def test_expected_failures_never_fall(life, repair, age):
             "interval": age,
             "duration": E([0.25]),
         }
-    for grid in grids_of(one(life, repair, **spec), 500.0):
+    rbd = one(life, repair, **spec)
+    if life.dist.name == "ExactEventTime" and repair is not E_REPAIR:
+        # Every cycle lasts the same: on no grid, each failure in its turn.
+        x = np.linspace(0.0, 500.0, 20_001)
+        takes = 0.0 if repair == "instant" else 3.0
+        counts = np.ceil(np.maximum(x - 50.0, 0.0) / (50.0 + takes))
+        np.testing.assert_array_equal(rbd.expected_failures(x), counts)
+        return
+    for grid in grids_of(rbd, 500.0):
         x = np.linspace(0.0, grid.times[-1], 20 * len(grid.times) + 1)
         counts = grid.unit_events.events(x)["failures"]
         rounding = 1e-15 * len(grid.times) * counts.max()
         assert np.diff(counts).min() >= -rounding
+
+
+@pytest.mark.parametrize("sure", [97.0, 300.0, 1000.0])
+@pytest.mark.parametrize("stages", [0.111, 0.4, 3.0])
+def test_at_whole_multiples_of_a_guaranteed_life(sure, stages):
+    # So many gamma lives in a row are a gamma after as many guaranteed
+    # times: by k of these, no k-th failure can have come, however many of
+    # those that start then fail at once.
+    life = surv.Gamma.from_params([stages, stages / 1000.0], gamma=sure)
+    k = np.arange(1, 8)
+    at = sure * k
+    by = np.maximum(at[:, None] - sure * k, 0.0) * stages / 1000.0
+    right = gammainc(stages * k, by).sum(axis=1)
+    found = NonRepairable(life).failures(at).expected_failures
+    np.testing.assert_allclose(found, right, rtol=5e-5)
+
+
+@pytest.mark.parametrize("sure", [5.0, 97.0, 1000.0, 8000.0])
+@pytest.mark.parametrize("age", [0.0, 3.2345])
+@pytest.mark.parametrize("stages", [0.111, 0.2, 0.5])
+def test_just_after_whole_multiples_of_a_guaranteed_life(stages, age, sure):
+    # Many of the k-th failures come as soon as they can, faster than a grid
+    # sized by the life follows: as many gamma lives in a row, by hand.
+    life = surv.Gamma.from_params([stages, stages / 1000.0], gamma=sure)
+    k, since = np.arange(1, 400), np.array([1e-6, 0.01, 0.3, 2.0, 30.0])
+    at = (sure * np.arange(1, 5)[:, None] + since).ravel()
+    ran = np.maximum(np.round(at[:, None] - sure * k, 9), 0.0)
+    right = gammainc(stages * k, ran * stages / 1000.0).sum(axis=1)
+    found = NonRepairable(life).failures(at - age, age=age).expected_failures
+    np.testing.assert_allclose(found, right, rtol=1e-4)
+
+
+def test_just_after_a_guaranteed_life_with_units_dead_on_arrival():
+    # Each that lasts comes after 1/9 that do not.
+    given = {"gamma": 1000.0}
+    life = surv.Weibull.from_params([1000.0, 0.4], f0=0.1, **given)
+    lasting = surv.Weibull.from_params([1000.0, 0.4], **given)
+    at = np.array([1000.2, 2000.0, 2000.3, 2010.0, 3000.5])
+    live = NonRepairable(lasting).failures(at).expected_failures
+    found = NonRepairable(life).failures(at).expected_failures
+    assert found == pytest.approx((live + 0.1) / 0.9, rel=2e-5)
+
+
+AT_AN_AGE = {
+    "preventive": {"policy": "age", "interval": 3500.0, "duration": E([0.1])}
+}
+
+
+@pytest.mark.parametrize("k", [2, 3])
+@pytest.mark.parametrize(
+    "stages, takes, age, spec",
+    [
+        (1.0, 5.0, 0.0, {}),
+        (0.6, 5.13, 0.0, {}),
+        (1.0, 0.3, 0.0, {}),
+        (1.0, 1000.0, 0.0, {}),
+        (1.0, 5.0, 1000.0, {}),
+        (1.0, 5.0, 0.0, AT_AN_AGE),
+    ],
+    ids=["even", "early", "quick", "slow", "aged", "at an age"],
+)
+def test_just_after_it_can_first_have_failed_again(
+    stages, takes, age, spec, k
+):
+    # Lives guaranteed for 1000 h, then gammas of a mean of 100 h, each
+    # repaired in as long: the k-th failure comes after so many gammas in a
+    # row, and is back a repair later. Soon after that can first be, it is
+    # next to all that is down, or fails: a grid sized by the life had 0.3 to
+    # 5 times that within its first steps. (None comes to its replacement
+    # age of 3500 h before the times asked for here.)
+    life = G([stages, stages / 100.0], gamma=1000.0)
+    since = np.array([-1.0, 0.01, 0.1, 0.5, 1.0, 3.0, 10.0, 30.0])
+    at = k * 1000.0 - age + (k - 1) * takes + since
+    j = np.arange(1, 6)
+    ran = at[:, None] - (j * 1000.0 - age) - (j - 1) * takes
+    a, rate = stages * j, stages / 100.0
+
+    def failed(y):
+        return gammainc(a, rate * np.maximum(y, 0.0))
+
+    def failing(y):
+        y = np.maximum(y, 1e-300)
+        return np.exp(a * np.log(rate * y) - rate * y - gammaln(a)) / y
+
+    def area(y):
+        y = np.maximum(y, 0.0)
+        return y * failed(y) - a / rate * gammainc(a + 1.0, rate * y)
+
+    back = ran - takes
+    rbd = one(life, FIXED(takes), **spec)
+    state = {"u": NodeState(age=age)} if age else None
+    asked = np.append(at, 4000.0) if spec else at
+    events = rbd.expected_events(asked, state=state)
+    found = {
+        "down": rbd.point_unavailability(asked, state=state),
+        "time down": events.node_downtime["u"],
+        "failures": events.node_failures["u"],
+        "failing": rbd.failure_frequency(asked, state=state),
+        "changing": -rbd.availability_rate(asked, state=state).rate,
+    }
+    right = {
+        "down": failed(ran) - failed(back),
+        "time down": area(ran) - area(back),
+        "failures": failed(ran),
+        "failing": failing(ran),
+        "changing": failing(ran) - failing(back),
+    }
+    # (How fast it changes is as many as fail less as many as are back, and
+    # passes 0: it is held to a part of those.)
+    size = {**right, "changing": failing(ran) + failing(back)}
+    for what, exact in right.items():
+        off = np.abs(found[what][: len(at)] - exact.sum(axis=1))
+        allowed = 1e-4 * size[what].sum(axis=1) + 1e-12
+        assert np.all(off <= allowed), (what, off / allowed)
+
+
+@pytest.mark.parametrize("shape, takes", [(0.5, 1.0), (0.5, 50.0), (0.7, 1.0)])
+def test_just_after_a_repair_of_an_exact_time_is_over(shape, takes):
+    # Down are those that failed within the last repair time, ``N(x) - N(x -
+    # takes)`` of them, ``N`` the failures by then: the first, and a second a
+    # repair and another life after it. The first to fail are back as steeply
+    # as they failed, within a step of the grid (0.4% off there once).
+    life = W([1000.0, shape])
+    rbd = one(life, FIXED(takes))
+
+    def second(x):
+        if x <= takes:
+            return 0.0
+
+        def by(u):
+            # The first failed as ``u ** (1 / shape)`` of the time left.
+            first = (x - takes) * u ** (1.0 / shape)
+            ahead = (first / 1000.0) ** shape
+            slope = (x - takes) ** shape / 1000.0**shape
+            return life.ff(x - takes - first) * np.exp(-ahead) * slope
+
+        return quad(by, 0.0, 1.0, epsabs=0.0, epsrel=1e-10)[0]
+
+    def failed(x):
+        return float(life.ff(x)) + second(x) if x > 0.0 else 0.0
+
+    x = takes * (1.0 + np.array([1e-6, 1e-5, 1e-4, 1e-3, 1e-2]))
+    right = [failed(t) - failed(t - takes) for t in x]
+    np.testing.assert_allclose(rbd.point_unavailability(x), right, rtol=1e-4)
+    # And the time down until then: ``N`` over the last repair time.
+    stop = float(x[-2])
+    parts = [stop - takes, 0.5 * takes, takes, stop]
+    lost = sum(
+        quad(failed, a, b, epsabs=0.0, epsrel=1e-9)[0]
+        for a, b in zip(parts, parts[1:])
+    )
+    found = float(rbd.mission_unavailability(stop)) * stop
+    assert found == pytest.approx(lost, rel=1e-5)
+
+
+def test_dead_on_arrival_in_a_repair_that_none_is_back_from_yet():
+    # Of the repairs (e ** 6.8 = 895 h, give or take a tenth), fewer than 1
+    # in 1e12 are over by 390 h: down are those dead on arrival, and those
+    # that have failed since.
+    dead = 0.1
+    life = surv.Gamma.from_params([10.0, 0.0057], f0=dead)
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {"a": {"reliability": life, "repairability": LN([6.8, 0.1])}},
+    )
+    t = np.array([1.0, 200.0, 390.0])
+    right = dead + (1.0 - dead) * gammainc(10.0, 0.0057 * t)
+    down = rbd.point_unavailability(t)
+    np.testing.assert_allclose(down, right, rtol=1e-7)
+
+
+@pytest.mark.parametrize("down_for", [0.0, 0.0163])
+def test_a_unit_starting_in_its_replacement_is_down_as_long_as_it_is(down_for):
+    # Its own time down (the integral of its curve as it is read) and its
+    # system's (summed on pieces) are one: it lost 0.29 h, where the sum of
+    # the replacement and the wait for one that is not dead was split where
+    # the first ends, on several grids.
+    unit = {
+        "reliability": E([0.001], f0=0.2),
+        "repairability": E([0.004]),
+        "preventive": {"interval": 612.0, "duration": E([22.0])},
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    state = {
+        "a": NodeState(age=0, alive=False, down_for=down_for, maintenance=True)
+    }
+    t = np.array([0.1, 1.0, 3.3, 45.0, 101.0, 611.9, 1125.0, 1800.0])
+    events = rbd.expected_events(t, state=state)
+    np.testing.assert_allclose(
+        events.node_downtime["a"], events.system_downtime, rtol=1e-5
+    )

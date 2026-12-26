@@ -16,6 +16,12 @@
 
 ::: repyability.CampaignStates
 
+::: repyability.ProgrammeSpares
+
+::: repyability.ProgrammeResult
+
+::: repyability.ProgrammeStock
+
 ::: repyability.MissionSummary
 
 ::: repyability.MissionPhaseSummary
@@ -23,6 +29,8 @@
 ::: repyability.MissionDrivers
 
 ::: repyability.CapacityDistribution
+
+::: repyability.Delivery
 
 ::: repyability.StructureSummary
 
@@ -40,6 +48,10 @@
 
 ::: repyability.ExpectedEvents
 
+::: repyability.ExpectedVisits
+
+::: repyability.MarkovCost
+
 ::: repyability.FirstFailureBounds
 
 ::: repyability.EventsByWindow
@@ -56,9 +68,15 @@
 
 ::: repyability.OutcomeFrequencies
 
+::: repyability.ExpectedConsequence
+
+::: repyability.ExceedanceFrequencies
+
 ::: repyability.SafetyFunctionResult
 
 ::: repyability.SILBand
+
+::: repyability.ArchitecturalConstraints
 
 ::: repyability.SimplifiedSafetyFormulas
 
@@ -80,7 +98,21 @@
 
 ::: repyability.MaintenanceEffect
 
+::: repyability.AvailabilityKinds
+
+::: repyability.ItemAvailability
+
+::: repyability.UpAndDownTimes
+
 ::: repyability.PlanVsActual
+
+::: repyability.ValueNow
+
+::: repyability.ValueChange
+
+::: repyability.NextActions
+
+::: repyability.ActionValue
 
 ::: repyability.ConfidenceInterval
 
@@ -103,6 +135,8 @@
 ::: repyability.ImportanceTable
 
 ::: repyability.PrimeImplicant
+
+::: repyability.RankedCutSet
 
 ::: repyability.ModelParameters
 
@@ -130,6 +164,8 @@
 
 ::: repyability.StressStrengthCurve
 
+::: repyability.ReliabilityAllocation
+
 ::: repyability.AvailabilityAllocation
 
 ::: repyability.SparesDemand
@@ -139,6 +175,8 @@
 ::: repyability.SimulatedSparesStock
 
 ::: repyability.SparesAllocation
+
+::: repyability.RepairLevels
 
 ::: repyability.SimulationChunk
 

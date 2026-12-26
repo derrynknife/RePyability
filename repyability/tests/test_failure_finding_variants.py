@@ -437,6 +437,41 @@ def test_against_the_plan_walked_test_by_test(shape, renewed_at_test, dead):
         assert abs(value - estimate) < 4 * error
 
 
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Exponential.from_params([1e-3], f0=0.2),
+        surv.Weibull.from_params([1000.0, 2.0], f0=0.2),
+        surv.Weibull.from_params([1000.0, 0.8], f0=0.4),
+    ],
+)
+def test_units_dead_on_arrival_lie_failed_until_the_next_test(life):
+    """A cycle lasts to the first test, and to one more for each that finds
+    the unit up; a test in no time and one in next to none give the same,
+    as a diagram's component does."""
+    tau, part = 500.0, NonRepairable(life)
+    result = failure_finding(part, tau)
+    up = np.ravel(life.sf(tau * np.arange(1, 400_000)))
+    cycle = tau * (1.0 + up.sum())
+    assert result.mean_unavailability == pytest.approx(
+        1.0 - life.mean() / cycle, rel=1e-9
+    )
+    assert result.failures_found_rate == pytest.approx(1.0 / cycle, rel=1e-9)
+    brief = failure_finding(part, tau, test_duration=1e-9 * tau)
+    assert result.mean_unavailability == pytest.approx(
+        brief.mean_unavailability, rel=1e-7
+    )
+    tested = {
+        "reliability": life,
+        "repairability": "instant",
+        "inspection": {"interval": tau},
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": tested})
+    assert result.mean_unavailability == pytest.approx(
+        rbd.mean_unavailability(), rel=1e-9
+    )
+
+
 @pytest.mark.parametrize("renewed_at_test", [False, True])
 @pytest.mark.parametrize("d", [0.0, 7.0])
 @pytest.mark.parametrize("shape", [0.8, 1.0, 3.0])
@@ -874,9 +909,13 @@ def test_never_testing_a_life_some_units_of_which_never_fail():
 
 @pytest.mark.parametrize("d", [-1.0, math.nan, math.inf, "8", None, True])
 def test_a_test_duration_that_is_no_time_is_refused(d):
-    with pytest.raises(ValueError, match="test_duration must be a number"):
+    with pytest.raises(
+        ValueError, match="test_duration must be a finite number"
+    ):
         failure_finding(trip(), 4380.0, test_duration=d)
-    with pytest.raises(ValueError, match="test_duration must be a number"):
+    with pytest.raises(
+        ValueError, match="test_duration must be a finite number"
+    ):
         optimal_failure_finding_interval(
             trip(), target_unavailability=0.01, test_duration=d
         )
@@ -928,3 +967,55 @@ def test_the_result_says_which_test_it_is_and_goes_through_json():
     assert saved["test_unavailability"] == 8.0 / 17_520.0
     assert saved["mean_unavailability"] == result.mean_unavailability
     assert saved["cost_rate"] == result.cost_rate
+
+
+@pytest.mark.parametrize(
+    "dead, never",
+    [
+        (dead, never)
+        for dead in (0.0, 0.3, 0.6, 0.9)
+        for never in (0.0, 0.3, 0.6, 0.9)
+        if dead + never < 1.0
+    ],
+)
+def test_the_cheapest_interval_with_shares_dead_and_that_never_fail(
+    dead, never
+):
+    # As new after every test, a device of a steady rate once it works: of
+    # each unit put in, a share is dead on arrival and another never fails.
+    # So a cycle of one interval costs a test, a repair where it has failed,
+    # and the demands while it is failed.
+    rate, alive = 0.001, 1.0 - dead - never
+    prices = {
+        "test_cost": 10.0,
+        "repair_cost": 100.0,
+        "demand_rate": 0.001,
+        "consequence_cost": 10_000.0,
+    }
+
+    def cost(tau):
+        ended = -np.expm1(-rate * tau)
+        failed = dead * tau + alive * (tau - ended / rate)
+        found = dead + alive * ended
+        return (10.0 + 100.0 * found + 10.0 * failed) / tau
+
+    shares = {"f0": dead} if dead else {}
+    if never:
+        shares["lfp_p"] = 1.0 - never
+    device = NonRepairable(surv.Exponential.from_params([rate], **shares))
+    found = optimal_failure_finding_interval(
+        device, renewed_at_test=True, **prices
+    )
+    # (Never tested, it is failed for good but where it never fails.)
+    least = min(cost(np.geomspace(0.1, 1e6, 200_001)).min(), 10 * (1 - never))
+    assert found.cost_rate == pytest.approx(least, rel=1e-6)
+    if math.isfinite(found.interval):
+        assert cost(found.interval) == pytest.approx(least, rel=1e-6)
+    # Keeping its age, a share that never fails leaves nothing to test for
+    # in the long run, and it says what to ask instead.
+    if never:
+        with pytest.raises(NotImplementedError, match="failure_finding_win"):
+            optimal_failure_finding_interval(device, **prices)
+    else:
+        kept = optimal_failure_finding_interval(device, **prices)
+        assert kept.cost_rate <= found.cost_rate * (1.0 + 1e-9)

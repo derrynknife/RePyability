@@ -6,6 +6,7 @@ and ``total_cost_by_window``.
 
 import json
 import math
+import warnings
 from datetime import date
 from fractions import Fraction
 from itertools import product
@@ -28,6 +29,7 @@ from repyability import (
     WindowCounts,
     total_cost_by_window,
 )
+from repyability.maintenance import InspectionRounds
 from repyability.schedule import Recurrence
 
 EDGES = [263.0, 629.0, 994.0, 1359.0]  # UC-9's four years from now
@@ -193,7 +195,7 @@ def test_a_fleet_of_exponential_units_is_poisson_too():
         error = np.abs(window.failure_probabilities - expected).max()
         assert error <= window.precision < 1e-6
         outside = 1.0 - expected.sum()
-        assert 0.0 <= outside < window.precision + 1e-12
+        assert -1e-12 <= outside < window.precision + 1e-12
         assert window.expected_failures == pytest.approx(mean, rel=1e-6)
 
 
@@ -614,13 +616,13 @@ def test_a_large_fleet_keeps_a_small_table(pump):
         ("failure", total.failures),
         ("planned", total.planned),
     ):
-        # (A chance of 1e-13 is 7.3 standard deviations of a normal's out.)
+        # (A chance of 1e-16 is 8.2 standard deviations of a normal's out.)
         chances = getattr(total, f"{name}_probabilities")
         mean = chances @ counts
         spread = math.sqrt(chances @ (counts - mean) ** 2)
         assert mean > 500.0 and spread < math.sqrt(mean)
-        assert counts[0] > mean - 8.0 * spread
-        assert counts[-1] < mean + 8.0 * spread
+        assert counts[0] > mean - 9.0 * spread
+        assert counts[-1] < mean + 9.0 * spread
     for w in windows + [total]:
         assert w.probabilities.shape == (len(w.failures), len(w.planned))
         assert w.failure_probabilities == pytest.approx(
@@ -870,9 +872,20 @@ def test_the_unit_of_time_changes_nothing(unit, resets):
     for a, b in zip(
         hours.windows + [hours.total], other.windows + [other.total]
     ):
-        assert a.failures.tolist() == b.failures.tolist()
-        assert a.planned.tolist() == b.planned.tolist()
-        assert b.probabilities == pytest.approx(a.probabilities, abs=1e-10)
+        # (Whether a count of a chance of 1e-16 is listed is rounding's.)
+        for name in ("failure", "planned"):
+            counts_of = "failures" if name == "failure" else "planned"
+            listed = [
+                getattr(w, counts_of)[
+                    getattr(w, f"{name}_probabilities") > 1e-14
+                ].tolist()
+                for w in (a, b)
+            ]
+            assert listed[0] == listed[1]
+        kept = tuple(map(min, zip(a.probabilities.shape, whole(b).shape)))
+        assert whole(b)[: kept[0], : kept[1]] == pytest.approx(
+            whole(a)[: kept[0], : kept[1]], abs=1e-10
+        )
         assert b.precision == pytest.approx(a.precision, abs=1e-10)
     if not resets:  # known: at 4,380 and 8,760 (and 13,140) for each unit
         assert other.expected_planned == pytest.approx([0, 0, 5, 0, 5, 5])
@@ -1045,8 +1058,9 @@ def test_a_total_against_a_plain_simulation():
 
 
 def test_a_total_cut_to_size_is_within_what_it_says(monkeypatch):
-    # Prices with no common step: some 30,000 totals in the span, of which
-    # 5,000 are kept. Against every combination, uncut.
+    # Prices with no common step: some 30,000 totals in the span, with room
+    # for 5,000. Against every combination, uncut.
+    monkeypatch.setattr(window_total, "_MOST_TOTALS", 5000)
     rng = np.random.default_rng(986)
     parts = []
     for k in range(4):
@@ -1078,11 +1092,17 @@ def test_a_total_cut_to_size_is_within_what_it_says(monkeypatch):
     assert len(np.unique(totals)) > 30_000
     uncut = totals[np.searchsorted(reached, np.array(levels) / 100.0)]
     assert np.abs(window.percentiles - uncut).max() <= window.moved
+    # Nor by more than a share of itself (or of a thousandth of them all).
+    near = 0.5e-2 * (uncut + 1e-3 * totals[-1])
+    assert np.all(np.abs(window.percentiles - uncut) <= near)
     # The mean and the standard deviation are not the cut totals'.
     mean = chances[order] @ totals
     assert window.mean == pytest.approx(mean, rel=1e-9)
     deviation = math.sqrt(chances[order] @ (totals - mean) ** 2)
     assert window.standard_deviation == pytest.approx(deviation, rel=1e-9)
+    # Those put together are at their own mean, which theirs is then too.
+    cut = window.costs @ window.cost_probabilities
+    assert cut == pytest.approx(mean, rel=1e-9)
     # A budget's chance is that of one within ``moved`` of it.
     near = [12_345.0 + window.moved, 12_345.0 - window.moved]
     low, high = (chances[order][totals > b].sum() for b in near)
@@ -1094,15 +1114,35 @@ def test_a_total_cut_to_size_is_within_what_it_says(monkeypatch):
     assert whole.percentiles == pytest.approx(uncut, rel=1e-12)
 
 
-def test_a_part_of_many_amounts_is_cut_before_it_is_added():
+def test_totals_put_further_than_the_standard_are_warned_of(monkeypatch):
+    ends = [4000.0, 9000.0]
+    parts = [
+        weibull(
+            8000.0, 2.0, planned_cost=100.0 * k, unplanned_cost=1000.0 * k
+        ).cost_by_window(ends, 3000.0, resets=True)
+        for k in (1.0, math.sqrt(2.0), math.pi)
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        whole = total_cost_by_window(parts)
+    assert whole.moved == 0.0
+    monkeypatch.setattr(window_total, "_MOST_TOTALS", 200)
+    with pytest.warns(UserWarning, match="percentile may be up to .*% off"):
+        total_cost_by_window(parts)
+
+
+def test_a_part_of_many_amounts_is_cut_before_it_is_added(monkeypatch):
     # A part that fails and is replaced hundreds of times has thousands of
     # amounts of its own: every pair with another's would be billions.
     rng = np.random.default_rng(989)
     amounts = np.sort(rng.uniform(0.0, 1e6, 40_000))
     chances = rng.dirichlet(np.ones(40_000))
+    monkeypatch.setattr(window_total, "_MOST_TOTALS", 5000)
     own = window_total._kept(amounts, chances)
     assert len(own.amounts) <= 5000
-    assert 0.0 < own.moved <= 1e6 / 4999
+    # A cell is a share of an amount wide, as wide for them all.
+    assert 0.0 < own.share <= math.expm1(math.log(1001.0) / 4999)
+    assert 0.0 < own.moved <= 1.001e6 * own.share
     assert own.chances.sum() == pytest.approx(1.0, abs=1e-12)
     levels = np.linspace(0.001, 0.999, 999)
     cut, uncut = (
@@ -1118,7 +1158,9 @@ def test_the_pairs_in_a_sum_are_bounded(monkeypatch):
     rng = np.random.default_rng(990)
     a, b = (
         window_total._Spend(
-            np.sort(rng.uniform(0.0, 1e5, n)), rng.dirichlet(np.ones(n)), 0.0
+            np.sort(rng.uniform(0.0, 1e5, n)),
+            rng.dirichlet(np.ones(n)),
+            *(0.0, 0.0, 0.0),
         )
         for n in (300, 800)
     )
@@ -1132,8 +1174,8 @@ def test_the_pairs_in_a_sum_are_bounded(monkeypatch):
     monkeypatch.setattr(window_total, "_MOST_PAIRS", 30_000)
     both = window_total._plus(a, b)
     assert 15_000 < pairs[0] <= 30_000
-    # A cell of the part's 100 amounts, and one of the 5,000 totals'.
-    assert 0.0 < both.moved <= 1e5 / 99 + 2e5 / 4999
+    # A cell of the part's 100 amounts.
+    assert 0.0 < both.moved <= 1.001e5 * math.expm1(math.log(1001.0) / 99)
     totals = np.add.outer(a.amounts, b.amounts).ravel()
     chances = np.multiply.outer(a.chances, b.chances).ravel()
     order = np.argsort(totals)
@@ -1150,9 +1192,11 @@ def test_the_pairs_in_a_sum_are_bounded(monkeypatch):
 
 def test_how_far_totals_are_moved_adds_up():
     # A total moved in one sum can be moved again in the next.
-    once = window_total._Spend(np.array([0.0, 1.0]), np.array([0.4, 0.6]), 2.0)
-    both = window_total._plus(once, once._replace(moved=3.0))
-    assert both.moved == 5.0
+    once = window_total._Spend(
+        np.array([0.0, 1.0]), np.array([0.4, 0.6]), 2.0, 0.1, 0.0
+    )
+    both = window_total._plus(once, once._replace(moved=3.0, share=0.2))
+    assert both.moved == 5.0 and both.share == pytest.approx(0.3)
     assert both.amounts.tolist() == [0.0, 1.0, 2.0]
     assert both.chances == pytest.approx([0.16, 0.48, 0.36])
 
@@ -1340,6 +1384,20 @@ def test_what_does_not_make_a_fleet_is_refused(pump, given, error, message):
         pump.counts_by_window([100.0, 200.0], **given)
 
 
+def test_a_mixture_is_not_taken_as_dead_on_arrival():
+    # 0.7 + 0.2 + 0.1 is just under 1 as floats, and so is the mixture's
+    # survival at 0: it was refused as a part that can be dead on arrival.
+    scales = [[1500.0, 2.5], [3000.0, 3.0], [900.0, 1.5]]
+    life = surv.MixtureModel.from_params(surv.Weibull, scales, [0.7, 0.2, 0.1])
+    # And a Normal life's chance of 4e-51 of failing before 0 is none.
+    for life in (life, surv.Normal.from_params([1500.0, 100.0])):
+        year = NonRepairable(life).counts_by_window([4380.0]).total
+        renewed = NonRepairable(life).failures(4380.0).expected_failures
+        assert year.expected_failures == pytest.approx(renewed, rel=1e-6)
+        none = table(year, [0], [0])[0, 0]
+        assert none == pytest.approx(float(life.sf(4380.0)), abs=1e-14)
+
+
 def test_the_windows_are_checked(pump):
     with pytest.raises(ValueError, match="Give the windows' ends"):
         pump.counts_by_window()
@@ -1384,3 +1442,20 @@ def test_parts_that_do_not_add_up_are_refused():
         [4380.0 * (1 + 1e-15), 8760.0]
     )
     assert total_cost_by_window([seal, near]).parts == 2
+
+
+def test_a_part_that_hardly_ever_fails_keeps_its_digits():
+    # Before anything is done to it a new part's failures are its life's own
+    # chance of having failed, however small.
+    life = surv.Weibull.from_params([1000.0, 5.0])
+    part = NonRepairable(life, planned_cost=1.0, unplanned_cost=1000.0)
+    ends = np.array([1.0, 2.0, 4.0])
+    right = np.diff(-np.expm1(-((ends / 1000.0) ** 5)), prepend=0.0)
+    for policy in (
+        {"every": 500.0, "resets": True},
+        {"rounds": InspectionRounds([400.0], pf_interval=50.0)},
+    ):
+        found = part.counts_by_window(ends, **policy)
+        np.testing.assert_allclose(
+            found.expected_failures, right, rtol=1e-3, atol=1e-18
+        )

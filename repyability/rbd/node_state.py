@@ -13,13 +13,18 @@ argument). Two optional fields say more about the unit in service now:
 the degradation level a sensor measured (``level``), and a life model of
 its own (``model``), such as one refitted to it. One more is for a
 component that is called on now: the chance that it starts
-(``start_probability``).
+(``start_probability``); one for a planned replacement that has been
+moved (``due_in``); and one for a component given as a Markov chain, whose
+condition is the one of its own states it is in (``state``).
 """
 
 import math
-from dataclasses import dataclass
-from typing import Any, Optional
+from dataclasses import dataclass, replace
+from typing import Any, Hashable, Optional, Tuple, Union
 
+import numpy as np
+
+from repyability.utils import checks
 from repyability.utils.checks import is_number
 
 
@@ -97,11 +102,16 @@ class NodeState:
     since_scheduled : float, optional
         For a repairable component on a calendar: the time since its last
         block replacement, or its last test (of hidden failures, at which
-        it was found working; with an ``age`` below it, it was put into
-        service since, and has not been tested), by default None: on
+        it was found working; with an ``age`` below it, or of 0, it was
+        put into service since, and has not been tested, so may have been
+        dead on arrival), by default None: on
         its calendar as from new (a test's first at its ``"offset"``,
-        known up at 0; with no offset, as 0). 0 is tested at 0: next
-        tested after an interval, whatever its offset.
+        known up at 0; with no offset, as 0). 0 is done at 0: the next
+        falls after an interval, whatever a test's offset. The whole
+        interval is due now and not done yet: the next falls at 0 (which a
+        component down at 0 misses). A block replacement brought forward,
+        put off or left out moves neither the calendar nor this: see
+        ``due_in``.
     stationary : bool, optional
         For a repairable component: start it in its long-run state, by
         default ``False``. Its ``since_scheduled`` still places it on its
@@ -146,6 +156,26 @@ class NodeState:
         repaired in no time, for one. A unit with hidden failures that
         starts is as the rest of its state says, up at its last test but
         perhaps failed since, unseen: that chance is on top of this one.
+    due_in : float or sequence of float, optional
+        For a repairable component replaced at an age or on block dates:
+        the time from now to its next planned replacement, where that is
+        not when its policy has it, by default None (when its policy has
+        it). It says that the replacement has been moved: brought forward
+        (0: it is due now, and not done yet), put off, or left out, the
+        next one being the one after it (``inf``: no planned replacement
+        of this unit, or on block dates none at all). After it the policy
+        goes on: an age replacement's
+        next unit is due at its age, and a calendar's dates stay where they
+        are, those before ``due_in`` left out. On block dates it may be the
+        times of the next few, in order: a date brought forward from 100 to
+        50, on a calendar of 800, is ``(50.0, 900.0)``.
+    state : hashable, optional
+        For a [`MarkovComponent`][repyability.MarkovComponent] of a
+        ``RepairableRBD``: which of its own states it is in now, by name, by
+        default None (its own ``start``). How long it has been in it says
+        nothing more, as its moves are at constant rates, and the state says
+        whether it works: every other field is left at its default (but
+        ``alive=False`` may be given with a state it is failed in).
 
     Raises
     ------
@@ -154,9 +184,12 @@ class NodeState:
         is negative or not finite, ``down_for`` or ``maintenance`` is given
         for a component that is alive, ``level`` or ``model`` for one that
         is down or with a ``virtual_age``, ``level`` is not a finite
-        number, another field is given with ``stationary``, or
+        number, another field is given with ``stationary``,
         ``start_probability`` is not a number from 0 to 1 or is given for
-        a component that is down or in its long-run state.
+        a component that is down or in its long-run state, ``due_in`` is
+        not a number of at least 0 (or several, each more than the one
+        before) or is given with either of those two, or ``state`` is given
+        with another field.
 
     Notes
     -----
@@ -262,6 +295,32 @@ class NodeState:
     0.9567
     >>> round(bearing.sf_given_state(5.0, {}), 4)
     1.0
+
+    A pump that degrades before it fails, a
+    [`MarkovComponent`][repyability.MarkovComponent], found degraded:
+
+    >>> NodeState(state="degraded")
+    NodeState(age=0.0, alive=True, state='degraded')
+
+    A pump replaced at 800 hours, 700 hours old, whose replacement has been
+    put off to 300 hours from now: its chance of being replaced in the next
+    200, when it would have been due in 100:
+
+    >>> pump = RepairableRBD(
+    ...     [("s", "p"), ("p", "t")],
+    ...     {
+    ...         "p": {
+    ...             "reliability": surv.Weibull.from_params([1000, 3]),
+    ...             "repairability": "instant",
+    ...             "preventive": {"interval": 800.0},
+    ...         }
+    ...     },
+    ... )
+    >>> for now in (NodeState(age=700), NodeState(age=700, due_in=300)):
+    ...     events = pump.expected_events(200.0, state={"p": now})
+    ...     print(round(events.node_preventive["p"], 4))
+    0.8445
+    0.0
     """
 
     age: float = 0.0
@@ -274,6 +333,8 @@ class NodeState:
     level: Optional[float] = None
     model: Any = None
     start_probability: float = 1.0
+    due_in: Union[float, Tuple[float, ...], None] = None
+    state: Optional[Hashable] = None
 
     def __post_init__(self) -> None:
         if self.age < 0:
@@ -342,6 +403,47 @@ class NodeState:
                 )
                 + ": give one or the other."
             )
+        if self.due_in is not None:
+            dues = np.atleast_1d(checks.real_array(self.due_in, "due_in"))
+            if dues.ndim != 1 or not (
+                dues.size and dues[0] >= 0.0 and np.all(np.diff(dues) > 0.0)
+            ):
+                raise ValueError(
+                    "NodeState.due_in is the time from now to a planned "
+                    "replacement that has been moved (0 where it is due now "
+                    "and not done yet, inf for never), or the times of the "
+                    f"next few in order, got {self.due_in!r}."
+                )
+            moved: Any = tuple(float(due) for due in dues)
+            if np.ndim(self.due_in) == 0:
+                moved = moved[0]
+            object.__setattr__(self, "due_in", moved)
+            if self.stationary or starts != 1.0:
+                raise ValueError(
+                    "NodeState.due_in moves the next planned replacement of "
+                    "a component whose state is known: give it without "
+                    "stationary, and without a start_probability."
+                )
+        if self.state is not None:
+            self._check_named()
+
+    def _check_named(self) -> None:
+        """Raise unless ``state`` can name a state, and is given alone."""
+        try:
+            hash(self.state)
+        except TypeError:
+            raise TypeError(
+                "NodeState.state is the name of the state that a "
+                f"MarkovComponent is in now, got {self.state!r}."
+            ) from None
+        rest = replace(self, state=None)
+        if rest not in (NodeState(), NodeState(alive=False)):
+            raise ValueError(
+                "NodeState.state says all there is to say of a "
+                "MarkovComponent now (its moves are at constant rates, "
+                "however long it has been in the state): give it without "
+                f"the other fields, got {self!r}."
+            )
 
     def __repr__(self) -> str:
         fields = [f"age={self.age!r}", f"alive={self.alive!r}"]
@@ -361,12 +463,17 @@ class NodeState:
             fields.append(f"model={self.model!r}")
         if self.start_probability != 1.0:
             fields.append(f"start_probability={self.start_probability!r}")
+        if self.due_in is not None:
+            fields.append(f"due_in={self.due_in!r}")
+        if self.state is not None:
+            fields.append(f"state={self.state!r}")
         return f"NodeState({', '.join(fields)})"
 
     @property
     def new(self) -> bool:
         """Whether the state is that of a component new now: up (and sure
-        to start), at age 0, at the start of its calendar."""
+        to start), at age 0, at the start of its calendar, with its planned
+        replacements where its policy has them."""
         return (
             self.alive
             and self.start_probability == 1.0
@@ -375,6 +482,8 @@ class NodeState:
             and not self.since_scheduled
             and not self.virtual_age
             and not self.own_life
+            and self.due_in is None
+            and self.state is None
         )
 
     @property

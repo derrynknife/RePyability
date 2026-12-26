@@ -264,12 +264,16 @@ def _shannon_value_and_gradient(
 
 
 def _minimal_cut_sets(
-    plan: tuple[list, int], cap: Optional[int] = None
+    plan: tuple[list, int],
+    cap: Optional[int] = None,
+    max_order: Optional[int] = None,
 ) -> set[frozenset]:
     """The minimal cut sets of the structure a :func:`_shannon_plan` was
     built from: the minimal transversals of its sets (see
     ``minimal_cut_sets_from_path_sets`` in ``rbd.py``). With a ``cap``,
-    an ``OverflowError`` is raised once a step's sets pass it."""
+    an ``OverflowError`` is raised once a step's sets pass it. With
+    ``max_order``, those of at most that many components, a larger one
+    dropped at the step it grows past it."""
     steps, root = plan
     # Cut sets as bitmasks (one bit per component), so each union and subset
     # test is a single integer operation.
@@ -292,6 +296,7 @@ def _minimal_cut_sets(
                 bit[pivot] | rest
                 for rest in cuts[inactive]
                 if rest not in known
+                and (max_order is None or rest.bit_count() < max_order)
             ]
         )
         if cap is not None and len(cuts[-1]) > cap:

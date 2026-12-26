@@ -168,10 +168,10 @@ policy.replacement_rates     # a day; a year:  annual 0.962, failure 0.078,
 policy.cost_rates            # a day; a year:  annual 0.962, failure 1.566
 # Each (time, kind, threshold, chance):
 policy.schedule(kinds=("quarterly", "annual"))
-# -> [(0.0,   'annual',    88.375, 0.962),
-#     (91.0,  'quarterly', 221.375, 0.0),
-#     (182.0, 'quarterly', 323.75, 0.0),
-#     (273.0, 'quarterly', 574.0, 0.0)]
+# -> [(0.0,   'annual',    87.964, 0.962),
+#     (91.0,  'quarterly', 221.214, 0.0),
+#     (182.0, 'quarterly', 323.573, 0.0),
+#     (273.0, 'quarterly', 573.726, 0.0)]
 policy.next_replacement(age=60.0, now=364.0)
 # -> PlannedReplacement(time=728.0, kind='annual', price=1.0)
 ```
@@ -185,6 +185,10 @@ used: one shorter than the part's `job_duration` ("the 6 h job doesn't fit
 in the 4 h stop"), or, with `where=`, one that does not take that label
 down. (`Calendar`, `Shutdown` and `Shutdowns`, with the prices on the
 opportunities, went in 0.21: give the prices to the part.)
+
+A part may be dead on arrival (a life with `f0`): it fails as it is put in,
+at the `unplanned_cost`, and the next is put in, until one works. The policies
+count those failures, and their cost, at every replacement.
 
 - **What the policy does, and costs.** `replacement_rates` and `cost_rates`
   give, by kind, the replacements and the cost a unit of time in the long
@@ -225,9 +229,9 @@ prices a rule given as the age from which each kind of replacement replaces):
 - **`"dp"`**: dynamic programming on a grid (its step about the mean life
   over 1,000, put on the opportunities' own times). Over a periodic
   calendar whose cycle (the least common multiple of its periods) has at
-  most 20,000 steps, relative value iteration gives the cost rate exactly for
-  the grid; a failure renews half a step later on average, so the grid's
-  error is second order in the step. With no opportunities and a planned
+  most 20,000 steps, each rule's own values improve it until none is better.
+  The grid finds the ages; what they cost is worked out in continuous time,
+  each shut at its own time. With no opportunities and a planned
   price on any day, it is age replacement: threshold 493 days, 0.0034620 a
   day, against the textbook 493.05 and 0.0034620.
 - **`"integration"`**: between opportunities in continuous time, on
@@ -253,17 +257,15 @@ prices a rule given as the age from which each kind of replacement replaces):
 **How exact it is.** The grid's step is not an argument: it is a numerical
 setting, sized from the life and put on the shuts' periods (here 0.875 days),
 not a choice of when decisions are made, which the calendar says by its
-opportunities. A periodic calendar keeps its period on the grid whatever
-its offsets: an offset or date off the grid (a shut 0.1234 days, three
-hours, into the day, as dates turned into model time give) is laid at the
-grid time nearest it, within half a step, with a warning, and the policy
-is the aligned calendar's. On the grid the cost rate is exact for decisions at its
-times, and within about the square of the step of deciding at any moment:
-for this plant 2.5272582 a year, against 2.5272583 on a grid four times as
-fine. With no replacement on any day, `method="integration"` works between
-the shuts in continuous time, exact but for its quadrature (2.5272576 a
-year here). A plan of given dates is extended past its
-last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
+opportunities. A periodic calendar keeps its period on the grid whatever its
+offsets: an offset or date off the grid (a shut 0.1234 days, three hours, into
+the day, as dates turned into model time give) is laid at the grid time nearest
+it, within half a step, with a warning, to find the ages. What the ages cost is
+then worked out with every shut at its own time, so the cost is the policy's
+own: for this plant
+2.5272583 a year. With no replacement on any day, `method="integration"`
+finds the ages between the shuts in continuous time, and gives the same here.
+A plan of given dates is extended past its last date by `tail`: `"repeat"` (repeat it) or `"anytime"` (only the
 replacement on any day). Both are solved, and `policy.determined_until` is the
 first time at which the two differ: the policy before it does not depend on
 what comes after the plan. If at some time the ages that replace are not all
@@ -331,10 +333,11 @@ And
 route, which solver (`"closed form"`, `"grid"`, `"quadrature"` or
 `"sampling"`) and about how long. Routes 1-3 give a cost a year, the horizon
 a net present cost (`measure`), so the two are never compared by accident.
-`failure_timing="half_step"` (the default) works on a grid, a failure's
-replacement counted half a step old; `"exact"` integrates between the shuts
-in continuous time (a `SlowSolverWarning` where that takes over about 5 s;
-it does not price a replacement on any other day). The averaged route's
+`failure_timing="half_step"` (the default) finds the best ages on a grid,
+`"exact"` by integrating between the shuts in continuous time (a
+`SlowSolverWarning` where that takes over about 5 s; it does not take a
+replacement on any other day). Either way what they cost, and what a given
+rule costs, is worked out at the shuts' own times. The averaged route's
 formula is opportunity-based age replacement in the sense of Dekker &
 Dijkstra (1992, *Naval Research Logistics* 39(2):175-190) and Dekker &
 Smeitink (1991, *European Journal of Operational Research* 53(1):46-63).
@@ -365,7 +368,7 @@ from repyability import Opportunities, Opportunity
 site = Opportunities([Opportunity("monthly stop", every="30 days")], any_day=False)
 best = bearing.optimal_opportunity_policy(site, unit="days")   # the life's unit
 best.route                     # 'exact'
-best.rule.text                 # 'Replace at a monthly stop if older than 479.1 days; never on any other day (the site allows none).'
+best.rule.text                 # 'Replace at a monthly stop if older than 478.3 days; never on any other day (the site allows none).'
 round(best.cost, 3)            # -> 1.265   a year
 best.measure                   # 'cost per year'
 ```
@@ -414,15 +417,15 @@ best.solver, best.long_run_route   # ('grid', 'averaged')
 round(best.cost, 2)                # -> 1.9   a year, after the window
 round(best.dated_cost, 2)          # -> 3.31  expected to 9 Sep 2028
 best.route_text.split(" Expected")[0]   # "Dated window to 9 Sep 2028, then the long-run average: $1.90 a year. Using the turnarounds on 3 Mar 2027 and 9 Sep 2028 as dated, then the recurring shuts' long-run average after 9 Sep 2028."
-best.rule.dated                    # [('2027-03-03', 'turnaround', 1543.8...), ('2028-09-09', 'turnaround', 798.5...)]
+best.rule.dated                    # [('2027-03-03', 'turnaround', 1533.8...), ('2028-09-09', 'turnaround', 796.6...)]
 str(best.next_replacement)         # 'At the turnaround, 3 Mar 2027, part 4,332 old'
 [k for d, k, a in best.schedule("2031-12-31")]
 # ['annual shut', 'turnaround', 'annual shut', 'annual shut', 'annual shut']   a bearing fitted today
 ```
 
 `best.rule.text` gives both phases: "To 9 Sep 2028: replace at the
-turnaround on 3 Mar 2027 if older than 1,544 hours; at the turnaround on
-9 Sep 2028 if older than 798.5 hours; ... After 9 Sep 2028: Replace at an
+turnaround on 3 Mar 2027 if older than 1,534 hours; at the turnaround on
+9 Sep 2028 if older than 796.6 hours; ... After 9 Sep 2028: Replace at an
 annual shut if older than 1,949 hours; ...". The long-run figure is the
 recurring shuts' own: the same site without the turnarounds gives $1.90 a
 year too. Were the turnarounds to go on every four years,
@@ -461,7 +464,7 @@ depot = Opportunities(
 road = dict(plan=truck, now="2026-11-16", readings={"km": 212_000}, unit="km")
 depot.route(gearbox, **road).route      # 'exact'
 service = gearbox.optimal_opportunity_policy(depot, age=28_000, **road)
-service.rule.text                       # 'Replace at a service if older than 89,000 km; on any other day once older than 243,143 km.'
+service.rule.text                       # 'Replace at a service if older than 88,878 km; on any other day once older than 243,134 km.'
 str(service.next_replacement)           # 'At the service, 17 May 2027, part 101,000 old'
 service.schedule("2027-12-31")[0]       # ('2027-07-31', 'service', 103000.0)   a gearbox fitted today
 ```
@@ -826,16 +829,14 @@ What it cannot do, and says so:
   unit of a given frailty, so `RepairOrReplace` refuses it.
 - A model built with `from_params` (or restored from a file) has no
   covariance, so its results have no bands (`bands` is None and
-  `bounds` says why). surpyval has no bootstrap for this model.
+  `bounds` says why).
 - Undiscounted, a new unit's expected life can be infinite (a gamma
   frailty whose variance is large against the write-off's shape): keeping
   on repairing then has no long-run rate (`nan`, with a note); give a
   discount rate.
 - A unit's frailty is a plug-in: decide again as its history grows.
 
-surpyval's joint frailty model is new in 0.27 and experimental: its design
-is proposed, not yet settled, so names and defaults may change. Its
-baselines are Weibull only. `Repairable` refuses this model, because its
+surpyval's joint frailty model has Weibull baselines only. `Repairable` refuses this model, because its
 count of failures leaves out the write-offs.
 
 ## From the part's state: options, delays and renewals (`NonRepairable`)
@@ -865,7 +866,10 @@ choice = bearing.compare_replacement_options(
 choice.best.name   # -> 'shut'
 ```
 
-For a new part this agrees with `skip_next_replacement`.
+For a new part this agrees with `skip_next_replacement`. For a unit whose
+repairs take time, one that is part of a system, or a plan valued to its end,
+`next_actions` asks the same of the plan's value
+([A plan's value kept current](costs.md#a-plans-value-kept-current)).
 
 **What does a delay cost?** `delay_effect(age, planned_in, done_in)` is the
 extra chance the part fails first, and the extra expected cost, if the
@@ -934,19 +938,26 @@ its cost and chance, most likely first). How it is worked out:
   cycles, each ending in a failure before age `T` or a planned
   replacement at exactly `T` (the part in now's first cycle from its age).
   Planned cycles all last `T`, so `i` failures and `j` planned
-  replacements take the failure cycles' total plus `j T` in any order; the
-  totals' distributions are convolutions of the failure cycle's, on a grid
-  sized from the life's spread.
+  replacements take the failure cycles' total plus `j T` in any order. The
+  chance of the two counts is that of such a total, times that of the part
+  then in lasting to the window's end, added up on a grid sized from the
+  life's spread.
 - **Block replacement:** the planned replacements are at fixed times, so
   their number is known, and the failures are a sum of independent counts,
-  one per stretch between them.
-- **Precision:** the grid's error falls as its step squared. The answer is
-  worked out again on a grid twice as coarse, and `precision` is the
-  largest change of any probability (about three times the error), plus
-  any mass left out; typically 1e-9 to 1e-6.
+  one per stretch between them. The times need not be evenly apart:
+  `replace_at=` takes them, from now, in place of `every`.
+- **Precision:** the grid's step is halved until every chance has settled, the
+  small ones too, whatever the life: one of which many fail in their first
+  moments (a Weibull shape well below 1) too. [Accuracy](../accuracy.md) says
+  how close that is. What cannot happen has the chance 0. `precision` is the
+  largest change of any probability at the last halving, plus any mass left
+  out. Some chances turn on a very short time: with a planned replacement
+  every 100 hours, 1,200.01 hours leave half a minute for the failures that
+  come beside twelve of those. Where the finest grid cannot follow one, a
+  warning names the likeliest such, and how far off it may be.
 - **Many intervals:** the work goes with the failures there can be, not
-  with the planned replacements, so a part replaced every hour for 20,000
-  hours takes a fraction of a second.
+  with the planned replacements, so even a part replaced every hour for
+  20,000 hours takes a few seconds at most.
 - **`method="simulate"`** (with `mc_samples` and `seed`) draws the part's
   cycles instead, as a check; it reports `standard_error` for the mean.
 
@@ -981,12 +992,29 @@ or a renewal after a failure, by the renewal measure), and from there the
 counts are worked out as for one window from now. Under block replacement
 each window's planned replacements are known.
 
+**At given times.** Real shuts move, and some are skipped. `replace_at=`
+takes the times the part is replaced at, from now, in place of `every`:
+here the bearing's shuts again, but for the one in 561 days, which is
+skipped. That saves a $100 replacement, and lets more failures through than
+it saves:
+
+```python
+skipped = bearing.cost_distribution(
+    1086.0, replace_at=[21.0, 201.0, 381.0, 741.0, 921.0], age=224.0, budget=1500.0
+)
+round(skipped.mean, 1), round(skipped.probability_above_budget, 3)   # -> (1170.2, 0.215)
+```
+
+On dates,
+[`failures_by_period`](schedule.md#what-still-fails-between-the-services-by-month)
+takes them from a service's calendar.
+
 **Under a calendar policy.** Both take `calendar=`, the `CalendarPolicy`
 of [`optimal_opportunity_policy`](#replacement-over-a-calendar-of-shuts-nonrepairable)
 worked out for the part, in place of `every` and `resets`: at each
 opportunity the part is replaced if it is at least that time's threshold
 age, at that opportunity's price, and a failure costs the part's
-`unplanned_cost`. The calendar's times are counted from now. Here, UC-7's
+`unplanned_cost`. The calendar's times are counted from now. Here, the
 best policy for the bearing, with a shut every 180 days, the next in 21
 (the bearing has no `opportunity_cost`, so a shut costs its
 `planned_cost`, 100):
@@ -996,7 +1024,7 @@ from repyability import Opportunities, Opportunity
 
 plant = Opportunities([Opportunity("shut", period=180.0, offset=21.0)], any_day=False)
 best = bearing.optimal_opportunity_policy(plant)
-best.schedule()[0][1:3]                        # -> ('shut', 138.0)
+best.schedule()[0][1:3]                        # -> ('shut', 137.9)
 spend = bearing.cost_distribution(1086.0, calendar=best, age=224.0, budget=1500.0)
 round(spend.mean, 1), [float(c) for c in spend.percentiles]   # -> (1090.0, [600.0, 1000.0, 1600.0])
 round(spend.probability_above_budget, 3)      # -> 0.15
@@ -1014,14 +1042,61 @@ planned replacements by kind (`outcomes()` gives `"planned": {kind:
 count}`; `kinds` and `kind_prices` name them). A part put in at time `s`
 is next replaced at a time the policy fixes, so the cycles differ by when
 they start and are not convolutions of one cycle's. Instead, on a grid of
-half the policy's step, the expected renewals at each time are kept by the
+the policy's own step, the parts put in about each time are kept by the
 counts so far (failures, and planned replacements by kind); each count's
-failures are a convolution of its renewals, cut at their planned times, so
-the counts are taken in order without a sweep in time, and before the
-window the renewals are followed forward uncounted. `precision` compares
-it with the policy's own step, as above (about 3e-7 for the bearing,
-half a second a window). A policy worked out by `method="integration"` has
-no grid, so it is simulated (`method="simulate"`).
+failures are a convolution of them, cut at their planned times, so the
+counts are taken in order without a sweep in time, and before the window the
+parts are followed uncounted. The step is halved until each chance settles,
+and `precision` says how close it is, as above (under half a second a window
+for the bearing). A policy that replaces nothing by the last window's end
+runs the part to failure, and is worked out as that. A policy worked out by
+`method="integration"` has no grid, so it is simulated
+(`method="simulate"`).
+
+**Inspected for a warning.** Some failures show first, a P-F interval
+before: a part found then is replaced at the planned price, and one missed
+fails. All three methods (`cost_distribution`, `cost_by_window` and
+`counts_by_window`) take the inspections as `rounds=`, in place of `every`
+and `calendar`: an `InspectionRounds` of their times on the part's clock,
+the P-F interval, and the chance that an inspection finds a warning that
+shows. Here a fan bearing, failing at random once in 10,000 hours, warns 240
+hours before, and a monthly round finds that 8 times in 10:
+
+```python
+from repyability import InspectionRounds
+
+fan_bearing = NonRepairable(
+    surv.Exponential.from_params([1e-4]), planned_cost=2000.0, unplanned_cost=12_000.0
+)
+rounds = InspectionRounds(
+    [168.0 + 730.0 * k for k in range(12)], pf_interval=240.0, detection_probability=0.8
+)
+year = fan_bearing.cost_distribution(8760.0, rounds=rounds)
+round(year.expected_planned, 3), round(year.expected_failures, 3)   # -> (0.228, 0.651)
+[round(float(p), 3) for p in year.planned_probabilities[:3]]        # -> [0.795, 0.184, 0.02]
+round(year.mean), [float(c) for c in year.percentiles]              # -> (8268, [0.0, 2000.0, 24000.0])
+```
+
+A round a month apart is far longer than the warning, so it finds about a
+quarter of the failures coming. The times need not be even: on dates,
+[`failures_by_period`](schedule.md#what-an-inspection-leaves-to-do-by-month)
+takes them from a task's calendar and the pump's duty plan. The planned
+replacements it counts are the changes on a warning; the inspections' own
+cost is not in these costs. In the long run, for one even interval,
+[`on_condition`](#the-four-ways-of-managing-a-failure-mode-nonrepairable)
+gives the rates.
+
+Every new part starts a new life and a new chance of a warning, so the
+counts are followed from one renewal to the next: a grid cut at the
+inspections, at a P-F interval before and after each, and at the windows'
+ends; for a part put in at each of its times, the chance that it fails in
+each later cell and that each later inspection finds it; and the counts in a
+window along that chain. `precision` compares the grid with one twice as
+coarse. A new part that can be dead on arrival (a life with `f0`) fails as
+it is put in, at the start, at a failure or at a planned replacement, and
+the next is put in at once. The work goes with the square of the grid's size, so more than
+2,000 inspections, or a part renewed hundreds of times, are refused, saying
+what to shorten; `method="simulate"` takes them.
 
 **How many failures and planned replacements.** Staffing a workshop and
 stocking its parts take counts, not costs. `counts_by_window` takes
@@ -1059,7 +1134,7 @@ and the planned replacements' own add up to 40, and the quarters' to 326.
 - **The units are independent**, so the fleet's distribution is theirs
   convolved. Units of one age are worked out once and put together by
   repeated squaring: the time goes with the number of different ages (a
-  second here), not of units.
+  few seconds here), not of units.
 - **What is kept.** A table starts at the least count that has a chance, not
   at 0: `failures` and `planned` say which counts the rows and columns of
   `probabilities` stand for. Each time units are added up, the counts at
@@ -1107,18 +1182,18 @@ is 9,010, as not every part has a bad year at once. (It can go the other
 way: over a month each part may be unlikely to fail, while one of them
 failing is not so unlikely.)
 
-Every total the parts can make is kept with its chance, up to 5,000 of them
-in a window (fewer where two parts each have thousands of amounts of their
-own). The larger the step the prices have in common, the fewer there are: a
-dozen parts priced in hundreds make 1,600 or so in a year. Priced in tens, or
-to the cent, they make more than 5,000, and then those lying closest together
-are put at their mean: `moved` is the furthest any total was moved, a bound,
-so no percentile is off by more, and 0 says that every total was kept. For
-the dozen priced to the cent it was under 50 each month and 180 over the
-year, which had a standard deviation of 13,500. The mean and the standard
-deviation come from the parts' own, whatever was moved. A part that was
-simulated makes the total's `method` `"simulated"`: its chances are estimates
-and so are the total's, which then has no `precision`, and a
+Every total the parts can make is kept with its chance, up to 50,000 of them
+in a window (fewer where a part has hundreds of amounts of its own). The
+larger the step the prices have in common, the fewer there are: a dozen
+parts priced in hundreds make 1,600 or so in a year. Priced to the cent they
+can make more than 50,000, and then those lying closest together are put at
+their mean: `moved` is the furthest any total was moved, a bound, so no
+percentile is off by more, and 0 says that every total was kept. For a dozen
+at odd prices it was 21 over a year that had a standard deviation of 5,786.
+A warning says so where a percentile may be 0.1% off. The mean and the
+standard deviation come from the parts' own, whatever was moved. A part that
+was simulated makes the total's `method` `"simulated"`: its chances are
+estimates and so are the total's, which then has no `precision`, and a
 `standard_error` for the mean.
 
 **A layered package of visits.** A cheap task at every visit and a deeper
@@ -1142,7 +1217,7 @@ plan.ratio, round(plan.interval, 1), round(plan.cost_rate, 3)   # -> (10, 29.9, 
 
 ## The four ways of managing a failure mode (`NonRepairable`)
 
-For one failure mode, four numbers sets compare the usual tasks: how often
+For one failure mode, four functions compare the usual tasks by how often
 it fails, what it costs a unit of time, and how much risk is left. All are
 exact, in the part's time unit.
 
@@ -1175,8 +1250,9 @@ Without a target, `optimal_failure_finding_interval` takes the test, repair
 and consequence costs and the demand rate, and finds the cheapest interval.
 
 **A test that takes time, or renews the device.** By default a test takes no
-time, and a device found working carries on at its age. Two keywords of both
-functions change that, apart or together:
+time, and a device found working carries on at its age. Two keywords of
+`failure_finding` and `optimal_failure_finding_interval` change that, apart or
+together:
 
 - `test_duration` is how long each test takes the device off line, as for a
   [tested component of a diagram](system-maintenance.md#tests-and-repairs-that-take-time)
@@ -1224,6 +1300,45 @@ above 1): it cuts this valve's unavailability to under a fifth. It changes
 nothing for an exponential life, which does not age, and does harm where
 failures come early (a shape below 1), as each test puts the device back at
 its riskiest age.
+
+**A test that misses some failures.** A partial-stroke test shows that a valve
+moves, not that it shuts tight. `coverage` is the share of failures a test can
+see. The others are of a kind no test finds, so something else has to show
+them. With `demands_reveal=True` a demand does: one that meets the device
+failed shows the failure, whichever kind it is, and it is repaired then. Say a
+trip fails once in 20 years on average, is called on once in 5, and is tested
+every year:
+
+```python
+shutdown = NonRepairable(surv.Exponential.from_params([0.05]))   # per year
+shown = dict(demand_rate=0.2, demands_reveal=True)
+round(failure_finding(shutdown, 1.0, **shown).mean_unavailability, 4)        # -> 0.023
+stroke = failure_finding(shutdown, 1.0, coverage=0.9, **shown)
+round(stroke.mean_unavailability, 4)                                         # -> 0.0442
+round(stroke.failures_found_rate, 4), round(stroke.failures_shown_rate, 4)   # -> (0.039, 0.0088)
+```
+
+One failure in ten missed nearly doubles the time the trip is failed: each of
+those waits five years for a demand. Testing more often does not help with
+them. However often this trip is tested, they alone keep it failed 0.5 years in
+every 20.5, or 2.4% of the time, so a target below that is refused, saying so.
+At $400 a test and $250,000 for a demand it does not meet, a better test is
+worth more than a different interval:
+
+```python
+prices = dict(test_cost=400.0, consequence_cost=250_000.0, **shown)
+best = optimal_failure_finding_interval(shutdown, coverage=0.9, **prices)
+round(best.interval, 2), round(best.cost_rate)   # -> (0.64, 2496)
+full = optimal_failure_finding_interval(shutdown, **prices)
+round(full.interval, 2), round(full.cost_rate)   # -> (0.59, 1380)
+```
+
+By default (`demands_reveal=False`) only a test finds a failure, and a
+`coverage` below 1 is then refused, as the device would end up failed for good.
+Where it is a full test every few years that finds what the others miss, the
+device is a [tested component of a diagram](system-maintenance.md#hidden-failures-and-inspection),
+with a `"coverage"` and a `"full_test"`. These numbers are exact for an
+exponential life. For any other they are numerical.
 
 **A tolerable risk in place of a cost.** A failure mode with safety or
 environmental consequences has no cost to trade, only a limit on its risk
@@ -1277,10 +1392,22 @@ Here a demand that meets the device failed costs the consequence and also
 shows the failure, which is repaired then (`demands_reveal=True`, the
 default). That is why "never tested" has a finite cost. With
 `demands_reveal=False` only a test finds a failure, as `failure_finding`
-has it, and even tests over a long window give its numbers. Its tests take no
-time and leave a working device at its age: `test_duration` and
-`renewed_at_test` are the long-run functions' alone. Where a demand
+has it, and even tests over a long window give its numbers. Where a demand
 shows a failure the answer is numerical, and `precision` says how close.
+
+`coverage` and `test_duration` are as above. Here is the same trip with a test
+that sees 9 failures in 10 and takes it off line for a day:
+
+```python
+real = failure_finding_window(trip, [0.5, 1.0, 2.0], 3.0, test_cost=200.0,
+                              coverage=0.9, test_duration=1 / 365.25, **prices)
+[round(found, 4) for found in real.found_at_tests]   # -> [0.0389, 0.0385, 0.0671]
+round(real.mean_unavailability, 4), round(real.test_unavailability, 4)   # -> (0.0432, 0.0027)
+round(real.cost, 2)   # -> 4151.0
+```
+
+A device that every test leaves as new (`renewed_at_test`) is the long-run
+functions' alone.
 For tests on real dates, see
 [Is a test of a hidden failure worth it?](schedule.md#is-a-test-of-a-hidden-failure-worth-it).
 

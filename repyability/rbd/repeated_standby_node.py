@@ -3,15 +3,14 @@ import numpy as np
 from repyability.utils.checks import whole_number
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
+from ._dependent_lifetimes import InTurnSurvival, node_density
+from ._from_zero import from_zero
+from ._life_routes import LifeRoutes
 from ._sampling import RowSampler, column, inverse_sampler
-from .numerical_convolution import (
-    ConvolvedSurvival,
-    is_perfect_switching,
-    switch_success_probs,
-)
+from .standby_node import is_perfect_switching, switch_success_probs
 
 
-class RepeatedStandbyNode:
+class RepeatedStandbyNode(LifeRoutes):
     """Cold standby of identical copies of one component, as one node.
 
     ``repeats`` independent copies of ``model`` in cold standby with one
@@ -20,14 +19,14 @@ class RepeatedStandbyNode:
     so with perfect switching the lifetime is the sum of ``repeats``
     independent lifetimes. With imperfect switching it is a mixture of
     partial sums, since a failed switch ends the node's life when the copy
-    it should replace fails. The survival function is computed at
-    construction by numerical convolution of the copies' densities on a
-    time grid: deterministic (no Monte-Carlo sampling), and linearly
-    interpolated when evaluated.
+    it should replace fails. The survival function is worked out
+    numerically, with no simulation, the first time it is asked for, and
+    kept: when each copy is called on is an integral over when the one
+    before it was.
 
     For different units, ``k >= 2`` or warm and hot spares, use
-    [`StandbyModel`][repyability.StandbyModel]. Unlike this node, which
-    always convolves numerically, ``StandbyModel([model] * repeats)`` uses
+    [`StandbyModel`][repyability.StandbyModel]. Unlike this node, which is
+    always worked out numerically, ``StandbyModel([model] * repeats)`` uses
     the exact Erlang form for identical Exponential units with perfect
     switching.
 
@@ -38,8 +37,8 @@ class RepeatedStandbyNode:
     ----------
     model : lifetime model
         The copies' lifetime distribution, e.g. a surpyval distribution. It
-        must expose ``df``, ``sf`` and ``mean`` (for the convolution) and
-        ``random`` (for sampling).
+        must expose ``sf`` and ``mean`` (and ``ff``, for a small chance of
+        failing to keep its digits), and ``random`` (for sampling).
     repeats : int
         The number of copies, at least 1.
     switching_probability : float or sequence of float, optional
@@ -76,17 +75,13 @@ class RepeatedStandbyNode:
     """
 
     def __init__(self, model, repeats, *, switching_probability=1.0):
-        self.model = model
+        self.model = from_zero(model)
         self.repeats = whole_number(repeats, "repeats")
         self.switching_probability = switching_probability
 
-        # Repeated cold standby: the lifetime is the sum of `repeats`
-        # independent copies of `model` (a mixture of partial sums under
-        # imperfect switching). Its survival function is computed
-        # deterministically by numerical convolution.
-        self._sf_model = ConvolvedSurvival(
+        self._sf_model = InTurnSurvival(
             [model] * self.repeats,
-            switching_probability=switching_probability,
+            switch_success_probs(switching_probability, self.repeats),
         )
 
     def random(self, size, seed=None):
@@ -164,10 +159,8 @@ class RepeatedStandbyNode:
         return RowSampler(1 + 2 * len(probs), draw_switched)
 
     def mean(self, *args, **kwargs):
-        """Mean lifetime (MTTF) of the node, from the convolution.
-
-        ``E[T]``, the integral of the survival function over its grid
-        (trapezoidal rule): deterministic, with no sampling.
+        """Mean lifetime (MTTF) of the node: the area under its survival
+        function, with no sampling; infinite if a copy may never fail.
 
         Parameters
         ----------
@@ -180,17 +173,14 @@ class RepeatedStandbyNode:
         float
             The mean lifetime.
         """
-        # Exact, deterministic mean from the convolution (E[T] = integral of
-        # the survival function).
         return self._sf_model.mean()
 
     def sf(self, *args, **kwargs):
         """Survival function (reliability) of the node.
 
-        The numerically convolved survival function, linearly interpolated
-        on its grid: 1 for ``x`` below 0 and 0 beyond the grid's end
-        (placed where the survival is negligible). An RBD calls this for
-        the node's reliability.
+        Worked out numerically the first time it is asked for, and then
+        read from what is kept (see the class's text). An RBD calls this
+        for the node's reliability.
 
         Parameters
         ----------
@@ -209,7 +199,8 @@ class RepeatedStandbyNode:
         return self._sf_model.sf(*args, **kwargs)
 
     def ff(self, *args, **kwargs):
-        """Cumulative failure probability of the node, ``1 - sf(x)``.
+        """Cumulative failure probability of the node, ``1 - sf(x)``, to
+        its own digits however small.
 
         Parameters
         ----------
@@ -226,6 +217,34 @@ class RepeatedStandbyNode:
             scalar ``x``, an array for an array ``x``.
         """
         return self._sf_model.ff(*args, **kwargs)
+
+    def df(self, x, continuous=False):
+        """Failure density of the node: how fast its chance of having
+        failed rises at time/s ``x``.
+
+        It comes from what gives ``ff``, and is not a difference of it. At
+        0 it is, as in surpyval, the chance that the node fails at
+        once, where it may (units dead on arrival).
+
+        Parameters
+        ----------
+        x : array_like
+            The time(s).
+        continuous : bool, optional
+            Whether to give the density alone at 0 too, by default False.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The density at ``x``, shaped as for ``sf``.
+
+        Raises
+        ------
+        NotImplementedError
+            Where the node may fail at one given instant after 0 (its
+            model is always of one length, say): it has no density.
+        """
+        return node_density(self._sf_model, x, continuous)
 
     def cs(self, x, X):
         """Conditional survival ``R(x | X) = sf(X + x) / sf(X)``.

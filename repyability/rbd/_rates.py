@@ -28,11 +28,15 @@ from typing import Any, Callable, Dict, Hashable, List, Tuple
 
 import numpy as np
 
-from ._point_availability import curve_breaks, curve_grids
+from ._point_availability import curve_breaks, curve_grids, curve_jumps
 
 #: The step of a curve's differences, as a fraction of the times asked
 #: for, where it is not linear on a grid.
 _RELATIVE_STEP = 1e-6
+
+#: The times at which a rate is taken for its limit at 0, as shares of the
+#: last time asked for: so soon that nothing else has happened yet.
+_SOON = np.array([1e-40, 1e-80, 1e-120])
 
 #: A curve's change at an instant smaller than this is no jump.
 JUMP = 1e-12
@@ -58,27 +62,141 @@ def derivative(curve, x: np.ndarray, scale: float) -> np.ndarray:
     bend at ``x``, its rate from then on. A curve that knows parts of its
     rate exactly gives it (its ``derivative``: the down times it keeps off
     its grid, which may be far shorter than a step, see ``GridCurve``);
-    any other is differenced (``differences``)."""
+    any other is differenced (``differences``). At 0 it is the limit just
+    after, where the curve knows it (``just_after_0``)."""
+    x = np.asarray(x, dtype=float).ravel()
     own = getattr(curve, "derivative", None)
     if callable(own):
-        return own(np.asarray(x, dtype=float).ravel(), scale)
-    return differences(curve, x, scale)
+        out = own(x, scale)
+    else:
+        out = differences(curve, x, scale)
+    if callable(getattr(curve, "soon", None)) and np.any(x == 0.0):
+        return np.where(x == 0.0, limit(curve.soon(scale * _SOON)), out)
+    return out
 
 
-def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
+def limit(values: np.ndarray) -> float:
+    """What the ``values`` of a rate at ``_SOON``'s times go to at 0: nan if
+    they grow without end. A rate starts as a constant and a power of the
+    time (or as less), whose values are then as far from the constant as the
+    terms of a geometric series."""
+    first, middle, last = (float(v) for v in values)
+    before, since = middle - first, last - middle
+    size = max(abs(first), abs(middle), abs(last))
+    if not np.isfinite(size):
+        return np.nan
+    if max(abs(before), abs(since)) <= 1e-9 * size:
+        return last
+    if abs(since) >= abs(before):
+        return np.nan
+    ratio = since / before
+    found = last + since * ratio / (1.0 - ratio)
+    return found if abs(found) > 1e-9 * size else 0.0
+
+
+#: How long after a time its limit from then on is read, twice: as parts of
+#: it (after 0, as times). Both are far less than any time the models tell
+#: apart, and the second is far more than the first.
+_JUST_AFTER = ((1e-250, 2.0**-44), (1e-150, 2.0**-30))
+
+
+def limit_after(value: Callable, x: np.ndarray) -> np.ndarray:
+    """The limit of ``value``, a function of the time, just after each time
+    ``x``, where one of what it is made of is without end while others make up
+    for it: a rate falls from there, and a chance rises, as powers of the time
+    since, so their product does. It is read at two times since. One that is
+    the same at both is the limit; one that grows with the time since starts
+    at 0, and one that falls is without end. ``nan`` where that cannot be
+    told: one between, or that is no number."""
+    with np.errstate(all="ignore"):
+        first, later = (
+            np.asarray(
+                value(np.where(x == 0.0, tiny, x * (1.0 + share))), dtype=float
+            )
+            for tiny, share in _JUST_AFTER
+        )
+        growth = np.log(later / first)
+    # The same but for the rounding, and the powers of the times beyond
+    # the first; or as far apart as other powers of them are.
+    limit = np.select(
+        [first == 0.0, np.abs(growth) <= 1e-3, growth > 0.05, growth < -0.05],
+        [0.0, first, 0.0, np.copysign(np.inf, first)],
+        np.nan,
+    )
+    unknown = np.isnan(first) | np.isnan(later) | np.isinf(first)
+    return np.where(unknown, np.nan, limit)
+
+
+def settled(
+    parts: Dict[Hashable, Any], parts_at: Callable, x: np.ndarray
+) -> Dict[Hashable, np.ndarray]:
+    """The ``parts`` of a rate at each time ``x``, those that are no number
+    there (of what is without end, and what makes up for it) as their limit
+    just after it (``limit_after``): of ``parts_at``, which gives them at any
+    times."""
+    out = {key: np.array(part, dtype=float) for key, part in parts.items()}
+    for key, part in out.items():
+        lost = np.isnan(part)
+        if lost.any():
+            part[lost] = limit_after(lambda t: parts_at(t)[key], x[lost])
+    return out
+
+
+def just_after_0(
+    curves: Dict[Hashable, Any], importances: Callable, scale: float
+) -> Dict[Hashable, float]:
+    """Each node's part in its system's rate of change just after 0 (nan
+    where it has no limit): of its importance there, from the nodes'
+    probabilities of being down (``importances``), times its own rate, as
+    either may go to 0 as the other grows."""
+    t = scale * _SOON
+    weights = importances({node: c.down_at(t) for node, c in curves.items()})
+    return {
+        node: limit(weights[node] * soon(curve, t, scale))
+        for node, curve in curves.items()
+    }
+
+
+def soon(curve, t: np.ndarray, scale: float) -> np.ndarray:
+    """``curve``'s rate of change at ``_SOON``'s times ``t``: its own, or
+    its rate at 0 where it does not say."""
+    own = getattr(curve, "soon", None)
+    if callable(own):
+        return np.asarray(own(t), dtype=float)
+    return np.full(t.shape, derivative(curve, np.zeros(1), scale)[0])
+
+
+def _values(curve, *points: np.ndarray) -> np.ndarray:
+    """``curve``'s values at each of the ``points``, a row each, to be
+    differenced down the columns: less its probability of being down where
+    that is the smaller and the curve gives it, so that a change far
+    smaller than 1 keeps its digits."""
+    times = np.concatenate(points)
+    up = np.asarray(curve.at(times)).reshape(len(points), -1)
+    down_at = getattr(curve, "down_at", None)
+    if down_at is None:
+        return up
+    down = np.asarray(down_at(times)).reshape(up.shape)
+    return np.where(down.max(axis=0) < 0.5, -down, up)
+
+
+def differences(
+    curve, x: np.ndarray, scale: float, within: Any = np.inf
+) -> np.ndarray:
     """``curve``'s rate of change at each time ``x`` by differences of its
     values (see ``derivative``).
 
     A curve linear on a grid (see ``curve_grids``) is differenced a grid
     step either side, which is second order between its points as at them;
-    another over ``1e-6 * scale``. The differences keep to the curve's
-    pieces (``curve_breaks``): central where its next break either side is
-    more than a step away, else one-sided, second order, on the side with
-    more room, its points short of the next break. A step is never below
-    a millionth of the grid's, so that a cluster of breaks just past ``x``
-    (the quantiles a down time's quadrature is split at) cannot shrink it
-    to rounding. A time at a break, or just before it, is taken a ``hair``
-    from it, on its own side."""
+    another over ``1e-6 * scale``; either no further than ``within``. The
+    differences keep to the curve's pieces (``curve_breaks``): central where
+    its next break either side is more than a step away, else one-sided,
+    second order, on the side with more room, its points short of the next
+    break. A step is never below a millionth of the grid's, so that a cluster
+    of breaks just past ``x`` (the quantiles a down time's quadrature is split
+    at) cannot shrink it to rounding: among them, the side is the one with
+    more room before the curve may jump (``curve_jumps``). A time at a break,
+    or just before it, is taken a ``hair`` from it, on its own side."""
     x = np.asarray(x, dtype=float).ravel()
     out = np.zeros(x.shape)
     if not x.size:
@@ -87,6 +205,7 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     for grid in curve_grids(curve):
         on = (x >= grid.start) & (x < grid.until)
         step = np.where(on, grid.step, step)
+    step = np.minimum(step, within)
     reach = float(x.max() + 4.0 * step.max())
     breaks = np.unique(
         np.concatenate([[0.0], curve_breaks(curve, 0.0, reach)])
@@ -107,12 +226,18 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     # jumped already: its points keep a margin short of it.
     central = (behind >= 1.25 * step) & (ahead >= 1.25 * step)
     forward = ~central & (ahead >= behind)
+    cramped = ~central & (0.4 * np.maximum(behind, ahead) < floor)
+    if cramped.any():
+        may_jump = np.sort(curve_jumps(curve, 0.0, reach))
+        may_jump = np.concatenate([[0.0], may_jump, [np.inf]])
+        here = x[cramped]
+        after = np.searchsorted(may_jump, here, side="right")
+        forward[cramped] = may_jump[after] - here >= here - may_jump[after - 1]
     backward = ~central & ~forward
     if central.any():
         h = step[central]
-        values = curve.at(np.concatenate([x[central] - h, x[central] + h]))
-        n = len(h)
-        out[central] = (values[n:] - values[:n]) / (2.0 * h)
+        low, high = _values(curve, x[central] - h, x[central] + h)
+        out[central] = (high - low) / (2.0 * h)
     for side, room, sign in (
         (forward, ahead, 1.0),
         (backward, behind, -1.0),
@@ -121,11 +246,7 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
             continue
         h = np.maximum(np.minimum(step[side], 0.4 * room[side]), floor[side])
         t = x[side]
-        n = len(t)
-        values = curve.at(
-            np.concatenate([t, t + sign * h, t + 2.0 * sign * h])
-        )
-        a0, a1, a2 = values[:n], values[n : 2 * n], values[2 * n :]  # noqa
+        a0, a1, a2 = _values(curve, t, t + sign * h, t + 2.0 * sign * h)
         out[side] = sign * (-3.0 * a0 + 4.0 * a1 - a2) / (2.0 * h)
     return out
 
@@ -134,18 +255,16 @@ def either_side(
     curve, times: np.ndarray, near: float
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``curve``'s values ``near`` (a ``hair``) before and after each of
-    ``times``, and whether it jumps there: changes by more than ``JUMP``, and
-    by over twice what it does in as long just before and just after, as a
-    curve that is only steep does not. At the end of one of its grids, it is
-    read up to the end and no further: on the next, it differs by the grids'
-    errors."""
+    ``times``, and whether it jumps there: changes, where it may
+    (``curve_jumps``), by more than ``JUMP``, and by over twice what it does
+    in as long just before and just after, as a curve that is only steep does
+    not. At any other time it has one value."""
     if not times.size:
         return np.empty(0), np.empty(0), np.zeros(0, dtype=bool)
-    ends = np.array([grid.until for grid in curve_grids(curve)] + [np.inf])
-    ending = np.min(np.abs(times - ends[:, None]), axis=0) <= near
-    past = np.where(ending, 0.0, near)
-    at = times + np.array([-3.0 * near, -near, 0.0, 0.0])[:, None]
-    at[2:] += np.array([1.0, 3.0])[:, None] * past
+    own = np.sort(curve_jumps(curve, 0.0, float(times.max()) + near))
+    first, last = np.searchsorted(own, [times - near, times + near])
+    sides = np.array([-3.0, -1.0, 1.0, 3.0]) * near
+    at = times + np.multiply.outer(sides, first < last)
     values = np.asarray(curve.at(np.maximum(at, 0.0).ravel()), dtype=float)
     values = values.reshape(at.shape)
     moved = np.abs(np.diff(values, axis=0))
@@ -162,7 +281,7 @@ def jumps(
     near = hair(stop)
     candidates = [np.empty(0)]
     for curve in curves.values():
-        candidates.append(curve_breaks(curve, 0.0, stop + near))
+        candidates.append(curve_jumps(curve, 0.0, stop + near))
     times = np.unique(np.minimum(np.concatenate(candidates), stop))
     times = times[times > 0.0]
     lefts: Dict[Hashable, np.ndarray] = {}
@@ -237,7 +356,12 @@ def integral(f: Callable[[np.ndarray], np.ndarray], edges) -> np.ndarray:
     from ``edges[0]`` to ``edges[-1]``: each piece between ``edges`` by
     8-point Gauss-Legendre quadrature, halved while its halves' sum
     differs from it, in any column, by more than ``RTOL`` of the piece's
-    share of the columns' total."""
+    share of the columns' total, and by more than that total's rounding.
+
+    A density infinite at one of the ``edges`` (a life of shape below 1,
+    where it starts) is closed in on until what is left is lost in that
+    rounding, or, from an offset, until its times cannot be told from the
+    offset: what it has nearer still is left out."""
     edges = np.unique(np.asarray(edges, dtype=float))
     a, b = edges[:-1], edges[1:]
     if not a.size:
@@ -248,6 +372,8 @@ def integral(f: Callable[[np.ndarray], np.ndarray], edges) -> np.ndarray:
         middle, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
         t = (middle[:, None] + half[:, None] * _GL_X).ravel()
         values = np.asarray(f(t), dtype=float).reshape(len(lo), len(_GL_X), -1)
+        # (A time that rounds to where a density is infinite.)
+        values = np.where(np.isinf(values), 0.0, values)
         return np.einsum("pgk,g->pk", values, _GL_W) * half[:, None]
 
     whole = pieces(a, b)
@@ -261,6 +387,7 @@ def integral(f: Callable[[np.ndarray], np.ndarray], edges) -> np.ndarray:
         allowed = RTOL * (
             np.abs(halves).sum(axis=1) + size * (b - a) / max(span, 1e-300)
         )
+        allowed = np.maximum(allowed, np.finfo(float).eps * size)
         finished = (error <= allowed) | (middle <= a) | (middle >= b)
         done += halves[finished].sum(axis=0)
         if finished.all() or 2 * int((~finished).sum()) > _MAX_PIECES:

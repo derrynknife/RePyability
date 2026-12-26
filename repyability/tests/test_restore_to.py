@@ -91,6 +91,38 @@ def test_a_part_that_fails_once_at_most_against_its_survival(age):
     assert abs(mean_up(renewed)[0] - mean) > 10.0 * error
 
 
+@pytest.mark.parametrize(
+    "task", [{"interval": 600.0}, {"interval": 300.0, "basis": "operating"}]
+)
+def test_the_age_is_in_running_hours_on_a_share_of_the_time(task):
+    # A part that runs half the time, overhauled after 600 h of it (300
+    # running hours) to 800 running hours old, whatever the overhauls are
+    # counted in. Its repair never ends, so by 1,100 h it has failed unless
+    # it survived 300 running hours, and then 250 from an age of 800.
+    life = W([1000.0, 2.0])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": life,
+                "repairability": E([1e-12]),
+                "duty": 0.5,
+                "preventive": {"policy": "block", "restore_to": 800.0, **task},
+            }
+        },
+    )
+    runs = 4000
+    found = rbd.availability(
+        1100.0, mc_samples=runs, seed=13, control_variate=False
+    )
+    works = float(life.sf(300.0) * life.sf(1050.0) / life.sf(800.0))
+    error = math.sqrt(works * (1.0 - works) / runs)
+    assert abs(found.system_failures / runs - (1.0 - works)) < 4.0 * error
+    # The refusals give the age as it was given.
+    with pytest.raises(NotImplementedError, match="virtual age of 800"):
+        rbd.mission_availability(1100.0)
+
+
 def test_the_exact_methods_refuse_naming_the_age_and_the_simulation():
     rbd = outage(W([400.0, 2.5]), E([0.05]), restore_to=500.0)
     with pytest.raises(NotImplementedError, match="virtual age of 500"):

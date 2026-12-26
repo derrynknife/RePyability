@@ -8,38 +8,101 @@ values are worked out (a decomposition, the top event conditioned, a
 decision diagram replayed with an element held), not in the measures. The
 ratios are here, as a network takes them; a diagram's are worked out on its
 decomposition's arrays in ``rbd.py``. With them, what a measure over time
-or a life needs of the system's reliability alone, which a diagram and a
-network share: an element's failure density, the Barlow-Proschan shares
-(each element's part of the system's failure density, integrated over
-time) and the inversion of the reliability for a B-life.
+or a life needs of the system's values, which the three share: what each
+gives of itself (``SystemValues``, which the Barlow-Proschan importance is
+worked out from in ``_barlow_proschan.py``), an element's failure density,
+each element's part of the system's, and the times at which it falls to a
+level (a B-life, a quantile), of which there is one search, ``first_times``.
 """
 
+import math
+from inspect import signature
 from typing import (
     Any,
     Callable,
     Collection,
     Dict,
     Hashable,
-    Iterable,
+    List,
     Mapping,
+    NamedTuple,
     Optional,
     Tuple,
-    Union,
 )
 
 import numpy as np
-from scipy.optimize import brentq
 
-from repyability.rbd._mean_lifetime import model_knots
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    TOLD_TO,
+    always_works,
+    distribution_name,
     failure_time_scale,
     is_fixed_probability,
+    model_hazard,
+    nonparametric,
 )
+from repyability.rbd.helper_classes import (
+    PerfectReliability,
+    PerfectUnreliability,
+    perfect_class,
+)
+from repyability.rbd.routes import REFUSED
+from repyability.utils.checks import is_number, real_array
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
 LATE = 1e300
+#: How often a time is doubled, looking for one at which a life is down to a
+#: reliability, before it is asked whether it ever is: at a time as late as
+#: ``LATE`` a life may take seconds to say.
+DOUBLINGS = 64
+
+
+class SystemValues(NamedTuple):
+    """What a measure over time needs of a system, a diagram, a fault tree,
+    a network or a phase of a mission, whose elements' names are its own.
+
+    ``elements(t)`` gives every element's probability of working and its
+    probability of having failed by each of the times ``t``, and
+    ``system(p, q)`` the system's two at the elements' ``p`` and ``q``, each
+    worked out in its own right, so that a small one keeps its digits.
+    ``importances(p, q)`` gives how fast the system's probability of failing
+    rises with each element's, its Birnbaum importance, and those two. The
+    members of a common-cause group are alike and fail together, so theirs
+    rise together: ``groups`` are the names of each one's members, under
+    which it gives how fast the system's rises with theirs."""
+
+    elements: Callable[[np.ndarray], Tuple[dict, dict]]
+    system: Callable[[dict, dict], Tuple[np.ndarray, np.ndarray]]
+    importances: Callable[[dict, dict], Tuple[dict, np.ndarray, np.ndarray]]
+    groups: Tuple[Tuple[Hashable, ...], ...] = ()
+
+    def element(self, name: Hashable) -> Hashable:
+        """The element that ``name``, one of the ``importances``, is of: a
+        group's first member, which the others are like."""
+        return name[0] if name in self.groups else name  # type: ignore
+
+
+class Stretch(NamedTuple):
+    """The ``values`` of a system from the time ``start`` to ``end``: a
+    phase of a mission, which works by a diagram of its own."""
+
+    start: float
+    end: float
+    values: SystemValues
+
+
+def gained(before: Tuple, after: Tuple) -> np.ndarray:
+    """What a probability of having failed gains from one state to a later
+    one, each given as the probabilities of working and of having failed:
+    the change of whichever is the smaller, which keeps its precision."""
+    (works, fails), (works_after, fails_after) = before, after
+    return np.where(
+        np.asarray(fails_after) <= 0.5,
+        fails_after - fails,
+        works - works_after,
+    )
 
 
 def held_difference(
@@ -142,138 +205,407 @@ def difference_steps(x: np.ndarray, dx: float, scale) -> np.ndarray:
     return step
 
 
-def density(model, x: np.ndarray) -> np.ndarray:
-    """An element's failure density at the times ``x``: its model's own
-    (``df``) where it has one, else by central differences of its
-    probability of failing (one-sided near 0)."""
+def guaranteed(model) -> float:
+    """The time by which none of a life have failed but those dead on
+    arrival, from its ``life_edges`` (0 where they say of none)."""
+    edges = life_edges(model)
+    if edges is None or not len(edges):
+        return 0.0
+    at_0, first = model.ff(np.array([0.0, np.min(edges)]))
+    return float(np.min(edges)) if first == at_0 else 0.0
+
+
+def aged(model) -> Callable:
+    """Ages as a life is to be asked of them: one that only rounding tells
+    from its ``guaranteed`` time as that time, as many may fail at once
+    after it."""
+    sure = guaranteed(model)
+
+    def ages(x):
+        near = np.abs(np.subtract(x, sure)) <= 1e-12 * sure
+        return np.where(near, sure, x)
+
+    return ages if sure > 0.0 else lambda x: x
+
+
+def life_edges(model) -> Optional[np.ndarray]:
+    """The times at which a parametric life (or one of a diagram's) may
+    start to fail, its offset or its distribution's start, and by which it
+    has if it ends at one (a uniform life's), where its density may jump or
+    have no bound; None for a model that says nothing of them."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+    from repyability.rbd.repeated_node import RepeatedNode
+
+    if isinstance(model, float) or always_works(model):
+        return np.empty(0)
+    if isinstance(model, RepeatedNode):
+        return life_edges(model.model)
+    if isinstance(model, NonRepairableRBD):
+        each = [life_edges(own) for own in model.reliabilities.values()]
+        given = [own for own in each if own is not None]
+        if len(given) < len(each):
+            return None
+        return np.concatenate([np.empty(0), *given])
+    if is_fixed_probability(model):
+        return np.empty(0)
+    offset: Any = getattr(model, "gamma", None)
+    if not is_number(offset):
+        return None
     try:
         with np.errstate(all="ignore"):
-            return np.asarray(model.df(x), dtype=float).reshape(x.shape)
+            ends = np.asarray(model.qf(np.array([0.0, 1.0])), dtype=float)
     except MODEL_ERRORS:
-        pass
-    step = difference_steps(x, 1e-6, lambda: model_scale(model))
-    hi, lo = x + step, np.maximum(x - step, 0.0)
-    if hasattr(model, "ff"):
-        change = np.asarray(model.ff(hi), dtype=float) - np.asarray(
-            model.ff(lo), dtype=float
+        ends = np.empty(0)
+    edges = np.append(ends.ravel(), float(offset))
+    return np.unique(edges[np.isfinite(edges) & (edges > 0.0)])
+
+
+def _never_dense(model) -> bool:
+    """Whether a model fails with a probability at one time alone, if at
+    all, so that its failures have no density: a probability of failing, or
+    a life that is always the same."""
+    return (
+        is_fixed_probability(model)
+        or distribution_name(model) == "ExactEventTime"
+        or perfect_class(model) in (PerfectReliability, PerfectUnreliability)
+    )
+
+
+def _own_density(model, x: np.ndarray) -> Optional[np.ndarray]:
+    """A model's own failure density (its ``df``) at the times ``x``, or None
+    where it has none to take: a fit that goes in steps, a model with no
+    ``df``, and a group of units that may fail at one given instant, whose
+    refuses."""
+    if nonparametric(model):
+        return None
+    try:
+        # (Most give the share dead on arrival at 0, unless asked not to.)
+        apart = "continuous" in signature(model.df).parameters
+        with np.errstate(all="ignore"):
+            found = model.df(x, continuous=True) if apart else model.df(x)
+    except MODEL_ERRORS:
+        return None
+    # (surpyval's Bayesian fits give an infinite one as the largest number.)
+    out = np.asarray(found, dtype=float).reshape(x.shape)
+    return np.where(out == np.finfo(float).max, np.inf, out)
+
+
+def differenced(models: Mapping[Hashable, Any]) -> List[str]:
+    """The names of the elements, of those with the ``models``, whose failure
+    density is worked out by differences (see ``density``)."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
+    def gives_its_own(model) -> bool:
+        if _never_dense(model):
+            return True
+        if isinstance(model, NonRepairableRBD):  # as its own nodes' are
+            return not differenced(model.reliabilities)
+        routes = getattr(model, "analysis_routes", None)
+        if routes is None:
+            return _own_density(model, np.ones(1)) is not None
+        # (A life that RePyability works out may have to be worked out first:
+        # it is not asked.)
+        route = routes().get("df")
+        return route is not None and not (
+            route.route == REFUSED or route.may_refuse
         )
-    else:
-        change = np.asarray(model.sf(lo), dtype=float) - np.asarray(
-            model.sf(hi), dtype=float
-        )
-    return np.clip(change.reshape(x.shape) / (hi - lo), 0.0, None)
+
+    return sorted(
+        str(name) for name in models if not gives_its_own(models[name])
+    )
 
 
-def filled_edges(knots: np.ndarray, start: float, end: float) -> np.ndarray:
-    """The pieces of an integral from ``start`` to ``end``: at the
-    ``knots`` within, and at least eight to a decade from the first."""
-    inside = knots[(knots > start) & (knots < end)]
-    low = max(start, float(inside[0]) if inside.size else end * 1e-6)
-    if low <= 0.0:
-        low = end * 1e-6
-    decades = max(np.log10(end / low), 1.0)
-    filler = np.geomspace(low, end, int(np.ceil(decades * 8)) + 1)
-    return np.unique(np.concatenate([[start, end], inside, filler]))
+def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
+    """An element's failure density at the times ``x``: its model's own
+    (``df``) where it has one, else by differences of its probability of
+    failing, of a relative step ``dx`` (see ``_slope``). A share dead on
+    arrival is a probability at 0, not a density, and is left out."""
+    if _never_dense(model):
+        return np.zeros(x.shape)
+    found = _own_density(model, x)
+    return _slope(model, x, dx) if found is None else found
 
 
-def integrated_shares(
-    parts: Callable[[np.ndarray], np.ndarray],
-    knots: np.ndarray,
-    ends: np.ndarray,
+def density_from(
+    model, age: float, x: np.ndarray, new: bool = False
 ) -> np.ndarray:
-    """Each column's share of the integral of ``parts`` (``parts(t)``: a
-    row per time, a column per element, each the density with which that
-    element's failure fails the system) from 0 to each of ``ends``: the
-    Barlow-Proschan importances by those times, a row each; nan where the
-    integrals' total is 0. The integrals are summed in order of the ends,
-    by adaptive quadrature on pieces that start at the ``knots`` (see
-    ``_rates.integral``)."""
-    from repyability.rbd import _rates
+    """The density of the failure, at the ages ``x``, of a unit that works at
+    ``age``, or is ``new`` there (see ``_model_utils.from_age``): its model's
+    over the chance of getting to ``age``; and at an age that a float cannot
+    tell the chance of getting to, how fast its cumulative hazard rises
+    there, times the chance of lasting from ``age`` until then."""
+    spent = 0.0 if new else float(model_hazard(model, age))
+    by, out = model_hazard(model, x), np.zeros(x.shape)
+    if np.isposinf(spent):
+        return out  # it fails at once
+    told = by <= TOLD_TO
+    if told.any():
+        out[told] = density(model, x[told]) / math.exp(-spent)
+    old = ~told & np.isfinite(by)
+    if old.any():
+        # (Of the second order: twice the slope over one step less that over
+        # two, as ``_slope``.)
+        step = 1e-6 * x[old]
+        once, twice = (
+            model_hazard(model, x[old] + k * step) - by[old] for k in (1, 2)
+        )
+        rate = np.clip((2.0 * once - 0.5 * twice) / step, 0.0, None)
+        out[old] = rate * np.exp(spent - by[old])
+    return out
 
-    order = np.argsort(ends)
-    totals = np.zeros((len(ends), int(np.shape(parts(np.ones(1)))[1])))
-    running = np.zeros(totals.shape[1])
-    start = 0.0
-    for k in order:
-        end = float(ends[k])
-        if end > start:
-            running = running + _rates.integral(
-                parts, filled_edges(knots, start, end)
-            )
-            start = end
-        totals[k] = running
-    whole = totals.sum(axis=1)
+
+def _slope(model, x: np.ndarray, dx: float) -> np.ndarray:
+    """An element's failure density at the times ``x`` by differences of its
+    probability of failing, of a relative step ``dx``: from ``x`` on, so that
+    at the instant its life starts, or changes, it is the density just after;
+    or for a fit that goes in steps, over the width that is asked for about
+    ``x``."""
+    step = difference_steps(x, dx, lambda: model_scale(model))
+
+    def chances(t: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        works = np.asarray(model.sf(t), dtype=float).reshape(x.shape)
+        if not hasattr(model, "ff"):
+            return works, 1.0 - works
+        return works, np.asarray(model.ff(t), dtype=float).reshape(x.shape)
+
+    if nonparametric(model):
+        before = np.maximum(x - step, 0.0)
+        change = gained(chances(before), chances(x + step))
+        return change / (x + step - before)
+    # (Of the second order: twice the slope over one step less that over two.)
+    now = chances(x)
+    once, twice = (gained(now, chances(x + k * step)) for k in (1.0, 2.0))
+    out = np.clip((2.0 * once - 0.5 * twice) / step, 0.0, None)
+    # From 0 on the failures go as a power of the time, which the two tell:
+    # as the time itself, or the density starts at 0 or is infinite there.
     with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(whole[:, None] > 0.0, totals / whole[:, None], np.nan)
+        power = np.where(x == 0.0, np.log2(twice / once), 1.0)
+    out = np.where(power > 1.0 + 1e-4, 0.0, out)
+    return np.where(power < 1.0 - 1e-4, np.inf, out)
 
 
-def life_end(
-    sf: Callable[[np.ndarray], np.ndarray], knots: np.ndarray
-) -> float:
-    """A time by which what is left of a system's failures is negligible:
-    its reliability ``sf`` (of an array of times) within ``1e-14`` of
-    what it never loses, found by doubling from the last of the
-    ``knots``."""
-    never = float(np.ravel(sf(np.array([LATE])))[0])
-    start = float(knots[-1]) if knots.size else 1.0
-    tail = start * 2.0 ** np.arange(int(np.log2(LATE / start)) + 1)
-    values = np.ravel(sf(tail))
-    ended = np.flatnonzero(values - never <= 1e-14)
-    return float(tail[ended[0]] if ended.size else tail[-1])
-
-
-def invert_reliability(
-    sf: Callable[[float], float], target, upper_bound: Optional[float] = None
-):
-    """Solve ``sf(t) == target`` for ``t >= 0``: the time a system's
-    reliability falls to ``target``; for each target, as an array, if
-    ``target`` is one.
-
-    ``sf`` maps a time to the system's reliability, non-increasing, so the
-    solution is unique: the crossing is bracketed between 0 and
-    ``upper_bound``, found by doubling from 1 unless given, and found with
-    Brent's method. Raises ``ValueError`` if ``target`` is not in (0, 1),
-    exceeds the reliability at 0 or what the reliability never falls below
-    (a part of the system that never fails: it is then never reached), or
-    cannot be bracketed below ``upper_bound``.
-    """
-    if np.ndim(target) > 0:
-        targets = np.asarray(target, dtype=float)
-        return np.array(
-            [
-                invert_reliability(sf, float(t), upper_bound)
-                for t in targets.ravel()
-            ]
-        ).reshape(targets.shape)
-    if not 0.0 < target < 1.0:
-        raise ValueError("target reliability must be in (0, 1).")
-    r0 = float(sf(0.0))
-    if target > r0:
-        raise ValueError(
-            f"target reliability {target} exceeds the system reliability "
-            f"at t=0 ({r0:.6g}); it is never reached."
+def vesely_rate(frequency, availability) -> np.ndarray:
+    """The Vesely rate, or conditional failure intensity: how often a system
+    fails per unit of the time it is up, its failure frequency over its
+    availability (``nan`` where it is never up)."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.asarray(frequency, dtype=float) / np.asarray(
+            availability, dtype=float
         )
 
-    def f(t):
-        return float(sf(t)) - target
 
-    hi = upper_bound
-    if hi is None:
-        hi = 1.0
-        for _ in range(1000):
-            if f(hi) < 0.0:
-                break
-            hi *= 2.0
-        else:
-            # Doubled past every finite time: the reliability never falls
-            # that far (a part of the system never fails).
-            floor = float(sf(LATE))
+class Level(NamedTuple):
+    """Reliabilities that a system falls to, ``works``, and the chances of
+    its having failed by then, ``fails``, each given as itself: one less the
+    other has lost the digits of a small one."""
+
+    works: np.ndarray
+    fails: np.ndarray
+
+
+def reliability_level(target) -> Level:
+    """The level of the reliabilities ``target``."""
+    works = real_array(target, "target")
+    if not np.all((0.0 < works) & (works < 1.0)):
+        raise ValueError(
+            f"target reliability must be in (0, 1), got {target!r}."
+        )
+    return Level(works, 1.0 - works)
+
+
+def percent_failed(x) -> Level:
+    """The level at which ``x`` percent of systems have failed."""
+    percent = real_array(x, "x")
+    if not np.all((0.0 < percent) & (percent < 100.0)):
+        raise ValueError(f"x must be a percentage in (0, 100), got {x!r}.")
+    return Level((100.0 - percent) / 100.0, percent / 100.0)
+
+
+def rounding(models: Collection[Any]) -> float:
+    """How near to a level, as a share of its chance, the values of a system
+    of the ``models`` are at it: where a fit goes in steps, whose values are
+    rounded (ten failures' second leaves 0.7999999999999999), a step to the
+    level could be passed over for the next."""
+    return 1e-9 if any(nonparametric(model) for model in models) else 0.0
+
+
+def first_times(
+    sf: Callable,
+    ff: Callable,
+    level: Level,
+    latest: Optional[float] = None,
+    close: float = 0.0,
+) -> np.ndarray:
+    """The first time at which a life is down to each of a ``level``'s
+    reliabilities: 0 where it starts there, and ``inf`` where it is not
+    there by ``latest`` (or ever). ``sf`` and ``ff`` give its survival
+    function and CDF at an array of times.
+
+    Where at most half have failed by then it is where ``log ff`` reaches
+    the log of the chance, and past that where ``log sf`` reaches the
+    reliability's, so that both ends keep their digits; ``close`` is how
+    near is there (see ``rounding``). In the log of time, it is bracketed by
+    halving or doubling, from ``latest`` or 1, and found by Chandrupatla's
+    method (1997): inverse quadratic interpolation where the three last
+    points allow it, and bisection where they do not, at a step and where
+    the reliability stays for a while at the level."""
+    works, fails = (np.ravel(side) for side in level)
+    early = fails <= 0.5
+    goal = np.where(early, np.log(fails), -np.log(works)) - close
+
+    def past(which: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """How far past its level each of those of ``which`` is at its time,
+        on the log scale: at least 0 once it is there."""
+        out, first = np.empty(len(which)), early[which]
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            if first.any():
+                out[first] = np.log(np.asarray(ff(t[first]), dtype=float))
+            if not first.all():
+                out[~first] = -np.log(np.asarray(sf(t[~first]), dtype=float))
+        return out - goal[which]
+
+    out = np.full(len(works), np.inf)
+    every = np.arange(len(works))
+    at_start = past(every, np.zeros(len(works))) >= 0.0
+    out[at_start] = 0.0
+    i = every[~at_start]
+    # Each one's bracket: x1, the last point tried, and x2 across the time.
+    x1 = np.full(len(i), math.log(latest or 1.0))
+    f1 = past(i, np.exp(x1))
+    x2, f2 = x1.copy(), f1.copy()
+    earlier = f1 >= 0.0
+    end, doubled = math.log(latest or LATE), 0
+    while True:
+        if latest is None and doubled == DOUBLINGS:
+            # One not there yet may never be: if not by the very end, it is
+            # not looked for.
+            yet = np.flatnonzero(~(f1 >= 0.0) & ~earlier)
+            there = past(i[yet], np.full(len(yet), LATE)) >= 0.0
+            x1[yet[~there]] = end
+        go = np.where(earlier, f1 >= 0.0, ~(f1 >= 0.0) & (x1 < end))
+        if not go.any():
+            break
+        doubled += 1
+        x2[go], f2[go] = x1[go], f1[go]
+        x1[go] += np.where(earlier[go], -math.log(2.0), math.log(2.0))
+        f1[go] = past(i[go], np.exp(x1[go]))
+    found = (f1 >= 0.0) | (f2 >= 0.0)
+    i, (x1, x2, f1, f2) = i[found], np.stack([x1, x2, f1, f2])[:, found]
+    with np.errstate(all="ignore"):
+        part = f1 / (f1 - f2)
+    while i.size:
+        near = 4.0 * np.finfo(float).eps * np.maximum(1.0, np.abs(x1))
+        least = near / np.abs(x2 - x1)
+        done = least > 0.5
+        out[i[done]] = np.exp(np.where(f1 >= 0.0, x1, x2)[done])
+        i, each = i[~done], np.stack([x1, x2, f1, f2, part, least])
+        x1, x2, f1, f2, part, least = each[:, ~done]
+        # The next point, ``part`` of the way across.
+        part = np.where(np.isfinite(part), part, 0.5)
+        x = x1 + np.clip(part, least, 1.0 - least) * (x2 - x1)
+        f = past(i, np.exp(x))
+        same = (f >= 0.0) == (f1 >= 0.0)
+        x3, f3 = np.where(same, x1, x2), np.where(same, f1, f2)
+        x2, f2 = np.where(same, x2, x1), np.where(same, f2, f1)
+        x1, f1 = x, f
+        with np.errstate(all="ignore"):
+            xi, phi = (x1 - x2) / (x3 - x2), (f1 - f2) / (f3 - f2)
+            part = f1 / (f2 - f1) * f3 / (f2 - f3) + (x3 - x1) / (
+                x2 - x1
+            ) * f1 / (f3 - f1) * f2 / (f3 - f2)
+            smooth = (phi**2 < xi) & ((1.0 - phi) ** 2 < 1.0 - xi)
+        part = np.where(smooth, part, 0.5)
+    return out.reshape(np.shape(level.works))
+
+
+def time_to(
+    sf: Callable,
+    ff: Callable,
+    level: Level,
+    upper_bound: Optional[float] = None,
+    close: float = 0.0,
+):
+    """The first time at which a system's reliability has fallen to each of a
+    ``level``'s (see ``first_times``; a float for one), refusing one that it
+    starts below or never falls to, or not by ``upper_bound``."""
+    if upper_bound is not None and not 0.0 < upper_bound < math.inf:
+        raise ValueError(
+            "upper_bound must be a time above 0 by which the reliability is "
+            f"down to the target, got {upper_bound!r}."
+        )
+
+    def left(t: float) -> float:
+        return float(np.ravel(sf(np.array([t])))[0])
+
+    times = first_times(sf, ff, level, upper_bound, close)
+    if np.any(times == 0.0):
+        works, fails = left(0.0), float(np.ravel(ff(np.zeros(1)))[0])
+        # (To rounding: a target may be the reliability at 0 itself.)
+        below = np.where(
+            level.fails <= 0.5,
+            fails > level.fails * (1.0 + 1e-12),
+            works < level.works * (1.0 - 1e-12),
+        )
+        if np.any(below):
             raise ValueError(
-                f"target reliability {target} is never reached: the system "
-                f"reliability never falls below {floor:.6g} (a part of the "
-                "system never fails)."
+                f"target reliability {np.max(level.works):.15g} exceeds the "
+                f"system reliability at t=0 ({works:.6g}); it is never "
+                "reached."
             )
-    return float(brentq(f, 0.0, hi))
+    if np.any(np.isinf(times)):
+        lowest = f"target reliability {np.min(level.works):.15g}"
+        if upper_bound is not None:
+            raise ValueError(
+                f"{lowest} is not reached by upper_bound={upper_bound:g}, "
+                f"where the system reliability is {left(upper_bound):.6g}: "
+                "give a later one, or none for it to be found."
+            )
+        raise ValueError(
+            f"{lowest} is never reached: the system reliability never falls "
+            f"below {left(LATE):.6g} (a part of the system never fails)."
+        )
+    return float(times) if times.ndim == 0 else times
+
+
+def failed_by(
+    sf: Callable,
+    ff: Callable,
+    shares: np.ndarray,
+    left: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """The first times by which the ``shares`` have failed of a life (see
+    ``first_times``): ``inf`` for one that never does, as for a share of 1.
+    So much is ``left`` by then, one less the shares, to be given where few
+    are, as a share next to 1 does not tell how few."""
+    left = 1.0 - shares if left is None else left
+    times = np.where(left > 0.0, 0.0, np.inf)
+    some = (shares > 0.0) & (left > 0.0)
+    times[some] = first_times(sf, ff, Level(left[some], shares[some]))
+    return times
+
+
+def quantiles(sf: Callable, ff: Callable, p):
+    """The first times by which the shares ``p`` have failed of a life (see
+    ``first_times``), for its ``qf``: a float for one, and ``inf`` for a
+    share of 1."""
+    given = np.asarray(p, dtype=float)
+    shares = given.ravel()
+    if not np.all((shares >= 0.0) & (shares <= 1.0)):
+        raise ValueError(
+            "qf takes shares failed in [0, 1] (a probability of failing by "
+            f"the time); got {p!r}."
+        )
+    times = failed_by(sf, ff, shares)
+    never = np.isinf(times) & (shares < 1.0)
+    if np.any(never):
+        left = float(np.ravel(sf(np.array([LATE])))[0])
+        raise ValueError(
+            f"qf found no time by which a share {np.max(shares[never]):g} "
+            "have failed: too many never fail (some of its parts never do), "
+            f"and the reliability never falls below {left:.6g}. Ask for a "
+            "smaller share."
+        )
+    return times.item() if given.ndim == 0 else times.reshape(given.shape)
 
 
 def cumulative_hazard(sf, ff) -> np.ndarray:
@@ -286,122 +618,76 @@ def cumulative_hazard(sf, ff) -> np.ndarray:
         return np.where(ff < 0.5, -np.log1p(-np.minimum(ff, 0.5)), -np.log(sf))
 
 
-def density_by_differences(at, x: np.ndarray, h: np.ndarray) -> np.ndarray:
-    """A failure density at the times ``x`` by central differences of
-    step ``h`` of ``at(t)``, the probabilities of working and of failing
-    at the times ``t`` (see ``NonRepairableRBD.df``): the lower point
-    clipped at 0 (the difference is one-sided near 0), the change taken of
-    whichever of the two is the smaller (it keeps its precision), and a
-    negative result (rounding) clipped to 0."""
-    x_hi, x_lo = x + h, np.maximum(x - h, 0.0)
-    sf_lo, ff_lo = at(x_lo)
-    sf_hi, ff_hi = at(x_hi)
-    change = np.where(ff_hi <= 0.5, ff_hi - ff_lo, sf_lo - sf_hi)
-    return np.clip(change / (x_hi - x_lo), 0.0, None)
-
-
-def mean_given_failure(
-    duration: float, failed: float, failing: float
-) -> float:
-    """The mean time to failure of the systems that fail by ``duration``,
-    ``E[T | T <= D] = D - (integral of F from 0 to D) / F(D)``, from the
-    integral of the probability of having failed, ``failed``, and that
-    probability at the end, ``failing``: from the failures alone, so that
-    a small one keeps its precision."""
-    return float(duration - failed / failing)
+def hazard_rate(density, sf) -> np.ndarray:
+    """The hazard rate of a system from its failure ``density`` and its
+    probability of working ``sf``: ``+inf`` where it cannot work."""
+    density, sf = np.asarray(density, float), np.asarray(sf, float)
+    return np.divide(
+        density, sf, out=np.full_like(density, np.inf), where=sf > 0
+    )
 
 
 def rate_parts(
-    importance: Mapping[Any, Any],
+    values: SystemValues,
     density_of: Callable[[Any, np.ndarray], np.ndarray],
     x: np.ndarray,
-    groups=(),
-    inputs: Optional[Callable[[np.ndarray], Tuple[dict, dict]]] = None,
-    fails: Optional[Callable[[dict, dict], Any]] = None,
-    scale: Optional[Callable[[], float]] = None,
     held: Collection[Any] = (),
-) -> Dict[Any, np.ndarray]:
-    """Each element's part in the system reliability's rate of change at
-    the times ``x`` (see ``NonRepairableRBD.reliability_rate``): its
-    Birnbaum ``importance`` times ``density_of(element, x)``, negated; 0
-    for an element ``held``, and for one that cannot matter with an
-    infinite density (a Weibull life of shape below 1, at 0). And each of
-    the common-cause ``groups``' part, under the tuple of its members: the
-    system's change with its members' lives moved on and the rest held,
-    by central differences of ``fails(p, q)``, the system's probability
-    of failing at the elements' probabilities of working and of failing
-    that ``inputs(t)`` gives, the step at 0 sized by ``scale()``, a
-    typical failure time."""
-    members = {m for group in groups for m in group.members}
-    parts: Dict[Any, np.ndarray] = {}
-    for node, value in importance.items():
-        if node in members:
-            continue
-        value = np.asarray(value, dtype=float).reshape(x.shape)
-        if node in held:
-            parts[node] = np.zeros(x.shape)
-            continue
-        with np.errstate(invalid="ignore"):
-            part = -value * density_of(node, x)
-        parts[node] = np.where(value == 0.0, 0.0, part)
-    if groups:
-        assert inputs is not None and fails is not None and scale is not None
-        step = difference_steps(x, 1e-6, scale)
-        hi, lo = x + step, np.maximum(x - step, 0.0)
-        p, q = inputs(x)
-        ends = [inputs(t) for t in (hi, lo)]
-        for group in groups:
-            downs = []
-            for moved_p, moved_q in ends:
-                given, failing = dict(p), dict(q)
-                for member in group.members:
-                    given[member] = moved_p[member]
-                    failing[member] = moved_q[member]
-                downs.append(
-                    np.asarray(fails(given, failing), dtype=float).reshape(
-                        x.shape
-                    )
-                )
-            parts[tuple(group.members)] = -(downs[0] - downs[1]) / (hi - lo)
-    return parts
+) -> Dict[Hashable, np.ndarray]:
+    """Each element's part in the rate of change of a system's reliability at
+    the times ``x`` (see ``NonRepairableRBD.reliability_rate``), and each
+    common-cause group's, under its members' names: how fast the system's
+    probability of failing rises with its own (``values.importances``) times
+    ``density_of(element, x)``, negated; 0 for an element ``held``. No
+    difference of the system's values is taken, which would lose the digits
+    of a small part beside a large one, and at the instant a life starts
+    would be half of what comes just after."""
+
+    def parts(t: np.ndarray) -> Dict[Hashable, np.ndarray]:
+        importances, _, _ = values.importances(*values.elements(t))
+        out: Dict[Hashable, np.ndarray] = {}
+        for name, importance in importances.items():
+            if name in held:
+                out[name] = np.zeros(t.shape)
+                continue
+            fails = density_of(values.element(name), t)
+            with np.errstate(invalid="ignore"):
+                out[name] = 0.0 - np.reshape(importance, t.shape) * fails
+        return out
+
+    out = parts(x)
+    # A life starts with an infinite density where its element cannot matter
+    # yet: 0 times infinity.
+    lost = np.any([np.isnan(part) for part in out.values()], axis=0)
+    lost &= ~np.isnan(x)
+    if np.any(lost):
+        for name, limit in _limits_after(parts, x[lost]).items():
+            now = out[name][lost]
+            out[name][lost] = np.where(np.isnan(now), limit, now)
+    return out
 
 
-def barlow_proschan(
-    parts: Callable[[np.ndarray], Dict[Any, np.ndarray]],
-    models: Iterable[Any],
-    x,
-    end: Callable[[np.ndarray], float],
-    knots: Iterable[float] = (),
-) -> Dict[Any, Union[float, np.ndarray]]:
-    """Each element's (and common-cause group's) Barlow-Proschan
-    importance (see ``NonRepairableRBD.barlow_proschan_importance``): its
-    part of the system's failure density, ``parts(t)`` (see
-    ``rate_parts``), negated and integrated up to each time of ``x``, or
-    over the whole life (``x`` None), which ends at ``end(knots)``, over
-    the sum of the parts (``integrated_shares``); the integrals split at
-    the ``models``' knots (``model_knots``) and at ``knots`` (a phased
-    mission's phase boundaries, where the parts jump)."""
-    keys = list(parts(np.ones(1)))
+def _limits_after(
+    parts: Callable[[np.ndarray], Dict[Hashable, np.ndarray]], x: np.ndarray
+) -> Dict[Hashable, np.ndarray]:
+    """The limits of ``parts(t)`` from after each time ``t = x``, at which a
+    life starts: each goes as a power of the time since, which its values at
+    two times next to ``x`` tell. (Next to 0 there are numbers as near as is
+    asked for; next to any other time none nearer than the last digit, where
+    the power is told less closely.)"""
+    step = np.where(x > 0.0, np.spacing(x), 1e-150)
+    near, far = parts(x + step), parts(x + 2.0**20 * step)
+    close = np.where(x > 0.0, 1e-2, 1e-6)
+    out = {}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for name, part in near.items():
+            power = np.log2(far[name] / part) / 20.0
+            limit = np.where(power < 0.0, -np.inf, 0.0)
+            out[name] = np.where(np.abs(power) < close, part, limit)
+    return out
 
-    def columns(t: np.ndarray) -> np.ndarray:
-        found = parts(t)
-        return -np.column_stack([found[key] for key in keys])
 
-    split = np.concatenate(
-        [np.asarray(list(knots), dtype=float)]
-        + [model_knots(m) for m in models]
-    )
-    split = np.unique(split[np.isfinite(split) & (split > 0.0)])
-    if x is None:
-        ends = np.array([end(split)])
-    else:
-        ends = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
-        if np.any(~np.isfinite(ends)) or np.any(ends < 0.0):
-            raise ValueError(
-                f"Times must be finite and non-negative, got {x!r}."
-            )
-    shares = integrated_shares(columns, split, ends)
-    if x is None or np.ndim(x) == 0:
-        return {key: float(shares[0, j]) for j, key in enumerate(keys)}
-    shape = np.shape(x)
-    return {key: shares[:, j].reshape(shape) for j, key in enumerate(keys)}
+def system_density(parts: Mapping[Hashable, np.ndarray]) -> np.ndarray:
+    """A system's failure density from its elements' (and common-cause
+    groups') ``parts`` in its reliability's rate of change (see
+    ``rate_parts``)."""
+    return 0.0 - np.sum(list(parts.values()), axis=0)

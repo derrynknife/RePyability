@@ -31,8 +31,10 @@ from scipy import stats
 from scipy.optimize import brentq, minimize_scalar
 from scipy.special import roots_hermitenorm, roots_legendre
 
+from repyability.rbd import routes
 from repyability.rbd._streams import shared_seed
 from repyability.rbd.results import _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuse_removed_names
 
@@ -397,6 +399,16 @@ def _refine(objective, edges: np.ndarray, i: int) -> Tuple[float, float]:
     return float(res.x), float(res.fun)
 
 
+def _lowest(objective, edges: np.ndarray, values) -> Tuple[float, float]:
+    """The minimum of ``objective`` (see ``_refine``) short of the last edge,
+    from its ``values`` at the edges: each of their dips is refined, as the
+    lowest may lie between two edges beside one that is not the lowest."""
+    before = np.append(np.inf, values[:-2])
+    dips = np.flatnonzero((values[:-1] <= before) & (values[:-1] < values[1:]))
+    found = [_refine(objective, edges, int(i)) for i in dips]
+    return min(found, key=lambda each: each[1], default=(math.inf, math.inf))
+
+
 @dataclass(frozen=True)
 class RepairOrReplacePolicy(_ResultMapping):
     """The best rule for a new unit in the fleet: keep repairing it, or
@@ -736,6 +748,59 @@ class RepairOrReplace:
         self._fleet: Dict[int, Tuple[Any, ...]] = {}
         self._draws: Dict[Tuple[Any, ...], Tuple[Any, str]] = {}
 
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this fleet is worked out, found without
+        running it: numerically, or not at all (the units named by a model
+        that holds none of their frailties).
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        >>> from surpyval import JointFrailty
+        >>> from repyability import RepairOrReplace
+        >>> model = JointFrailty.from_params(
+        ...     (100.0, 2.0), (400.0, 2.0), 0.5, 1.0
+        ... )
+        >>> fleet = RepairOrReplace(
+        ...     model, repair_cost=1.0, replacement_cost=10.0
+        ... )
+        >>> routes = fleet.analysis_routes()
+        >>> routes["fleet_policy"].route, routes["unit_decisions"].route
+        ('numerical', 'refused')
+        """
+        priced = (
+            "The model's intensity and write-off hazard at each frailty, "
+            "integrated over the cycle{}, and the best age and count of "
+            "failures searched for."
+        )
+        bands = (
+            " The bands of a fitted model's cost rates (uncertainty=True) are "
+            "from draws of its parameters."
+        )
+        one = routes.AnalysisRoute(routes.NUMERICAL, priced.format("") + bands)
+        return routes.AnalysisRoutes(
+            {
+                "fleet_policy": routes.AnalysisRoute(
+                    routes.NUMERICAL,
+                    priced.format(" and over the fleet's frailties") + bands,
+                ),
+                "break_even_frailty": routes.AnalysisRoute(
+                    routes.NUMERICAL,
+                    "The frailty at which the best way to keep the unit "
+                    "saves nothing, by a search.",
+                ),
+                "unit_decision": one,
+                "unit_decisions": routes.checked(
+                    one.route, one.reason, self._known_frailties
+                ),
+            }
+        )
+
     # -- the fleet ----------------------------------------------------------
     def _best(self, max_failures: int):
         """The best of each rule for a new unit: memoised by the largest
@@ -748,17 +813,15 @@ class RepairOrReplace:
         cost, time = cycle.ages()
         with np.errstate(divide="ignore", invalid="ignore"):
             ages = np.where(np.isfinite(cost / time), cost / time, np.inf)
-        i = int(np.argmin(ages))
         best_age, age_rate = math.inf, keep
-        if i < len(ages) - 1:
 
-            def rate(s, j):
-                c, t = cycle.age(s, j)
-                return c / t
+        def rate(s, j):
+            c, t = cycle.age(s, j)
+            return c / t
 
-            T, value = _refine(rate, cycle.edges, i)
-            if math.isnan(keep) or value < keep * (1 - _TIE):
-                best_age, age_rate = T, value
+        T, value = _lowest(rate, cycle.edges, ages)
+        if math.isnan(keep) or value < keep * (1 - _TIE):
+            best_age, age_rate = T, value
         counts = engine.count_rates(max_failures, cycle)
         finite = np.isfinite(counts)
         k = int(np.nanargmin(counts)) + 1 if finite.any() else 1
@@ -1013,19 +1076,24 @@ class RepairOrReplace:
                     f"{frailty!r}."
                 )
             return value
-        known = self.model.frailties
-        if not known:
-            raise ValueError(
-                "the model has no fitted units' frailties (it was built "
-                "from parameters, or restored from a file): give the "
-                "unit's frailty as frailty=."
-            )
+        known = self._known_frailties()
         if unit not in known:
             raise ValueError(
                 f"the model has no unit {unit!r}: its units are named as "
                 "in the data it was fitted to (i)."
             )
         return float(known[unit])
+
+    def _known_frailties(self) -> Mapping:
+        """The model's estimate of each unit's frailty, by its name."""
+        known = self.model.frailties
+        if not known:
+            raise Refused(
+                "the model has no fitted units' frailties (it was built "
+                "from parameters, or restored from a file): give the "
+                "unit's frailty as frailty=."
+            )
+        return known
 
     @staticmethod
     def _unit_rules(engine: _Engine, a: float, u: float, g: float, kmax: int):
@@ -1042,26 +1110,17 @@ class RepairOrReplace:
         keep = cycle.keep()
         cost, time = cycle.ages()
         values = value(cost, time)
-        i = int(np.argmin(values))
-        age = (math.inf, keep)
-        if 0 < i < len(values) - 1:
+        age, least = (a, (math.nan, math.nan)), 0.0  # (Replaced now.)
+        if values[-1] < least:
+            age, least = (math.inf, keep), values[-1]
 
-            def at(s, j):
-                return value(*cycle.age(s, j))
+        def at(s, j):
+            return value(*cycle.age(s, j))
 
-            s, _ = _refine(at, cycle.edges, i)
-            age = (
-                a + s,
-                cycle.age(
-                    s,
-                    max(
-                        int(np.searchsorted(cycle.edges, s, side="right")) - 1,
-                        0,
-                    ),
-                ),
-            )
-        elif i == 0:
-            age = (a, (math.nan, math.nan))
+        s, found = _lowest(at, cycle.edges, values)
+        if found < least:
+            j = int(np.searchsorted(cycle.edges, s, side="right")) - 1
+            age = a + s, cycle.age(s, max(j, 0))
         cost, time = cycle.counts(kmax)
         counts = value(cost, time)
         k = int(np.argmin(counts)) + 1

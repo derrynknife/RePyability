@@ -16,6 +16,7 @@ from typing import (
     Callable,
     Dict,
     Hashable,
+    NamedTuple,
     NoReturn,
     Optional,
     Tuple,
@@ -28,6 +29,7 @@ from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
     _covariate_schedule,
+    _crew_chain,
     _crews,
     _demands,
     _duty,
@@ -37,6 +39,7 @@ from repyability.rbd import (
     _requirements,
     _shutdowns,
     _starts,
+    _tied_chain,
     _windows,
 )
 from repyability.rbd._block_replacement import (
@@ -57,11 +60,11 @@ from repyability.rbd._common import (
     _sf_values,
 )
 from repyability.rbd._condition_replacement import (
-    ConditionHead,
     condition_availability,
     condition_plan_availability,
 )
 from repyability.rbd._covariate_schedule import scheduled
+from repyability.rbd._events import moved_dates
 from repyability.rbd._hidden_life import (
     TestedLife,
     TestedLifeCurve,
@@ -73,23 +76,31 @@ from repyability.rbd._hidden_tests import (
     kept_starts,
     starts_on,
 )
-from repyability.rbd._level_replacement import LevelHead, level_model
+from repyability.rbd._level_replacement import level_model
 from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
+from repyability.rbd._measures import density, gained, guaranteed
+from repyability.rbd._minimal_repair import MinimalRepairCurve, minimal_curve
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
-    distribution_name,
+    before_nudge,
     failure_time_scale,
+    has_density,
     is_fixed_probability,
     model_mean,
+    never_fails,
+    reached,
 )
 from repyability.rbd._point_availability import (
+    BackCurve,
     BlockCurve,
     ExponentialCurve,
     First,
+    FixedCycleCurve,
     InspectionCurve,
-    MinimalRepairCurve,
+    KeptCurve,
+    Later,
     MixedCurve,
     OffLine,
     PartialTestCurve,
@@ -97,6 +108,7 @@ from repyability.rbd._point_availability import (
     ShiftedCurve,
     StartedBlockCurve,
     SteadyCurve,
+    Survival,
     SwitchedCurve,
     SystemCurve,
     TimeChangedCurve,
@@ -104,17 +116,21 @@ from repyability.rbd._point_availability import (
 )
 from repyability.rbd._point_availability import knots as point_knots
 from repyability.rbd._point_availability import (
+    nearest,
     on_grid,
+    on_grids,
     repair_scale,
     settled_within,
+    since_block,
+    soon_step,
+    tabulated,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
-from repyability.utils.checks import (
-    structure_method,
-)
+from repyability.utils.checks import structure_method
+from repyability.utils.vectors import ROUNDED, WITHIN
 
 
 def _draws_start(start) -> bool:
@@ -122,7 +138,8 @@ def _draws_start(start) -> bool:
     None for new) draws what is left of its life, repair or maintenance:
     when it is down, or may be (it may fail to start), up at an age, or up
     with a life of its own (a measured level, or its own model). Up at age
-    0 with the node's life, it is new, whatever its ``since_scheduled``."""
+    0 with the node's life, it is new, whatever its ``since_scheduled``
+    (or its ``due_in``)."""
     return isinstance(start, NodeState) and (
         _starts.up_chance(start) < 1.0 or start.age > 0 or start.own_life
     )
@@ -160,8 +177,28 @@ _GROUPS_OVER_TIME = (
 #: availability (see ``_point_availability``): the error falls as the
 #: square of the step, to about 4e-8 here in a mission average.
 _POINT_STEPS = 1000
+#: And of one put in between two replacements on dates: a value many dates on
+#: moves with how often they are by many times what this curve does, and so
+#: does its error.
+_BETWEEN_DATES_STEPS = 4000
+#: Over so much of the middle 80% of a life that is steep at 0, where that is
+#: more: a life of which most units fail almost at once and the rest last long
+#: (a Weibull's of a shape under 0.4, say) would need millions of steps of its
+#: median (see ``_steep_scale``).
+_STEEP = 16.0
+#: And over the ages at which it may fail, of one replaced at an age soon after
+#: a guaranteed life: but no more than so many times as fine, as one that may
+#: fail for so short a time has hardly ever failed more than once.
+_FAILING_STEPS = 256
+_FAILING_FINER = 8
+#: And of a cold standby pair with both units repaired at once, whose cycle
+#: is worked out less closely than those steps follow it.
+_BOTH_STEPS = 500
 
 
+#: The least of its typical up time that a unit is followed for, however soon
+#: the last time asked for: the cube of a far shorter step is no number.
+_SOONEST = 1e-60
 #: The most grid points for one component's point availability.
 _POINT_MAX = 2**22
 
@@ -170,12 +207,19 @@ _POINT_MAX = 2**22
 _MISSION_POINTS = 5_000_000
 
 
-def _settling_end(curve, long_run: Optional[float], cycle: float, end: float):
+def _settling_end(
+    curve,
+    long_run: Optional[float],
+    cycle: float,
+    end: float,
+    within: Optional[float] = None,
+):
     """How far to follow a component's curve that has not settled at its
     long-run unavailability ``long_run`` by ``end`` (see ``_unit_curve``).
     Its distance from that value falls by about the same factor each
     ``cycle`` (an up and a down time), so the largest distances in its
-    last two cycles say when it will have settled (``settled_within``): the
+    last two cycles say when it will have settled (``settled_within``, or to
+    ``within``): the
     curve is followed until that point is three quarters of the way along,
     as the check wants, and a cycle more. Four times as far where they do
     not say (a distance that does not fall, or too few cycles followed)."""
@@ -191,7 +235,8 @@ def _settling_end(curve, long_run: Optional[float], cycle: float, end: float):
     before = float(off[(t > last - 2.0 * cycle) & (t <= last - cycle)].max())
     if not 0.0 < recent < before:
         return grow
-    within = settled_within(long_run)
+    if within is None:
+        within = settled_within(long_run)
     cycles = max(math.log(within / recent) / math.log(recent / before), 0.0)
     settled = last + cycles * cycle
     return min(grow, max(1.25 * end, settled / 0.75 + cycle))
@@ -202,6 +247,7 @@ def _up_scale(model, age: Optional[float]) -> float:
     ``age``, if given), to size its point-availability grid by: the smaller
     of its median and the width of its middle 80%; else its typical failure
     time (NaN if it has none, e.g. it never fails)."""
+    model = before_nudge(model)
     scale = float("nan")
     qf = getattr(model, "qf", None)
     if qf is not None:
@@ -223,6 +269,29 @@ def _up_scale(model, age: Optional[float]) -> float:
     if age is not None:
         scale = age if not np.isfinite(scale) else min(scale, age)
     return float(scale)
+
+
+def _steep_scale(model) -> float:
+    """The width of the middle 80% of a life that is steep at 0, ever less
+    likely to end as it goes on: each tenth of the units takes longer to fail
+    than the tenth before it. 0 for any other life. However many of its units
+    fail soon after 0, the early grids follow them (see
+    ``_point_availability.unit_curve``), and it bends no more sharply later
+    than at ages as long."""
+    try:
+        with np.errstate(all="ignore"):
+            tenths = np.ravel(
+                np.asarray(
+                    before_nudge(model).qf(np.linspace(0.1, 0.9, 9)), float
+                )
+            )
+    except (AttributeError, *MODEL_ERRORS):  # no quantiles
+        return 0.0
+    if not np.all(np.isfinite(tenths)):  # (Some never fail.)
+        return 0.0
+    each = np.diff(tenths, prepend=0.0)
+    steep = np.all(each[1:] >= each[:-1])
+    return float(tenths[-1] - tenths[0]) if steep else 0.0
 
 
 def _settling(curves) -> Tuple[float, Optional[float]]:
@@ -267,17 +336,37 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
     shelf = r.refusal(partial(_requirements._require_no_shelf, rbd, node))
     if shelf:
         return r.REFUSED, shelf
+    tied = _tied_chain.group_of(rbd, node)
+    if tied is not None:
+        message = r.refusal(partial(_tied_chain.rates, rbd, tied))
+        if message:
+            return r.REFUSED, message
+        return r.NUMERICAL, f"{_tied_chain.HOW}, followed over time"
     if node in rbd._standby:
         message = r.refusal(
             partial(_long_run._require_standby_over_time, rbd, node)
         )
         if message:
             return r.REFUSED, message
+        if (
+            _long_run._standby_by_cycle(rbd, node)
+            and rbd._standby[node].dormancy_factor != 0.0
+        ):
+            return (
+                r.NUMERICAL,
+                "the runs of the units of a warm standby pair with one repair "
+                "at a time, as renewal equations on a grid",
+            )
         if _long_run._standby_by_cycle(rbd, node):
             return (
                 r.NUMERICAL,
-                "the regeneration cycle of a cold standby pair with one "
-                "repair at a time, as a renewal equation on a grid",
+                "the regeneration cycle of a cold standby pair with "
+                + (
+                    "one repair at a time"
+                    if _long_run._standby_crews(rbd) == 1
+                    else "a crew each"
+                )
+                + ", as a renewal equation on a grid",
             )
         if rbd._standby[node].key == "markov":
             return (
@@ -330,7 +419,9 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
     if not message and node in rbd._inspection:
         message = r.refusal(
-            partial(_requirements._require_tested_exact, rbd, node)
+            partial(
+                _requirements._require_tested_exact, rbd, node, window=True
+            )
         )
     upgraded = _requirements._upgrade_kind(rbd, node)
     if not message and upgraded is not None:
@@ -460,26 +551,34 @@ def _time_changed_over_time(rbd, node, kind: str) -> Tuple[str, str]:
 def _over_time(
     rbd,
     reason: str = (
-        "Each component's renewal equation solved on a grid (to about "
-        "1e-7), and the system exactly at its components' availabilities "
-        "at each time."
+        "Each component's renewal equation solved on a grid, and the "
+        "system exactly at its components' availabilities at each time."
     ),
     kind: str = "availability",
 ) -> "AnalysisRoute":
     """How the availability over time from new is found (see
     ``analysis_routes``), and what is built on it: the method's
     ``reason``. ``kind`` is what is asked: the ``"availability"``, the
-    expected events over a ``"window"``, or the ``"capacity"``, which
-    with limited repair crews come from their chain (see
-    ``_crew_over_time``)."""
+    expected events over a ``"window"``, the failures' ``"frequency"``, or
+    the ``"capacity"``, which with limited repair crews come from their
+    chain (see ``_crew_over_time``)."""
     from repyability.rbd import routes as r
 
+    if kind == "frequency":
+        # What counts the failures over a window, where they have a rate.
+        window = _over_time(rbd, reason, "window")
+        if window.route == r.REFUSED:
+            return window
+        refusal = r.refusal(partial(_requirements._require_failure_rates, rbd))
+        if refusal:
+            return r.refused(refusal, _requirements._rate_blockers(rbd))
+        return _crew_over_time(rbd, kind) if rbd._crews_couple() else window
     refusal = r.refusal(partial(_shutdowns.require_over_time, rbd))
     if refusal:
         return r.refused(refusal)
     if rbd._crews_couple():
         return _crew_over_time(rbd, kind)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         refusal = r.refusal(
             partial(
                 _ccf_groups._require_groups_over_time,
@@ -489,7 +588,10 @@ def _over_time(
         )
         if refusal:
             return r.refused(refusal)
-        reason = reason + _GROUPS_OVER_TIME
+        if rbd.ccf_groups:
+            reason = reason + _GROUPS_OVER_TIME
+        if rbd._tied_groups:
+            reason = reason + _tied_chain.JOINTLY
     nodes = {node: _node_over_time(rbd, node, kind) for node in rbd.components}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -517,7 +619,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
     chain = (
         "The Markov chain of the components' states and the repair "
         "queue, followed over time from its state at 0 by "
-        "uniformization (to about 1e-13): "
+        "uniformization: "
     )
     nested = _crew_nested(rbd, frozenset())
     if kind == "window" and nested:
@@ -533,6 +635,18 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "the system's expected failures, and each component's "
             "failures and down time, are the integrals of their rates "
             "over its states."
+        )
+    elif kind == "frequency":
+        reason = chain + (
+            "the system's failure frequency is the rate of its components' "
+            "failures that take it down, in each state"
+            + (
+                ", and each nested RBD's own frequency times its importance "
+                "over the chain and the other nested RBDs' patterns"
+                if nested
+                else ""
+            )
+            + "."
         )
     elif kind == "rate":
         reason = chain + (
@@ -573,7 +687,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "it is up in, and the mission availability its integral, "
             "exactly."
         )
-    inner = "availability" if kind == "rate" else kind
+    inner = {"rate": "availability", "frequency": "window"}.get(kind, kind)
     nodes = {node: _node_over_time(rbd, node, inner) for node in nested}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -614,10 +728,11 @@ def _availability_curves(
     states rather than new. With limited repair crews the nodes are not
     independent: their values over time come from the crews' chain
     instead (see ``_crew_curve``). Nor are the members of common-cause
-    groups, though each member's own curve is as without its group:
+    groups, though each member's own curve is that of a unit alone (at
+    its whole failure rate, see ``_requirements._own_failures``):
     ``groups`` says the caller takes them in (see ``_groups_curve``)."""
     assert not rbd._crews_couple(), "the crews' chain, not curves"
-    assert groups or not rbd.ccf_groups, "the groups' curve, not curves"
+    assert groups or not rbd._joint_groups, "the groups' curve, not curves"
     state = state or {}
     curves: dict = {}
     degrading = rbd._capacity_models() if stages else {}
@@ -625,8 +740,8 @@ def _availability_curves(
     # The curves already built as asked for here (see
     # ``RepairableRBD._keeping_curves``): each stands for building it.
     kept = rbd._curve_keep
-    # The plain units whose curves are built, for their twins.
-    plain: list = []
+    # The units whose curves are built, for their twins (see ``_rests_on``).
+    alone: list = []
     for node, component in rbd.components.items():
         if node in skip:
             continue
@@ -644,7 +759,7 @@ def _availability_curves(
             if found is not None:
                 curves[node] = found
                 continue
-        twin = _curve_twin(rbd, node, start, node in degrading, plain)
+        twin = _curve_twin(rbd, node, start, node in degrading, alone)
         if twin is not None:
             curves[node] = curves[twin]
         else:
@@ -652,19 +767,24 @@ def _availability_curves(
             if kept is not None and key is not None:
                 built = kept.get((key, counts))
             if built is None:
-                built = _node_curve(
+                built = _starting(
                     rbd,
                     node,
-                    component,
-                    horizon,
-                    counts,
-                    node in degrading,
-                    stages,
                     start,
+                    _node_curve(
+                        rbd,
+                        node,
+                        component,
+                        horizon,
+                        counts,
+                        node in degrading,
+                        stages,
+                        start,
+                    ),
                 )
             curves[node] = built
-            if _plain_unit(rbd, node):
-                plain.append((node, start, node in degrading))
+            if _rests_on(rbd, node) is not None:
+                alone.append((node, start, node in degrading))
         if kept is not None and key is not None:
             kept[(key, counts)] = curves[node]
         if memo is not None and key is not None:
@@ -720,13 +840,13 @@ def _kept_for(rbd, changed) -> Optional[dict]:
     }
 
 
-def _plain_unit(rbd, node) -> bool:
+def _plain_unit(rbd, node, maintained: bool = False) -> bool:
     """Whether a component's curve follows from its life and repair
     models alone (and its state at 0): a unit with no schedule, tests,
     imperfect repair or maintenance group, not a nested RBD or a
     standby group, nor on a duty plan that changes over time (its curve
     is its plan's too). Another with the same models has the same
-    curve."""
+    curve. ``maintained``: but for a schedule or tests of its own."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     return not (
@@ -735,32 +855,79 @@ def _plain_unit(rbd, node) -> bool:
         or _demands.demand_times_life(rbd, node) is not None
         or _demands.planned_demands_life(rbd, node) is not None
         or node in rbd._standby
-        or node in rbd._inspection
-        or node in rbd._preventive
         or node in rbd._imperfect
         or node in rbd._member_group
+        or not maintained
+        and (node in rbd._inspection or node in rbd._preventive)
     )
 
 
-def _curve_twin(rbd, node, start, degrading: bool, plain: list):
-    """A component among ``plain`` (each ``(node, start, degrading)``,
-    a plain unit whose curve is built) whose curve is ``node``'s: the
-    same life and repair models, the same state at 0 and stages followed
-    alike; or None. Identical components (a bank of pumps) then share
-    one curve."""
-    if not plain or not _plain_unit(rbd, node):
+def _rests_on(rbd, node) -> Optional[tuple]:
+    """All that a component's curve follows from but its state at 0 and
+    the stages followed: its life and repair models, and its schedule, tests
+    and upgrade (each field of them: a new one counts). None for one whose
+    curve is its own: tied to others or to a calendar of the site's (a
+    maintenance group, a shutdown, opportunities, a duty plan, demands), a
+    nested RBD or a standby group, repaired or maintained imperfectly, or
+    refused by its name (a shelf of spares)."""
+    from repyability.rbd import _shelves
+
+    schedule = rbd._preventive.get(node)
+    tests = rbd._inspection.get(node)
+    if (
+        not _plain_unit(rbd, node, maintained=True)
+        or node in rbd._restoring
+        or _shelves.held(rbd, node)
+        or schedule is not None
+        and (
+            schedule.policy == "calendar"
+            or schedule.shutdown is not None
+            or schedule.age_clock is not None
+            or schedule.clock is not None
+        )
+        or tests is not None
+        and (tests.shutdown is not None or tests.clock is not None)
+    ):
         return None
+    component, upgrade = rbd.components[node], rbd._upgrades.get(node)
+    return (
+        component.reliability,
+        component.time_to_replace,
+        schedule,
+        tests,
+        # (Not its cost.)
+        None if upgrade is None else (upgrade.at, upgrade.life, upgrade.kept),
+    )
+
+
+def _alike(a, b) -> bool:
+    """Whether two parts of what a curve rests on (``_rests_on``) are the
+    same: numbers and names that are equal, models that are the same, and
+    tuples of these."""
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
-    same = NonRepairableRBD._same_model
-    component = rbd.components[node]
-    for other, other_start, other_degrading in plain:
-        known = rbd.components[other]
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return len(a) == len(b) and all(map(_alike, a, b))
+    plain = (bool, int, float, str, np.number, type(None))
+    if isinstance(a, plain) or isinstance(b, plain):
+        return type(a) is type(b) and a == b
+    return NonRepairableRBD._same_model(a, b)
+
+
+def _curve_twin(rbd, node, start, degrading: bool, built: list):
+    """A component among ``built`` (each ``(node, start, degrading)``, one
+    whose curve is built and rests on nothing of its own, see
+    ``_rests_on``) whose curve is ``node``'s: the same models, maintenance
+    and tests, the same state at 0 and stages followed alike; or None.
+    Identical components (a bank of pumps) then share one curve."""
+    own = _rests_on(rbd, node) if built else None
+    if own is None:
+        return None
+    for other, other_start, other_degrading in built:
         if (
             other_degrading == degrading
             and other_start == start
-            and same(known.reliability, component.reliability)
-            and same(known.time_to_replace, component.time_to_replace)
+            and _alike(_rests_on(rbd, other), own)
         ):
             return other
     return None
@@ -811,12 +978,16 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
+        # (As far as the operating time by then, and what is due at it. With
+        # its counts whatever is asked, as it is read beside its events: see
+        # TimeChangedCurve._own.)
+        ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
-            max(float(plan.operating(horizon)), 1e-12 * horizon),
-            counts,
+            max(ran, 1e-12 * horizon),
+            True,
             degrading,
             stages,
             start,
@@ -843,9 +1014,10 @@ def _node_curve(
     unit = _requirements._tested_unit(rbd, node)
     if unit is not None:
         return _tested_unit_curve(rbd, node, unit, horizon, start)
-    life = _requirements._tested_life(rbd, node)
+    steady = start is not None and start.stationary
+    life = _requirements._tested_life(rbd, node, np.inf if steady else horizon)
     if life is not None:
-        return _tested_life_curve(rbd, node, life, start)
+        return _tested_life_curve(rbd, node, life, start, horizon)
     rate, interval = _requirements._inspected_rate(rbd, node)
     inspection = rbd._inspection[node]
     if inspection.partial:
@@ -880,6 +1052,56 @@ def _node_curve(
     return InspectionCurve(rate, interval, phase, since)
 
 
+def _starting(rbd, node, start, curve):
+    """The unit's ``curve``, which then says how fast it changes just after
+    0 (its ``soon``, see ``_rates.soon``) where that is not its own to say,
+    and is a life's or a repair's just begun: its failures come at the life's
+    density, and those dead on arrival, or down since 0, are back at the
+    repair's, but for those that are dead again."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    component = rbd.components[node]
+    if (
+        hasattr(curve, "soon")
+        or isinstance(curve, (ExponentialCurve, SystemCurve, TimeChangedCurve))
+        or isinstance(component, RepairableRBD)
+        or node in rbd._standby
+        or _demands.demand_times_life(rbd, node) is not None
+        or _demands.planned_demands_life(rbd, node) is not None
+        or _duty.planned_life(rbd, node) is not None
+    ):
+        return curve
+    fresh = start is None or (
+        not start.stationary
+        and start.new
+        and not start.own_life
+        and start.due_in is None
+        and not start.since_scheduled
+    )
+    down = start is not None and not (
+        start.stationary or start.alive or start.down_for or start.own_life
+    )
+    if not (fresh or down) or (
+        start is not None and start.start_probability < 1.0
+    ):
+        return curve
+    life, back = component.reliability, component.time_to_replace
+    if down and start.maintenance:
+        back = rbd._preventive[node].duration
+    dead = float(_cdf_values(life, np.zeros(1))[0])
+    if back is None or float(_cdf_values(back, np.zeros(1))[0]) > 0.0:
+        return curve  # (Some are back at once.)
+    if down:
+        curve.soon = lambda t: (1.0 - dead) * density(back, t)
+    elif node in rbd._inspection:
+        curve.soon = lambda t: -density(life, t)  # (Unseen until a test.)
+    else:
+        curve.soon = lambda t: (
+            dead * (1.0 - dead) * density(back, t) if dead else 0.0
+        ) - density(life, t)
+    return curve
+
+
 def _called_curve(
     rbd,
     node,
@@ -896,10 +1118,12 @@ def _called_curve(
     (chance, starts), (missed, fails) = _starts.possible(start)
     options = (horizon, counts, degrading, stages)
     up = _node_curve(rbd, node, component, *options, starts)
+    up = _starting(rbd, node, starts, up)
     if isinstance(up, ExponentialCurve):
         return ExponentialCurve(up.life, up.total, chance)
     with _starts.in_one(node, start, fails):
         down = _node_curve(rbd, node, component, *options, fails)
+        down = _starting(rbd, node, fails, down)
     return MixedCurve([(chance, up), (missed, down)])
 
 
@@ -953,41 +1177,67 @@ def _tested_unit_curve(rbd, node, unit: TestedUnit, horizon: float, start):
     ``down_for``. From a state its tests are on the calendar its phase
     places (``k T - phase``), as the simulation's."""
     inspection = rbd._inspection[node]
+    given: tuple
     if start is None or (start.new and start.since_scheduled is None):
-        if inspection.offset:
-            return unit.curve(horizon, inspection.offset, 0)
-        return unit.curve(horizon, 0.0, 1)
-    phase = _test_phase(inspection, start)
-    if start.stationary:
-        return unit.curve(horizon, -phase, 1, ("stationary",))
-    if not start.alive:
-        return unit.curve(horizon, -phase, 1, ("down", start.down_for))
-    since = min(start.age, start.since_scheduled or 0.0)
-    return unit.curve(horizon, -phase, 1, ("alive", start.age, since))
+        given = (inspection.offset, 0) if inspection.offset else (0.0, 1)
+    else:
+        phase = _test_phase(inspection, start)
+        given = -phase, 1
+        if start.stationary:
+            given += (("stationary",),)
+        elif not start.alive:
+            given += (("down", start.down_for),)
+        else:
+            since = min(start.age, start.since_scheduled or 0.0)
+            given += (("alive", start.age, since),)
+    return _followed(unit, horizon, *given)
 
 
-def _tested_life_curve(rbd, node, life: TestedLife, start):
+def _followed(
+    unit: TestedUnit, horizon: float, base: float, k0: int, start: Any = None
+):
+    """``unit``'s curve (see ``TestedUnit.curve``), and how it is followed
+    closer (see ``_near_a_guarantee``); ``start`` may be a function of the
+    ``setup`` it is on."""
+
+    def curve(unit: TestedUnit, to: float):
+        given = start(unit.setup) if callable(start) else start
+        return unit.curve(to, base, k0, given)
+
+    out = curve(unit, horizon)
+    out.closer = lambda to: curve(unit._finer, to)
+    return out
+
+
+def _tested_life_curve(
+    rbd, node, life: TestedLife, start, horizon: float = np.inf
+):
     """A tested component's point availability and events from 0, for
     a life other than exponential (see ``_hidden_life``): new at 0
     (first tested at its offset, or after an interval), in its long-run
-    state, or known up at its last test (or since put into service) at
-    the age its state gives."""
+    state, or at the age its state gives, known up at its last test unless
+    it was put into service since. Followed to the ``horizon`` at most."""
     inspection = rbd._inspection[node]
     interval = inspection.interval
+    to = partial(TestedLifeCurve, life, horizon=horizon)
     if start is None:
-        return TestedLifeCurve(life, inspection.offset or interval)
+        return to(inspection.offset or interval)
     # Up: its repairs take no time (see _check_state).
     phase = _test_phase(inspection, start)
     if start.stationary:
         return TestedLifeSteady(life, phase)
+    first = interval - phase if phase else interval
+    if not start.age:
+        return to(first)
     model = life.model
-    # Last known up at its last test (or when put into service since;
-    # at 0 with no since_scheduled), at age ``known_age``; at 0 it is
-    # ``start.age`` old.
+    # Last known up at its last test (at 0 with no since_scheduled), at age
+    # ``known_age``. Put into service since, it has never been known up.
     since = min(start.age, start.since_scheduled or 0.0)
-    known_age = np.array([start.age - since])
-    known_up = float(_sf_values(model.sf, known_age)[0])
-    known_down = float(np.atleast_1d(model.ff(known_age))[0])
+    known_up, known_down = 1.0, 0.0
+    if since < start.age:
+        known_age = np.array([start.age - since])
+        known_up = float(_sf_values(model.sf, known_age)[0])
+        known_down = float(np.atleast_1d(model.ff(known_age))[0])
 
     def initial(x):
         later = start.age + np.asarray(x, dtype=float)
@@ -1001,8 +1251,10 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
             failed = known_up - _sf_values(model.sf, later)
         return np.clip(failed / known_up, 0.0, 1.0)
 
-    first = interval - phase if phase else interval
-    return TestedLifeCurve(life, first, initial, initial_down)
+    def initial_rate(x):
+        return density(model, start.age + np.asarray(x, float)) / known_up
+
+    return to(first, initial, initial_down, initial_rate, age=start.age)
 
 
 def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
@@ -1064,6 +1316,17 @@ def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
                 f"The state of component {node!r} must be a NodeState, "
                 f"got {value!r}."
             )
+        if _crews._markov(rbd, node):
+            _shutdowns.check_state(rbd, node, value)
+            out[node] = component._placed(node, value)
+            continue
+        if value.state is not None:
+            raise ValueError(
+                f"Component {node!r} is not a MarkovComponent restored by "
+                "its own transitions, so it has no state to name (state="
+                f"{value.state!r}): give its age, or alive=False if it is "
+                "down."
+            )
         possible = _starts.possible(value)
         for _, one in possible:
             with _starts.in_one(node, value, one):
@@ -1077,13 +1340,15 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
     """Raise if a component cannot be in ``state``: a ``since_scheduled``
     off a calendar or past its interval, maintenance it does not have, an age
     it cannot be up at or a repair or maintenance that is always over
-    sooner, a virtual age of a component not repaired imperfectly, or a
+    sooner, a virtual age of a component not repaired imperfectly, a planned
+    replacement moved that it does not have (a ``due_in``), or a
     state of a kind of component whose state is not taken (an
     imperfectly repaired one's, outside a simulation)."""
     schedule = rbd._preventive.get(node)
     inspection = rbd._inspection.get(node)
     _shutdowns.check_state(rbd, node, state)
     _requirements._check_plan_state(rbd, node, state)
+    _requirements._check_moved(rbd, node, state)
     if state.virtual_age is not None and not _keeps_virtual_age(rbd, node):
         raise ValueError(
             f"Component {node!r} is not repaired imperfectly (it has no "
@@ -1137,12 +1402,25 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "replacement, replacement on condition, or tests): give "
                 "it no since_scheduled."
             )
-        if state.since_scheduled >= interval:
+        if state.since_scheduled > interval:
             raise ValueError(
                 f"Component {node!r}: since_scheduled, "
                 f"{state.since_scheduled:g}, is the time since its last "
-                "scheduled replacement or test, "
-                f"less than its interval, {interval:g}."
+                "scheduled replacement or test, at most its interval, "
+                f"{interval:g} (the next is then due now)."
+            )
+        if (
+            state.since_scheduled == interval
+            and state.alive
+            and schedule is not None
+            and schedule.level is not None
+        ):
+            raise ValueError(
+                f"Component {node!r} is inspected for its degradation "
+                "level, and the level measured now is an inspection's: "
+                "give since_scheduled=0 (a unit found at or past the level "
+                "it is replaced at, and its replacement begun: "
+                "alive=False, maintenance=True)."
             )
     if state.maintenance and (schedule is None or schedule.duration is None):
         raise ValueError(
@@ -1153,12 +1431,6 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
         # A standby group in its long-run state starts its units'
         # chain from its long-run distribution.
         return
-    if node in rbd._standby and rbd._standby[node].key == "markov":
-        raise NotImplementedError(
-            f"Component {node!r} is a Markov component, whose state at 0 "
-            "is its own start: build it with start= (a state, or the "
-            "probability of each), and leave it out here."
-        )
     if node in rbd._standby:
         raise NotImplementedError(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
@@ -1259,19 +1531,20 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
             own, at = _overrides.life_now(node, component, state)
             life, age = own, 0.0 if at is None else at
         survive = _sf_values(life.sf, np.array([age]))
-        if not survive[0] > 0.0:
+        if not reached(survive):
             raise ValueError(
                 f"Component {node!r} cannot be up at age {age:g}: its "
-                "reliability there is 0."
+                f"reliability there is {survive[0]:.3g}."
             )
         return
+    _crews.check_state(rbd, node, state)
     model = (
         schedule.duration  # type: ignore[union-attr]
         if state.maintenance
         else component.time_to_replace
     )
     left = _sf_values(model.sf, np.array([state.down_for]))
-    if not left[0] > 0.0:
+    if not reached(left):
         raise ValueError(
             f"Component {node!r} cannot have been down for "
             f"{state.down_for:g}: its "
@@ -1311,6 +1584,8 @@ def _check_own_life(rbd, node, state: NodeState, simulated: bool):
         what = "operates part of the time (a duty)"
     elif any(node in group.members for group in rbd.ccf_groups):
         what = "is in a common-cause group"
+    elif _tied_chain.group_of(rbd, node) is not None:
+        what = "is tied to others by dependencies"
     elif (
         schedule is not None
         and schedule.policy == "condition"
@@ -1370,7 +1645,7 @@ def _check_simulated(rbd, states: dict) -> None:
             continue
         if start.stationary:
             raise NotImplementedError(_STATIONARY_SIMULATION)
-        if start.new:
+        if start.new or _crews._markov(rbd, node):
             continue
         if (
             type(component) is not NonRepairable
@@ -1396,8 +1671,14 @@ def _check_simulated(rbd, states: dict) -> None:
                     "give a surpyval parametric model."
                 )
     if served:
+        # (A repair that waits out its own delay first holds no crew yet.)
         _starts.require_crews(
-            [start for node, start in states.items() if node in served],
+            [
+                start
+                for node, start in states.items()
+                if node in served
+                and (start.maintenance or not _crews._delays_crews(rbd, node))
+            ],
             rbd.repair_crews,
         )
 
@@ -1490,10 +1771,10 @@ def _closed_form_rates(rbd, states, nodes=None) -> Dict[Hashable, float]:
 
 def _uniformized(what: str, generator, start, steady, vectors):
     """A Markov chain followed over time from ``start`` (see
-    ``_chain_transient.Uniformized``), or a NotImplementedError saying
+    ``_chain_transient.followed``), or a NotImplementedError saying
     whose (``what``) cannot be."""
     try:
-        return _chain_transient.Uniformized(generator, start, steady, vectors)
+        return _chain_transient.followed(generator, start, steady, vectors)
     except NotImplementedError as error:
         raise NotImplementedError(
             f"{what} Markov chain cannot be followed over time here: "
@@ -1501,32 +1782,79 @@ def _uniformized(what: str, generator, start, steady, vectors):
         ) from None
 
 
+def _steps_to(end: float, step: float) -> int:
+    """The number of steps of ``step`` that reach ``end``: the last point is
+    never the rounding of ``end / step`` before it, where the curve would be
+    taken at its long run already."""
+    n = int(np.ceil(end / step))
+    return n if n * step >= end else n + 1
+
+
 def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
-    """A cold standby pair of lives or repairs that are not exponential,
-    one repair at a time, over ``[0, horizon]`` from new (see
-    ``_standby_cycle.over_time``): on a grid of ``_POINT_STEPS`` steps
+    """A cold standby pair of lives or repairs that are not exponential
+    over ``[0, horizon]`` from new (see ``_standby_cycle.over_time``, and
+    ``_standby_both_cycle`` with both units repaired at once): on a grid of
+    ``_POINT_STEPS`` steps (``_BOTH_STEPS`` with both repaired at once)
     over a typical life, only as long as it takes to settle at its
     long-run values, which the curve holds after; or, for a ``start``
     that is stationary, in its long-run state throughout."""
-    from repyability.rbd import _standby_cycle
+    from repyability.rbd import (
+        _standby_both_cycle,
+        _standby_chain,
+        _standby_cycle,
+    )
 
     _long_run._require_standby_over_time(rbd, node)
     component = rbd.components[node]
-    life, repair = component.reliability, component.time_to_replace
-    values = _long_run._standby_long_run(rbd, node)
+    life = component.reliability
+    repair = _long_run._group_repair(rbd, node)
     if start is not None and start.stationary:
-        return _standby_cycle.steady(values)
+        return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
+    if rbd._standby[node].dormancy_factor != 0.0:
+        return _warm_pair_curve(rbd, node, max(horizon, 0.0))
     scale = _up_scale(life, None)
-    cycle = 1.0 / values.unit_failure_frequency
+    alone = _long_run._standby_crews(rbd) == 1  # one repair at a time
     horizon = max(horizon, 0.0)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
-        step = min(step, scale / _POINT_STEPS)
+        step = min(step, scale / (_POINT_STEPS if alone else _BOTH_STEPS))
     if not np.isfinite(step):
         step = 1.0
-    end = min(max(horizon, 16.0 * step), max(8.0 * cycle, 16.0 * step))
+    if not has_density(repair) and model_mean(repair) > 0.0:
+        # The curve bends at a fixed repair time: on the grid, or on the finer
+        # ones near 0.
+        fixed = model_mean(repair)
+        step = (
+            on_grid(step, fixed)
+            if step <= fixed
+            else fixed * 2.0 ** math.floor(math.log2(step / fixed))
+        )
+    switching = rbd._standby[node].switching_probability
+    values: Optional[_standby_chain.StandbyLongRun]
+    if alone:
+        pair = _standby_cycle.Pair(life, repair, switching)
+        values = _long_run._standby_long_run(rbd, node)
+    else:
+        # A little past its end, and the same for horizons near each other.
+        reach = max(horizon, 16.0 * step) + 2.0 * step
+        reach = step * 2.0 ** math.ceil(math.log2(reach / step))
+        if np.isfinite(scale):
+            reach = scale * 2.0 ** math.ceil(math.log2(reach / scale))
+        pair = _standby_both_cycle.BothPair(
+            life,
+            repair,
+            switching,
+            _new_unit_curve(life, repair, reach),
+            reach,
+        )
+        values = pair.long_run()
+    end = max(horizon, 16.0 * step)
+    cycle = np.inf
+    if values is not None and values.unit_failure_frequency > 0.0:
+        cycle = 1.0 / values.unit_failure_frequency
+        end = min(end, max(8.0 * cycle, 16.0 * step))
     while True:
-        n = int(np.ceil(end / step))
+        n = _steps_to(end, step)
         if 2 * n > _POINT_MAX:
             raise NotImplementedError(
                 f"Component {node!r} would need more than {_POINT_MAX} "
@@ -1534,34 +1862,69 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
                 f"typical life is about {scale:.3g}): estimate it by "
                 "simulation, with availability()."
             )
-        curve = _standby_cycle.over_time(
-            life,
-            repair,
-            step,
-            n,
-            rbd._standby[node].switching_probability,
-        )
-        if end >= horizon or curve.settled(values):
+        curve = _standby_cycle.followed(pair, step, n)
+        if end >= horizon or values is None or curve.settled(values):
             break
         end = min(
             horizon,
-            _settling_end(curve, values.unavailability, cycle, end),
+            _settling_end(
+                curve,
+                values.unavailability,
+                cycle,
+                end,
+                curve.within(values.unavailability),
+            ),
         )
     curve.long_run = values
+    _standby_cycle.follow_early(curve)
     return curve
+
+
+def _warm_pair_curve(rbd, node, horizon: float):
+    """A warm standby pair over ``[0, horizon]`` from new, one repair at a
+    time (see ``_standby_warm_window``) or both units repaired at once (see
+    ``_standby_warm_both_window``)."""
+    from repyability.rbd import _standby_warm_both_window as _both
+    from repyability.rbd import _standby_warm_window as _window
+
+    component = rbd.components[node]
+    life = component.reliability
+    repair = _long_run._group_repair(rbd, node)
+    dormancy = rbd._standby[node].dormancy_factor
+    scale = _up_scale(life, None)
+    # The same for horizons near each other.
+    reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
+    failed = First(down_sf=_taking(repair), down_splits=point_knots(repair))
+
+    def alone(lives, first=None):
+        return _new_unit_curve(lives, repair, reach, first=first)
+
+    slower = _window.Slower(life, dormancy)
+    pair: _window.WarmPair
+    if _long_run._standby_crews(rbd) == 1:
+        pair = _window.WarmPair(life, repair, dormancy, alone(slower, failed))
+    else:
+        others = [
+            alone(lives, first)
+            for lives in (slower, life)
+            for first in (failed, None)
+        ]
+        pair = _both.WarmBothPair(life, repair, dormancy, others)
+    return pair.curve(reach)
 
 
 def _standby_curve(rbd, node, start: Optional[NodeState] = None):
     """A standby group over time (see ``_chain_transient.ChainCurve``):
-    its units' Markov chain from every unit ready, or, for a
+    its units' Markov chain from every unit ready (a Markov component's
+    from its own start, or the state ``start`` names), or, for a
     ``start`` that is stationary, from its long-run distribution."""
     arrangement = rbd._standby[node]
     group = _long_run._group_chain(rbd, node)
     if start is not None and start.stationary:
         initial = group.probabilities
     elif arrangement.key == "markov":
-        # From the start it was given.
-        initial = rbd.components[node]._start
+        # From the start it was given, or the state it is in.
+        initial = rbd.components[node]._starting(start)
     else:
         initial = np.zeros(len(group.states))
         initial[0] = 1.0
@@ -1573,10 +1936,12 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
         np.column_stack(
             [group.up, group.failures, group.unit_failures, 1.0 - group.up]
             + [
-                # Whether it is in each state it works in.
+                # Whether it is in each state it works in, for the
+                # capacity it has there.
                 (np.arange(len(group.up)) == i).astype(float)
                 for i in np.flatnonzero(group.up)
                 if arrangement.key == "markov"
+                and rbd.components[node].capacity is not None
             ]
         ),
     )
@@ -1594,7 +1959,7 @@ def _nested_curve(
     at its own nodes' curves (a ``SystemCurve``), or, with limited
     repair crews, its crews' chain (see ``_crew_curve``). ``counts``,
     ``stages`` and ``start`` are as for ``_availability_curves``."""
-    if rbd.ccf_groups and not rbd._crews_couple():
+    if rbd._joint_groups and not rbd._crews_couple():
         return _ccf_groups._groups_curve(
             rbd, horizon, states=start or {}, counts=counts, stages=stages
         )
@@ -1691,29 +2056,26 @@ def _crew_strikes(rbd, chain, filled: dict) -> np.ndarray:
     out = np.zeros((len(chain.probabilities), len(rbd.ccf_groups)))
     if not rbd.ccf_groups:
         return out
-    down = np.asarray(rbd._system_unreliability(filled), dtype=float)
+    now = rbd._system_probabilities(filled)
     zero = np.zeros(len(chain.probabilities))
     for struck, rate, g in _crews._crew_causes(rbd, chain.nodes)[1]:
         hit = {**filled, **{chain.nodes[k]: zero for k in struck}}
-        out[:, g] += rate * (
-            np.asarray(rbd._system_unreliability(hit), dtype=float) - down
-        )
+        out[:, g] += rate * gained(now, rbd._system_probabilities(hit))
     return out
 
 
 def _crew_failing_each(rbd, chain, importance: dict) -> np.ndarray:
     """The rate of the system's failures by each of the chain's
-    components (columns) in each of its states (#199): a component that
-    is up fails at its rate (its own cause's, in a common-cause group),
+    components (columns) in each of its states (#199): a component fails
+    at its rate there (its own cause's, in a common-cause group),
     and takes the system down where it is critical (its Birnbaum
     ``importance`` there, 1 or 0), as ``system_failure_frequency`` has
     it; then by each common-cause group's shared causes (see
     ``_crew_strikes``)."""
-    rates = _crews._crew_chain_rates(rbd)
-    own = _crews._crew_causes(rbd, chain.nodes)[0] if rbd.ccf_groups else {}
+    failing = chain.failing()
     return np.column_stack(
         [
-            importance[node] * chain.up[:, k] * own.get(node, rates[node][0])
+            importance[node] * failing[:, k]
             for k, node in enumerate(chain.nodes)
         ]
         + [importance[_STRIKES]]
@@ -1782,10 +2144,32 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
-    place = {state: k for k, state in enumerate(chain.states)}
+    place = {
+        (*state, phases): k
+        for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
+    }
+    # (With a delay, a repair's crew is called to it at 0.)
+    repairs = [
+        _crew_chain.as_job(repair)
+        for repair in _crews._chain_repairs(
+            rbd, chain.nodes, _crews._crew_chain_rates(rbd)
+        )
+    ]
     start = np.zeros(len(chain.probabilities))
     for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
-        start[place[down, ()]] = chance
+        phases = tuple(
+            repair.begun if k in down else 0
+            for k, repair in enumerate(repairs)
+        )
+        if (down, (), phases) not in place:
+            raise NotImplementedError(
+                f"Components {[chain.nodes[i] for i in down]} start down "
+                "together, which the repair crews' Markov chain never comes "
+                "to: a dependency has one of them stand still while another "
+                "is down. Start one of them up, or simulate with "
+                "availability()."
+            )
+        start[place[down, (), phases]] = chance
     return start
 
 
@@ -1808,7 +2192,7 @@ def _crew_curve(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced))
-    chain = _crews._crew_chain(rbd, frozenset(forced))
+    chain = _crews._crew_chain(rbd, working, broken)
     vectors = _crew_patterns(rbd, chain, nested, working, broken, method)
     uniformized = _uniformized(
         "The repair crews'",
@@ -1875,6 +2259,11 @@ def _no_crew_window(
     )
 
 
+_SIMULATE_COUNTS = (
+    "estimate them by simulation, with availability() or cost()."
+)
+
+
 def _groups_window(
     rbd,
     ends: np.ndarray,
@@ -1889,8 +2278,9 @@ def _groups_window(
     """``_window``'s curves and counts with common-cause groups (#158):
     the system's down time, failures and planned outages over its groups'
     joint states (see ``_ccf_chain.GroupsSystem``), and each node's own
-    curve, the members' as without their groups, for their own events
-    and down time."""
+    curve for its own events and down time: a member's alone is a unit's
+    failing at its total rate (see ``_requirements._own_failures``), from
+    its own state."""
     working, broken = set(working_nodes), set(broken_nodes)
     horizon = float(np.max(ends)) if len(ends) else 0.0
     system_curve = _ccf_groups._groups_curve(
@@ -1908,15 +2298,16 @@ def _groups_window(
         causes=causes,
     )
     curves = dict(system_curve.curves)
-    members = [m for group in rbd.ccf_groups for m in group.members]
-    own = _availability_curves(
-        rbd,
-        horizon,
-        set(rbd.components) - set(members),
-        counts=True,
-        groups=True,
-    )
-    curves.update(own)
+    for member in (m for group in rbd._joint_groups for m in group.members):
+        own = _availability_curves(
+            _requirements._own_failures(rbd, member, _SIMULATE_COUNTS, states),
+            horizon,
+            set(rbd.components) - {member},
+            counts=True,
+            state=states,
+            groups=True,
+        )
+        curves.update(own)
     return curves, totals
 
 
@@ -1935,23 +2326,27 @@ def _crew_window(
     their chain over time: the system's down time and failures (the
     integral of the rate of its failures in each state, as
     ``system_failure_frequency`` has it), and each component's down
-    time and failures (at its rate while it is up), each a repair. No
-    component has scheduled maintenance or tests, and none fails at the
-    same instant as another. A call-out crew that costs anything is
+    time and failures (at its rate in each state), each a repair. No
+    component has scheduled maintenance or tests. A call-out crew that
+    costs anything is
     counted too (``"call_out"``: what it has cost by each end), from the
     chain's last vector, the rate at which it costs in each state."""
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced), "window")
-    chain = _crews._crew_chain(rbd, frozenset(forced))
-    rates = _crews._crew_chain_rates(rbd)
-    # Whether each of the chain's components is down, in each state.
+    chain = _crews._crew_chain(rbd, working, broken)
+    # Whether each of the chain's components is down, and the rate it fails
+    # at, in each state.
     own_down = 1.0 - chain.up.astype(float)
+    own_failures = chain.failures()
     called = (
         [_crews._call_out_vector(rbd, chain)]
         if _crews._call_out_priced(rbd)
         else []
     )
+    # (The components' failures are the last of the chain's vectors, but
+    # for the call-out crew's.)
+    last = -len(called) - len(chain.nodes)
     if nested:
         # The nested RBDs, independent of the chain, counted as nodes,
         # with the system worked out over the chain (#162).
@@ -1969,6 +2364,7 @@ def _crew_window(
                 _crew_patterns(rbd, chain, nested, working, broken, method)
                 + [own_down]
                 + each
+                + [own_failures]
                 + called
             ),
         )
@@ -1996,7 +2392,7 @@ def _crew_window(
         )
         for k, node in enumerate(chain.nodes):
             curves[node] = _chain_transient.CrewNodeEvents(
-                uniformized, system.own + k, rates[node][0]
+                uniformized, last + k
             )
         if called:
             totals["call_out"] = np.maximum(
@@ -2013,7 +2409,9 @@ def _crew_window(
         chain.generator,
         _crew_start(rbd, chain, states),
         chain.probabilities,
-        np.column_stack([down, failing, own_down] + each + called),
+        np.column_stack(
+            [down, failing, own_down] + each + [own_failures] + called
+        ),
     )
     totals = uniformized.integrals(ends)
     zero = np.zeros(len(ends))
@@ -2034,9 +2432,7 @@ def _crew_window(
         }
     curves = {}
     for k, node in enumerate(chain.nodes):
-        curves[node] = _chain_transient.CrewNodeEvents(
-            uniformized, 2 + k, rates[node][0]
-        )
+        curves[node] = _chain_transient.CrewNodeEvents(uniformized, last + k)
         if nodes:
             counts["downtime"][node] = np.clip(totals[:, 2 + k], 0.0, ends)
     return curves, counts
@@ -2053,9 +2449,9 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
     """A minimally repaired component's point availability and expected
     failures from new over ``[0, horizon]`` (see ``MinimalRepairCurve``):
     exact, as its life's cumulative hazard, with repairs in no time; with
-    repairs that take time, on a grid of ``_POINT_STEPS`` steps over its
-    typical up time (no coarser than 1024 steps over the window) to the
-    horizon, as the curve never settles."""
+    repairs that take time (``minimal_curve``), on a grid of ``_POINT_STEPS``
+    steps over its typical up time (no coarser than 1024 steps over the
+    window) to the horizon, as the curve never settles."""
     _requirements._require_minimal_repair(rbd, node)
     component = rbd.components[node]
     life = component.reliability
@@ -2066,12 +2462,19 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
         return MinimalRepairCurve(life, scale, _POINT_STEPS, counts)
     repair = component.time_to_replace
     horizon = max(horizon, 0.0)
+    if horizon > 0.0 and np.isfinite(scale):
+        horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale) and scale > 0.0:
         step = min(step, scale / _POINT_STEPS)
     if not np.isfinite(step):
         step = 1.0
-    n = int(np.ceil(horizon / step))
+    repair_sf = _taking(repair)
+    own = guaranteed(life), repair_scale(repair_sf, point_knots(repair)).fixed
+    bends = [t for t in own if t is not None and t > step]
+    if bends:
+        step = on_grid(step, *bends)
+    n = _steps_to(max(horizon, 16.0 * step), step)
     if n > _MINIMAL_POINTS:
         step = horizon / _MINIMAL_POINTS
         if np.isfinite(scale) and step > scale / 250.0:
@@ -2085,15 +2488,13 @@ def _minimal_repair_curve(rbd, node, horizon: float, counts: bool):
         n = _MINIMAL_POINTS
     try:
         with np.errstate(divide="ignore", invalid="ignore"):
-            return MinimalRepairCurve(
+            return minimal_curve(
                 life,
-                scale,
-                _POINT_STEPS,
-                counts,
-                repair_sf=lambda s: _sf_values(repair.sf, s),
-                repair_splits=point_knots(repair),
-                step=step,
-                n=max(n, 1),
+                point_knots(life),
+                repair_sf,
+                point_knots(repair),
+                step,
+                n,
             )
     except NotImplementedError as error:
         raise NotImplementedError(
@@ -2112,6 +2513,7 @@ def _unit_curve(
     unscheduled: bool = False,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Any, Any]] = None,
+    successors: bool = False,
 ):
     """A component's point availability from new over ``[0, horizon]``
     (see ``_point_availability.unit_curve``): on a grid of
@@ -2130,8 +2532,11 @@ def _unit_curve(
     place of a ``start``, gives the unit at 0 itself (see
     ``_upgraded_curve``). ``switch``, ``(at, life, after)``, gives the
     units put into service from ``at`` the life ``life`` (an upgrade
-    that keeps the unit in service; ``after`` the diagram once upgraded,
-    whose long run the curve settles at), see ``unit_curve``."""
+    that keeps the unit in service, of a component that nothing maintains;
+    ``after`` the diagram once upgraded, whose long run the curve settles
+    at), see ``unit_curve``. With ``successors``, the curve of a unit under
+    age replacement goes on to the horizon, and has what comes of its units
+    from then on (its ``leaving``, see ``_kept_curve``)."""
     _requirements._require_time_models(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
     _requirements._require_full_restoration(rbd, node)
@@ -2144,21 +2549,7 @@ def _unit_curve(
     age = None if schedule is None else float(schedule.interval)
     duration = None if schedule is None else schedule.duration
     life = component.reliability
-    up_sf = life.sf
-    up_splits = point_knots(life)
     repair = component.time_to_replace
-
-    def up_cdf(x):
-        return _cdf_values(life, x)
-
-    def repair_sf(s):
-        return _sf_values(repair.sf, s)
-
-    def duration_sf(s):
-        assert duration is not None
-        return _sf_values(duration.sf, s)
-
-    maintenance_sf = None if duration is None else duration_sf
     settled = rbd if switch is None else switch[2]
     try:
         if unscheduled:
@@ -2192,17 +2583,58 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
+    if first is None and start is not None and _draws_start(start):
+        back = _back_after(rbd, node, start)
+        if back is not None:
+            # Down until a known time, and a new unit from it (of the life in
+            # service then).
+            served = rbd
+            if switch is not None and back < switch[0]:
+                switch = (switch[0] - back, *switch[1:])
+            elif switch is not None:
+                served, switch = switch[2], None
+            new = _unit_curve(
+                served,
+                node,
+                max(horizon - back, 0.0),
+                counts,
+                stages,
+                unscheduled=unscheduled,
+                switch=switch,
+            )
+            return BackCurve(new, back, planned=start.maintenance)
+    if not (stages or unscheduled or first or switch):
+        fixed = _fixed_cycle_curve(life, repair, age, horizon, start)
+        if fixed is not None:
+            return fixed
+    # Whether every unit put into service has the component's own life.
+    alike = (
+        first is None
+        and switch is None
+        and not (start is not None and start.own_life)
+    )
     if first is None and _draws_start(start):
         first = _first_unit(
             rbd,
             node,
             start,  # type: ignore[arg-type]
             life,
-            up_splits,
+            point_knots(life),
             age,
             stage_model,
         )
+    elif first is None and start is not None and start.due_in is not None:
+        # New, with its replacement moved.
+        first = First(
+            lambda x: _cdf_values(life, x),
+            point_knots(life),
+            _first_due(start, age),
+            stages=None if stage_model is None else life.stage_probabilities,
+            pdf=lambda x: density(life, x),
+        )
     scale = _up_scale(life, age)
+    if age is None and switch is None:
+        scale = max(scale, _steep_scale(life) / _STEEP)
     if first is not None and start is not None and start.own_life:
         # The grid follows the first life too, which may be the shorter.
         own, _ = _overrides.life_now(node, component, start)
@@ -2225,6 +2657,7 @@ def _unit_curve(
             float(switch[0]),
             lambda x: _cdf_values(new_life, x),
             point_knots(new_life),
+            lambda x: density(new_life, x),
         )
     if schedule is not None:
         up, cycle, _, _ = _long_run._maintenance_cycle(
@@ -2233,32 +2666,147 @@ def _unit_curve(
     else:
         up = model_mean(settled.components[node].reliability)
         cycle = up + model_mean(repair)
+    curve = _followed_curve(
+        node,
+        life,
+        repair,
+        horizon,
+        scale,
+        cycle,
+        long_run,
+        rates,
+        age=age,
+        duration=duration,
+        counts=counts,
+        stage_model=stage_model,
+        first=first,
+        switch=switched,
+        successors=successors,
+    )
+    if curve.failed_curve is not None and long_run is not None:
+        curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
+    if alike:
+        curve.constant = _constant_rate(life)
+    return curve
+
+
+def _fixed_cycle_curve(
+    life, repair, age: Optional[float], horizon: float, start
+) -> Optional[FixedCycleCurve]:
+    """The curve of a unit whose life and repair always last the same, its
+    replacement ``age`` (if any) one it never lives past; up at 0, new or at
+    an age. None for any other."""
+    lasts = _fixed_length(life)
+    instant = _repair_rate(repair) == np.inf
+    takes = 0.0 if instant else _fixed_length(repair)
+    if lasts is None or takes is None or (age is not None and age < lasts):
+        return None
+    if start is not None and (
+        not start.alive or start.own_life or start.due_in is not None
+    ):
+        return None
+    used = 0.0 if start is None else float(start.age)
+    return FixedCycleCurve(lasts, takes, lasts - used, horizon)
+
+
+def _lasting(model, x: np.ndarray) -> np.ndarray:
+    """A model's survival function at ``x``."""
+    return _sf_values(model.sf, x)
+
+
+def _taking(model) -> Callable:
+    """How likely a repair or replacement (``model``) is to go on, as a curve
+    asks for it: its survival function, which keeps what it is asked for
+    again, and has its CDF as itself (``on_grids``)."""
+    return on_grids(_lasting, model, powers=3, over=_cdf_values)
+
+
+def _followed_curve(
+    node,
+    life,
+    repair,
+    horizon: float,
+    scale: float,
+    cycle: float,
+    long_run: Optional[float],
+    rates: Optional[Tuple[float, float, float]],
+    age: Optional[float] = None,
+    duration=None,
+    counts: bool = False,
+    stage_model=None,
+    first: Optional[First] = None,
+    switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
+    successors: bool = False,
+    steps: Optional[int] = None,
+):
+    """``_point_availability.unit_curve`` of a unit of ``life`` and
+    ``repair`` over ``[0, horizon]``: on a grid of ``steps`` steps
+    (``_POINT_STEPS``, if not given) over
+    ``scale``, its typical up time (and ``_FAILING_STEPS`` over the ages it
+    may fail at before it is replaced), until it has settled at
+    ``long_run``, its long-run probability of being down (None, or with
+    ``successors``: to the horizon), some ``cycle``s of its up and down times
+    on (past any ``switch``), after which its events go on at ``rates``. The
+    rest as ``_unit_curve`` has them."""
+    up_sf = life.sf
+    up_splits = point_knots(life)
+
+    up_cdf = on_grids(_cdf_values, life)
+    repair_sf = _taking(repair)
+
+    def up_pdf(x):
+        return density(life, x)
+
+    maintenance_sf = None
+    if duration is not None:
+        maintenance_sf = _taking(duration)
     horizon = max(horizon, 0.0)
+    if horizon > 0.0 and np.isfinite(scale):
+        horizon = max(horizon, _SOONEST * scale)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
-        step = min(step, scale / _POINT_STEPS)
+        step = min(step, scale / (steps or _POINT_STEPS))
     if not np.isfinite(step):
         step = 1.0
-    # A fixed repair time bends the curve at that time: on the grid, as
-    # the replacement age is (the age alone, where no step has both).
-    fixed = repair_scale(repair_sf, point_knots(repair)).fixed
-    if age is not None and step < age:
-        step = on_grid(step, age, fixed)
-    elif age is None and fixed is not None:
-        step = on_grid(step, fixed)
+    if age is not None:
+        failing = (age - guaranteed(before_nudge(life))) / _FAILING_STEPS
+        if 0.0 < failing < step:
+            step = max(failing, step / _FAILING_FINER)
+    # The curve bends at the replacement age, if the grid comes to that, at a
+    # fixed repair time and at each multiple of a life's guaranteed time, by
+    # which no more units than that can have failed: on the grid, the first
+    # two of these that there are (the first alone, where no step has both).
+    lasting = repair_scale(repair_sf, point_knots(repair))
+    if age is not None and age < horizon:
+        step = soon_step(up_cdf, lasting, step, horizon)
+    comes = age is not None and age <= max(horizon, 16.0 * step) + 4.0 * step
+    own = (age if comes else None, lasting.ends, guaranteed(life))
+    bends = [t for t in own if t is not None and t > step]
+    if bends:
+        step = on_grid(step, *bends[:2])
     # Units that each reach their age are maintained at nearly fixed
-    # times, which the curve follows until they have all but ended.
-    survive = 0.0
-    if age is not None and duration is not None:
-        survive = float(_sf_values(up_sf, np.array([age]))[0])
+    # times, which the curve follows until they have all but ended: where
+    # they are down then, for the maintenance or as one put in is dead on
+    # arrival (and is repaired; those live reach their age).
+    survive, dead = 0.0, float(up_cdf(np.zeros(1))[0])
+    takes_time = duration is not None or dead > 0.0
+    if age is not None and takes_time and dead < 1.0:
+        survive = float(_sf_values(up_sf, np.array([age]))[0]) / (1.0 - dead)
     end = max(horizon, 16.0 * step)
     settles = age is None or survive ** (horizon // age) < 1e-10
-    # With a switch, the grid reaches past it before it settles.
-    reach = 0.0 if switched is None else switched[0]
+    settles = settles and not successors
+    changed = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
-        end = min(end, max(reach + 8.0 * cycle, reach + 16.0 * step))
+        first_end = max(8.0 * cycle, 16.0 * step)
+        if age is not None and survive > 0.0:
+            # Those on schedule fade by ``survive`` each age, whatever the
+            # rest does: to where they have three quarters of the way along,
+            # and a cycle more (as ``_settling_end``).
+            faded = math.log(settled_within(long_run)) / math.log(survive)
+            first_end = max(first_end, faded * age / 0.75 + cycle)
+        end = min(end, changed + first_end)
     while True:
-        n = int(np.ceil(end / step))
+        n = _steps_to(end, step)
         if n > _POINT_MAX:
             step = end / _POINT_MAX
             if age is not None and step < age:
@@ -2271,7 +2819,7 @@ def _unit_curve(
                     f"about {scale:.3g}): estimate it by simulation, "
                     "with availability()."
                 )
-            n = min(int(np.ceil(end / step)), _POINT_MAX)
+            n = _steps_to(end, step)
         try:
             with np.errstate(divide="ignore", invalid="ignore"):
                 curve = unit_curve(
@@ -2293,7 +2841,9 @@ def _unit_curve(
                         else stage_model.stage_probabilities
                     ),
                     first=first,
-                    switch=switched,
+                    switch=switch,
+                    up_pdf=up_pdf,
+                    successors=successors,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -2314,7 +2864,7 @@ def _unit_curve(
         tail = curve.times[len(curve.times) - len(curve.times) // 4 :]
         if (
             long_run is not None
-            and tail[0] > reach
+            and tail[0] > changed
             and np.all(
                 np.abs(curve.down_at(tail) - long_run)
                 < settled_within(long_run)
@@ -2326,12 +2876,60 @@ def _unit_curve(
             break
         end = min(horizon, _settling_end(curve, long_run, cycle, end))
     curve.long_run_down = long_run
-    if curve.failed_curve is not None and long_run is not None:
-        curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
     if curve.unit_events is not None and long_run is None:
         # Followed to the horizon: no rates past it.
         curve.unit_events.failure_rate = None
         curve.unit_events.preventive_rate = None
+    return curve
+
+
+def _new_unit_curve(
+    life,
+    repair,
+    horizon: float,
+    node=None,
+    first: Optional[First] = None,
+    switch: Optional[Tuple[float, Any]] = None,
+):
+    """The curve over ``[0, horizon]``, with its expected events, of a unit of
+    ``life`` and ``repair`` that nothing maintains, put into service as new at
+    0, or ``first`` (once what is left of its down time is over, say); with
+    ``switch``, ``(at, new_life)``, the units put in from ``at`` have that
+    life."""
+    scale = _up_scale(life, None)
+    switched = None
+    if switch is not None:
+        at, new_life = switch
+        scales = np.array([scale, _up_scale(new_life, None)])
+        scales = scales[np.isfinite(scales) & (scales > 0.0)]
+        scale = float(scales.min()) if scales.size else float("nan")
+        switched = (
+            float(at),
+            lambda x: _cdf_values(new_life, x),
+            point_knots(new_life),
+            lambda x: density(new_life, x),
+        )
+    down = model_mean(repair)
+    cycle = model_mean(life) + down
+    long_run = rates = None
+    if switch is None and never_fails(life) == 0.0 and np.isfinite(cycle):
+        long_run, rates = down / cycle, (1.0 / cycle, 0.0, 0.0)
+    curve = _followed_curve(
+        node,
+        life,
+        repair,
+        horizon,
+        scale,
+        cycle,
+        long_run,
+        rates,
+        counts=True,
+        first=first,
+        switch=switched,
+        steps=_BETWEEN_DATES_STEPS,
+    )
+    if curve.failed_curve is not None:
+        curve.failed_curve.long_run_down = long_run
     return curve
 
 
@@ -2354,11 +2952,12 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             schedule.times is not None
             or schedule.shuts is not None
             or schedule.upgrade_at is not None
+            or (start is not None and start.due_in is not None)
         )
     ) or (schedule.policy == "condition" and schedule.times is not None):
         # Its own plan's times, a shutdown's given times (renewed there,
-        # or inspected and kept unless due), or the starts of several
-        # shutdowns.
+        # or inspected and kept unless due), the starts of several
+        # shutdowns, or its calendar with the next replacement moved.
         return _plan_curve(rbd, node, horizon, start)
     duration = schedule.duration
     stationary = start is not None and start.stationary
@@ -2379,57 +2978,66 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             )
         return block_availability(*models, horizon, node, head)
 
-    if schedule.offset and start is None:
-        # New at 0 on a shutdown's calendar: its own curve until the
-        # shut's first time (see StartedBlockCurve).
-        start = NodeState()
-    if (
-        start is not None
-        and (not start.new or schedule.offset)
-        and not stationary
-    ):
+    if not stationary:
+        # Its own curve up to its first block time, whose grid is fine
+        # from the start (see StartedBlockCurve), and the schedule's after.
+        start = start or NodeState()
         if schedule.shutdown is not None:
             # The shut's calendar places it (since_scheduled is refused).
             length = schedule.offset or schedule.interval
         else:
             length = schedule.interval - (start.since_scheduled or 0.0)
-        head = _unit_curve(
-            rbd,
-            node,
-            length,
-            counts=True,
-            start=None if start.new else start,
-            unscheduled=True,
-        )
-        reached = _reaching(rbd, node, start, head, length)
-        result = followed(max(horizon - length, 0.0), reached)
+            if not start.alive:
+                # Down, it misses the one due now.
+                length = length or schedule.interval
+        head, reached = _to_the_first(rbd, node, start, length)
+        # Up to the last time asked for, on the clock it is read on.
+        last = since_block(np.array(horizon), length, schedule.interval)
+        result = followed(max(float(last), 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
-    if not stationary:
-        return BlockCurve(followed(max(horizon, 0.0)))
     assert start is not None
     since = start.since_scheduled or 0.0
     if schedule.shutdown is not None and schedule.offset:
         # Its last replacement on the shut's calendar was period - offset
         # before 0.
         since = schedule.interval - schedule.offset
-    return ShiftedCurve(_long_run._settled_curve(rbd, node), since)
+    settled = _long_run._settled_curve(rbd, node)
+    if since == schedule.interval:
+        return settled  # from the one due now on
+    return ShiftedCurve(settled, since)
+
+
+def _to_the_first(rbd, node, start: NodeState, length: float, switch=None):
+    """The curve of a component replaced on a calendar and started from a
+    state, up to its first block time or inspection, ``length`` after 0
+    (``switch``, see ``_unit_curve``), and how it reaches it (see
+    ``_reaching``). Due now, it is up at it, as one that has been up through
+    the interval before it is."""
+    if not length:
+        head: Any = SteadyCurve(0.0)
+        interval = float(rbd._preventive[node].interval)
+        return head, BlockHead(interval, head, None, (1.0, float(start.age)))
+    head = _unit_curve(
+        rbd,
+        node,
+        length,
+        counts=True,
+        start=None if start.new else start,
+        unscheduled=True,
+        switch=switch,
+    )
+    return head, _reaching(rbd, node, start, head, length)
 
 
 def _reaching(rbd, node, start: NodeState, head, length: float):
     """How a component replaced on a calendar and started from a state
     reaches its first block time or inspection, ``length`` after 0, by its
-    own curve up to there, ``head``: as a ``BlockHead``, a ``ConditionHead``
-    or a ``LevelHead``."""
+    own curve up to there, ``head``: as a ``BlockHead``."""
     life = rbd.components[node].reliability
     schedule = rbd._preventive[node]
     under_way = _under_way(rbd, node, start)
-
-    def failures(u):
-        return head.events(np.asarray(u, dtype=float))["failures"]
-
-    way = (length, failures, under_way)
     if schedule.policy == "block":
-        return BlockHead(*way)
+        return BlockHead(length, head, under_way)
     # The unit in service at 0, of its age or at its level then; or the one
     # put into service, new, when what it was in then ends, if that is at a
     # time known: and how long it is in service before the inspection.
@@ -2445,9 +3053,7 @@ def _reaching(rbd, node, start: NodeState, head, length: float):
         ages = float(age) + np.array([0.0, run])
         alive = _sf_values(life.sf, ages)
         first = float(alive[1] / alive[0]), float(ages[1])
-    return (ConditionHead if schedule.level is None else LevelHead)(
-        *way, first
-    )
+    return BlockHead(length, head, under_way, first)
 
 
 def _plan_curve(
@@ -2460,15 +3066,13 @@ def _plan_curve(
     """A component's point availability over ``[0, horizon]``, replaced
     at the times of its plan (its ``"replace_at"``, or those of the
     shutdown it is renewed at) if it is up at them and after the last no
-    more: followed stretch by stretch, each from
-    one of the times to the next (see
-    ``_block_replacement.plan_availability``). From new, the first
-    stretch starts new at 0; from a state, the unit's own curve reaches
-    the first time and the plan is followed from there (as
-    ``_block_curve`` starts block replacement). The stretch after the last
-    time is as long as the longest of the others, doubled until it
-    reaches the horizon, so that nearby horizons are worked out on the
-    same grid, with that stretch's step.
+    more: the unit's own curve reaches the first time, from new or from a
+    state, and from there it is followed stretch by stretch, each from
+    one of the times to the next (as ``_block_curve`` follows block
+    replacement; see ``_block_replacement.plan_availability``). The stretch
+    after the last time is as long as the longest of the others, doubled
+    until it reaches the horizon, so that nearby horizons are worked out on
+    the same grid, with that stretch's step.
 
     ``kept``, ``(at, life, after)``: block replacement on its interval
     with an upgrade that keeps the unit in service (``rbd`` the diagram
@@ -2481,31 +3085,39 @@ def _plan_curve(
     component = rbd.components[node]
     schedule = rbd._preventive[node]
     duration = schedule.duration
-    times, taken = _plan_times(schedule, horizon, on_period=kept is not None)
-    # A shut at 0 does not replace the unit, new or as its state says
-    # then: the simulation's tasks fall due after 0 (_Preventive.due).
-    taken = [d for t, d in zip(times, taken) if t > 0.0]
-    times = times[times > 0.0]
+    times, taken = _plan_times(
+        schedule, horizon, on_period=kept is not None, start=start
+    )
+    start = start or NodeState()
+    if start.due_in is None or not start.alive:
+        # A shut at 0 does not replace the unit, new or as its state says
+        # then: the simulation's tasks fall due after 0 (_Preventive.due).
+        # One moved to now does, unless the unit is down.
+        taken = [d for t, d in zip(times, taken) if t > 0.0]
+        times = times[times > 0.0]
     if not times.size:
         return _unit_curve(
-            rbd, node, horizon, counts=True, start=start, unscheduled=True
+            rbd,
+            node,
+            horizon,
+            counts=True,
+            start=None if start.new else start,
+            unscheduled=True,
         )
-    edges = np.concatenate(([0.0], times))
-    started = start is not None and not start.new
-    gaps = np.diff(edges)
-    # The stretches that start by the horizon (from a state, the one
-    # after the head at least).
-    used = max(
-        int(np.searchsorted(times, max(horizon, 0.0), side="right")),
-        1 if started else 0,
-    )
-    lengths = list(gaps[: used + 1])
+    # The stretches from one time to the next that start by the horizon (the
+    # first, at least), and the one after the last time.
+    used = max(int(np.searchsorted(times, max(horizon, 0.0), side="right")), 1)
+    lengths = list(np.diff(times)[:used])
     like = None
     if used == len(times):
-        like = last = float(gaps.max())
+        like = last = float(np.diff(times, prepend=0.0).max())
+        if not last:
+            # Replaced now, and no more.
+            like = last = float(schedule.interval)
         while last < horizon - times[-1]:
             last *= 2.0
         lengths.append(last)
+    begins = times[: len(lengths)]
     models = (component.reliability, component.time_to_replace, duration)
     # After an upgrade, the units put into service have its life.
     upgrade = rbd._upgrades.get(node)
@@ -2513,78 +3125,48 @@ def _plan_curve(
     if upgrade is not None:
         lives = [
             upgrade.life if begin >= upgrade.at else component.reliability
-            for begin in edges[: len(lengths)]
+            for begin in begins
         ]
-    # A unit kept in service at an upgrade: the stretch that holds it
-    # split there (the head's, from a state, as its own curve's).
-    switch = None
-    head_switch = None
+    # A unit kept in service at an upgrade: the stretch that holds it is
+    # split there (the first, to the first time, as its own curve is).
+    switch = head_switch = None
     if kept is not None:
         at, new_life, after = kept
         lives = [
             new_life if begin >= at else component.reliability
-            for begin in edges[: len(lengths)]
+            for begin in begins
         ]
-        k = int(np.searchsorted(edges[: len(lengths)], at, side="right")) - 1
-        if edges[k] < at < edges[k] + lengths[k]:
-            if started and k == 0:
-                head_switch = kept
-            else:
-                switch = (k, at - edges[k], new_life)
-
-    # The time each stretch's replacement takes, where they differ (the
-    # first's, from new, starts no replacement: it shares the next one's
-    # grid).
-    durations = None
-    if schedule.shuts is not None:
-        durations = ([taken[0]] + taken)[: len(lengths)]
-
-    def curve(results, starts):
-        return PlanCurve([BlockCurve(r) for r in results], starts)
-
-    def followed(lengths, head=None):
-        shift = len(lives) - len(lengths) if lives is not None else 0
-        split = None
-        if switch is not None and switch[0] >= shift:
-            split = (switch[0] - shift,) + switch[1:]
-        if schedule.policy == "condition":
-            # Inspected at each time and kept unless due.
-            return condition_plan_availability(
-                *models,
-                lengths,
-                float(schedule.threshold),
-                node,
-                head,
-                older_than=schedule.older_than,
-                last_like=like,
-            )
-        return plan_availability(
+        k = int(np.searchsorted(begins, at, side="right")) - 1
+        if k < 0:
+            head_switch = kept
+        elif begins[k] < at < begins[k] + lengths[k]:
+            switch = (k, at - begins[k], new_life)
+    length = float(times[0])
+    head, reached = _to_the_first(rbd, node, start, length, head_switch)
+    if schedule.policy == "condition":
+        # Inspected at each time and kept unless due.
+        results = condition_plan_availability(
+            *models,
+            lengths,
+            float(schedule.threshold),
+            node,
+            reached,
+            older_than=schedule.older_than,
+            last_like=like,
+        )
+    else:
+        results = plan_availability(
             *models,
             lengths,
             node,
-            head,
+            reached,
             like,
-            None if lives is None else lives[-len(lengths) :],  # noqa
-            None if durations is None else durations[-len(lengths) :],  # noqa
-            split,
+            lives,
+            # The time each one's replacement takes, where they differ.
+            None if schedule.shuts is None else taken[: len(lengths)],
+            switch,
         )
-
-    if not started:
-        return curve(followed(lengths), edges[: len(lengths)])
-    assert start is not None
-    length = float(times[0])
-    head = _unit_curve(
-        rbd,
-        node,
-        length,
-        counts=True,
-        start=start,
-        unscheduled=True,
-        switch=head_switch,
-    )
-
-    results = followed(lengths[1:], _reaching(rbd, node, start, head, length))
-    tail = curve(results, edges[1 : len(lengths)] - length)  # noqa: E203
+    tail = PlanCurve([BlockCurve(r) for r in results], begins)
     return StartedBlockCurve(head, tail, length)
 
 
@@ -2599,16 +3181,18 @@ def _upgraded_curve(
     ``MixedCurve``), as ``StartedBlockCurve`` joins them.
 
     A unit kept in service past the upgrade (``replace_in_service``
-    False) is followed on one grid, each unit with the life in service
-    when it is put in (see ``_unit_curve``'s ``switch``). Otherwise,
-    at ``at`` the unit up is replaced: under age replacement as at its
-    age (at its cost and in its time; a replacement due then is that
+    False) has the life in service when it is put in: one that nothing
+    maintains is followed on one grid throughout (see ``_unit_curve``'s
+    ``switch``), and one under age replacement as ``_kept_curve`` has it.
+    Otherwise, at ``at`` the unit up is replaced: under age replacement as
+    at its age (at its cost and in its time; a replacement due then is that
     one), with tests in no time (a unit failed unseen too, uncounted; a
     test due then is not done, the new unit working). A unit in a
     repair, or in its age replacement, at ``at`` is back with the new
     life once it is over: what is left of it is worked out from the
-    failures and replacements before ``at`` (see ``_ongoing``). With
-    tests, the new unit is tested on the component's calendar."""
+    failures and replacements before ``at`` (see ``_ongoing``), and one that
+    ends at a time that is known is followed from it. With tests, the new
+    unit is tested on the component's calendar."""
     _requirements._require_upgrade_followed(rbd, node)
     if stages:
         raise NotImplementedError(
@@ -2624,6 +3208,13 @@ def _upgraded_curve(
         # life in service when it is put in.
         kept = (at, rbd._upgrades[node].life, after)
         task = _requirements._kept_task(rbd, node)
+        if task != "tests" and start is not None and start.stationary:
+            raise NotImplementedError(
+                f"Component {node!r} keeps its unit in service past its "
+                "upgrade (replace_in_service=False), which is not followed "
+                "from its long run (state='stationary'): give its age now "
+                "(NodeState(age=...)), or leave it out (new)."
+            )
         if task == "block replacement":
             # The block stretch that holds the upgrade split there.
             return _plan_curve(before, node, horizon, start, kept=kept)
@@ -2631,7 +3222,8 @@ def _upgraded_curve(
             if not _requirements._instant_tests_found(rbd, node):
                 return _kept_timed_curve(rbd, node, horizon, start)
             return _kept_tested_curve(rbd, node, start)
-        # On one grid throughout.
+        if task == "age":
+            return _kept_curve(before, after, node, at, horizon, start)
         return _unit_curve(
             before, node, horizon, counts=True, start=start, switch=kept
         )
@@ -2683,78 +3275,40 @@ def _upgraded_curve(
     up = float(head.at(just_before)[0])
     repairing = float(np.clip(failed_at(head, just_before)[0], 0.0, 1.0))
     duration = rbd._preventive[node].duration
-    # What the unit started down in, if it did: a repair or a task.
-    own = None
-    if start is not None and not start.alive:
-        own = (bool(start.maintenance), _own_down(rbd, node, start))
-    repair = _ongoing(
-        head,
-        "failures",
-        rbd.components[node].time_to_replace,
-        at,
-        own[1] if own is not None and not own[0] else None,
+    repaired = _ongoing(rbd, node, head, at, start, repairing)
+    replaced = _ongoing(
+        rbd, node, head, at, start, 1.0 - repairing - up, planned=True
     )
-    parts = []
-    if repair is not None and repairing > 0.0:
-        sf, splits = repair
-        parts.append(
-            (
-                repairing,
-                _unit_curve(
-                    after,
-                    node,
-                    rest,
-                    counts=True,
-                    first=First(down_sf=sf, down_splits=splits),
-                ),
-            )
-        )
-    else:
-        repairing = 0.0
-    replaced = 1.0 - repairing
-    if duration is None:
-        # Replaced in no time: new at ``at``.
-        parts.append((replaced, _unit_curve(after, node, rest, counts=True)))
-        action = (up, 0.0, 0.0)
-    else:
-        # In a replacement from ``at``: those up then, and those whose
-        # age replacement is under way.
-        maintained = max(replaced - up, 0.0)
-        going = _ongoing(
-            head,
-            "planned",
-            duration,
-            at,
-            own[1] if own is not None and own[0] else None,
-        )
-        splits = point_knots(duration)
-        if going is None:
-            maintained = 0.0
+    if up > 0.0:
+        # Those up then are replaced too, from ``at``.
+        takes = 0.0 if duration is None else _fixed_length(duration)
+        if takes is not None:
+            replaced.known.append((up, takes))
         else:
-            splits = np.union1d(splits, going[1])
-
-        def left(s, going=going, maintained=maintained):
-            out = up * _sf_values(duration.sf, s)
-            if maintained > 0.0:
-                out = out + maintained * going[0](s)  # type: ignore
-            return out / (up + maintained)
-
-        parts.append(
-            (
-                replaced,
-                _unit_curve(
-                    after,
-                    node,
-                    rest,
-                    counts=True,
-                    first=First(
-                        down_sf=left, down_splits=splits, maintenance=True
-                    ),
-                ),
+            law = Survival(
+                partial(_sf_values, duration.sf),
+                partial(_cdf_values, duration),
             )
-        )
-        takes = float(_sf_values(duration.sf, np.zeros(1))[0])
-        action = (up, up, up * takes)
+            replaced.varying.append((up, law, point_knots(duration)))
+
+    @functools.cache
+    def new():
+        return _unit_curve(after, node, rest, counts=True)
+
+    parts = []
+    for planned, down in ((False, repaired), (True, replaced)):
+        for chance, left in down.known:
+            parts.append((chance, BackCurve(new(), left, planned)))
+        if down.varying:
+            chance, first = _joined_laws(down.varying)
+            first = first._replace(maintenance=planned)
+            curve = _unit_curve(after, node, rest, counts=True, first=first)
+            parts.append((chance, curve))
+    action = (up, 0.0, 0.0)
+    if duration is not None:
+        # (What it takes may be nothing, now and then.)
+        some = float(_sf_values(duration.sf, np.zeros(1))[0])
+        action = (up, up, up * some)
     return StartedBlockCurve(head, MixedCurve(parts, action), at)
 
 
@@ -2805,7 +3359,7 @@ def _swapped_tested_curve(rbd, node, horizon: float, start):
                 left -= chance
                 continue
             wait = wait.fixed
-        curve = new.curve(rest, base, k0, ("back", wait))
+        curve = _followed(new, rest, base, k0, ("back", wait))
         parts.append((chance, OffLine(curve, wait) if planned else curve))
         if planned:
             swaps.append((wait, chance))
@@ -2814,15 +3368,68 @@ def _swapped_tested_curve(rbd, node, horizon: float, start):
         weight, mixture = _Spread.mixed(group)
         if mixture is None:
             continue
-        curve = new.curve(rest, base, k0, ("back", mixture))
+        curve = _followed(new, rest, base, k0, ("back", mixture))
         parts.append((weight, OffLine(curve, mixture) if planned else curve))
         if planned:
             swaps.append((mixture, weight))
     # Up, or failed unseen: replaced at once.
-    parts.insert(0, (max(left, 0.0), new.curve(rest, base, k0)))
+    parts.insert(0, (max(left, 0.0), _followed(new, rest, base, k0)))
     return StartedBlockCurve(
         head, MixedCurve(parts, (up, 0.0, 0.0), swaps), at
     )
+
+
+def _kept_curve(before, after, node, at: float, horizon: float, start):
+    """An upgraded component under age replacement whose unit in service at
+    the upgrade's time ``at`` is kept until it fails or comes to its age (see
+    ``_upgraded_curve``), ``before`` and ``after`` the diagram before and
+    after its upgrade.
+
+    It is the component's own curve up to then. From then on it is down for
+    what comes of the units put in before, and of the first put in since, from
+    each time that it may be put in (see ``_kept_in_service``). An upgrade to
+    the life that it has changes nothing."""
+    lives = [rbd.components[node].reliability for rbd in (before, after)]
+    if lives[0] is lives[1] or not at < horizon:
+        return _unit_curve(before, node, horizon, counts=True, start=start)
+    # (One put in at that time has the new life, however either is rounded.)
+    since = at / WITHIN
+    back = None if start is None else _back_after(before, node, start)
+    if back is not None:
+        # Down until a time that is known, and then new.
+        assert start is not None
+        left = max(horizon - back, 0.0)
+        if back < since:
+            curve = _kept_curve(before, after, node, at - back, left, None)
+        else:
+            curve = _unit_curve(after, node, left, counts=True)
+        return BackCurve(curve, back, planned=start.maintenance)
+    plain = _unit_curve(
+        before, node, at, counts=True, start=start, successors=True
+    )
+
+    @functools.cache
+    def new():
+        """What follows from a unit put in, new, from then on."""
+        return _unit_curve(after, node, horizon - since, counts=True)
+
+    leaving, starts = plain.leaving(at, horizon)
+    parts = [(1.0, leaving)]
+    # What follows from a unit put in later on, once a curve has it.
+    follows = Later()
+    for chance, time, later in starts:
+        if later is None:
+            unit = new()
+        else:
+            first = First(
+                down_sf=later[0], down_splits=later[1], later=follows
+            )
+            unit = _unit_curve(
+                after, node, horizon - time, counts=True, first=first
+            ).without_first_dip()
+        follows = unit.later
+        parts.append((chance, BackCurve(unit, time, down=False)))
+    return KeptCurve(plain, parts, since)
 
 
 def _kept_timed_curve(rbd, node, horizon: float, start):
@@ -2856,13 +3463,14 @@ def _kept_timed_curve(rbd, node, horizon: float, start):
     if not pre and not found.any():
         return plain
     olds = starts_on(old.setup, pre, found, A)
-    news = starts_on(new.setup, pre, found, A)
-    base, k0 = plain.base, plain.k0
+
+    def back(setup):
+        own = setup is old.setup
+        return "back", olds if own else starts_on(setup, pre, found, A)
+
+    given = horizon, plain.base, plain.k0, back
     return SwitchedCurve(
-        plain,
-        old.curve(horizon, base, k0, ("back", olds)),
-        new.curve(horizon, base, k0, ("back", news)),
-        olds.weight,
+        plain, _followed(old, *given), _followed(new, *given), olds.weight
     )
 
 
@@ -2933,19 +3541,15 @@ def _kept_tested_curve(rbd, node, start):
     new = TestedLife(upgrade.life, interval)
     return SwitchedCurve(
         plain,
-        TestedLifeCurve(old, first, nothing, started),
-        TestedLifeCurve(new, first, nothing, started),
+        TestedLifeCurve(old, first, nothing, started, nothing),
+        TestedLifeCurve(new, first, nothing, started, nothing),
     )
 
 
 def _own_down(rbd, node, start: NodeState):
     """The survival function of what is left of the repair or
     replacement a component started in (see ``_first_unit``)."""
-    model = (
-        rbd._preventive[node].duration
-        if start.maintenance
-        else rbd.components[node].time_to_replace
-    )
+    model = _down_model(rbd, node, start)
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
 
@@ -2960,14 +3564,37 @@ def _own_down(rbd, node, start: NodeState):
 _ONGOING_CELLS = 2000
 
 
-def _ongoing(head, key: str, model, at: float, own=None):
-    """What is left at ``at`` of the down periods of a unit's curve
-    ``head`` that start at its events ``key`` (``"failures"``, its
-    repairs; ``"planned"``, its replacements that take time), each
-    lasting a time of ``model``, and of the one it started in at 0
-    (``own``, the survival function of what is left of it): the
-    survival function of what is left, given that one is going on at
-    ``at``, and its quantiles; None if none can be.
+class _Ongoing(NamedTuple):
+    """The down periods of one kind that a unit may be in at a time: those
+    that end at a time that is ``known``, each ``(chance, how long after)``;
+    and the others, ``varying``, each ``(chance, sf, splits)``, the survival
+    function of what is left of it and its quantiles."""
+
+    known: list
+    varying: list
+
+
+def _joined_laws(laws: list) -> Tuple[float, First]:
+    """The chance that a unit is in one of some down periods (see
+    ``_Ongoing.varying``), and its start in what is left of it."""
+    chance = sum(share for share, *_ in laws)
+
+    def left(s):
+        return sum(share * sf(s) for share, sf, _ in laws) / chance
+
+    def over(s):
+        return sum(share * sf.ended(s) for share, sf, _ in laws) / chance
+
+    splits = np.unique(np.concatenate([own for *_, own in laws]))
+    return chance, First(down_sf=Survival(left, over), down_splits=splits)
+
+
+def _ongoing(
+    rbd, node, head, at: float, start, chance: float, planned: bool = False
+) -> _Ongoing:
+    """What is left at ``at`` of the repairs (``planned``, the replacements)
+    that a unit's curve ``head``, from the state ``start``, has under way just
+    before it, with the ``chance`` that one is.
 
     The probability that one started before ``at`` is still going on a
     time ``s`` after it is the integral of ``P(T > at - u + s)`` against
@@ -2976,18 +3603,21 @@ def _ongoing(head, key: str, model, at: float, own=None):
     ``_ONGOING_CELLS`` cells back from ``at``, each cell's integral of
     ``P(T > v)`` exact (``integral_0^x P(T > v) dv`` at the cells'
     ends), tabulated a cell apart in ``s`` and a monotone cubic between
-    (so a survival function still)."""
+    (so a survival function still). Those that start at an exact time and
+    take a fixed one end at a known time."""
     from repyability.rbd._block_replacement import _cumulative
 
-    if model is None:
-        return None
-    fixed = None
-    if distribution_name(model) == "ExactEventTime":
-        fixed = float(np.ravel(model.params)[0])
-        if fixed <= 0.0:
-            return None
-        reach = fixed
-    else:
+    model, key = rbd.components[node].time_to_replace, "failures"
+    if planned:
+        model, key = rbd._preventive[node].duration, "planned"
+    fixed = None if model is None else _fixed_length(model)
+    if model is None or fixed == 0.0 or not chance > 0.0:
+        return _Ongoing([], [])
+    # Whether it started in one at 0.
+    own = start is not None and not start.alive
+    own = own and bool(start.maintenance) == planned
+    reach = fixed
+    if reach is None:
         reach = float(np.ravel(model.qf(np.array([1.0 - 1e-12])))[0])
     if not (np.isfinite(reach) and reach > 0.0):
         reach = at
@@ -3000,7 +3630,7 @@ def _ongoing(head, key: str, model, at: float, own=None):
     lags = int(np.ceil(reach / h)) + 1
     edges = at - h * np.arange(cells + 1)
     atoms = head.atoms(at)
-    weights = getattr(atoms, "failure" if key == "failures" else "planned")
+    weights = atoms.planned if planned else atoms.failure + atoms.arriving
     keep = weights > 0.0
     times, weights = atoms.times[keep], weights[keep]
     order = np.argsort(times, kind="stable")
@@ -3016,34 +3646,27 @@ def _ongoing(head, key: str, model, at: float, own=None):
         spent = _cumulative(survives, grid)
     s = h * np.arange(lags)
     left = np.correlate(np.diff(spent), density, mode="valid")[:lags]
-    if times.size:
-        left = left + survives(at - times[None, :] + s[:, None]) @ weights
-    if own is not None:
-        left = left + np.asarray(own(at + s), dtype=float)
+    known = []
+    if fixed is None:
+        if times.size:
+            left = left + survives(at - times[None, :] + s[:, None]) @ weights
+        if own:
+            left = left + _own_down(rbd, node, start)(at + s)
+    else:
+        ends = times + fixed
+        if times.size:
+            # (As the curve has them, which rounding may move.)
+            ends = head.exact_times[nearest(head.exact_times, ends)]
+        back = _back_after(rbd, node, start) if own else None
+        if back is not None:
+            ends, weights = np.append(ends, back), np.append(weights, 1.0)
+        on = ends >= at
+        known = list(zip(weights[on], (ends - at)[on]))
+        chance -= weights[on].sum()
     total = float(left[0])
-    if not total > 0.0:
-        return None
-    left = np.clip(left / total, 0.0, 1.0)
-    left = np.minimum.accumulate(left)
-
-    # Between the table's points by a monotone cubic: taken as linear, a
-    # repair's survival function a cell apart (a 2,000th of its longest)
-    # was 2e-5 off, as much as the curve after the upgrade then was.
-    from scipy.interpolate import PchipInterpolator
-
-    table = PchipInterpolator(s, left, extrapolate=False)
-
-    def sf(x):
-        x = np.asarray(x, dtype=float)
-        inside = np.clip(x, 0.0, s[-1])
-        return np.where(x > s[-1], 0.0, np.clip(table(inside), 0.0, 1.0))
-
-    # Its quantiles, for the grid's cells (see ``point_knots``).
-    from repyability.rbd._point_availability import _KNOT_PROBABILITIES
-
-    wanted = 1.0 - _KNOT_PROBABILITIES
-    falls = np.interp(wanted, left[::-1], s[::-1])
-    return sf, np.unique(falls[falls > 0.0])
+    if not (total > 0.0 and chance > 0.0):
+        return _Ongoing(known, [])
+    return _Ongoing(known, [(chance, *tabulated(s, left / total))])
 
 
 def _under_way(rbd, node, start: NodeState) -> Optional[Begun]:
@@ -3061,14 +3684,33 @@ def _under_way(rbd, node, start: NodeState) -> Optional[Begun]:
     return Begun(1.0 / left, since, time, planned)
 
 
-def _plan_times(schedule, horizon: float, on_period: bool = False):
+def _plan_times(
+    schedule,
+    horizon: float,
+    on_period: bool = False,
+    start: Optional[NodeState] = None,
+):
     """The times a component replaced at given times is replaced at,
     and the model of the time each takes: its plan's (or a shutdown's)
     times, each its ``duration``; at several shutdowns (``shuts``), the
     starts of each in order up to the first after ``horizon`` (enough for
     the stretches that cover it), each its own shut's. ``on_period``:
     block replacement on its interval, as a plan (a unit kept in service
-    at an upgrade, see ``_plan_curve``)."""
+    at an upgrade, see ``_plan_curve``). From a ``start`` whose next
+    replacements have been moved (``due_in``): those, and the calendar's
+    dates after the last of them (none, if it is past the horizon)."""
+    if start is not None and start.due_in is not None:
+        times = moved_dates(schedule, start)
+        times, last = times[times <= horizon], times[-1]
+        if last <= horizon:
+            T, since = float(schedule.interval), start.since_scheduled or 0.0
+            k = np.arange(
+                math.floor((last + since) / T) + 1,
+                math.floor((horizon + since) / T) + 2,
+            )
+            dates = T * k - since
+            times = np.concatenate((times, dates[dates > last]))
+        return times, [schedule.duration] * len(times)
     if schedule.upgrade_at is not None or on_period:
         # Block replacement on its interval, up to the first time after
         # the horizon, and at the upgrade.
@@ -3093,19 +3735,46 @@ def _plan_times(schedule, horizon: float, on_period: bool = False):
     return times[order], [models[i] for i in order]
 
 
+def _back_after(rbd, node, start: NodeState) -> Optional[float]:
+    """When a component down at 0 is back, if that is known: what is left
+    of a repair or maintenance that always takes the same time (None if it
+    varies, or the component is up)."""
+    if start.alive:
+        return None
+    fixed = _fixed_length(_down_model(rbd, node, start))
+    return None if fixed is None else fixed - float(start.down_for)
+
+
+def _down_model(rbd, node, start: NodeState):
+    """How long what a component down at 0 is down for takes: its
+    maintenance, or its repair."""
+    if start.maintenance:
+        return rbd._preventive[node].duration
+    return rbd.components[node].time_to_replace
+
+
+def _first_due(start: NodeState, age: Optional[float]) -> Optional[float]:
+    """When the planned replacement at ``age`` of the unit up at 0 is due,
+    from now: once it reaches that age, or when its state has it moved to
+    (``due_in``); None for never."""
+    if age is None or start.due_in == math.inf:
+        return None
+    if start.due_in is not None:
+        return float(start.due_in)  # type: ignore[arg-type]
+    return age - float(start.age)
+
+
 def _first_unit(
     rbd, node, start: NodeState, up_life, up_splits, age, stage_model
 ) -> First:
     """A component's unit at 0 in state ``start`` (see
     ``_point_availability.First``): up at its age, with what is left of
     its life (the survival function ``R(a + s) / R(a)``) and its
-    replacement due ``age - a`` from now; or down, with what is left of
+    replacement due (``_first_due``); or down, with what is left of
     its repair or maintenance (``G(r + s) / G(r)``, after ``r`` so
     far). ``_check_state`` has checked that it can be in the state."""
     if start.alive:
-        # Its operating age, from which its replacement falls due.
-        operated = float(start.age)
-        a = operated
+        a = float(start.age)
         if start.own_life:
             # A life of its own (from a measured level, or its own model),
             # at its age within it (0 for one from now).
@@ -3123,32 +3792,29 @@ def _first_unit(
 
         splits = np.asarray(up_splits, dtype=float) - a
 
+        def pdf(s):
+            return density(up_life, a + s) / survive
+
         def stages(s):
             return stage_model.stage_probabilities(a + s) / survive
 
         return First(
             cdf,
             splits[splits > 0.0],
-            None if age is None else age - operated,
+            _first_due(start, age),
             stages=None if stage_model is None else stages,
+            pdf=pdf,
         )
-    if start.maintenance:
-        model = rbd._preventive[node].duration
-    else:
-        model = rbd.components[node].time_to_replace
+    model = _down_model(rbd, node, start)
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
     splits = point_knots(model) - r
-    fixed = _fixed_length(model)
 
     def down_sf(s):
-        if fixed is not None:
-            # Over at one time, which ``r + s`` may round to before it.
-            return np.where(np.asarray(s) < fixed - r, 1.0, 0.0)
         return _sf_values(model.sf, r + s) / left
 
     return First(
-        down_sf=down_sf,
+        down_sf=Survival(down_sf, _cdf_from(model, r)),
         down_splits=splits[splits > 0.0],
         maintenance=bool(start.maintenance),
     )

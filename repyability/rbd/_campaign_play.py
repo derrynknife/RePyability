@@ -26,6 +26,9 @@ the next mission and goes on in the next window; one unfinished at the
 leg's end is dropped (the unit stays failed). Units do not age in a
 window.
 
+A new unit that is dead on arrival fails as it is fitted, and so gives
+way at the next swap or repair after that.
+
 The hand-off (one campaign whose failures are given) and the simulation
 (many, their lives drawn) both play their legs here, so they keep the
 same rules.
@@ -34,6 +37,8 @@ same rules.
 from typing import Any, Callable, Dict, Hashable, List, NamedTuple, Tuple
 
 import numpy as np
+
+from repyability.utils.vectors import WITHIN
 
 #: A place: a member and one of its components.
 Place = Tuple[Hashable, Hashable]
@@ -57,8 +62,9 @@ class Fleet:
 
     def failed(self, place: Place) -> np.ndarray:
         """Whether the unit at ``place`` has failed by now, in each
-        campaign."""
-        return self.fails[place] <= self.now
+        campaign (one that fails at this instant has: see
+        ``vectors.WITHIN``)."""
+        return self.fails[place] <= self.now * WITHIN
 
     def age(self, place: Place) -> np.ndarray:
         """The age of the unit at ``place`` now, or when it failed."""
@@ -70,7 +76,8 @@ class LegRun(NamedTuple):
 
     #: By member: whether every mission of the leg succeeded.
     completed: Dict[Hashable, np.ndarray]
-    #: By place: how many units failed there in the leg.
+    #: By place: how many units failed there in the leg, those dead on
+    #: arrival among the ones it fitted.
     failures: Dict[Place, np.ndarray]
     #: By part in stock: how many units the leg took.
     issued: Dict[Hashable, np.ndarray]
@@ -103,6 +110,16 @@ def play(
     ]
     always = np.full(size, np.inf)
 
+    def fit(place: Place, which: np.ndarray) -> None:
+        fleet.fitted[place][which] = fleet.now
+        lives = renew(place, which, fleet.now)
+        # One of any length fails after it is fitted, however short: only
+        # one dead on arrival fails as it is.
+        after = np.nextafter(fleet.now * WITHIN, np.inf)
+        fails = np.maximum(fleet.now + lives, after)
+        fleet.fails[place][which] = np.where(lives > 0.0, fails, fleet.now)
+        failures[place][which] += fleet.failed(place)[which]
+
     def swap() -> None:
         for place in places:
             part = part_of[place[1]]
@@ -114,10 +131,7 @@ def play(
                 continue
             left[which] -= 1
             issued[part][which] += 1
-            fleet.fitted[place][which] = fleet.now
-            fleet.fails[place][which] = fleet.now + renew(
-                place, which, fleet.now
-            )
+            fit(place, which)
 
     ready = {member: np.ones(size, dtype=bool) for member in members}
     flown = {member: np.zeros(size, dtype=int) for member in members}
@@ -148,10 +162,7 @@ def play(
                     budget[cut] = 0.0
                     which = np.flatnonzero(done)
                     if which.size:
-                        fleet.fitted[place][which] = fleet.now
-                        fleet.fails[place][which] = fleet.now + renew(
-                            place, which, fleet.now
-                        )
+                        fit(place, which)
             for place in mine:
                 ready[member] &= ~fleet.failed(place)
 
@@ -169,14 +180,16 @@ def play(
                     node: fleet.fails.get((member, node), always)
                     for node in nodes
                 }
-                succeeded[member] &= structure.lifetime(lives, size) > end
+                succeeded[member] &= (
+                    structure.lifetime(lives, size) > end * WITHIN
+                )
         for member in members:
             completed[member] &= succeeded[member]
             flown[member] += succeeded[member]
         fleet.now = begun + (k + 1) * leg.mission_time
         for place in places:
             fails = fleet.fails[place]
-            failures[place] += (fails > start) & (fails <= fleet.now)
+            failures[place] += (fails > start * WITHIN) & fleet.failed(place)
         if leg.spares:
             swap()
         if leg.repair_time is not None:
