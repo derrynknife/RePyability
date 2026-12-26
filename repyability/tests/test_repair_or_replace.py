@@ -2,8 +2,10 @@
 ``RepairOrReplace`` checked against closed forms, the model's own
 population functions, simulation, and the costs' directions."""
 
+import copy
 import json
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -425,6 +427,38 @@ def test_bands_are_seeded_and_hold_the_estimate(fitted):
     lower, upper = unit.bands["keep_cost_rate"]
     assert lower < unit.keep_cost_rate < upper
     assert "frailty held at its estimate" in unit.bounds
+
+
+@pytest.mark.parametrize("maximum", ["no finite maximum", "unverified"])
+def test_bands_of_a_fit_not_at_a_maximum_say_so_once(fitted, maximum):
+    # From 0.36, surpyval's covariance() cautions of such a fit from the
+    # line that asked for it, which is this package's: the analysis says it
+    # as its own, once a call, from the caller's line, and the bands left
+    # out say nothing. (The caution is given here too, for a surpyval that
+    # gives none.)
+    model = copy.copy(fitted)
+    model.maximum = maximum
+
+    def covariance():
+        warnings.warn("This JointFrailty fit is not at a maximum", UserWarning)
+        return fitted.covariance()
+
+    model.covariance = covariance
+    rr = fleet(model)
+    for call in (
+        lambda: rr.fleet_policy(mc_samples=10, seed=1),
+        lambda: rr.unit_decision(150.0, frailty=1.0, mc_samples=10, seed=2),
+    ):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            call()
+        assert [w.filename for w in caught] == [__file__]
+        text = str(caught[0].message)
+        assert text.startswith("The joint frailty model: the fit is not at a")
+        assert repr(maximum) in text and "uncertainty=False" in text
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rr.fleet_policy(uncertainty=False)
 
 
 def test_a_model_built_from_parameters_has_no_bands():

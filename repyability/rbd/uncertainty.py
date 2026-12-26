@@ -87,7 +87,8 @@ import copy
 import difflib
 import re
 import warnings
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import (
     Any,
     Callable,
@@ -471,7 +472,7 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
     estimated offset is held where it was fitted."""
     spec = _spec(model, label)
     try:
-        covariance = model.covariance()
+        covariance = covariance_of(model, label)
     except (AttributeError, TypeError, ValueError):
         covariance = None
     if covariance is None:
@@ -513,8 +514,9 @@ def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
 
 
 #: The refits an offset fit's draws are picked from (surpyval's
-#: ``bootstrap()``, its default), and their seed: fixed, so that the
-#: refits are the same at every call (surpyval keeps them on the model).
+#: ``bootstrap()``, whose own default is more from 0.36), and their seed:
+#: fixed, so that the refits are the same at every call (surpyval keeps
+#: them on the model).
 BOOTSTRAP_REFITS, BOOTSTRAP_SEED = 200, 0
 
 
@@ -542,8 +544,9 @@ def _fit_draws(model, n: int, rng: np.random.Generator, label: str) -> list:
     return _covariance_draws(model, n, rng, label)
 
 
-#: What surpyval's ``maximum`` says of a fit whose likelihood has none.
-NO_FINITE_MAXIMUM = "no finite maximum"
+#: What surpyval's ``maximum`` says of a fit whose likelihood has none, and
+#: of one whose search did not reach a point shown to be one.
+NO_FINITE_MAXIMUM, UNVERIFIED = "no finite maximum", "unverified"
 
 
 #: The labels of the offset fits with no finite maximum drawn in the
@@ -635,6 +638,11 @@ OFFSET_CAUTION = "The case bootstrap is inconsistent at an offset"
 REFITS_CAUTION = "[0-9]+ of the [0-9]+ bootstrap refits (did not|failed)"
 MODEL_CAUTION = "This model's likelihood has no finite maximum"
 
+#: The start of its caution about the covariance of a fit that is not at a
+#: maximum of its likelihood (``covariance()``'s, from surpyval 0.36),
+#: which the draws say again too (``covariance_of``).
+COVARIANCE_CAUTION = "This .*fit is not at a maximum"
+
 #: The share of the refits that may stop at an unverified maximum before
 #: the draws say how many (as surpyval's bootstrap says them past it):
 #: any with no finite maximum or left out are always said.
@@ -651,6 +659,66 @@ CANNOT_RESAMPLE = (
 )
 
 
+@contextmanager
+def _kept_back(*cautions: str) -> Iterator[List[str]]:
+    """Within it, surpyval's warnings that start as one of ``cautions``
+    are kept from the caller, as they would point inside this package, and
+    listed instead, to be said again. Any other warning passes as it is."""
+    said: List[str] = []
+    with warnings.catch_warnings():
+        # The hook is process-wide state, as any catch_warnings is, and the
+        # draws run on no threads.
+        shown = warnings.showwarning
+
+        def show(message, category, filename, lineno, file=None, line=None):
+            if issubclass(category, UserWarning) and any(
+                re.match(caution, str(message)) for caution in cautions
+            ):
+                said.append(str(message))
+            else:
+                shown(message, category, filename, lineno, file, line)
+
+        warnings.showwarning = show
+        for caution in cautions:
+            warnings.filterwarnings(
+                "always", message=caution, category=UserWarning
+            )
+        yield said
+
+
+def covariance_of(
+    fit,
+    label: str,
+    instead: str = "give its uncertainty another way: a list of models "
+    "(refits to resampled data, say)",
+):
+    """``fit``'s parameter covariance (surpyval's ``covariance()``).
+
+    Its caution about a fit that is not at a maximum of its likelihood
+    (``COVARIANCE_CAUTION``) is said again as the draws' own, from the
+    caller's line, with what to do ``instead``: not with an empty ``label``
+    (``is_fit``, which only asks whether a model can be drawn), nor of an
+    offset fit with no finite maximum, of which ``_warn_no_estimate`` says
+    it."""
+    maximum = getattr(fit, "maximum", None)
+    if maximum not in (NO_FINITE_MAXIMUM, UNVERIFIED):
+        return fit.covariance()
+    with _kept_back(COVARIANCE_CAUTION) as said:
+        covariance = fit.covariance()
+    told = getattr(fit, "offset", False) and maximum == NO_FINITE_MAXIMUM
+    if said and label and not told:
+        warnings.warn(
+            f"{label}: the fit is not at a maximum of the likelihood "
+            f"(surpyval's maximum is {maximum!r}), so its covariance is the "
+            "curvature where the search stopped, not the spread of the "
+            "estimates, and a band from it is not their uncertainty. Fit "
+            "the model again (to more data, or with a parameter fixed), or "
+            f"{instead}.",
+            stacklevel=outside_level(),
+        )
+    return covariance
+
+
 def _bootstrap(model, label: str):
     """An offset fit's refits to resampled data (surpyval's
     ``bootstrap()``), and None; or none, and why the offset is then held
@@ -662,28 +730,8 @@ def _bootstrap(model, label: str):
     package: they are kept from the caller and said again, from what the
     model and its refits record (``_warn_no_estimate``,
     ``_warn_refits``). Any other warning passes as it is."""
-    cautions = (OFFSET_CAUTION, REFITS_CAUTION, MODEL_CAUTION)
     try:
-        with warnings.catch_warnings():
-            # The hook is process-wide state, as any catch_warnings is,
-            # and the draws run on no threads.
-            shown = warnings.showwarning
-
-            def show(
-                message, category, filename, lineno, file=None, line=None
-            ):
-                for caution in cautions:
-                    if issubclass(category, UserWarning) and re.match(
-                        caution, str(message)
-                    ):
-                        return
-                shown(message, category, filename, lineno, file, line)
-
-            warnings.showwarning = show
-            for caution in cautions:
-                warnings.filterwarnings(
-                    "always", message=caution, category=UserWarning
-                )
+        with _kept_back(OFFSET_CAUTION, REFITS_CAUTION, MODEL_CAUTION):
             refits = model.bootstrap(
                 BOOTSTRAP_REFITS, random_state=BOOTSTRAP_SEED
             )
@@ -910,7 +958,7 @@ class _Rebuilt:
             )
         self.names = [str(name) for name in names]
         try:
-            covariance = fit.covariance()
+            covariance = covariance_of(fit, label)
         except (ValueError, *MODEL_ERRORS):
             covariance = None
         if covariance is None:

@@ -10,6 +10,15 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Fixed
+
+- With surpyval 0.36, a band from a fit that is not at a maximum of its
+  likelihood (its `maximum` is `"unverified"` or `"no finite maximum"`) comes
+  with one warning that names the component, or for `RepairOrReplace` the
+  joint frailty model, and says what to do instead, given from your own line.
+  surpyval 0.36 warns of such a fit's covariance, and its warning pointed at a
+  line inside RePyability and named no component. No result changes.
+
 ## [0.22] - 2026-12-26
 
 One standard of accuracy, and exact answers in many places that had only a

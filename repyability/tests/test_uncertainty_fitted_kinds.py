@@ -454,6 +454,41 @@ def test_the_other_ways_named_draw_an_offset_fit_with_no_finite_maximum():
         ]
 
 
+@pytest.mark.parametrize("maximum", ["no finite maximum", "unverified"])
+def test_a_fit_not_at_a_maximum_is_said_once_naming_its_component(maximum):
+    # From 0.36, surpyval's covariance() cautions of a fit that is not at a
+    # maximum of its likelihood, from the line that asked for it, which is
+    # this package's: the draws and the delta method say it as their own,
+    # once, from the caller's line; whether the fit can be drawn is asked
+    # without a word. (The caution is given here too, for a surpyval that
+    # gives none.)
+    model = surv.Weibull.fit(np.linspace(200, 1800, 50))
+    model.maximum = maximum
+    given = model.covariance
+
+    def covariance():
+        warnings.warn(
+            "This Weibull fit is not at a maximum (model.maximum is "
+            f"{maximum!r}): the covariance is the inverse of the curvature "
+            "there.",
+            UserWarning,
+        )
+        return given()
+
+    model.covariance = covariance
+    assert drawn_with_warnings(lambda: is_fit(model)) == (True, [])
+    rbd = one_node(model)
+    for call in (
+        lambda: rbd.sf_uncertainty(500.0, n_draws=20, seed=1),
+        lambda: rbd.uncertainty_importance(500.0, method="delta"),
+    ):
+        _, caught = drawn_with_warnings(call)
+        assert [w.filename for w in caught] == [__file__]
+        text = str(caught[0].message)
+        assert text.startswith("Node 'c': the fit is not at a maximum")
+        assert repr(maximum) in text and "a list of models" in text
+
+
 def test_the_delta_method_says_why_it_holds_an_estimated_offset():
     # The delta method moves the parameters in their covariance, which
     # has no row for the offset: it holds it, and says that (not that
